@@ -26,6 +26,7 @@ $databases = @(
     'declared_m9'
     'declared_m10'
     'declared_m11'
+    'declared_m12'
 )
 
 foreach ($engine in Get-LabEngines) {

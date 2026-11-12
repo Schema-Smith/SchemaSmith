@@ -1,7 +1,7 @@
 # Course 12 — Database Setup
 
-These scripts create the eleven module databases on every sandbox engine (SQL Server, PostgreSQL,
-MySQL, and MariaDB), 44 databases in total. Each database is dedicated to one module so labs stay
+These scripts create the twelve module databases on every sandbox engine (SQL Server, PostgreSQL,
+MySQL, and MariaDB), 48 databases in total. Each database is dedicated to one module so labs stay
 hermetic and do not clash with one another.
 
 ## Prerequisite
@@ -25,7 +25,7 @@ bash setup-databases.sh
 .\setup-databases.ps1
 ```
 
-Both scripts print `PASS` or `FAIL` for each of the 44 databases:
+Both scripts print `PASS` or `FAIL` for each of the 48 databases:
 
 ```
 SQL Server
@@ -40,6 +40,7 @@ SQL Server
   declared_m9                PASS
   declared_m10               PASS
   declared_m11               PASS
+  declared_m12               PASS
 PostgreSQL
   declared_m1                PASS
   ...
@@ -50,14 +51,14 @@ MariaDB
   declared_m1                PASS
   ...
 
-All 44 databases are ready.
+All 48 databases are ready.
 ```
 
 ## Databases created
 
 | Module | Database | What it holds |
 | ------ | -------- | ------------- |
-| 1 · Declared, not scripted | `declared_m1` | PostgreSQL types and sequences, MariaDB sequences |
+| 1 · Declared, not scripted | `declared_m1` | PostgreSQL types and sequences, MariaDB and SQL Server sequences |
 | 2 · Declared scheduled events | `declared_m2` | MySQL and MariaDB events |
 | 3 · Index-only templates | `declared_m3` | A vendor table you index but don't own |
 | 4 · Subfolder organization | `declared_m4` | Procedures filed by domain |
@@ -68,6 +69,7 @@ All 44 databases are ready.
 | 9 · History you can't rewrite | `declared_m9` | SQL Server ledger tables |
 | 10 · Indexes beyond the B-tree | `declared_m10` | SQL Server spatial, selective XML and ordered columnstore indexes; PostgreSQL GiST and GIN |
 | 11 · The security layer, declared | `declared_m11` | SQL Server row-level security, Always Encrypted keys, signed modules, trigger state and order |
+| 12 · Partitions you declare | `declared_m12` | A PostgreSQL partitioned table |
 
 Each database is created on all four engines, including the ones a module doesn't use, so the setup is the same
 everywhere.

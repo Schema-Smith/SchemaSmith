@@ -1,0 +1,20 @@
+{
+  "$schema": "../../../.json-schemas/tables.postgresql.schema",
+  "Schema": "public",
+  "Name": "events",
+  "Columns": [
+    { "Name": "id", "DataType": "bigint", "Nullable": false },
+    { "Name": "created_at", "DataType": "timestamp with time zone", "Nullable": false },
+    { "Name": "kind", "DataType": "text", "Nullable": false }
+  ],
+  "Indexes": [ { "Name": "pk_events", "PrimaryKey": true, "Unique": true, "IndexColumns": "created_at,id" } ],
+  "Partitioning": {
+    "Method": "RANGE",
+    "Expression": "created_at",
+    "Partitions": [
+      { "Name": "events_2026_q1", "Bound": "FOR VALUES FROM ('2026-01-01') TO ('2026-04-01')" },
+      { "Name": "events_2026_q2", "Bound": "FOR VALUES FROM ('2026-04-01') TO ('2026-07-01')" },
+      { "Name": "events_default", "Bound": "DEFAULT" }
+    ]
+  }
+}
