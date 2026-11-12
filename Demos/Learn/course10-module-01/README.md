@@ -74,6 +74,21 @@ Still exit 1, for the same reason. A downgrade is not a warning: the run already
 only ever changes a `0`. So the exit code alone can't tell a downgraded run from a warned one — the
 deployment summary's `outcome` can: `Incomplete` here.
 
+A fleet of mixed versions downgrades on purpose: the package declares the newer feature, and every older server is
+expected to drop it. A pipeline that deploys to that fleet wants exit 0 for an expected downgrade.
+`--ExitZeroOnDowngrade` (or `"ExitZeroOnDowngrade": true` in the settings file) does that. It needs the release after
+2.8.0, **2026.12.0**; until it is out, run it on a CLI built from `main`:
+
+```bash
+# from course10-module-01/postgres
+schemaquench --ConfigFile:quench.settings.warn.json --LogPath:"$PWD/logs" --ExitZeroOnDowngrade
+```
+
+Exit 0, and nothing else changes. The same `Skipping expression statistics` line is in the log, and the deployment
+summary still says `Incomplete` and still lists the downgrade, so the record keeps what the exit code no longer
+reports. The switch changes only the exit code for a downgrade: add `--ExitNonZeroOnWarning` as well and a run that
+logged a warning still exits 1.
+
 **Fail — refuse instead:**
 
 macOS / Linux:
