@@ -1,0 +1,4 @@
+{
+  "$schema": "../../.json-schemas/databasesettings.sqlserver.schema",
+  "Settings": []
+}

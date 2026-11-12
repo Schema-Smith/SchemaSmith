@@ -1,0 +1,4 @@
+{
+  "$schema": "../../.json-schemas/databasesettings.postgresql.schema",
+  "Settings": []
+}

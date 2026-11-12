@@ -1,0 +1,8 @@
+{
+  "$schema": ".json-schemas/products.mysql.schema",
+  "Name": "DbaBaseline",
+  "TemplateOrder": [
+    "Main"
+  ],
+  "Platform": "MySQL"
+}

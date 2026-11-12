@@ -1,0 +1,26 @@
+{
+  "Source": {
+    "Server": "localhost,11437",
+    "User": "sa",
+    "Password": "Learn!Passw0rd",
+    "Database": "dba_m10",
+    "Platform": "SqlServer",
+    "ConnectionProperties": {
+      "TrustServerCertificate": "True"
+    }
+  },
+  "Product": {
+    "Path": "./Captured",
+    "Name": "DbaBaseline"
+  },
+  "Template": {
+    "Name": "Main"
+  },
+  "ShouldCast": {
+    "Tables": true,
+    "ServerSettings": true,
+    "DatabaseSettings": true,
+    "SettingsDefaultPolicy": "Report",
+    "ServerObjects": true
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "Source": {
+    "Server": "localhost",
+    "Port": "13310",
+    "User": "root",
+    "Password": "Learn!Passw0rd",
+    "Database": "dba_m10",
+    "Platform": "MariaDb",
+    "ConnectionProperties": {}
+  },
+  "Product": {
+    "Path": "./Captured",
+    "Name": "DbaBaseline"
+  },
+  "Template": {
+    "Name": "Main"
+  },
+  "ShouldCast": {
+    "Tables": true,
+    "ServerSettings": true,
+    "DatabaseSettings": true,
+    "SettingsDefaultPolicy": "Report"
+  }
+}

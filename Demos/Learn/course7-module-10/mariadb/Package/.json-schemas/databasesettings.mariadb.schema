@@ -1,0 +1,47 @@
+{
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "Settings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "Fix": {
+            "type": "boolean"
+          },
+          "Kind": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "OnDrift": {
+            "type": "string",
+            "pattern": "^(?:[Ww][Aa][Rr][Nn]|[Ee][Rr][Rr][Oo][Rr]|[Ii][Gg][Nn][Oo][Rr][Ee])$"
+          },
+          "ShouldApplyExpression": {
+            "type": "string"
+          },
+          "Value": {
+            "type": "string"
+          },
+          "VariantName": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "Fix",
+          "Kind",
+          "Name",
+          "OnDrift",
+          "Value"
+        ]
+      }
+    }
+  },
+  "additionalProperties": false
+}

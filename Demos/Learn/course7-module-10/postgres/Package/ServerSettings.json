@@ -1,0 +1,19 @@
+{
+  "$schema": ".json-schemas/serversettings.postgresql.schema",
+  "Settings": [
+    {
+      "Kind": "Parameter",
+      "Name": "work_mem",
+      "Value": "16MB",
+      "Fix": false,
+      "OnDrift": "Warn"
+    },
+    {
+      "Kind": "Parameter",
+      "Name": "log_min_duration_statement",
+      "Value": "500",
+      "Fix": false,
+      "OnDrift": "Warn"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "$schema": ".json-schemas/serversettings.mysql.schema",
+  "Settings": [
+    {
+      "Kind": "Variable",
+      "Name": "max_connections",
+      "Value": "300",
+      "Fix": false,
+      "OnDrift": "Warn"
+    },
+    {
+      "Kind": "Variable",
+      "Name": "long_query_time",
+      "Value": "2",
+      "Fix": false,
+      "OnDrift": "Warn"
+    }
+  ]
+}

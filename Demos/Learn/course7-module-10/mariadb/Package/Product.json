@@ -1,0 +1,8 @@
+{
+  "$schema": ".json-schemas/products.mariadb.schema",
+  "Name": "DbaBaseline",
+  "TemplateOrder": [
+    "Main"
+  ],
+  "Platform": "MariaDb"
+}

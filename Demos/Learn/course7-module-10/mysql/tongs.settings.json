@@ -1,0 +1,24 @@
+{
+  "Source": {
+    "Server": "localhost",
+    "Port": "13309",
+    "User": "root",
+    "Password": "Learn!Passw0rd",
+    "Database": "dba_m10",
+    "Platform": "MySQL",
+    "ConnectionProperties": {}
+  },
+  "Product": {
+    "Path": "./Captured",
+    "Name": "DbaBaseline"
+  },
+  "Template": {
+    "Name": "Main"
+  },
+  "ShouldCast": {
+    "Tables": true,
+    "ServerSettings": true,
+    "DatabaseSettings": true,
+    "SettingsDefaultPolicy": "Report"
+  }
+}

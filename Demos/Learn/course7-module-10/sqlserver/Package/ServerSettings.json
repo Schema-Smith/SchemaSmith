@@ -1,0 +1,19 @@
+{
+  "$schema": ".json-schemas/serversettings.sqlserver.schema",
+  "Settings": [
+    {
+      "Kind": "Configuration",
+      "Name": "cost threshold for parallelism",
+      "Value": "50",
+      "Fix": false,
+      "OnDrift": "Warn"
+    },
+    {
+      "Kind": "Configuration",
+      "Name": "optimize for ad hoc workloads",
+      "Value": "1",
+      "Fix": false,
+      "OnDrift": "Warn"
+    }
+  ]
+}
