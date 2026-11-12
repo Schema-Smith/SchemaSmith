@@ -20,7 +20,9 @@ The two databases are the same shop schema, but production has collected four th
 - The Course 5 databases exist: run [`../course5-setup`](../course5-setup) once. It creates `shop_brownfield_dev` and
   `shop_brownfield_prod` on every engine. To run this lab again from the start, reset them with
   `bash setup-databases.sh --reset` and put the lab's files back with `git checkout -- .` from this folder.
-- The CLI is on your PATH (`schematongs --version` and `schemaquench --version` answer **2.8.0 or later**).
+- The CLI is on your PATH (`schematongs --version` and `schemaquench --version` answer **2.8.0 or later**). Step 2's
+  summary reading and Step 8 need the release after 2.8.0, **2026.12.0**; until it is out, they show what this README
+  says only on a CLI built from `main`.
 
 Each engine folder ships a `SchemaTongs.settings.json` that extracts from `shop_brownfield_dev`, and two deploy
 settings files that both point the package at `shop_brownfield_prod` through the `MainDb` script token:
@@ -56,13 +58,18 @@ statements the deploy would run. On SQL Server:
 
 ```text
 ALTER TABLE [dbo].[Customer] DROP COLUMN [LoyaltyTier];
-IF OBJECT_ID('[dbo].[CK_Product_LegacySku]') IS NOT NULL ALTER TABLE [dbo].[Product] DROP CONSTRAINT [CK_Product_LegacySku];
+IF OBJECT_ID(N'[dbo].[CK_Product_LegacySku]') IS NOT NULL ALTER TABLE [dbo].[Product] DROP CONSTRAINT [CK_Product_LegacySku];
 ```
 
-<!-- TRAINING-RELEASE-PIN #607: the paragraph below describes a summary that does not count a column dropped by absence, and on SQL Server does not list it. When a release includes the #607 fix: re-run Step 2 on all four engines, quote the summary's column rows, and rewrite the paragraph (and the lesson's matching paragraph and per-engine row). -->
-Read the progress log, not just the summary. On PostgreSQL, MySQL and MariaDB the summary's `details` list both drops
-as `wouldDrop`; on SQL Server they list only the check. On every engine the `dropped` counts have a bucket for
-constraints and none for columns. The preview SQL is the complete list.
+The summary agrees, on every engine: `details` lists both as `wouldDrop`, and the `dropped` counts read `columns=1`
+and `constraints=1`. From 2026.12.0 the column drop also gets a warning of its own, because it takes data with it:
+
+```text
+Destructive change: column dbo.Customer.LoyaltyTier dropped (about 2 rows). Name it in AcceptDestructive to record it as intended.
+```
+
+The summary's `destructive` section lists it with `estimatedRows`, the catalog's estimate. PostgreSQL has none until
+the table has been analyzed, so its entry carries no count.
 
 Two things the defaults would **not** touch. `IX_SalesOrder_Status` stays, because `DropUnknownIndexes` is off by
 default and nothing in the package could put a hand-made index back. `ReportCache` stays, because a table is only
@@ -267,10 +274,132 @@ database is safe by construction.
 Every setting is now back at its default except `DropUnknownIndexes`, which you chose to turn on. The package
 describes production completely, and the next preview that lists a drop is telling you about drift.
 
+## Step 8: Release 6 — the net under the guardrails
+
+The `Drop…` settings decide whether the deploy may remove an object. They say nothing about a change that keeps the
+column and quietly loses what's in it. Give production one order and one price with cents:
+
+```bash
+# from course5-module-06
+../lab-sql.sh sqlserver shop_brownfield_prod "INSERT INTO dbo.Product (ProductId, Sku, Name, UnitPrice) VALUES (1, 'SKU-0001', N'Widget', 19.99); INSERT INTO dbo.SalesOrder (OrderId, CustomerId, OrderDate, Status) VALUES (1, 1, '2026-11-02 14:30:00', 'new')"
+../lab-sql.sh postgres shop_brownfield_prod "INSERT INTO product (productid, sku, name, unitprice) VALUES (1, 'SKU-0001', 'Widget', 19.99); INSERT INTO salesorder (orderid, customerid, orderdate, status) VALUES (1, 1, '2026-11-02 14:30:00', 'new')"
+../lab-sql.sh mysql shop_brownfield_prod "INSERT INTO Product (ProductId, Sku, Name, UnitPrice) VALUES (1, 'SKU-0001', 'Widget', 19.99); INSERT INTO SalesOrder (OrderId, CustomerId, OrderDate, Status) VALUES (1, 1, '2026-11-02 14:30:00', 'new')"
+../lab-sql.sh mariadb shop_brownfield_prod "INSERT INTO Product (ProductId, Sku, Name, UnitPrice) VALUES (1, 'SKU-0001', 'Widget', 19.99); INSERT INTO SalesOrder (OrderId, CustomerId, OrderDate, Status) VALUES (1, 1, '2026-11-02 14:30:00', 'new')"
+```
+
+Now a pull request someone means well with: prices in whole units. `UnitPrice` goes from two decimal places to none.
+No `Drop…` setting is involved, and under the default policy the deploy would round `19.99` to `20` with a warning.
+Production gets the stricter policy instead. In `quench.settings.prod.json`, inside `Target`:
+
+<!-- walk: python -I "$WALK_TOOLS/jedit.py" "<engine>/quench.settings.prod.json" set Target.DestructiveChangePolicy '"fail"' -->
+```json
+"DestructiveChangePolicy": "fail"
+```
+
+Then make the pull request's change in your engine's `Product` table file:
+
+<!-- walk[sqlserver]: python -I "$WALK_TOOLS/jedit.py" "sqlserver/Package/Templates/Main/Tables/dbo.Product.json" set "Columns[Name=[UnitPrice]].DataType" '"DECIMAL(10, 0)"' -->
+<!-- walk[postgres]: python -I "$WALK_TOOLS/jedit.py" "postgres/Package/Templates/Main/Tables/product.json" set "Columns[Name=unitprice].DataType" '"numeric(10, 0)"' -->
+<!-- walk[mysql]: python -I "$WALK_TOOLS/jedit.py" "mysql/Package/Templates/Main/Tables/Product.json" set 'Columns[Name=`UnitPrice`].DataType' '"decimal(10,0)"' -->
+<!-- walk[mariadb]: python -I "$WALK_TOOLS/jedit.py" "mariadb/Package/Templates/Main/Tables/Product.json" set 'Columns[Name=`UnitPrice`].DataType' '"decimal(10,0)"' -->
+```json
+{ "Name": "[UnitPrice]", "DataType": "DECIMAL(10, 0)" }
+```
+
+(`numeric(10, 0)` on PostgreSQL, `decimal(10,0)` on MySQL and MariaDB.) Preview it, the way the pull request's CI
+check would:
+
+```bash
+# from course5-module-06/<engine>
+schemaquench --ConfigFile:quench.settings.prod.json --WhatIf --LogPath:"$PWD/logs"
+# exit 2
+```
+
+```text
+Destructive change would be refused (DestructiveChangePolicy is fail): column dbo.Product.UnitPrice changed DECIMAL(10,2) -> DECIMAL(10, 0), which changes its values without an error (about 1 row).
+```
+
+A preview under `fail` lists every change the deploy would refuse and exits 2, so the pull request goes red before
+anyone merges it. Put the price back:
+
+<!-- walk[sqlserver]: python -I "$WALK_TOOLS/jedit.py" "sqlserver/Package/Templates/Main/Tables/dbo.Product.json" set "Columns[Name=[UnitPrice]].DataType" '"DECIMAL(10, 2)"' -->
+<!-- walk[postgres]: python -I "$WALK_TOOLS/jedit.py" "postgres/Package/Templates/Main/Tables/product.json" set "Columns[Name=unitprice].DataType" '"numeric(10, 2)"' -->
+<!-- walk[mysql]: python -I "$WALK_TOOLS/jedit.py" "mysql/Package/Templates/Main/Tables/Product.json" set 'Columns[Name=`UnitPrice`].DataType' '"decimal(10,2)"' -->
+<!-- walk[mariadb]: python -I "$WALK_TOOLS/jedit.py" "mariadb/Package/Templates/Main/Tables/Product.json" set 'Columns[Name=`UnitPrice`].DataType' '"decimal(10,2)"' -->
+```json
+{ "Name": "[UnitPrice]", "DataType": "DECIMAL(10, 2)" }
+```
+
+Some losses are the point. Reporting only ever uses the day an order was placed, so the team decides `OrderDate`
+should be a date. Change it in your engine's `SalesOrder` table file:
+
+<!-- walk[sqlserver]: python -I "$WALK_TOOLS/jedit.py" "sqlserver/Package/Templates/Main/Tables/dbo.SalesOrder.json" set "Columns[Name=[OrderDate]].DataType" '"DATE"' -->
+<!-- walk[postgres]: python -I "$WALK_TOOLS/jedit.py" "postgres/Package/Templates/Main/Tables/salesorder.json" set "Columns[Name=orderdate].DataType" '"date"' -->
+<!-- walk[mysql]: python -I "$WALK_TOOLS/jedit.py" "mysql/Package/Templates/Main/Tables/SalesOrder.json" set 'Columns[Name=`OrderDate`].DataType' '"date"' -->
+<!-- walk[mariadb]: python -I "$WALK_TOOLS/jedit.py" "mariadb/Package/Templates/Main/Tables/SalesOrder.json" set 'Columns[Name=`OrderDate`].DataType' '"date"' -->
+```json
+{ "Name": "[OrderDate]", "DataType": "DATE" }
+```
+
+(`date` on the other engines.) Under `fail` this is refused the same way. Name it for the run that makes it, with
+`Target:AcceptDestructive`: `schema.table.column`, where on MySQL and MariaDB the schema is the database. It's set on
+the command line or in the pipeline, never in the package, because a package travels to every environment and an
+acceptance in it would carry itself into production. SQL Server:
+
+```bash
+# from course5-module-06/sqlserver
+SmithySettings_Target__AcceptDestructive=dbo.SalesOrder.OrderDate \
+  schemaquench --ConfigFile:quench.settings.prod.json --LogPath:"$PWD/logs"
+# exit 0
+```
+
+PostgreSQL names it `public.salesorder.orderdate`, MySQL and MariaDB `shop_brownfield_prod.SalesOrder.OrderDate`:
+
+```bash
+# from course5-module-06/postgres
+SmithySettings_Target__AcceptDestructive=public.salesorder.orderdate \
+  schemaquench --ConfigFile:quench.settings.prod.json --LogPath:"$PWD/logs"
+# exit 0
+```
+
+```bash
+# from course5-module-06/mysql
+SmithySettings_Target__AcceptDestructive=shop_brownfield_prod.SalesOrder.OrderDate \
+  schemaquench --ConfigFile:quench.settings.prod.json --LogPath:"$PWD/logs"
+# exit 0
+```
+
+```bash
+# from course5-module-06/mariadb
+SmithySettings_Target__AcceptDestructive=shop_brownfield_prod.SalesOrder.OrderDate \
+  schemaquench --ConfigFile:quench.settings.prod.json --LogPath:"$PWD/logs"
+# exit 0
+```
+
+The log records it as accepted, `Destructive change (accepted): column dbo.SalesOrder.OrderDate changed DATETIME2(7) ->
+DATE`, and so does the summary's `destructive` section (`"accepted": true`). Any other destructive change in the same
+run would still be refused: the list names changes, it isn't a switch. The price kept its cents, and the order kept its
+day:
+
+```bash
+# from course5-module-06
+../lab-sql.sh sqlserver shop_brownfield_prod "SELECT UnitPrice FROM dbo.Product"
+../lab-sql.sh postgres shop_brownfield_prod "SELECT unitprice FROM product"
+../lab-sql.sh mysql shop_brownfield_prod "SELECT UnitPrice FROM Product"
+../lab-sql.sh mariadb shop_brownfield_prod "SELECT UnitPrice FROM Product"
+# → 19.99
+../lab-sql.sh sqlserver shop_brownfield_prod "SELECT OrderDate FROM dbo.SalesOrder"
+../lab-sql.sh postgres shop_brownfield_prod "SELECT orderdate FROM salesorder"
+../lab-sql.sh mysql shop_brownfield_prod "SELECT OrderDate FROM SalesOrder"
+../lab-sql.sh mariadb shop_brownfield_prod "SELECT OrderDate FROM SalesOrder"
+# → 2026-11-02
+```
+
 ## The principle
 
 The defaults are right for a database SchemaSmith built. A database it didn't build has a history the package
 doesn't know about yet, and the defaults read that history as something to remove. So invert them for the first
 deploy, adopt what's there, and hand enforcement back one kind of object at a time. Each release, the preview names
 everything that release could drop, and for each one you decide: drop it, or declare it. When the preview stops
-naming anything, you're done.
+naming anything, you're done. Then leave `DestructiveChangePolicy: fail` on in production, so every later change that
+would lose data has to be named on purpose.
