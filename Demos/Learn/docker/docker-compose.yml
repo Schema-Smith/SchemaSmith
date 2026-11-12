@@ -281,3 +281,74 @@ services:
       timeout: 5s
       retries: 20
       start_period: 10s
+
+  # --- Opt-in throwaway servers for server settings (Course 7 · Module 10) ------------------
+  # A changed server setting outlives the lab and every other lab on that server, so this module
+  # gets servers of its own. Opt in with:  docker compose --profile server-settings up -d
+  # and remove them, data and all, with:  docker compose --profile server-settings rm -sfv
+  sqlserver-settings:
+    image: ${MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}
+    container_name: learn-settings-sqlserver
+    mem_limit: 4g
+    profiles: ["server-settings"]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Learn!Passw0rd"
+      MSSQL_PID: "Developer"
+      MSSQL_AGENT_ENABLED: "true"
+    ports:
+      - "11437:1433"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' -b >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 15s
+      retries: 60
+      start_period: 5m
+
+  postgres-settings:
+    image: ${POSTGRES_IMAGE:-postgres:16}
+    container_name: learn-settings-postgres
+    mem_limit: 1g
+    profiles: ["server-settings"]
+    environment:
+      POSTGRES_PASSWORD: "Learn!Passw0rd"
+    ports:
+      - "15435:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  mysql-settings:
+    image: ${MYSQL_IMAGE:-mysql:8.0}
+    container_name: learn-settings-mysql
+    mem_limit: 2g
+    profiles: ["server-settings"]
+    environment:
+      MYSQL_ROOT_PASSWORD: "Learn!Passw0rd"
+    ports:
+      - "13309:3306"
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  mariadb-settings:
+    image: ${MARIADB_IMAGE:-mariadb:11.4}
+    container_name: learn-settings-mariadb
+    mem_limit: 1g
+    profiles: ["server-settings"]
+    environment:
+      MARIADB_ROOT_PASSWORD: "Learn!Passw0rd"
+    ports:
+      - "13310:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
