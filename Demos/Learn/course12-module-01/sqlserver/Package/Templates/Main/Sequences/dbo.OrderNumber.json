@@ -1,0 +1,10 @@
+{
+  "$schema": "../../../.json-schemas/sequences.sqlserver.schema",
+  "Schema": "dbo",
+  "Name": "OrderNumber",
+  "DataType": "bigint",
+  "Start": 1000,
+  "Increment": 1,
+  "Cache": 0,
+  "Cycle": false
+}

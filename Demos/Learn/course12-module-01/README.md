@@ -8,14 +8,15 @@ nothing, forever, while the run reports success. You do not get an error. You ge
 
 This lab makes you watch that happen, then does the same work declaratively.
 
-Everything runs against `declared_m1` on PostgreSQL; Step 5 takes the sequence to MariaDB, the other engine
-with a native `SEQUENCE`.
+Everything runs against `declared_m1` on PostgreSQL; Steps 5 and 6 take the sequence to MariaDB and SQL Server,
+the other two engines with a native `SEQUENCE`.
 
 ## Before you start
 
 - The [sandbox](../docker) is up and the Course 12 databases exist (run [`../course12-setup`](../course12-setup)
   once — it creates `declared_m1`).
-- The CLI is on your PATH: `schemaquench --version` answers **2.8.0 or later**.
+- The CLI is on your PATH: `schemaquench --version` answers **2.8.0 or later**. Step 6 (SQL Server) needs the
+  release after 2.8.0, **2026.12.0**; until it is out, that step runs only on a CLI built from `main`.
 
 ## Step 1: Watch the scripted form lie to you
 
@@ -221,12 +222,88 @@ The edit landed, and the sequence carried on from where it was: `1002`, then cou
 altered the sequence in place and never touched its current value. Deploy once more and the log shows
 `Quenching sequences` with nothing under it.
 
+## Step 6 (SQL Server): the same file, and the one change SQL Server won't make
+
+SQL Server's `SEQUENCE` is scripted the same two ways, with the same two failures: `IF OBJECT_ID(...) IS NULL CREATE
+SEQUENCE` ignores your edits, and a drop-and-create starts the numbers again. Declare it instead:
+
+```json
+{ "Schema": "dbo", "Name": "OrderNumber", "DataType": "bigint", "Start": 1000, "Increment": 1, "Cache": 0, "Cycle": false }
+```
+
+That is `sqlserver/Package/Templates/Main/Sequences/dbo.OrderNumber.json`. `"Cache": 0` is `NO CACHE`, so the numbers
+below come out the same on every run. Deploy it and take two numbers:
+
+```bash
+# from course12-module-01/sqlserver
+schemaquench --ConfigFile:deploy.settings.json      # exit 0
+#       Create sequence dbo.OrderNumber
+```
+
+```bash
+# from course12-module-01
+../lab-sql.sh sqlserver declared_m1 "SELECT NEXT VALUE FOR dbo.OrderNumber; SELECT NEXT VALUE FOR dbo.OrderNumber"
+# → 1000
+# → 1001
+```
+
+Change the increment to `10` and deploy again:
+
+<!-- walk[sqlserver]: python -I "$WALK_TOOLS/jedit.py" "sqlserver/Package/Templates/Main/Sequences/dbo.OrderNumber.json" set Increment 10 -->
+```bash
+# from course12-module-01/sqlserver
+schemaquench --ConfigFile:deploy.settings.json      # exit 0
+#       Altering sequence dbo.OrderNumber
+```
+
+```bash
+# from course12-module-01
+../lab-sql.sh sqlserver declared_m1 "SELECT NEXT VALUE FOR dbo.OrderNumber; SELECT NEXT VALUE FOR dbo.OrderNumber"
+# → 1011
+# → 1021
+```
+
+The numbers differ from MariaDB's, and both engines are right. SQL Server's next value is the last one it handed out,
+`1001`, plus the new increment. Nothing restarted: `ALTER SEQUENCE` changed the step and left the position alone.
+
+Now change something SQL Server can't alter. Declare the sequence as `int`:
+
+<!-- walk[sqlserver]: python -I "$WALK_TOOLS/jedit.py" "sqlserver/Package/Templates/Main/Sequences/dbo.OrderNumber.json" set DataType '"int"' -->
+```bash
+# from course12-module-01/sqlserver
+schemaquench --ConfigFile:deploy.settings.json      # exit 2
+```
+
+```
+Sequence dbo.OrderNumber declares data type int, but is deployed as bigint. SQL Server cannot change a sequence's data type (ALTER SEQUENCE has no AS); changing it means dropping the sequence and every default that uses it. Migrate it with a script, or correct the declared type to match.
+```
+
+`ALTER SEQUENCE` has no `AS` clause. The only way to change the type is to drop the sequence, which takes every
+default that uses it along, so SchemaSmith refuses by name and changes nothing. A changed `Start` is the same kind of
+change, since there's no `START WITH` either, but it doesn't fail the deploy: the deploy reports it and leaves it alone,
+because `Start` only applies when the sequence is created. Put `bigint` back and deploy once more:
+
+<!-- walk[sqlserver]: python -I "$WALK_TOOLS/jedit.py" "sqlserver/Package/Templates/Main/Sequences/dbo.OrderNumber.json" set DataType '"bigint"' -->
+```bash
+# from course12-module-01/sqlserver
+schemaquench --ConfigFile:deploy.settings.json      # exit 0
+```
+
+`Quenching sequences` has nothing under it. The failed deploy changed nothing, and the numbers carry on:
+
+```bash
+# from course12-module-01
+../lab-sql.sh sqlserver declared_m1 "SELECT NEXT VALUE FOR dbo.OrderNumber"
+# → 1031
+```
+
 ## Cleanup
 
 ```bash
 # from course12-module-01
 ../lab-sql.sh postgres declared_m1 "DROP TABLE IF EXISTS public.customer_order CASCADE; DROP DOMAIN IF EXISTS public.email_address CASCADE; DROP TYPE IF EXISTS public.order_status CASCADE; DROP SEQUENCE IF EXISTS public.order_number CASCADE"
 ../lab-sql.sh mariadb declared_m1 "DROP SEQUENCE IF EXISTS order_number"
+../lab-sql.sh sqlserver declared_m1 "DROP SEQUENCE IF EXISTS dbo.OrderNumber"
 ```
 
 ## The principle
