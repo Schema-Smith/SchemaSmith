@@ -4,7 +4,7 @@ Goal: see exactly what SchemaQuench does to a production database someone change
 does it for you. Friday night a DBA fixes an incident directly in prod. Monday the next release ships. In between,
 the database and the package disagree, and the deploy is going to settle the argument. This lab has you read that
 argument in a **WhatIf** first, sort the hotfix into what to keep and what to let go, bring the keepers into the
-package, and finish with a scheduled WhatIf that tells you when it happens again.
+package, and finish with a scheduled drift check that tells you when it happens again.
 
 The release is the continuous `OrdersService` spine, the same `v1` package Module 3 rolled back to: `Customer` with
 `LoyaltyTier` and the `IX_Customer_Email` index, `OrderHeader`, the `FK_OrderHeader_Customer` foreign key, and the
@@ -34,7 +34,8 @@ folder; every SQL command runs from the lab folder through `../lab-sql.sh`.
 
 - The CLI is reachable. The commands below assume `schemaquench` is on your PATH (`schemaquench --version` reports
   `SchemaQuench - Version: 2.8.0.0` or later). If it isn't, set `SCHEMAQUENCH` to the full path to the executable and
-  substitute `$SCHEMAQUENCH` for `schemaquench`.
+  substitute `$SCHEMAQUENCH` for `schemaquench`. Step 6 needs the release after 2.8.0, **2026.12.0**; until it is out,
+  that step runs only on a CLI built from `main`.
 
 ## Step 1 — Ship the release, and give prod some data
 
@@ -107,9 +108,9 @@ CREATE NONCLUSTERED INDEX [IX_Customer_Email] ON [dbo].[Customer] ([Email]) WITH
 **PostgreSQL:**
 
 ```
-RAISE NOTICE '  Column public.Customer.Phone no longer in product';
+RAISE NOTICE '  Column %.%.% no longer in product', 'public', 'Customer', 'Phone';
 ALTER TABLE "public"."Customer" DROP COLUMN IF EXISTS "Phone" CASCADE;
-RAISE NOTICE '  Add missing Index public.Customer.ix_customer_email';
+RAISE NOTICE '  Add missing %.%.%', 'Index public', 'Customer', 'ix_customer_email';
 CREATE INDEX "ix_customer_email" ON "public"."Customer" USING btree ("Email") ;
 ```
 
@@ -119,6 +120,17 @@ CREATE INDEX "ix_customer_email" ON "public"."Customer" USING btree ("Email") ;
 Drop column: ALTER TABLE `ordersservice_prod`.`Customer` DROP COLUMN `Phone`
 CREATE INDEX `IX_Customer_Email` ON `ordersservice_prod`.`Customer` (Email)
 ```
+
+From 2026.12.0 the preview also flags the drop by name, because it removes data:
+
+```
+Destructive change: column dbo.Customer.Phone dropped (about 2 rows). Name it in AcceptDestructive to record it as intended.
+```
+
+That's SQL Server; MySQL and MariaDB name it `ordersservice_prod.Customer.Phone`. The row count is the catalog's
+estimate, not a count of the table. PostgreSQL leaves it out until the table has been analyzed, because a table that
+has never been analyzed has no estimate. Under the default policy (`warn`) this is a warning and the deploy would go
+ahead. `Target:DestructiveChangePolicy: fail` would refuse it unless `Target:AcceptDestructive` names the column.
 
 Three hotfixes, three different fates:
 
@@ -227,29 +239,26 @@ and MariaDB. The callback number survived:
 
 Customer 1 still has `+1 555 0100`; customer 2 has none.
 
-## Step 6 — The drift report: a WhatIf on a schedule
+## Step 6 — The drift check: `--Drift` on a schedule
 
 Prod and the package agree again. The way to keep it that way is to ask the Step 3 question on a schedule, not only on
-deploy day. A WhatIf with `--report:` writes the deployment summary where you can read it. Run it with index
-enforcement on, so a stray index counts as drift too:
+deploy day. `--Drift` asks it as a yes-or-no a scheduler can act on. It runs the deploy's own decisions as a preview,
+changes nothing, and exits `0` when a deploy would change nothing and `5` when it would. Run it with index enforcement
+on, so a stray index counts too:
 
 ```bash
 # from course3-module-06/<engine>
 SmithySettings_ScriptTokens__TargetDb=ordersservice_prod \
-SmithySettings_WhatIfONLY=true \
 SmithySettings_DropUnknownIndexes=true \
-  schemaquench --ConfigFile:./base.settings.json --report:./drift-report
-cat drift-report.md
+SmithySettings_KindleTheForge=false \
+  schemaquench --ConfigFile:./base.settings.json --Drift
+# exit 0
 ```
 
-Read **Object Changes**. A clean database reads all zeroes:
-
-```
-## Object Changes
-- Created: tables=0, columns=0, indexes=0, constraints=0, foreignKeys=0, procedures=0, views=0, functions=0
-- Modified: tables=0, columns=0
-- Dropped: tables=0, columns=0, indexes=0, constraints=0, foreignKeys=0
-```
+The last line says `No drift on 1 target(s)`. `KindleTheForge: false` makes the check read with the SchemaSmith
+helpers Step 5's deploy already installed, after checking they're this build's, so it writes nothing to prod. With
+kindling on, SQL Server and PostgreSQL kindle inside a transaction that's always rolled back, and MySQL and MariaDB
+need a helper database of their own (`Target:DriftHelperDatabase`), since their DDL commits as it runs.
 
 Now let it drift again. Somebody tunes another query by hand:
 
@@ -261,28 +270,37 @@ Now let it drift again. Somebody tunes another query by hand:
 ../lab-sql.sh mariadb ordersservice_prod "CREATE INDEX IX_OrderHeader_TotalAmount ON OrderHeader(TotalAmount)"
 ```
 
-Run the drift report again (the same command, from your engine folder):
+Run the drift check again (the same command, from your engine folder):
 
 ```bash
 # from course3-module-06/<engine>
 SmithySettings_ScriptTokens__TargetDb=ordersservice_prod \
-SmithySettings_WhatIfONLY=true \
 SmithySettings_DropUnknownIndexes=true \
-  schemaquench --ConfigFile:./base.settings.json --report:./drift-report
-cat drift-report.md
+SmithySettings_KindleTheForge=false \
+  schemaquench --ConfigFile:./base.settings.json --Drift
+# exit 5
 ```
 
-`Dropped` now reads `indexes=1`, and `drift-report.json` names it in `objectChanges.details` with the action
-`wouldDrop`. That non-zero count is your alert: a job that runs this nightly and fails on any non-zero count catches the
-next Friday before the next Monday.
+Exit `5`, `Drift found on 1 of 1 target(s)`, and above it the statement Monday's deploy would run to drop the index.
+That exit code is your alert: a job that runs this nightly and fails on `5` catches the next Friday before the next
+Monday. `2` means a target couldn't be checked, which is worth a page too.
 
-<!-- TRAINING-RELEASE-PIN #607: the note below describes a summary that does not count a column dropped by absence. When a release includes the #607 fix: re-run Step 3 with --report, quote the column count it shows, and replace the note with the summary reading for the column drop. -->
+Not every difference deserves a page at 3 a.m. `--DriftFailOn:` narrows what counts, by action (`create`, `modify`,
+`drop`) and by object type. Removals are the ones that lose things, so gate on those:
 
-> **One gap to know about.** The summary does not yet count a **column** a deploy would drop because the package does
-> not declare it ([#607](https://github.com/Schema-Smith/SchemaSmith/issues/607)). PostgreSQL, MySQL and MariaDB list it
-> in `drift-report.json` under `objectChanges.details` as `wouldDrop`; SQL Server does not list it there yet. Until that
-> ships, have the job also search the run's log for the drop line (`Dropping columns from` on SQL Server, `no longer in
-> product` on PostgreSQL, `Drop column:` on MySQL and MariaDB), because that is the drift that loses data.
+```bash
+# from course3-module-06/<engine>
+SmithySettings_ScriptTokens__TargetDb=ordersservice_prod \
+SmithySettings_DropUnknownIndexes=true \
+SmithySettings_KindleTheForge=false \
+  schemaquench --ConfigFile:./base.settings.json --Drift --DriftFailOn:drop
+# exit 5
+```
+
+Still `5`. The next deploy would drop that index, and a drop is exactly what this gate watches for. A column somebody
+added by hand counts the same way, and that one takes its data with it. Ask only about creates, `--DriftFailOn:create`,
+and the same prod exits `0`. The deployment summary (`--report:`) has a `drift` section with the verdict per target and
+every change it counted.
 
 ## Start over
 
@@ -296,4 +314,4 @@ A declarative deploy does not detect drift and then ask you what to do. It **con
 package says. That is what makes drift survivable: whatever happened on Friday, Monday's deploy puts prod back on the
 record. It is also why you read the preview first. Drift you want to keep has to be written into the package, or the
 deploy will faithfully undo it, and for a column that means its data. Preview, decide, declare the keepers, ship, and
-let a scheduled WhatIf tell you the next time somebody fixes prod by hand.
+let a scheduled drift check tell you the next time somebody fixes prod by hand.
