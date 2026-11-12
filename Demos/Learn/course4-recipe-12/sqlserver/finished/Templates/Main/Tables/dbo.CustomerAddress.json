@@ -1,0 +1,30 @@
+{
+  "$schema": "../../../.json-schemas/tables.sqlserver.schema",
+  "Schema": "dbo",
+  "Name": "CustomerAddress",
+  "Columns": [
+    {
+      "Name": "CustomerId",
+      "DataType": "INT",
+      "Nullable": false
+    },
+    {
+      "Name": "Street",
+      "DataType": "NVARCHAR(200)",
+      "Nullable": true
+    },
+    {
+      "Name": "City",
+      "DataType": "NVARCHAR(100)",
+      "Nullable": true
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "PK_CustomerAddress",
+      "PrimaryKey": true,
+      "Clustered": true,
+      "IndexColumns": "CustomerId"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "$schema": "../../.json-schemas/templates.mariadb.schema",
+  "Name": "Main",
+  "DatabaseIdentificationScript": "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'cookbook\\_r12\\_t%'",
+  "ScriptFolders": [
+    {
+      "FolderPath": "Customer View",
+      "QuenchSlot": "AfterTablesObjects",
+      "ObjectType": "Views",
+      "ShouldApplyExpression": "NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'Customer' AND table_type = 'BASE TABLE')"
+    }
+  ]
+}

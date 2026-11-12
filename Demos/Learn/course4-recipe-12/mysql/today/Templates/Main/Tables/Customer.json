@@ -1,0 +1,38 @@
+{
+  "$schema": "../../../.json-schemas/tables.mysql.schema",
+  "Name": "`Customer`",
+  "Columns": [
+    {
+      "Name": "`CustomerId`",
+      "DataType": "int",
+      "Nullable": false
+    },
+    {
+      "Name": "`Name`",
+      "DataType": "varchar(100)",
+      "Nullable": false
+    },
+    {
+      "Name": "`Email`",
+      "DataType": "varchar(200)",
+      "Nullable": true
+    },
+    {
+      "Name": "`Street`",
+      "DataType": "varchar(200)",
+      "Nullable": true
+    },
+    {
+      "Name": "`City`",
+      "DataType": "varchar(100)",
+      "Nullable": true
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "PRIMARY",
+      "PrimaryKey": true,
+      "IndexColumns": "`CustomerId`"
+    }
+  ]
+}

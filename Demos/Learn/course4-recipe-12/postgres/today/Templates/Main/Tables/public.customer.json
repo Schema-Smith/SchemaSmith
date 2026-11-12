@@ -1,0 +1,39 @@
+{
+  "$schema": "../../../.json-schemas/tables.postgresql.schema",
+  "Schema": "public",
+  "Name": "customer",
+  "Columns": [
+    {
+      "Name": "customerid",
+      "DataType": "integer",
+      "Nullable": false
+    },
+    {
+      "Name": "name",
+      "DataType": "varchar(100)",
+      "Nullable": false
+    },
+    {
+      "Name": "email",
+      "DataType": "varchar(200)",
+      "Nullable": true
+    },
+    {
+      "Name": "street",
+      "DataType": "varchar(200)",
+      "Nullable": true
+    },
+    {
+      "Name": "city",
+      "DataType": "varchar(100)",
+      "Nullable": true
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "pk_customer",
+      "PrimaryKey": true,
+      "IndexColumns": "customerid"
+    }
+  ]
+}

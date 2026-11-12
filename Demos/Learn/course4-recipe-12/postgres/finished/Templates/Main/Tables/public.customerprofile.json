@@ -1,0 +1,29 @@
+{
+  "$schema": "../../../.json-schemas/tables.postgresql.schema",
+  "Schema": "public",
+  "Name": "customerprofile",
+  "Columns": [
+    {
+      "Name": "customerid",
+      "DataType": "integer",
+      "Nullable": false
+    },
+    {
+      "Name": "name",
+      "DataType": "varchar(100)",
+      "Nullable": false
+    },
+    {
+      "Name": "email",
+      "DataType": "varchar(200)",
+      "Nullable": true
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "pk_customerprofile",
+      "PrimaryKey": true,
+      "IndexColumns": "customerid"
+    }
+  ]
+}

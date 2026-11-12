@@ -1,0 +1,28 @@
+{
+  "$schema": "../../../.json-schemas/tables.mariadb.schema",
+  "Name": "`CustomerAddress`",
+  "Columns": [
+    {
+      "Name": "`CustomerId`",
+      "DataType": "int",
+      "Nullable": false
+    },
+    {
+      "Name": "`Street`",
+      "DataType": "varchar(200)",
+      "Nullable": true
+    },
+    {
+      "Name": "`City`",
+      "DataType": "varchar(100)",
+      "Nullable": true
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "PRIMARY",
+      "PrimaryKey": true,
+      "IndexColumns": "`CustomerId`"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "../../.json-schemas/templates.sqlserver.schema",
+  "Name": "Main",
+  "DatabaseIdentificationScript": "SELECT name FROM sys.databases WHERE name LIKE 'cookbook_r12_t%'",
+  "ScriptFolders": [
+    {
+      "FolderPath": "Convert Customer",
+      "QuenchSlot": "Before",
+      "ShouldApplyExpression": "EXISTS (SELECT 1 FROM sys.tables WHERE name = 'Customer' AND schema_id = SCHEMA_ID('dbo'))"
+    },
+    {
+      "FolderPath": "Customer View",
+      "QuenchSlot": "AfterTablesObjects",
+      "ObjectType": "Views",
+      "ShouldApplyExpression": "NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'Customer' AND schema_id = SCHEMA_ID('dbo'))"
+    }
+  ]
+}

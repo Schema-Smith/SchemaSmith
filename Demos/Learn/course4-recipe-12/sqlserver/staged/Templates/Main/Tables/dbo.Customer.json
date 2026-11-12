@@ -1,0 +1,41 @@
+{
+  "$schema": "../../../.json-schemas/tables.sqlserver.schema",
+  "Schema": "dbo",
+  "Name": "Customer",
+  "ShouldApplyExpression": "EXISTS (SELECT 1 FROM sys.tables WHERE name = 'Customer' AND schema_id = SCHEMA_ID('dbo'))",
+  "Columns": [
+    {
+      "Name": "CustomerId",
+      "DataType": "INT",
+      "Nullable": false
+    },
+    {
+      "Name": "Name",
+      "DataType": "NVARCHAR(100)",
+      "Nullable": false
+    },
+    {
+      "Name": "Email",
+      "DataType": "NVARCHAR(200)",
+      "Nullable": true
+    },
+    {
+      "Name": "Street",
+      "DataType": "NVARCHAR(200)",
+      "Nullable": true
+    },
+    {
+      "Name": "City",
+      "DataType": "NVARCHAR(100)",
+      "Nullable": true
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "PK_Customer",
+      "PrimaryKey": true,
+      "Clustered": true,
+      "IndexColumns": "CustomerId"
+    }
+  ]
+}
