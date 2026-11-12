@@ -51,7 +51,8 @@ Environment-variable mapping follows the standard convention: prefix `SmithySett
   ```
 
   It creates the twelve `ordersservice_{dev,staging,prod}` databases and reports `PASS` for each.
-- The CLI is on your PATH (`schemaquench --version` reports `SchemaQuench - Version: 2.7.0.0` or later).
+- The CLI is on your PATH (`schemaquench --version` reports `SchemaQuench - Version: 2.7.0.0` or later; "Logs a
+  machine can read" needs **2026.12.0**).
 
 ## Run the pipeline
 
@@ -138,6 +139,33 @@ starter package doesn't declare it), Step 2's WhatIf shows it would be re-added,
 back. The final state is identical: index present on staging and prod. Every quench converges to the
 declared state and stops — that idempotence is exactly what makes promoting the *same* artifact across
 environments safe.
+
+## Logs a machine can read
+
+A pipeline's log usually ends up in a log platform, and plain text there means someone writes parse rules. From
+2026.12.0 every tool can write JSON instead (until that release is out, this step runs only on a CLI built from
+`main`). Run the prod deploy once more, a no-op by now, with one more variable:
+
+```bash
+# from course3-module-02/solution/<engine>
+SmithySettings_SchemaPackagePath=./Package \
+SmithySettings_ScriptTokens__TargetDb=ordersservice_prod \
+SmithySettings_LogFormat=json \
+  schemaquench --ConfigFile:./base.settings.json --LogPath:"$PWD/logs"
+# exit 0
+```
+
+Every line on the console, and every line in `logs/SchemaQuench - Progress.log`, is now one JSON object. A line about
+a target carries the target as fields, not as a `[server].[database]` prefix:
+
+```
+{"timestamp":"2026-11-12T12:22:18.704Z","level":"info","message":"Begin Quench","tool":"SchemaQuench","runId":"fca2f630-1760-432b-9ec5-bca77233d8c9","logger":"progress","server":"localhost","database":"ordersservice_prod","template":"Main"}
+```
+
+That's PostgreSQL; your timestamps and `runId` will differ. `level` is what an alert filters on, and `runId` is the same
+value as `run.id` in `logs/SchemaQuench - Summary.json`, so a log search and the summary point at the same run. In a
+real pipeline you'd set `"LogFormat": "json"` once in the settings file. The default, `text`, is what every other step
+here prints.
 
 ## The principle
 
