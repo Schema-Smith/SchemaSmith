@@ -1,0 +1,16 @@
+{
+  "Target": {
+    "Server": "localhost,11433",
+    "User": "sa",
+    "Password": "Learn!Passw0rd",
+    "ConnectionProperties": {
+      "TrustServerCertificate": "True"
+    },
+    "LockTimeoutSeconds": 3,
+    "ContentionRetryAttempts": 1
+  },
+  "WhatIfONLY": false,
+  "SchemaPackagePath": "./change",
+  "KindleTheForge": true,
+  "OnlineApply": "Off"
+}

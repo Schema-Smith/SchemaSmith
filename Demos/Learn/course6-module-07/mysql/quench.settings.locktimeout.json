@@ -1,0 +1,15 @@
+{
+  "Target": {
+    "Server": "localhost",
+    "Port": "13306",
+    "User": "root",
+    "Password": "Learn!Passw0rd",
+    "ConnectionProperties": {},
+    "LockTimeoutSeconds": 3,
+    "ContentionRetryAttempts": 1
+  },
+  "WhatIfONLY": false,
+  "SchemaPackagePath": "./change",
+  "KindleTheForge": true,
+  "OnlineApply": "Off"
+}

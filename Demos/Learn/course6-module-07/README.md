@@ -5,15 +5,16 @@ application waits as long as the change does. `OnlineApply` asks each engine for
 the setting, what each engine actually does under `Prefer` and records in the summary, what `Require` refuses and why,
 the per-table override, and SQL Server's edition limit.
 
-A real stall needs millions of rows and a second session, so the walked steps prove the **form** each change took, not
-a timed lock. There's an optional two-terminal aside at the end if you want to watch one.
+A real stall needs millions of rows and a second session, so Steps 2 to 6 prove the **form** each change took, not a
+timed lock. Step 7 turns it around: another session holds the lock, and the deploy is the one that waits.
 
 All four engines, each in its own folder, everything against `online_m7`.
 
 ## Before you start
 
 - The [sandbox](../docker) is up. Step 6 also needs the `edition-tier` profile's SQL Server Express (`localhost,11435`).
-- The CLI is on your PATH: `schemaquench --version` answers **2.8.0 or later**.
+- The CLI is on your PATH: `schemaquench --version` answers **2.8.0 or later**. Step 7 needs the release after 2.8.0,
+  **2026.12.0**; until it is out, that step runs only on a CLI built from `main`.
 
 The packages: `baseline/` is an `Orders` table and an `OrderStatus` lookup. `change/` adds a `Channel` column declared
 between `CustomerId` and `Status`, widens `Status`, widens `OrderStatus.Label`, adds `IX_Orders_Customer`, and on SQL
@@ -343,6 +344,67 @@ schemaquench --ConfigFile:quench.settings.express-prefer.json        # exit 0
 Only `[dbo].[Orders]` is named: `OrderStatus` opted out in Step 5. Under `Prefer` the same package deploys, and every
 change on `Orders` is recorded `unavailable`, with the reason.
 
+## Step 7: When the deploy is the one waiting
+
+`OnlineApply` keeps the deploy from blocking the application. The opposite problem is a session that holds a lock on
+the table the deploy needs: a long report, a forgotten open transaction. By default the deploy waits as long as it
+takes. Three settings bound that wait:
+
+```json
+"Target": {
+  "LockTimeoutSeconds": 3,
+  "ContentionRetryAttempts": 1
+}
+```
+
+`LockTimeoutSeconds` is how long one statement waits for a lock: SQL Server `LOCK_TIMEOUT`, PostgreSQL `lock_timeout`,
+MySQL and MariaDB `lock_wait_timeout` and `innodb_lock_wait_timeout`. `ContentionRetryAttempts` is how many times a
+step is tried in all after a lock timeout or a deadlock. The default is 20, so a deploy normally rides out a short
+lock without failing. (`CommandTimeoutSeconds`, the third, bounds how long one command runs.) Here it's one attempt,
+so the timeout shows. Each engine folder has a `quench.settings.locktimeout.json`: the `Off` file plus those two lines.
+
+Add an index on `Status` to each `change` package:
+
+<!-- walk[sqlserver]: python -I "$WALK_TOOLS/jedit.py" "sqlserver/change/Templates/Main/Tables/dbo.Orders.json" append Indexes '{"Name": "[IX_Orders_Status]", "IndexColumns": "[Status]"}' -->
+<!-- walk[postgres]: python -I "$WALK_TOOLS/jedit.py" "postgres/change/Templates/Main/Tables/public.orders.json" append Indexes '{"Name": "ix_orders_status", "IndexColumns": "status"}' -->
+<!-- walk[mysql]: python -I "$WALK_TOOLS/jedit.py" "mysql/change/Templates/Main/Tables/Orders.json" append Indexes '{"Name": "IX_Orders_Status", "IndexColumns": "`Status`"}' -->
+<!-- walk[mariadb]: python -I "$WALK_TOOLS/jedit.py" "mariadb/change/Templates/Main/Tables/Orders.json" append Indexes '{"Name": "IX_Orders_Status", "IndexColumns": "`Status`"}' -->
+```json
+{ "Name": "[IX_Orders_Status]", "IndexColumns": "[Status]" }
+```
+
+(`ix_orders_status` on `status` in PostgreSQL; `` `Status` `` with backticks on MySQL and MariaDB.) Now play the other
+session. [`hold-lock.sh`](hold-lock.sh) opens a transaction that updates one row of `Orders` and keeps it open for the
+seconds you give it, in the background. Hold a lock for 30 seconds on each engine and deploy while it's held:
+
+```bash
+# from course6-module-07
+for e in sqlserver postgres mysql mariadb; do ./hold-lock.sh $e 30; (cd $e && schemaquench --ConfigFile:quench.settings.locktimeout.json); done
+# exit 2, each
+```
+
+Each deploy stops after about seven seconds, names the setting it hit, and says what to do:
+
+```
+[localhost,11433].[online_m7] gave up waiting for a lock after 3 s (Target:LockTimeoutSeconds) in step IndexesAndConstraints, after 1 attempt. Another session holds a lock on the object being changed; re-run with --ResumeQuench when it is free.
+```
+
+The engine's own error follows it (`Msg 1222` on SQL Server, `55P03` on PostgreSQL, `Lock wait timeout exceeded` on
+MySQL and MariaDB). The deployment summary records it twice over: `failures[].kind` is `lockTimeout`, and `lockWaits`
+lists the target, the step, the attempts and how long it waited. Give the locks time to go, then do what the message
+says:
+
+```bash
+# from course6-module-07
+sleep 30
+for e in sqlserver postgres mysql mariadb; do (cd $e && schemaquench --ConfigFile:quench.settings.locktimeout.json --ResumeQuench); done
+# exit 0, each
+```
+
+The resume skips the steps the failed run finished and builds the index. Raise `ContentionRetryAttempts` back toward
+its default and the same deploy rides out the lock by retrying until the other session lets go. Each wait it rode out is
+still listed in `lockWaits`, with `succeeded`.
+
 ## Optional: watch a lock (not walked)
 
 Two terminals, SQL Server. In the first, hold a lock on `Orders`:
@@ -361,6 +423,8 @@ In the second, deploy a new index under `Off` and watch it wait until you `COMMI
   statement, with earlier changes kept. MariaDB can do online what MySQL can't.
 - A change no engine can do online runs as written and says `not covered by OnlineApply`.
 - A table can opt out, and SQL Server's edition decides what `Prefer` can do.
+- `LockTimeoutSeconds` and `ContentionRetryAttempts` bound how long a deploy waits on someone else's lock. When it
+  gives up, it names the setting, and `--ResumeQuench` finishes the job once the lock is gone.
 
 ## Clean up
 
