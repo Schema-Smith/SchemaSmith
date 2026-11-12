@@ -263,8 +263,11 @@ cat Captured/ServerSettings.json
 cat Captured/Templates/Main/DatabaseSettings.json
 ```
 
-The capture holds only what differs from the engine's defaults, which on this server is what the earlier steps
-changed, and nothing that names the machine itself, like paths, ports and locale. Commit it, review it like any other
+The capture holds only what differs from the engine's defaults, and nothing that names the machine itself, like
+paths, ports and locale. On SQL Server and PostgreSQL that's exactly what the earlier steps changed. The MySQL and
+MariaDB images also set a few variables in their option files, so those come along too: `skip_name_resolve` on
+both, plus `host_cache_size` and `expire_logs_days` on MariaDB. That's the point of capturing: it records what the
+server actually runs with, including what nobody remembers setting. Commit it, review it like any other
 change, and the next capture from the reference server shows every setting that moved, as a diff.
 
 ## Step 8 (SQL Server): the server's own objects
