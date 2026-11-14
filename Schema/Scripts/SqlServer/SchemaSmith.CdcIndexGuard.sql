@@ -14,7 +14,9 @@ IF OBJECT_ID('SchemaSmith.CdcIndexGuard', 'P') IS NOT NULL DROP PROCEDURE Schema
 GO
 CREATE PROCEDURE SchemaSmith.CdcIndexGuard
     @DropIndexesRemovedFromProduct BIT,
-    @DropUnknownIndexes BIT
+    @DropUnknownIndexes BIT,
+    -- An index this product owns is not unknown (it is DropIndexesRemovedFromProduct's).
+    @ProductName NVARCHAR(50) = NULL
 AS
 BEGIN
   SET NOCOUNT ON
@@ -40,6 +42,8 @@ BEGIN
                    SELECT ei.[xSchema], ei.[xTableName], ei.[xIndexName], 'dropped'
                      FROM #ExistingIndexes ei WITH (NOLOCK)
                     WHERE @DropUnknownIndexes = 1
+                      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+                      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
                       AND NOT EXISTS (SELECT 1 FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
                       AND NOT EXISTS (SELECT 1 FROM #IndexRenames rn WITH (NOLOCK) WHERE rn.[Schema] = ei.[xSchema] AND rn.[TableName] = ei.[xTableName] AND rn.[OldName] = ei.[xIndexName])
                    UNION

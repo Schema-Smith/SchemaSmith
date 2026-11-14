@@ -1808,7 +1808,7 @@ BEGIN TRY
   -- Every index rename and drop this run will make is known from here on, and none has run yet.
   IF EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND is_cdc_enabled = 1)
     IF EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) JOIN sys.tables st ON st.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) WHERE st.is_tracked_by_cdc = 1)
-      EXEC SchemaSmith.CdcIndexGuard @DropIndexesRemovedFromProduct = @DropIndexesRemovedFromProduct, @DropUnknownIndexes = @DropUnknownIndexes
+      EXEC SchemaSmith.CdcIndexGuard @DropIndexesRemovedFromProduct = @DropIndexesRemovedFromProduct, @DropUnknownIndexes = @DropUnknownIndexes, @ProductName = @ProductName
   
   RAISERROR('Handle Renamed Indexes And Unique Constraints', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Renaming ' + REPLACE(REPLACE([OldName], '''', ''''''), '%', '%%') + ' to ' + REPLACE(REPLACE([NewName], '''', ''''''), '%', '%%') + ' ON ' + REPLACE(REPLACE(ir.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ir.[TableName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
@@ -1996,7 +1996,8 @@ BEGIN TRY
         SELECT [ObjType] = CASE WHEN ei.[IsConstraint] = 1 THEN 'constraint' ELSE 'index' END,
                [ObjName] = ei.[xSchema] + '.' + ei.[xTableName] + '.' + ei.[xIndexName]
           FROM #ExistingIndexes ei WITH (NOLOCK)
-          WHERE NOT EXISTS (SELECT * FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
+          WHERE NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
+            AND NOT EXISTS (SELECT * FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
             -- Not an index that was just RENAMED: it is still in the pre-rename snapshot under its old name,
             -- and without this the deploy logged dropping it (or listed it as a suppressed drop) after renaming it.
             AND NOT EXISTS (SELECT * FROM #IndexRenames rn WITH (NOLOCK) WHERE rn.[Schema] = ei.[xSchema] AND rn.[TableName] = ei.[xTableName] AND rn.[OldName] = ei.[xIndexName])
@@ -2005,7 +2006,8 @@ BEGIN TRY
         SELECT [ObjType] = 'index',
                [ObjName] = ei.[xSchema] + '.' + ei.[xTableName] + '.' + ei.[xIndexName]
           FROM #ExistingXmlIndexes ei WITH (NOLOCK)
-          WHERE NOT EXISTS (SELECT * FROM #XmlIndexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
+          WHERE NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
+            AND NOT EXISTS (SELECT * FROM #XmlIndexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
             -- Not an index that was just RENAMED: it is still in the pre-rename snapshot under its old name,
             -- and without this the deploy logged dropping it (or listed it as a suppressed drop) after renaming it.
             AND NOT EXISTS (SELECT * FROM #XmlIndexRenames rn WITH (NOLOCK) WHERE rn.[Schema] = ei.[xSchema] AND rn.[TableName] = ei.[xTableName] AND rn.[OldName] = ei.[xIndexName])
@@ -2014,13 +2016,15 @@ BEGIN TRY
         SELECT [ObjType] = 'index',
                [ObjName] = ei.[xSchema] + '.' + ei.[xTableName] + '.' + ei.[xIndexName]
           FROM #ExistingSpatialIndexes ei WITH (NOLOCK)
-          WHERE NOT EXISTS (SELECT * FROM #SpatialIndexes s WITH (NOLOCK) WHERE s.[Schema] = ei.[xSchema] AND s.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(s.[IndexName]) = ei.[xIndexName])
+          WHERE NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
+            AND NOT EXISTS (SELECT * FROM #SpatialIndexes s WITH (NOLOCK) WHERE s.[Schema] = ei.[xSchema] AND s.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(s.[IndexName]) = ei.[xIndexName])
         UNION
         -- Arm (e): unknown JSON indexes, the same as (c).
         SELECT [ObjType] = 'index',
                [ObjName] = ei.[xSchema] + '.' + ei.[xTableName] + '.' + ei.[xIndexName]
           FROM #ExistingJsonIndexes ei WITH (NOLOCK)
-          WHERE NOT EXISTS (SELECT * FROM #JsonIndexes j WITH (NOLOCK) WHERE j.[Schema] = ei.[xSchema] AND j.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(j.[IndexName]) = ei.[xIndexName])
+          WHERE NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
+            AND NOT EXISTS (SELECT * FROM #JsonIndexes j WITH (NOLOCK) WHERE j.[Schema] = ei.[xSchema] AND j.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(j.[IndexName]) = ei.[xIndexName])
       ) x
       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
     IF @v_SQL IS NOT NULL EXEC(@v_SQL)
@@ -2045,6 +2049,8 @@ BEGIN TRY
   SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint], [IsUnique], [IsClustered]
     FROM #ExistingIndexes ei WITH (NOLOCK)
     WHERE @DropUnknownIndexes = 1
+      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
       AND NOT EXISTS (SELECT * FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
       -- Not an index that was just RENAMED: it is still in the pre-rename snapshot under its old name,
       -- and without this the deploy logged dropping it (or listed it as a suppressed drop) after renaming it.
@@ -2056,6 +2062,8 @@ BEGIN TRY
   SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
     FROM #ExistingXmlIndexes ei WITH (NOLOCK)
     WHERE @DropUnknownIndexes = 1
+      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
       AND NOT EXISTS (SELECT * FROM #XmlIndexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
       -- Not an index that was just RENAMED: it is still in the pre-rename snapshot under its old name,
       -- and without this the deploy logged dropping it (or listed it as a suppressed drop) after renaming it.
@@ -2067,6 +2075,8 @@ BEGIN TRY
   SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
     FROM #ExistingSpatialIndexes ei WITH (NOLOCK)
     WHERE @DropUnknownIndexes = 1
+      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
       AND NOT EXISTS (SELECT * FROM #SpatialIndexes s WITH (NOLOCK) WHERE s.[Schema] = ei.[xSchema] AND s.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(s.[IndexName]) = ei.[xIndexName])
   UNION
   SELECT [Schema], [TableName], SchemaSmith.fn_StripBracketWrapping([IndexName]), [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
@@ -2076,6 +2086,8 @@ BEGIN TRY
   SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
     FROM #ExistingJsonIndexes ei WITH (NOLOCK)
     WHERE @DropUnknownIndexes = 1
+      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
       AND NOT EXISTS (SELECT * FROM #JsonIndexes j WITH (NOLOCK) WHERE j.[Schema] = ei.[xSchema] AND j.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(j.[IndexName]) = ei.[xIndexName])
   UNION
   SELECT [Schema], [TableName], SchemaSmith.fn_StripBracketWrapping([IndexName]), [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0

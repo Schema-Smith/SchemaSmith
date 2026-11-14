@@ -302,6 +302,7 @@ BEGIN
                           WHERE rn."TableSchema" = ei."TableSchema" AND rn."TableName" = ei."TableName"
                             AND rn."OldName" = ei."IndexName")
           AND ((p_DropUnknownIndexes 
+           AND NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ProductOwnership" tp WHERE tp."ProductName" = p_ProductName AND tp."IndexName" = ei."IndexName" AND tp."Schema" = ei."TableSchema" AND tp."TableName" = ei."TableName") -- An index this product owns is DropIndexesRemovedFromProduct's, under the table's own setting
            AND NOT EXISTS (SELECT 1 -- Unknown Index
                              FROM temp_indexes i
                              WHERE i."TableSchema" = ei."TableSchema"
@@ -387,11 +388,12 @@ BEGIN
           WHERE NOT EXISTS (SELECT 1 FROM temp_index_renames rn
                           WHERE rn."TableSchema" = ei."TableSchema" AND rn."TableName" = ei."TableName"
                             AND rn."OldName" = ei."IndexName")
-            AND (NOT EXISTS (SELECT 1 -- Unknown Index (minus the p_DropUnknownIndexes gate)
+            AND ((NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ProductOwnership" tp WHERE tp."ProductName" = p_ProductName AND tp."IndexName" = ei."IndexName" AND tp."Schema" = ei."TableSchema" AND tp."TableName" = ei."TableName") -- An index this product owns is DropIndexesRemovedFromProduct's, under the table's own setting
+                  AND NOT EXISTS (SELECT 1 -- Unknown Index (minus the p_DropUnknownIndexes gate)
                               FROM temp_indexes i
                               WHERE i."TableSchema" = ei."TableSchema"
                                 AND i."TableName" = ei."TableName"
-                                AND i."Name" = ei."IndexName")
+                                AND i."Name" = ei."IndexName"))
              OR (COALESCE((SELECT tt."DropIndexesRemovedFromProduct" FROM temp_tables tt WHERE tt."Schema" = ei."TableSchema" AND tt."Name" = ei."TableName"), TRUE) -- Index Removed from Product (minus the p_DropIndexesRemovedFromProduct gate; per-table opt-out kept)
                  AND EXISTS (SELECT 1
                                FROM "SchemaSmith"."ProductOwnership" tp

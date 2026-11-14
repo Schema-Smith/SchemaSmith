@@ -31,6 +31,51 @@ public class TableQuench_DropIndexesTests : BaseTableQuenchTests
         conn.Close();
     }
 
+    // DropUnknownIndexes is for indexes SchemaSmith never created. An index the product created and then removed is the
+    // DropIndexesRemovedFromProduct path's, and a table that turns that off keeps it: the unknown pass dropped it anyway.
+    [Test]
+    public void DropUnknownIndexes_LeavesAnOwnedIndexToTheTablesFlag_AndStillDropsAHandMadeOne()
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mainDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        bool Exists(string index)
+        {
+            cmd.CommandText = $"SELECT COUNT(*) FROM sys.indexes WHERE [name] = '{index}' AND [object_id] = OBJECT_ID('dbo.IdxOwnedUnknown')";
+            return (int)cmd.ExecuteScalar()! > 0;
+        }
+        try
+        {
+            RunTableQuenchProc(cmd, """
+                [ { "Schema": "[dbo]", "Name": "[IdxOwnedUnknown]",
+                    "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[Val]", "DataType": "INT", "Nullable": true } ],
+                    "Indexes": [ { "Name": "[PK_IdxOwnedUnknown]", "PrimaryKey": true, "IndexColumns": "[Id]" },
+                                 { "Name": "[IX_IdxOwnedUnknown_Val]", "IndexColumns": "[Val]" } ] } ]
+                """);
+            cmd.CommandText = "CREATE INDEX IX_IdxOwnedUnknown_Hand ON dbo.IdxOwnedUnknown (Id, Val)";
+            cmd.ExecuteNonQuery();
+
+            RunTableQuenchProc(cmd, """
+                [ { "Schema": "[dbo]", "Name": "[IdxOwnedUnknown]", "DropIndexesRemovedFromProduct": false,
+                    "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[Val]", "DataType": "INT", "Nullable": true } ],
+                    "Indexes": [ { "Name": "[PK_IdxOwnedUnknown]", "PrimaryKey": true, "IndexColumns": "[Id]" } ] } ]
+                """, dropUnknownIndexes: true);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Exists("IX_IdxOwnedUnknown_Val"), Is.True, "the product's own index is kept by the table's DropIndexesRemovedFromProduct: false");
+                Assert.That(Exists("IX_IdxOwnedUnknown_Hand"), Is.False, "an index SchemaSmith never created is still unknown, and dropped");
+            });
+        }
+        finally
+        {
+            cmd.CommandText = "DROP TABLE IF EXISTS dbo.IdxOwnedUnknown";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     [OneTimeSetUp]
     public void Setup()
     {

@@ -1712,7 +1712,7 @@ preceded by one line per table: `Table [dbo].[Orders] owned by different product
 |---|---|
 | `DropTablesRemovedFromProduct` | A table this product owns that no template of the product declares in that database. A table owned by another product, or by nobody, is never a candidate. |
 | `DropIndexesRemovedFromProduct` | An index this product owns, on a declared table, that the package no longer declares. |
-| [`DropUnknownIndexes`](configuration.md#dropunknownindexes) | On SQL Server and PostgreSQL, any index on a declared table that the package does not declare, whatever its mark -- so it also reaches an index this product owns that the package removed, even with `DropIndexesRemovedFromProduct` off. On MySQL and MariaDB, such an index that this product does not own -- one made by hand or by another tool. Off by default, because nothing in the package could put it back. |
+| [`DropUnknownIndexes`](configuration.md#dropunknownindexes) | An index on a declared table that the package does not declare and this product does not own -- one made by hand or by another tool. An index this product owns that the package removed is `DropIndexesRemovedFromProduct`'s, so a table that turns that off keeps it. Off by default, because nothing in the package could put it back. |
 | [`PreventDrop`](#preventdrop) | The marker stored with the ownership mark, read even after the table has left the package. |
 | [`ShouldApplyExpression`](#a-gate-that-turns-off-an-existing-object) | A gate that is false makes an owned object "not declared", and the controls above treat it as removed. |
 
