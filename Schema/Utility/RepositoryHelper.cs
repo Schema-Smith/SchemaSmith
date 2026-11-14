@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -170,6 +171,7 @@ public static class RepositoryHelper
         var schemaPath = Path.Combine(productPath, ".json-schemas");
         directory.CreateDirectory(schemaPath);
 
+        var wrote = false;
         foreach (var fileName in GetSchemaFileNames(platform).Concat(SettingsSchemaFileNamesFor(productPath, schemaPath, platform)))
         {
             var schemaFile = Path.Combine(schemaPath, fileName);
@@ -177,7 +179,26 @@ public static class RepositoryHelper
 
             var generated = SchemaGenerator.GenerateSchema(GetTypeForSchemaFile(fileName, platform), PlatformElementResolver(platform), platform);
             file.WriteAllText(schemaFile, generated.ToString(Formatting.Indented));
+            wrote = true;
         }
+        if (wrote) WriteReleaseStamp(schemaPath);
+    }
+
+    /// <summary>The file in <c>.json-schemas</c> naming the release and tool that last wrote the schemas there.</summary>
+    public const string ReleaseStampFileName = "schemasmith-release.json";
+
+    // Which release wrote a package's schemas, which its shape alone cannot always tell. A file beside the schemas rather
+    // than a key in Product.json or Template.json, which an older release refuses as unknown.
+    private static void WriteReleaseStamp(string schemaPath)
+    {
+        var release = typeof(RepositoryHelper).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                      ?? typeof(RepositoryHelper).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+        var stamp = new JObject
+        {
+            ["release"] = release.Split('+')[0],
+            ["tool"] = (Assembly.GetEntryAssembly() ?? typeof(RepositoryHelper).Assembly).GetName().Name
+        };
+        FileWrapper.GetFromFactory().WriteAllText(Path.Join(schemaPath, ReleaseStampFileName), stamp.ToString(Formatting.Indented));
     }
 
     /// <summary>
@@ -216,6 +237,7 @@ public static class RepositoryHelper
         var results = new List<SchemaFileResult>();
         foreach (var fileName in schemaFileNames)
             results.Add(WriteSchemaFileWithResult(schemaPath, fileName, platform));
+        WriteReleaseStamp(schemaPath);
 
         // Losing an authored fragment is a real loss, so it is reported per file rather than summarised.
         // The user has to re-author it, and cannot do that without knowing which file it was.

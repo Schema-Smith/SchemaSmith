@@ -224,6 +224,7 @@ public class RepositoryHelperTests
             .Do(ci => writtenFiles[Path.GetFileName(ci.ArgAt<string>(0))] = ci.ArgAt<string>(1));
 
         RepositoryHelper.AddMissingSchemaFiles("/fake/product", platform);
+        writtenFiles.Remove(RepositoryHelper.ReleaseStampFileName);
 
         Assert.That(writtenFiles, Is.Not.Empty);
         foreach (var (_, content) in writtenFiles)
@@ -245,6 +246,7 @@ public class RepositoryHelperTests
             .Do(ci => writtenFiles[Path.GetFileName(ci.ArgAt<string>(0))] = ci.ArgAt<string>(1));
 
         var results = RepositoryHelper.WriteSchemaFilesWithResults("/fake/product", Platform.SqlServer);
+        writtenFiles.Remove(RepositoryHelper.ReleaseStampFileName);
 
         Assert.That(results, Has.Count.EqualTo(5)); // products, templates, tables, indexedviews, sequences
         Assert.That(results, Has.All.Matches<SchemaFileResult>(r => r.WasCreated));
@@ -257,6 +259,42 @@ public class RepositoryHelperTests
             Assert.That(schema["type"]?.ToString(), Is.EqualTo("object"));
             Assert.That(schema["properties"], Is.Not.Null);
         }
+    }
+
+    // A package's shape cannot tell every release apart (2.7.0 to 2.7.3 write the same files), so the schema writers name
+    // the release that wrote them, in a file beside the schemas.
+    [Test]
+    public void WritingTheSchemas_StampsTheReleaseThatWroteThem()
+    {
+        var writtenFiles = new Dictionary<string, string>();
+        _file.Exists(Arg.Any<string>()).Returns(false);
+        _file.When(f => f.WriteAllText(Arg.Any<string>(), Arg.Any<string>()))
+            .Do(ci => writtenFiles[Path.GetFileName(ci.ArgAt<string>(0))] = ci.ArgAt<string>(1));
+
+        RepositoryHelper.WriteSchemaFilesWithResults("/fake/product", Platform.SqlServer);
+
+        Assert.That(writtenFiles, Contains.Key(RepositoryHelper.ReleaseStampFileName));
+        var stamp = JObject.Parse(writtenFiles[RepositoryHelper.ReleaseStampFileName]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(stamp["release"]?.ToString(), Does.Match(@"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$"), "the release as a version, no build metadata");
+            Assert.That(stamp["tool"]?.ToString(), Is.Not.Empty);
+        });
+    }
+
+    [Test]
+    public void AddingMissingSchemas_StampsOnlyWhenItWroteOne()
+    {
+        var written = new List<string>();
+        _file.When(f => f.WriteAllText(Arg.Any<string>(), Arg.Any<string>())).Do(ci => written.Add(Path.GetFileName(ci.ArgAt<string>(0))));
+
+        _file.Exists(Arg.Any<string>()).Returns(true);
+        RepositoryHelper.AddMissingSchemaFiles("/fake/product", Platform.SqlServer);
+        Assert.That(written, Is.Empty, "nothing added, so the stamp still names the release that wrote the schemas");
+
+        _file.Exists(Arg.Any<string>()).Returns(false);
+        RepositoryHelper.AddMissingSchemaFiles("/fake/product", Platform.SqlServer);
+        Assert.That(written, Has.Member(RepositoryHelper.ReleaseStampFileName));
     }
 
     // A settings schema is written only for a package that has the settings file, so a package without one is extracted
