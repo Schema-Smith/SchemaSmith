@@ -2,10 +2,11 @@
 -- Licensed for use and modification with SchemaSmith products only.
 -- Redistribution outside of SchemaSmith product usage is prohibited.
 
--- temp_product_ownership is populated strictly on template_name = p_TemplateName so a
--- multi-template product's ModifiedTableQuench drop-candidates query only sees rows owned by
--- the CURRENT template. Without this, every template iteration's drop pass would see every
--- other template's owned tables as drop candidates.
+-- temp_product_ownership is what ModifiedTableQuench's drop-by-absence passes read: the product's rows in the schemas
+-- this template declares tables in (a schema-template iteration: its own schema), whichever template recorded them, as
+-- SQL Server scopes by the schemas a template declares. ModifiedTableQuench leaves out the tables another template
+-- declares in this database (#753), so a table that moved between templates, or whose template no longer declares
+-- any table, is judged by the whole product rather than by the template that first recorded it.
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."ValidateTableOwnership"
 (p_ProductName VARCHAR(50),
  p_WhatIf BOOLEAN = FALSE,
@@ -60,16 +61,18 @@ BEGIN
 
     -- Per-iteration ownership scope. p_SchemaName non-empty => schema-template iteration:
     -- restrict to rows in THIS schema so a TenantBody iteration for tenant_acme cannot
-    -- propose drops against tenant_beta tables (both owned by the same template).
-    -- p_SchemaName empty => regular template: no per-schema restriction.
+    -- propose drops against tenant_beta tables. p_SchemaName empty => regular template: its own
+    -- rows, and the product's in the schemas it declares tables in, so it never reaches a schema
+    -- template's tenant schemas. Its own rows count even when it declares no table any more.
     RAISE NOTICE 'Collect Existing Column Definitions';
     DROP TABLE IF EXISTS temp_product_ownership;
     CREATE TEMPORARY TABLE temp_product_ownership AS
       SELECT "Schema", "TableName", "IndexName", "PreventDrop"
-        FROM "SchemaSmith"."ProductOwnership"
+        FROM "SchemaSmith"."ProductOwnership" po
         WHERE "ProductName" = p_ProductName
-          AND template_name = p_TemplateName
-          AND (p_SchemaName = '' OR "Schema" = p_SchemaName);
+          AND (p_SchemaName = '' OR "Schema" = p_SchemaName)
+          AND (p_SchemaName <> '' OR po.template_name = p_TemplateName
+               OR EXISTS (SELECT 1 FROM temp_tables t WHERE t."Schema" = po."Schema"));
 
     -- A table replaced by a same-named view (or dropped) out of band is no longer the product's table: leaving its row
     -- made drop-by-absence drop the view as a table. FixupTableOwnership prunes the persistent row by the same test.

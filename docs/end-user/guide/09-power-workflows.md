@@ -327,6 +327,8 @@ Some applications span more than one database -- a main transactional database p
 
 Each template has its own complete folder structure -- `Tables/`, `Procedures/`, `Before Scripts/`, and so on. SchemaQuench quenches them in the order specified by `TemplateOrder`. One run, both databases updated, all in a single atomic operation from the pipeline's perspective.
 
+**Sharing a database.** Two templates can point at the same database too -- a core template and a reporting template, say, or tables you are moving from one template to another. A table belongs to the product while any of its templates declares it there, so moving its file from one template's `Tables/` folder to another's keeps its rows, and neither template drops the other's tables. See [Table ownership](../reference/schemaquench.md#table-ownership).
+
 **Multi-tenant in one template.** The `DatabaseIdentificationScript` can return multiple rows. One template, one declaration, every tenant database gets the same schema. Combine with `MaxThreads` in the SchemaQuench settings file and the tenants deploy in parallel up to the configured limit.
 
 **Schema-per-tenant.** If your tenants share one database -- each tenant owning their own schema -- a schema template fans out the same way. Add `SchemaIdentificationScript` to `Template.json` and SchemaQuench runs the full template once per returned schema, with `{{SchemaName}}` available everywhere. The pattern, the field reference, and a full walkthrough of the TenantCRM demo are in [Multi-Tenant Deployments](10-multi-tenant-deployments.md).

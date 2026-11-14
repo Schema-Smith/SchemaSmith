@@ -19,6 +19,17 @@ AS $$
 BEGIN
   -- WhatIf is read-only: ownership bookkeeping is a real mutation, so skip it entirely (#303).
   IF p_WhatIf THEN RETURN; END IF;
+  -- A table this template declares that the product recorded under another template has moved here (#753): its rows
+  -- follow it, so this template's PreventDrop refresh and prunes below see them.
+  UPDATE "SchemaSmith"."ProductOwnership" po
+     SET template_name = p_TemplateName
+    FROM temp_tables t
+   WHERE po."Schema" = t."Schema"
+     AND po."TableName" = t."Name"
+     AND po."IndexName" IS NULL
+     AND po."ProductName" = p_ProductName
+     AND po.template_name <> p_TemplateName;
+
   RAISE NOTICE 'Add missing Product ownership to tables';
   -- One-owner-per-object (#270): the unique key is (Schema, TableName, IndexName) NULLS NOT DISTINCT,
   -- so ANY existing owner row for this physical table suppresses the insert regardless of template.

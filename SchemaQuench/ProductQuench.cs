@@ -14,6 +14,7 @@ using log4net;
 using Microsoft.Extensions.Configuration;
 using Schema.DataAccess;
 using Schema.Domain;
+using Schema.Domain.PostgreSQL;
 using Schema.Domain.SqlServer;
 using Schema.Checkpointing;
 using Schema.Isolators;
@@ -1034,6 +1035,7 @@ public class ProductQuench
 
             QuenchServerSettings();
             QuenchProductScripts(_product.BeforeFolders, "Before Product", true);
+            MapTemplateDatabases(templates);
 
             foreach (var template in templatesInScope)
             {
@@ -1722,6 +1724,79 @@ public class ProductQuench
     /// the SQL-Server-vs-other-platforms server-selection logic. The default implementation is what
     /// production code runs.</para>
     /// </summary>
+    // #753: a template's deploy drops a table by absence only when no other template of the product declares it in that
+    // database. Every template is mapped, the ones a Target.Templates filter leaves out included, after the Before
+    // Product scripts (which may create a database) and before any template deploys.
+    private readonly Dictionary<string, List<(string Template, string Schema)>> _templatesByDatabase = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Template> _templatesByName = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _unmappedTemplates = new(StringComparer.Ordinal);
+    private bool _quietEnumeration;
+
+    private ILog EnumerationProgress => _quietEnumeration ? SilentLog.Instance : _progressLog;
+    private ILog EnumerationErrors => _quietEnumeration ? SilentLog.Instance : _errorLog;
+
+    private static string DatabaseKey(string server, string database) => $"{server}\u001f{database}";
+
+    internal void MapTemplateDatabases(IReadOnlyCollection<Template> templates)
+    {
+        _templatesByDatabase.Clear();
+        _templatesByName.Clear();
+        _unmappedTemplates.Clear();
+        var withTables = templates.Where(t => t.Tables.Count > 0 && !string.IsNullOrWhiteSpace(t.DatabaseIdentificationScript)).ToList();
+        if (withTables.Count < 2) return;
+
+        var updateFailed = _updateFailed;
+        _quietEnumeration = true;
+        try
+        {
+            foreach (var template in withTables)
+            {
+                _templatesByName[template.Name] = template;
+                // Enumeration reports a database it could not identify, or schemas it could not discover, through
+                // _updateFailed rather than by throwing.
+                _updateFailed = false;
+                var units = EnumerateWorkUnitsForTemplate(template, previewOnly: true);
+                if (_updateFailed) _unmappedTemplates.Add(template.Name);
+                foreach (var unit in units)
+                {
+                    var key = DatabaseKey(unit.Server, unit.DatabaseName);
+                    if (!_templatesByDatabase.TryGetValue(key, out var here)) _templatesByDatabase[key] = here = [];
+                    here.Add((template.Name, unit.SchemaName ?? ""));
+                }
+            }
+        }
+        finally
+        {
+            _quietEnumeration = false;
+            _updateFailed = updateFailed;
+        }
+
+        foreach (var name in _unmappedTemplates)
+            _progressLog.Warn($"Template {name}: its databases could not be listed before the deploy, so its tables are kept in every database the other templates deploy to.");
+    }
+
+    internal IReadOnlyList<(string Schema, string Name)> TablesDeclaredElsewhere(Template template, WorkUnit unit)
+    {
+        var declared = new List<(string Schema, string Name)>();
+        void Add(Template sibling, string iterationSchema, bool skipIterationTables)
+        {
+            foreach (var table in sibling.Tables)
+            {
+                var schema = table switch { SqlServerTable s => s.Schema, PostgreSqlTable p => p.Schema, _ => "" } ?? "";
+                var perSchema = schema.Contains(SchemaDefaultResolver.SchemaNameToken);
+                if (perSchema && (skipIterationTables || string.IsNullOrEmpty(iterationSchema))) continue;
+                declared.Add((schema.Replace(SchemaDefaultResolver.SchemaNameToken, iterationSchema), table.Name));
+            }
+        }
+
+        if (_templatesByDatabase.TryGetValue(DatabaseKey(unit.Server, unit.DatabaseName), out var here))
+            foreach (var (name, schema) in here.Where(e => e.Template != template.Name).Distinct())
+                Add(_templatesByName[name], schema, skipIterationTables: false);
+        foreach (var name in _unmappedTemplates.Where(n => n != template.Name))
+            Add(_templatesByName[name], "", skipIterationTables: true);
+        return declared.Distinct().ToList();
+    }
+
     internal virtual List<WorkUnit> EnumerateWorkUnitsForTemplate(Template template, bool previewOnly = false)
     {
         var serverList = DetermineServerListForTemplate(template);
@@ -1799,14 +1874,14 @@ public class ProductQuench
         {
             databases = new List<string>(overrideEntry!.Databases);
             databaseSource = $"TemplateTargets:{template.Name}:Databases";
-            _progressLog.Info(
+            EnumerationProgress.Info(
                 $"[{server}] Template '{template.Name}' Databases sourced from " +
                 $"TemplateTargets ({databases.Count} entr{(databases.Count == 1 ? "y" : "ies")}); " +
                 $"DatabaseIdentificationScript bypassed.");
         }
         else
         {
-            _progressLog.Info($"Locate Databases To Quench ({server})");
+            EnumerationProgress.Info($"Locate Databases To Quench ({server})");
             try
             {
                 using var command = GetCommandForIdentification(server, template);
@@ -1824,7 +1899,7 @@ public class ProductQuench
                         databases.Add(name);
                     }
                     if (blank > 0)
-                        _progressLog.Warn($"DatabaseIdentificationScript for template '{template.Name}' on {server} returned {blank} blank database name{(blank == 1 ? "" : "s")}; skipped.");
+                        EnumerationProgress.Warn($"DatabaseIdentificationScript for template '{template.Name}' on {server} returned {blank} blank database name{(blank == 1 ? "" : "s")}; skipped.");
                 }
                 finally
                 {
@@ -1844,8 +1919,8 @@ public class ProductQuench
                 // enumeration-phase failures that prevented any iteration from running. Regular
                 // templates keep the bare "[server]" shape (no schema dimension).
                 var schemaTemplateTag = template.IsSchemaTemplate ? " [Schema: <enumeration>]" : "";
-                _progressLog.Error($"[{server}]{schemaTemplateTag} Database enumeration FAILED for template '{template.Name}': {e.Message}");
-                _errorLog.Error($"[{server}]{schemaTemplateTag} Database enumeration failed (template '{template.Name}'):\r\n{e}");
+                EnumerationProgress.Error($"[{server}]{schemaTemplateTag} Database enumeration FAILED for template '{template.Name}': {e.Message}");
+                EnumerationErrors.Error($"[{server}]{schemaTemplateTag} Database enumeration failed (template '{template.Name}'):\r\n{e}");
                 _updateFailed = true;
                 return !ShouldAbortOnFailure(template);
             }
@@ -1873,7 +1948,7 @@ public class ProductQuench
             // A preview too: the database does not exist yet, so there is nothing to discover schemas in.
             if (template.IsSchemaTemplate && wouldCreateThisDb && !schemasOverride)
             {
-                _progressLog.Info($"[{server}].[{db}] {(previewOnly ? "" : "[WhatIf] ")}Schemas are discovered once the database exists; template '{template.Name}' would deploy to each.");
+                EnumerationProgress.Info($"[{server}].[{db}] {(previewOnly ? "" : "[WhatIf] ")}Schemas are discovered once the database exists; template '{template.Name}' would deploy to each.");
                 workUnits.Add(new WorkUnit(server, db, template.Name, "")
                 {
                     DatabaseSource = databaseSource,
@@ -1908,8 +1983,8 @@ public class ProductQuench
                         // Tagged "[Schema: <enumeration>]" so the same grep that finds per-iteration
                         // log lines also catches enumeration failures that aborted before any
                         // tenant schema could be identified.
-                        _progressLog.Error($"[{server}].[{db}] [Schema: <enumeration>] Schema discovery FAILED for template '{template.Name}': {e.Message}");
-                        _errorLog.Error($"[{server}].[{db}] [Schema: <enumeration>] Schema discovery failed (template '{template.Name}'):\r\n{e}");
+                        EnumerationProgress.Error($"[{server}].[{db}] [Schema: <enumeration>] Schema discovery FAILED for template '{template.Name}': {e.Message}");
+                        EnumerationErrors.Error($"[{server}].[{db}] [Schema: <enumeration>] Schema discovery failed (template '{template.Name}'):\r\n{e}");
                         _updateFailed = true;
                         if (ShouldAbortOnFailure(template))
                             return false;
@@ -1996,9 +2071,9 @@ public class ProductQuench
             // Admin-connection failure here is a server-level failure (e.g., login denied to
             // master/postgres/information_schema). Surface a clear diagnostic and route through
             // the DB-failure path — the template's continue policy decides whether to abort.
-            _progressLog.Error(
+            EnumerationProgress.Error(
                 $"[{server}] Database existence check FAILED for '{databaseName}' (template '{template.Name}'): {e.Message}");
-            _errorLog.Error(
+            EnumerationErrors.Error(
                 $"[{server}] Database existence check failed for '{databaseName}' (template '{template.Name}'):\r\n{e}");
             _updateFailed = true;
             RecordDatabaseGateFailure(server, databaseName, template, "Database existence check failed", e.Message);
@@ -2011,7 +2086,7 @@ public class ProductQuench
         {
             if (previewOnly)
             {
-                _progressLog.Info($"[{server}] Database '{databaseName}' does not exist — would be created (CreateIfMissing: true).");
+                EnumerationProgress.Info($"[{server}] Database '{databaseName}' does not exist — would be created (CreateIfMissing: true).");
                 return new DbAxisGate(true, true);   // proceed for reporting; nothing provisioned
             }
 
@@ -2034,9 +2109,9 @@ public class ProductQuench
                 // how the per-DB iteration loop handles failures under ContinueOnDatabaseFailure.
                 // The underlying engine exception is preserved as ex (and as InnerException when
                 // the wrapper applies).
-                _progressLog.Error(
+                EnumerationProgress.Error(
                     $"[{server}] Database provisioning FAILED for '{databaseName}' (template '{template.Name}'): {ex.Message}");
-                _errorLog.Error(
+                EnumerationErrors.Error(
                     $"[{server}] Database provisioning failed for '{databaseName}' (template '{template.Name}'):\r\n{ex}");
                 _updateFailed = true;
                 RecordDatabaseGateFailure(server, databaseName, template, "Database provisioning failed", ex.Message);
@@ -2050,7 +2125,7 @@ public class ProductQuench
         // "CreateIfMissing is false" catches both axes. The "[server]" prefix already names
         // the server identity, so the message body says "this database" rather than repeating
         // the server name.
-        _progressLog.Info(
+        EnumerationProgress.Info(
             $"[{server}] Database '{databaseName}' does not exist and " +
             $"TemplateTargets CreateIfMissing is false — skipping all iterations for this server-database pair.");
         // No work unit is created for it, so the summary's target row is written here, or the skip leaves no trace there.
@@ -2367,6 +2442,7 @@ public class ProductQuench
             ChangeAudit = _changeAudit,
             ReadsChangeAudit = _updateTables,
             CaptureWouldDrop = _protectedMode,
+            TablesDeclaredElsewhere = TablesDeclaredElsewhere(template, unit),
             CascadedRebuildPolicy = rebuildPolicy,
             DropPeriodsRemovedFromProduct = dropRemovedPeriods,
             DropSchemaBoundDependents = ResolveCascadedFlag(

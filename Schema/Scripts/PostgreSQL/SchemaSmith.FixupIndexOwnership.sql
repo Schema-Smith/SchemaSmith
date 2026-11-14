@@ -18,6 +18,16 @@ AS $$
 BEGIN
   -- WhatIf is read-only: ownership bookkeeping is a real mutation, so skip it entirely (#303).
   IF p_WhatIf THEN RETURN; END IF;
+  -- The indexes of a table that moved to this template follow it (#753), so the prune below sees the ones it dropped.
+  UPDATE "SchemaSmith"."ProductOwnership" po
+     SET template_name = p_TemplateName
+    FROM temp_tables t
+   WHERE po."Schema" = t."Schema"
+     AND po."TableName" = t."Name"
+     AND po."IndexName" IS NOT NULL
+     AND po."ProductName" = p_ProductName
+     AND po.template_name <> p_TemplateName;
+
   RAISE NOTICE 'Add Missing Index Product Ownership';
   INSERT INTO "SchemaSmith"."ProductOwnership"
     ("Schema", "TableName", "IndexName", "ProductName", template_name)

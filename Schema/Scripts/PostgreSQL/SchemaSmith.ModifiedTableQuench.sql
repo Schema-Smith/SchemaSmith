@@ -31,7 +31,9 @@ CREATE OR REPLACE PROCEDURE "SchemaSmith"."ModifiedTableQuench"
    -- H3: allow, warn or fail, and the changes named as intended (see DestructiveChangeGate). The default keeps a direct
    -- caller on what a deploy always did.
    p_DestructiveChangePolicy TEXT = 'allow',
-   p_AcceptDestructive TEXT = NULL)
+   p_AcceptDestructive TEXT = NULL,
+   -- The tables the product's other templates declare in this database, a JSON array of { "s": schema, "n": table } (#753).
+   p_TablesDeclaredElsewhere TEXT = '[]')
   LANGUAGE plpgsql
   -- JIT off: see the measurement in SchemaSmith.TableQuench.sql. Every procedure carries this, not just
   -- the ones that look like entry points -- the product CALLs ModifiedTableQuench and its siblings
@@ -47,6 +49,13 @@ DECLARE
   rebuild_target RECORD;
   undeclared_dependents TEXT;
 BEGIN
+    -- A table another template of the product declares here is still in the product (#753). Every pass below that drops,
+    -- reports or audits a table for leaving the product reads temp_product_ownership, so it is left out here.
+    DELETE FROM temp_product_ownership tp
+      WHERE tp."IndexName" IS NULL
+        AND EXISTS (SELECT 1 FROM json_array_elements(COALESCE(NULLIF(p_TablesDeclaredElsewhere, ''), '[]')::json) e
+                     WHERE e->>'s' = tp."Schema" AND e->>'n' = tp."TableName");
+
     -- OldName rename parity: a table renamed via OldName still has its PRE-rename name in
     -- temp_product_ownership (owned on the prior deploy). It is NOT removed from the product — the
     -- physical table now lives under the new name (MissingTableAndColumnQuench already did the

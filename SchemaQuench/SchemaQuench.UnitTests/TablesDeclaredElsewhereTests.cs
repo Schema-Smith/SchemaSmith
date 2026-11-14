@@ -1,0 +1,153 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Microsoft.Extensions.Configuration;
+using NSubstitute;
+using Schema.Domain;
+using Schema.Domain.SqlServer;
+using Schema.Isolators;
+using Schema.Utility;
+
+namespace SchemaQuench.UnitTests;
+
+// #753: which tables the product's other templates declare in the database a template is deploying to. Drop-by-absence
+// leaves those alone, so a table that moved between templates, or belongs to a template a run leaves out, keeps its rows.
+[TestFixture]
+public class TablesDeclaredElsewhereTests
+{
+    private static SqlServerTemplate Template(string name, params (string Schema, string Name)[] tables)
+    {
+        var template = new SqlServerTemplate { Name = name, DatabaseIdentificationScript = "SELECT 'x'" };
+        foreach (var (schema, table) in tables) template.Tables.Add(new SqlServerTable { Schema = schema, Name = table });
+        return template;
+    }
+
+    private static WorkUnit Unit(string template, string db, string schema = "") => new("primary", db, template, schema);
+
+    private static void WithProbe(System.Action<Probe> body)
+    {
+        var package = Path.Join(Path.GetTempPath(), "TablesDeclaredElsewhere");
+        var file = Substitute.For<IFile>();
+        var productPath = Path.Join(package, "Product.json");
+        file.Exists(productPath).Returns(true);
+        file.ReadAllText(productPath).Returns("""{ "Name": "P", "Platform": "SqlServer", "ScriptFolders": [] }""");
+        FactoryContainer.Register<IConfigurationRoot>(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string> { ["SchemaPackagePath"] = package, ["Target:Server"] = "primary" }).Build());
+        var directory = Substitute.For<IDirectory>();
+        directory.Exists(package).Returns(true);
+        FactoryContainer.Register(file);
+        FactoryContainer.Register(directory);
+        FactoryContainer.Register(Substitute.For<IEnvironment>());
+        LogFactory.Register("ProgressLog", Substitute.For<log4net.ILog>());
+        LogFactory.Register("ErrorLog", Substitute.For<log4net.ILog>());
+        try { body(new Probe()); }
+        finally
+        {
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+        }
+    }
+
+    [Test]
+    public void ATemplateSharingTheDatabase_HasItsTablesListed_AndTheTemplatesOwnAreNot()
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[dbo]", "[p_a]"));
+            var tenant = Template("Tenant", ("[dbo]", "[p_b]"));
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Units["Tenant"] = [Unit("Tenant", "D")];
+            probe.MapTemplateDatabases([main, tenant]);
+
+            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { ("[dbo]", "[p_b]") }));
+            Assert.That(probe.TablesDeclaredElsewhere(tenant, Unit("Tenant", "D")), Is.EqualTo(new[] { ("[dbo]", "[p_a]") }));
+        });
+    }
+
+    [Test]
+    public void ATemplateInAnotherDatabase_HasNoTablesListed()
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[dbo]", "[p_a]"));
+            var reporting = Template("Reporting", ("[dbo]", "[p_a]"));
+            probe.Units["Main"] = [Unit("Main", "App")];
+            probe.Units["Reporting"] = [Unit("Reporting", "Reports")];
+            probe.MapTemplateDatabases([main, reporting]);
+
+            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "App")), Is.Empty,
+                "a same-named table in another database does not keep this database's table");
+        });
+    }
+
+    [Test]
+    public void ASchemaTemplatesTables_AreListedInEachSchemaItDeploysTo()
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[dbo]", "[p_a]"));
+            var tenant = Template("Tenant", ("{{SchemaName}}", "[orders]"));
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Units["Tenant"] = [Unit("Tenant", "D", "[acme]"), Unit("Tenant", "D", "[beta]")];
+            probe.MapTemplateDatabases([main, tenant]);
+
+            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")),
+                Is.EquivalentTo(new[] { ("[acme]", "[orders]"), ("[beta]", "[orders]") }));
+        });
+    }
+
+    [Test]
+    public void ATemplateWhoseDatabasesCannotBeListed_HasItsTablesKeptEverywhere_ExceptPerSchemaOnes()
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[dbo]", "[p_a]"));
+            var broken = Template("Broken", ("[dbo]", "[p_b]"), ("{{SchemaName}}", "[orders]"));
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Failing.Add("Broken");
+            probe.MapTemplateDatabases([main, broken]);
+
+            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { ("[dbo]", "[p_b]") }));
+        });
+    }
+
+    [Test]
+    public void ASingleTemplateWithTables_IsNotEnumeratedAgain()
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[dbo]", "[p_a]"));
+            var initialize = Template("Initialize");
+            probe.MapTemplateDatabases([initialize, main]);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(probe.Enumerated, Is.Empty, "with one template of tables there is nothing to keep, so no extra identification runs");
+                Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.Empty);
+            });
+        });
+    }
+
+    private sealed class Probe : ProductQuench
+    {
+        public Dictionary<string, List<WorkUnit>> Units { get; } = new();
+        public HashSet<string> Failing { get; } = new();
+        public List<string> Enumerated { get; } = new();
+
+        internal override List<WorkUnit> EnumerateWorkUnitsForTemplate(Template template, bool previewOnly = false)
+        {
+            Enumerated.Add(template.Name);
+            Assert.That(previewOnly, Is.True, "the map is built without provisioning anything");
+            // As the real enumeration reports a database it could not identify: through _updateFailed, not by throwing.
+            if (Failing.Contains(template.Name))
+            {
+                typeof(ProductQuench).GetField("_updateFailed", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                    .SetValue(this, true);
+                return [];
+            }
+            return Units.TryGetValue(template.Name, out var units) ? units.ToList() : [];
+        }
+    }
+}

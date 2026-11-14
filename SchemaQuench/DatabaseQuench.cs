@@ -123,6 +123,9 @@ public partial class DatabaseQuench
     /// </summary>
     public bool CaptureWouldDrop { get; init; }
 
+    // #753: tables the product's other templates declare in this database. Drop-by-absence leaves them alone.
+    public IReadOnlyList<(string Schema, string Name)> TablesDeclaredElsewhere { get; init; } = [];
+
     /// <summary>
     /// The upper-tier <see cref="RebuildPolicy"/> for this work unit — environment, product and template
     /// already collapsed to ONE whole policy by <c>ProductQuench.ResolveCascadedPolicy</c>. Forwarded to
@@ -1509,16 +1512,17 @@ CALL ""SchemaSmith"".""ExpressionMapAdopt""(p_WhatIf := {SqlFlag(_whatIfOnly)});
         switch (_product.Platform.GetBasePlatform())
         {
             case Platform.SqlServer:
-                tableCommand.CommandText = $"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].SchemaSmith.ModifiedTableQuench @ProductName = '{EscapeSqlLiteral(_product.Name)}', @DropUnknownIndexes = {SqlFlag(_dropUnknownIndexes)}, @WhatIf = {SqlFlag(_whatIfOnly)}, @DropTablesRemovedFromProduct = {SqlFlag(_dropRemovedTables)}, @DropColumnsRemovedFromProduct = {SqlFlag(_dropRemovedColumns)}, @DropForeignKeysRemovedFromProduct = {SqlFlag(_dropRemovedForeignKeys)}, @DropCheckConstraintsRemovedFromProduct = {SqlFlag(_dropRemovedCheckConstraints)}, @DropExcludeConstraintsRemovedFromProduct = {SqlFlag(_dropRemovedExcludeConstraints)}, @DropStatisticsRemovedFromProduct = {SqlFlag(_dropRemovedStatistics)}, @DropIndexesRemovedFromProduct = {SqlFlag(_dropRemovedIndexes)}, @CaptureWouldDrop = {SqlFlag(CaptureWouldDrop)}, @RebuildPolicyMode = '{RebuildPolicyMode}', @RebuildPolicyThreshold = {RebuildPolicyThreshold}, @RebuildPolicyOnOrderMismatch = {RebuildPolicyOnOrderMismatch}, @DropSchemaBoundDependents = {(DropSchemaBoundDependents ? 1 : 0)}, @OnlineApply = '{OnlineApply}', @OnlineApplyMaxDuration = {OnlineApplyMaxDuration}, @DestructiveChangePolicy = '{_destructive.Policy}', @AcceptDestructive = N'{EscapeSqlLiteral(_destructive.AcceptedForSql)}'";
+                tableCommand.CommandText = $"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].SchemaSmith.ModifiedTableQuench @ProductName = '{EscapeSqlLiteral(_product.Name)}', @DropUnknownIndexes = {SqlFlag(_dropUnknownIndexes)}, @WhatIf = {SqlFlag(_whatIfOnly)}, @DropTablesRemovedFromProduct = {SqlFlag(_dropRemovedTables)}, @DropColumnsRemovedFromProduct = {SqlFlag(_dropRemovedColumns)}, @DropForeignKeysRemovedFromProduct = {SqlFlag(_dropRemovedForeignKeys)}, @DropCheckConstraintsRemovedFromProduct = {SqlFlag(_dropRemovedCheckConstraints)}, @DropExcludeConstraintsRemovedFromProduct = {SqlFlag(_dropRemovedExcludeConstraints)}, @DropStatisticsRemovedFromProduct = {SqlFlag(_dropRemovedStatistics)}, @DropIndexesRemovedFromProduct = {SqlFlag(_dropRemovedIndexes)}, @CaptureWouldDrop = {SqlFlag(CaptureWouldDrop)}, @RebuildPolicyMode = '{RebuildPolicyMode}', @RebuildPolicyThreshold = {RebuildPolicyThreshold}, @RebuildPolicyOnOrderMismatch = {RebuildPolicyOnOrderMismatch}, @DropSchemaBoundDependents = {(DropSchemaBoundDependents ? 1 : 0)}, @OnlineApply = '{OnlineApply}', @OnlineApplyMaxDuration = {OnlineApplyMaxDuration}, @DestructiveChangePolicy = '{_destructive.Policy}', @AcceptDestructive = N'{EscapeSqlLiteral(_destructive.AcceptedForSql)}'{TablesDeclaredElsewhereArgument()}";
                 break;
             case Platform.PostgreSQL:
                 tableCommand.CommandText = $@"
-CALL ""SchemaSmith"".""ModifiedTableQuench""(p_DropUnknownIndexes := {SqlFlag(_dropUnknownIndexes)}, p_WhatIf := {SqlFlag(_whatIfOnly)}, p_DropTablesRemovedFromProduct := {SqlFlag(_dropRemovedTables)}, p_DropColumnsRemovedFromProduct := {SqlFlag(_dropRemovedColumns)}, p_DropForeignKeysRemovedFromProduct := {SqlFlag(_dropRemovedForeignKeys)}, p_DropCheckConstraintsRemovedFromProduct := {SqlFlag(_dropRemovedCheckConstraints)}, p_DropExcludeConstraintsRemovedFromProduct := {SqlFlag(_dropRemovedExcludeConstraints)}, p_DropStatisticsRemovedFromProduct := {SqlFlag(_dropRemovedStatistics)}, p_DropIndexesRemovedFromProduct := {SqlFlag(_dropRemovedIndexes)}, p_CaptureWouldDrop := {SqlFlag(CaptureWouldDrop)}, p_RebuildPolicyMode := '{RebuildPolicyMode}', p_RebuildPolicyThreshold := {RebuildPolicyThreshold}, p_RebuildPolicyOnOrderMismatch := {RebuildPolicyOnOrderMismatch}, p_OnlineApply := '{OnlineApply}', p_DestructiveChangePolicy := '{_destructive.Policy}', p_AcceptDestructive := '{EscapeSqlLiteral(_destructive.AcceptedForSql)}');";
+CALL ""SchemaSmith"".""ModifiedTableQuench""(p_DropUnknownIndexes := {SqlFlag(_dropUnknownIndexes)}, p_WhatIf := {SqlFlag(_whatIfOnly)}, p_DropTablesRemovedFromProduct := {SqlFlag(_dropRemovedTables)}, p_DropColumnsRemovedFromProduct := {SqlFlag(_dropRemovedColumns)}, p_DropForeignKeysRemovedFromProduct := {SqlFlag(_dropRemovedForeignKeys)}, p_DropCheckConstraintsRemovedFromProduct := {SqlFlag(_dropRemovedCheckConstraints)}, p_DropExcludeConstraintsRemovedFromProduct := {SqlFlag(_dropRemovedExcludeConstraints)}, p_DropStatisticsRemovedFromProduct := {SqlFlag(_dropRemovedStatistics)}, p_DropIndexesRemovedFromProduct := {SqlFlag(_dropRemovedIndexes)}, p_CaptureWouldDrop := {SqlFlag(CaptureWouldDrop)}, p_RebuildPolicyMode := '{RebuildPolicyMode}', p_RebuildPolicyThreshold := {RebuildPolicyThreshold}, p_RebuildPolicyOnOrderMismatch := {RebuildPolicyOnOrderMismatch}, p_OnlineApply := '{OnlineApply}', p_DestructiveChangePolicy := '{_destructive.Policy}', p_AcceptDestructive := '{EscapeSqlLiteral(_destructive.AcceptedForSql)}'{TablesDeclaredElsewhereArgument()});";
                 break;
             case Platform.MySQL:
             {
                 if (!MySqlTempTablesExist(tableCommand))
                     ParseMySqlTableJson(tableCommand);
+                SetMySqlTablesDeclaredElsewhere(tableCommand);
                 // The #270 index no-drop-protection capture moved into ModifiedTableQuench with STEP 8,
                 // and it gates on the @ss_capture_would_drop SESSION variable rather than a parameter
                 // (it was written for a proc that had none). This branch never set it, so after the move
@@ -1804,6 +1808,35 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
     // than a proc parameter — its FK / index / check quench procs have too many direct call sites to
     // add a parameter cleanly. Set it explicitly (0/1) before each such proc so a pooled connection
     // never carries a stale value; the procs read `COALESCE(@ss_capture_would_drop, 0)`.
+    // #753: the tables the product's other templates declare in this database, as each engine's ModifiedTableQuench reads
+    // them. Empty adds nothing, so the call is unchanged for a single-template product.
+    internal string TablesDeclaredElsewhereArgument()
+    {
+        if (TablesDeclaredElsewhere.Count == 0) return "";
+        return _product.Platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => ", @TablesDeclaredElsewhere = N'" + EscapeSqlLiteral(string.Concat(TablesDeclaredElsewhere.Select(t =>
+                $"<t s=\"{System.Security.SecurityElement.Escape(t.Schema)}\" n=\"{System.Security.SecurityElement.Escape(t.Name)}\"/>"))) + "'",
+            Platform.PostgreSQL => ", p_TablesDeclaredElsewhere := '" + EscapeSqlLiteral(Newtonsoft.Json.JsonConvert.SerializeObject(
+                TablesDeclaredElsewhere.Select(t => new { s = t.Schema, n = t.Name }))) + "'",
+            _ => ""
+        };
+    }
+
+    // The MySQL family cannot default a procedure parameter, so the list arrives in a session temp table, refilled before
+    // every pass so a pooled connection never carries another template's list.
+    private void SetMySqlTablesDeclaredElsewhere(IDbCommand tableCommand)
+    {
+        tableCommand.CommandText = "DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TablesDeclaredElsewhere; " +
+                                   "CREATE TEMPORARY TABLE _SchemaSmith_TablesDeclaredElsewhere (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(256) NOT NULL) " +
+                                   "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
+        tableCommand.ExecuteNonQuery();
+        if (TablesDeclaredElsewhere.Count == 0) return;
+        tableCommand.CommandText = "INSERT INTO _SchemaSmith_TablesDeclaredElsewhere (TableName) VALUES " +
+                                   string.Join(", ", TablesDeclaredElsewhere.Select(t => $"('{EscapeMySqlLiteral(t.Name)}')"));
+        tableCommand.ExecuteNonQuery();
+    }
+
     private void SetMySqlCaptureFlag(IDbCommand tableCommand)
     {
         tableCommand.CommandText = $"SET @ss_capture_would_drop = {(CaptureWouldDrop ? 1 : 0)}";

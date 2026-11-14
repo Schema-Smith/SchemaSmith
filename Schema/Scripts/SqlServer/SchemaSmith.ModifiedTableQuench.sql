@@ -36,7 +36,9 @@ CREATE PROCEDURE SchemaSmith.ModifiedTableQuench
   -- H3: allow, warn or fail, and the changes named as intended (see DestructiveChangeGate). The default keeps a direct
   -- caller on what a deploy always did.
   @DestructiveChangePolicy VARCHAR(5) = 'allow',
-  @AcceptDestructive NVARCHAR(MAX) = NULL
+  @AcceptDestructive NVARCHAR(MAX) = NULL,
+  -- The tables the product's other templates declare in this database, as <t s="schema" n="table"/> (#753).
+  @TablesDeclaredElsewhere XML = NULL
 AS
 BEGIN TRY
   DECLARE @v_SQL NVARCHAR(MAX) = '',
@@ -111,6 +113,16 @@ BEGIN TRY
       FROM SchemaSmith.ProductOwnership po WITH (NOLOCK)
       JOIN #SchemaList sl WITH (NOLOCK) ON sl.[Schema] = po.[Schema] COLLATE DATABASE_DEFAULT
       WHERE po.[IndexName] = ''
+
+  -- A table another template of the product declares here is still in the product (#753): every pass below that drops,
+  -- reports or audits a table for leaving the product reads #TableProperties, so it is left out here.
+  IF @TablesDeclaredElsewhere IS NOT NULL
+    DELETE tp
+      FROM #TableProperties tp
+      WHERE EXISTS (SELECT 1
+                      FROM @TablesDeclaredElsewhere.nodes('/t') d(t)
+                      WHERE SchemaSmith.fn_StripBracketWrapping(d.t.value('@s', 'NVARCHAR(256)')) COLLATE DATABASE_DEFAULT = SchemaSmith.fn_StripBracketWrapping(tp.[Schema])
+                        AND SchemaSmith.fn_StripBracketWrapping(d.t.value('@n', 'NVARCHAR(256)')) COLLATE DATABASE_DEFAULT = tp.TableName)
 
   -- Filegroup placement (#filegroups): an EXISTING table (NewTable = 0) whose declared filegroup differs
   -- from where it is currently deployed is a MOVE -- SQL Server rebuild territory (Table Rebuild Triggers,
