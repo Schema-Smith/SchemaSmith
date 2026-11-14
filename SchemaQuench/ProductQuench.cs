@@ -22,6 +22,7 @@ using Schema.Utility;
 using SchemaQuench.Settings;
 using Schema.Domain.Settings;
 using Schema.Settings;
+using Schema.Reporting;
 using SchemaQuench.Reporting;
 using Schema.Configuration;
 

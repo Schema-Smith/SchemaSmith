@@ -6,6 +6,7 @@ using System.Linq;
 using Newtonsoft.Json.Linq;
 using NJsonSchema;
 using NUnit.Framework;
+using Schema.Reporting;
 using SchemaQuench.Reporting;
 
 namespace SchemaQuench.UnitTests;

@@ -8,9 +8,9 @@ using System.Linq;
 using System.Text;
 using NUnit.Framework;
 using Schema.Isolators;
-using SchemaQuench.Reporting;
+using Schema.Reporting;
 
-namespace SchemaQuench.UnitTests;
+namespace Schema.UnitTests.Reporting;
 
 [TestFixture]
 public class PackageContentHashTests

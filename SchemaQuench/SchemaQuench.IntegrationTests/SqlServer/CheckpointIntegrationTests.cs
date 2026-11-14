@@ -9,7 +9,7 @@ using Schema.Domain;
 using Schema.IntegrationTests;
 using Schema.Isolators;
 using Schema.Utility;
-using SchemaQuench.Reporting;
+using Schema.Reporting;
 using System;
 using System.Data;
 using System.IO;

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using NUnit.Framework;
 using Schema.Configuration;
+using Schema.Reporting;
 using SchemaQuench.Reporting;
 
 namespace SchemaQuench.UnitTests;

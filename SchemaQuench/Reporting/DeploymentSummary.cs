@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using Schema.Reporting;
 
 namespace SchemaQuench.Reporting;
 

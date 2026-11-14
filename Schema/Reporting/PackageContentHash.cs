@@ -9,7 +9,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Schema.Isolators;
 
-namespace SchemaQuench.Reporting;
+namespace Schema.Reporting;
 
 public sealed record PackageIdentity(string ContentHash, int FileCount);
 

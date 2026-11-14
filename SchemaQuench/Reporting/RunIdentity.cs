@@ -3,6 +3,7 @@
 using System;
 using Schema.Configuration;
 using Schema.Isolators;
+using Schema.Reporting;
 
 namespace SchemaQuench.Reporting;
 
