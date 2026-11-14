@@ -2,7 +2,8 @@
 -- Licensed for use and modification with SchemaSmith products only.
 -- Redistribution outside of SchemaSmith product usage is prohibited.
 
--- Same template_name scoping as FixupTableOwnership -- see that file for the rationale.
+-- Same template_name scoping as FixupTableOwnership -- see that file for the rationale, including why the insert's
+-- existence check ignores the template (#752).
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."FixupIndexOwnership"
 (p_ProductName VARCHAR(50),
  p_WhatIf BOOLEAN = FALSE,
@@ -25,8 +26,7 @@ BEGIN
       WHERE NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ProductOwnership" po
                           WHERE po."Schema" = ti."TableSchema"
                             AND po."TableName" = ti."TableName"
-                            AND po."IndexName" = ti."Name"
-                            AND po.template_name = p_TemplateName);
+                            AND po."IndexName" = ti."Name");
 
   -- Per-iteration scope (see FixupTableOwnership for rationale).
   RAISE NOTICE 'Remove Product Ownership for Obsolete Indexes';

@@ -42,6 +42,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 
 ### Fixed
 
+- **PostgreSQL: moving tables to another template no longer fails every later deploy on `PK_ProductOwnership` — #752.** An index already recorded under the old template name did not count as owned, so the deploy tried to record it a second time. The index step now treats any owner row as the owner, as the table step already did.
 - **A SchemaShears patch no longer erases the run-once history of the migrations it leaves out — #749.** A patch carries only some of the product's migration scripts, and `PruneObsoleteMigrationTracking` removed the record of every one it did not, so the next full deploy ran them again. SchemaShears now writes `"PruneObsoleteMigrationTracking": false` into every patch's `Product.json`, and SchemaQuench honours it there whatever the setting says.
 - **A SchemaShears patch that touches only some templates loads — #750.** It kept the source's full `TemplateOrder`, so `--Validate` and the deploy stopped on an entry with no template folder (SS-LOAD-002). The patch's `TemplateOrder` now lists only the templates it carries, in the source's order.
 - **An empty `LogHygiene` list is no longer reported as a single value — #746.** `"ScrubTokens": []` (or an empty `ScrubPatterns` / `AllowTokens`) drew `is a single value, not a list, and is ignored. Write it as [ "" ]` from every tool; an empty array is an empty list. A real single value is still reported.
