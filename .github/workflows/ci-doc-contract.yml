@@ -12,6 +12,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'CHANGELOG.md'
       - 'docs/end-user/reference/*.md'
       - 'docs/end-user/reference/schemas/**'
       - 'plugin/**'
@@ -19,6 +20,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'CHANGELOG.md'
       - 'docs/end-user/reference/*.md'
       - 'docs/end-user/reference/schemas/**'
       - 'plugin/**'
@@ -42,7 +44,7 @@ jobs:
       - name: Tests that read the documentation
         run: |
           set -o pipefail
-          dotnet test Schema/Schema.UnitTests/Schema.UnitTests.csproj -c Debug --filter "FullyQualifiedName~CapabilityDocumentationTests|FullyQualifiedName~SettingsDocumentationTests" | tee doc-contract.log
+          dotnet test Schema/Schema.UnitTests/Schema.UnitTests.csproj -c Debug --filter "FullyQualifiedName~CapabilityDocumentationTests|FullyQualifiedName~SettingsDocumentationTests|FullyQualifiedName~BreakingChangesDataTests" | tee doc-contract.log
           # A filter that selects nothing exits 0, which would read as a pass.
           grep -Eq 'Total: +[1-9]' doc-contract.log || { echo '::error::the filter selected no tests'; exit 1; }
 

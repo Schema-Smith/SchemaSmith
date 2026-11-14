@@ -88,7 +88,7 @@ public class CiTestedPathsTests
             Assert.That(copies, Has.Count.EqualTo(2), "a paths list on the push trigger and on the pull_request trigger");
             foreach (var copy in copies)
                 Assert.That(copy, Is.EqualTo(unitTested), "the trigger's paths, in order, are .github/ci-tested-paths.txt's [unit-tested] lines");
-            Assert.That(workflow, Does.Contain("--filter \"FullyQualifiedName~CapabilityDocumentationTests|FullyQualifiedName~SettingsDocumentationTests\""),
+            Assert.That(workflow, Does.Contain("--filter \"FullyQualifiedName~CapabilityDocumentationTests|FullyQualifiedName~SettingsDocumentationTests|FullyQualifiedName~BreakingChangesDataTests\""),
                 "the workflow runs the tests that read those files");
         });
     }

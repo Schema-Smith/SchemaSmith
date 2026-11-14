@@ -34,6 +34,7 @@
 		<!-- Ships in SchemaSmith.Schema so a consumer can read the settings contract without
 		     referencing the assembly. SettingsContract.ToJson() produces the same content. -->
 		<EmbeddedResource Include="Configuration\settings-contract.json" />
+		<EmbeddedResource Include="PackageFormat\breaking-changes.json" />
 	</ItemGroup>
 
 	<ItemGroup>

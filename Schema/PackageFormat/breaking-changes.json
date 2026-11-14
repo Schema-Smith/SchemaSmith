@@ -1,0 +1,150 @@
+{
+  "about": "Every Breaking entry in CHANGELOG.md since v2.0.0. packageFormat is true when the change alters what a package means or which keys it may carry: those rows say where the old form shows (fingerprint) and how to rewrite it, as the entry's migration line does. BreakingChangesDataTests fails when a CHANGELOG Breaking entry has no row here.",
+  "changes": [
+    {
+      "release": "2026.12.0",
+      "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
+      "packageFormat": false
+    },
+    {
+      "release": "2.8.0",
+      "entry": "The MySQL floor is now 5.7.22 on the 5.7 line and 8.0.23 on the 8.0 line",
+      "packageFormat": false
+    },
+    {
+      "release": "2.8.0",
+      "entry": "The MariaDB floor is now 10.2.13",
+      "packageFormat": false
+    },
+    {
+      "release": "2.8.0",
+      "entry": "A `TIMESTAMP` column declared without a default now deploys with no default on MySQL 5.7 and MariaDB before 10.10",
+      "packageFormat": true,
+      "platforms": [ "MySQL", "MariaDb" ],
+      "where": "table",
+      "properties": [ "Columns[].DataType", "Columns[].Default", "Columns[].OnUpdateCurrentTimestamp" ],
+      "fingerprint": "The first TIMESTAMP NOT NULL column of a table, with no Default, in a package not extracted by SchemaTongs. Before 2.8.0 MySQL 5.7 and MariaDB before 10.10 gave it DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP.",
+      "rewrite": "To keep that behaviour, declare \"Default\": \"CURRENT_TIMESTAMP\" and \"OnUpdateCurrentTimestamp\": \"CURRENT_TIMESTAMP\" on the column."
+    },
+    {
+      "release": "2.8.0",
+      "entry": "Every tool exits `2`, not `3`, for a failure you can fix, and says so in one line",
+      "packageFormat": false
+    },
+    {
+      "release": "2.8.0",
+      "entry": "SchemaQuench exits `1` when it downgrades a feature the target lacks",
+      "packageFormat": false
+    },
+    {
+      "release": "2.8.0",
+      "entry": "SchemaTongs exits `1` when the package it writes is missing an object",
+      "packageFormat": false
+    },
+    {
+      "release": "2.8.0",
+      "entry": "An unrecognized command-line argument now stops every tool before it connects, and `--WhatIf` is a SchemaQuench switch",
+      "packageFormat": false
+    },
+    {
+      "release": "2.8.0",
+      "entry": "Debug SQL files are written only when you ask, and hold the real values",
+      "packageFormat": false
+    },
+    {
+      "release": "2.8.0",
+      "entry": "A second deploy of an unchanged package no longer re-creates every view, function, procedure and trigger",
+      "packageFormat": false
+    },
+    {
+      "release": "2.8.0",
+      "entry": "SQL Server: `DropUnknownIndexes` drops a spatial index the package does not declare",
+      "packageFormat": false
+    },
+    {
+      "release": "2.8.0",
+      "entry": "PostgreSQL: a foreign key's `MatchType` defaults to `SIMPLE`, the engine's own default, not `FULL`",
+      "packageFormat": true,
+      "platforms": [ "PostgreSQL" ],
+      "where": "table",
+      "properties": [ "ForeignKeys[].MatchType" ],
+      "fingerprint": "A foreign key with no MatchType. Before 2.8.0 it deployed MATCH FULL.",
+      "rewrite": "Declare \"MatchType\": \"FULL\" to keep MATCH FULL. No existing key is re-created by the change."
+    },
+    {
+      "release": "2.8.0",
+      "entry": "`Deferrable` and `InitiallyDeferred` on a PostgreSQL check constraint",
+      "packageFormat": true,
+      "platforms": [ "PostgreSQL" ],
+      "where": "table",
+      "properties": [ "CheckConstraints[].Deferrable", "CheckConstraints[].InitiallyDeferred" ],
+      "fingerprint": "A check constraint that declares Deferrable or InitiallyDeferred. 2.8.0 stops the package (SS-CHK-001); the keys are removed two releases after 2.8.",
+      "rewrite": "Remove both keys from the check constraint."
+    },
+    {
+      "release": "2.7.2",
+      "entry": "SQL Server: leaving `EnableCDC` out of a table now leaves its Change Data Capture as it is",
+      "packageFormat": true,
+      "platforms": [ "SqlServer" ],
+      "where": "table",
+      "properties": [ "EnableCDC" ],
+      "fingerprint": "A table with no EnableCDC. Before 2.7.2 that meant false, and a deploy turned CDC off.",
+      "rewrite": "A package that relied on leaving it out to turn CDC off declares \"EnableCDC\": false."
+    },
+    {
+      "release": "2.7.0",
+      "entry": "Two PostgreSQL-only `DataDelivery` flags are no longer accepted on the other engines",
+      "packageFormat": true,
+      "platforms": [ "SqlServer", "MySQL", "MariaDb" ],
+      "where": "table",
+      "properties": [ "DataDelivery.MergeDisableRules", "DataDelivery.MergeUpdateDescendents" ],
+      "fingerprint": "MergeDisableRules or MergeUpdateDescendents in a table's DataDelivery outside PostgreSQL. 2.7.0 fails --Validate with SS-JSON-001.",
+      "rewrite": "Delete the property; it never had an effect there. Regenerate the .json-schemas."
+    },
+    {
+      "release": "2.7.0",
+      "entry": "`ShouldCast:MergeDelete` no longer defaults to `true`, because the branch it controls DELETES DATA",
+      "packageFormat": false
+    },
+    {
+      "release": "2.7.0",
+      "entry": "The MySQL and MariaDB column-level `CheckExpression` is retired",
+      "packageFormat": true,
+      "platforms": [ "MySQL", "MariaDb" ],
+      "where": "table",
+      "properties": [ "Columns[].CheckExpression", "CheckConstraints" ],
+      "fingerprint": "CheckExpression on a column. 2.7.0 refuses to load the package.",
+      "rewrite": "Move each one to the table's CheckConstraints, named CK_<table>_<column> as the alias generated, so the deployed constraint is matched rather than dropped and recreated."
+    },
+    {
+      "release": "2.7.0",
+      "entry": "Two table-level settings are no longer accepted on engines that ignore them",
+      "packageFormat": true,
+      "platforms": [ "SqlServer", "MySQL", "MariaDb" ],
+      "where": "table",
+      "properties": [ "DropExcludeConstraintsRemovedFromProduct", "DropStatisticsRemovedFromProduct" ],
+      "fingerprint": "DropExcludeConstraintsRemovedFromProduct on a SQL Server, MySQL or MariaDB table, or DropStatisticsRemovedFromProduct on a MySQL or MariaDB table. 2.7.0 fails --Validate with SS-JSON-001.",
+      "rewrite": "Delete the property; it never had an effect there."
+    },
+    {
+      "release": "2.2.0",
+      "entry": "`MinimumVersion` in `Product.json` is now enforced as a pre-flight version floor (previously metadata only)",
+      "packageFormat": true,
+      "platforms": [ "SqlServer", "PostgreSQL", "MySQL", "MariaDb" ],
+      "where": "Product.json",
+      "properties": [ "MinimumVersion" ],
+      "fingerprint": "A MinimumVersion above a real target's version. Before 2.2.0 it was metadata; from 2.2.0 the run aborts on that target.",
+      "rewrite": "Set MinimumVersion to the true supported floor, or leave it blank for no floor."
+    },
+    {
+      "release": "2.1.0",
+      "entry": "`Template.Required` renamed to `RequireAtLeastOneTarget`",
+      "packageFormat": true,
+      "platforms": [ "SqlServer", "PostgreSQL", "MySQL", "MariaDb" ],
+      "where": "Template.json",
+      "properties": [ "Required", "RequireAtLeastOneTarget" ],
+      "fingerprint": "Required in a Template.json. The old name is not accepted, so the template no longer loads.",
+      "rewrite": "Rename Required to RequireAtLeastOneTarget, keeping its value."
+    }
+  ]
+}
