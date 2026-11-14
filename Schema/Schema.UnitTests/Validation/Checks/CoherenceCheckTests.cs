@@ -1044,6 +1044,21 @@ public class CoherenceCheckTests
         });
     }
 
+    // The deploy strips the brackets ("[order_no]" deploys dbo.order_no), and bracketed is how SQL Server packages usually
+    // spell a name, so a bracketed declaration beside order_no.sql or dbo.order_no.sql is the same object declared twice.
+    [TestCase("order_no")]
+    [TestCase("dbo.order_no")]
+    public void ABracketedSqlServerSequenceDeclaredAndScripted_IsReported(string scriptName)
+    {
+        var template = PgTemplateWithFolder("Sequences", scriptName);
+        template.SqlServerSequences.Add(new SqlServerSequence { Schema = "[dbo]", Name = "[order_no]" });
+        var product = new Product { Name = "Acme", Platform = Platform.SqlServer, TemplateOrder = new System.Collections.Generic.List<string>() };
+
+        var findings = new CoherenceCheck().Run(new ValidationContext(product, new[] { template }, "pkg")).ToArray();
+
+        Assert.That(findings.Select(f => f.Code), Has.Member("SS-SEQ-001"));
+    }
+
     [Test]
     public void SequenceDeclaredAsJsonAndScripted_IsReported()
     {

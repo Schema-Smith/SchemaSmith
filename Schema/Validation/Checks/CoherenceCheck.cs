@@ -264,7 +264,7 @@ public sealed class CoherenceCheck : ISchemaCheck
             findings.AddRange(CheckForeignKeyNameReuse(template, ctx.Product));
 
         foreach (var template in ctx.Templates)
-            findings.AddRange(CheckModeledFolderObjectCoexistence(template));
+            findings.AddRange(CheckModeledFolderObjectCoexistence(template, ctx.Product.Platform));
 
         foreach (var template in ctx.Templates)
             findings.AddRange(IdentifierLengthFindings(ModeledObjectNamedParts(template), $"Template '{template.Name}'", ctx.Product.Platform));
@@ -2051,24 +2051,24 @@ public sealed class CoherenceCheck : ISchemaCheck
     /// needs SchemaQuench slot-ordering evidence which this check does not have, and guessing it in a
     /// finding message would be worse than leaving it out.</para>
     /// </summary>
-    private static IEnumerable<Finding> CheckModeledFolderObjectCoexistence(Template template)
+    private static IEnumerable<Finding> CheckModeledFolderObjectCoexistence(Template template, Platform platform)
     {
         foreach (var finding in CoexistenceFindings(
-                     template, "Enum Types", DuplicateEnumTypeCode, "Enum type",
+                     template, platform, "Enum Types", DuplicateEnumTypeCode, "Enum type",
                      template.EnumTypes.Select(e => (e.Schema, e.Name)),
                      "The scripted form is a guarded CREATE TYPE, so once the type exists the script " +
                      "silently does nothing while the declared form is what converges"))
             yield return finding;
 
         foreach (var finding in CoexistenceFindings(
-                     template, "Domain Types", DuplicateDomainTypeCode, "Domain type",
+                     template, platform, "Domain Types", DuplicateDomainTypeCode, "Domain type",
                      template.DomainTypes.Select(d => (d.Schema, d.Name)),
                      "There is no CREATE OR REPLACE DOMAIN, so the scripted form is a guarded CREATE " +
                      "DOMAIN and silently does nothing once the domain exists"))
             yield return finding;
 
         foreach (var finding in CoexistenceFindings(
-                     template, "Sequences", DuplicateSequenceCode, "Sequence",
+                     template, platform, "Sequences", DuplicateSequenceCode, "Sequence",
                      template.Sequences.Select(s => (s.Schema, s.Name)).Concat(template.MariaDbSequences.Select(s => ((string)null, s.Name)))
                          .Concat(template.SqlServerSequences.Select(s => (s.Schema, s.Name))),
                      "Two authoring paths for one object leave it ambiguous which one is in charge"))
@@ -2077,6 +2077,7 @@ public sealed class CoherenceCheck : ISchemaCheck
 
     private static IEnumerable<Finding> CoexistenceFindings(
         Template template,
+        Platform platform,
         string folder,
         string code,
         string noun,
@@ -2089,8 +2090,15 @@ public sealed class CoherenceCheck : ISchemaCheck
         var scripted = ScriptedNamesIn(template, folder);
         if (scripted.Count == 0) yield break;
 
-        // A script file names its object bare ("status.sql") or schema-qualified ("public.status.sql").
-        foreach (var (schema, name) in declared.Where(d => scripted.Contains(d.Name) || scripted.Contains($"{d.Schema}.{d.Name}")))
+        // A script file names its object bare ("status.sql") or schema-qualified ("public.status.sql"), without the delimiters a
+        // declaration may carry and the deploy strips ("[order_no]" deploys order_no).
+        bool Scripted((string Schema, string Name) d)
+        {
+            var name = Identifier.Unwrap(d.Name, platform);
+            return scripted.Contains(name) || scripted.Contains($"{Identifier.Unwrap(d.Schema, platform)}.{name}");
+        }
+
+        foreach (var (schema, name) in declared.Where(Scripted))
             yield return new Finding(Severity.Error, code, Category,
                 $"Template '{template.Name}'",
                 $"{noun} '{(string.IsNullOrEmpty(schema) ? name : $"{schema}.{name}")}' is declared as JSON and also scripted as a .sql file in the same " +

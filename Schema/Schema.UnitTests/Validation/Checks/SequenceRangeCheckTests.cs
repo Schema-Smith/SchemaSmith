@@ -24,14 +24,21 @@ public class SequenceRangeCheckTests
         new SequenceRangeCheck().Run(ctx).Where(f => f.Code == "SS-SEQ-003" && f.Severity == Severity.Error).Select(f => f.Message).ToArray();
 
     [Test]
-    public void AZeroIncrement_IsAnError_OnEveryEngine()
+    public void AZeroIncrement_IsAnError_WhereTheEngineRefusesIt()
     {
         Assert.Multiple(() =>
         {
             Assert.That(Messages(Context(Platform.SqlServer, t => t.SqlServerSequences.Add(new SqlServerSequence { Name = "S", Increment = 0 }))), Has.Some.Contains("Increment is 0"));
             Assert.That(Messages(Context(Platform.PostgreSQL, t => t.Sequences.Add(new PostgreSqlSequence { Name = "S", Increment = 0 }))), Has.Some.Contains("Increment is 0"));
-            Assert.That(Messages(Context(Platform.MariaDb, t => t.MariaDbSequences.Add(new MariaDbSequence { Name = "S", Increment = 0 }))), Has.Some.Contains("Increment is 0"));
         });
+    }
+
+    // MariaDB takes INCREMENT BY 0 and steps by auto_increment_increment, the documented way to keep a sequence in step
+    // across a Galera or multi-primary setup (11.4: NEXTVAL returns 1, then 2), so refusing it refused a valid package.
+    [Test]
+    public void AZeroIncrement_OnMariaDb_IsNotAFinding()
+    {
+        Assert.That(Messages(Context(Platform.MariaDb, t => t.MariaDbSequences.Add(new MariaDbSequence { Name = "S", Increment = 0 }))), Is.Empty);
     }
 
     [Test]
