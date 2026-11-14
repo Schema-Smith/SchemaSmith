@@ -2143,10 +2143,14 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // (latin1 / legacy utf8mb3, common on the older MySQL 5.7 / MariaDB 10.2 databases the floor targets)
     // would otherwise raise "COLLATION 'utf8mb4_unicode_ci' is not valid for CHARACTER SET 'latin1'" (1253);
     // same fix as CHANGELOG #359 for the forge procs. Numeric/date keys carry no collation.
-    private static string BuildKeyMatchMySql(string k, HashSet<string> stringKeys, string sourceAlias = "jt") =>
-        stringKeys.Contains(k)
-            ? $"CONVERT(Target.{MyQuote(k)} USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT({sourceAlias}.{MyQuote(k)} USING utf8mb4) COLLATE utf8mb4_unicode_ci"
-            : $"Target.{MyQuote(k)} = {sourceAlias}.{MyQuote(k)}";
+    // A key written with a leading * compares NULL-safely (<=>), as KeyColumns and MatchColumns document.
+    private static string BuildKeyMatchMySql(string k, HashSet<string> stringKeys, string sourceAlias = "jt", HashSet<string> nullSafeKeys = null)
+    {
+        var op = nullSafeKeys?.Contains(k) == true ? "<=>" : "=";
+        return stringKeys.Contains(k)
+            ? $"CONVERT(Target.{MyQuote(k)} USING utf8mb4) COLLATE utf8mb4_unicode_ci {op} CONVERT({sourceAlias}.{MyQuote(k)} USING utf8mb4) COLLATE utf8mb4_unicode_ci"
+            : $"Target.{MyQuote(k)} {op} {sourceAlias}.{MyQuote(k)}";
+    }
 
     // ---- MariaDB 10.2-10.5 chunked shred -------------------------------------------------------
     //
@@ -2407,11 +2411,12 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         string jsonSource, string keyColumns, string mergeFilter, HashSet<string> stringKeys)
     {
         var keyColNames = ParseKeyColumnsMySql(keyColumns);
+        var nullSafe = NullSafeKeysMySql(keyColumns);
         var sb = new StringBuilder();
         sb.AppendLine($"DELETE Target FROM {MyObjectName(databaseName, tableName)} Target");
         sb.AppendLine("WHERE NOT EXISTS (");
         sb.AppendLine($"  SELECT 1 FROM {jsonSource}");
-        sb.AppendLine($"  WHERE {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys)))}");
+        sb.AppendLine($"  WHERE {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, nullSafeKeys: nullSafe)))}");
         sb.Append(")");
         if (!string.IsNullOrWhiteSpace(mergeFilter))
             sb.Append($"\nAND ({mergeFilter})");
@@ -2529,9 +2534,19 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         if (withDelete)
         {
             sb.AppendLine($"DELETE Target FROM {MyObjectName(databaseName, tableName)} Target");
-            sb.AppendLine($"LEFT JOIN `{MySqlDeleteKeyTable}` K");
-            sb.AppendLine($"  ON {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, "K")))}");
-            sb.Append($"WHERE K.{MyQuote(keyColNames[0])} IS NULL");
+            var nullSafe = NullSafeKeysMySql(keyColumns);
+            if (nullSafe.Count > 0)
+            {
+                // A NULL-safe key can match on NULL, which the anti-join's "K.key IS NULL" would read as no match.
+                sb.AppendLine($"WHERE NOT EXISTS (SELECT 1 FROM `{MySqlDeleteKeyTable}` K");
+                sb.Append($"  WHERE {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, "K", nullSafe)))})");
+            }
+            else
+            {
+                sb.AppendLine($"LEFT JOIN `{MySqlDeleteKeyTable}` K");
+                sb.AppendLine($"  ON {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, "K")))}");
+                sb.Append($"WHERE K.{MyQuote(keyColNames[0])} IS NULL");
+            }
             if (!string.IsNullOrWhiteSpace(mergeFilter))
                 sb.Append($"\nAND ({mergeFilter})");
             sb.AppendLine(";");
@@ -2892,10 +2907,19 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
             return new List<string>();
 
         return Identifier.SplitDelimitedList(keyColumns, Platform.MySQL)
-            .Select(c => Identifier.Unwrap(c, Platform.MySQL))
+            .Select(c => Identifier.Unwrap(c.Trim().TrimStart('*').Trim(), Platform.MySQL))
             .Where(c => !string.IsNullOrWhiteSpace(c))
             .ToList();
     }
+
+    // The key columns written with a leading *, which compare NULL-safely.
+    private static HashSet<string> NullSafeKeysMySql(string keyColumns) =>
+        string.IsNullOrWhiteSpace(keyColumns)
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            : Identifier.SplitDelimitedList(keyColumns, Platform.MySQL)
+                .Where(c => c.Trim().StartsWith('*'))
+                .Select(c => Identifier.Unwrap(c.Trim().TrimStart('*').Trim(), Platform.MySQL))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     internal class MySqlColumnInfo
     {

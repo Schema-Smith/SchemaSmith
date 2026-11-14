@@ -200,6 +200,42 @@ CREATE TABLE `{_testDb}`.`{tableName.Replace("`", "``")}` (
         }
     }
 
+    // "Prefix a column with * for NULL-safe comparison on nullable keys" (KeyColumns, MatchColumns). The MySQL family
+    // kept the * in the column name, so a delete-sync script compared Target.`*code` and failed, and the upsert listed
+    // the key among the columns it updates.
+    [Test]
+    public void BuildMergeScript_AStarredKeyColumn_FullSync_RunsAndMatchesOnTheColumn()
+    {
+        using var command = _connection.CreateCommand();
+        var tableName = $"zz_starkey_{Guid.NewGuid():N}";
+        try
+        {
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{tableName}` (id INT AUTO_INCREMENT PRIMARY KEY, code VARCHAR(20) NULL, name VARCHAR(50), UNIQUE KEY uk_code (code))";
+            command.ExecuteNonQuery();
+            command.CommandText = $"INSERT INTO `{_testDb}`.`{tableName}` (code, name) VALUES ('KEEP', 'old'), ('STALE', 'old')";
+            command.ExecuteNonQuery();
+
+            var script = BuildMergeScript(command, _testDb, tableName, @"[{""code"":""KEEP"",""name"":""Alpha""}]", "*`code`", true, true, false, false, null!);
+            Assert.That(script, Does.Not.Contain("`*"), "the * marks the comparison, it is not part of the column name");
+
+            foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+            {
+                command.CommandText = batch;
+                command.ExecuteNonQuery();
+            }
+
+            command.CommandText = $"SELECT name FROM `{_testDb}`.`{tableName}` WHERE code = 'KEEP'";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo("Alpha"), "the delivered row updates the row with its key");
+            command.CommandText = $"SELECT COUNT(*) FROM `{_testDb}`.`{tableName}` WHERE code = 'STALE'";
+            Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(0), "the full-sync delete removes the row the data no longer holds");
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{tableName}`";
+            command.ExecuteNonQuery();
+        }
+    }
+
     [Test]
     public void BuildMergeScript_Latin1StringKey_FullSyncDelete_ExecutesWithoutCollationError()
     {
