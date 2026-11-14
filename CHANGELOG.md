@@ -30,6 +30,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **MariaDB: a sequence's `Description`.** Stored as the sequence's `COMMENT`, set when it is created and converged after; `""` removes it, and an omitted one leaves an existing comment alone. SchemaTongs extracts it. Changing it on an existing sequence discards the values its sessions have cached, as any change to a sequence does.
 - **PostgreSQL: a `Description` on foreign keys, check and exclusion constraints, policies and statistics.** Stored with `COMMENT ON CONSTRAINT`, `POLICY` or `STATISTICS`, set and converged as a table's is: `""` removes it, and an omitted one leaves the comment alone. SchemaTongs extracts it.
 - **`--ExitZeroOnDowngrade` (SchemaQuench) — #616.** A run that finished but downgraded a feature the target lacks exits `1`; with the switch, or the `ExitZeroOnDowngrade` setting, it exits `0`, for pipelines that deploy one package to servers of mixed versions and expect it. The deployment summary still says `Incomplete` and lists each downgrade, and `ExitNonZeroOnWarning` still turns a run that logged a warning into `1`.
+- **`.json-schemas` names the release that wrote it.** SchemaTongs and `--WriteSchemasOnly` also write `.json-schemas/schemasmith-release.json`, naming the release and the tool, so a package records which version last wrote its schemas. No deploy reads it, and `--Validate` ignores it.
 
 ### Changed
 

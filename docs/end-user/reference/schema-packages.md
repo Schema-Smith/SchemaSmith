@@ -2581,6 +2581,8 @@ Each file carries a platform infix matching the package's platform -- `<platform
 | `events.mysql.schema` | Scheduled event JSON files (MySQL packages) |
 | `events.mariadb.schema` | Scheduled event JSON files (MariaDB packages) |
 
+Beside them, `schemasmith-release.json` names the release and the tool that last wrote the folder -- `{ "release": "2026.12.0", "tool": "SchemaTongs" }` -- rewritten each time the schemas are. It is a record for tools that read packages; no deploy reads it, and `--Validate` ignores it.
+
 ### Settings are scoped to the engines they apply to
 
 Not every setting means something on every engine, and a generated schema reflects that in one of two ways.
