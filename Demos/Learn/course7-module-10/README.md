@@ -4,7 +4,7 @@ Goal: not every package is a product. A **DBA package** carries the configuratio
 whatever products run on it. You'll declare server settings, report on them before you fix anything, enforce one,
 meet a setting that waits for a restart and a server the deploy refuses to touch, serve two classes of server from one
 package, set a database option, and capture a reference server's settings with SchemaTongs. On SQL Server you'll also
-capture an Agent job and watch a deploy put a hand-edited copy back.
+capture an Agent job, watch a deploy put a hand-edited copy back, then change the job in the package.
 
 All four engines, each in its own folder, every server a **throwaway**: a changed server setting outlives the lab and
 every other lab on that server, so this module never touches the shared sandbox.
@@ -310,15 +310,58 @@ LEARN_CONTAINER=learn-settings-sqlserver ../lab-sql.sh sqlserver msdb "SELECT s.
 ```
 
 The job is back as it was captured, updated in place, so its history stays attached. A job running when the deploy
-reaches it is left alone until the next deploy. To *change* a job, change it on the reference server and capture
-again. The captured script brings every server back to the job as captured; an edit to the script reaches only a
-server whose job already differs. Credentials, proxies, linked servers and Database Mail are never scripted.
+reaches it is left alone until the next deploy.
+
+The captured file is also where you change the job. Its settings, steps and schedules sit as values at the top of the
+script, and the script compares the server's job with those values. Note the job's id and when it was last modified:
+
+```bash
+# from course7-module-10
+LEARN_CONTAINER=learn-settings-sqlserver ../lab-sql.sh sqlserver msdb "SELECT j.job_id, j.date_modified, s.command FROM msdb.dbo.sysjobs j JOIN msdb.dbo.sysjobsteps s ON s.job_id = j.job_id WHERE j.name = N'Nightly index maintenance'"
+```
+
+Open `sqlserver/Captured/AgentJobs/Nightly index maintenance.sql` and, in the `INSERT @steps` row, change the step's
+command from `N'SELECT 1;'` to `N'SELECT 2;'`. Then deploy:
+
+<!-- walk: sed -i "s/N'SELECT 1;'/N'SELECT 2;'/" "sqlserver/Captured/AgentJobs/Nightly index maintenance.sql" -->
+
+```bash
+# from course7-module-10/sqlserver
+SmithySettings_SchemaPackagePath=./Captured schemaquench --ConfigFile:dba.settings.json --LogPath:"$PWD/logs"
+# exit 0
+```
+
+```bash
+# from course7-module-10
+LEARN_CONTAINER=learn-settings-sqlserver ../lab-sql.sh sqlserver msdb "SELECT j.job_id, j.date_modified, s.command FROM msdb.dbo.sysjobs j JOIN msdb.dbo.sysjobsteps s ON s.job_id = j.job_id WHERE j.name = N'Nightly index maintenance'"
+# → SELECT 2; (the same job_id as before, and a later date_modified)
+```
+
+Same job, so the same history, with the new command. Deploy once more and run the query again: the row doesn't
+change, because the job now matches the file and the script leaves it alone.
+
+```bash
+# from course7-module-10/sqlserver
+SmithySettings_SchemaPackagePath=./Captured schemaquench --ConfigFile:dba.settings.json --LogPath:"$PWD/logs"
+# exit 0
+```
+
+```bash
+# from course7-module-10
+LEARN_CONTAINER=learn-settings-sqlserver ../lab-sql.sh sqlserver msdb "SELECT j.job_id, j.date_modified, s.command FROM msdb.dbo.sysjobs j JOIN msdb.dbo.sysjobsteps s ON s.job_id = j.job_id WHERE j.name = N'Nightly index maintenance'"
+# → SELECT 2; (the same job_id and date_modified as the last query)
+```
+
+Commit that edit and every server the product deploys to gets the new step. Jobs are the server objects you edit in
+the package. An audit or Extended Events session script carries a fingerprint of the object as captured instead, so
+change one of those on the reference server and capture again. Credentials, proxies, linked servers and Database Mail
+are never scripted.
 
 ## Clean up
 
 ```bash
 # from docker
-docker compose --profile server-settings rm -sfv
+docker compose rm -sfv sqlserver-settings postgres-settings mysql-settings mariadb-settings
 ```
 
 That removes the four servers and everything on them. Put the package files back with `git checkout -- .` from this
@@ -329,4 +372,4 @@ folder if you want to run the module again.
 A package can describe the server around the schema, not just the schema. Declare the settings a class of server
 should have, report before you fix, choose per setting whether a difference is fixed, reported, or a reason not to
 deploy, and let one package serve several classes with gated variants. Capture a server you trust instead of writing
-the file by hand, and treat a captured server object the same way: change it at the source and capture it again.
+the file by hand, then treat what you captured as source: a job changes in the package, and every server follows.
