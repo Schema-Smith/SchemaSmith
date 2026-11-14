@@ -2539,6 +2539,37 @@ public class SchemaTongsTests
         }
     }
 
+    // FolderMapping renames the default folders. A new template was written with every default folder before the mapping
+    // was read, so the template's folder always won and no mapping took effect on a new package.
+    [Test]
+    public void ResolveFolderMappings_ANewTemplate_TakesTheMappedFolderName()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            RegisterConfig(Platform.SqlServer, new Dictionary<string, string> { ["FolderMapping:Views"] = "DatabaseViews" });
+            var defaults = Newtonsoft.Json.JsonConvert.SerializeObject(Template.GetDefaultTemplateFolders(Platform.SqlServer));
+            _fileWrapper.ReadAllText(Arg.Is<string>(s => s.Contains("Template.json"))).Returns($"{{\"Name\":\"TestTemplate\",\"ScriptFolders\":{defaults},\"ScriptTokens\":{{}}}}");
+            string written = null;
+            _fileWrapper.WriteAllText(Arg.Is<string>(s => s.Contains("Template.json")), Arg.Do<string>(j => written = j));
+
+            var tongs = new global::SchemaTongs.SchemaTongs(Platform.SqlServer);
+            tongs.SetTemplatePath(Path.Combine(Path.GetTempPath(), "TestProduct", "TestTemplate"));
+            tongs.ResolveFolderMappings(templateIsNew: true);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(tongs.ResolvedFolders[ScriptObjectType.Views], Is.EqualTo("DatabaseViews"));
+                Assert.That(written, Does.Contain("\"DatabaseViews\""), "the new template declares the mapped folder");
+                Assert.That(tongs.ResolvedFolders[ScriptObjectType.Procedures], Is.EqualTo("Procedures"), "an unmapped folder keeps its default");
+                _progressLog.DidNotReceive().Warn(Arg.Is<string>(s => s.Contains("per template definition")));
+            });
+
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+        }
+    }
+
     [Test]
     public void ResolveFolderMappings_TemplateMissingType_AddsFolderToTemplate()
     {

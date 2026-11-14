@@ -424,6 +424,7 @@ A few rules:
 - **Fixed folders cannot be remapped.** `IndexedViews` (SQL Server) and `MaterializedViews` (PostgreSQL) always live in `Indexed Views/` and `Materialized Views/`. Tables always live in `Tables/`.
 - **Duplicate folder names are rejected.** SchemaTongs validates the mapping at startup; if two object types map to the same folder, you get an error before extraction begins.
 - **Unmapped types use the platform default.** Anything you leave out of `FolderMapping` keeps its standard folder name.
+- **An existing template keeps its folders.** The mapping shapes a template SchemaTongs creates. Once `Template.json` exists, its `ScriptFolders` decide where each type goes, and a mapping that names a different folder draws a warning; edit `Template.json` (and move the folder) to rename one later.
 
 This pairs naturally with the `ScriptFolders` array on `Template.json`. You can extract using your renamed folder layout and SchemaQuench will still pick up the right slot for each folder.
 

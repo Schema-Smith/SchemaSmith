@@ -144,7 +144,9 @@ public class SchemaTongs
 
     internal void SetTemplatePath(string path) => _templatePath = path;
 
-    internal void ResolveFolderMappings()
+    // A template that already exists keeps its folders and the mapping only warns; a template this run creates was
+    // written with the default folders, so a mapped one takes the mapped name.
+    internal void ResolveFolderMappings(bool templateIsNew = false)
     {
         var config = FactoryContainer.ResolveOrCreate<IConfigurationRoot>();
         _folderMappingConfig = new FolderMappingConfig(config, _platform);
@@ -173,7 +175,18 @@ public class SchemaTongs
 
             var templateFolder = template.ScriptFolders.FirstOrDefault(f => f.ObjectType == type);
 
-            if (templateFolder != null)
+            if (templateFolder != null && templateIsNew && !string.Equals(templateFolder.FolderPath, configFolder, StringComparison.OrdinalIgnoreCase))
+            {
+                var directory = DirectoryWrapper.GetFromFactory();
+                var defaultPath = Path.Join(_templatePath, templateFolder.FolderPath);
+                // The empty default folder init just created; nothing else can be in it yet.
+                if (directory.Exists(defaultPath) && !directory.EnumerateFileSystemEntries(defaultPath, "*", SearchOption.TopDirectoryOnly).Any()) directory.Delete(defaultPath, false);
+                templateFolder.FolderPath = configFolder;
+                ResolvedFolders[type] = configFolder;
+                modified = true;
+                directory.CreateDirectory(Path.Join(_templatePath, configFolder));
+            }
+            else if (templateFolder != null)
             {
                 ResolvedFolders[type] = templateFolder.FolderPath;
                 if (!string.Equals(templateFolder.FolderPath, configFolder, StringComparison.OrdinalIgnoreCase))
@@ -373,6 +386,8 @@ public class SchemaTongs
 
         ApplyCheckConstraintStyle(productFile, productIsNew, configStyle);
 
+        var templateName = string.IsNullOrEmpty(config[SettingsKeys.TemplateKeys.Name]) ? targetDb : config[SettingsKeys.TemplateKeys.Name];
+        var templateIsNew = !FileWrapper.GetFromFactory().Exists(Path.Join(_productPath, "Templates", templateName, "Template.json"));
         _templatePath = RepositoryHelper.UpdateOrInitTemplate(
             _productPath, config[SettingsKeys.TemplateKeys.Name], targetDb, _platform,
             sourceSchema: _isSchemaTemplate ? _sourceSchema : null,
@@ -380,7 +395,7 @@ public class SchemaTongs
                 ? (string.IsNullOrWhiteSpace(_schemaIdentificationScript) ? null : _schemaIdentificationScript)
                 : null);
 
-        ResolveFolderMappings();
+        ResolveFolderMappings(templateIsNew);
 
         BuildFileIndexes();
 
