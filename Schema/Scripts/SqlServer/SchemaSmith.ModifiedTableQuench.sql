@@ -924,7 +924,7 @@ BEGIN TRY
     IF @v_FitError IS NOT NULL
     BEGIN
       DECLARE @v_FitSchemaBare NVARCHAR(256) = SchemaSmith.fn_StripBracketWrapping(@v_FitSchema), @v_FitTableBare NVARCHAR(256) = SchemaSmith.fn_StripBracketWrapping(@v_FitTable)
-      RAISERROR('CDC capture would stop on %s.%s: the change to column %s (%s) cannot be applied to change table %s of capture instance %s, which holds values the new type does not take (%s). SQL Server applies a column type change to every change table that captures the column, and the capture job for the whole database fails until it can. Nothing has been changed. Drain that instance and drop it (EXEC sys.sp_cdc_disable_table @source_schema = N''%s'', @source_name = N''%s'', @capture_instance = N''%s''), then re-run.', 16, 1,
+      RAISERROR('CDC capture would stop on %s.%s: the change to column %s (%s) cannot be applied to change table %s of capture instance %s, which holds values the new type does not take (%s). SQL Server applies a column type change to every change table that captures the column, and the capture job for the whole database fails until it can. No existing column has been altered; earlier steps of the deploy (new tables and columns, renames, Before scripts) may have run. Drain that instance and drop it (EXEC sys.sp_cdc_disable_table @source_schema = N''%s'', @source_name = N''%s'', @capture_instance = N''%s''), then re-run.', 16, 1,
                 @v_FitSchema, @v_FitTable, @v_FitColumn, @v_FitType, @v_FitChangeTable, @v_FitInstance, @v_FitError, @v_FitSchemaBare, @v_FitTableBare, @v_FitInstance)
     END
   END
