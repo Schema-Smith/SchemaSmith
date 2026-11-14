@@ -105,13 +105,16 @@ public sealed class PostgreSqlDatabaseParameterDescriptor : ISettingDescriptor
         PostgreSqlLists.IsList(name) ? PostgreSqlLists.Same(declared, current.Configured) : SettingValueComparer.PostgreSql(declared, current.Configured, _unit);
 
     public void Apply(IDbCommand cmd, string name, string value, string database) =>
-        SettingSql.Execute(cmd, $"ALTER DATABASE {SettingSql.DoubleQuote(database)} SET {SettingSql.DoubleQuote(name.ToLowerInvariant())} = {PostgreSqlLists.Literal(name, value)}");
+        SettingSql.Execute(cmd, $"ALTER DATABASE {SettingSql.DoubleQuote(database)} SET {SettingSql.DoubleQuote(PostgreSqlServerParameterDescriptor.RequireName(name).ToLowerInvariant())} = {PostgreSqlLists.Literal(name, value)}");
 
     // Repeating ALTER DATABASE SET is harmless, so the script needs no comparison; it names the database it runs in.
-    public string RenderScript(string name, string value, string database) =>
-        PostgreSqlLists.IsList(name)
-            ? $"DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET {SettingSql.DoubleQuote(name.ToLowerInvariant()).Replace("'", "''")} = {PostgreSqlLists.Literal(name, value).Replace("'", "''")}', current_database()); END $$;\r\n"
-            : $"DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET {SettingSql.DoubleQuote(name.ToLowerInvariant()).Replace("'", "''")} = %L', current_database(), {SettingSql.StandardLiteral(value)}); END $$;\r\n";
+    public string RenderScript(string name, string value, string database)
+    {
+        var parameter = SettingSql.DoubleQuote(PostgreSqlServerParameterDescriptor.RequireName(name).ToLowerInvariant()).Replace("'", "''");
+        return PostgreSqlLists.IsList(name)
+            ? $"DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET {parameter} = {PostgreSqlLists.Literal(name, value).Replace("'", "''")}', current_database()); END $$;\r\n"
+            : $"DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET {parameter} = %L', current_database(), {SettingSql.StandardLiteral(value)}); END $$;\r\n";
+    }
 
     // Every setting the database carries itself is one somebody chose. Every other parameter a database can set is listed at
     // the server's value, as a default, so an allowlist can capture it too.
@@ -165,15 +168,20 @@ public sealed class MySqlOptionDescriptor : ISettingDescriptor
     // A character set resets the collation, so it goes first.
     public int ApplyOrder(string name) => Column(name) == 0 ? -1 : 0;
 
-    public void Apply(IDbCommand cmd, string name, string value, string database)
+    // Any other name is refused: a typo such as CHARSET must not change the collation.
+    private static string Keyword(string name) => Column(name) switch
     {
-        var keyword = Column(name) == 0 ? "CHARACTER SET" : "COLLATE";
-        SettingSql.Execute(cmd, $"ALTER DATABASE {SettingSql.BacktickQuote(database)} {keyword} = {SettingSql.MySqlLiteral(value)}");
-    }
+        0 => "CHARACTER SET",
+        1 => "COLLATE",
+        _ => throw new SettingValueException($"'{name}' is not a database option SchemaSmith sets: use CHARACTER SET or COLLATE.")
+    };
+
+    public void Apply(IDbCommand cmd, string name, string value, string database) =>
+        SettingSql.Execute(cmd, $"ALTER DATABASE {SettingSql.BacktickQuote(database)} {Keyword(name)} = {SettingSql.MySqlLiteral(value)}");
 
     // Without a name ALTER DATABASE changes the default database, which is the one a template's Setup script runs in.
     public string RenderScript(string name, string value, string database) =>
-        $"ALTER DATABASE {(Column(name) == 0 ? "CHARACTER SET" : "COLLATE")} = {SettingSql.MySqlLiteral(value)};\r\n";
+        $"ALTER DATABASE {Keyword(name)} = {SettingSql.MySqlLiteral(value)};\r\n";
 
     // Captured when it differs from the server's default for a new database.
     public IEnumerable<CapturedSetting> Enumerate(IDbCommand cmd, string database)
@@ -204,7 +212,7 @@ public static class SettingDescriptors
             (Platform.SqlServer, SettingScope.Database, "scopedconfiguration") => new SqlServerScopedConfigurationDescriptor(serverMajorVersion),
             (Platform.PostgreSQL, SettingScope.Database, "parameter") => new PostgreSqlDatabaseParameterDescriptor(),
             (Platform.MySQL, SettingScope.Database, "option") => new MySqlOptionDescriptor(),
-            (Platform.SqlServer, SettingScope.Server, "configuration") => new SqlServerConfigurationDescriptor(),
+            (Platform.SqlServer, SettingScope.Server, "configuration") => new SqlServerConfigurationDescriptor(serverMajorVersion),
             (Platform.SqlServer, SettingScope.Server, "traceflag") => new SqlServerTraceFlagDescriptor(),
             (Platform.PostgreSQL, SettingScope.Server, "parameter") => new PostgreSqlServerParameterDescriptor(),
             (Platform.MySQL, SettingScope.Server, "variable") => new MySqlVariableDescriptor(platform, serverMajorVersion),

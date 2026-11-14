@@ -96,6 +96,29 @@ public class ServerDescriptorTests
         Assert.That(new MySqlVariableDescriptor(Platform.MySQL, 8).Equivalent(declared, new SettingReading(true, current, current, false, null)), Is.EqualTo(equal));
     }
 
+    // A name with no default read as default whatever its value, so ShouldCast:ServerSettings never captured a changed
+    // min server memory or backup compression algorithm. The defaults are what a fresh server of each version reports.
+    [TestCase(16, "min server memory (MB)", "0")]
+    [TestCase(16, "backup compression algorithm", "0")]
+    [TestCase(15, "ADR cleaner retry timeout (min)", "120")]
+    [TestCase(16, "ADR cleaner retry timeout (min)", "15")]
+    [TestCase(17, "ADR cleaner retry timeout (min)", "15")]
+    public void SqlServerConfiguration_KnowsTheFreshServerDefault(int major, string name, string expected) =>
+        Assert.That(new SqlServerConfigurationDescriptor(major).DefaultFor(name), Is.EqualTo(expected));
+
+    [Test]
+    public void SqlServerConfiguration_AValueBeyondInt_IsRefusedByTheScriptAsByTheDeploy()
+    {
+        var cmd = Substitute.For<IDbCommand>();
+        var d = new SqlServerConfigurationDescriptor();
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => d.RenderScript("max server memory (MB)", "3000000000", null), Throws.InstanceOf<SettingValueException>(),
+                "sp_configure takes an int, so the script must refuse what the deploy refuses");
+            Assert.That(() => d.Apply(cmd, "max server memory (MB)", "3000000000", null), Throws.InstanceOf<SettingValueException>());
+        });
+    }
+
     [Test]
     public void SqlServerConfiguration_RefusesANonNumber()
     {

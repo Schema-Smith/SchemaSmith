@@ -14,7 +14,7 @@ namespace Schema.Settings;
 
 /// <summary>SQL Server <c>Configuration</c>: <c>sys.configurations</c>, changed with <c>sp_configure</c> and <c>RECONFIGURE</c>.
 /// A change waits for a restart when the configured value and the value in use differ afterwards.</summary>
-public sealed class SqlServerConfigurationDescriptor : ISettingDescriptor
+public sealed class SqlServerConfigurationDescriptor(int serverMajorVersion = 0) : ISettingDescriptor
 {
     public string Kind => SettingKinds.Configuration;
     public SettingScope Scope => SettingScope.Server;
@@ -32,10 +32,15 @@ public sealed class SqlServerConfigurationDescriptor : ISettingDescriptor
     public bool Equivalent(string declared, SettingReading current) => SettingValueComparer.Boolish(declared, current.Configured);
 
     // 'show advanced options' is turned on only for the change and put back as it was, even when the change fails.
+    // sp_configure takes an int, so the script and the deploy refuse the same values.
+    private static int Number(string name, string value) =>
+        int.TryParse(value?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)
+            ? number
+            : throw new SettingValueException($"'{value}' for Configuration '{name}' is not a whole number sp_configure accepts (an int).");
+
     public void Apply(IDbCommand cmd, string name, string value, string database)
     {
-        if (!int.TryParse(value?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
-            throw new SettingValueException($"'{value}' for Configuration '{name}' is not a number; sp_configure takes one.");
+        var number = Number(name, value);
         const string sql = """
             DECLARE @advanced INT = (SELECT CAST(value_in_use AS INT) FROM sys.configurations WHERE name = 'show advanced options');
             BEGIN TRY
@@ -54,8 +59,7 @@ public sealed class SqlServerConfigurationDescriptor : ISettingDescriptor
 
     public string RenderScript(string name, string value, string database)
     {
-        if (!long.TryParse(value?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
-            throw new SettingValueException($"'{value}' for Configuration '{name}' is not a number; sp_configure takes one.");
+        var number = Number(name, value);
         var n = SettingSql.NLiteral(name);
         return $"IF EXISTS (SELECT 1 FROM sys.configurations WHERE name = {n} AND CAST(value AS BIGINT) <> {number})\r\n" +
                "BEGIN\r\n" +
@@ -66,9 +70,26 @@ public sealed class SqlServerConfigurationDescriptor : ISettingDescriptor
                "END\r\n";
     }
 
-    // The documented defaults. An option not listed here is treated as default, so it is captured only when allowlisted.
-    private static readonly Dictionary<string, string> Defaults = new(StringComparer.OrdinalIgnoreCase)
+    // Each option's value on a freshly installed server, read from sys.configurations of SQL Server 2017, 2019, 2022 and
+    // 2025 containers (2026-11-14) and matching the documentation. An option not listed is treated as default, so it is
+    // captured only when allowlisted: SqlServerConfigurationDefaultsTests fails when the server reports a name not here.
+    internal static readonly Dictionary<string, string> Defaults = new(StringComparer.OrdinalIgnoreCase)
     {
+        ["ADR cleaner lock timeout (s)"] = "5", ["ADR cleaner retry timeout (min)"] = "15", ["ADR Cleaner Thread Count"] = "1",
+        ["ADR Preallocation Factor"] = "4", ["affinity64 I/O mask"] = "0", ["affinity64 mask"] = "0", ["allow filesystem enumeration"] = "1",
+        ["allow polybase export"] = "0", ["allow server scoped db credentials"] = "0", ["automatic soft-NUMA disabled"] = "0",
+        ["availability group commit time (ms)"] = "0", ["backup compression algorithm"] = "0", ["column encryption enclave type"] = "0",
+        ["common criteria compliance enabled"] = "0", ["Data processed daily limit in TB"] = "2147483647",
+        ["Data processed monthly limit in TB"] = "2147483647", ["Data processed weekly limit in TB"] = "2147483647",
+        ["EKM provider enabled"] = "0", ["external AI runtimes enabled"] = "0", ["external rest endpoint enabled"] = "0",
+        ["external xtp dll gen util enabled"] = "0", ["ft crawl bandwidth (max)"] = "100", ["ft crawl bandwidth (min)"] = "0",
+        ["ft notify bandwidth (max)"] = "100", ["ft notify bandwidth (min)"] = "0", ["hadoop connectivity"] = "0",
+        ["hardware offload config"] = "0", ["hardware offload enabled"] = "0", ["hardware offload mode"] = "0",
+        ["max lock manager cache memory (%)"] = "20", ["max RPC request params (KB)"] = "0", ["max server tiered memory (MB)"] = "2147483647",
+        ["max UCS send boxcars"] = "256", ["min server memory (MB)"] = "0", ["openrowset auto_create_statistics"] = "1",
+        ["polybase enabled"] = "0", ["polybase network encryption"] = "1", ["remote data archive"] = "0", ["Replication XPs"] = "0",
+        ["SLOG memory quota (%)"] = "75", ["suppress recovery model errors"] = "0", ["tempdb metadata memory-optimized"] = "0",
+        ["tiered memory enabled"] = "0", ["version high part of SQL Server"] = "0", ["version low part of SQL Server"] = "0",
         ["access check cache bucket count"] = "0", ["access check cache quota"] = "0", ["Ad Hoc Distributed Queries"] = "0",
         ["affinity I/O mask"] = "0", ["affinity mask"] = "0", ["allow updates"] = "0", ["backup checksum default"] = "0",
         ["backup compression default"] = "0", ["blocked process threshold (s)"] = "0", ["c2 audit mode"] = "0", ["clr enabled"] = "0",
@@ -88,11 +109,17 @@ public sealed class SqlServerConfigurationDescriptor : ISettingDescriptor
     };
 
     // State of this installation, not a choice about a class of server.
-    private static readonly HashSet<string> MachineIdentity = new(StringComparer.OrdinalIgnoreCase) { "show advanced options", "Agent XPs" };
+    internal static readonly HashSet<string> MachineIdentity = new(StringComparer.OrdinalIgnoreCase) { "show advanced options", "Agent XPs" };
+
+    // The one default that moved between versions: SQL Server 2019 shipped the ADR cleaner retry timeout at 120 minutes.
+    internal string DefaultFor(string name) =>
+        serverMajorVersion == 15 && string.Equals(name, "ADR cleaner retry timeout (min)", StringComparison.OrdinalIgnoreCase)
+            ? "120"
+            : Defaults.GetValueOrDefault(name);
 
     public IEnumerable<CapturedSetting> Enumerate(IDbCommand cmd, string database) =>
         SettingSql.Rows(cmd, "SELECT name, CAST(value AS NVARCHAR(100)) FROM sys.configurations")
-            .Select(r => new CapturedSetting(Kind, r[0], r[1], !Defaults.TryGetValue(r[0], out var d) || d == r[1], MachineIdentity.Contains(r[0])));
+            .Select(r => new CapturedSetting(Kind, r[0], r[1], DefaultFor(r[0]) is not { } d || d == r[1], MachineIdentity.Contains(r[0])));
 }
 
 /// <summary>SQL Server <c>TraceFlag</c>, global. <c>DBCC TRACEON</c> lasts until the next restart; only a startup parameter keeps it.</summary>
@@ -190,8 +217,13 @@ public sealed class PostgreSqlServerParameterDescriptor : ISettingDescriptor
     public bool Equivalent(string declared, SettingReading current) =>
         PostgreSqlLists.IsList(_name) ? PostgreSqlLists.Same(declared, current.Configured) : SettingValueComparer.PostgreSql(declared, current.Configured, _unit);
 
+    // A settings entry with no Name is a finding, as on every other engine, not a crash.
+    internal static string RequireName(string name) =>
+        string.IsNullOrWhiteSpace(name) ? throw new SettingValueException("A Parameter setting needs a Name.") : name;
+
     public void Apply(IDbCommand cmd, string name, string value, string database)
     {
+        RequireName(name);
         SettingSql.Execute(cmd, $"ALTER SYSTEM SET {SettingSql.DoubleQuote(name.ToLowerInvariant())} = {PostgreSqlLists.Literal(name, value)}");
         SettingSql.Execute(cmd, "SELECT pg_reload_conf()");
         // The reload is a signal the server acts on in its own time: wait briefly for the value (or the pending restart) to show.
@@ -205,7 +237,7 @@ public sealed class PostgreSqlServerParameterDescriptor : ISettingDescriptor
 
     // ALTER SYSTEM cannot run inside a transaction block, so not inside a DO block either; repeating it is harmless.
     public string RenderScript(string name, string value, string database) =>
-        $"ALTER SYSTEM SET {SettingSql.DoubleQuote(name.ToLowerInvariant())} = {PostgreSqlLists.Literal(name, value)};\r\nSELECT pg_reload_conf();\r\n";
+        $"ALTER SYSTEM SET {SettingSql.DoubleQuote(RequireName(name).ToLowerInvariant())} = {PostgreSqlLists.Literal(name, value)};\r\nSELECT pg_reload_conf();\r\n";
 
     internal static readonly HashSet<string> MachineIdentity = new(StringComparer.OrdinalIgnoreCase)
     {
