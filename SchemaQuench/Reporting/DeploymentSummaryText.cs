@@ -46,6 +46,7 @@ public static class DeploymentSummaryText
         RenderAppliedBeforeTheFailure(summary, lines);
         RenderWhatIf(summary, lines);
         RenderObjectChanges(summary, lines);
+        RenderChanges(summary, lines);
         RenderPreventDrop(summary, lines);
         RenderUnsupportedDowngrade(summary, lines);
         RenderDestructive(summary, lines);
@@ -214,6 +215,71 @@ public static class DeploymentSummaryText
         lines.Add($"- Dropped: tables={dropped.Tables}, columns={dropped.Columns}, indexes={dropped.Indexes}, constraints={dropped.Constraints}, foreignKeys={dropped.ForeignKeys}");
         lines.Add($"- Ran (object scripts): {objectChanges.ScriptsRan}");
         lines.Add($"- Unchanged (object scripts): {objectChanges.ScriptsUnchanged}");
+    }
+
+    // A pull-request comment is this file, and a reviewer approves objects, not counts. Capped so a large first deploy
+    // stays inside GitHub's comment limit; the JSON report keeps every row.
+    private const int ChangeListCap = 200;
+
+    private static void RenderChanges(DeploymentSummary summary, List<string> lines)
+    {
+        var objectChanges = summary.ObjectChanges;
+        if (objectChanges is not { Instrumented: true } || summary.Run.Outcome is RunOutcome.PartialFailure or RunOutcome.Aborted) return;
+        var changes = objectChanges.Details.Where(d => !NotAChange.Contains(d.Action)).ToList();
+        if (changes.Count == 0) return;
+
+        lines.Add("");
+        lines.Add($"## Changes ({changes.Count})");
+        // A fleet run makes the same changes on many targets: targets whose lists match share one heading.
+        var groups = changes
+            .GroupBy(d => FormatScope(d.Server, d.Database, d.Schema) ?? "")
+            .Select(g => (Target: g.Key, Items: g.OrderBy(d => ChangeRank(d.Action)).Select(DescribeChange).ToList()))
+            .GroupBy(g => (g.Target.Length == 0, string.Join("\n", g.Items)))
+            .Select(same => (Targets: same.Select(g => g.Target).ToList(), same.First().Items))
+            .OrderBy(g => g.Targets[0].Length == 0 ? 0 : 1)
+            .ToList();
+        var listed = 0;
+        foreach (var (targets, items) in groups.TakeWhile(_ => listed < ChangeListCap))
+        {
+            if (targets[0].Length > 0) lines.Add($"### {TargetList(targets)}");
+            foreach (var item in items.Take(ChangeListCap - listed))
+                lines.Add($"- {item}");
+            listed += Math.Min(items.Count, ChangeListCap - listed);
+        }
+        var rest = groups.Sum(g => g.Items.Count) - listed;
+        if (rest > 0) lines.Add($"- … and {rest} more: `SchemaQuench - Summary.json` lists every one under `objectChanges.details`.");
+    }
+
+    private static string TargetList(List<string> targets) =>
+        string.Join(", ", targets.Take(3)) + (targets.Count > 3 ? $" and {targets.Count - 3} more" : "");
+
+    private static int ChangeRank(string action) => Verb(action) switch
+    {
+        "dropped" or "drop" => 0,
+        "rebuilt" or "rebuild" => 1,
+        "modified" or "modify" or "renamed" or "changed" or "change" => 2,
+        "created" or "create" => 3,
+        _ => 4
+    };
+
+    private static string Verb(string action) =>
+        action.StartsWith("would", StringComparison.Ordinal) && action.Length > 5 ? char.ToLowerInvariant(action[5]) + action[6..] : action;
+
+    private static string DescribeChange(ObjectChangeDetail change)
+    {
+        var what = change.ObjectType == "dataDelivery" ? $"data {change.ObjectName}" : $"{change.ObjectType} {change.ObjectName}";
+        var verb = Verb(change.Action);
+        if (verb == change.Action) return $"{what} {verb}";
+        var participle = verb switch
+        {
+            "drop" => "dropped",
+            "rebuild" => "rebuilt",
+            "modify" => "modified",
+            "reapply" => "reapplied",
+            _ when verb.EndsWith('e') => verb + "d",
+            _ => verb + "ed"
+        };
+        return $"{what} would be {participle}";
     }
 
     private static void RenderPreventDrop(DeploymentSummary summary, List<string> lines)

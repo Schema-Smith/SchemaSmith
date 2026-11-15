@@ -82,7 +82,7 @@ The run reports itself on the workflow run with no extra steps:
 
 - **Job summary.** The deployment summary appears on the job's page (turn it off with `step-summary: false`).
 - **Annotations.** Each failed target is an error annotation, placed on the failing script when it is in the repository, so it shows on that file in the pull request. Drift, features the target could not take, and changes the destructive-change policy refused are warnings. GitHub shows ten of each per step; the rest are in the summary.
-- **Pull-request comment.** With `pr-comment: true` on a pull request, the summary is posted as a comment and the same comment is updated on later runs. The workflow needs `permissions: pull-requests: write`; a pull request from a fork cannot have it, and then the run notes that and carries on.
+- **Pull-request comment.** With `pr-comment: true` on a pull request, the summary is posted as a comment and the same comment is updated on later runs. A `WhatIf` run's comment names each object it would create, change or drop, so the review covers the database change along with the code. The workflow needs `permissions: pull-requests: write`; a pull request from a fork cannot have it, and then the run notes that and carries on.
 
 On a self-hosted runner, the annotations and the comment need `jq`, which GitHub-hosted runners already have; without it the run still deploys, and a notice says what was skipped. On Windows the action runs in Git Bash, so a Windows runner needs Git for Windows.
 

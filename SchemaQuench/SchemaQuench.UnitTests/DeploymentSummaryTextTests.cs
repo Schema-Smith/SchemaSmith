@@ -498,4 +498,115 @@ public class DeploymentSummaryTextTests
             "### srv / tenant_002 [sales]",
             "- table [sales].[Order] created")));
     }
+
+    private static DeploymentSummary Succeeded(params ObjectChangeDetail[] details)
+    {
+        var summary = BuildFullyPopulatedSummary();
+        return summary with
+        {
+            Run = summary.Run with { Outcome = RunOutcome.Success, ExitCode = 0 },
+            ObjectChanges = summary.ObjectChanges with { Instrumented = true, Details = details }
+        };
+    }
+
+    private static string ChangesSection(DeploymentSummary summary)
+    {
+        var result = DeploymentSummaryText.Render(summary);
+        var start = result.IndexOf("## Changes", StringComparison.Ordinal);
+        if (start < 0) return null;
+        var section = result[start..];
+        var end = section.IndexOf("\n\n", StringComparison.Ordinal);
+        return end < 0 ? section : section[..end];
+    }
+
+    // Course 3 M7: the pull-request comment said "Created: columns=1" and nothing a reviewer could approve.
+    [Test]
+    public void Render_ASuccessfulRun_NamesEveryObjectItChanged_DropsFirst()
+    {
+        var section = ChangesSection(Succeeded(
+            new ObjectChangeDetail("column", "[dbo].[Orders].[Region]", "created", Server: "db01", Database: "Shop"),
+            new ObjectChangeDetail("procedure", "Procedures/GetOrders.sql", "ran", Server: "db01", Database: "Shop"),
+            new ObjectChangeDetail("procedure", "Procedures/Same.sql", "unchanged", Server: "db01", Database: "Shop"),
+            new ObjectChangeDetail("index", "[dbo].[Orders].[IX_Old]", "dropped", Server: "db01", Database: "Shop"),
+            new ObjectChangeDetail("dataDelivery", "[dbo].[Lookup]", "delivered", Server: "db01", Database: "Shop")));
+
+        Assert.That(section, Is.EqualTo(string.Join("\n",
+            "## Changes (4)",
+            "### db01 / Shop",
+            "- index [dbo].[Orders].[IX_Old] dropped",
+            "- column [dbo].[Orders].[Region] created",
+            "- procedure Procedures/GetOrders.sql ran",
+            "- data [dbo].[Lookup] delivered")));
+    }
+
+    [Test]
+    public void Render_AWhatIfRun_NamesWhatItWouldChange()
+    {
+        var section = ChangesSection(Succeeded(
+            new ObjectChangeDetail("column", "[dbo].[Orders].[Region]", "wouldCreate", Server: "db01", Database: "Shop"),
+            new ObjectChangeDetail("table", "[dbo].[Old]", "wouldDrop", Server: "db01", Database: "Shop"),
+            new ObjectChangeDetail("table", "[dbo].[Orders]", "wouldRebuild", Server: "db01", Database: "Shop"),
+            new ObjectChangeDetail("column", "[dbo].[Orders].[Total]", "wouldModify", Server: "db01", Database: "Shop"),
+            new ObjectChangeDetail("dataDelivery", "[dbo].[Lookup]", "wouldDeliver", Server: "db01", Database: "Shop")));
+
+        Assert.That(section, Is.EqualTo(string.Join("\n",
+            "## Changes (5)",
+            "### db01 / Shop",
+            "- table [dbo].[Old] would be dropped",
+            "- table [dbo].[Orders] would be rebuilt",
+            "- column [dbo].[Orders].[Total] would be modified",
+            "- column [dbo].[Orders].[Region] would be created",
+            "- data [dbo].[Lookup] would be delivered")));
+    }
+
+    // A fleet run makes the same change on every tenant: one heading names them, instead of the list repeating per tenant.
+    [Test]
+    public void Render_AFleetRun_ListsIdenticalChangesOnceUnderTheTargetsThatShareThem()
+    {
+        var details = Enumerable.Range(1, 5)
+            .Select(n => new ObjectChangeDetail("column", "[dbo].[T].[C]", "created", Server: "srv", Database: $"tenant_{n}"))
+            .Append(new ObjectChangeDetail("table", "[dbo].[Extra]", "created", Server: "srv", Database: "tenant_6"))
+            .ToArray();
+
+        var section = ChangesSection(Succeeded(details));
+
+        Assert.That(section, Is.EqualTo(string.Join("\n",
+            "## Changes (6)",
+            "### srv / tenant_1, srv / tenant_2, srv / tenant_3 and 2 more",
+            "- column [dbo].[T].[C] created",
+            "### srv / tenant_6",
+            "- table [dbo].[Extra] created")));
+    }
+
+    [Test]
+    public void Render_AVeryLongChangeList_IsCut_AndSaysWhereTheRestAre()
+    {
+        var details = Enumerable.Range(1, 250)
+            .Select(n => new ObjectChangeDetail("column", $"[dbo].[T].[C{n}]", "wouldCreate", Server: "srv", Database: "Db"))
+            .ToArray();
+
+        var lines = ChangesSection(Succeeded(details)).Split('\n');
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(lines[0], Is.EqualTo("## Changes (250)"));
+            Assert.That(lines.Count(l => l.StartsWith("- column", StringComparison.Ordinal)), Is.EqualTo(200));
+            Assert.That(lines[^1], Is.EqualTo("- … and 50 more: `SchemaQuench - Summary.json` lists every one under `objectChanges.details`."));
+        });
+    }
+
+    [Test]
+    public void Render_NoChangesSection_WhenNothingChanged_NotInstrumented_OrTheRunFailed()
+    {
+        var unchangedOnly = Succeeded(new ObjectChangeDetail("procedure", "Procedures/Same.sql", "unchanged"));
+        var changed = Succeeded(new ObjectChangeDetail("table", "[dbo].[T]", "created"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ChangesSection(unchangedOnly), Is.Null, "nothing changed");
+            Assert.That(ChangesSection(changed with { ObjectChanges = changed.ObjectChanges with { Instrumented = false } }), Is.Null, "not instrumented");
+            Assert.That(ChangesSection(changed with { Run = changed.Run with { Outcome = RunOutcome.PartialFailure } }), Is.Null,
+                "a failed run already lists what it applied, under Applied Before The Failure");
+        });
+    }
 }

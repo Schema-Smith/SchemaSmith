@@ -397,6 +397,14 @@ Each row also names where the change was made: `server` and `database`, plus `sc
 A fleet run makes the same change in many places, and these say which. Server-level rows, such as a database created
 for `CreateIfMissing`, carry the server and the database they created. Schema version 1.2 added these keys too.
 
+**In the Markdown.** After the counts, a successful run's `Summary.md` lists every change by name under **Changes (N)**, so
+a pull-request comment shows what a reviewer is approving: `- column [dbo].[Orders].[Region] created`, or under `WhatIf`
+`- column [dbo].[Orders].[Region] would be created`. Drops come first, then rebuilds, modifications and creations, then
+object scripts that ran and data delivered; `unchanged` scripts are left out. Each target gets a heading, and targets
+whose changes match share one, so a fleet run names a change once with the targets it reaches. The list stops at 200
+lines and says how many more `Summary.json` holds. A failed run lists its changes under "Applied Before The Failure"
+instead.
+
 ### `instrumented`
 
 | Value | Meaning |
