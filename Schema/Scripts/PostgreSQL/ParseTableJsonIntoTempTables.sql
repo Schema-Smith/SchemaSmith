@@ -216,14 +216,14 @@
 
     -- More spellings of one type, each proven by format_type, folded on the declared side (extraction and the live
     -- compare already agree, through ColumnDataType). PostgreSQL ignores array dimensions and bounds (int[][], int[3]
-    -- are integer[]); dec is decimal; a scalar numeric with scale 0 reads back without it, an array one with it; bare
+    -- are integer[]); dec and decimal are numeric, folded before the scale pass so decimal(18,0) gets it too; a scalar numeric with scale 0 reads back without it, an array one with it; bare
     -- char and character are character(1); float(p) is real up to 24 and double precision above.
     UPDATE temp_columns
        SET "DataType" = REGEXP_REPLACE("DataType", '(\s*\[\s*[0-9]*\s*\])+\s*$', '[]')
      WHERE "DataType" ~ '\[\s*[0-9]+\s*\]\s*$' OR "DataType" ~ '\]\s*\[';
     UPDATE temp_columns
-       SET "DataType" = REGEXP_REPLACE("DataType", '^\s*dec\s*', 'NUMERIC', 'i')
-     WHERE "DataType" ~* '^\s*dec\s*(\(|\[|$)';
+       SET "DataType" = REGEXP_REPLACE("DataType", '^\s*dec(imal)?\s*', 'NUMERIC', 'i')
+     WHERE "DataType" ~* '^\s*dec(imal)?\s*(\(|\[|$)';
     UPDATE temp_columns
        SET "DataType" = REGEXP_REPLACE("DataType", '^\s*NUMERIC\s*\(\s*([0-9]+)\s*,\s*0\s*\)\s*$', 'NUMERIC(\1)', 'i')
      WHERE "DataType" ~* '^\s*NUMERIC\s*\(\s*[0-9]+\s*,\s*0\s*\)\s*$';

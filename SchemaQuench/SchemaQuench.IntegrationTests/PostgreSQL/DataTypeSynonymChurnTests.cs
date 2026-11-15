@@ -60,6 +60,9 @@ public class DataTypeSynonymChurnTests : BaseTableQuenchTests
     [TestCase("dec", TestName = "Synonym_DEC_Bare_DoesNotChurn")]                                          // -> numeric
     [TestCase("numeric(18,0)", TestName = "Synonym_NUMERIC_ScaleZero_DoesNotChurn")]                       // -> numeric(18,0)
     [TestCase("numeric(18)[]", TestName = "Synonym_NUMERIC_Array_DoesNotChurn")]                           // -> numeric(18,0)[]
+    [TestCase("decimal(18,0)", TestName = "Synonym_DECIMAL_ScaleZero_DoesNotChurn")]                       // -> numeric(18,0)
+    [TestCase("DECIMAL(18, 0)", TestName = "Synonym_DECIMAL_ScaleZero_Spaced_DoesNotChurn")]               // -> numeric(18,0)
+    [TestCase("decimal(18)[]", TestName = "Synonym_DECIMAL_Array_DoesNotChurn")]                           // -> numeric(18,0)[]
     [TestCase("char", TestName = "Synonym_CHAR_Bare_DoesNotChurn")]                                        // -> character(1)
     [TestCase("character", TestName = "Synonym_CHARACTER_Bare_DoesNotChurn")]                              // -> character(1)
     [TestCase("float(10)", TestName = "Synonym_FLOAT_P_Single_DoesNotChurn")]                              // -> real

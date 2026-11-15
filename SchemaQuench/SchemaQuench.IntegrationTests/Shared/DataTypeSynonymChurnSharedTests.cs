@@ -59,6 +59,9 @@ public abstract class DataTypeSynonymChurnSharedTests : BaseTableQuenchTests
     [TestCase("NUMERIC", TestName = "Synonym_NUMERIC_DoesNotChurn")]           // -> decimal(10,0)
     [TestCase("DEC", TestName = "Synonym_bare_DEC_DoesNotChurn")]              // -> decimal(10,0)
     [TestCase("FIXED", TestName = "Synonym_bare_FIXED_DoesNotChurn")]          // -> decimal(10,0)
+    [TestCase("DECIMAL(18)", TestName = "Synonym_DECIMAL_PrecisionOnly_DoesNotChurn")] // -> decimal(18,0)
+    [TestCase("NUMERIC(18)", TestName = "Synonym_NUMERIC_PrecisionOnly_DoesNotChurn")] // -> decimal(18,0)
+    [TestCase("decimal(18,0)", TestName = "Synonym_DECIMAL_ScaleZero_DoesNotChurn")]  // -> decimal(18,0)
     // A length after a space is not a bare type: it was given the default length too, a syntax error on deploy.
     [TestCase("DECIMAL (10,2)", TestName = "Spaced_DECIMAL_DoesNotChurn")]    // -> decimal(10,2)
     [TestCase("DEC (10,2)", TestName = "Spaced_DEC_DoesNotChurn")]            // -> decimal(10,2)

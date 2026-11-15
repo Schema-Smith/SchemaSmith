@@ -556,6 +556,12 @@ BEGIN
     WHERE UPPER(SUBSTRING_INDEX(TRIM(DataType), ' ', 1)) IN ('DECIMAL', 'CHAR', 'BIT', 'BINARY')
       AND LEFT(TRIM(SUBSTRING(TRIM(DataType), LENGTH(SUBSTRING_INDEX(TRIM(DataType), ' ', 1)) + 1)), 1) <> '(';
 
+    -- A decimal with a precision and no scale has scale 0, which the catalog reports: DECIMAL(18) is decimal(18,0).
+    -- String functions rather than REGEXP_REPLACE, which MySQL 5.7 lacks.
+    UPDATE _SchemaSmith_Columns
+    SET DataType = CONCAT(LEFT(TRIM(DataType), LOCATE(')', TRIM(DataType)) - 1), ',0', SUBSTRING(TRIM(DataType), LOCATE(')', TRIM(DataType))))
+    WHERE UPPER(TRIM(DataType)) REGEXP '^DECIMAL *\\( *[0-9]+ *\\)';
+
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'ParseTableJson: Identify new columns');
 
     -- Snapshot existing columns (same optimizer workaround as tables)
