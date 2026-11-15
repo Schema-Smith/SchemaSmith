@@ -78,10 +78,11 @@ public static class SqlHelpers
         }
         else if (inIdentifier)
         {
-            if (cleanLine.Contains("]"))
+            var close = ClosingBracket(cleanLine);
+            if (close > -1)
             {
                 inIdentifier = false;
-                return CleanseLine(cleanLine.Substring(cleanLine.IndexOf("]", StringComparison.Ordinal) + 1), ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
+                return CleanseLine(cleanLine.Substring(close + 1), ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
             }
             cleanLine = "";
         }
@@ -121,5 +122,14 @@ public static class SqlHelpers
         }
 
         return cleanLine.Trim('\t', ' ').ToUpper();
+    }
+
+    // The ] that ends a bracketed name; ]] inside one is a literal ]. -1 when the name goes on past the line.
+    private static int ClosingBracket(string line)
+    {
+        var at = line.IndexOf(']');
+        while (at > -1 && at + 1 < line.Length && line[at + 1] == ']')
+            at = line.IndexOf(']', at + 2);
+        return at;
     }
 }

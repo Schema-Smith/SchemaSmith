@@ -82,6 +82,24 @@ public class SqlHelpersTests
         Assert.That(batches, Has.Count.EqualTo(1));
     }
 
+    // ]] inside a bracketed name is one literal ]: the name goes on, so a quote after it is part of the name.
+    [Test]
+    public void SplitIntoBatches_AnEscapedBracketBeforeAQuote_StaysInTheIdentifier()
+    {
+        var batches = SqlHelpers.SplitIntoBatches("SELECT 1 AS [a]]'b]\nGO\nSELECT 2");
+
+        Assert.That(batches, Is.EqualTo(new[] { "SELECT 1 AS [a]]'b]" + Environment.NewLine, "SELECT 2" + Environment.NewLine }));
+    }
+
+    // The name SchemaTongs writes for a sequence called s]odd'name, across lines, with a GO inside the name.
+    [Test]
+    public void SplitIntoBatches_AnEscapedBracket_KeepsTheNameOpenAcrossLines()
+    {
+        var batches = SqlHelpers.SplitIntoBatches("CREATE SEQUENCE [dbo].[s]]odd'name\nGO\n]]x]\nGO\nSELECT 2");
+
+        Assert.That(batches, Has.Count.EqualTo(2), "a GO inside a bracketed name does not end the batch");
+    }
+
     [Test]
     public void SplitIntoBatches_CaseInsensitiveGo()
     {
