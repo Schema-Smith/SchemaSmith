@@ -1682,9 +1682,16 @@ ORDER BY rulename;";
         var parts = identAndSeq.Split("=");
         var column = parts[0];
         var table = $"\"{destSchema.Replace("\"", "\"\"")}\".\"{tableName.Replace("\"", "\"\"")}\"";
-        return $"SELECT SETVAL(COALESCE(PG_GET_SERIAL_SEQUENCE('{table.Replace("'", "''")}', '{column.Replace("'", "''")}'), '{parts[1].Replace("'", "''")}'), " +
-               $"(SELECT MAX({PgQuote(column)}) FROM {table})) INTO nextval;";
+        return PostgreSqlAdvanceSequence(
+            $"COALESCE(PG_GET_SERIAL_SEQUENCE('{table.Replace("'", "''")}', '{column.Replace("'", "''")}'), '{parts[1].Replace("'", "''")}')", column, table);
     }
+
+    // Moves the sequence up to the delivered table's highest value, never down: another table may draw from the same
+    // sequence (a plain nextval default on both) and have used higher values already. Behind means below the last value
+    // it gave out, or below its start when it has given out none.
+    internal static string PostgreSqlAdvanceSequence(string sequenceExpression, string column, string table) =>
+        $"SELECT SETVAL(s.seq, x.m) FROM (SELECT ({sequenceExpression})::regclass AS seq) s, (SELECT MAX({PgQuote(column)}) AS m FROM {table}) x " +
+        "WHERE x.m >= COALESCE(pg_sequence_last_value(s.seq), (SELECT p.seqstart FROM pg_sequence p WHERE p.seqrelid = s.seq)) INTO nextval;";
 
     private static string GetIdentityColumnAndSequencePostgreSql(IDbCommand cmd, string tableSchema, string tableName)
         => ReadTableShapePostgreSql(cmd, tableSchema, tableName, null).IdentityAndSequence;

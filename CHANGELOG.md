@@ -44,6 +44,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 
 ### Fixed
 
+- **PostgreSQL: data delivery never moves a sequence backwards — #758.** It set the table's sequence to the delivered table's highest value, so a sequence another table also draws from (a plain `nextval` default on both) could be set below values that table had used, and its next insert hit a duplicate key. The sequence now only moves forward.
 - **SQL Server: the CDC type-change refusal no longer says "Nothing has been changed" — #757.** It is raised in the table step, after new tables and columns, renames, `Before` scripts and table drops may have run. It now says that no existing column has been altered and that the deploy's earlier steps may have run.
 - **SchemaTongs: `FolderMapping` takes effect on a new package — #756.** A new template's `Template.json` was written with every default folder before the mapping was read, so each type was extracted into its default folder with a warning that the template's folder wins. A template SchemaTongs creates now takes the mapped folder names; an existing template still keeps its own.
 - **MySQL, MariaDB: a `*`-prefixed key column compares NULL-safely instead of breaking delete sync — #755.** The `*` that marks a `KeyColumns` or `MatchColumns` entry as NULL-safe stayed in the column name, so a delete-sync script compared `` Target.`*code` `` and failed, and the upsert updated the key column. The `*` is now stripped and the key compared with `<=>`, as on SQL Server and PostgreSQL.

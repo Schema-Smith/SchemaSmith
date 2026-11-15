@@ -271,7 +271,7 @@ internal static class DeferredMergeBuilder
         {
             var parts = identAndSeq.Split('=');
             if (parts.Length >= 2)
-                sb.AppendLine($"SELECT SETVAL('{parts[1].Replace("'", "''")}', (SELECT MAX({MergeScriptHelper.PgQuote(parts[0])}) FROM {target})) INTO nextval;");
+                sb.AppendLine(MergeScriptHelper.PostgreSqlAdvanceSequence($"'{parts[1].Replace("'", "''")}'", parts[0], target));
         }
 
         sb.AppendLine();

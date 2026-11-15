@@ -185,6 +185,39 @@ public class MergeScriptHelperIntegrationTests
         }
     }
 
+    // Delivery set a sequence to the delivered table's highest value. A sequence another table draws from too (a plain
+    // nextval default on both) was set below values that table had already used, and its next insert hit a duplicate key.
+    [Test]
+    public void BuildMergeScript_ASharedSequence_IsNeverMovedBackwards()
+    {
+        using var command = _connection.CreateCommand();
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var seq = $"shared_{suffix}";
+        try
+        {
+            command.CommandText = $@"CREATE SEQUENCE public.""{seq}"";
+                CREATE TABLE public.""a_{suffix}"" (""id"" INT PRIMARY KEY DEFAULT nextval('public.""{seq}""'), ""v"" TEXT);
+                CREATE TABLE public.""b_{suffix}"" (""id"" INT PRIMARY KEY DEFAULT nextval('public.""{seq}""'), ""v"" TEXT);
+                INSERT INTO public.""b_{suffix}"" (""v"") SELECT 'b' FROM generate_series(1, 10);";
+            command.ExecuteNonQuery();
+
+            command.CommandText = MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, command,
+                "public", $"a_{suffix}", @"[{""id"":1,""v"":""x""},{""id"":2,""v"":""y""}]", @"""id""",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+                tokenizeScripts: false, mergeFilter: null, pgServerVersionNum: 16);
+            Assert.That(command.CommandText, Does.Contain("SETVAL"), "setup: the delivery manages the sequence");
+            command.ExecuteNonQuery();
+
+            command.CommandText = $@"INSERT INTO public.""b_{suffix}"" (""v"") VALUES ('next') RETURNING ""id""";
+            Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(11), "the other table's next row takes the next value, not one it already used");
+        }
+        finally
+        {
+            command.CommandText = $@"DROP TABLE IF EXISTS public.""a_{suffix}"", public.""b_{suffix}""; DROP SEQUENCE IF EXISTS public.""{seq}"";";
+            command.ExecuteNonQuery();
+        }
+    }
+
     #endregion
 
     #region Key Selection Tests
