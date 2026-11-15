@@ -3,6 +3,10 @@
 # Sourced with --lib-only by unit tests; run directly by action.yml.
 set -uo pipefail
 
+# A native Windows jq ends its lines with CRLF, and a runner's bash may keep the CR in a $(...): a pull request number of
+# "1\r" makes every comments URL wrong. Every jq call here goes through this.
+jq() { command jq "$@" | tr -d '\r'; }
+
 resolve_rid() {
   local os="$1" arch="$2" o a
   case "$os" in
@@ -149,9 +153,15 @@ pr_comment_body() {
   printf '%s' "$body"
 }
 
-# The id of the first comment in a page of them (JSON on stdin) whose body starts with the marker; empty when none does.
+# The id of the comment in a page of them (JSON on stdin) whose body starts with the marker, a bot's first, since the run's
+# token cannot edit a person's; empty when none does.
 comment_with_marker() {
-  jq -r --arg m "$1" '[.[] | select((.body // "") | startswith($m))][0].id // empty' 2>/dev/null
+  jq -r --arg m "$1" '[.[] | select((.body // "") | startswith($m))] | (map(select(.user.type == "Bot")) + .)[0].id // empty' 2>/dev/null
+}
+
+# The pull request a run is for, from the event file; empty when there is none.
+pr_number() {
+  jq -r '.pull_request.number // empty' "${1:-/dev/null}" 2>/dev/null
 }
 
 # When sourced with --lib-only, expose functions and stop (no main run).
@@ -165,13 +175,13 @@ gh_api() { # $1 = url ; authenticated if GH_TOKEN present
 
 # Posts the summary on the pull request, or edits the comment an earlier run of the same mode and package posted.
 post_pr_comment() {
-  local md="$1" mode="$2" pr repo api marker payload existing auth
+  local md="$1" mode="$2" pr repo api marker payload existing auth status
   case "${GITHUB_EVENT_NAME:-}" in
     pull_request|pull_request_target) ;;
     *) echo "::notice::pr-comment is on, but this run is not for a pull request, so no comment was posted."; return 0 ;;
   esac
   have_jq || { echo "::notice::jq is not installed on this runner, so the summary was not posted as a comment."; return 0; }
-  pr="$(jq -r '.pull_request.number // empty' "${GITHUB_EVENT_PATH:-/dev/null}" 2>/dev/null)"
+  pr="$(pr_number "${GITHUB_EVENT_PATH:-/dev/null}")"
   [ -n "$pr" ] && [ -n "${GH_TOKEN:-}" ] || return 0
   repo="$GITHUB_REPOSITORY"; api="${GITHUB_API_URL:-https://api.github.com}"
   marker="<!-- schemasmith-deploy:$mode:${SS_PRODUCT_PATH:-.} -->"
@@ -186,11 +196,21 @@ post_pr_comment() {
     [ -n "$existing" ] && break
     [ "$(printf '%s' "$body" | jq 'length' 2>/dev/null)" = "100" ] || break
   done
+  # The body goes on stdin, not as an argument: a native Windows curl re-encodes its arguments in the ANSI code page.
+  status=""
   if [ -n "$existing" ]; then
-    curl -sf -X PATCH "${auth[@]}" "$api/repos/$repo/issues/comments/$existing" -d "$payload" >/dev/null
-  else
-    curl -sf -X POST "${auth[@]}" "$api/repos/$repo/issues/$pr/comments" -d "$payload" >/dev/null
-  fi || echo "::notice::The summary could not be posted on the pull request: the workflow needs 'pull-requests: write', which a pull request from a fork cannot have."
+    status="$(printf '%s' "$payload" | curl -s -o /dev/null -w '%{http_code}' -X PATCH "${auth[@]}" "$api/repos/$repo/issues/comments/$existing" --data-binary @-)"
+  fi
+  # No earlier comment, or one this token may not edit: post a new one.
+  case "$status" in
+    2??) ;;
+    *) status="$(printf '%s' "$payload" | curl -s -o /dev/null -w '%{http_code}' -X POST "${auth[@]}" "$api/repos/$repo/issues/$pr/comments" --data-binary @-)" ;;
+  esac
+  case "$status" in
+    2??) ;;
+    403) echo "::notice::The summary could not be posted on the pull request: GitHub refused it (HTTP 403). The workflow needs 'pull-requests: write', which a pull request from a fork cannot have." ;;
+    *) echo "::notice::The summary could not be posted on the pull request: GitHub answered HTTP ${status:-000}." ;;
+  esac
   return 0
 }
 

@@ -130,5 +130,35 @@ assert_eq "$(printf '%s' "$PAGE" | comment_with_marker '<!-- schemasmith-deploy:
 assert_eq "$(printf '%s' "$PAGE" | comment_with_marker '<!-- schemasmith-deploy:deploy:pkg -->')" "" "another mode's marker is another comment"
 assert_eq "$(printf '%s' '[]' | comment_with_marker '<!-- m -->')" "" "an empty page finds nothing"
 assert_eq "$(grep -c 'page=\$page' "$DIR/../schemasmith-deploy.sh")" "1" "the lookup pages through the comments"
+# A person's comment can start with the marker too, and the run's token cannot edit it: an earlier run's comment, posted by
+# a bot, comes first.
+BOTPAGE='[{"id":3,"user":{"type":"User"},"body":"<!-- m -->\nquoted"},{"id":8,"user":{"type":"Bot"},"body":"<!-- m -->\n# Summary"}]'
+assert_eq "$(printf '%s' "$BOTPAGE" | comment_with_marker '<!-- m -->')" "8" "the bot's comment before a person's"
+assert_eq "$(printf '%s' '[{"id":3,"user":{"type":"User"},"body":"<!-- m -->"}]' | comment_with_marker '<!-- m -->')" "3" \
+  "a person's comment when it is the only one (a token that posts as a person)"
+# The body goes on stdin: a native Windows curl re-encodes its arguments in the ANSI code page, which mangles the
+# summary's non-ASCII characters into a body GitHub refuses with 400.
+assert_eq "$(grep -c -- '-d "\$payload"' "$DIR/../schemasmith-deploy.sh")" "0" "the comment body is not a curl argument"
+
+# A native Windows jq ends its lines with CRLF, and some runners' bash keeps the CR in a $(...). Each value read from jq is
+# written to a file here, not compared through $(...), so the check bites whichever bash runs it.
+CRLF_JQ="$(mktemp -d)"; REAL_JQ="$(type -P jq)"
+printf '#!/usr/bin/env bash\n"%s" "$@" | sed '"'"'s/$/\\r/'"'"'\n' "$REAL_JQ" > "$CRLF_JQ/jq"; chmod +x "$CRLF_JQ/jq"
+no_cr() { # $1=label $2=file holding the value
+  if od -c "$2" | grep -q '\r'; then echo "FAIL - $1: a CR reached the value"; fails=$((fails+1)); else echo "ok   - $1"; fi
+}
+EVENT="$(mktemp)"; VALUE="$(mktemp)"; printf '{"pull_request":{"number":42}}' > "$EVENT"
+PATH="$CRLF_JQ:$PATH" pr_number "$EVENT" > "$VALUE"; no_cr "a CRLF jq: the pull request number" "$VALUE"
+PATH="$CRLF_JQ:$PATH" select_asset_url "$REL" 'win-x64' > "$VALUE"; no_cr "a CRLF jq: the asset url" "$VALUE"
+printf '%s' "$BOTPAGE" | PATH="$CRLF_JQ:$PATH" comment_with_marker '<!-- m -->' > "$VALUE"
+no_cr "a CRLF jq: the comment id" "$VALUE"
+assert_eq "$(tr -d '\r\n' < "$VALUE")" "8" "a CRLF jq: the comment id is found"
+MANY="$(mktemp)"
+jq '.failures = [range(12) | {scopeKey: "[s].[d\(.)]", error: "e\(.)"}]' "$DIR/fixtures/summary-clean.json" > "$MANY"
+PATH="$CRLF_JQ:$PATH" annotations_from_summary "$MANY" '/w' > "$VALUE" 2>&1
+assert_eq "$(grep '^::notice' "$VALUE")" "::notice::2 more failures are in the deployment summary." "a CRLF jq: the failure count still compares"
+assert_eq "$(PATH="$CRLF_JQ:$PATH" pr_number "$EVENT")" "42" "the pull request number from the event"
+assert_eq "$(PATH="$CRLF_JQ:$PATH" pr_number /dev/null)" "" "no event: no number"
+rm -rf "${CRLF_JQ:?}" "$EVENT" "$MANY" "$VALUE"
 
 echo "---"; [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }
