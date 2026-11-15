@@ -37,11 +37,15 @@ HTTP client and open no sockets of their own.
 ## Secure development
 
 - **Change review.** Product code reaches the default branch through pull requests.
-- **Static analysis.** CodeQL runs on a weekly schedule using the extended query suite,
-  covering C#, GitHub Actions workflows, and Python.
+- **Static analysis.** CodeQL, with the extended query suite, scans C#, GitHub Actions
+  workflows, Python, and JavaScript on every pull request and every push to the default branch
+  outside documentation, and the whole repository weekly. A change confined to documentation,
+  demo packages (whose samples are not shipped) or Markdown does not start a scan of its own; the
+  next scan covers it, the weekly one at the latest.
 - **Secret scanning.** Enabled, with push protection, on the public repository.
 - **Test gate.** Unit tests and a full integration suite run against SQL Server,
-  PostgreSQL, MySQL, and MariaDB in containers on every push and pull request, including a
+  PostgreSQL, MySQL, and MariaDB in containers on every pull request and every push to the
+  default branch that changes code or tests, including a
   supported-floor version leg for PostgreSQL and MariaDB alongside the current release.
 - **Dependency monitoring.** Dependency and GitHub Actions updates are tracked
   automatically, with security advisories surfaced against the repository's dependency
