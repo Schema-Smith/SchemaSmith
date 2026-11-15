@@ -1,0 +1,99 @@
+# Course 3 Module 7: review, promotion and audit for a schema package.
+# A pull request is previewed against production and the plan is posted on it; a merge deploys
+# staging, checks staging for drift, then waits for the production environment's reviewer.
+name: schema
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  # SQL Server in the sandbox uses a self-signed certificate.
+  SmithySettings_Target__ConnectionProperties__TrustServerCertificate: "True"
+  SmithySettings_Target__TemplateTargets__Main__CreateIfMissing: "true"
+
+jobs:
+  review:
+    if: github.event_name == 'pull_request'
+    runs-on: self-hosted
+    env:
+      SmithySettings_Target__TemplateTargets__Main__Databases__0: orders_production
+      SmithySettings_RunEnvironment: review
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate the package
+        uses: Schema-Smith/schemasmith-deploy@v2026.12.0
+        with:
+          mode: validate
+          product-path: Package
+      - name: Preview the change against production
+        uses: Schema-Smith/schemasmith-deploy@v2026.12.0
+        with:
+          mode: whatif
+          product-path: Package
+          server: ${{ vars.DB_SERVER }}
+          user: ${{ vars.DB_USER }}
+          password: ${{ secrets.DB_PASSWORD }}
+          pr-comment: true
+
+  staging:
+    if: github.event_name == 'push'
+    runs-on: self-hosted
+    environment: staging
+    env:
+      SmithySettings_Target__TemplateTargets__Main__Databases__0: orders_staging
+      SmithySettings_RunEnvironment: staging
+    steps:
+      - uses: actions/checkout@v5
+      - name: Deploy to staging
+        uses: Schema-Smith/schemasmith-deploy@v2026.12.0
+        with:
+          mode: deploy
+          product-path: Package
+          server: ${{ vars.DB_SERVER }}
+          user: ${{ vars.DB_USER }}
+          password: ${{ secrets.DB_PASSWORD }}
+      - name: Gate - staging matches the package
+        uses: Schema-Smith/schemasmith-deploy@v2026.12.0
+        env:
+          SmithySettings_KindleTheForge: "false"
+        with:
+          mode: drift
+          product-path: Package
+          server: ${{ vars.DB_SERVER }}
+          user: ${{ vars.DB_USER }}
+          password: ${{ secrets.DB_PASSWORD }}
+
+  production:
+    needs: staging
+    runs-on: self-hosted
+    environment: production
+    env:
+      SmithySettings_Target__TemplateTargets__Main__Databases__0: orders_production
+      SmithySettings_RunEnvironment: production
+    steps:
+      - uses: actions/checkout@v5
+      - name: Deploy to production
+        uses: Schema-Smith/schemasmith-deploy@v2026.12.0
+        with:
+          mode: deploy
+          product-path: Package
+          server: ${{ vars.DB_SERVER }}
+          user: ${{ vars.DB_USER }}
+          password: ${{ secrets.DB_PASSWORD }}
+      - name: Check - production matches the package
+        uses: Schema-Smith/schemasmith-deploy@v2026.12.0
+        env:
+          SmithySettings_KindleTheForge: "false"
+        with:
+          mode: drift
+          product-path: Package
+          server: ${{ vars.DB_SERVER }}
+          user: ${{ vars.DB_USER }}
+          password: ${{ secrets.DB_PASSWORD }}

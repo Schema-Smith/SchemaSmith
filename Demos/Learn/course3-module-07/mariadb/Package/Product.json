@@ -1,0 +1,10 @@
+{
+  "$schema": ".json-schemas/products.mariadb.schema",
+  "Name": "Shop",
+  "TemplateOrder": [
+    "Main"
+  ],
+  "ScriptTokens": {},
+  "ScriptFolders": [],
+  "Platform": "MariaDb"
+}
