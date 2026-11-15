@@ -56,6 +56,10 @@ services:
   demoserver:
     image: ${MYSQL_IMAGE:-mysql:8.0} # Overridable via MYSQL_IMAGE in .env
     command: --log-bin-trust-function-creators=1 --max-connections=2000
+    # Without a limit the server can grow into most of the Docker VM under a long test run and starve everything
+    # else; this is well above what the demo databases need.
+    mem_limit: 4g
+    memswap_limit: 4g
     ports:
       - "${MYSQL_PORT:-3306}:3306"
     environment:
