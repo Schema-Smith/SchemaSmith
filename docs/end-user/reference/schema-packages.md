@@ -439,7 +439,7 @@ Tables are always loaded from `Tables/` regardless of platform. SQL Server adds 
 
 **Sequential, untracked** -- Product-level scripts run in alphabetical order on every deployment. They aren't recorded in any tracking table. Write these scripts to be idempotent.
 
-**Sequential, tracked** -- Template-level migration scripts run in alphabetical order. Each script's completion is recorded in the `CompletedMigrationScripts` table and won't run again on subsequent quenches. A script whose file name ends in `[ALWAYS]` (uppercase, just before `.sql`) runs every time regardless of tracking; the marker anywhere else in the name is ignored, and the script runs once.
+**Sequential, tracked** -- Template-level migration scripts run in alphabetical order. Each script's completion is recorded in the `CompletedMigrationScripts` table and won't run again on subsequent quenches. A script whose file name ends in `[ALWAYS]` (uppercase, just before `.sql`) runs every time regardless of tracking; the marker anywhere else in the name is ignored, and the script runs once (`--Validate` warns about it).
 
 **Dependency retry loop** -- All scripts in the slot are attempted. Scripts that fail due to unresolved dependencies are retried on the next iteration. The loop continues until all scripts succeed or no progress is made on an iteration. An `Objects` or `AfterTablesObjects` script that is unchanged since it last applied, and whose object nobody has changed on the server, is not re-run -- see [Unchanged Object Scripts](schemaquench.md#unchanged-object-scripts).
 

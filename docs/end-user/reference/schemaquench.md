@@ -1476,7 +1476,7 @@ Those five identity columns -- `ProductName`, `QuenchSlot`, `ScriptPath`, `templ
 
 ### The [ALWAYS] suffix
 
-Scripts whose file name ends in `[ALWAYS]` (uppercase, just before the `.sql` extension) run on every quench regardless of tracking. Anywhere else in the name (`[ALWAYS] 01 Grants.sql`) the marker is ignored and the script runs once:
+Scripts whose file name ends in `[ALWAYS]` (uppercase, just before the `.sql` extension) run on every quench regardless of tracking. Anywhere else in the name (`[ALWAYS] 01 Grants.sql`) the marker is ignored and the script runs once, and `--Validate` warns (`SS-ALW-001`):
 
 ```
 001_SeedReferenceData [ALWAYS].sql

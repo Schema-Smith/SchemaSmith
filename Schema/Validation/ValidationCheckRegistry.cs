@@ -22,6 +22,7 @@ public static class ValidationCheckRegistry
         new SequenceScriptCheck(),
         new SequenceRangeCheck(),
         new GeneratedScriptCheck(),
+        new AlwaysMarkerCheck(),
         new ModuleSyntaxCheck(),
         new DescriptionCheck(),
         new ConstraintAttributeCheck(),

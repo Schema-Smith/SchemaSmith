@@ -3517,7 +3517,7 @@ SET NOCOUNT ON
             SafeProgressLog(line);
     }
 
-    internal static bool ShouldAlwaysRun(string scriptName) => Path.GetFileNameWithoutExtension(scriptName).EndsWith("[ALWAYS]", StringComparison.Ordinal);
+    internal static bool ShouldAlwaysRun(string scriptName) => AlwaysMarker.RunsEveryTime(scriptName);
 
     // Only an absent tracking table reads as "nothing has run yet". Any other failure -- the deploy login cannot read the
     // table -- would make every run-once script run again, so the run stops before running one.
