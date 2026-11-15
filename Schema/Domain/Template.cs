@@ -101,6 +101,10 @@ namespace Schema.Domain
         [JsonProperty(Order = 8)]
         public string BaselineValidationScript { get; set; }
 
+        /// <summary>The baseline script before token values are put in, for the message that quotes it.</summary>
+        [JsonIgnore]
+        public string BaselineValidationScriptAsWritten { get; set; }
+
         /// <summary>
         /// When true (default), the template fails the run if discovery returns zero targets —
         /// zero matching databases for a regular template, or zero matching <c>(database, schema)</c>
@@ -737,6 +741,7 @@ namespace Schema.Domain
 
             DatabaseIdentificationScript = SqlScript.TokenReplace(DatabaseIdentificationScript ?? "", tokens);
             VersionStampScript = SqlScript.TokenReplace(VersionStampScript ?? "", tokens);
+            BaselineValidationScriptAsWritten = BaselineValidationScript;
             BaselineValidationScript = SqlScript.TokenReplace(BaselineValidationScript ?? "", tokens);
             // The fourth identification script gets the same treatment as the other three; the reference docs
             // say all of them can interpolate tokens, and this one ran verbatim. Null stays null -- it is what

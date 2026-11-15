@@ -2379,9 +2379,10 @@ public class ProductQuenchTests
         });
     }
 
-    // A refused product baseline names the product and the setting, so a package author need not explain the message.
+    // A refused product baseline names the product, the setting and the script as the author wrote it, tokens and all:
+    // the author recognises their own expression, and a token's value stays out of the log.
     [Test]
-    public void ARefusedProductBaseline_NamesTheProductAndTheSetting()
+    public void ARefusedProductBaseline_NamesTheProductTheSettingAndTheScriptAsWritten()
     {
         WithMinimalSqlServerProductQuench(quench =>
         {
@@ -2389,8 +2390,28 @@ public class ProductQuenchTests
             command.ExecuteScalar().Returns(0);
 
             var ex = Assert.Throws<RunFailedException>(() => quench.ValidateProductBaseline(command));
-            Assert.That(ex!.Message, Is.EqualTo("Invalid baseline for this release: product TestProduct's BaselineValidationScript did not return true"));
-        }, productScriptTokensJson: "{}, \"BaselineValidationScript\": \"SELECT 0\"");
+            Assert.Multiple(() =>
+            {
+                Assert.That(command.CommandText, Is.EqualTo("SELECT 0"), "the engine runs the script with its token resolved");
+                Assert.That(ex!.Message, Is.EqualTo("Invalid baseline for this release: product TestProduct's BaselineValidationScript did not return true: SELECT {{Ready}}"));
+            });
+        }, productScriptTokensJson: "{ \"Ready\": \"0\" }, \"BaselineValidationScript\": \"SELECT {{Ready}}\"");
+    }
+
+    [Test]
+    public void ARefusedBaselinesScript_IsQuotedOnOneLine_AndALongOneIsCut()
+    {
+        var oneLine = BaselineRefusal.Message("template", "Main", "SELECT CASE\r\n    WHEN 1 = 0\n\tTHEN 1 ELSE 0 END  ");
+        var longScript = "SELECT " + new string('x', 400);
+        var cut = BaselineRefusal.Message("template", "Main", longScript);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(oneLine, Is.EqualTo("Invalid baseline for this release: template Main's BaselineValidationScript did not return true: SELECT CASE WHEN 1 = 0 THEN 1 ELSE 0 END"));
+            Assert.That(cut, Does.EndWith("…").And.Contains(": SELECT xxx"));
+            Assert.That(cut.Length, Is.LessThan(longScript.Length), "a long script is cut rather than filling the log line");
+            Assert.That(BaselineRefusal.Message("product", "P", null), Is.EqualTo("Invalid baseline for this release: product P's BaselineValidationScript did not return true"));
+        });
     }
 
     [Test]

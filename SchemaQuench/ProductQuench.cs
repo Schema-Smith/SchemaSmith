@@ -471,7 +471,7 @@ public class ProductQuench
         _progressLog.Info("Validate Baseline");
         command.CommandText = _product.BaselineValidationScript;
         if (ScalarToBool(command.ExecuteScalar())) return;
-        var message = $"Invalid baseline for this release: product {_product.Name}'s BaselineValidationScript did not return true";
+        var message = BaselineRefusal.Message("product", _product.Name, _product.BaselineValidationScriptAsWritten ?? _product.BaselineValidationScript);
         _failureRecords.Add(new FailureRecord("Validate", "Product", message, Array.Empty<string>(), null));
         EmitFailureRollup();
         throw new RunFailedException(message);

@@ -69,6 +69,10 @@ namespace Schema.Domain
         [JsonProperty(Order = 10)]
         public string BaselineValidationScript { get; set; }
 
+        /// <summary>The baseline script before token values are put in, for the message that quotes it.</summary>
+        [JsonIgnore]
+        public string BaselineValidationScriptAsWritten { get; set; }
+
         [JsonProperty(Order = 11)]
         public string VersionStampScript { get; set; }
 
@@ -245,6 +249,7 @@ namespace Schema.Domain
             foreach (var folder in ScriptFolders)
                 folder.LoadSqlFiles(Path.GetDirectoryName(FilePath) ?? "", scriptTokens, Platform);
             ValidationScript = SqlScript.TokenReplace(ValidationScript ?? "", scriptTokens);
+            BaselineValidationScriptAsWritten = BaselineValidationScript;
             BaselineValidationScript = SqlScript.TokenReplace(BaselineValidationScript ?? "", scriptTokens);
             VersionStampScript = SqlScript.TokenReplace(VersionStampScript ?? "", scriptTokens);
         }

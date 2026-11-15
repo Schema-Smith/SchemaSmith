@@ -93,9 +93,9 @@ public abstract class SetupSlotSharedTests : ObjectScriptDeployFixture
     [Test]
     public void ARefusedBaseline_StopsTheDeploy_BeforeAnySetupScriptRuns()
     {
-        WritePackage(Folders, "Setup", "Early Objects", "Before Scripts");
+        WritePackageWith(""", "ScriptTokens": { "Refuse": "0" }""", Folders, "Setup", "Early Objects", "Before Scripts");
         var templatePath = Path.Join(TemplateDir, "Template.json");
-        File.WriteAllText(templatePath, File.ReadAllText(templatePath).Replace("\"ScriptFolders\"", "\"BaselineValidationScript\": \"SELECT 0\", \"ScriptFolders\""));
+        File.WriteAllText(templatePath, File.ReadAllText(templatePath).Replace("\"ScriptFolders\"", "\"BaselineValidationScript\": \"SELECT {{Refuse}}\", \"ScriptFolders\""));
         WriteFile("Setup", "01-setting.sql", "INSERT INTO setup_log (step) VALUES ('setup');");
 
         var run = Deploy(expectSuccess: false);
@@ -103,8 +103,8 @@ public abstract class SetupSlotSharedTests : ObjectScriptDeployFixture
         Assert.Multiple(() =>
         {
             Assert.That(run.Log, Has.Some.Contains("Invalid baseline"), "the baseline refused the database: " + string.Join(" | ", run.Log));
-            Assert.That(run.Log, Has.Some.Contains("template Main's BaselineValidationScript"),
-                "the refusal names the template and the setting, so an author need not explain it: " + string.Join(" | ", run.Log));
+            Assert.That(run.Log, Has.Some.Contains("template Main's BaselineValidationScript did not return true: SELECT {{Refuse}}"),
+                "the refusal names the template, the setting and the script as written: " + string.Join(" | ", run.Log));
             Assert.That(Steps("setup"), Is.Zero, "and no Setup script ran");
         });
     }

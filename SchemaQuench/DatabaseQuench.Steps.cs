@@ -380,7 +380,7 @@ public partial class DatabaseQuench
             var isValid = Convert.ToBoolean(command.ExecuteScalar());
             if (_infoMessageException != null) throw _infoMessageException;
             if (!isValid)
-                throw new InvalidOperationException($"Invalid baseline for this release: template {_template.Name}'s BaselineValidationScript did not return true");
+                throw new InvalidOperationException(BaselineRefusal.Message("template", _template.Name, _template.BaselineValidationScriptAsWritten ?? _template.BaselineValidationScript));
         });
     }
 
