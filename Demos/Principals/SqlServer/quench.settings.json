@@ -1,0 +1,21 @@
+{
+  "Target": {
+    "Server": "localhost,11433",
+    "User": "sa",
+    "Password": "Learn!Passw0rd",
+    "ConnectionProperties": {
+      "TrustServerCertificate": "True"
+    },
+    "TemplateTargets": {
+      "Main": {
+        "Databases": [
+          "principals_demo"
+        ],
+        "CreateIfMissing": true
+      }
+    }
+  },
+  "WhatIfONLY": false,
+  "SchemaPackagePath": "./Package",
+  "KindleTheForge": true
+}

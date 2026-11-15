@@ -1,0 +1,18 @@
+{
+  "$schema": ".json-schemas/products.sqlserver.schema",
+  "Name": "PrincipalsDemo",
+  "TemplateOrder": [
+    "Main"
+  ],
+  "ScriptTokens": {
+    "AppLoginPassword": ""
+  },
+  "ScriptFolders": [
+    {
+      "FolderPath": "Server Principals",
+      "QuenchSlot": "Before"
+    }
+  ],
+  "Platform": "SqlServer",
+  "BaselineValidationScript": "SELECT CAST(CASE WHEN EXISTS (SELECT * FROM sys.server_principals WHERE [name] = N'shop_app') OR N'{{AppLoginPassword}}' <> N'' THEN 1 ELSE 0 END AS BIT)"
+}

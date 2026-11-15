@@ -1,0 +1,18 @@
+{
+  "$schema": ".json-schemas/products.mariadb.schema",
+  "Name": "PrincipalsDemo",
+  "TemplateOrder": [
+    "Main"
+  ],
+  "ScriptTokens": {
+    "AppLoginPassword": ""
+  },
+  "ScriptFolders": [
+    {
+      "FolderPath": "Server Principals",
+      "QuenchSlot": "Before"
+    }
+  ],
+  "Platform": "MariaDb",
+  "BaselineValidationScript": "SELECT EXISTS (SELECT * FROM mysql.user WHERE `User` = 'shop_app') OR '{{AppLoginPassword}}' <> ''"
+}

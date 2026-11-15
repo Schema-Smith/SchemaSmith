@@ -1,0 +1,19 @@
+{
+  "$schema": ".json-schemas/products.mysql.schema",
+  "Name": "PrincipalsDemo",
+  "MinimumVersion": "8.0",
+  "TemplateOrder": [
+    "Main"
+  ],
+  "ScriptTokens": {
+    "AppLoginPassword": ""
+  },
+  "ScriptFolders": [
+    {
+      "FolderPath": "Server Principals",
+      "QuenchSlot": "Before"
+    }
+  ],
+  "Platform": "MySQL",
+  "BaselineValidationScript": "SELECT EXISTS (SELECT * FROM mysql.user WHERE `User` = 'shop_app') OR '{{AppLoginPassword}}' <> ''"
+}

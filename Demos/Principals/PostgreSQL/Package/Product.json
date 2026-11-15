@@ -1,0 +1,18 @@
+{
+  "$schema": ".json-schemas/products.postgresql.schema",
+  "Name": "PrincipalsDemo",
+  "TemplateOrder": [
+    "Main"
+  ],
+  "ScriptTokens": {
+    "AppLoginPassword": ""
+  },
+  "ScriptFolders": [
+    {
+      "FolderPath": "Server Principals",
+      "QuenchSlot": "Before"
+    }
+  ],
+  "Platform": "PostgreSQL",
+  "BaselineValidationScript": "SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = 'shop_app') OR '{{AppLoginPassword}}' <> ''"
+}

@@ -28,6 +28,10 @@ Demonstrations of `ShouldApplyExpression` (conditional deployment) on real engin
 
 These demos use a different docker layout than the products above (engine pairs, or one instance with several databases) and live in `Conditional/` rather than per-platform subdirectories.
 
+## Logins, Users and Permissions
+
+- [`Principals`](Principals) — SQL Server, PostgreSQL, MySQL and MariaDB. Logins and server roles in a product `Before` script, database users, roles and grants in a template `Setup` script, and a routine's grant in an `[ALWAYS]` script, each idempotent, so every deploy puts back a grant someone removed. The password comes from an environment token and never enters the package or the log.
+
 ## Working Alongside Other Tools
 
 - [`MySQL-PtOsc-Coexistence`](MySQL-PtOsc-Coexistence) — MySQL with 2.5 million rows. SchemaQuench declares the change and prints the exact `ALTER` clause under WhatIf, `pt-online-schema-change` applies it online, and the next deploy finds the swapped table matching the package. Use it for a change MySQL can't make without blocking writes, such as a column type change, where `OnlineApply` has no lower-lock form to ask for.
