@@ -194,6 +194,8 @@ CREATE DOMAIN ""Flag"" AS BOOLEAN NOT NULL;
 
         DropOneDatabase(cmd, _integrationSecondaryDb);
         DropOneDatabase(cmd, _integrationMainDb);
+        // ValidProduct's "Create TestSecondary" after-script creates this one.
+        DropOneDatabase(cmd, _integrationSecondaryDb + "-after");
 
         conn.Close();
     }
