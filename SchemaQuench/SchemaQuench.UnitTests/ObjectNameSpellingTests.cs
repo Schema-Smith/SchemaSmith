@@ -1,0 +1,61 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using Schema.Domain;
+using Schema.Utility;
+
+namespace SchemaQuench.UnitTests;
+
+// The engines' audit rows spelled one object several ways: SQL Server bracketed some parts and not others, and the MySQL
+// family put the database in front of some names. Every section of the summary and the drift report now uses the
+// package's spelling, so a row matches the package entry it is about.
+[TestFixture]
+public class ObjectNameSpellingTests
+{
+    [TestCase("column", "[dbo].[Plans].[ZzHandCol]", "[dbo].[Plans].[ZzHandCol]")]
+    [TestCase("index", "[dbo].[Plans].IX_ZzHand_Plans", "[dbo].[Plans].[IX_ZzHand_Plans]")]
+    [TestCase("table", "dbo.Plans", "[dbo].[Plans]")]
+    [TestCase("index", "[dbo].[Odd]]Name].IX", "[dbo].[Odd]]Name].[IX]")]
+    public void SqlServer_BracketsEveryPart(string type, string written, string expected) =>
+        Assert.That(ObjectNameSpelling.ForPackage(Platform.SqlServer, type, written, "wouldDrop", "Shop"), Is.EqualTo(expected));
+
+    [TestCase("column", "Plans.ZzHandCol", "Plans.ZzHandCol")]
+    [TestCase("column", "shop.Plans.ZzHandCol", "Plans.ZzHandCol")]
+    [TestCase("index", "`shop`.`Plans`.`IX_ZzHand_Plans`", "Plans.IX_ZzHand_Plans")]
+    [TestCase("table", "shop.Plans", "Plans")]
+    [TestCase("column", "shop.id", "shop.id")]
+    [TestCase("table", "shop", "shop")]
+    public void MySqlFamily_NamesNoDatabase_AndQuotesNothing(string type, string written, string expected) =>
+        Assert.That(ObjectNameSpelling.ForPackage(Platform.MySQL, type, written, "dropSuppressed", "shop"), Is.EqualTo(expected),
+            "a table named like its database keeps its name: only a part beyond what the type needs is the database");
+
+    [TestCase("column", "public.plans.zz_hand_col", "public.plans.zz_hand_col")]
+    [TestCase("index", "\"public\".\"Plans\".\"IX\"", "public.Plans.IX")]
+    public void PostgreSql_QuotesNothing(string type, string written, string expected) =>
+        Assert.That(ObjectNameSpelling.ForPackage(Platform.PostgreSQL, type, written, "wouldModify", "app"), Is.EqualTo(expected));
+
+    [TestCase("table drop", "shop.Plans", "destructive", "the AcceptDestructive key is db.table")]
+    [TestCase("column", "Plans.c (MySQL 8.0.13 expression default)", "downgraded", "a downgrade carries prose")]
+    [TestCase("database", "shop", "wouldModify", "a database has no path to respell")]
+    public void RowsThatAreNotAnObjectChange_KeepTheirText(string type, string written, string action, string why) =>
+        Assert.That(ObjectNameSpelling.ForPackage(Platform.MySQL, type, written, action, "shop"), Is.EqualTo(written), why);
+
+    [Test]
+    public void SplitQualifiedParts_SplitsOnlyOutsideDelimiters()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(Identifier.SplitQualifiedParts("[my.schema].[T].C", Platform.SqlServer), Is.EqualTo(new[] { "my.schema", "T", "C" }));
+            Assert.That(Identifier.SplitQualifiedParts("`a``b`.c", Platform.MySQL), Is.EqualTo(new[] { "a`b", "c" }));
+            Assert.That(Identifier.SplitQualifiedParts("\"x.y\".z", Platform.PostgreSQL), Is.EqualTo(new[] { "x.y", "z" }));
+        });
+    }
+
+    // Tenants of one schema template that need the same change share a plan; the bracketed spelling must not split them.
+    [Test]
+    public void TheDriftPlan_OfTwoTenants_IsTheSame_WithBracketedNames()
+    {
+        var acme = DriftVerdict.Fingerprint([("column", "[acme].[Orders].[Note]", "create")], "acme");
+        var beta = DriftVerdict.Fingerprint([("column", "[beta].[Orders].[Note]", "create")], "beta");
+        Assert.That(acme, Is.EqualTo(beta));
+    }
+}

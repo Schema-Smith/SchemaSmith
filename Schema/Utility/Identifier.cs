@@ -101,6 +101,45 @@ public static class Identifier
     }
 
     /// <summary>
+    /// Splits a dotted name into all of its parts (<c>[dbo].[T].[C]</c>, <c>"s".t</c>, <c>`db`.t.c</c>), at the dots outside
+    /// platform delimiters only, each part <see cref="Unwrap"/>-ped.
+    /// </summary>
+    public static List<string> SplitQualifiedParts(string value, Platform platform)
+    {
+        var parts = new List<string>();
+        if (string.IsNullOrEmpty(value)) return parts;
+
+        var (open, close) = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => ('[', ']'),
+            Platform.PostgreSQL => ('"', '"'),
+            Platform.MySQL => ('`', '`'),
+            _ => ('\0', '\0')
+        };
+
+        var start = 0;
+        var inWrap = false;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (open != '\0')
+            {
+                if (!inWrap && c == open) { inWrap = true; continue; }
+                // A doubled closing delimiter inside a delimited name is one character of the name.
+                if (inWrap && c == close && i + 1 < value.Length && value[i + 1] == close) { i++; continue; }
+                if (inWrap && c == close) { inWrap = false; continue; }
+            }
+            if (!inWrap && c == '.')
+            {
+                parts.Add(Unwrap(value.Substring(start, i - start), platform));
+                start = i + 1;
+            }
+        }
+        parts.Add(Unwrap(value.Substring(start), platform));
+        return parts;
+    }
+
+    /// <summary>
     /// Splits a comma-separated list of delimited names (<c>[a],[b]</c>, <c>"a","b"</c>, <c>`a`,`b`</c>) at the commas
     /// between items only: a comma inside a delimited name, a string literal or parentheses belongs to its item. Items
     /// keep their delimiters and any prefix or suffix (<c>*[a]</c>, <c>G[b]</c>, <c>[c] DESC</c>), trimmed; empty items

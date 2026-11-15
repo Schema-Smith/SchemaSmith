@@ -27,6 +27,9 @@ public class DriftTests : DriftSharedTests
     protected override string QualifiedColumn(string table, string column) => $"dbo.{table}.{column}";
     protected override string DropTable(string table) => $"DROP TABLE IF EXISTS dbo.{table}";
     protected override string DropColumn(string table, string column) => $"ALTER TABLE dbo.{table} DROP COLUMN {column}";
+    protected override string AddColumnAndIndex(string table, string column, string index) =>
+        $"ALTER TABLE dbo.{table} ADD {column} INT NULL; CREATE INDEX {index} ON dbo.{table} (a)";
+    protected override string PackageName(string table, string part) => $"[dbo].[{table}].[{part}]";
     protected override string ViewScript(string view, int value) => $"CREATE OR ALTER VIEW dbo.{view} AS SELECT {value} AS x";
     protected override string DropView(string view) => $"DROP VIEW IF EXISTS dbo.{view}";
     protected override string StampTable => "[SchemaSmith].[KindleStamp]";

@@ -131,9 +131,9 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
     "scriptsRan": 12,
     "scriptsUnchanged": 3,          // object scripts left alone because nothing changed since their last apply
     "details": [
-      { "objectType": "table",     "objectName": "sales.Orders",            "action": "created",  "server": "db01", "database": "Shop" },
-      { "objectType": "column",    "objectName": "sales.Orders.Region",     "action": "modified", "server": "db01", "database": "Shop" },
-      { "objectType": "index",     "objectName": "sales.Orders.IX_Region",  "action": "dropped",  "server": "db01", "database": "Shop" },
+      { "objectType": "table",     "objectName": "[sales].[Orders]",            "action": "created",  "server": "db01", "database": "Shop" },
+      { "objectType": "column",    "objectName": "[sales].[Orders].[Region]",     "action": "modified", "server": "db01", "database": "Shop" },
+      { "objectType": "index",     "objectName": "[sales].[Orders].[IX_Region]",  "action": "dropped",  "server": "db01", "database": "Shop" },
       { "objectType": "procedure", "objectName": "Procedures/GetOrders.sql", "action": "ran",     "server": "db01", "database": "Shop" }
     ]
   },
@@ -334,8 +334,8 @@ scripts.
 "preventDrop": {
   "enabled": true,
   "wouldDrop": [                    // empty when protection was on but nothing was suppressed
-    { "objectType": "table",  "objectName": "sales.LegacyOrders" },
-    { "objectType": "column", "objectName": "sales.Orders.Region" }
+    { "objectType": "table",  "objectName": "[sales].[LegacyOrders]" },
+    { "objectType": "column", "objectName": "[sales].[Orders].[Region]" }
   ]
 }
 ```
@@ -372,6 +372,8 @@ Timing tells you where the run spent its seconds; `objectChanges` tells you what
 ### `details[]`
 
 Where the counts are the summary, `details[]` is the itemized list — one row per recorded change or run, each with `objectType`, `objectName`, and `action`. The actions you'll see are `created`, `modified`, `dropped`, `ran` and `unchanged` on a real quench — plus `rebuilt` on a `table` that [`RebuildPolicy`](configuration.md#rebuildpolicy) replaced wholesale, `reapplied` on an object whose permissions were put back after it was dropped and re-created (a rebuilt table, an indexed or materialized view, a re-created module; see [Preserved Permissions](schemaquench.md#preserved-permissions)), and `resigned` on a SQL Server module signed again after its script ran ([Signed Modules](schemaquench.md#signed-modules)) — and their `wouldCreate` / `wouldModify` / `wouldDrop` / `wouldRebuild` / `wouldReapply` / `wouldResign` previews on a `WhatIf` run (an `unchanged` script is `unchanged` under `WhatIf` too, since the probe is read-only).
+
+**objectName spelling.** A table, column, index, key or other object is named as a package names it, in every section of the summary and of the drift report: every part bracketed on SQL Server (`[sales].[Orders].[IX_Region]`), no part quoted on PostgreSQL (`sales.orders.ix_region`), and no part quoted and no database on MySQL and MariaDB (`Orders.IX_Region`), since the row's `database` names it. An object script is named by its file. The one exception is a destructive change, which is named as `AcceptDestructive` takes it (the database first on MySQL and MariaDB).
 
 `details[]` also carries object types that have no dedicated count bucket. The verified-change audit records more kinds of object than the count fields cover, and those surface here rather than being dropped:
 

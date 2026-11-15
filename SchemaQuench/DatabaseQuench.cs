@@ -2673,12 +2673,14 @@ SET NOCOUNT ON
         if (ChangeAudit == null || auditCmd == null) return;
         // Best-effort: ChangeAuditReader swallows DB errors (absent audit table, unreadable) and
         // returns null, leaving the run honestly not-instrumented; the record/mark steps can't throw.
-        var rows = ChangeAuditReader.ReadAndDrain(_product.Platform, auditCmd);
-        if (rows == null)
+        var read = ChangeAuditReader.ReadAndDrain(_product.Platform, auditCmd);
+        if (read == null)
         {
             _driftAuditUnread = IsDrift;
             return;
         }
+        // One spelling of objectName in every section, the package's, whichever procedure wrote the row.
+        var rows = read.Select(r => ObjectNameSpelling.ForPackage(_product.Platform, r, _databaseName)).ToList();
         foreach (var r in rows) ChangeAudit.Record(r.ObjectType, r.ObjectName, r.Action, r.Mode, AuditTarget, r.Detail, r.EstimatedRows);
         foreach (var line in DowngradeLog.Lines(_product.Platform, rows)) SafeProgressLog(line);
         foreach (var (warn, line) in DestructiveLog.Lines(LogPrefix, rows))

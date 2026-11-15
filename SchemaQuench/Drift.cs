@@ -296,5 +296,5 @@ public static class DriftVerdict
     private static string WithoutSchema(string name, string schema) =>
         string.IsNullOrEmpty(schema) || name == null
             ? name
-            : string.Join(".", name.Split('.').Select(part => string.Equals(part, schema, StringComparison.OrdinalIgnoreCase) ? "{{SchemaName}}" : part));
+            : string.Join(".", name.Split('.').Select(part => string.Equals(part.Trim('[', ']', '"', '`'), schema.Trim('[', ']', '"', '`'), StringComparison.OrdinalIgnoreCase) ? "{{SchemaName}}" : part));
 }

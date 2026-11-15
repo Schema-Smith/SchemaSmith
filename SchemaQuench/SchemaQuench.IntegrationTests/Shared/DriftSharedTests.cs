@@ -22,6 +22,9 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
     protected abstract string QualifiedColumn(string table, string column);
     protected abstract string DropTable(string table);
     protected abstract string DropColumn(string table, string column);
+    protected abstract string AddColumnAndIndex(string table, string column, string index);
+    // An object on the table as a package names it: every part bracketed on SQL Server, none quoted elsewhere, no database.
+    protected abstract string PackageName(string table, string part);
     /// <summary>A view script that returns <paramref name="value"/>, written so it can run again.</summary>
     protected abstract string ViewScript(string view, int value);
     protected abstract string DropView(string view);
@@ -87,6 +90,27 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
             _ => "DATABASE()"
         };
         return Convert.ToInt32(Scalar($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = '{Table}' AND COLUMN_NAME = 'b'")) > 0;
+    }
+
+    // Every section names an object the one way a package does, so a row can be matched to the package entry it is about.
+    // The audit spelled it differently by section and engine: a bracketed column and a half-bracketed index on SQL Server,
+    // a database in front of an extra column on the MySQL family.
+    [Test]
+    public void AnObjectAddedOutOfBand_IsNamedAsThePackageNamesIt_InEverySection()
+    {
+        Exec(AddColumnAndIndex(Table, "zz_hand", "ix_zz_hand"));
+
+        var plain = RunDrift(settings: NoKindle);
+        var protectedRun = RunDrift(settings: new Dictionary<string, string>(NoKindle) { ["PreventDrop"] = "true" });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plain.Report?.Targets.Single().Changes.Select(c => c.ObjectName), Does.Contain(PackageName(Table, "zz_hand")),
+                "changes: " + plain.Describe());
+            Assert.That(protectedRun.Report?.Extra.Select(c => c.ObjectName),
+                Does.Contain(PackageName(Table, "zz_hand")).And.Contain(PackageName(Table, "ix_zz_hand")),
+                "extra: " + string.Join(", ", protectedRun.Report?.Extra.Select(e => $"{e.ObjectType} {e.ObjectName}") ?? []));
+        });
     }
 
     [Test]
