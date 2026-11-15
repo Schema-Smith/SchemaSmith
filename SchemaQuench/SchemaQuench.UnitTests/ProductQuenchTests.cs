@@ -2379,6 +2379,20 @@ public class ProductQuenchTests
         });
     }
 
+    // A refused product baseline names the product and the setting, so a package author need not explain the message.
+    [Test]
+    public void ARefusedProductBaseline_NamesTheProductAndTheSetting()
+    {
+        WithMinimalSqlServerProductQuench(quench =>
+        {
+            var command = Substitute.For<IDbCommand>();
+            command.ExecuteScalar().Returns(0);
+
+            var ex = Assert.Throws<RunFailedException>(() => quench.ValidateProductBaseline(command));
+            Assert.That(ex!.Message, Is.EqualTo("Invalid baseline for this release: product TestProduct's BaselineValidationScript did not return true"));
+        }, productScriptTokensJson: "{}, \"BaselineValidationScript\": \"SELECT 0\"");
+    }
+
     [Test]
     public void GateProductFolders_ExpressionThrows_PropagatesFailClosed()
     {

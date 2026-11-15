@@ -103,6 +103,8 @@ public abstract class SetupSlotSharedTests : ObjectScriptDeployFixture
         Assert.Multiple(() =>
         {
             Assert.That(run.Log, Has.Some.Contains("Invalid baseline"), "the baseline refused the database: " + string.Join(" | ", run.Log));
+            Assert.That(run.Log, Has.Some.Contains("template Main's BaselineValidationScript"),
+                "the refusal names the template and the setting, so an author need not explain it: " + string.Join(" | ", run.Log));
             Assert.That(Steps("setup"), Is.Zero, "and no Setup script ran");
         });
     }

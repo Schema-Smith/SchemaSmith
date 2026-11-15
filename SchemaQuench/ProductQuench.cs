@@ -465,6 +465,18 @@ public class ProductQuench
         }
     }
 
+    internal void ValidateProductBaseline(IDbCommand command)
+    {
+        if (string.IsNullOrWhiteSpace(_product.BaselineValidationScript)) return;
+        _progressLog.Info("Validate Baseline");
+        command.CommandText = _product.BaselineValidationScript;
+        if (ScalarToBool(command.ExecuteScalar())) return;
+        var message = $"Invalid baseline for this release: product {_product.Name}'s BaselineValidationScript did not return true";
+        _failureRecords.Add(new FailureRecord("Validate", "Product", message, Array.Empty<string>(), null));
+        EmitFailureRollup();
+        throw new RunFailedException(message);
+    }
+
     // The connection test reads each server's version on the connection it opens; a check run on its own opens one.
     private TargetVersionInfo DetectedVersion(string server)
     {
@@ -990,18 +1002,7 @@ public class ProductQuench
                 }
             }
 
-            if (!string.IsNullOrWhiteSpace(_product.BaselineValidationScript))
-            {
-                _progressLog.Info("Validate Baseline");
-                command.CommandText = _product.BaselineValidationScript;
-                if (!ScalarToBool(command.ExecuteScalar()))
-                {
-                    _failureRecords.Add(new FailureRecord("Validate", "Product",
-                        "Invalid baseline for this release", Array.Empty<string>(), null));
-                    EmitFailureRollup();
-                    throw new RunFailedException("Invalid baseline for this release");
-                }
-            }
+            ValidateProductBaseline(command);
 
             if (_product.QueryTokens.Count > 0)
             {
