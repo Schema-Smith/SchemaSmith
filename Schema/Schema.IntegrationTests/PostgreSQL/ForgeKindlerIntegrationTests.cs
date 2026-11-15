@@ -338,6 +338,39 @@ public class ForgeKindlerIntegrationTests
         }
     }
 
+    // A helper that gains a defaulted parameter is created as a second overload beside the one an earlier build kindled,
+    // and every named-argument call then matches both (42725). The 16-parameter ModifiedTableQuench of 2.9's first build
+    // was on no list of signatures to drop, so a database it kindled failed its next deploy. Every overload of a helper
+    // the kindle creates is dropped first, so no list has to be kept.
+    [Test]
+    public void Kindle_UpgradePath_DropsAnOverloadNoListNames()
+    {
+        using var command = _connection.CreateCommand();
+        try
+        {
+            ForgeKindler.KindleTheForge(command, Platform.PostgreSQL, forceReKindle: true);
+            command.CommandText = @"CREATE OR REPLACE PROCEDURE ""SchemaSmith"".""ModifiedTableQuench""(
+                p_WhatIf BOOLEAN = FALSE, p_DropUnknownIndexes BOOLEAN = FALSE, p_DropTablesRemovedFromProduct BOOLEAN = TRUE,
+                p_DropColumnsRemovedFromProduct BOOLEAN = TRUE, p_DropForeignKeysRemovedFromProduct BOOLEAN = TRUE,
+                p_DropCheckConstraintsRemovedFromProduct BOOLEAN = TRUE, p_DropExcludeConstraintsRemovedFromProduct BOOLEAN = TRUE,
+                p_DropStatisticsRemovedFromProduct BOOLEAN = TRUE, p_DropIndexesRemovedFromProduct BOOLEAN = TRUE,
+                p_CaptureWouldDrop BOOLEAN = FALSE, p_RebuildPolicyMode TEXT = 'NEVER', p_RebuildPolicyThreshold INT = NULL,
+                p_RebuildPolicyOnOrderMismatch BOOLEAN = FALSE, p_OnlineApply TEXT = 'OFF', p_DestructiveChangePolicy TEXT = 'allow',
+                p_AcceptDestructive TEXT = NULL) LANGUAGE plpgsql AS $$ BEGIN END; $$;";
+            command.ExecuteNonQuery();
+            Assert.That(CountOverloads(command, "ModifiedTableQuench"), Is.EqualTo(2), "setup: the earlier build's overload beside the current one");
+
+            ForgeKindler.WriteStamp(command, Platform.PostgreSQL, new string('0', 64));
+            ForgeKindler.KindleTheForge(command, Platform.PostgreSQL);
+
+            Assert.That(CountOverloads(command, "ModifiedTableQuench"), Is.EqualTo(1), "one overload, so a named-argument call resolves");
+        }
+        finally
+        {
+            ForgeKindler.KindleTheForge(command, Platform.PostgreSQL, forceReKindle: true);
+        }
+    }
+
     [Test]
     public void Kindle_ParallelFirstArrivals_KindleOnce_NoCollision()
     {

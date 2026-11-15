@@ -104,7 +104,7 @@ public static class ForgeKindler
             }
 
             if (platform == Platform.PostgreSQL)
-                DropSupersededPostgreSqlOverloads(command);
+                DropSupersededPostgreSqlOverloads(command, encoding);
 
             KindleScripts(command, platform, encoding, serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable);
             if (platform.GetBasePlatform() == Platform.MySQL)
@@ -1454,45 +1454,47 @@ public static class ForgeKindler
     }
 
     /// <summary>
-    /// Drop the prior signatures of the five PostgreSQL ownership procs that gained
-    /// p_TemplateName/p_SchemaName params in schema-templates. PostgreSQL overloads by signature,
-    /// so CREATE OR REPLACE of the new signature would otherwise ADD a second overload on an
-    /// upgraded database and make every call ambiguous (42725). IF EXISTS makes this a no-op on
-    /// fresh installs. Runs once per stamp change, under the kindle lock — no "doesn't exist" window.
+    /// Drops every overload of every routine this kindle creates, before it creates them. PostgreSQL keys a routine by its
+    /// argument types, so CREATE OR REPLACE with a changed parameter list adds a second overload beside the one an earlier
+    /// build kindled, and a named-argument call that both can take fails as ambiguous (42725). A list of superseded
+    /// signatures has to be kept in step with every such change and was not (2.9's first ModifiedTableQuench), so the
+    /// names come from the scripts themselves. A routine another object depends on is left for its script to replace.
+    /// Runs once per stamp change, under the kindle lock.
     /// </summary>
-    internal static void DropSupersededPostgreSqlOverloads(IDbCommand command)
+    internal static void DropSupersededPostgreSqlOverloads(IDbCommand command, IngestEncoding encoding)
     {
-        string[] drops =
-        [
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"ValidateTableOwnership\"(varchar, boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"FixupTableOwnership\"(varchar)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"ValidateMaterializedViewOwnership\"(varchar, boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"FixupMaterializedViewOwnership\"(varchar)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"FixupIndexOwnership\"(varchar)",
-            // The pre-RebuildPolicy arities. PostgreSQL keys a procedure by its argument TYPES, so
-            // CREATE OR REPLACE with three extra defaulted parameters leaves the old signature in place
-            // as a second overload — and every existing call site passes named arguments that BOTH
-            // overloads can satisfy, which resolves as "procedure is not unique" rather than picking one.
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"ModifiedTableQuench\"(boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"TableQuench\"(varchar, text, boolean, boolean, boolean, boolean)",
-            // The pre-OnlineApply arities, for the same reason.
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"ModifiedTableQuench\"(boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, text, integer, boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"TableQuench\"(varchar, text, boolean, boolean, boolean, boolean, text, integer, boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"IndexOnlyQuench\"(varchar, text, boolean, boolean, boolean, boolean, boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"MissingIndexesAndConstraintsQuench\"(boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"ForeignKeyQuench\"(boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"ConstraintStateQuench\"(boolean)",
-            // Took no OnlineApply before declared partitioning, which adding a partition is subject to.
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"MissingTableAndColumnQuench\"(boolean)",
-            // Took the column's sequence; it now takes the column's schema, table and name, and the old one is left unused.
-            "DROP FUNCTION IF EXISTS \"SchemaSmith\".\"IdentityOptionChanges\"(text, regclass)",
-        ];
-        foreach (var sql in drops)
-        {
-            command.CommandText = sql;
-            command.ExecuteNonQuery();
-        }
+        var names = KindledPostgreSqlRoutines(encoding);
+        if (names.Length == 0) return;
+        command.CommandText = $$"""
+            DO $$
+            DECLARE r RECORD;
+            BEGIN
+              FOR r IN SELECT p.oid::regprocedure AS sig, p.prokind
+                         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                        WHERE n.nspname = 'SchemaSmith'
+                          AND p.proname = ANY (ARRAY[{{string.Join(", ", names.Select(n => "'" + n.Replace("'", "''") + "'"))}}])
+              LOOP
+                BEGIN
+                  EXECUTE format('DROP %s %s', CASE r.prokind WHEN 'p' THEN 'PROCEDURE' WHEN 'a' THEN 'AGGREGATE' ELSE 'FUNCTION' END, r.sig);
+                EXCEPTION WHEN dependent_objects_still_exist THEN NULL;
+                END;
+              END LOOP;
+            END $$;
+            """;
+        command.ExecuteNonQuery();
     }
+
+    private static readonly Regex PostgreSqlCreateRoutine = new(@"CREATE\s+(?:OR\s+REPLACE\s+)?(?:PROCEDURE|FUNCTION|AGGREGATE)\s+""SchemaSmith""\.""(?<name>[^""]+)""",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly ConcurrentDictionary<IngestEncoding, string[]> KindledPostgreSqlRoutineNames = new();
+
+    /// <summary>The routines a PostgreSQL kindle creates, read from the scripts it runs.</summary>
+    internal static string[] KindledPostgreSqlRoutines(IngestEncoding encoding) =>
+        KindledPostgreSqlRoutineNames.GetOrAdd(encoding, e => GetKindlingScripts(Platform.PostgreSQL, e)
+            .SelectMany(s => PostgreSqlCreateRoutine.Matches(ResourceLoader.Load(s.FileName, Platform.PostgreSQL)).Select(m => m.Groups["name"].Value))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray());
 
     /// <summary>Release the session-scoped kindle lock. Best-effort; failures here must not mask a kindle error.</summary>
     internal static void ReleaseKindleLock(IDbCommand command, Platform platform)

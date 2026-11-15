@@ -1167,42 +1167,31 @@ public class ForgeKindlerTests
             "Key must keep the SchemaSmith_Kindle_ prefix for diagnosability.");
     }
 
+    // Every overload of a routine the kindle creates is dropped first, so a helper that gains a parameter never leaves the
+    // earlier build's signature as an ambiguous second overload. The names come from the scripts, not from a list.
     [Test]
-    public void DropSupersededPostgreSqlOverloads_DropsTheAuditedSignatures()
+    public void DropSupersededPostgreSqlOverloads_DropsEveryOverloadOfEachRoutineTheScriptsCreate()
     {
+        var names = ForgeKindler.KindledPostgreSqlRoutines(IngestEncoding.Json);
+        Assert.That(names, Is.SupersetOf(new[]
+        {
+            "ModifiedTableQuench", "TableQuench", "IndexOnlyQuench", "MissingIndexesAndConstraintsQuench", "ForeignKeyQuench",
+            "ConstraintStateQuench", "MissingTableAndColumnQuench", "ValidateTableOwnership", "FixupTableOwnership",
+            "ValidateMaterializedViewOwnership", "FixupMaterializedViewOwnership", "FixupIndexOwnership", "IdentityOptionChanges",
+        }), "every routine the hand-kept list used to name is one the scripts create");
+
         var mockCmd = Substitute.For<IDbCommand>();
         var executed = new System.Collections.Generic.List<string>();
         mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => executed.Add(mockCmd.CommandText));
 
-        ForgeKindler.DropSupersededPostgreSqlOverloads(mockCmd);
+        ForgeKindler.DropSupersededPostgreSqlOverloads(mockCmd, IngestEncoding.Json);
 
-        Assert.That(executed, Has.Count.EqualTo(15));
-        Assert.That(executed, Has.All.StartsWith("DROP PROCEDURE IF EXISTS").Or.StartsWith("DROP FUNCTION IF EXISTS"));
-        // The function took the column's schema, table and name in place of its sequence; the old one would sit unused.
-        Assert.That(executed, Has.Some.Contains("\"IdentityOptionChanges\"(text, regclass)"));
-        Assert.That(executed.Any(s => s.Contains("\"ValidateTableOwnership\"(varchar, boolean)")));
-        Assert.That(executed.Any(s => s.Contains("\"FixupTableOwnership\"(varchar)")));
-        Assert.That(executed.Any(s => s.Contains("\"ValidateMaterializedViewOwnership\"(varchar, boolean)")));
-        Assert.That(executed.Any(s => s.Contains("\"FixupMaterializedViewOwnership\"(varchar)")));
-        Assert.That(executed.Any(s => s.Contains("\"FixupIndexOwnership\"(varchar)")));
-        // The pre-RebuildPolicy arities. Without these two an already-kindled database keeps the old
-        // signature as a second overload and every existing named-argument call resolves as ambiguous.
-        Assert.That(executed.Any(s => s.Contains("\"ModifiedTableQuench\"(boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean)")),
-            "The 10-boolean ModifiedTableQuench must be dropped, or the 13-argument replacement is ambiguous with it.");
-        Assert.That(executed.Any(s => s.Contains("\"TableQuench\"(varchar, text, boolean, boolean, boolean, boolean)")),
-            "The 6-argument TableQuench must be dropped, or the 9-argument replacement is ambiguous with it.");
-        // The pre-OnlineApply arities, each of which gained a defaulted p_OnlineApply.
-        foreach (var signature in new[]
-                 {
-                     "\"ModifiedTableQuench\"(boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, text, integer, boolean)",
-                     "\"TableQuench\"(varchar, text, boolean, boolean, boolean, boolean, text, integer, boolean)",
-                     "\"IndexOnlyQuench\"(varchar, text, boolean, boolean, boolean, boolean, boolean)",
-                     "\"MissingIndexesAndConstraintsQuench\"(boolean)",
-                     "\"ForeignKeyQuench\"(boolean)",
-                     "\"ConstraintStateQuench\"(boolean)",
-                     "\"MissingTableAndColumnQuench\"(boolean)",
-                 })
-            Assert.That(executed.Any(s => s.EndsWith(signature)), $"{signature} must be dropped, or its OnlineApply replacement is ambiguous with it.");
+        Assert.That(executed, Has.Count.EqualTo(1));
+        Assert.Multiple(() =>
+        {
+            Assert.That(executed[0], Does.Contain("'ModifiedTableQuench'").And.Contain("'NormalizeIndexColumnList'"));
+            Assert.That(executed[0], Does.Contain("DROP %s %s").And.Contain("dependent_objects_still_exist"));
+        });
     }
 
     [Test]
