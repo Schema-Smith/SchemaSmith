@@ -18,6 +18,17 @@ public class ObjectNameSpellingTests
     public void SqlServer_BracketsEveryPart(string type, string written, string expected) =>
         Assert.That(ObjectNameSpelling.ForPackage(Platform.SqlServer, type, written, "wouldDrop", "Shop"), Is.EqualTo(expected));
 
+    // A column's unnamed check or default and a temporal table's retention are named after what they belong to; the
+    // suffix says which, and is not part of the last name.
+    [TestCase(Platform.SqlServer, "constraint", "dbo.Child.Extra (check)", "[dbo].[Child].[Extra] (check)")]
+    [TestCase(Platform.SqlServer, "constraint", "dbo.Child.Extra (default)", "[dbo].[Child].[Extra] (default)")]
+    [TestCase(Platform.SqlServer, "temporal", "dbo.Parent (retention)", "[dbo].[Parent] (retention)")]
+    [TestCase(Platform.SqlServer, "column", "dbo.Prices.Amount (USD)", "[dbo].[Prices].[Amount (USD)]")]
+    [TestCase(Platform.PostgreSQL, "constraint", "\"public\".\"child\".\"extra\" (default)", "public.child.extra (default)")]
+    public void ASuffixNamingWhatTheRowIsAbout_StaysOutsideTheName(Platform platform, string type, string written, string expected) =>
+        Assert.That(ObjectNameSpelling.ForPackage(platform, type, written, "created", "Shop"), Is.EqualTo(expected),
+            "only the suffixes the audit rows append are set aside; a name that merely ends in parentheses is a name");
+
     [TestCase("column", "Plans.ZzHandCol", "Plans.ZzHandCol")]
     [TestCase("column", "shop.Plans.ZzHandCol", "Plans.ZzHandCol")]
     [TestCase("index", "`shop`.`Plans`.`IX_ZzHand_Plans`", "Plans.IX_ZzHand_Plans")]

@@ -41,7 +41,17 @@ internal static class ObjectNameSpelling
     {
         if (string.IsNullOrEmpty(objectName) || !ChangeActions.Contains(action ?? "") || NotObjectPaths.Contains(objectType ?? ""))
             return objectName;
-        var parts = Identifier.SplitQualifiedParts(objectName, platform);
+        var suffix = Suffixes.FirstOrDefault(s => objectName.EndsWith(s, StringComparison.Ordinal)) ?? "";
+        var parts = Identifier.SplitQualifiedParts(objectName[..^suffix.Length], platform);
+        return Spell(platform, objectType, parts, database) + suffix;
+    }
+
+    // What an audit row appends to the name of the object a column's unnamed check or default, or a temporal table's
+    // retention, belongs to.
+    private static readonly string[] Suffixes = [" (check)", " (default)", " (retention)"];
+
+    private static string Spell(Platform platform, string objectType, List<string> parts, string database)
+    {
         switch (platform.GetBasePlatform())
         {
             case Platform.SqlServer:
