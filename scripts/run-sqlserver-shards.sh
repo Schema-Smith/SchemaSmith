@@ -13,6 +13,8 @@
 # Expects a Debug build of the solution. Exits non-zero if any shard fails.
 cd "$(dirname "$0")/.." || exit 1
 set -u
+. scripts/gate-ledger.sh
+gate_require_pretest || exit 1
 
 results="${1:-TestResults/sqlserver-shards/$(date +%Y%m%d-%H%M%S)}"
 shift || true
@@ -38,7 +40,8 @@ copy_build() {
 
 status_dir="$results/.status"; mkdir -p "$status_dir"
 
-packages="$(dotnet nuget locals global-packages --list | sed 's/^global-packages: //' | tr -d '')"
+packages="$(dotnet nuget locals global-packages --list | sed 's/^global-packages: //' | tr -d '
+')"
 coverlet_version="$(grep -o 'coverlet.collector" Version="[^"]*"' Directory.Packages.props | grep -o '[0-9][0-9.]*')"
 collector_dir="${packages%/}/coverlet.collector/$coverlet_version/build/netstandard2.0"
 command -v cygpath >/dev/null && collector_dir="$(cygpath -u "$collector_dir")"
@@ -86,4 +89,6 @@ echo "SQL Server shards: $((SECONDS - started))s wall; results in $results"
 failed=0
 for f in "$status_dir"/*; do [ "$(cat "$f")" = 0 ] || failed=1; done
 rm -rf "$results/.bin" "$results/.tmp" "$status_dir"
+# Extra test arguments (a filter, say) make it a partial run, which is not the gate.
+[ $failed -eq 0 ] && [ ${#extra[@]} -eq 0 ] && gate_record suite-sqlserver
 exit $failed

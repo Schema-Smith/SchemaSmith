@@ -41,6 +41,8 @@ NUGET_VOLUME='schemasmith-linux-leg-nuget'
 
 legs=("$@")
 [ ${#legs[@]} -eq 0 ] && legs=(mysql57 mariadb102)
+. scripts/gate-ledger.sh
+gate_require_pretest --commit "${LEG_REF:-HEAD}" || exit 1
 
 stamp=$(date +%Y%m%d-%H%M%S)
 results="TestResults/linux-leg/$stamp"
@@ -138,4 +140,11 @@ for leg in "${legs[@]}"; do
 done
 
 echo "Logs: $results"
+# These legs test a commit, so the pass is the commit's; only the default legs and the lctn1 pair are gates.
+if [ "$overall" = "0" ]; then
+  case "${legs[*]}" in
+    "mysql57 mariadb102") gate_record --commit "$ref" linux ;;
+    "mysql80lctn1 mariadb114lctn1") gate_record --commit "$ref" lctn1 ;;
+  esac
+fi
 exit $overall

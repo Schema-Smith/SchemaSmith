@@ -12,6 +12,8 @@
 #        FLOOR=1 ...                                          the floor images instead of the modern ones
 #        MYSQL_IMAGE=mysql:8.0 ...                            any one image (SQLSERVER_, POSTGRES_, MARIADB_IMAGE too)
 set -u
+. scripts/gate-ledger.sh
+gate_require_pretest || exit 1
 
 PASSWORD='Settings!Leg2026x'
 ENGINES=${ENGINES:-"SqlServer PostgreSQL MySQL MariaDb"}
@@ -126,4 +128,8 @@ for engine in $ENGINES; do
 done
 
 [ "$FAILED" = "0" ] && echo "PASS: server settings on every engine." || echo "FAIL: at least one engine is red."
+# Every engine, or it is not the gate.
+if [ "$FAILED" = "0" ] && [ "$ENGINES" = "SqlServer PostgreSQL MySQL MariaDb" ]; then
+  [ "${FLOOR:-0}" = "1" ] && gate_record settings-floor || gate_record settings
+fi
 exit $FAILED

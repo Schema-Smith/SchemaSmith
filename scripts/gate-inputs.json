@@ -1,0 +1,44 @@
+{
+  "about": "Which local gate each path feeds. A gate's pass is recorded against a hash of its inputs; the pre-push hook refuses a push while a gate the branch's changes reach has not passed on those inputs. Engine-specific paths reach only that engine's gates, so a change to one engine's scripts reruns only its gates. Every tracked top-level path is in a group or in 'none' (GateInputsTests).",
+  "groups": {
+    "shared": {
+      "include": [
+        "Schema/**", "SchemaQuench/**", "SchemaTongs/**", "DataTongs/**", "SchemaShears/**", "TestProducts/**",
+        "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "SchemaSmith.sln", "nuget.config",
+        ".editorconfig", ".gitattributes", "coverage.runsettings"
+      ],
+      "exclude": [
+        "**/*.md", "*/*.UnitTests/**",
+        "Schema/Scripts/SqlServer/**", "*/*.IntegrationTests/SqlServer/**", "TestProducts/SqlServer/**",
+        "Schema/Scripts/PostgreSQL/**", "*/*.IntegrationTests/PostgreSQL/**", "TestProducts/PostgreSQL/**",
+        "Schema/Scripts/MySQL/**", "Schema/Scripts/MariaDb/**", "*/*.IntegrationTests/MySQL/**", "*/*.IntegrationTests/MariaDb/**",
+        "TestProducts/MySQL/**", "TestProducts/MariaDb/**"
+      ]
+    },
+    "unit": { "include": [ "*/*.UnitTests/**" ], "exclude": [ "**/*.md" ] },
+    "sqlserver": { "include": [ "Schema/Scripts/SqlServer/**", "*/*.IntegrationTests/SqlServer/**", "TestProducts/SqlServer/**" ], "exclude": [ "**/*.md" ] },
+    "postgresql": { "include": [ "Schema/Scripts/PostgreSQL/**", "*/*.IntegrationTests/PostgreSQL/**", "TestProducts/PostgreSQL/**" ], "exclude": [ "**/*.md" ] },
+    "mysql": {
+      "include": [ "Schema/Scripts/MySQL/**", "Schema/Scripts/MariaDb/**", "*/*.IntegrationTests/MySQL/**", "*/*.IntegrationTests/MariaDb/**", "TestProducts/MySQL/**", "TestProducts/MariaDb/**" ],
+      "exclude": [ "**/*.md" ]
+    }
+  },
+  "gates": {
+    "unit":              { "groups": [ "shared", "unit", "sqlserver", "postgresql", "mysql" ], "run": "bash scripts/run-gate.sh" },
+    "suite-sqlserver":   { "groups": [ "shared", "sqlserver" ], "run": "bash scripts/run-gate.sh (or GATE_ENGINES=SqlServer), or bash scripts/run-sqlserver-shards.sh" },
+    "suite-postgresql":  { "groups": [ "shared", "postgresql" ], "run": "GATE_ENGINES=PostgreSQL bash scripts/run-gate.sh" },
+    "suite-mysql":       { "groups": [ "shared", "mysql" ], "run": "GATE_ENGINES=MySQL,MariaDb bash scripts/run-gate.sh" },
+    "floor":             { "groups": [ "shared", "postgresql", "mysql" ], "run": "bash scripts/run-floor-sweep.sh" },
+    "linux":             { "groups": [ "shared", "mysql" ], "run": "bash scripts/run-linux-leg.sh" },
+    "lctn1":             { "groups": [ "shared", "mysql" ], "run": "bash scripts/run-lctn1-legs.sh" },
+    "settings":          { "groups": [ "shared", "sqlserver", "postgresql", "mysql" ], "run": "bash scripts/run-server-settings-legs.sh" },
+    "settings-floor":    { "groups": [ "shared", "sqlserver", "postgresql", "mysql" ], "run": "FLOOR=1 bash scripts/run-server-settings-legs.sh" }
+  },
+  "genuineSweep": { "groups": [ "shared", "sqlserver" ], "check": "bash scripts/check-sweep-record.sh" },
+  "none": [
+    "docs/**", "Demos/**", "plugin/**", "packaging/**", "action/**", "action.yml", "scripts/**", ".github/**", "LICENSES/**",
+    "LICENSE", "LICENSE-FAQ.md", "REUSE.toml", "CODEOWNERS", "README.md", "CHANGELOG.md", "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md", "AGENTS.md", "SECURITY.md", "SECURITY-POSTURE.md", ".gitignore", ".dockerignore",
+    "build-schemaquench.sh", "build-schemaquench.cmd", "**/*.md"
+  ]
+}

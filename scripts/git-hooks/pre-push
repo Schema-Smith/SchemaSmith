@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+# Refuses a push while a local gate its changes reach has not passed on what it carries, or while the pre-test checks
+# have not passed on that tree (scripts/gate_ledger.py). Installed by scripts/install-git-hooks.sh.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+z40=0000000000000000000000000000000000000000
+git fetch -q origin main 2>/dev/null
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$z40" ] && continue   # deleting a remote branch carries nothing
+  base=$(git merge-base "$local_sha" origin/main 2>/dev/null) || base=origin/main
+  "$(command -v python3 || command -v python)" scripts/gate_ledger.py check-push "$base" "$local_sha" || {
+    echo "push refused for $local_ref ($(git rev-parse --short "$local_sha"))" >&2
+    exit 1
+  }
+done
+exit 0

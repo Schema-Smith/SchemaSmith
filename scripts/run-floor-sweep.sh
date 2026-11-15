@@ -61,6 +61,8 @@ PROJS=(
   'DataTongs/DataTongs.IntegrationTests/DataTongs.IntegrationTests.csproj'
 )
 KEEP=${KEEP_CONTAINERS:-0}
+. scripts/gate-ledger.sh
+gate_require_pretest || exit 1
 FAILED=0
 
 # name:image:host-port:category -- every leg continuous-integration.yml runs on merge to main, floors
@@ -301,4 +303,6 @@ if [ "$FAILED" = "0" ]; then
 else
   echo "FAIL: at least one floor is red. Fix before pushing; a CI round-trip costs a full three-engine matrix."
 fi
+# A FLOOR_FILTER subset is not the gate.
+[ "$FAILED" = "0" ] && [ -z "${FLOOR_FILTER:-}" ] && gate_record floor
 exit $FAILED

@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+# Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+"""The local gate ledger behind the pre-push hook.
+
+  tree                 the working tree's content hash (tracked and new files, ignored ones left out)
+  require-pretest [--commit C]   exit 1 unless the pre-test marker names the working tree (or commit C's tree)
+  record [--commit C] GATE...    record that GATE passed on its inputs in the working tree (or in commit C)
+  check-push BASE [C]  exit 1 unless every gate the changes from BASE to C (HEAD) reach passed on C's inputs
+  check-map            exit 1 when a tracked file is in no group and not in 'none'
+
+A gate's inputs are the groups scripts/gate-inputs.json names for it. The ledger and the marker live in the git
+directory, so they never travel with the branch.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
+GIT_DIR = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], capture_output=True, text=True, check=True, cwd=ROOT).stdout.strip()
+MAP = json.load(open(os.path.join(ROOT, "scripts", "gate-inputs.json"), encoding="utf-8"))
+LEDGER = os.path.join(GIT_DIR, "schemasmith-gates")
+MARKER = os.path.join(GIT_DIR, "schemasmith-pretest-ok")
+
+
+def git(*args, env=None):
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=True, cwd=ROOT, env=env).stdout
+
+
+def glob_regex(pattern):
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out += "(?:.*/)?"
+            i += 3
+        elif pattern.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif pattern[i] == "*":
+            out += "[^/]*"
+            i += 1
+        elif pattern[i] == "?":
+            out += "[^/]"
+            i += 1
+        else:
+            out += re.escape(pattern[i])
+            i += 1
+    return re.compile(out + r"\Z")
+
+
+def matcher(patterns):
+    regexes = [glob_regex(p) for p in patterns]
+    return lambda path: any(r.match(path) for r in regexes)
+
+
+GROUPS = {name: (matcher(g["include"]), matcher(g.get("exclude", []))) for name, g in MAP["groups"].items()}
+NONE = matcher(MAP["none"])
+
+
+def in_group(name, path):
+    include, exclude = GROUPS[name]
+    return include(path) and not exclude(path)
+
+
+def gate_groups(gate):
+    return MAP["genuineSweep"]["groups"] if gate == "genuine" else MAP["gates"][gate]["groups"]
+
+
+def reaches(gate, path):
+    return any(in_group(g, path) for g in gate_groups(gate))
+
+
+def working_tree():
+    # A copy of the index, so the user's own is untouched and git's stat cache spares rehashing unchanged files.
+    with tempfile.TemporaryDirectory() as tmp:
+        index = os.path.join(tmp, "index")
+        real = os.path.join(GIT_DIR, "index")
+        env = dict(os.environ, GIT_INDEX_FILE=index)
+        if os.path.exists(real):
+            shutil.copyfile(real, index)
+        else:
+            git("read-tree", "HEAD", env=env)
+        git("add", "-A", env=env)
+        return git("write-tree", env=env).strip()
+
+
+def tree_of(args):
+    # A gate that tests a commit (the Linux legs test HEAD as committed) is judged by that commit's tree.
+    if "--commit" in args:
+        return git("rev-parse", f"{args[args.index('--commit') + 1]}^{{tree}}").strip()
+    return working_tree()
+
+
+def entries(tree):
+    for line in git("ls-tree", "-r", "-z", "--full-tree", tree).split("\0"):
+        if line:
+            meta, path = line.split("\t", 1)
+            yield path, meta
+
+
+def input_hash(gate, tree):
+    lines = sorted(f"{meta}\t{path}" for path, meta in entries(tree) if reaches(gate, path))
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+
+def read_ledger():
+    if not os.path.exists(LEDGER):
+        return {}
+    return dict(line.split()[:2] for line in open(LEDGER, encoding="ascii") if line.strip())
+
+
+def require_pretest(tree):
+    marker = open(MARKER, encoding="ascii").read().split()[0] if os.path.exists(MARKER) else None
+    if marker == tree:
+        return True
+    print("The pre-test checks (lint, copyright headers, the term sweep) have not passed on this tree. Run them, fix what they"
+          " report, and start again: a test run on a tree they have not passed does not count toward a push.", file=sys.stderr)
+    return False
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else ""
+    if command == "tree":
+        print(working_tree())
+        return 0
+    if command == "require-pretest":
+        return 0 if require_pretest(tree_of(argv[2:])) else 1
+    if command == "record":
+        tree = tree_of(argv[2:])
+        args = argv[2:]
+        gates = args[:args.index("--commit")] + args[args.index("--commit") + 2:] if "--commit" in args else args
+        ledger = read_ledger()
+        for gate in gates:
+            ledger[gate] = input_hash(gate, tree)
+        with open(LEDGER, "w", encoding="ascii") as f:
+            for gate, value in sorted(ledger.items()):
+                f.write(f"{gate} {value}\n")
+        print(f"Recorded the pass of {', '.join(gates)}.")
+        return 0
+    if command == "check-push":
+        base = argv[2]
+        commit = argv[3] if len(argv) > 3 else "HEAD"
+        changed = [p for p in git("diff", "--name-only", f"{base}...{commit}").splitlines() if p]
+        head_tree = git("rev-parse", f"{commit}^{{tree}}").strip()
+        if not require_pretest(head_tree):
+            return 1
+        ledger = read_ledger()
+        stale = []
+        for gate, spec in MAP["gates"].items():
+            if any(reaches(gate, p) for p in changed) and ledger.get(gate) != input_hash(gate, head_tree):
+                stale.append(f"  {gate}: {spec['run']}")
+        if stale:
+            print("These gates have not passed on what this push carries. Run each, then push again:", file=sys.stderr)
+            print("\n".join(stale), file=sys.stderr)
+            return 1
+        if any(reaches("genuine", p) for p in changed):
+            check = subprocess.run(["bash", "scripts/check-sweep-record.sh"], cwd=ROOT)
+            if check.returncode != 0:
+                print("The genuine-binary sweep record does not cover HEAD: run scripts/run-genuine-sweep.sh last, commit its record.", file=sys.stderr)
+                return 1
+        return 0
+    if command == "selftest":
+        def reached(path):
+            return {g for g in MAP["gates"] if reaches(g, path)}
+        cases = {
+            "Schema/Scripts/MariaDb/SchemaSmith_ColumnSrid.sql": {"unit", "suite-mysql", "floor", "linux", "lctn1", "settings", "settings-floor"},
+            "Schema/Scripts/SqlServer/SchemaSmith.ModifiedTableQuench.sql": {"unit", "suite-sqlserver", "settings", "settings-floor"},
+            "SchemaQuench/SchemaQuench.IntegrationTests/PostgreSQL/DriftTests.cs": {"unit", "suite-postgresql", "floor", "settings", "settings-floor"},
+            "SchemaQuench/ProductQuench.cs": set(MAP["gates"]),
+            "SchemaQuench/SchemaQuench.UnitTests/ObjectNameSpellingTests.cs": {"unit"},
+            "docs/end-user/reference/schemaquench.md": set(),
+            "Schema/README.md": set(),
+        }
+        wrong = [f"{path}: {sorted(reached(path))}, expected {sorted(want)}" for path, want in cases.items() if reached(path) != want]
+        print("\n".join(wrong) or "selftest passed", file=sys.stderr if wrong else sys.stdout)
+        return 1 if wrong else 0
+    if command == "check-map":
+        orphans = [p for p in git("ls-files").splitlines() if not NONE(p) and not any(in_group(g, p) for g in GROUPS)]
+        for p in orphans:
+            print(f"  {p}", file=sys.stderr)
+        if orphans:
+            print("These tracked files feed no gate and are not listed under 'none' in scripts/gate-inputs.json.", file=sys.stderr)
+        return 1 if orphans else 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
