@@ -2,8 +2,8 @@
 
 Goal: run a schema change across the **whole fleet at once** — and come out the other side with the fleet
 whole even when one tenant goes wrong. You'll preview the roster before you touch anything, tune how hard
-the run hits your servers, watch one drifted tenant fail while the rest sail through, then **resume** —
-redeploying only the tenant you fixed, not the ones already done. All four engines.
+the run hits your servers, find a drifted tenant with a drift check, watch it fail while the rest sail
+through, then **resume** — redeploying only the tenant you fixed, not the ones already done. All four engines.
 
 This is the capstone. Do Modules 1–3 first — you're now *operating* the fleet those modules built.
 
@@ -11,7 +11,8 @@ This is the capstone. Do Modules 1–3 first — you're now *operating* the flee
 
 - The [sandbox](../docker) is up and verified (all four engines healthy).
 - The fleet exists — run [`../course7-setup`](../course7-setup) once (creates `fleet_tenant_001`…`005`).
-- The CLI is on your PATH — `schemaquench --version` answers **2.8.0** or later.
+- The CLI is on your PATH — `schemaquench --version` answers **2.8.0** or later. Step 3's drift check needs the
+  release after 2.8.0, **2026.12.0**; until it is out, that check runs only on a CLI built from `main`.
 
 Each engine folder ships the same native `Shop` `Package/` as Modules 1–3, plus two settings files and two
 drift helpers. The roster is **discovery-driven** — the template's `DatabaseIdentificationScript` finds
@@ -90,6 +91,33 @@ NULL `Sku` in it. Each engine has its own copy; run the line for your engine:
 ../lab-sql.sh mysql fleet_tenant_003 --file mysql/drift-tenant-003.sql
 ../lab-sql.sh mariadb fleet_tenant_003 --file mariadb/drift-tenant-003.sql
 ```
+
+You know which tenant drifted because you did it. On a real fleet you find out from a check. `--Drift` runs
+the deploy's own decisions against every tenant as a preview, changes nothing, and answers with an exit code:
+
+```bash
+# from course7-module-04/<engine>
+SmithySettings_KindleTheForge=false   schemaquench --ConfigFile:quench.settings.json --Drift
+```
+
+```
+  Main: no drift on 4 of 5 target(s), e.g. localhost,11433.fleet_tenant_001
+  Main: drift, plan 4d15f96aeed4 on 1 of 5 target(s), e.g. localhost,11433.fleet_tenant_003
+Drift found on 1 of 5 target(s)
+```
+
+Exit `5`. The fan-out prints one line per distinct plan, not one per tenant: tenants that need the same changes
+share a plan, so fifty tenants all missing the same index would read `on 50 of 50`, and the odd one out gets a
+line of its own. (The plan id differs by engine.) Above those lines, the log shows the statement a deploy would
+run on `fleet_tenant_003`:
+
+```
+[localhost,11433].[fleet_tenant_003]       ALTER TABLE [dbo].[Product] ALTER COLUMN [Sku] VARCHAR(64) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL;
+```
+
+`KindleTheForge=false` makes the check use the helpers Step 2's deploy installed, so it writes nothing to the
+fleet (Course 3 Module 6 covers the other ways to run it). What the check can't tell you is that this statement
+will fail: the NULL is a row, and a drift check reads the plan, not the data.
 
 Now run the fleet. Wire a checkpoint directory in — you'll need it in Step 4:
 
@@ -171,7 +199,7 @@ The run's summary says so too: `SchemaQuench - Summary.json` carries `"resumedFr
 
 ## Step 5: Do it on PostgreSQL, MySQL, and MariaDB
 
-Same five moves in `postgres/`, `mysql/`, and `mariadb/`. `--PreviewTargets`, `MaxThreads`,
+Same moves in `postgres/`, `mysql/`, and `mariadb/`. `--PreviewTargets`, `MaxThreads`, `--Drift`,
 `ContinueOnDatabaseFailure`, and `--ResumeQuench` behave identically on all four engines — only the
 drifted-tenant reconcile message differs (shown above). Use each engine's `drift-tenant-003.sql` /
 `reset-tenant-003.sql` (they run against the `fleet_tenant_003` database directly — see the header
@@ -190,7 +218,8 @@ rm -rf sqlserver/checkpoints postgres/checkpoints mysql/checkpoints mariadb/chec
 
 ## The principle
 
-A fleet-wide deploy shouldn't be a leap of faith. Preview tells you the blast radius before you commit.
+A fleet-wide deploy shouldn't be a leap of faith. Preview tells you the blast radius before you commit, and
+a drift check tells you which tenants no longer match.
 `MaxThreads` controls how hard it lands. `ContinueOnDatabaseFailure` keeps one sick tenant from stopping the
 rest. And `--ResumeQuench` turns a partial failure into a one-tenant fix-up instead of a full redo. That's
 what it takes to run SchemaSmith as fleet infrastructure — not just to deploy the fleet, but to operate it
