@@ -40,7 +40,8 @@ foreach ($engine in Get-LabEngines) {
 Write-Host ''
 if (-not $failed) {
     $where = if ($total -eq 1) { $lastLabel } else { "all $total engines" }
-    Write-Host "diagnostics baseline database ready on $where -- empty, ready for Module 1."
+    if ($Reset) { Write-Host "diagnostics baseline database ready on $where -- empty, ready for Module 1." }
+    else { Write-Host "diagnostics baseline database in place on $where; if it already existed it was kept as it is. To start Module 1 from empty, run again with -Reset." }
     exit 0
 } else {
     Write-Host 'One or more engines could not be set up. Is the sandbox up (or your own server reachable)? See Demos/Learn/README.md.'

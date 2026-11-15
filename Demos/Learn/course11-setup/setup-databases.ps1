@@ -99,6 +99,10 @@ foreach ($engine in (Get-LabEngines)) {
 }
 
 Write-Host ''
-if (-not $fail) { Write-Host 'Vault databases ready - empty, ready for Module 1.'; exit 0 }
+if (-not $fail) {
+    if ($Reset) { Write-Host 'Vault databases ready - empty, ready for Module 1.' }
+    else { Write-Host 'Vault databases in place; any that already existed were kept as they are. To start Module 1 from empty, run again with -Reset.' }
+    exit 0
+}
 Write-Host 'One or more engines could not be set up. Is the sandbox up (or your own server reachable)? See Demos/Learn/README.md.'
 exit 1

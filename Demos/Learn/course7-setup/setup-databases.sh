@@ -111,7 +111,11 @@ if [ "$fail" -eq 0 ]; then
   for engine in $engines; do
     parts="${parts}${parts:+, }5 $(label "$engine")"
   done
-  echo "All ${total} tenant databases created (${parts}) — empty, ready for Module 1."
+  if [ "$reset" -eq 1 ]; then
+    echo "All ${total} tenant databases created (${parts}) — empty, ready for Module 1."
+  else
+    echo "All ${total} tenant databases are in place (${parts}); any that already existed were kept as they are. To start Module 1 from empty, run again with --reset."
+  fi
   exit 0
 else
   echo "One or more engines could not be set up. Is the sandbox up (or your own server reachable)? See Demos/Learn/README.md."

@@ -68,7 +68,8 @@ Write-Host ''
 if (-not $failed) {
     $total = 5 * $engines.Count
     $parts = ($engines | ForEach-Object { "5 $($labels[$_])" }) -join ', '
-    Write-Host "All $total tenant databases created ($parts) -- empty, ready for Module 1."
+    if ($Reset) { Write-Host "All $total tenant databases created ($parts) -- empty, ready for Module 1." }
+    else { Write-Host "All $total tenant databases are in place ($parts); any that already existed were kept as they are. To start Module 1 from empty, run again with -Reset." }
     exit 0
 } else {
     Write-Host 'One or more engines could not be set up. Is the sandbox up (or your own server reachable)? See Demos/Learn/README.md.'

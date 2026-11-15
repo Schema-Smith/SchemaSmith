@@ -138,7 +138,11 @@ done
 
 echo
 if [ "$fail" -eq 0 ]; then
-  echo "Vault databases ready — empty, ready for Module 1."
+  if [ "$reset" -eq 1 ]; then
+    echo "Vault databases ready — empty, ready for Module 1."
+  else
+    echo "Vault databases in place; any that already existed were kept as they are. To start Module 1 from empty, run again with --reset."
+  fi
   exit 0
 else
   echo "One or more engines could not be set up. Is the sandbox up (or your own server reachable)? See Demos/Learn/README.md."
