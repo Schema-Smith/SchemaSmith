@@ -2554,7 +2554,7 @@ public class SchemaTongsTests
             _fileWrapper.WriteAllText(Arg.Is<string>(s => s.Contains("Template.json")), Arg.Do<string>(j => written = j));
 
             var tongs = new global::SchemaTongs.SchemaTongs(Platform.SqlServer);
-            tongs.SetTemplatePath(Path.Combine(Path.GetTempPath(), "TestProduct", "TestTemplate"));
+            tongs.SetTemplatePath(Path.Join(Path.GetTempPath(), "TestProduct", "TestTemplate"));
             tongs.ResolveFolderMappings(templateIsNew: true);
 
             Assert.Multiple(() =>
