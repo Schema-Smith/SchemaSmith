@@ -4,6 +4,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -1520,6 +1521,13 @@ public class ProductQuench
             // flattening their scripts. Evaluated on the same server command the scripts run against.
             var scriptsToQuench = GateProductFolders(productScriptCommand, folders, server)
                 .SelectMany(f => f.Scripts).Select(j => j.Clone()).ToList();
+            // A template script's {{ServerMajorVersion}} is its server's; a product script's is too, each clone per server.
+            if (scriptsToQuench.Any(s => s.Batches.Any(b => b.Contains(ServerMajorVersionPlaceholder, StringComparison.OrdinalIgnoreCase))))
+            {
+                var versionTokens = TokenHelper.AssembleProductScopeGateTokens(DetectedVersion(server).ServerComparable);
+                foreach (var script in scriptsToQuench)
+                    script.ReplaceQueryTokens(versionTokens);
+            }
             QuenchProductScriptList(productScriptCommand, scriptsToQuench, server, isBefore);
         }
         catch (RunFailedException)
@@ -2521,6 +2529,15 @@ public class ProductQuench
                 script.HasBeenQuenched = true;
                 script.Error = null;
                 _migrationScripts.Record(server, "", "", "", slot, MakeScriptPathRelative(script.LogPath, Path.GetDirectoryName(_product.FilePath) ?? ""));
+            }
+            // As in a template's script folders: the script says it does not apply, and is recorded as done.
+            catch (DbException ex) when (SentinelClassifier.IsShouldNotApply(ex))
+            {
+                script.HasBeenQuenched = true;
+                script.Error = null;
+                script.Outcome = ScriptOutcome.Skipped;
+                _progressLog.Info($"{serverMsg}[{initDb}]    Skipped (ShouldNotApply): {script.LogPath}");
+                _migrationScripts.Record(server, "", "", "", slot, MakeScriptPathRelative(script.LogPath, Path.GetDirectoryName(_product.FilePath) ?? ""), "Skipped");
             }
             catch (Exception ex)
             {

@@ -71,6 +71,82 @@ public class FolderGateIntegrationTests
         }
     }
 
+    // A product script that raises SHOULD NOT APPLY is skipped, as a template's is, and the scripts after it run.
+    [Test]
+    public void AProductScriptRaisingShouldNotApply_IsSkipped_AndTheNextRuns()
+    {
+        var (progress, errors) = RunProductScripts(
+            ("1 skip.sql", "DO $$ BEGIN RAISE EXCEPTION 'SCHEMASMITH: SHOULD NOT APPLY'; END $$;"),
+            ("2 next.sql", "DO $$ BEGIN RAISE NOTICE 'the next script ran'; END $$;"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(errors, Is.Empty, "a skipped script is not a failure");
+            Assert.That(progress, Has.Some.Matches<string>(l => l.Contains("Skipped (ShouldNotApply)") && l.Contains("1 skip.sql")),
+                string.Join(Environment.NewLine, progress));
+            Assert.That(progress, Has.Some.EndsWith("the next script ran"));
+        });
+    }
+
+    // {{ServerMajorVersion}} in a product script's body is its server's version, as in a template's script, so a
+    // version gate can be written inside one.
+    [Test]
+    public void AProductScriptsServerMajorVersion_IsTheServers()
+    {
+        var (progress, errors) = RunProductScripts(
+            ("version.sql", "DO $$ BEGIN RAISE NOTICE 'server version %', {{ServerMajorVersion}}; END $$;"));
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        var expected = TargetVersionDetector.Detect(cmd, Platform.PostgreSQL).ServerComparable;
+        Assert.Multiple(() =>
+        {
+            Assert.That(errors, Is.Empty, "the token resolves, so the script runs");
+            Assert.That(progress, Has.Some.EndsWith($"server version {expected}"), string.Join(Environment.NewLine, progress));
+        });
+    }
+
+    private static (List<string> Progress, List<string> Errors) RunProductScripts(params (string Name, string Sql)[] scripts)
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            var config = FactoryContainer.Resolve<IConfigurationRoot>();
+            var scriptDir = Path.Join(Path.GetTempPath(), $"ProductScripts_{Guid.NewGuid():N}");
+            config["SchemaPackagePath"] = TestHelper.GetTestProductPath("PostgreSQL", "ValidProduct");
+            var wasVerbose = config["VerboseLogging"];
+            config["VerboseLogging"] = "true";
+            var progress = new List<string>();
+            var errors = new List<string>();
+            var progressLog = Substitute.For<log4net.ILog>();
+            progressLog.When(l => l.Info(Arg.Any<object>())).Do(ci => progress.Add($"{ci.Arg<object>()}"));
+            progressLog.When(l => l.Error(Arg.Any<object>())).Do(ci => errors.Add($"{ci.Arg<object>()}"));
+            LogFactory.Register("ProgressLog", progressLog);
+            LogFactory.Register("ErrorLog", Substitute.For<log4net.ILog>());
+            try
+            {
+                Directory.CreateDirectory(scriptDir);
+                var folder = new ProductFolder { FolderPath = "Scripts", QuenchSlot = ProductQuenchSlot.After };
+                foreach (var (name, sql) in scripts)
+                {
+                    var path = Path.Join(scriptDir, name);
+                    File.WriteAllText(path, sql);
+                    folder.Scripts.Add(SqlScript.Load(path, [], Platform.PostgreSQL));
+                }
+
+                new ProductQuench().QuenchProductScripts([folder], "After Product", false);
+                return (progress, errors);
+            }
+            finally
+            {
+                config["SchemaPackagePath"] = null;
+                config["VerboseLogging"] = wasVerbose;
+                LogFactory.Clear();
+                if (Directory.Exists(scriptDir)) Directory.Delete(scriptDir, true);
+            }
+        }
+    }
+
     [Test]
     public void FolderGate_LivePostgreSql_InterpretsBooleanPredicates()
     {
