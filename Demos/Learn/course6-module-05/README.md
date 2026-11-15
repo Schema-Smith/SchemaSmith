@@ -63,12 +63,14 @@ Now both tenants carry the owned `Shop` schema. Neither has `PriceReviewBatch` y
 ## The change: one column, as an emergency patch
 
 The incident response adds a nullable `PriceReviewBatch` column to `OrderItem` (a tag for which price-review
-batch touched each line). It lives in `Package/` (the "after"). `git diff` against the baseline produces the
-one-line manifest we ship as `patch-manifest.txt`:
+batch touched each line). It lives in `Package/` (the "after"). `git diff` over the commit range produces the
+one-line manifest we ship as `patch-manifest.txt`. Each line has to be a path inside the package, because
+SchemaShears reads it against `--Source`; `-C Package` with `--relative` prints it that way, and
+`--diff-filter=d` leaves out files the range deleted, which a manifest can't name:
 
 ```bash
 # from course6-module-05/<engine>
-git diff --name-only <before> <after> -- Package/
+git -C Package diff --name-only --diff-filter=d --relative <before> <after>
 # Templates/Main/Tables/dbo.OrderItem.json
 ```
 

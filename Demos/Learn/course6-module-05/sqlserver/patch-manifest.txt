@@ -1,2 +1,2 @@
-# Produced by: git diff --name-only <before> <after> -- Package/
+# Produced by (from the lab folder): git -C Package diff --name-only --diff-filter=d --relative <before> <after>
 Templates/Main/Tables/dbo.OrderItem.json
