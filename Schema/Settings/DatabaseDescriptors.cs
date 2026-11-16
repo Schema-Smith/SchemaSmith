@@ -110,6 +110,7 @@ public sealed class PostgreSqlDatabaseParameterDescriptor : ISettingDescriptor
     // Repeating ALTER DATABASE SET is harmless, so the script needs no comparison; it names the database it runs in.
     public string RenderScript(string name, string value, string database)
     {
+        SettingCatalog.RefuseOutOfRange(Platform.PostgreSQL, SettingScope.Database, Kind, name, value);
         var parameter = SettingSql.DoubleQuote(PostgreSqlServerParameterDescriptor.RequireName(name).ToLowerInvariant()).Replace("'", "''");
         return PostgreSqlLists.IsList(name)
             ? $"DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET {parameter} = {PostgreSqlLists.Literal(name, value).Replace("'", "''")}', current_database()); END $$;\r\n"

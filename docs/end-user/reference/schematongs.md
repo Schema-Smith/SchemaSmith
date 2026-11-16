@@ -379,6 +379,8 @@ SchemaTongs can capture how a reference server is configured, so a package bring
 
 **Three output forms.** `Json` writes the settings files. `Script` writes one compare-then-set script per setting instead -- into a `ServerSettings` folder registered as a product `Before` folder, or a `DatabaseSettings` folder registered as the template's `Setup` folder -- for a team that would rather review SQL. `Both` writes the JSON, which deploys, and the scripts into `ServerSettingsScripts` / `DatabaseSettingsScripts`, which no slot runs, as a copy to read; nothing is applied twice.
 
+A PostgreSQL, MySQL or MariaDB value that no supported version of the engine takes -- outside the setting's range, or not one of its words, by the engine's own catalog -- is not scripted: the extraction warns `<setting> is not scripted: <reason>` and goes on, rather than writing a script that would fail on every deploy.
+
 ### Server objects (SQL Server)
 
 With `ShouldCast:ServerObjects`, each of the server's own objects is written as one script that is safe to run on every deploy, into product `After` folders that run on every server the product deploys to -- each instance carries its own. The folders are added to `Product.json` in the order the objects depend on each other:

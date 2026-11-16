@@ -1,0 +1,11343 @@
+{
+ "engine": "PostgreSQL",
+ "versions": [
+  "12",
+  "13",
+  "14",
+  "15",
+  "16",
+  "17",
+  "18"
+ ],
+ "exact": {
+  "12": "12.22",
+  "13": "13.23",
+  "14": "14.24",
+  "15": "15.19",
+  "16": "16.13",
+  "17": "17.11",
+  "18": "18.6"
+ },
+ "kinds": [
+  {
+   "scope": "Database",
+   "kind": "Parameter",
+   "settings": [
+    {
+     "name": "allow_in_place_tablespaces",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "allow_system_table_mods",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "application_name",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "array_nulls",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "backend_flush_after",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "0",
+       "max": "256",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "backslash_quote",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "safe_encoding",
+        "on",
+        "off"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "backtrace_functions",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "bytea_output",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "escape",
+        "hex"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "check_function_bodies",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "client_connection_check_interval",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "client_encoding",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "client_min_messages",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "debug5",
+        "debug4",
+        "debug3",
+        "debug2",
+        "debug1",
+        "log",
+        "notice",
+        "warning",
+        "error"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "commit_delay",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "100000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "commit_siblings",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "compute_query_id",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "auto",
+        "regress",
+        "on",
+        "off"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "constraint_exclusion",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "partition",
+        "on",
+        "off"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "cpu_index_tuple_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "cpu_operator_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "cpu_tuple_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "createrole_self_grant",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "cursor_tuple_fraction",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "DateStyle",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "deadlock_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_discard_caches",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "0",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_logical_replication_streaming",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "buffered",
+        "immediate"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_parallel_query",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "off",
+        "on",
+        "regress"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_pretty_print",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_print_parse",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_print_plan",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_print_rewritten",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_statistics_target",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_table_access_method",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_tablespace",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_text_search_config",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_toast_compression",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "pglz",
+        "lz4"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_transaction_deferrable",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_transaction_isolation",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "serializable",
+        "repeatable read",
+        "read committed",
+        "read uncommitted"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_transaction_read_only",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "dynamic_library_path",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "effective_cache_size",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "effective_io_concurrency",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_async_append",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_bitmapscan",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_distinct_reordering",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_gathermerge",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_group_by_reordering",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_hashagg",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_hashjoin",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_incremental_sort",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_indexonlyscan",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_indexscan",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_material",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_memoize",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_mergejoin",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_nestloop",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_parallel_append",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_parallel_hash",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_partition_pruning",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_partitionwise_aggregate",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_partitionwise_join",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_presorted_aggregate",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_self_join_elimination",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_seqscan",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_sort",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_tidscan",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "escape_string_warning",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "event_triggers",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "exit_on_error",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "extension_control_path",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "extension_destdir",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "extra_float_digits",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "-15",
+       "max": "3",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "file_copy_method",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "copy",
+        "clone"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "force_parallel_mode",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15"
+       ],
+       "type": "enum",
+       "values": [
+        "off",
+        "on",
+        "regress"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "from_collapse_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo_effort",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "10",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo_generations",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo_pool_size",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo_seed",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo_selection_bias",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "1.5",
+       "max": "2",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo_threshold",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "2",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "gin_fuzzy_search_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "gin_pending_list_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "64",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "hash_mem_multiplier",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "1",
+       "max": "1000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "icu_validation_level",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "disabled",
+        "debug5",
+        "debug4",
+        "debug3",
+        "debug2",
+        "debug1",
+        "log",
+        "notice",
+        "warning",
+        "error"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "idle_in_transaction_session_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "idle_session_timeout",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ignore_checksum_failure",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "IntervalStyle",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "postgres",
+        "postgres_verbose",
+        "sql_standard",
+        "iso_8601"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "io_combine_limit",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "1",
+       "max": "32",
+       "restart": false
+      },
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "1",
+       "max": "128",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_above_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "-1",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_dump_bitcode",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_expressions",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_inline_above_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "-1",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_optimize_above_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "-1",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_tuple_deforming",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "join_collapse_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "lc_messages",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "lc_monetary",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "lc_numeric",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "lc_time",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "lo_compat_privileges",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "local_preload_libraries",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "lock_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_duration",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_error_verbosity",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "terse",
+        "default",
+        "verbose"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_executor_stats",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_lock_failures",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_lock_waits",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_min_duration_sample",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_min_duration_statement",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_min_error_statement",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "debug5",
+        "debug4",
+        "debug3",
+        "debug2",
+        "debug1",
+        "info",
+        "notice",
+        "warning",
+        "error",
+        "log",
+        "fatal",
+        "panic"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_min_messages",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "debug5",
+        "debug4",
+        "debug3",
+        "debug2",
+        "debug1",
+        "info",
+        "notice",
+        "warning",
+        "error",
+        "log",
+        "fatal",
+        "panic"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_parameter_max_length",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "B",
+       "min": "-1",
+       "max": "1073741823",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_parameter_max_length_on_error",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "B",
+       "min": "-1",
+       "max": "1073741823",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_parser_stats",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_planner_stats",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_replication_commands",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_statement",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "none",
+        "ddl",
+        "mod",
+        "all"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_statement_sample_rate",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_statement_stats",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_temp_files",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_transaction_sample_rate",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "logical_decoding_work_mem",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "64",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "maintenance_io_concurrency",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "maintenance_work_mem",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "1024",
+       "max": "2147483647",
+       "restart": false
+      },
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "64",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_parallel_maintenance_workers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1024",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_parallel_workers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1024",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_parallel_workers_per_gather",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1024",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_stack_depth",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "100",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "md5_password_warnings",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "min_parallel_index_scan_size",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "0",
+       "max": "715827882",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "min_parallel_table_scan_size",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "0",
+       "max": "715827882",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "operator_precedence_warning",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "output_plugin_libraries",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "parallel_leader_participation",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "parallel_setup_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "parallel_tuple_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "password_encryption",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "md5",
+        "scram-sha-256"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "plan_cache_mode",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "auto",
+        "force_generic_plan",
+        "force_custom_plan"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "quote_all_identifiers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "random_page_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "recursive_worktable_factor",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0.001",
+       "max": "1e+06",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "restrict_nonsystem_relation_kind",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "row_security",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "scram_iterations",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "search_path",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "seq_page_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "session_preload_libraries",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "session_replication_role",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "origin",
+        "replica",
+        "local"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "standard_conforming_strings",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "statement_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "stats_fetch_consistency",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "none",
+        "cache",
+        "snapshot"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "synchronize_seqscans",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "synchronous_commit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "local",
+        "remote_write",
+        "remote_apply",
+        "on",
+        "off"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "tcp_keepalives_count",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "tcp_keepalives_idle",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "tcp_keepalives_interval",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "tcp_user_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "temp_buffers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "100",
+       "max": "1073741823",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "temp_file_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "temp_tablespaces",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "TimeZone",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "timezone_abbreviations",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "trace_notify",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "trace_sort",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "track_activities",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "track_cost_delay_timing",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "track_counts",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "track_functions",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "none",
+        "pl",
+        "all"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "track_io_timing",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "track_wal_io_timing",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "transaction_deferrable",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "transaction_isolation",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "serializable",
+        "repeatable read",
+        "read committed",
+        "read uncommitted"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "transaction_read_only",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "transaction_timeout",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "transform_null_equals",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "update_process_title",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_buffer_usage_limit",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "0",
+       "max": "16777216",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_cleanup_index_scale_factor",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1e+10",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_cost_delay",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "unit": "ms",
+       "min": "0",
+       "max": "100",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_cost_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_cost_page_dirty",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_cost_page_hit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_cost_page_miss",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_failsafe_age",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2100000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_freeze_min_age",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1000000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_freeze_table_age",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2000000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_max_eager_freeze_failure_rate",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_multixact_failsafe_age",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2100000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_multixact_freeze_min_age",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1000000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_multixact_freeze_table_age",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2000000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_truncate",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_compression",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14"
+       ],
+       "type": "bool",
+       "restart": false
+      },
+      {
+       "versions": [
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "pglz",
+        "lz4",
+        "zstd",
+        "on",
+        "off"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_consistency_checking",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_init_zero",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_recycle",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_sender_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_skip_threshold",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "work_mem",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "64",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "xmlbinary",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "base64",
+        "hex"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "xmloption",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "content",
+        "document"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "zero_damaged_pages",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "scope": "Server",
+   "kind": "Parameter",
+   "settings": [
+    {
+     "name": "allow_alter_system",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "allow_in_place_tablespaces",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "allow_system_table_mods",
+     "domains": [
+      {
+       "versions": [
+        "12"
+       ],
+       "type": "bool",
+       "restart": true
+      },
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "application_name",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "archive_cleanup_command",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "archive_command",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "archive_library",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "archive_mode",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "always",
+        "on",
+        "off"
+       ],
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "archive_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "0",
+       "max": "1073741823",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "array_nulls",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "authentication_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "1",
+       "max": "600",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_analyze_scale_factor",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "100",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_analyze_threshold",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_freeze_max_age",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "100000",
+       "max": "2000000000",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_max_workers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "262143",
+       "restart": true
+      },
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "262143",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_multixact_freeze_max_age",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "10000",
+       "max": "2000000000",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_naptime",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "1",
+       "max": "2147483",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_vacuum_cost_delay",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "unit": "ms",
+       "min": "-1",
+       "max": "100",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_vacuum_cost_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "-1",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_vacuum_insert_scale_factor",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "100",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_vacuum_insert_threshold",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_vacuum_max_threshold",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "integer",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_vacuum_scale_factor",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "100",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_vacuum_threshold",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_work_mem",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "autovacuum_worker_slots",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "262143",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "backend_flush_after",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "0",
+       "max": "256",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "backslash_quote",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "safe_encoding",
+        "on",
+        "off"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "backtrace_functions",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "bgwriter_delay",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "10",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "bgwriter_flush_after",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "0",
+       "max": "256",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "bgwriter_lru_maxpages",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1073741823",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "bgwriter_lru_multiplier",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "10",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "bonjour",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "bonjour_name",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "bytea_output",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "escape",
+        "hex"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "check_function_bodies",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "checkpoint_completion_target",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "checkpoint_flush_after",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "0",
+       "max": "256",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "checkpoint_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "30",
+       "max": "86400",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "checkpoint_warning",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "client_connection_check_interval",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "client_encoding",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "client_min_messages",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "debug5",
+        "debug4",
+        "debug3",
+        "debug2",
+        "debug1",
+        "log",
+        "notice",
+        "warning",
+        "error"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "cluster_name",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "commit_delay",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "100000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "commit_siblings",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "commit_timestamp_buffers",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "0",
+       "max": "131072",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "compute_query_id",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "auto",
+        "regress",
+        "on",
+        "off"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "config_file",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "constraint_exclusion",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "partition",
+        "on",
+        "off"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "cpu_index_tuple_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "cpu_operator_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "cpu_tuple_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "createrole_self_grant",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "cursor_tuple_fraction",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "data_directory",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "data_sync_retry",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "DateStyle",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "db_user_namespace",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "deadlock_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_discard_caches",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "0",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_io_direct",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "debug_logical_replication_streaming",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "buffered",
+        "immediate"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_parallel_query",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "off",
+        "on",
+        "regress"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_pretty_print",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_print_parse",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_print_plan",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "debug_print_rewritten",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_statistics_target",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_table_access_method",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_tablespace",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_text_search_config",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_toast_compression",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "pglz",
+        "lz4"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_transaction_deferrable",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_transaction_isolation",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "serializable",
+        "repeatable read",
+        "read committed",
+        "read uncommitted"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default_transaction_read_only",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "dynamic_library_path",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "dynamic_shared_memory_type",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "posix",
+        "sysv",
+        "mmap"
+       ],
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "effective_cache_size",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "effective_io_concurrency",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_async_append",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_bitmapscan",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_distinct_reordering",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_gathermerge",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_group_by_reordering",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_hashagg",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_hashjoin",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_incremental_sort",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_indexonlyscan",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_indexscan",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_material",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_memoize",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_mergejoin",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_nestloop",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_parallel_append",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_parallel_hash",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_partition_pruning",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_partitionwise_aggregate",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_partitionwise_join",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_presorted_aggregate",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_self_join_elimination",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_seqscan",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_sort",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "enable_tidscan",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "escape_string_warning",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "event_source",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "event_triggers",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "exit_on_error",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "extension_control_path",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "extension_destdir",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "external_pid_file",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "extra_float_digits",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "-15",
+       "max": "3",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "file_copy_method",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "copy",
+        "clone"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "file_extend_method",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "posix_fallocate",
+        "write_zeros"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "force_parallel_mode",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15"
+       ],
+       "type": "enum",
+       "values": [
+        "off",
+        "on",
+        "regress"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "from_collapse_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "fsync",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "full_page_writes",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo_effort",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "10",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo_generations",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo_pool_size",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo_seed",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo_selection_bias",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "1.5",
+       "max": "2",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "geqo_threshold",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "2",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "gin_fuzzy_search_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "gin_pending_list_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "64",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "gss_accept_delegation",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "hash_mem_multiplier",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "1",
+       "max": "1000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "hba_file",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "hot_standby",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "hot_standby_feedback",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "huge_page_size",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "0",
+       "max": "2147483647",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "huge_pages",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "off",
+        "on",
+        "try"
+       ],
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "icu_validation_level",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "disabled",
+        "debug5",
+        "debug4",
+        "debug3",
+        "debug2",
+        "debug1",
+        "log",
+        "notice",
+        "warning",
+        "error"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ident_file",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "idle_in_transaction_session_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "idle_replication_slot_timeout",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "idle_session_timeout",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ignore_checksum_failure",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ignore_invalid_pages",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "ignore_system_indexes",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "IntervalStyle",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "postgres",
+        "postgres_verbose",
+        "sql_standard",
+        "iso_8601"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "io_combine_limit",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "1",
+       "max": "32",
+       "restart": false
+      },
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "1",
+       "max": "128",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "io_max_combine_limit",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "1",
+       "max": "128",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "io_max_concurrency",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "integer",
+       "min": "-1",
+       "max": "1024",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "io_method",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "sync",
+        "worker",
+        "io_uring"
+       ],
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "io_workers",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "32",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_above_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "-1",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_debugging_support",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_dump_bitcode",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_expressions",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_inline_above_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "-1",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_optimize_above_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "-1",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_profiling_support",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "jit_provider",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "jit_tuple_deforming",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "join_collapse_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "krb_caseins_users",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "krb_server_keyfile",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "lc_messages",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "lc_monetary",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "lc_numeric",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "lc_time",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "listen_addresses",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "lo_compat_privileges",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "local_preload_libraries",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "lock_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_autovacuum_min_duration",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_checkpoints",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_connections",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "bool",
+       "restart": false
+      },
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_destination",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_directory",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_disconnections",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_duration",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_error_verbosity",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "terse",
+        "default",
+        "verbose"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_executor_stats",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_file_mode",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "511",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_filename",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_hostname",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_line_prefix",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_lock_failures",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_lock_waits",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_min_duration_sample",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_min_duration_statement",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_min_error_statement",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "debug5",
+        "debug4",
+        "debug3",
+        "debug2",
+        "debug1",
+        "info",
+        "notice",
+        "warning",
+        "error",
+        "log",
+        "fatal",
+        "panic"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_min_messages",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "debug5",
+        "debug4",
+        "debug3",
+        "debug2",
+        "debug1",
+        "info",
+        "notice",
+        "warning",
+        "error",
+        "log",
+        "fatal",
+        "panic"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_parameter_max_length",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "B",
+       "min": "-1",
+       "max": "1073741823",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_parameter_max_length_on_error",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "B",
+       "min": "-1",
+       "max": "1073741823",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_parser_stats",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_planner_stats",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_recovery_conflict_waits",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_replication_commands",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_rotation_age",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "min",
+       "min": "0",
+       "max": "35791394",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_rotation_size",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "0",
+       "max": "2097151",
+       "restart": false
+      },
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_startup_progress_interval",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_statement",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "none",
+        "ddl",
+        "mod",
+        "all"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_statement_sample_rate",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_statement_stats",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_temp_files",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_timezone",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_transaction_sample_rate",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "log_truncate_on_rotation",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "logging_collector",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "logical_decoding_work_mem",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "64",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "maintenance_io_concurrency",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "maintenance_work_mem",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "1024",
+       "max": "2147483647",
+       "restart": false
+      },
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "64",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_active_replication_origins",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "262143",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max_connections",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "262143",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max_files_per_process",
+     "domains": [
+      {
+       "versions": [
+        "12"
+       ],
+       "type": "integer",
+       "min": "25",
+       "max": "2147483647",
+       "restart": true
+      },
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "64",
+       "max": "2147483647",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max_locks_per_transaction",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "10",
+       "max": "2147483647",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max_logical_replication_workers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "262143",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max_notify_queue_pages",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "64",
+       "max": "2147483647",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max_parallel_apply_workers_per_subscription",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1024",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_parallel_maintenance_workers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1024",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_parallel_workers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1024",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_parallel_workers_per_gather",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1024",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_pred_locks_per_page",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_pred_locks_per_relation",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "-2147483648",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_pred_locks_per_transaction",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "10",
+       "max": "2147483647",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max_prepared_transactions",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "262143",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max_replication_slots",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "262143",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max_slot_wal_keep_size",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "MB",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_stack_depth",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "100",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_standby_archive_delay",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_standby_streaming_delay",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_sync_workers_per_subscription",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "262143",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_wal_senders",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "262143",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max_wal_size",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "MB",
+       "min": "2",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max_worker_processes",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "262143",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "md5_password_warnings",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "min_dynamic_shared_memory",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "MB",
+       "min": "0",
+       "max": "2147483647",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "min_parallel_index_scan_size",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "0",
+       "max": "715827882",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "min_parallel_table_scan_size",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "0",
+       "max": "715827882",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "min_wal_size",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "MB",
+       "min": "2",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "multixact_member_buffers",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "16",
+       "max": "131072",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "multixact_offset_buffers",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "16",
+       "max": "131072",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "notify_buffers",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "16",
+       "max": "131072",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "oauth_validator_libraries",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "old_snapshot_threshold",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16"
+       ],
+       "type": "integer",
+       "unit": "min",
+       "min": "-1",
+       "max": "86400",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "operator_precedence_warning",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "output_plugin_libraries",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "parallel_leader_participation",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "parallel_setup_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "parallel_tuple_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "password_encryption",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "md5",
+        "scram-sha-256"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "plan_cache_mode",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "auto",
+        "force_generic_plan",
+        "force_custom_plan"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "port",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "65535",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "post_auth_delay",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "0",
+       "max": "2147",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "pre_auth_delay",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "0",
+       "max": "60",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "primary_conninfo",
+     "domains": [
+      {
+       "versions": [
+        "12"
+       ],
+       "type": "string",
+       "restart": true
+      },
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "primary_slot_name",
+     "domains": [
+      {
+       "versions": [
+        "12"
+       ],
+       "type": "string",
+       "restart": true
+      },
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "promote_trigger_file",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "quote_all_identifiers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "random_page_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "recovery_end_command",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "recovery_init_sync_method",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "fsync",
+        "syncfs"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "recovery_min_apply_delay",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "recovery_prefetch",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "off",
+        "on",
+        "try"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "recovery_target",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "recovery_target_action",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "pause",
+        "promote",
+        "shutdown"
+       ],
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "recovery_target_inclusive",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "recovery_target_lsn",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "recovery_target_name",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "recovery_target_time",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "recovery_target_timeline",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "recovery_target_xid",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "recursive_worktable_factor",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0.001",
+       "max": "1e+06",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "remove_temp_files_after_crash",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "reserved_connections",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "262143",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "restart_after_crash",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "restore_command",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13"
+       ],
+       "type": "string",
+       "restart": true
+      },
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "restrict_nonsystem_relation_kind",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "row_security",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "scram_iterations",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "search_path",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "send_abort_for_crash",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "send_abort_for_kill",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "seq_page_cost",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1.79769e+308",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "serializable_buffers",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "16",
+       "max": "131072",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "session_preload_libraries",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "session_replication_role",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "origin",
+        "replica",
+        "local"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "shared_buffers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "16",
+       "max": "1073741823",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "shared_memory_type",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "sysv",
+        "mmap"
+       ],
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "shared_preload_libraries",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "ssl",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_ca_file",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_cert_file",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_ciphers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_crl_dir",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_crl_file",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_dh_params_file",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_ecdh_curve",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_groups",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_key_file",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_max_protocol_version",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "",
+        "TLSv1",
+        "TLSv1.1",
+        "TLSv1.2",
+        "TLSv1.3"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_min_protocol_version",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "TLSv1",
+        "TLSv1.1",
+        "TLSv1.2",
+        "TLSv1.3"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_passphrase_command",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_passphrase_command_supports_reload",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_prefer_server_ciphers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ssl_tls13_ciphers",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "standard_conforming_strings",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "statement_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "stats_fetch_consistency",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "none",
+        "cache",
+        "snapshot"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "stats_temp_directory",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "subtransaction_buffers",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "0",
+       "max": "131072",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "summarize_wal",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "superuser_reserved_connections",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "262143",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "sync_replication_slots",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "synchronize_seqscans",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "synchronized_standby_slots",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "synchronous_commit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "local",
+        "remote_write",
+        "remote_apply",
+        "on",
+        "off"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "synchronous_standby_names",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "syslog_facility",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "local0",
+        "local1",
+        "local2",
+        "local3",
+        "local4",
+        "local5",
+        "local6",
+        "local7"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "syslog_ident",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "syslog_sequence_numbers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "syslog_split_messages",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "tcp_keepalives_count",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "tcp_keepalives_idle",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "tcp_keepalives_interval",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "tcp_user_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "temp_buffers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "100",
+       "max": "1073741823",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "temp_file_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "temp_tablespaces",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "TimeZone",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "timezone_abbreviations",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "trace_connection_negotiation",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "trace_notify",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "trace_recovery_messages",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16"
+       ],
+       "type": "enum",
+       "values": [
+        "debug5",
+        "debug4",
+        "debug3",
+        "debug2",
+        "debug1",
+        "log",
+        "notice",
+        "warning",
+        "error"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "trace_sort",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "track_activities",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "track_activity_query_size",
+     "domains": [
+      {
+       "versions": [
+        "12"
+       ],
+       "type": "integer",
+       "unit": "B",
+       "min": "100",
+       "max": "102400",
+       "restart": true
+      },
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "B",
+       "min": "100",
+       "max": "1048576",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "track_commit_timestamp",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "track_cost_delay_timing",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "track_counts",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "track_functions",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "none",
+        "pl",
+        "all"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "track_io_timing",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "track_wal_io_timing",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "transaction_buffers",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "0",
+       "max": "131072",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "transaction_deferrable",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "transaction_isolation",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "serializable",
+        "repeatable read",
+        "read committed",
+        "read uncommitted"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "transaction_read_only",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "transaction_timeout",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "transform_null_equals",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "unix_socket_directories",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "unix_socket_group",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "unix_socket_permissions",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "511",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "update_process_title",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_buffer_usage_limit",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "0",
+       "max": "16777216",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_cleanup_index_scale_factor",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1e+10",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_cost_delay",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "real",
+       "unit": "ms",
+       "min": "0",
+       "max": "100",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_cost_limit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_cost_page_dirty",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_cost_page_hit",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_cost_page_miss",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_defer_cleanup_age",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_failsafe_age",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2100000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_freeze_min_age",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1000000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_freeze_table_age",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2000000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_max_eager_freeze_failure_rate",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "real",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_multixact_failsafe_age",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2100000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_multixact_freeze_min_age",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1000000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_multixact_freeze_table_age",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2000000000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "vacuum_truncate",
+     "domains": [
+      {
+       "versions": [
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_buffers",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "-1",
+       "max": "262143",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "wal_compression",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14"
+       ],
+       "type": "bool",
+       "restart": false
+      },
+      {
+       "versions": [
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "pglz",
+        "lz4",
+        "zstd",
+        "on",
+        "off"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_consistency_checking",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "string",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_decode_buffer_size",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "B",
+       "min": "65536",
+       "max": "1073741823",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "wal_init_zero",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_keep_segments",
+     "domains": [
+      {
+       "versions": [
+        "12"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_keep_size",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "MB",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_level",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "minimal",
+        "replica",
+        "logical"
+       ],
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "wal_log_hints",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "wal_receiver_create_temp_slot",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_receiver_status_interval",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "s",
+       "min": "0",
+       "max": "2147483",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_receiver_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_recycle",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_retrieve_retry_interval",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_sender_timeout",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_skip_threshold",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_summary_keep_time",
+     "domains": [
+      {
+       "versions": [
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "min",
+       "min": "0",
+       "max": "35791394",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_sync_method",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "fsync",
+        "fdatasync",
+        "open_sync",
+        "open_datasync"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_writer_delay",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "ms",
+       "min": "1",
+       "max": "10000",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "wal_writer_flush_after",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "8kB",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "work_mem",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "integer",
+       "unit": "kB",
+       "min": "64",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "xmlbinary",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "base64",
+        "hex"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "xmloption",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "enum",
+       "values": [
+        "content",
+        "document"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "zero_damaged_pages",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18"
+       ],
+       "type": "bool",
+       "restart": false
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

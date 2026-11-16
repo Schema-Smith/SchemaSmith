@@ -236,8 +236,11 @@ public sealed class PostgreSqlServerParameterDescriptor : ISettingDescriptor
     }
 
     // ALTER SYSTEM cannot run inside a transaction block, so not inside a DO block either; repeating it is harmless.
-    public string RenderScript(string name, string value, string database) =>
-        $"ALTER SYSTEM SET {SettingSql.DoubleQuote(RequireName(name).ToLowerInvariant())} = {PostgreSqlLists.Literal(name, value)};\r\nSELECT pg_reload_conf();\r\n";
+    public string RenderScript(string name, string value, string database)
+    {
+        SettingCatalog.RefuseOutOfRange(Platform.PostgreSQL, SettingScope.Server, Kind, name, value);
+        return $"ALTER SYSTEM SET {SettingSql.DoubleQuote(RequireName(name).ToLowerInvariant())} = {PostgreSqlLists.Literal(name, value)};\r\nSELECT pg_reload_conf();\r\n";
+    }
 
     internal static readonly HashSet<string> MachineIdentity = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -362,6 +365,7 @@ public sealed class MySqlVariableDescriptor(Platform platform, int serverMajorVe
     public string RenderScript(string name, string value, string database)
     {
         if (!VariableName.IsMatch(name ?? "")) throw new SettingValueException($"'{name}' is not a variable name.");
+        SettingCatalog.RefuseOutOfRange(platform, SettingScope.Server, Kind, name, value);
         var v = (value ?? "").Trim();
         var literal = Bare.IsMatch(v) ? v : SettingSql.MySqlLiteral(v);
         var matches = v.ToUpperInvariant() switch

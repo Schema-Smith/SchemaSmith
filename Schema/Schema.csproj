@@ -35,6 +35,7 @@
 		     referencing the assembly. SettingsContract.ToJson() produces the same content. -->
 		<EmbeddedResource Include="Configuration\settings-contract.json" />
 		<EmbeddedResource Include="PackageFormat\breaking-changes.json" />
+		<EmbeddedResource Include="Settings\Catalog\*.json" />
 	</ItemGroup>
 
 	<ItemGroup>
