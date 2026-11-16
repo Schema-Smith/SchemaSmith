@@ -375,6 +375,8 @@ internal static class DeferredMergeBuilder
             deferredSet.Contains(c.Name) ? $"{MergeScriptHelper.MyQuote(c.Name)} = NULL" : $"{MergeScriptHelper.MyQuote(c.Name)} = VALUES({MergeScriptHelper.MyQuote(c.Name)})");
         var onDuplicate = $"ON DUPLICATE KEY UPDATE {string.Join(", ", updateCols)};";
 
+        // A row whose *-key is NULL is not found by ON DUPLICATE KEY UPDATE; it is left for the main merge, which matches it.
+        var nullKeys = MergeScriptHelper.NullKeyMatchMySql.For(cmd, db, table, jsonSource, keyColumns);
         var sb = new StringBuilder();
 
         // The pre-10.6 shred is quadratic in payload size (see MergeScriptHelper.MariaDbShredChunkRows),
@@ -393,8 +395,8 @@ internal static class DeferredMergeBuilder
             sb.AppendLine();
             sb.AppendLine($"INSERT INTO {MergeScriptHelper.MyQuote(db)}.{MergeScriptHelper.MyQuote(table)} ({columnList})");
             sb.AppendLine($"SELECT {selectExpressions}");
-            sb.AppendLine($"FROM {jsonSource}");
             var missingRowsFilter = insertMissingOnly ? MergeScriptHelper.BuildMissingRowsFilterMySql(db, table, columns, keyColumns) : null;
+            sb.AppendLine($"FROM {(missingRowsFilter != null ? jsonSource : nullKeys.WhereNotMatched(jsonSource))}");
             sb.AppendLine(missingRowsFilter != null ? missingRowsFilter + ";" : onDuplicate);
             if (chunked) sb.AppendLine();
         }

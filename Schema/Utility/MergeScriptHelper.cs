@@ -1971,17 +1971,22 @@ ORDER BY rulename;";
         var hasJsonTable = MySqlFamilyHasJsonTable(mySqlServerVersionNum);
         var chunked = TryChunkMySqlPayload(hasJsonTable, tokenizeScripts, tableData, out var payloadRows);
 
+        var keyStringColumns = mergeDelete || NullSafeKeysMySql(keyColumns).Count > 0
+            ? GetStringKeyColumnsMySql(cmd, databaseName, tableName, keyColumns)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nullKeys = new NullKeyMatchMySql(databaseName, tableName, jsonSource, keyColumns, keyStringColumns);
+
         if (mergeDelete)
         {
             var updateColumns = columns;
-            var stringKeys = GetStringKeyColumnsMySql(cmd, databaseName, tableName, keyColumns);
+            var stringKeys = keyStringColumns;
             if (chunked)
                 return BuildChunkedMergeMySql(databaseName, tableName, insertColumns, selectExpressions, jsonSource,
-                    mergeUpdate ? updateColumns : null, keyColumns, payloadRows, columns, stringKeys, mergeFilter);
+                    mergeUpdate ? updateColumns : null, keyColumns, payloadRows, columns, stringKeys, mergeFilter, nullKeys);
 
             var upsert = mergeUpdate
-                ? BuildUpsertStatementMySql(databaseName, tableName, insertColumns, selectExpressions, jsonSource + "\n" + BuildChangedRowsFilterMySql(databaseName, tableName, columns), updateColumns, tableData, keyColumns, tokenizeScripts, contentFileToken)
-                : BuildInsertStatementMySql(databaseName, tableName, insertColumns, selectExpressions, jsonSource, tableData, tokenizeScripts, contentFileToken);
+                ? BuildUpsertStatementMySql(databaseName, tableName, insertColumns, selectExpressions, nullKeys.AndNotMatched(jsonSource + "\n" + BuildChangedRowsFilterMySql(databaseName, tableName, columns)), updateColumns, tableData, keyColumns, tokenizeScripts, contentFileToken, nullKeys.Update(updateColumns))
+                : BuildInsertStatementMySql(databaseName, tableName, insertColumns, selectExpressions, nullKeys.WhereNotMatched(jsonSource), tableData, tokenizeScripts, contentFileToken);
             var delete = BuildDeleteStatementMySql(databaseName, tableName, jsonSource, keyColumns, mergeFilter, stringKeys);
             return upsert + "\n" + delete;
         }
@@ -1990,13 +1995,60 @@ ORDER BY rulename;";
             var updateColumns = columns;
             if (chunked)
                 return BuildChunkedMergeMySql(databaseName, tableName, insertColumns, selectExpressions, jsonSource,
-                    updateColumns, keyColumns, payloadRows, columns, null, null);
-            return BuildUpsertStatementMySql(databaseName, tableName, insertColumns, selectExpressions, jsonSource + "\n" + BuildChangedRowsFilterMySql(databaseName, tableName, columns), updateColumns, tableData, keyColumns, tokenizeScripts, contentFileToken);
+                    updateColumns, keyColumns, payloadRows, columns, null, null, nullKeys);
+            return BuildUpsertStatementMySql(databaseName, tableName, insertColumns, selectExpressions, nullKeys.AndNotMatched(jsonSource + "\n" + BuildChangedRowsFilterMySql(databaseName, tableName, columns)), updateColumns, tableData, keyColumns, tokenizeScripts, contentFileToken, nullKeys.Update(updateColumns));
         }
         if (chunked)
             return BuildChunkedMergeMySql(databaseName, tableName, insertColumns, selectExpressions, jsonSource,
-                null, keyColumns, payloadRows, columns, null, null);
-        return BuildInsertStatementMySql(databaseName, tableName, insertColumns, selectExpressions, jsonSource, tableData, tokenizeScripts, contentFileToken);
+                null, keyColumns, payloadRows, columns, null, null, nullKeys);
+        return BuildInsertStatementMySql(databaseName, tableName, insertColumns, selectExpressions, nullKeys.WhereNotMatched(jsonSource), tableData, tokenizeScripts, contentFileToken);
+    }
+
+    // A NULL never collides in a unique index, so ON DUPLICATE KEY UPDATE and INSERT IGNORE cannot find the row a NULL in a
+    // NULL-safe (*) key names: the upsert added a second row beside it, and an insert-only delivery one more every deploy.
+    // Rows whose *-key holds a NULL are updated by key with <=> before the insert, and left out of the insert. A key with no
+    // NULL in it still goes through the unique index, as before. Every member is empty when no key is written with *.
+    internal sealed class NullKeyMatchMySql
+    {
+        // For a builder outside this class that has the command but not the string-key read.
+        internal static NullKeyMatchMySql For(IDbCommand cmd, string databaseName, string tableName, string jsonSource, string keyColumns) =>
+            new(databaseName, tableName, jsonSource, keyColumns,
+                NullSafeKeysMySql(keyColumns).Count > 0
+                    ? GetStringKeyColumnsMySql(cmd, databaseName, tableName, keyColumns)
+                    : new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        private readonly string _table;
+        private readonly string _jsonSource;
+        private readonly List<string> _keys;
+        private readonly string _match;
+        private readonly string _hasNull;
+
+        public NullKeyMatchMySql(string databaseName, string tableName, string jsonSource, string keyColumns, HashSet<string> stringKeys)
+        {
+            _table = MyObjectName(databaseName, tableName);
+            _jsonSource = jsonSource;
+            _keys = ParseKeyColumnsMySql(keyColumns);
+            var nullSafe = NullSafeKeysMySql(keyColumns);
+            if (nullSafe.Count == 0) return;
+            _match = string.Join(" AND ", _keys.Select(k => BuildKeyMatchMySql(k, stringKeys, nullSafeKeys: nullSafe)));
+            _hasNull = string.Join(" OR ", _keys.Where(nullSafe.Contains).Select(k => $"jt.{MyQuote(k)} IS NULL"));
+        }
+
+        private string NotMatched => $"NOT EXISTS (SELECT 1 FROM {_table} Target WHERE ({_hasNull}) AND {_match})";
+
+        // For a row source already followed by a WHERE clause.
+        public string AndNotMatched(string sourceWithWhere) => _match == null ? sourceWithWhere : $"{sourceWithWhere}\n  AND {NotMatched}";
+
+        public string WhereNotMatched(string source) => _match == null ? source : $"{source}\nWHERE {NotMatched}";
+
+        public string Update(IReadOnlyList<MySqlColumnInfo> updateColumns)
+        {
+            if (_match == null || updateColumns == null) return "";
+            var sets = updateColumns.Where(c => !c.IsAutoIncrement && !_keys.Contains(c.Name, StringComparer.OrdinalIgnoreCase))
+                .Select(c => $"Target.{MyQuote(c.Name)} = {BuildSingleSelectExpressionMySql(c, "jt.")}").ToList();
+            if (sets.Count == 0) return "";
+            return $"UPDATE {_table} Target\nJOIN {_jsonSource}\n  ON ({_hasNull}) AND {_match}\nSET {string.Join(",\n    ", sets)};\n";
+        }
     }
 
     internal static List<MySqlColumnInfo> GetColumnInfoMySql(IDbCommand cmd, string databaseName, string tableName, bool excludeAutoIncrement, HashSet<string> jsonKeys = null)
@@ -2435,9 +2487,9 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
 
     private static string BuildUpsertStatementMySql(string databaseName, string tableName,
         string insertColumns, string selectExpressions, string jsonSource, IReadOnlyList<MySqlColumnInfo> updateColumns,
-        string tableData, string keyColumns, bool tokenizeScripts, string contentFileToken = null)
+        string tableData, string keyColumns, bool tokenizeScripts, string contentFileToken = null, string nullKeyUpdate = "")
     {
-        var sb = new StringBuilder();
+        var sb = new StringBuilder(nullKeyUpdate);
         sb.AppendLine($"INSERT INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
         sb.AppendLine($"SELECT {selectExpressions}");
         sb.AppendLine($"FROM {jsonSource}");
@@ -2495,7 +2547,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     internal static string BuildChunkedMergeMySql(string databaseName, string tableName,
         string insertColumns, string selectExpressions, string jsonSource, IReadOnlyList<MySqlColumnInfo> updateColumns,
         string keyColumns, IReadOnlyList<string> payloadRows, List<MySqlColumnInfo> columns,
-        HashSet<string> stringKeys, string mergeFilter)
+        HashSet<string> stringKeys, string mergeFilter, NullKeyMatchMySql nullKeys = null)
     {
         var keyColNames = ParseKeyColumnsMySql(keyColumns);
         var withDelete = stringKeys != null;
@@ -2515,20 +2567,22 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         {
             var chunk = JsonArrayOf(payloadRows.Skip(offset).Take(MariaDbShredChunkRows));
             sb.AppendLine($"SET @json_data = '{EscapeMySqlPayload(chunk)}';");
+            if (nullKeys != null) sb.Append(nullKeys.Update(updateColumns));
 
             if (updateColumns == null)
                 sb.AppendLine($"INSERT IGNORE INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
             else
                 sb.AppendLine($"INSERT INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
             sb.AppendLine($"SELECT {selectExpressions}");
-            sb.Append($"FROM {jsonSource}");
 
             if (updateColumns != null)
             {
-                sb.AppendLine();
-                sb.AppendLine(BuildChangedRowsFilterMySql(databaseName, tableName, columns));
+                var filtered = jsonSource + "\n" + BuildChangedRowsFilterMySql(databaseName, tableName, columns);
+                sb.AppendLine("FROM " + (nullKeys?.AndNotMatched(filtered) ?? filtered));
                 sb.Append(BuildUpsertClauseMySql(databaseName, tableName, updateColumns, keyColNames));
             }
+            else
+                sb.Append("FROM " + (nullKeys?.WhereNotMatched(jsonSource) ?? jsonSource));
             sb.AppendLine(";");
 
             if (withDelete)

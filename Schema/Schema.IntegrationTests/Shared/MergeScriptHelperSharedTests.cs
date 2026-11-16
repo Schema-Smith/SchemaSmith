@@ -212,10 +212,12 @@ CREATE TABLE `{_testDb}`.`{tableName.Replace("`", "``")}` (
         {
             command.CommandText = $"CREATE TABLE `{_testDb}`.`{tableName}` (id INT AUTO_INCREMENT PRIMARY KEY, code VARCHAR(20) NULL, name VARCHAR(50), UNIQUE KEY uk_code (code))";
             command.ExecuteNonQuery();
-            command.CommandText = $"INSERT INTO `{_testDb}`.`{tableName}` (code, name) VALUES ('KEEP', 'old'), ('STALE', 'old')";
+            command.CommandText = $"INSERT INTO `{_testDb}`.`{tableName}` (code, name) VALUES ('KEEP', 'old'), ('STALE', 'old'), (NULL, 'old')";
             command.ExecuteNonQuery();
+            command.CommandText = $"SELECT id FROM `{_testDb}`.`{tableName}` WHERE code IS NULL";
+            var nullRowId = Convert.ToInt32(command.ExecuteScalar());
 
-            var script = BuildMergeScript(command, _testDb, tableName, @"[{""code"":""KEEP"",""name"":""Alpha""}]", "*`code`", true, true, false, false, null!);
+            var script = BuildMergeScript(command, _testDb, tableName, @"[{""code"":""KEEP"",""name"":""Alpha""},{""code"":null,""name"":""Nully""}]", "*`code`", true, true, false, false, null!);
             Assert.That(script, Does.Not.Contain("`*"), "the * marks the comparison, it is not part of the column name");
 
             foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
@@ -228,6 +230,54 @@ CREATE TABLE `{_testDb}`.`{tableName.Replace("`", "``")}` (
             Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo("Alpha"), "the delivered row updates the row with its key");
             command.CommandText = $"SELECT COUNT(*) FROM `{_testDb}`.`{tableName}` WHERE code = 'STALE'";
             Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(0), "the full-sync delete removes the row the data no longer holds");
+            // NULL-safe: the NULL key matches the delivered NULL key, so its row is updated in place, not deleted and re-added.
+            command.CommandText = $"SELECT CONCAT(GROUP_CONCAT(CONCAT(id, ':', name)), '') FROM `{_testDb}`.`{tableName}` WHERE code IS NULL";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo($"{nullRowId}:Nully"), "the NULL-keyed row matches the delivered NULL key");
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{tableName}`";
+            command.ExecuteNonQuery();
+        }
+    }
+
+    // A NULL never collides in a unique index, so ON DUPLICATE KEY UPDATE and INSERT IGNORE could not find the row a NULL
+    // *-key names: the upsert added a second row beside it, and an insert-only delivery added another on every deploy.
+    // The large payloads are delivered in chunks below MariaDB 10.6.
+    [TestCase(true, "Nully", 1, TestName = "BuildMergeScript_ANullStarredKey_InsertUpdate_UpdatesItsRow")]
+    [TestCase(false, "old", 1, TestName = "BuildMergeScript_ANullStarredKey_InsertOnly_LeavesItsRowAlone")]
+    [TestCase(true, "Nully", MergeScriptHelper.MariaDbShredChunkRows + 10, TestName = "BuildMergeScript_ANullStarredKey_InsertUpdate_LargePayload_UpdatesItsRow")]
+    [TestCase(false, "old", MergeScriptHelper.MariaDbShredChunkRows + 10, TestName = "BuildMergeScript_ANullStarredKey_InsertOnly_LargePayload_LeavesItsRowAlone")]
+    public void BuildMergeScript_ANullStarredKey_MatchesTheRowWithThatKey(bool mergeUpdate, string expectedName, int newRows)
+    {
+        using var command = _connection.CreateCommand();
+        var tableName = $"zz_nullkey_{Guid.NewGuid():N}";
+        try
+        {
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{tableName}` (id INT AUTO_INCREMENT PRIMARY KEY, code VARCHAR(20) NULL, name VARCHAR(50), UNIQUE KEY uk_code (code))";
+            command.ExecuteNonQuery();
+            command.CommandText = $"INSERT INTO `{_testDb}`.`{tableName}` (code, name) VALUES (NULL, 'old')";
+            command.ExecuteNonQuery();
+            command.CommandText = $"SELECT id FROM `{_testDb}`.`{tableName}` WHERE code IS NULL";
+            var nullRowId = Convert.ToInt32(command.ExecuteScalar());
+
+            for (var deploy = 1; deploy <= 2; deploy++)
+            {
+                var tableData = @"[{""code"":null,""name"":""Nully""}," + string.Join(",", Enumerable.Range(1, newRows).Select(i => $@"{{""code"":""NEW{i}"",""name"":""Added""}}")) + "]";
+                var script = BuildMergeScript(command, _testDb, tableName, tableData, "*`code`", mergeUpdate, false, false, false, null!);
+                if (newRows > MergeScriptHelper.MariaDbShredChunkRows && !UsesJsonTable)
+                    Assert.That(script, Does.Contain("chunks of up to"), "the large payload must exercise the chunked path");
+                foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+                {
+                    command.CommandText = batch;
+                    command.ExecuteNonQuery();
+                }
+            }
+
+            command.CommandText = $"SELECT CONCAT(GROUP_CONCAT(CONCAT(id, ':', name) ORDER BY id), '') FROM `{_testDb}`.`{tableName}` WHERE code IS NULL";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo($"{nullRowId}:{expectedName}"), "one row for the NULL key, after two deploys");
+            command.CommandText = $"SELECT COUNT(*) FROM `{_testDb}`.`{tableName}` WHERE code LIKE 'NEW%'";
+            Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(newRows), "each new key is still inserted, once");
         }
         finally
         {
@@ -351,6 +401,43 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
 
             command.CommandText = $"SELECT COUNT(*) FROM `{_testDb}`.`{tableName}` WHERE amt = {amount} AND note = 'a \"q\" b'";
             Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(rowCount), "rows whose amount and note arrived exactly");
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{tableName}`";
+            command.ExecuteNonQuery();
+        }
+    }
+
+    // The deferred pass inserted with ON DUPLICATE KEY UPDATE too, so a row whose *-key is NULL got a second copy before the
+    // main merge ran; the row is left to that merge now.
+    [Test]
+    public void BuildDeferredMergeScript_ANullStarredKey_AddsNoSecondRow()
+    {
+        if (_serverVersionNum is > 0 and < 800)
+            Assert.Ignore($"Automatic data delivery is gated below MySQL 8.0 (detected {_serverVersionNum}).");
+        using var command = _connection.CreateCommand();
+        var tableName = $"zz_deferred_nullkey_{Guid.NewGuid():N}";
+        try
+        {
+            command.CommandText = $@"CREATE TABLE `{_testDb}`.`{tableName}` (id INT AUTO_INCREMENT PRIMARY KEY, code VARCHAR(20) NULL,
+                ParentId INT NULL, UNIQUE KEY uk_code (code), CONSTRAINT `fk_{tableName}` FOREIGN KEY (ParentId) REFERENCES `{_testDb}`.`{tableName}`(id))";
+            command.ExecuteNonQuery();
+            command.CommandText = $"INSERT INTO `{_testDb}`.`{tableName}` (code) VALUES (NULL)";
+            command.ExecuteNonQuery();
+
+            var script = DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform), command, "MySQL", _testDb, tableName,
+                @"[{""code"":null,""ParentId"":null},{""code"":""NEW"",""ParentId"":null}]", "*`code`", false, new List<string> { "ParentId" });
+            foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+            {
+                command.CommandText = batch;
+                command.ExecuteNonQuery();
+            }
+
+            command.CommandText = $"SELECT COUNT(*) FROM `{_testDb}`.`{tableName}` WHERE code IS NULL";
+            Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(1), "the NULL-keyed row is not copied");
+            command.CommandText = $"SELECT COUNT(*) FROM `{_testDb}`.`{tableName}` WHERE code = 'NEW'";
+            Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(1), "a new key is still inserted");
         }
         finally
         {
