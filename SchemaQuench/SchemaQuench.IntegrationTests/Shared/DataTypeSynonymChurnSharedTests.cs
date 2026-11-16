@@ -62,6 +62,10 @@ public abstract class DataTypeSynonymChurnSharedTests : BaseTableQuenchTests
     [TestCase("DECIMAL(18)", TestName = "Synonym_DECIMAL_PrecisionOnly_DoesNotChurn")] // -> decimal(18,0)
     [TestCase("NUMERIC(18)", TestName = "Synonym_NUMERIC_PrecisionOnly_DoesNotChurn")] // -> decimal(18,0)
     [TestCase("decimal(18,0)", TestName = "Synonym_DECIMAL_ScaleZero_DoesNotChurn")]  // -> decimal(18,0)
+    // A fractional-second precision of 0 is stored as the bare type, so DATETIME(0) was re-modified on every deploy.
+    [TestCase("DATETIME(0)", TestName = "Precision_DATETIME_0_DoesNotChurn")]  // -> datetime
+    [TestCase("TIME(0)", TestName = "Precision_TIME_0_DoesNotChurn")]          // -> time
+    [TestCase("TIMESTAMP(0)", TestName = "Precision_TIMESTAMP_0_DoesNotChurn")] // -> timestamp
     // A length after a space is not a bare type: it was given the default length too, a syntax error on deploy.
     [TestCase("DECIMAL (10,2)", TestName = "Spaced_DECIMAL_DoesNotChurn")]    // -> decimal(10,2)
     [TestCase("DEC (10,2)", TestName = "Spaced_DEC_DoesNotChurn")]            // -> decimal(10,2)

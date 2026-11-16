@@ -562,6 +562,11 @@ BEGIN
     SET DataType = CONCAT(LEFT(TRIM(DataType), LOCATE(')', TRIM(DataType)) - 1), ',0', SUBSTRING(TRIM(DataType), LOCATE(')', TRIM(DataType))))
     WHERE UPPER(TRIM(DataType)) REGEXP '^DECIMAL *\\( *[0-9]+ *\\)';
 
+    -- A fractional-second precision of 0 is the bare type, which is how the catalog reports it: DATETIME(0) is datetime.
+    UPDATE _SchemaSmith_Columns
+    SET DataType = TRIM(CONCAT(TRIM(LEFT(TRIM(DataType), LOCATE('(', TRIM(DataType)) - 1)), SUBSTRING(TRIM(DataType), LOCATE(')', TRIM(DataType)) + 1)))
+    WHERE UPPER(TRIM(DataType)) REGEXP '^(DATETIME|TIMESTAMP|TIME) *\\( *0 *\\)';
+
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'ParseTableJson: Identify new columns');
 
     -- Snapshot existing columns (same optimizer workaround as tables)
