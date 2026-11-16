@@ -70,6 +70,9 @@ services:
       MARIADB_USER: ${MARIADB_USER}
       MARIADB_PASSWORD: ${MARIADB_PASSWORD}
       MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      # glibc keeps memory a thread has freed in that thread's arena, so a long run of create-and-drop work grows the
+      # server far past what it holds; two arenas hand it back.
+      MALLOC_ARENA_MAX: "2"
     healthcheck:
       # MariaDB renamed its client to 'mariadb' in later releases; 10.2-10.4 ship only 'mysql', so
       # naming one outright leaves the server permanently unhealthy on a supported floor version.

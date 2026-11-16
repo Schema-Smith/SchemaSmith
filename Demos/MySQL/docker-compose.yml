@@ -67,6 +67,9 @@ services:
       MYSQL_USER: ${MYSQL_USER}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      # glibc keeps memory a thread has freed in that thread's arena, so a long run of create-and-drop work grows the
+      # server far past what it holds; two arenas hand it back.
+      MALLOC_ARENA_MAX: "2"
     healthcheck:
       test: ["CMD-SHELL", "mysql -u ${MYSQL_USER} -p${MYSQL_PASSWORD} -e \"SELECT 1 FROM TestMain._init_complete LIMIT 1\" 2>/dev/null | grep -q 1"]
       interval: 5s
