@@ -31,8 +31,14 @@ public class DeclaredTypeSpellingTests
         "bit(3)", "bit varying(5)", "varbit(5)", "boolean", "bool",
         "timestamp", "timestamp(3)", "timestamp without time zone", "timestamp(3) without time zone", "timestamptz", "timestamp with time zone",
         "timestamp(3) with time zone", "time with time zone", "timetz", "time(2)", "timestamptz[]",
-        "interval", "date", "uuid", "jsonb", "json", "bytea", "money", "serial", "bigserial", "smallserial"
+        "interval", "date", "uuid", "jsonb", "json", "bytea", "money", "serial", "bigserial", "smallserial",
+        "timestamp(6)", "timestamptz(6)", "time(6)", "timetz(6)", "timestamp(6) with time zone", "time(6)[]",
+        "bit", "bit(1)", "bit varying(1)", "float(53)", "float(24)"
     ];
+
+    // The server keeps a datetime precision of 6 written out as one, though it is the family's default; the deploy compares
+    // timestamp(6) and timestamp as one type, as extraction writes them, and so does the spelling.
+    private static string WithoutFamilyDefault(string formatType) => formatType.Replace("(6)", "");
 
     [Test]
     public void EachSpelling_ReadsAsWhatExtractionWrote_AndOnlyTheServersOwnTypesReadAlike()
@@ -66,7 +72,7 @@ SELECT c.column_name,
             var wrongGroups = (from i in Enumerable.Range(0, Declared.Length)
                                from j in Enumerable.Range(i + 1, Declared.Length - i - 1)
                                let sameHere = DeclaredTypeSpelling.Canonical(Platform.PostgreSQL, Declared[i]) == DeclaredTypeSpelling.Canonical(Platform.PostgreSQL, Declared[j])
-                               let sameOnServer = read[i].Server == read[j].Server
+                               let sameOnServer = WithoutFamilyDefault(read[i].Server) == WithoutFamilyDefault(read[j].Server)
                                where sameHere != sameOnServer
                                select $"{Declared[i]} / {Declared[j]}: {(sameHere ? "read alike" : "read differently")}, server says {read[i].Server} / {read[j].Server}").ToList();
             Assert.Multiple(() =>

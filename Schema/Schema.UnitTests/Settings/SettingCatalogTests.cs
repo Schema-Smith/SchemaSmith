@@ -61,6 +61,11 @@ public class SettingCatalogTests
     [TestCase(Platform.SqlServer, SettingScope.Server, "Configuration", "max degree of parallelism", "-1", "below the minimum 0")]
     [TestCase(Platform.SqlServer, SettingScope.Database, "Option", "RECOVERY", "PARTIAL", "'PARTIAL' is not one of FULL, BULK_LOGGED, SIMPLE")]
     [TestCase(Platform.PostgreSQL, SettingScope.Server, "Parameter", "no_such_parameter", "1", null)]
+    [TestCase(Platform.PostgreSQL, SettingScope.Server, "Parameter", "synchronous_commit", "true", null)]
+    [TestCase(Platform.PostgreSQL, SettingScope.Server, "Parameter", "synchronous_commit", "no", null)]
+    [TestCase(Platform.PostgreSQL, SettingScope.Server, "Parameter", "synchronous_commit", "maybe", "'maybe' is not one of")]
+    [TestCase(Platform.MariaDb, SettingScope.Server, "Variable", "autocommit", "TRUE", null)]
+    [TestCase(Platform.MariaDb, SettingScope.Server, "Variable", "autocommit", "0", null)]
     public void Check_RefusesOnlyAValueNoVersionTakes(Platform platform, SettingScope scope, string kind, string name, string value, string refusal)
     {
         var reason = SettingCatalog.Check(platform, scope, kind, name, value);

@@ -159,9 +159,15 @@ public static class SettingCatalog
 
     private static string Unit(SettingDomain domain) => domain.Unit == null ? "" : $" ({domain.Unit})";
 
-    // MariaDB lists a boolean's words as OFF and ON; the server takes 0 and 1 as well.
+    // A setting whose words include on and off takes the engine's other boolean spellings too: MariaDB TRUE, FALSE, 0 and 1
+    // for a boolean variable; PostgreSQL true, false, yes, no, 1, 0 and their unique prefixes for an enum such as
+    // synchronous_commit.
+    private static readonly HashSet<string> BooleanSpellings = new(StringComparer.OrdinalIgnoreCase)
+        { "on", "off", "true", "false", "yes", "no", "1", "0", "t", "tr", "tru", "f", "fa", "fal", "fals", "y", "ye", "n" };
+
     private static bool IsBooleanSpelling(SettingDomain domain, string value) =>
-        domain.Values.Count == 2 && domain.Values.Contains("ON", StringComparer.OrdinalIgnoreCase) && value is "0" or "1";
+        domain.Values.Contains("ON", StringComparer.OrdinalIgnoreCase) && domain.Values.Contains("OFF", StringComparer.OrdinalIgnoreCase)
+        && BooleanSpellings.Contains(value);
 
     // A PostgreSQL value may carry its own unit (64MB, 30s), which is converted to the setting's.
     private static bool TryNumber(string text, string unit, out decimal number)

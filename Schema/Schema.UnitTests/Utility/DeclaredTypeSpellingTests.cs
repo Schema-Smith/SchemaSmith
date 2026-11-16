@@ -32,6 +32,12 @@ public class DeclaredTypeSpellingTests
     [TestCase("timestamp(3) with time zone", "TIMESTAMPTZ(3)")]
     [TestCase("time without time zone[]", "TIME[]")]
     [TestCase("text", "TEXT")]
+    [TestCase("timestamp(6)", "TIMESTAMP")]
+    [TestCase("timestamp(6) with time zone", "TIMESTAMPTZ")]
+    [TestCase("time(6)[]", "TIME[]")]
+    [TestCase("bit(1)", "BIT")]
+    [TestCase("bit varying(1)", "VARBIT(1)")]
+    [TestCase("float(2147483648)", "FLOAT(2147483648)")]
     public void PostgreSql(string declared, string expected) =>
         Assert.That(DeclaredTypeSpelling.Canonical(Platform.PostgreSQL, declared), Is.EqualTo(expected));
 
@@ -51,6 +57,9 @@ public class DeclaredTypeSpellingTests
     [TestCase("year(4)", "YEAR")]
     [TestCase("enum('web ','Store')", "ENUM('web','Store')")]
     [TestCase("geometrycollection", "GEOMCOLLECTION")]
+    [TestCase("DATETIME(0)", "DATETIME")]
+    [TestCase("time (0)", "TIME")]
+    [TestCase("TIMESTAMP(3)", "TIMESTAMP(3)")]
     public void MySql(string declared, string expected) =>
         Assert.That(DeclaredTypeSpelling.Canonical(Platform.MySQL, declared), Is.EqualTo(expected));
 

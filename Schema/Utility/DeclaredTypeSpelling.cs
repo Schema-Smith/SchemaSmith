@@ -57,10 +57,16 @@ public static partial class DeclaredTypeSpelling
         t = NumericArrayNoScale().Replace(t, "NUMERIC($1,0)[]");
         if (BareChar().IsMatch(t)) t = "CHAR(1)";
         var flt = FloatPrecision().Match(t);
-        if (flt.Success) t = int.Parse(flt.Groups[1].Value, CultureInfo.InvariantCulture) <= 24 ? "FLOAT4" : "FLOAT8";
+        // A precision too large to read is left as written, for the engine to refuse.
+        if (flt.Success && int.TryParse(flt.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var precision))
+            t = precision <= 24 ? "FLOAT4" : "FLOAT8";
         t = PostgreSqlSynonym(t);
         // A serial column is compared as the integer it is; the keyword only tells CREATE to make and own the sequence.
         t = t.Trim().ToUpperInvariant() switch { "SERIAL2" => "INT2", "SERIAL4" => "INT4", "SERIAL8" => "INT8", _ => t };
+        // A family's default, written out, is the bare type: 6 for the datetime precision, 1 for BIT's length. Not BIT VARYING,
+        // whose bare form is unlimited.
+        if (DatetimeDefaultPrecision().IsMatch(t)) t = SixInParens().Replace(t, "", 1);
+        if (BitDefaultLength().IsMatch(t)) t = OneInParens().Replace(t, "", 1);
         return CompareForm(t);
     }
 
@@ -110,6 +116,9 @@ public static partial class DeclaredTypeSpelling
             var close = t.IndexOf(')');
             t = t[..close] + ",0" + t[close..];
         }
+        // A fractional-second precision of 0 is the bare type: DATETIME(0) is stored as datetime.
+        if (ZeroFractionalPrecision().IsMatch(t.ToUpperInvariant()))
+            t = (t[..t.IndexOf('(')].Trim() + t[(t.IndexOf(')') + 1)..]).Trim();
         if (mariaDb && t.Equals("JSON", StringComparison.OrdinalIgnoreCase)) t = "LONGTEXT";
         if (!mariaDb && t.Equals("VECTOR", StringComparison.OrdinalIgnoreCase)) t = "VECTOR(2048)";
         return IsEnumOrSet(t) ? UpperKeywordOnly(t) : StripIntDisplayWidth(CompareForm(t));
@@ -242,5 +251,10 @@ public static partial class DeclaredTypeSpelling
     [GeneratedRegex(@"^\s*time\s*(\([0-9]+\))?\s*with\s+time\s+zone\s*(\[\])?\s*$", RegexOptions.IgnoreCase)] private static partial Regex TimeWithZone();
     [GeneratedRegex(@"^\s*time\s*(\([0-9]+\))?\s*without\s+time\s+zone\s*(\[\])?\s*$", RegexOptions.IgnoreCase)] private static partial Regex TimeWithoutZone();
     [GeneratedRegex(@"\([0-9]+\)")] private static partial Regex Precision();
+    [GeneratedRegex(@"^(TIMESTAMPTZ|TIMESTAMP|TIMETZ|TIME)\(6\)", RegexOptions.IgnoreCase)] private static partial Regex DatetimeDefaultPrecision();
+    [GeneratedRegex(@"\(6\)")] private static partial Regex SixInParens();
+    [GeneratedRegex(@"^BIT\(1\)", RegexOptions.IgnoreCase)] private static partial Regex BitDefaultLength();
+    [GeneratedRegex(@"\(1\)")] private static partial Regex OneInParens();
     [GeneratedRegex(@"^DECIMAL *\( *[0-9]+ *\)")] private static partial Regex DecimalNoScale();
+    [GeneratedRegex(@"^(DATETIME|TIMESTAMP|TIME) *\( *0 *\)")] private static partial Regex ZeroFractionalPrecision();
 }

@@ -29,7 +29,8 @@ public abstract class DeclaredTypeSpellingSharedTests
         "DECIMAL", "DECIMAL(10)", "DECIMAL(10,0)", "NUMERIC(10,2)", "DEC(10, 2)", "FIXED(10,2)", "NUMERIC(18)",
         "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT", "FLOAT4", "FLOAT8",
         "CHAR", "CHAR(1)", "CHARACTER(5)", "VARCHAR(10)", "CHARACTER VARYING(10)", "LONG VARCHAR", "MEDIUMTEXT", "LONG VARBINARY", "MEDIUMBLOB",
-        "BIT", "BIT(1)", "BINARY", "BINARY(1)", "YEAR", "enum('web ','Store')", "enum('web','Store')", "DATE", "DATETIME(3)", "JSON"
+        "BIT", "BIT(1)", "BINARY", "BINARY(1)", "YEAR", "enum('web ','Store')", "enum('web','Store')", "DATE", "DATETIME(3)", "JSON",
+        "DATETIME", "DATETIME(0)", "TIME(0)", "TIMESTAMP(0)", "TIME(6)"
     ];
 
     [Test]
