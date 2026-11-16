@@ -102,7 +102,8 @@ public partial class DatabaseQuench
                 // Retried on contention: the stamp compare makes a second kindle a no-op for what the first one finished.
                 // A tier-2 drift check kindles into its helper database, not the target (H1).
                 var kindleCmd = _driftKindleCommand ?? silentCmd;
-                RetryOnContention(() => ForgeKindler.KindleTheForge(kindleCmd, _product.Platform, _forceReKindle, _ingestEncoding, _sqlServerMajorVersion, kindlePolicy));
+                RetryOnContention(() => ForgeKindler.KindleTheForge(kindleCmd, _product.Platform, _forceReKindle, _ingestEncoding, _sqlServerMajorVersion, kindlePolicy,
+                    inTransaction: _driftInTransaction && _driftHelperDatabase == null));
             }, StepPreview.SameCall),
 
             // The deployment record's Started row: after the helpers (its table is one of them), before the first change. ProductQuench

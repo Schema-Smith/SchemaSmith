@@ -38,6 +38,51 @@ public class ForgeKindlerIntegrationTests
         _connection?.Dispose();
     }
 
+    // The kindle drops every overload of the helpers before it creates them again. One that failed partway left every helper
+    // after the failure missing until the next kindle, and a deploy that skipped kindling failed on the first of them.
+    [Test]
+    public void AKindleThatFailsPartway_LeavesTheHelpersAsTheyWere()
+    {
+        var scratch = $"kindle_tx_{Guid.NewGuid():N}"[..24];
+        using (var admin = _connection.CreateCommand())
+        {
+            admin.CommandText = $"CREATE DATABASE \"{scratch}\"";
+            admin.ExecuteNonQuery();
+        }
+        var builder = new Npgsql.NpgsqlConnectionStringBuilder(FixtureSetup.GetMainDbConnectionString()) { Database = scratch };
+        try
+        {
+            using (var connection = new Npgsql.NpgsqlConnection(builder.ConnectionString))
+            {
+                connection.Open();
+                using var cmd = connection.CreateCommand();
+                ForgeKindler.KindleTheForge(cmd, Platform.PostgreSQL);
+                // A helper the next kindle cannot replace (another return type) and cannot drop first (a view uses it).
+                cmd.CommandText = """
+                    DROP FUNCTION "SchemaSmith"."DeclaredTypeCanonical"(TEXT);
+                    CREATE FUNCTION "SchemaSmith"."DeclaredTypeCanonical"(p_type TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+                    CREATE VIEW public.kindle_tx_blocker AS SELECT "SchemaSmith"."DeclaredTypeCanonical"('int') AS v;
+                    """;
+                cmd.ExecuteNonQuery();
+
+                Assert.That(() => ForgeKindler.KindleTheForge(cmd, Platform.PostgreSQL, forceReKindle: true), Throws.Exception,
+                    "setup: the re-kindle stops at the helper it cannot replace");
+
+                cmd.CommandText = """SELECT COUNT(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'SchemaSmith' AND p.proname = 'ColumnDataType'""";
+                Assert.That(Convert.ToInt64(cmd.ExecuteScalar()), Is.EqualTo(1), "a helper kindled after the failure is still there");
+            }
+        }
+        finally
+        {
+            Npgsql.NpgsqlConnection.ClearAllPools();
+            using var admin = _connection.CreateCommand();
+            admin.CommandText = $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{scratch}' AND pid <> pg_backend_pid()";
+            admin.ExecuteNonQuery();
+            admin.CommandText = $"DROP DATABASE IF EXISTS \"{scratch}\"";
+            admin.ExecuteNonQuery();
+        }
+    }
+
     // The deployment record's table is kindled with the other helper tables, with the columns the record writes.
     [Test]
     public void KindleTheForge_CreatesTheDeploymentHistoryTable()

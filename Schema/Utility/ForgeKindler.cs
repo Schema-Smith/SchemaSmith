@@ -53,7 +53,7 @@ public static class ForgeKindler
     /// </summary>
     public static void KindleTheForge(IDbCommand command, Platform platform, bool forceReKindle = false,
         IngestEncoding encoding = IngestEncoding.Json, int serverMajorVersion = 0, string policy = "warn",
-        bool allowReadOnlyTarget = false)
+        bool allowReadOnlyTarget = false, bool inTransaction = false)
     {
         AcquireKindleLock(command, platform); // throws ArgumentException for unsupported platforms (before the try)
         try
@@ -103,14 +103,28 @@ public static class ForgeKindler
                 return;
             }
 
-            if (platform == Platform.PostgreSQL)
-                DropSupersededPostgreSqlOverloads(command, encoding);
+            // PostgreSQL drops every overload of the helpers before it creates them again, so a kindle that failed partway
+            // left the rest missing until the next one. Its DDL is transactional: one transaction keeps the helpers as they
+            // were until the kindle has finished. A caller already inside a transaction (a drift check) is left to end it.
+            var ownTransaction = platform == Platform.PostgreSQL && !inTransaction;
+            if (ownTransaction) Execute(command, "BEGIN");
+            try
+            {
+                if (platform == Platform.PostgreSQL)
+                    DropSupersededPostgreSqlOverloads(command, encoding);
 
-            KindleScripts(command, platform, encoding, serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable);
-            if (platform.GetBasePlatform() == Platform.MySQL)
-                CleanupMySqlStatusMessages(command);
+                KindleScripts(command, platform, encoding, serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable);
+                if (platform.GetBasePlatform() == Platform.MySQL)
+                    CleanupMySqlStatusMessages(command);
 
-            WriteStamp(command, platform, expected);
+                WriteStamp(command, platform, expected);
+                if (ownTransaction) Execute(command, "COMMIT");
+            }
+            catch when (ownTransaction)
+            {
+                RollBack(command);
+                throw;
+            }
         }
         finally
         {
@@ -1495,6 +1509,19 @@ public static class ForgeKindler
             .SelectMany(s => PostgreSqlCreateRoutine.Matches(ResourceLoader.Load(s.FileName, Platform.PostgreSQL)).Select(m => m.Groups["name"].Value))
             .Distinct(StringComparer.Ordinal)
             .ToArray());
+
+    private static void Execute(IDbCommand command, string sql)
+    {
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    // Best effort: the error that ended the kindle is the one to report.
+    private static void RollBack(IDbCommand command)
+    {
+        try { Execute(command, "ROLLBACK"); }
+        catch (System.Data.Common.DbException) { /* the connection may be gone; the server rolls the transaction back with it */ }
+    }
 
     /// <summary>Release the session-scoped kindle lock. Best-effort; failures here must not mask a kindle error.</summary>
     internal static void ReleaseKindleLock(IDbCommand command, Platform platform)
