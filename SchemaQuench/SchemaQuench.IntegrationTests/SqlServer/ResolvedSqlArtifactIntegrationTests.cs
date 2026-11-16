@@ -581,12 +581,15 @@ public class ResolvedSqlArtifactIntegrationTests
                     "Progress log must contain the 'Resolved SQL written to:' reference for the BaselineValidationScript failure.");
                 Assert.That(progressOutput, Does.Contain(_artifactDir),
                     "Progress log must contain the artifact directory path.");
-                Assert.That(progressOutput, Does.Not.Contain("baseline_validation_artifact_probe_marker"),
-                    "Progress log must NOT contain the raw SQL marker — SQL must stay in the file, not the log.");
+                // The refusal quotes the script as written; a token's value stays in the artifact.
+                Assert.That(progressOutput, Does.Contain("did not return true: -- baseline_validation_artifact_probe_marker AdminPassword={{AdminPassword}}"),
+                    "The refusal must quote the BaselineValidationScript as written, tokens unresolved.");
+                Assert.That(progressOutput, Does.Not.Contain("sup3rs3cr3t_baseline_probe"),
+                    "Progress log must NOT contain a token's value; the resolved SQL stays in the file.");
 
                 var errorOutput = string.Join("\n", errorLogLines);
-                Assert.That(errorOutput, Does.Not.Contain("baseline_validation_artifact_probe_marker"),
-                    "Error log must NOT contain the raw SQL marker.");
+                Assert.That(errorOutput, Does.Not.Contain("sup3rs3cr3t_baseline_probe"),
+                    "Error log must NOT contain a token's value.");
             }
             finally
             {
