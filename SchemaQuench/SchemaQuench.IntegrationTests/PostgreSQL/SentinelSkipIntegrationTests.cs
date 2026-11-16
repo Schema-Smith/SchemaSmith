@@ -10,6 +10,9 @@ using Schema.Isolators;
 using Schema.Utility;
 using System;
 using System.Data;
+using Newtonsoft.Json.Linq;
+using System.Linq;
+using System.IO;
 
 namespace SchemaQuench.IntegrationTests.PostgreSQL;
 
@@ -115,6 +118,45 @@ public class SentinelSkipIntegrationTests
                 _environment.DidNotReceive().Exit(2);
                 _environment.DidNotReceive().Exit(3);
                 _progressLog.Received().Info(Arg.Is<string>(s => s.Contains("Skipped (ShouldNotApply)") && s.Contains("public.SentinelFunc.sql")));
+            }
+            finally
+            {
+                CleanupSentinelState();
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+            }
+        }
+    }
+
+    // A product script honours the sentinel as a template script does, is reported as skipped in the summary, and the
+    // product script after it still runs. It raises the sentinel behind {{ServerMajorVersion}}, which fails the run
+    // instead unless the token resolved.
+    [Test]
+    public void AProductScriptRaisingShouldNotApply_IsReportedSkipped_AndTheNextRuns()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetupSharedMocks();
+            CleanupSentinelState();
+
+            FactoryContainer.Resolve<IConfigurationRoot>()["SchemaPackagePath"] =
+                TestHelper.GetTestProductPath("PostgreSQL", ProductName);
+
+            try
+            {
+                RunSchemaQuench();
+
+                _environment.DidNotReceive().Exit(2);
+                _environment.DidNotReceive().Exit(3);
+                var summary = JObject.Parse(File.ReadAllText(Path.Join(ConfigHelper.ResolveLogPath(), "SchemaQuench - Summary.json")));
+                var scripts = (JArray)summary["migrationScripts"]!;
+                string Outcome(string name) =>
+                    scripts.FirstOrDefault(m => (m["path"]?.Value<string>() ?? "").EndsWith(name))?["outcome"]?.Value<string>() ?? "not listed";
+                Assert.Multiple(() =>
+                {
+                    Assert.That(Outcome("1 ProductSentinel.sql"), Is.EqualTo("Skipped"), scripts.ToString());
+                    Assert.That(Outcome("2 ProductAfter.sql"), Is.EqualTo("Ran"), scripts.ToString());
+                });
             }
             finally
             {

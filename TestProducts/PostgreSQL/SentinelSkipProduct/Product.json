@@ -4,7 +4,9 @@
     "TemplateOrder": [
         "Main"
     ],
-    "ScriptFolders": [],
+    "ScriptFolders": [
+        { "FolderPath": "After Product", "QuenchSlot": "After" }
+    ],
     "ScriptTokens": {
         "MainDB": "TestMain",
         "ReleaseVersion": ""
