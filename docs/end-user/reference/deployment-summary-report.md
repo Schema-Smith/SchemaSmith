@@ -419,11 +419,13 @@ an object script, and on a drift check's module rows:
 Any other row has no `reason` key. Schema version 1.4 added it.
 
 **In the Markdown.** After the counts, a successful run's `Summary.md` lists every change by name under **Changes (N)**, so
-a pull-request comment shows what a reviewer is approving: `- column [dbo].[Orders].[Region] created`, or under `WhatIf`
-`- column [dbo].[Orders].[Region] would be created`. Drops come first, then rebuilds, modifications and creations, then
+a pull-request comment shows what a reviewer is approving: ``- column `[dbo].[Orders].[Region]` created``, or under
+`WhatIf` ``- column `[dbo].[Orders].[Region]` would be created``. Each name is written as code, so one cannot be read as
+Markdown or mention anyone in the comment. Drops come first, then rebuilds, modifications and creations, then
 object scripts that ran and data delivered; `unchanged` scripts are left out. Each target gets a heading, and targets
 whose changes match share one, so a fleet run names a change once with the targets it reaches. The list stops at 200
-lines and says how many more `Summary.json` holds. A failed run lists its changes under "Applied Before The Failure"
+lines and says how many more changes `Summary.json` holds, counted as the heading counts them: a line under five targets
+is five changes. A failed run lists its changes under "Applied Before The Failure"
 instead.
 
 ### `instrumented`

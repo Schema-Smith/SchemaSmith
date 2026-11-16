@@ -239,14 +239,18 @@ public static class DeploymentSummaryText
             .OrderBy(g => g.Targets[0].Length == 0 ? 0 : 1)
             .ToList();
         var listed = 0;
+        var shown = 0;
         foreach (var (targets, items) in groups.TakeWhile(_ => listed < ChangeListCap))
         {
             if (targets[0].Length > 0) lines.Add($"### {TargetList(targets)}");
-            foreach (var item in items.Take(ChangeListCap - listed))
+            var take = Math.Min(items.Count, ChangeListCap - listed);
+            foreach (var item in items.Take(take))
                 lines.Add($"- {item}");
-            listed += Math.Min(items.Count, ChangeListCap - listed);
+            listed += take;
+            // A line under several targets is a change on each, so what is left is counted as the heading counts it.
+            shown += take * targets.Count;
         }
-        var rest = groups.Sum(g => g.Items.Count) - listed;
+        var rest = changes.Count - shown;
         if (rest > 0) lines.Add($"- … and {rest} more: `SchemaQuench - Summary.json` lists every one under `objectChanges.details`.");
     }
 
@@ -267,7 +271,9 @@ public static class DeploymentSummaryText
 
     private static string DescribeChange(ObjectChangeDetail change)
     {
-        var what = change.ObjectType == "dataDelivery" ? $"data {change.ObjectName}" : $"{change.ObjectType} {change.ObjectName}";
+        // In a code span, so a name cannot be read as Markdown or as an @mention where the summary is posted.
+        var name = CodeSpan(change.ObjectName);
+        var what = change.ObjectType == "dataDelivery" ? $"data {name}" : $"{change.ObjectType} {name}";
         var verb = Verb(change.Action);
         if (verb == change.Action) return $"{what} {verb}";
         var participle = verb switch
@@ -280,6 +286,25 @@ public static class DeploymentSummaryText
             _ => verb + "ed"
         };
         return $"{what} would be {participle}";
+    }
+
+    private static string CodeSpan(string text)
+    {
+        text = (text ?? "").Replace('\r', ' ').Replace('\n', ' ');
+        var fence = new string('`', LongestBacktickRun(text) + 1);
+        var pad = text.StartsWith('`') || text.EndsWith('`') ? " " : "";
+        return $"{fence}{pad}{text}{pad}{fence}";
+    }
+
+    private static int LongestBacktickRun(string text)
+    {
+        int longest = 0, run = 0;
+        foreach (var c in text)
+        {
+            run = c == '`' ? run + 1 : 0;
+            longest = Math.Max(longest, run);
+        }
+        return longest;
     }
 
     private static void RenderPreventDrop(DeploymentSummary summary, List<string> lines)

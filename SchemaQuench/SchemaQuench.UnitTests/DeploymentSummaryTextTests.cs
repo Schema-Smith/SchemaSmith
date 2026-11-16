@@ -533,10 +533,10 @@ public class DeploymentSummaryTextTests
         Assert.That(section, Is.EqualTo(string.Join("\n",
             "## Changes (4)",
             "### db01 / Shop",
-            "- index [dbo].[Orders].[IX_Old] dropped",
-            "- column [dbo].[Orders].[Region] created",
-            "- procedure Procedures/GetOrders.sql ran",
-            "- data [dbo].[Lookup] delivered")));
+            "- index `[dbo].[Orders].[IX_Old]` dropped",
+            "- column `[dbo].[Orders].[Region]` created",
+            "- procedure `Procedures/GetOrders.sql` ran",
+            "- data `[dbo].[Lookup]` delivered")));
     }
 
     [Test]
@@ -552,11 +552,11 @@ public class DeploymentSummaryTextTests
         Assert.That(section, Is.EqualTo(string.Join("\n",
             "## Changes (5)",
             "### db01 / Shop",
-            "- table [dbo].[Old] would be dropped",
-            "- table [dbo].[Orders] would be rebuilt",
-            "- column [dbo].[Orders].[Total] would be modified",
-            "- column [dbo].[Orders].[Region] would be created",
-            "- data [dbo].[Lookup] would be delivered")));
+            "- table `[dbo].[Old]` would be dropped",
+            "- table `[dbo].[Orders]` would be rebuilt",
+            "- column `[dbo].[Orders].[Total]` would be modified",
+            "- column `[dbo].[Orders].[Region]` would be created",
+            "- data `[dbo].[Lookup]` would be delivered")));
     }
 
     // A fleet run makes the same change on every tenant: one heading names them, instead of the list repeating per tenant.
@@ -573,9 +573,9 @@ public class DeploymentSummaryTextTests
         Assert.That(section, Is.EqualTo(string.Join("\n",
             "## Changes (6)",
             "### srv / tenant_1, srv / tenant_2, srv / tenant_3 and 2 more",
-            "- column [dbo].[T].[C] created",
+            "- column `[dbo].[T].[C]` created",
             "### srv / tenant_6",
-            "- table [dbo].[Extra] created")));
+            "- table `[dbo].[Extra]` created")));
     }
 
     [Test]
@@ -593,6 +593,36 @@ public class DeploymentSummaryTextTests
             Assert.That(lines.Count(l => l.StartsWith("- column", StringComparison.Ordinal)), Is.EqualTo(200));
             Assert.That(lines[^1], Is.EqualTo("- … and 50 more: `SchemaQuench - Summary.json` lists every one under `objectChanges.details`."));
         });
+    }
+
+    // The heading counts every target's changes; a line under five targets is five of them, so what the cut leaves out is
+    // counted the same way and the two add up.
+    [Test]
+    public void Render_ACutFleetList_CountsWhatIsLeftAsTheHeadingDoes()
+    {
+        var details = Enumerable.Range(1, 5)
+            .SelectMany(t => Enumerable.Range(1, 250).Select(n => new ObjectChangeDetail("column", $"[dbo].[T].[C{n}]", "created", Server: "srv", Database: $"tenant_{t}")))
+            .ToArray();
+
+        var lines = ChangesSection(Succeeded(details)).Split('\n');
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(lines[0], Is.EqualTo("## Changes (1250)"));
+            Assert.That(lines.Count(l => l.StartsWith("- column", StringComparison.Ordinal)), Is.EqualTo(200), "200 lines, each a change on five targets");
+            Assert.That(lines[^1], Does.StartWith("- … and 250 more:"), "1250 changes, 1000 of them shown");
+        });
+    }
+
+    // The section is posted as a pull-request comment: a name read as Markdown could mention someone or break the list.
+    [Test]
+    public void Render_AnObjectName_IsWrittenAsCode()
+    {
+        var section = ChangesSection(Succeeded(
+            new ObjectChangeDetail("table", "[dbo].[@reviewers]", "created", Server: "db01", Database: "Shop"),
+            new ObjectChangeDetail("table", "[dbo].[a`b]", "created", Server: "db01", Database: "Shop")));
+
+        Assert.That(section.Split('\n').Skip(2), Is.EqualTo(new[] { "- table `[dbo].[@reviewers]` created", "- table ``[dbo].[a`b]`` created" }));
     }
 
     [Test]
