@@ -35,7 +35,7 @@ public abstract class ObjectScriptDeployFixture
     protected string TemplateDir => Path.Join(PackageDir, "Templates", "Main");
 
     protected sealed record DeployResult(Dictionary<string, ScriptOutcome> Outcomes, IReadOnlyList<ChangeAuditRow> Audit, List<string> Log,
-        FailureRecord Failure = null, IReadOnlyList<LockWait> LockWaits = null)
+        FailureRecord Failure = null, IReadOnlyList<LockWait> LockWaits = null, IReadOnlyList<WhatIfRun> WhatIf = null)
     {
         public string Describe() => string.Join(", ", Outcomes.Select(kv => $"{kv.Key}={kv.Value}"));
         public string DescribeAudit() => string.Join(", ", Audit.Select(r => $"{r.ObjectType} {r.ObjectName} {r.Action}"));
@@ -150,7 +150,8 @@ public abstract class ObjectScriptDeployFixture
                 LogFactory.Register("ErrorLog", errorLog);
                 var audit = new ChangeAuditCapture();
                 var contention = new ContentionLog();
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = MainDb, SuppressKindling = login != null, WhatIf = whatIf, RunScriptsTwice = runTwice, UpdateTables = updateTables, DeliverData = deliverData, Drops = new DropPolicy(Tables: dropRemovedTables, Columns: !keepColumns, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true), Destructive = DestructivePolicy.Read(FactoryContainer.Resolve<IConfigurationRoot>()) }, new FileCheckpointManager(checkpointDir, resume)) { ChangeAudit = audit, DropSchemaBoundDependents = dropSchemaBoundDependents, Contention = contention };
+                var whatIfCapture = new WhatIfCapture();
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = MainDb, SuppressKindling = login != null, WhatIf = whatIf, RunScriptsTwice = runTwice, UpdateTables = updateTables, DeliverData = deliverData, Drops = new DropPolicy(Tables: dropRemovedTables, Columns: !keepColumns, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true), Destructive = DestructivePolicy.Read(FactoryContainer.Resolve<IConfigurationRoot>()) }, new FileCheckpointManager(checkpointDir, resume)) { ChangeAudit = audit, DropSchemaBoundDependents = dropSchemaBoundDependents, Contention = contention, WhatIf = whatIfCapture };
                 quench.Execute();
                 var scripts = quench.IterationObjectScripts.Concat(quench.IterationAfterTablesObjectScripts).ToList();
                 var errors = scripts.Where(s => s.Error != null).Select(s => $"{Path.GetFileName(s.LogPath)}: {s.Error.Message}");
@@ -163,7 +164,7 @@ public abstract class ObjectScriptDeployFixture
                     var folder = Path.GetFileName(Path.GetDirectoryName(script.LogPath) ?? "");
                     outcomes[folder] = script.Outcome;
                 }
-                return new DeployResult(outcomes, audit.Snapshot(), log, quench.LastFailure, contention.Snapshot());
+                return new DeployResult(outcomes, audit.Snapshot(), log, quench.LastFailure, contention.Snapshot(), whatIfCapture.Snapshot());
             }
             finally
             {

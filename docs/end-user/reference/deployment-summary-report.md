@@ -307,10 +307,10 @@ section says that it removed data.
 
 | Key | Meaning |
 | --- | --- |
-| `targets[]` | One per target: `server`, `database`, `schema`, `template`, `status` (`drifted`, `clean`, `unverifiable` -- nothing counted but an object script that cannot be compared -- or `failed`), `counted`, `plan` and `changes[]`, each counted change with its `objectType`, `objectName` and `action` (`create`, `modify` or `drop`). |
+| `targets[]` | One per target: `server`, `database`, `schema`, `template`, `status` (`drifted`, `clean`, `unverifiable` -- nothing counted but an object script that cannot be compared -- or `failed`), `counted`, `plan` and `changes[]`, each counted change with its `objectType`, `objectName` and `action` (`create`, `modify` or `drop`), and for an object script (`modules`) its `reason`. |
 | `planGroups[]` | Targets of one template that need the same changes, schema name set aside: `template`, `plan`, `targets` (how many) and `sample` (one of them). |
 | `pendingMigrations[]` | Run-once scripts the target has not run: reported, and counted only under `--DriftFailOn:migrations`. |
-| `unverifiable[]` | Object scripts never stamped, so whether they changed cannot be said. Never counted. |
+| `unverifiable[]` | Object scripts never stamped, so whether they changed cannot be said, each with its `reason` (`notStamped`, or `notAModule` and the others that keep a script from being stamped). Never counted. |
 | `extra[]` | Drops `PreventDrop` kept: a deploy would not make them, so they are not drift. |
 
 The changes themselves are in `objectChanges` too, with their `would*` actions, as on a `WhatIf` run; `whatIf` lists the
@@ -322,7 +322,7 @@ scripts.
 
 | Key | Meaning |
 | --- | --- |
-| `wouldApply[]` | Scripts the run would apply, product scripts included: `scope`, `script`. |
+| `wouldApply[]` | Scripts the run would apply, product scripts included: `scope`, `script`, and for an object script its `reason`. |
 | `wouldSkip[]` | Changes it would skip. |
 | `wouldDeliver[]` | Data it would deliver: a `Table Data` script's path, or a table's `DataDelivery` as the table's name (with ` [variant]` when the delivery names one). |
 
@@ -396,6 +396,27 @@ A row also carries `mode` when [`OnlineApply`](configuration.md#onlineapply) dec
 Each row also names where the change was made: `server` and `database`, plus `schema` on a schema template's iteration.
 A fleet run makes the same change in many places, and these say which. Server-level rows, such as a database created
 for `CreateIfMissing`, carry the server and the database they created. Schema version 1.2 added these keys too.
+
+An object script's `ran` row carries `reason`, which says why it ran rather than being [skipped as
+unchanged](schemaquench.md#unchanged-object-scripts). The same word is on a `WhatIf` run's `whatIf.wouldApply[]` entry for
+an object script, and on a drift check's module rows:
+
+| `reason` | Why the script runs |
+| --- | --- |
+| `missing` | The module is not on the target. |
+| `scriptChanged` | The script's text differs from the text last applied. |
+| `serverChanged` | The script is as last applied, but the module on the server is not: it was changed there. |
+| `tableChanged` | A view over a table this run changed, created again to take the table's new shape. |
+| `unresolvedToken` | `WhatIf` only: the script holds a template query token, which resolves only when a real run reaches it, so its text cannot be compared yet. |
+| `notStamped` | The module is there, but no deploy has stamped the script yet, so it cannot be compared. |
+| `alwaysName` | The script's name ends in `[ALWAYS]`. |
+| `alwaysRunComment` | The script carries a `-- SchemaSmith: AlwaysRun` comment. |
+| `notAModule` | The script creates no single module SchemaQuench can name, or its folder is declared without an `ObjectType`. |
+| `skipUnchangedOff` | `SkipUnchangedObjects` is turned off. |
+| `runScriptsTwice` | The run uses `RunScriptsTwice`. |
+| `dependencyDropped` | The run dropped the module to change one it depends on, and created it again. |
+
+Any other row has no `reason` key. Schema version 1.4 added it.
 
 **In the Markdown.** After the counts, a successful run's `Summary.md` lists every change by name under **Changes (N)**, so
 a pull-request comment shows what a reviewer is approving: `- column [dbo].[Orders].[Region] created`, or under `WhatIf`

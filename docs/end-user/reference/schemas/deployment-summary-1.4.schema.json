@@ -476,6 +476,12 @@
             "string",
             "null"
           ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -936,6 +942,12 @@
           ]
         },
         "schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
           "type": [
             "string",
             "null"
@@ -1612,6 +1624,12 @@
           ]
         },
         "script": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
           "type": [
             "string",
             "null"

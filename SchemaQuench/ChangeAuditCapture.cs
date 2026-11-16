@@ -7,8 +7,9 @@ namespace SchemaQuench;
 // Mode is the form a statement ran in under OnlineApply (online, resumable, unavailable); null for everything else.
 // Target is where the change was made; a fleet run records the same change once per target.
 // Detail and EstimatedRows describe a destructive change (H3): what changed, and the table's rows from the catalog.
+// Reason says why an object script ran (ModuleRunReason); null for everything else.
 public sealed record ChangeAuditRow(string ObjectType, string ObjectName, string Action, string Mode = null, ChangeTarget Target = null,
-    string Detail = null, long? EstimatedRows = null);
+    string Detail = null, long? EstimatedRows = null, string Reason = null);
 
 // Schema is set only for a schema template's iteration.
 public sealed record ChangeTarget(string Server, string Database, string Schema = null);
@@ -32,12 +33,13 @@ public sealed class ChangeAuditCapture
     public void MarkInstrumented() => _instrumented = true;
 
     public void Record(string objectType, string objectName, string action, string mode = null, ChangeTarget target = null,
-        string detail = null, long? estimatedRows = null)
+        string detail = null, long? estimatedRows = null, string reason = null)
     {
-        lock (_gate) _rows.Add(new ChangeAuditRow(objectType, objectName, action, mode, target, detail, estimatedRows));
+        lock (_gate) _rows.Add(new ChangeAuditRow(objectType, objectName, action, mode, target, detail, estimatedRows, reason));
     }
 
-    public void RecordRan(string objectType, string objectName, ChangeTarget target = null) => Record(objectType, objectName, "ran", target: target);
+    public void RecordRan(string objectType, string objectName, ChangeTarget target = null, string reason = null) =>
+        Record(objectType, objectName, "ran", target: target, reason: reason);
 
     /// <summary>Withdraws one row recorded earlier, for a script skipped as unchanged that this run then runs after all.</summary>
     public void Retract(string objectType, string objectName, string action, ChangeTarget target = null)

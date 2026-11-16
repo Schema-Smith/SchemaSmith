@@ -268,7 +268,7 @@ public static class DeploymentSummaryAssembler
         // rows ARE previewed changes and stay in the detail.
         var details = rows
             .Where(r => r.Action != "dropSuppressed" && r.Action != "downgraded" && r.Action != DestructiveLog.Action)
-            .Select(r => new ObjectChangeDetail(r.ObjectType, r.ObjectName, r.Action, r.Mode, r.Target?.Server, r.Target?.Database, r.Target?.Schema))
+            .Select(r => new ObjectChangeDetail(r.ObjectType, r.ObjectName, r.Action, r.Mode, r.Target?.Server, r.Target?.Database, r.Target?.Schema, r.Reason))
             .ToArray();
 
         return new ObjectChangeSummary(true, created, modified, dropped, scriptsRan, details, scriptsUnchanged);
@@ -294,7 +294,7 @@ public static class DeploymentSummaryAssembler
             {
                 if (w.Category != category || !seen.Add((w.Scope, w.Script)))
                     continue;
-                result.Add(new WhatIfEntry(w.Scope, w.Script));
+                result.Add(new WhatIfEntry(w.Scope, w.Script, w.Reason));
             }
             return result;
         }

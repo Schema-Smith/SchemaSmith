@@ -7,6 +7,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using Schema.Domain;
+using Newtonsoft.Json;
 using Schema.Utility;
 
 namespace SchemaQuench;
@@ -105,7 +106,7 @@ public enum DriftModuleState
     Unverifiable,
 }
 
-public sealed record DriftModule(ChangeTarget Target, string Script, DriftModuleState State);
+public sealed record DriftModule(ChangeTarget Target, string Script, DriftModuleState State, string Reason = null);
 
 public sealed record DriftMigration(ChangeTarget Target, string Script, string Slot);
 
@@ -115,7 +116,8 @@ public sealed class DriftCapture
     private readonly ConcurrentQueue<DriftModule> _modules = new();
     private readonly ConcurrentQueue<DriftMigration> _migrations = new();
 
-    public void RecordModule(ChangeTarget target, string script, DriftModuleState state) => _modules.Enqueue(new DriftModule(target, script, state));
+    public void RecordModule(ChangeTarget target, string script, DriftModuleState state, string reason = null) =>
+        _modules.Enqueue(new DriftModule(target, script, state, reason));
 
     public void RecordMigration(ChangeTarget target, string script, string slot) => _migrations.Enqueue(new DriftMigration(target, script, slot));
 
@@ -140,7 +142,9 @@ public sealed record DriftTargetReport(string Server, string Database, string Sc
 
 public sealed record DriftPlanGroup(string Template, string Plan, int Targets, string Sample);
 
-public sealed record DriftItem(string Server, string Database, string Schema, string ObjectType, string ObjectName, string Action);
+// Reason: why a module would run again (see ModuleRunReason); left out for anything else.
+public sealed record DriftItem(string Server, string Database, string Schema, string ObjectType, string ObjectName, string Action,
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Reason = null);
 
 public sealed record DriftReport(
     bool Drifted,
@@ -185,6 +189,8 @@ public static class DriftVerdict
         {
             var target = unit.Target;
             var counted = new List<(string Type, string Name, string Class)>();
+            // Kept apart from the counted rows: the plan two targets share does not depend on why each module differs.
+            var reasons = new Dictionary<string, string>(StringComparer.Ordinal);
             // A server setting is recorded for the server alone: every target on it is one the deploy would change.
             foreach (var row in audit.Where(r => r.Target == target || OnServerOf(r.Target, target)))
             {
@@ -198,12 +204,16 @@ public static class DriftVerdict
             {
                 if (module.State == DriftModuleState.Unverifiable)
                 {
-                    unverifiable.Add(Item(unit, DriftFailOn.Modules, module.Script, "unverifiable"));
+                    unverifiable.Add(Item(unit, DriftFailOn.Modules, module.Script, "unverifiable", module.Reason));
                     unitUnverifiable++;
                     continue;
                 }
                 var cls = module.State == DriftModuleState.Missing ? "create" : "modify";
-                if (failOn.Counts(cls, DriftFailOn.Modules)) counted.Add((DriftFailOn.Modules, module.Script, cls));
+                if (failOn.Counts(cls, DriftFailOn.Modules))
+                {
+                    counted.Add((DriftFailOn.Modules, module.Script, cls));
+                    if (module.Reason != null) reasons[module.Script] = module.Reason;
+                }
             }
             foreach (var migration in capture.Migrations.Where(m => m.Target == target))
             {
@@ -216,7 +226,8 @@ public static class DriftVerdict
                 : unitUnverifiable > 0 || unit.Skipped ? "unverifiable"
                 : "clean";
             targets.Add(new DriftTargetReport(unit.Server, unit.Database, unit.Schema ?? "", unit.Template, status, counted.Count,
-                Fingerprint(counted, unit.Schema), counted.Select(c => Item(unit, c.Type, c.Name, c.Class)).ToList()));
+                Fingerprint(counted, unit.Schema), counted.Select(c => Item(unit, c.Type, c.Name, c.Class,
+                    c.Type == DriftFailOn.Modules ? reasons.GetValueOrDefault(c.Name) : null)).ToList()));
         }
 
         var groups = targets.Where(t => t.Status is "drifted" or "clean")
@@ -278,8 +289,8 @@ public static class DriftVerdict
     private static string Display(DriftTargetReport t) =>
         string.IsNullOrEmpty(t.Schema) ? $"{t.Server}.{t.Database}" : $"{t.Server}.{t.Database}.{t.Schema}";
 
-    private static DriftItem Item(DriftUnit unit, string type, string name, string action) =>
-        new(unit.Server, unit.Database, unit.Schema ?? "", type, name, action);
+    private static DriftItem Item(DriftUnit unit, string type, string name, string action, string reason = null) =>
+        new(unit.Server, unit.Database, unit.Schema ?? "", type, name, action, reason);
 
     /// <summary>
     /// A hash of the counted changes with the iteration schema written as {{SchemaName}}, so tenants of one template that

@@ -126,7 +126,9 @@ public sealed record WhatIfSummary(
     IReadOnlyList<WhatIfEntry> WouldSkip,
     IReadOnlyList<WhatIfEntry> WouldDeliver);
 
-public sealed record WhatIfEntry(string Scope, string Script);
+// Reason: why an object script would run (see ModuleRunReason); left out for anything else.
+public sealed record WhatIfEntry(string Scope, string Script,
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Reason = null);
 
 public sealed record ObjectChangeSummary(
     bool Instrumented,
@@ -157,7 +159,8 @@ public sealed record ObjectChangeDetail(string ObjectType, string ObjectName, st
     [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Mode = null,
     [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Server = null,
     [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Database = null,
-    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Schema = null);
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Schema = null,
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Reason = null);
 
 /// <summary>
 /// No-drop protection tier manifest (#270 Slice E). Present only when the environment-level

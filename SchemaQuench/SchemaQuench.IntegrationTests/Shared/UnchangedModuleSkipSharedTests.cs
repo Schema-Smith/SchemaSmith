@@ -244,6 +244,43 @@ public abstract class UnchangedModuleSkipSharedTests : ObjectScriptDeployFixture
         Assert.That(real["Views"], Is.EqualTo(ScriptOutcome.Applied), "WhatIf wrote no stamp, so the real deploy still sees the hand change: " + Describe(real));
     }
 
+    // Which modules a run would skip and which it would run again was reported; why one runs again was not: an edited
+    // script and a module changed on the server both read as a modify.
+    [Test]
+    public void EveryModuleThatRunsAgain_SaysWhy_InTheRunTheWhatIfAndTheDriftCheck()
+    {
+        WritePackage(Scripts);
+        var first = Deploy();
+        Assert.That(RanReasons(first), Is.EquivalentTo(new Dictionary<string, string>
+            { ["Views"] = "missing", ["Functions"] = "missing", ["Procedures"] = "missing", ["Triggers"] = "missing" }), "a first deploy creates every module");
+
+        Exec(AlterViewByHand);
+        WritePackage(new Dictionary<string, string>(Scripts) { ["Functions"] = ChangedFunctionScript });
+        var expected = new Dictionary<string, string> { ["Views"] = "serverChanged", ["Functions"] = "scriptChanged" };
+
+        // The deploy above kindled; MySQL and MariaDB refuse a drift check that would kindle outside a transaction.
+        var drift = RunDrift(settings: new Dictionary<string, string> { ["KindleTheForge"] = "false" });
+        var driftReasons = drift.Report.Targets.SelectMany(t => t.Changes).Where(c => c.ObjectType == "modules")
+            .ToDictionary(c => FolderOf(c.ObjectName), c => c.Reason);
+        Assert.That(driftReasons, Is.EquivalentTo(expected), "the drift check: " + drift.Describe());
+
+        var whatIf = Deploy(whatIf: true);
+        var whatIfReasons = whatIf.WhatIf.Where(w => w.Category == WhatIfCategory.Apply && w.Reason != null)
+            .ToDictionary(w => FolderOf(w.Script), w => w.Reason);
+        Assert.That(whatIfReasons, Is.EquivalentTo(expected), "the WhatIf");
+
+        Assert.That(RanReasons(Deploy()), Is.EquivalentTo(expected), "the deploy");
+
+        WritePackage(Scripts, viewFileName: "v_unchanged [ALWAYS].sql");
+        Deploy();
+        Assert.That(RanReasons(Deploy()), Is.EquivalentTo(new Dictionary<string, string> { ["Views"] = "alwaysName" }), "an [ALWAYS] script");
+    }
+
+    private static string FolderOf(string scriptPath) => Path.GetFileName(Path.GetDirectoryName(scriptPath.Replace('\\', '/')) ?? "");
+
+    private static Dictionary<string, string> RanReasons(DeployResult result) =>
+        result.Audit.Where(r => r.Action == "ran").ToDictionary(r => FolderOf(r.ObjectName), r => r.Reason);
+
     private static string Describe(Dictionary<string, ScriptOutcome> outcomes) => string.Join(", ", outcomes.Select(kv => $"{kv.Key}={kv.Value}"));
 
     private void WritePackage(Dictionary<string, string> scripts, string viewFileName = "v_unchanged.sql", bool customFolder = false, string tableJson = null)

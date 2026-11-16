@@ -2651,7 +2651,7 @@ SET NOCOUNT ON
                 {
                     _checkpointing.MarkScriptCompleted(DbScope, slot.ToString(), script.LogPath);
                     if (slot is DatabaseScriptSlot.Object or DatabaseScriptSlot.AfterTablesObject)
-                        ChangeAudit?.RecordRan(ObjectScriptClassifier.Classify(script.LogPath), script.LogPath, AuditTarget);
+                        ChangeAudit?.RecordRan(ObjectScriptClassifier.Classify(script.LogPath), script.LogPath, AuditTarget, RunReason(script, slot, stamp));
                     if (stamp != null && script.Outcome == ScriptOutcome.Applied) RecordScriptStamp(destCmd, stamp);
                 }
             }
@@ -2914,7 +2914,7 @@ SET NOCOUNT ON
             {
                 var objectType = ObjectScriptClassifier.Classify(dependent.LogPath);
                 ChangeAudit?.Retract(objectType, dependent.LogPath, "unchanged", AuditTarget);
-                ChangeAudit?.RecordRan(objectType, dependent.LogPath, AuditTarget);
+                ChangeAudit?.RecordRan(objectType, dependent.LogPath, AuditTarget, ModuleRunReason.DependencyDropped);
             }
             if (ProbeScriptStamp(destCmd, dependent, DatabaseScriptSlot.AfterTablesObject) is { } stamp) RecordScriptStamp(destCmd, stamp);
         }
@@ -3318,7 +3318,7 @@ SET NOCOUNT ON
     // CREATE, a script from a folder declared without an ObjectType, an [ALWAYS] script, a '-- SchemaSmith: AlwaysRun'
     // sentinel, a RunScriptsTwice run, or the setting turned off never stamps. A WhatIf run reads stamps and writes none.
     private sealed record ScriptStampProbe(string PathHash, string ScriptPath, string TextHash, ModuleScriptIdentity Identity, bool Unchanged,
-        bool Stamped = true);
+        bool Stamped = true, string Reason = null);
 
     private static readonly Regex AlwaysRunSentinel = new(@"--\s*SchemaSmith:\s*AlwaysRun\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
@@ -3348,18 +3348,37 @@ SET NOCOUNT ON
             {
                 if (reader.Read()) { storedText = reader.GetString(0); storedDefinition = reader.GetString(1); stamped = true; }
             }
-            if (storedText == textHash && !(identity.Kind == ModuleKind.View && NamesAChangedTable(script)))
+            string reason;
+            if (!stamped)
+                reason = ModuleDefinitionReader.Read(destCmd, _product.Platform, identity) == null ? ModuleRunReason.Missing : ModuleRunReason.NotStamped;
+            else if (storedText != textHash)
+                reason = script.Batches.Any(b => TokenHelper.GetTokensFromString(b).Count > 0) ? ModuleRunReason.UnresolvedToken : ModuleRunReason.ScriptChanged;
+            else if (identity.Kind == ModuleKind.View && NamesAChangedTable(script))
+                reason = ModuleRunReason.TableChanged;
+            else
             {
                 var rendering = ModuleDefinitionReader.Read(destCmd, _product.Platform, identity);
                 unchanged = rendering != null && Sha256(rendering) == storedDefinition;
+                reason = unchanged ? null : rendering == null ? ModuleRunReason.Missing : ModuleRunReason.ServerChanged;
             }
+            return new ScriptStampProbe(pathHash, scriptPath, textHash, identity, unchanged, stamped, reason);
         }
         catch (System.Data.Common.DbException)
         {
             // No stamp table (kindling suppressed on a database that never had one): the script runs as before.
             return null;
         }
-        return new ScriptStampProbe(pathHash, scriptPath, textHash, identity, unchanged, stamped);
+    }
+
+    /// <summary>Why an object script runs: its probe's answer, or, with no probe, why it has none.</summary>
+    private string RunReason(SqlScript script, DatabaseScriptSlot slot, ScriptStampProbe probe)
+    {
+        if (probe != null) return probe.Reason;
+        if (ShouldAlwaysRun(script.Name)) return ModuleRunReason.AlwaysName;
+        if (HasAlwaysRunSentinel(script)) return ModuleRunReason.AlwaysRunComment;
+        if (NeverStamped(script, slot)) return ModuleRunReason.NotAModule;
+        if (!_skipUnchangedObjects) return ModuleRunReason.SkipUnchangedOff;
+        return _runScriptsTwice ? ModuleRunReason.RunScriptsTwice : ModuleRunReason.NotStamped;
     }
 
     private void RecordScriptStamp(IDbCommand destCmd, ScriptStampProbe stamp)
@@ -3916,7 +3935,7 @@ SET NOCOUNT ON
                 continue;
             }
             entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
-            WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, script.LogPath);
+            WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, script.LogPath, RunReason(script, slot, probe));
             if (CaptureModulePermissions(destCmd, script) != null)
             {
                 var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
@@ -3987,7 +4006,7 @@ SET NOCOUNT ON
             : probe.Stamped ? DriftModuleState.WouldApply
             : ModuleDefinitionReader.Read(destCmd, _product.Platform, probe.Identity) == null ? DriftModuleState.Missing
             : DriftModuleState.Unverifiable;
-        DriftCapture.RecordModule(AuditTarget, script.LogPath, state);
+        DriftCapture.RecordModule(AuditTarget, script.LogPath, state, RunReason(script, slot, probe));
     }
 
     private void WhatIfLogTemplateScripts(IDbCommand destCmd, string slot, List<SqlScript> scripts, DatabaseScriptSlot checkpointSlot)
