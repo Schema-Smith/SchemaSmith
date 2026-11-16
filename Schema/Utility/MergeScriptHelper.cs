@@ -1687,11 +1687,13 @@ ORDER BY rulename;";
     }
 
     // Moves the sequence up to the delivered table's highest value, never down: another table may draw from the same
-    // sequence (a plain nextval default on both) and have used higher values already. Behind means below the last value
-    // it gave out, or below its start when it has given out none.
+    // sequence (a plain nextval default on both) and have used higher values already. The bar is the value before the one
+    // it would give out next, read from the sequence itself: pg_sequence_last_value is NULL after setval(..., false) or a
+    // RESTART, and a reset sequence can stand well above its start. Runs inside the delivery's DO block (nextval BIGINT).
     internal static string PostgreSqlAdvanceSequence(string sequenceExpression, string column, string table) =>
-        $"SELECT SETVAL(s.seq, x.m) FROM (SELECT ({sequenceExpression})::regclass AS seq) s, (SELECT MAX({PgQuote(column)}) AS m FROM {table}) x " +
-        "WHERE x.m >= COALESCE(pg_sequence_last_value(s.seq), (SELECT p.seqstart FROM pg_sequence p WHERE p.seqrelid = s.seq)) INTO nextval;";
+        $"EXECUTE format('SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM %s', ({sequenceExpression})::regclass) INTO nextval;\n" +
+        $" SELECT SETVAL(s.seq, x.m) FROM (SELECT ({sequenceExpression})::regclass AS seq) s, (SELECT MAX({PgQuote(column)}) AS m FROM {table}) x " +
+        "WHERE x.m >= nextval INTO nextval;";
 
     private static string GetIdentityColumnAndSequencePostgreSql(IDbCommand cmd, string tableSchema, string tableName)
         => ReadTableShapePostgreSql(cmd, tableSchema, tableName, null).IdentityAndSequence;

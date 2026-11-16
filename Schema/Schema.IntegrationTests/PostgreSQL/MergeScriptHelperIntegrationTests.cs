@@ -218,6 +218,39 @@ public class MergeScriptHelperIntegrationTests
         }
     }
 
+    // A shared sequence reset ahead of both tables (setval(..., false), or RESTART WITH) has given out nothing since, so
+    // pg_sequence_last_value reads NULL; measured against the sequence's start, delivery moved it back below the reset.
+    [Test]
+    public void BuildMergeScript_ASharedSequenceResetAheadOfItsTables_IsNotMovedBackwards()
+    {
+        using var command = _connection.CreateCommand();
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var seq = $"reset_{suffix}";
+        try
+        {
+            command.CommandText = $@"CREATE SEQUENCE public.""{seq}"";
+                CREATE TABLE public.""a_{suffix}"" (""id"" INT PRIMARY KEY DEFAULT nextval('public.""{seq}""'), ""v"" TEXT);
+                CREATE TABLE public.""b_{suffix}"" (""id"" INT PRIMARY KEY DEFAULT nextval('public.""{seq}""'), ""v"" TEXT);
+                INSERT INTO public.""b_{suffix}"" (""id"", ""v"") VALUES (400, 'b');
+                SELECT setval('public.""{seq}""', 500, false);";
+            command.ExecuteNonQuery();
+
+            command.CommandText = MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, command,
+                "public", $"a_{suffix}", @"[{""id"":1,""v"":""x""},{""id"":2,""v"":""y""}]", @"""id""",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+                tokenizeScripts: false, mergeFilter: null, pgServerVersionNum: 16);
+            command.ExecuteNonQuery();
+
+            command.CommandText = $@"INSERT INTO public.""b_{suffix}"" (""v"") VALUES ('next') RETURNING ""id""";
+            Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(500), "the next value is still the one the reset set");
+        }
+        finally
+        {
+            command.CommandText = $@"DROP TABLE IF EXISTS public.""a_{suffix}"", public.""b_{suffix}""; DROP SEQUENCE IF EXISTS public.""{seq}"";";
+            command.ExecuteNonQuery();
+        }
+    }
+
     #endregion
 
     #region Key Selection Tests
