@@ -33,8 +33,10 @@ public class TableQuench_DropIndexesTests : BaseTableQuenchTests
 
     // DropUnknownIndexes is for indexes SchemaSmith never created. An index the product created and then removed is the
     // DropIndexesRemovedFromProduct path's, and a table that turns that off keeps it: the unknown pass dropped it anyway.
-    [Test]
-    public void DropUnknownIndexes_LeavesAnOwnedIndexToTheTablesFlag_AndStillDropsAHandMadeOne()
+    // Index-only deploys take the same decision (IndexOnlyQuench).
+    [TestCase(false)]
+    [TestCase(true)]
+    public void DropUnknownIndexes_LeavesAnOwnedIndexToTheTablesFlag_AndStillDropsAHandMadeOne(bool indexOnly)
     {
         using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
         conn.Open();
@@ -61,7 +63,7 @@ public class TableQuench_DropIndexesTests : BaseTableQuenchTests
                 [ { "Schema": "[dbo]", "Name": "[IdxOwnedUnknown]", "DropIndexesRemovedFromProduct": false,
                     "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[Val]", "DataType": "INT", "Nullable": true } ],
                     "Indexes": [ { "Name": "[PK_IdxOwnedUnknown]", "PrimaryKey": true, "IndexColumns": "[Id]" } ] } ]
-                """, dropUnknownIndexes: true);
+                """, indexOnly: indexOnly, dropUnknownIndexes: true);
 
             Assert.Multiple(() =>
             {
