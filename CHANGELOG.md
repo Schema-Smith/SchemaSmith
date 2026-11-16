@@ -4,7 +4,9 @@ All notable changes to SchemaSmith are documented here.
 
 For full release details and download links, see [GitHub Releases](https://github.com/Schema-Smith/SchemaSmith/releases).
 
-## [Unreleased]
+## [v2026.12.0]
+
+Releases are now numbered by date: the year and month of the release, then a count of releases within that month (`2026.12.0`, then `2026.12.1`). A breaking change is still listed under **Breaking Changes** in the release that makes it.
 
 ### Breaking Changes
 
