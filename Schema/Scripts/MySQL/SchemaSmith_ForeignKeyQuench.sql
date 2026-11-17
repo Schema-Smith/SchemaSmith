@@ -46,6 +46,7 @@ BEGIN
     DECLARE v_SaKeyExists INT DEFAULT 0;
     DECLARE v_SaParentReady INT DEFAULT 0;
     DECLARE v_SaRemoved TINYINT DEFAULT 0;
+    DECLARE v_SaRecorded INT DEFAULT 0;
     DECLARE v_SaThisFailed TINYINT DEFAULT 0;
     DECLARE v_SavedChecks INT DEFAULT 1;
     DECLARE v_SaLock VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -457,6 +458,8 @@ BEGIN
                 DO RELEASE_LOCK(v_SaLock);
                 RESIGNAL;
             END;
+            -- Read before the lock, so the deploy that held it may have cleared it since, a key its product removed among them.
+            SELECT COUNT(*) INTO v_SaRecorded FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
             SELECT COUNT(*) INTO v_SaChildExists FROM INFORMATION_SCHEMA.TABLES t
              WHERE t.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema)
                AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable) AND t.TABLE_TYPE = 'BASE TABLE';
@@ -490,7 +493,7 @@ BEGIN
                AND (CHAR_LENGTH(x.Cols) = CHAR_LENGTH(v_SaRefColumns)
                     OR CAST(SUBSTRING(x.Cols, CHAR_LENGTH(v_SaRefColumns) + 1, 1) AS BINARY) = CAST(',' AS BINARY));
 
-            IF v_SaChildExists = 0 OR v_SaKeyExists > 0 OR v_SaRemoved = 1 THEN
+            IF v_SaRecorded = 0 OR v_SaChildExists = 0 OR v_SaKeyExists > 0 OR v_SaRemoved = 1 THEN
                 IF v_SaChildExists = 0 THEN
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                     VALUES (CONNECTION_ID(), CONCAT('  Not restoring foreign key ', v_SaLabel, ': the table no longer exists'));

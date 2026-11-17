@@ -92,9 +92,9 @@ BEGIN TRY
         SET @v_RsSql = 'ALTER TABLE ' + @v_RsChild + CASE WHEN @v_RsTrusted = 1 THEN ' WITH CHECK' ELSE ' WITH NOCHECK' END +
                        ' ADD CONSTRAINT ' + QUOTENAME(@v_RsKey) + ' ' + @v_RsDefinition + ';' +
                        CASE WHEN @v_RsEnabled = 0 THEN ' ALTER TABLE ' + @v_RsChild + ' NOCHECK CONSTRAINT ' + QUOTENAME(@v_RsKey) + ';' ELSE '' END
-        RAISERROR('  Restoring foreign key %s.%s', 10, 100, @v_RsChild, @v_RsKey) WITH NOWAIT
         IF @WhatIf = 1
         BEGIN
+          RAISERROR('  Restoring foreign key %s.%s', 10, 100, @v_RsChild, @v_RsKey) WITH NOWAIT
           EXEC SchemaSmith.PrintWithNoWait @v_RsSql
           INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
             VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'wouldCreate')
@@ -102,12 +102,21 @@ BEGIN TRY
         ELSE
         BEGIN
           BEGIN TRY
-            EXEC(@v_RsSql)
-            INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-              VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'created')
+            -- Claimed before the ADD: the records were read once, and another deploy may have cleared this one since -- a key
+            -- its product removed among them. A failed ADD rolls the claim back, so the record stays for the next run.
+            BEGIN TRANSACTION
             DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [ChildSchema] = @v_RsSchema AND [ChildTable] = @v_RsTable AND [KeyName] = @v_RsKey
+            IF @@ROWCOUNT > 0
+            BEGIN
+              RAISERROR('  Restoring foreign key %s.%s', 10, 100, @v_RsChild, @v_RsKey) WITH NOWAIT
+              EXEC(@v_RsSql)
+              INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+                VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'created')
+            END
+            COMMIT TRANSACTION
           END TRY
           BEGIN CATCH
+            IF XACT_STATE() <> 0 ROLLBACK TRANSACTION
             -- The rebuilt table does not have the key this one references yet (1776, often with 1750): the run that set
             -- it aside stopped before its index pass, and this may be another product's deploy. The record waits for the
             -- run that puts that key back.

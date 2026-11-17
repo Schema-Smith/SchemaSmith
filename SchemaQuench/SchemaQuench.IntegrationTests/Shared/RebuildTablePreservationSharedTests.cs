@@ -369,6 +369,39 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
         });
     }
 
+    // A deploy reads a set-aside record and then waits for its lock; the deploy holding the lock can clear the record as a
+    // key its product removed. The waiting deploy then restored the key from its own copy and undid the removal.
+    [Test]
+    public void ARecordClearedWhileAnotherDeployWaitsForItsLock_IsNotRestoredByThatDeploy()
+    {
+        using var r = Seeded();
+        var key = $"fk_cleared_{r.Uid}";
+        var lockName = $"CONCAT('ss_rbfk_', LEFT(SHA2(CONCAT('{r.Db}', '.', '{r.Parent}'), 256), 32))";
+        r.Exec($"CREATE TABLE `{r.Other}` (`Id` INT NOT NULL PRIMARY KEY, `ParentId` INT NULL)");
+        using var holder = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        holder.Open();
+        using var holderCmd = holder.CreateCommand();
+        holderCmd.CommandText = $"USE `{r.Db}`; SELECT GET_LOCK({lockName}, 5)";
+        Assert.That(Convert.ToInt32(holderCmd.ExecuteScalar()), Is.EqualTo(1), "setup: the lock is held");
+        r.Exec($@"INSERT INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ReferencedColumns, Definition, Declared)
+                  VALUES ('{r.Db}', '{r.Other}', '{key}', '{r.Db}', '{r.Parent}', '`Id`', 'FOREIGN KEY (`ParentId`) REFERENCES `{r.Parent}` (`Id`)', 0)");
+        var deployId = r.Scalar("SELECT CONNECTION_ID()");
+
+        var deploy = System.Threading.Tasks.Task.Run(() => Deploy(r, $$"""
+[ { "Name": "unrel_{{r.Uid}}", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false } ] } ]
+""", productName: $"Unrelated_{r.Uid}"));
+        holderCmd.CommandText = $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.PROCESSLIST WHERE ID = {deployId} AND STATE LIKE '%User lock%'";
+        var waiting = System.Diagnostics.Stopwatch.StartNew();
+        while (Convert.ToInt64(holderCmd.ExecuteScalar()) == 0 && !deploy.IsCompleted && waiting.Elapsed < TimeSpan.FromSeconds(8))
+            System.Threading.Thread.Sleep(50);
+        Assert.That(deploy.IsCompleted, Is.False, "setup: the deploy should be waiting for the lock" + (deploy.Exception == null ? "" : ": " + deploy.Exception.GetBaseException().Message));
+        holderCmd.CommandText = $"DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE ChildTable = '{r.Other}' AND KeyName = '{key}'; SELECT RELEASE_LOCK({lockName})";
+        holderCmd.ExecuteScalar();
+
+        Assert.DoesNotThrow(() => deploy.Wait(TimeSpan.FromMinutes(2)));
+        Assert.That(r.Key(r.Other, key), Is.Null, "a record cleared while this deploy waited is not restored by it" + r.Why());
+    }
+
     // A deploy that declares a key a rebuild set aside found it missing and added it in its batch; another deploy's
     // restore put it back between the look and the ADD, and the batch failed on the name (1826 on the MySQL 8.0.15 band).
     // The other session holds the tables locked so this deploy's ADD waits after it has looked, then adds the key itself.

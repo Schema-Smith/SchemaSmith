@@ -16,6 +16,7 @@ DECLARE
   v_Key RECORD;
   v_Sql TEXT;
   v_Failed TEXT;
+  v_Claimed INT;
 BEGIN
   -- Unsupported-feature policy: ON DELETE SET NULL (columns) is PostgreSQL 15. Below it the key is created with a plain
   -- SET NULL, which sets every key column; 'fail' aborts before anything is created, 'warn' (default) records one
@@ -126,18 +127,24 @@ BEGIN
       v_Sql := 'ALTER TABLE ' || quote_ident(v_Key."ChildSchema") || '.' || quote_ident(v_Key."ChildTable") ||
                ' ADD CONSTRAINT ' || quote_ident(v_Key."KeyName") || ' ' || v_Key."Definition" ||
                CASE WHEN v_Key."WasTrusted" THEN '' ELSE ' NOT VALID' END || ';';
-      RAISE NOTICE '  Restoring foreign key %.%.%', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName";
       IF p_WhatIf THEN
+        RAISE NOTICE '  Restoring foreign key %.%.%', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName";
         CALL "SchemaSmith"."ExecuteOrDebug"(v_Sql, TRUE);
         INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
           VALUES (pg_backend_pid(), 'foreignKey', v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName", 'wouldCreate');
       ELSE
         BEGIN
-          EXECUTE v_Sql;
-          INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
-            VALUES (pg_backend_pid(), 'foreignKey', v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName", 'created');
+          -- Claimed before the ADD: the records were read once, and another deploy may have cleared this one since -- a key
+          -- its product removed among them. A failed ADD rolls the claim back, so the record stays for the next run.
           DELETE FROM "SchemaSmith"."RebuildSetAsideForeignKeys"
            WHERE "ChildSchema" = v_Key."ChildSchema" AND "ChildTable" = v_Key."ChildTable" AND "KeyName" = v_Key."KeyName";
+          GET DIAGNOSTICS v_Claimed = ROW_COUNT;
+          IF v_Claimed > 0 THEN
+            RAISE NOTICE '  Restoring foreign key %.%.%', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName";
+            EXECUTE v_Sql;
+            INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
+              VALUES (pg_backend_pid(), 'foreignKey', v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName", 'created');
+          END IF;
         EXCEPTION
           -- The rebuilt table does not have the key this one references yet: the run that set it aside stopped before
           -- its index pass, and this may be another product's deploy. Its record waits for the run that puts that key back.

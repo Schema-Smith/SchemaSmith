@@ -330,4 +330,41 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
             Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}'"), Is.EqualTo("0"));
         });
     }
+
+    // A deploy reads the set-aside records once; another deploy can clear one after that -- restored and then dropped as a
+    // key its product removed. The first one then added the key again from its own copy and undid the removal. The other
+    // session clears the record and holds the table, so this deploy has read the record and waits to act on it.
+    [Test]
+    public void ARecordClearedWhileAnotherDeployWaitsToActOnIt_IsNotRestoredByThatDeploy()
+    {
+        using var r = Seeded();
+        r.Exec($@"CREATE TABLE ""{r.Other}"".""C"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL);
+                  INSERT INTO ""SchemaSmith"".""RebuildSetAsideForeignKeys"" (""ChildSchema"", ""ChildTable"", ""KeyName"", ""ParentSchema"", ""ParentTable"", ""Definition"", ""WasTrusted"", ""Declared"")
+                  VALUES ('{r.Other}', 'C', 'fk_cleared', '{r.Schema}', 'Parent', 'FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"")', TRUE, FALSE);");
+        var deployPid = r.Scalar("SELECT pg_backend_pid()");
+
+        using var holder = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
+        holder.Open();
+        holder.ChangeDatabase(_mainDb);
+        using var holderCmd = holder.CreateCommand();
+        holderCmd.CommandText = $@"BEGIN; LOCK TABLE ""{r.Other}"".""C"" IN ACCESS EXCLUSIVE MODE;
+            DELETE FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}' AND ""KeyName"" = 'fk_cleared';";
+        holderCmd.ExecuteNonQuery();
+
+        var deploy = System.Threading.Tasks.Task.Run(() => RunTableQuenchProc(r.Conn.CreateCommand(), $$"""
+[ { "Schema": "{{r.Schema}}", "Name": "Unrelated", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false } ] } ]
+""", productName: $"Unrelated_{r.Schema}"));
+        holderCmd.CommandText = $"SELECT COUNT(*) FROM pg_stat_activity WHERE pid = {deployPid} AND wait_event_type = 'Lock'";
+        var waiting = System.Diagnostics.Stopwatch.StartNew();
+        while (Convert.ToInt64(holderCmd.ExecuteScalar()) == 0 && !deploy.IsCompleted && waiting.Elapsed < TimeSpan.FromSeconds(60))
+            System.Threading.Thread.Sleep(50);
+        var setupWaited = !deploy.IsCompleted;
+        holderCmd.CommandText = "COMMIT";
+        holderCmd.ExecuteNonQuery();
+
+        Assert.That(setupWaited, Is.True, "setup: the deploy should be waiting on the other session" + (deploy.Exception == null ? "" : ": " + deploy.Exception.GetBaseException().Message));
+        Assert.DoesNotThrow(() => deploy.Wait(TimeSpan.FromMinutes(2)));
+        Assert.That(r.Scalar($@"SELECT COUNT(*) FROM pg_constraint WHERE contype = 'f' AND conname = 'fk_cleared' AND conrelid = '""{r.Other}"".""C""'::regclass"),
+            Is.EqualTo("0"), "a record cleared before this deploy acted on it is not restored by it");
+    }
 }

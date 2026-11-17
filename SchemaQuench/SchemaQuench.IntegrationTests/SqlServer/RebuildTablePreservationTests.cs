@@ -168,6 +168,47 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         });
     }
 
+    // A deploy reads the set-aside records once; another deploy can clear one after that -- restored and then dropped as a
+    // key its product removed. The first one then added the key again from its own copy and undid the removal. The other
+    // session alters the child table, so this deploy has read the record and waits on the table to act on it.
+    [Test]
+    public void ARecordClearedWhileAnotherDeployWaitsToActOnIt_IsNotRestoredByThatDeploy()
+    {
+        using var r = Seeded();
+        var child = $"{r.Token}_C";
+        var key = $"{r.Token}_fk_cleared";
+        r.Exec($"CREATE TABLE dbo.[{child}] (Id INT NOT NULL, ParentId INT NULL)");
+        r.Exec($@"INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [Definition], [WasTrusted], [WasEnabled], [Declared])
+                  VALUES ('dbo', '{child}', '{key}', 'dbo', '{r.Parent}', 'FOREIGN KEY ([ParentId]) REFERENCES [dbo].[{r.Parent}] ([Id])', 1, 1, 0)");
+        r.Parse(r.ParentJson("NVARCHAR(50)"));
+        var deploySpid = r.Scalar("SELECT @@SPID");
+
+        using var other = (SqlConnection)DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        other.Open();
+        other.ChangeDatabase(_mainDb);
+        using var otherCmd = other.CreateCommand();
+        otherCmd.CommandText = $"BEGIN TRAN; ALTER TABLE dbo.[{child}] ADD [Held] INT NULL;";
+        otherCmd.ExecuteNonQuery();
+
+        var deploy = Task.Run(() => r.Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = 'Unrelated_{r.Token}', @WhatIf = 0"));
+        otherCmd.CommandText = $"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {deploySpid} AND wait_type LIKE 'LCK_M_%'";
+        var waiting = System.Diagnostics.Stopwatch.StartNew();
+        while (Convert.ToInt32(otherCmd.ExecuteScalar()) == 0 && !deploy.IsCompleted && waiting.Elapsed < TimeSpan.FromSeconds(60))
+            Thread.Sleep(50);
+        var setupWaited = !deploy.IsCompleted;
+        otherCmd.CommandText = $@"DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}';
+                                  ALTER TABLE dbo.[{child}] DROP COLUMN [Held]; COMMIT;";
+        otherCmd.ExecuteNonQuery();
+
+        Assert.That(setupWaited, Is.True, "setup: the deploy should be waiting on the child table" + (deploy.Exception == null ? "" : ": " + deploy.Exception.GetBaseException().Message));
+        Exception failure = null;
+        try { deploy.Wait(TimeSpan.FromMinutes(2)); }
+        catch (AggregateException ex) { failure = ex; }
+        Assert.That(failure, Is.Null, () => failure?.GetBaseException().Message);
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM sys.foreign_keys WHERE [name] = '{key}'"), Is.EqualTo("0"),
+            "a record cleared before this deploy acted on it is not restored by it");
+    }
+
     // Paul, 2026-11-10: a rebuild never loses an index the deploy keeps. One the package does not declare is refused by
     // name with DropUnknownIndexes off, before anything changes; with it on the deploy drops it anyway, and the rebuild runs.
     [Test]
