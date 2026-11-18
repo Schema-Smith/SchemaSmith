@@ -158,7 +158,8 @@ def main(argv):
             print("\n".join(stale), file=sys.stderr)
             return 1
         if any(reaches("genuine", p) for p in changed):
-            check = subprocess.run(["bash", "scripts/check-sweep-record.sh"], cwd=ROOT)
+            # A bare "bash" on Windows resolves System32's WSL launcher before PATH, which fails without a Linux distro.
+            check = subprocess.run([shutil.which("bash") or "bash", "scripts/check-sweep-record.sh"], cwd=ROOT)
             if check.returncode != 0:
                 print("The genuine-binary sweep record does not cover HEAD: run scripts/run-genuine-sweep.sh last, commit its record.", file=sys.stderr)
                 return 1
