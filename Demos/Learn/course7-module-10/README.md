@@ -363,7 +363,7 @@ LEARN_CONTAINER=learn-settings-sqlserver ../lab-sql.sh sqlserver msdb "SELECT j.
 Open `sqlserver/Captured/AgentJobs/Nightly index maintenance.sql` and, in the `INSERT @steps` row, change the step's
 command from `N'SELECT 1;'` to `N'SELECT 2;'`. Then deploy:
 
-<!-- walk: sed -i "s/N'SELECT 1;'/N'SELECT 2;'/" "sqlserver/Captured/AgentJobs/Nightly index maintenance.sql" -->
+<!-- walk[sqlserver]: sed -i "s/N'SELECT 1;'/N'SELECT 2;'/" "sqlserver/Captured/AgentJobs/Nightly index maintenance.sql" -->
 
 ```bash
 # from course7-module-10/sqlserver
