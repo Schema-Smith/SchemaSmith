@@ -21,7 +21,7 @@ public class DatabaseSettingsTests : DatabaseSettingsSharedTests
     protected override string ValueA => "8MB";
     protected override string ValueB => "16MB";
     protected override string EquivalentSpellingOfA => "8192kB";
-    protected override (string Name, string Value, string Action) Refused => ("shared_buffers", "256MB", "unfixable");
+    protected override (string Name, string Value, string Action, string Says) Refused => ("shared_buffers", "256MB", "unfixable", "a postmaster parameter cannot be set per database");
 
     // The database's own setting, as stored: ALTER DATABASE keeps the spelling it was given.
     protected override string ReadCurrent() => Scalar("""

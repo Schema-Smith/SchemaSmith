@@ -23,6 +23,7 @@ public class SqlServerServerSettingsTests : ServerSettingsSharedTests
     protected override string Kind => "Configuration";
     protected override string DynamicName => "cost threshold for parallelism";
     protected override string DynamicValue => "50";
+    protected override string OutOfRangeValue => "40000";
     protected override (string Name, string Value)? PendingRestart => ("user connections", "500");
 
     protected override string ReadValue(string name) =>
@@ -43,6 +44,7 @@ public class PostgreSqlServerSettingsTests : ServerSettingsSharedTests
     protected override string Kind => "Parameter";
     protected override string DynamicName => "log_min_duration_statement";
     protected override string DynamicValue => "250";
+    protected override string OutOfRangeValue => "-2";
     protected override (string Name, string Value)? PendingRestart => ("max_connections", "120");
 
     // What the server will use: the value written by ALTER SYSTEM once reloaded, the setting otherwise.
@@ -83,6 +85,7 @@ public class MySqlServerSettingsTests : ServerSettingsSharedTests
     protected override string Kind => "Variable";
     protected override string DynamicName => "max_connections";
     protected override string DynamicValue => "180";
+    protected override string OutOfRangeValue => "0";
     // MySQL 5.7 has only SET GLOBAL: no persisted value, so nothing waits for a restart and a fix is lost at one.
     private bool? _persists;
     private bool Persists => _persists ??= !Scalar("SELECT VERSION()").ToString()!.StartsWith("5.", StringComparison.Ordinal);
@@ -129,6 +132,7 @@ public class MariaDbServerSettingsTests : ServerSettingsSharedTests
     protected override string Kind => "Variable";
     protected override string DynamicName => "max_connections";
     protected override string DynamicValue => "180";
+    protected override string OutOfRangeValue => "0";
     protected override (string Name, string Value)? PendingRestart => null;
     protected override string[] ReadOnlyNames => ["lower_case_table_names", "aria_used_for_temp_tables"];
 

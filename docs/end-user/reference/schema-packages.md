@@ -536,14 +536,17 @@ A setting that matches is silent. A fix that takes effect now but is lost at the
 
 **Waiting for a restart.** SQL Server reports a change as waiting when the configured value and the value in use differ after `RECONFIGURE`; PostgreSQL reports it in `pg_settings.pending_restart`; on MySQL 8.0 a read-only variable is persisted with `SET PERSIST_ONLY` and reported as waiting. MySQL 5.7 and MariaDB cannot say, and a read-only variable there cannot be fixed from a deploy.
 
-**A value the server rounds or limits.** Some servers take a change and keep a different value: MySQL rounds `innodb_buffer_pool_size` up to a whole number of buffer-pool chunks (128 MB by default), and cuts a value past a variable's limit to the limit. The setting is reported as one that cannot be fixed, naming the value the server holds -- declare that value and the next deploy matches. A change the server finishes a moment after the statement returns (MySQL 5.7 resizes the buffer pool in the background) is read again for a few seconds before it is graded.
+**A value out of range.** A value the target's version does not take -- below a setting's minimum, above its maximum, or not one of its words, by the engine's own catalog -- is not sent. The setting is reported as one that cannot be fixed, giving the reason, and the server keeps its value. Sending it would gain nothing: SQL Server and PostgreSQL refuse such a value, and MySQL and MariaDB hold the nearest number in range instead, which for `max_connections` = `0` can leave the deploy unable to open its next connection. A version newer than SchemaSmith knows is sent the value and judges it itself. [`--Validate`](validate.md#server-and-database-settings) warns of such a value before any deploy (`SS-SET-005`).
+
+**A value the server rounds or limits.** Some servers take a change and keep a different value: MySQL rounds `innodb_buffer_pool_size` up to a whole number of buffer-pool chunks (128 MB by default). The setting is reported as one that cannot be fixed, naming the value the server holds -- declare that value and the next deploy matches. A change the server finishes a moment after the statement returns (MySQL 5.7 resizes the buffer pool in the background) is read again for a few seconds before it is graded.
 
 **One line per outcome.** For example:
 
 ```
 Server setting Configuration 'max degree of parallelism': 4 -> 8
 Server setting Configuration 'user connections' set to 500; takes effect after a restart (running value 0)
-Database setting Option 'COMPATIBILITY_LEVEL' fix failed: <the engine's message>
+Server setting Configuration 'max server memory (MB)' fix failed: <the engine's message>
+Server setting Variable 'max_connections' cannot be fixed on this server: max_connections = 0: below the minimum 1 on this server's version, so it was not sent
 Server setting Variable 'innodb_buffer_pool_size' cannot be fixed on this server: the server set 268435456 instead of 200000000; declare 268435456 to match it
 Database setting ScopedConfiguration 'MAXDOP' cannot be fixed on this server: database-scoped configuration needs SQL Server 2016
 Database setting Option 'RECOVERY' is FULL, declared SIMPLE (not fixed)

@@ -21,7 +21,7 @@ public class DatabaseSettingsTests : DatabaseSettingsSharedTests
     protected override string ValueA => "OFF";
     protected override string ValueB => "ON";
     protected override string EquivalentSpellingOfA => "false";
-    protected override (string Name, string Value, string Action) Refused => ("COMPATIBILITY_LEVEL", "1", "fixFailed");
+    protected override (string Name, string Value, string Action, string Says) Refused => ("COMPATIBILITY_LEVEL", "1", "unfixable", "COMPATIBILITY_LEVEL = 1: '1' is not one of");
 
     protected override string ReadCurrent() =>
         Scalar("SELECT CASE is_auto_update_stats_async_on WHEN 1 THEN 'ON' ELSE 'OFF' END FROM sys.databases WHERE name = DB_NAME()")?.ToString();

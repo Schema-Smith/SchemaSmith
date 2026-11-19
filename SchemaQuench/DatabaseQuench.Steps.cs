@@ -352,8 +352,10 @@ public partial class DatabaseQuench
     {
         SafeProgressLog(_whatIfOnly ? "  [WhatIf] Database settings" : "  Database settings");
         // Detected here: the version fields above are only filled on some paths (SQL Server's when kindling runs).
-        var major = SettingDescriptors.MajorVersion(_product.Platform, TargetVersionDetector.Detect(command, _product.Platform).ServerComparable);
-        var step = new SettingsStep(kind => SettingDescriptors.For(_product.Platform, SettingScope.Database, kind, major));
+        var comparable = TargetVersionDetector.Detect(command, _product.Platform).ServerComparable;
+        var major = SettingDescriptors.MajorVersion(_product.Platform, comparable);
+        var step = new SettingsStep(kind => SettingDescriptors.For(_product.Platform, SettingScope.Database, kind, major), null,
+            SettingsStep.CatalogRefusal(_product.Platform, SettingScope.Database, comparable));
         var result = step.Run(command, _template.DatabaseSettings, _databaseName, _whatIfOnly, e => FolderGate.ShouldApply(command, e),
             ChangeAudit, AuditTarget, LogSetting);
         if (result.Stopped)

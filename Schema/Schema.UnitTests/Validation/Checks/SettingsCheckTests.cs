@@ -119,33 +119,26 @@ public class SettingsCheckTests
             Assert.That(findings[0].Severity, Is.EqualTo(Severity.Warning));
             Assert.That(findings[0].Location, Is.EqualTo("ServerSettings.json / Parameter 'work_mem'"));
             Assert.That(findings[0].Message, Does.Contain("work_mem = 32kB: below the minimum 64 (kB)"));
-            Assert.That(findings[0].Message, Does.EndWith("PostgreSQL refuses the value when a deploy sets it."));
         });
     }
 
-    // MySQL and MariaDB take a number out of range and hold the nearest one they allow; saying the server refuses it was wrong.
-    [TestCase(Platform.MySQL, "MySQL", "1")]
-    [TestCase(Platform.MariaDb, "MariaDB", "10")]
-    public void AnOutOfRangeVariable_SaysTheServerClampsIt(Platform platform, string engine, string minimum)
+    // MySQL took max_connections = 0 as 1 and the deploy could no longer connect; a deploy now leaves such a value unsent on
+    // every engine, which is what the warning says, whether the engine would refuse it or hold the nearest number instead.
+    [TestCase(Platform.SqlServer, "Configuration", "cost threshold for parallelism", "40000", "above the maximum 32767,")]
+    [TestCase(Platform.PostgreSQL, "Parameter", "work_mem", "32kB", "below the minimum 64 (kB),")]
+    [TestCase(Platform.MySQL, "Variable", "max_connections", "0", "below the minimum 1,")]
+    [TestCase(Platform.MariaDb, "Variable", "max_connections", "0", "below the minimum 10,")]
+    [TestCase(Platform.MariaDb, "Variable", "transaction_isolation", "SNAPSHOT", "'SNAPSHOT' is not one of")]
+    public void AnOutOfRangeValue_SaysADeployLeavesTheServersValue(Platform platform, string kind, string name, string value, string why)
     {
-        var findings = Run(Context(platform, server: File(SettingScope.Server, S("Variable", "max_connections", value: "0"))));
+        var findings = Run(Context(platform, server: File(SettingScope.Server, S(kind, name, value: value))));
 
         Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-SET-005" }));
         Assert.Multiple(() =>
         {
-            Assert.That(findings[0].Message, Does.Contain($"max_connections = 0: below the minimum {minimum},"));
-            Assert.That(findings[0].Message, Does.EndWith($"{engine} sets the nearest number it takes instead, and the deploy reports that it cannot be fixed."));
+            Assert.That(findings[0].Message, Does.Contain($"{name} = {value}: {why}"));
+            Assert.That(findings[0].Message, Does.EndWith("A deploy does not send it: it reports that the setting cannot be fixed, and the server keeps its value."));
         });
-    }
-
-    // A word it does not take, MariaDB does refuse.
-    [Test]
-    public void AVariableWordNotAmongTheValues_SaysTheServerRefusesIt()
-    {
-        var findings = Run(Context(Platform.MariaDb, server: File(SettingScope.Server, S("Variable", "transaction_isolation", value: "SNAPSHOT"))));
-
-        Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-SET-005" }));
-        Assert.That(findings[0].Message, Does.EndWith("MariaDB refuses the value when a deploy sets it."));
     }
 
     [Test]

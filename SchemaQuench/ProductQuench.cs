@@ -1359,8 +1359,10 @@ public class ProductQuench
             using var command = GetCommand(server);
             try
             {
-                var major = SettingDescriptors.MajorVersion(_product.Platform, TargetVersionDetector.Detect(command, _product.Platform).ServerComparable);
-                var step = new SettingsStep(kind => SettingDescriptors.For(_product.Platform, SettingScope.Server, kind, major));
+                var comparable = TargetVersionDetector.Detect(command, _product.Platform).ServerComparable;
+                var major = SettingDescriptors.MajorVersion(_product.Platform, comparable);
+                var step = new SettingsStep(kind => SettingDescriptors.For(_product.Platform, SettingScope.Server, kind, major), null,
+                    SettingsStep.CatalogRefusal(_product.Platform, SettingScope.Server, comparable));
                 var result = step.Run(command, _product.ServerSettings, null, IsWhatIfOnly, e => FolderGate.ShouldApply(command, e), _changeAudit,
                     new ChangeTarget(server, null), (level, message) => LogServerSetting(level, $"  {message}"));
                 if (result.Stopped) stop ??= $"{server}: {result.StopMessage}";
