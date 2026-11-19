@@ -181,15 +181,16 @@ schemaquench --Validate --ConfigFile:dba.settings.json
 ```
 
 ```
-WARN [SS-SET-005] ServerSettings.json / Configuration 'cost threshold for parallelism': cost threshold for parallelism = 50000: above the maximum 32767, on every SQL Server version SchemaSmith supports. SQL Server refuses the value when a deploy sets it.
+WARN [SS-SET-005] ServerSettings.json / Configuration 'cost threshold for parallelism': cost threshold for parallelism = 50000: above the maximum 32767, on every SQL Server version SchemaSmith supports. A deploy does not send it: it reports that the setting cannot be fixed, and the server keeps its value.
 0 error(s), 1 warning(s)
 ```
 
 `--Validate` reads the package, not the server. It knows each engine's limits for the settings it catalogs, on every
 version SchemaSmith supports, so the extra zero shows up in review instead of in a deploy. PostgreSQL reports
-`below the minimum 64 (kB)`, MySQL and MariaDB `above the maximum 100000`. MySQL and MariaDB don't refuse a number out
-of range: they set the nearest one they take, and the deploy reports the setting as one it cannot fix, every time,
-until the package declares a value the server takes. It's a warning, so the exit code stays 0. Put the value back:
+`below the minimum 64 (kB)`, MySQL and MariaDB `above the maximum 100000`. If the value reaches a deploy anyway, the
+deploy checks it against the server's own version and never sends it: the log says
+`cannot be fixed on this server: ... so it was not sent`, and the server keeps the value it had. It's a warning, so
+the exit code stays 0. Put the value back:
 
 <!-- walk[sqlserver]: python -I "$WALK_TOOLS/jedit.py" sqlserver/Package/ServerSettings.json set "Settings[Name=cost threshold for parallelism].Value" '"50"' -->
 <!-- walk[postgres]: python -I "$WALK_TOOLS/jedit.py" postgres/Package/ServerSettings.json set "Settings[Name=work_mem].Value" '"16MB"' -->
