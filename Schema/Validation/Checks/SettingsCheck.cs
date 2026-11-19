@@ -42,6 +42,15 @@ public sealed class SettingsCheck : ISchemaCheck
         }
     }
 
+    // MySQL and MariaDB refuse a word a variable does not take, but hold the nearest number in range in place of one outside it.
+    private static string WhatTheServerDoes(Platform platform, SettingScope scope, Setting s)
+    {
+        var words = SettingCatalog.Find(platform, scope, s.Kind, s.Name).Domains.Any(d => d.Values is { Count: > 0 });
+        return platform.GetBasePlatform() == Platform.MySQL && !words
+            ? $"{platform.ToDisplayName()} sets the nearest number it takes instead, and the deploy reports that it cannot be fixed."
+            : $"{platform.ToDisplayName()} refuses the value when a deploy sets it.";
+    }
+
     private static IEnumerable<Finding> Check(Platform platform, SettingsFile file, string prefix)
     {
         if (file == null) yield break;
@@ -67,7 +76,7 @@ public sealed class SettingsCheck : ISchemaCheck
             // A warning, not an error: the catalog stops at the versions it was captured from, and a later one may take the value.
             if (SettingCatalog.Check(platform, file.Scope, s.Kind, s.Name, s.Value) is { } reason)
                 yield return new Finding(Severity.Warning, OutOfRangeCode, Category, $"{where} / {s.Display}",
-                    $"{reason}, on every {platform.ToDisplayName()} version SchemaSmith supports. A server refuses the value when a deploy sets it.");
+                    $"{reason}, on every {platform.ToDisplayName()} version SchemaSmith supports. {WhatTheServerDoes(platform, file.Scope, s)}");
         }
 
         var duplicates = file.Settings.Where(s => !string.IsNullOrWhiteSpace(s.Name))
