@@ -43,6 +43,8 @@ public sealed class SqlServerScopedConfigurationDescriptor(int serverMajorVersio
     public string RenderScript(string name, string value, string database)
     {
         var v = SettingSql.RequireToken(value, $"ScopedConfiguration '{name}'");
+        // The catalog publishes no domain for these yet; asking anyway keeps rendering in step with --Validate when it does.
+        SettingCatalog.RefuseOutOfRange(Platform.SqlServer, SettingScope.Database, Kind, name, value);
         var accepted = v switch { "ON" => "N'ON', N'1'", "OFF" => "N'OFF', N'0'", _ => SettingSql.NLiteral(v) };
         var keyword = OptionKeyword(name);
         return $"IF NOT EXISTS (SELECT 1 FROM sys.database_scoped_configurations WHERE UPPER(name) = {SettingSql.NLiteral(keyword)} AND CAST(value AS NVARCHAR(4000)) IN ({accepted}))\r\n" +
@@ -137,7 +139,7 @@ public sealed class PostgreSqlDatabaseParameterDescriptor : ISettingDescriptor
 }
 
 /// <summary>MySQL / MariaDB <c>Option</c>: a database's default character set and collation.</summary>
-public sealed class MySqlOptionDescriptor : ISettingDescriptor
+public sealed class MySqlOptionDescriptor(Platform platform = Platform.MySQL) : ISettingDescriptor
 {
     public string Kind => SettingKinds.Option;
     public SettingScope Scope => SettingScope.Database;
@@ -181,8 +183,12 @@ public sealed class MySqlOptionDescriptor : ISettingDescriptor
         SettingSql.Execute(cmd, $"ALTER DATABASE {SettingSql.BacktickQuote(database)} {Keyword(name)} = {SettingSql.MySqlLiteral(value)}");
 
     // Without a name ALTER DATABASE changes the default database, which is the one a template's Setup script runs in.
-    public string RenderScript(string name, string value, string database) =>
-        $"ALTER DATABASE {Keyword(name)} = {SettingSql.MySqlLiteral(value)};\r\n";
+    public string RenderScript(string name, string value, string database)
+    {
+        var keyword = Keyword(name);
+        SettingCatalog.RefuseOutOfRange(platform, SettingScope.Database, Kind, name, value);
+        return $"ALTER DATABASE {keyword} = {SettingSql.MySqlLiteral(value)};\r\n";
+    }
 
     // Captured when it differs from the server's default for a new database.
     public IEnumerable<CapturedSetting> Enumerate(IDbCommand cmd, string database)
@@ -212,7 +218,7 @@ public static class SettingDescriptors
             (Platform.SqlServer, SettingScope.Database, "option") => new SqlServerOptionDescriptor(),
             (Platform.SqlServer, SettingScope.Database, "scopedconfiguration") => new SqlServerScopedConfigurationDescriptor(serverMajorVersion),
             (Platform.PostgreSQL, SettingScope.Database, "parameter") => new PostgreSqlDatabaseParameterDescriptor(),
-            (Platform.MySQL, SettingScope.Database, "option") => new MySqlOptionDescriptor(),
+            (Platform.MySQL, SettingScope.Database, "option") => new MySqlOptionDescriptor(platform),
             (Platform.SqlServer, SettingScope.Server, "configuration") => new SqlServerConfigurationDescriptor(serverMajorVersion),
             (Platform.SqlServer, SettingScope.Server, "traceflag") => new SqlServerTraceFlagDescriptor(),
             (Platform.PostgreSQL, SettingScope.Server, "parameter") => new PostgreSqlServerParameterDescriptor(),

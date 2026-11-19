@@ -158,6 +158,11 @@ def capture_mysql(engine, version):
         time.sleep(5)
         charsets = [r[0] for r in rows(mysql_query(c, client, "SELECT CHARACTER_SET_NAME FROM information_schema.CHARACTER_SETS ORDER BY 1;").stdout)]
         collations = [r[0] for r in rows(mysql_query(c, client, "SELECT COLLATION_NAME FROM information_schema.COLLATIONS ORDER BY 1;").stdout)]
+        # MariaDB 10.10+ lists a collation shared by several character sets once, by its short name (uca1400_ai_ci); the
+        # name a database declares and reports carries the set (utf8mb4_uca1400_ai_ci). Older versions have no such column.
+        full = mysql_query(c, client, "SELECT FULL_COLLATION_NAME FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY;", check=False)
+        if engine == "mariadb" and full.returncode == 0:
+            collations = sorted(set(collations) | {r[0] for r in rows(full.stdout)})
         exact = rows(mysql_query(c, client, "SELECT VERSION();").stdout)[0][0]
         server = {}
         if engine == "mariadb":

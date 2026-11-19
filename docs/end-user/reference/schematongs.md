@@ -379,7 +379,7 @@ SchemaTongs can capture how a reference server is configured, so a package bring
 
 **Three output forms.** `Json` writes the settings files. `Script` writes one compare-then-set script per setting instead -- into a `ServerSettings` folder registered as a product `Before` folder, or a `DatabaseSettings` folder registered as the template's `Setup` folder -- for a team that would rather review SQL. `Both` writes the JSON, which deploys, and the scripts into `ServerSettingsScripts` / `DatabaseSettingsScripts`, which no slot runs, as a copy to read; nothing is applied twice.
 
-A PostgreSQL, MySQL or MariaDB value that no supported version of the engine takes -- outside the setting's range, or not one of its words, by the engine's own catalog -- is not scripted: the extraction warns `<setting> is not scripted: <reason>` and goes on, rather than writing a script that would fail on every deploy.
+A value that no supported version of the engine takes -- outside the setting's range, or not one of its words, by the engine's own catalog -- is not scripted: the extraction warns `<setting> is not scripted: <reason>` and goes on, rather than writing a script that every deploy would run against a server that refuses the value (MySQL and MariaDB hold the nearest number in range instead, with a warning). `--Validate` warns of the same values in a settings file (`SS-SET-005`).
 
 ### Server objects (SQL Server)
 

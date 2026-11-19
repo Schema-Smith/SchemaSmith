@@ -60,6 +60,7 @@ public sealed class SqlServerConfigurationDescriptor(int serverMajorVersion = 0)
     public string RenderScript(string name, string value, string database)
     {
         var number = Number(name, value);
+        SettingCatalog.RefuseOutOfRange(Platform.SqlServer, SettingScope.Server, Kind, name, value);
         var n = SettingSql.NLiteral(name);
         return $"IF EXISTS (SELECT 1 FROM sys.configurations WHERE name = {n} AND CAST(value AS BIGINT) <> {number})\r\n" +
                "BEGIN\r\n" +

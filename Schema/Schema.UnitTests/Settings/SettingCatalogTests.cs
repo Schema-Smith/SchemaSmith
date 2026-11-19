@@ -1,5 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
+using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
 using Schema.Domain.Settings;
@@ -100,5 +102,64 @@ public class SettingCatalogTests
                 Throws.TypeOf<SettingValueException>().With.Message.Contains("below the minimum"));
             Assert.That(new PostgreSqlServerParameterDescriptor().RenderScript("max_connections", "200", null), Does.Contain("ALTER SYSTEM"));
         });
+    }
+
+    // Every kind the catalog has a range or words for refuses as --Validate warns (SS-SET-005); SQL Server's and the MySQL
+    // family's database options did not.
+    [Test]
+    public void RenderScript_RefusesAnOutOfRangeSqlServerOrDatabaseOptionValue()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => new SqlServerConfigurationDescriptor().RenderScript("cost threshold for parallelism", "40000", null),
+                Throws.TypeOf<SettingValueException>().With.Message.Contains("above the maximum 32767"));
+            Assert.That(() => new SqlServerOptionDescriptor().RenderScript("RECOVERY", "PARTIAL", "db"),
+                Throws.TypeOf<SettingValueException>().With.Message.Contains("'PARTIAL' is not one of"));
+            Assert.That(() => new MySqlOptionDescriptor().RenderScript("CHARACTER SET", "klingon", "db"),
+                Throws.TypeOf<SettingValueException>().With.Message.Contains("'klingon' is not one of"));
+            Assert.That(new SqlServerConfigurationDescriptor().RenderScript("cost threshold for parallelism", "50", null), Does.Contain("sp_configure"));
+            Assert.That(new SqlServerOptionDescriptor().RenderScript("RECOVERY", "SIMPLE", "db"), Does.Contain("SET RECOVERY SIMPLE"));
+            Assert.That(new MySqlOptionDescriptor().RenderScript("CHARACTER SET", "utf8mb4", "db"), Does.Contain("utf8mb4"));
+        });
+    }
+
+    // --Validate warns (SS-SET-005) on exactly what Check refuses; a kind whose rendering skipped the catalog wrote a script
+    // that --Validate would have warned about. Every catalogued setting, with a word or number outside what it takes.
+    [TestCase(Platform.SqlServer)]
+    [TestCase(Platform.PostgreSQL)]
+    [TestCase(Platform.MySQL)]
+    [TestCase(Platform.MariaDb)]
+    public void RenderScript_RefusesEveryValueCheckRefuses(Platform platform)
+    {
+        var tried = 0;
+        foreach (var scope in new[] { SettingScope.Server, SettingScope.Database })
+        foreach (var kind in SettingKinds.For(platform, scope))
+        foreach (var entry in SettingCatalog.Settings(platform, scope, kind))
+        {
+            var value = OutsideEveryDomain(entry);
+            if (value == null || SettingCatalog.Check(platform, scope, kind, entry.Name, value) is not { } reason) continue;
+            tried++;
+            var descriptor = SettingDescriptors.For(platform, scope, kind, 0);
+            // Refused for the catalog's reason or an earlier one of the descriptor's own (a SQL Server option's -1 is no keyword).
+            Assert.That(() => descriptor.RenderScript(entry.Name, value, "db"), Throws.InstanceOf<SettingValueException>(),
+                $"{platform} {scope} {kind} '{entry.Name}' = {value}: {reason}");
+        }
+        Assert.That(tried, Is.GreaterThan(0), $"no {platform} setting was tried");
+    }
+
+    private static string OutsideEveryDomain(SettingCatalogEntry entry)
+    {
+        if (entry.Domains.All(d => d.Values is { Count: > 0 })) return "no_such_word";
+        var mins = entry.Domains.Select(d => decimal.TryParse(d.Min, NumberStyles.Float, CultureInfo.InvariantCulture, out var m) ? m : (decimal?)null).ToList();
+        return mins.All(m => m is > int.MinValue) ? (mins.Min()!.Value - 1).ToString(CultureInfo.InvariantCulture) : null;
+    }
+
+    // A MariaDB collation MySQL does not have is checked against MariaDB's catalog, not MySQL's.
+    [Test]
+    public void RenderScript_ChecksAMariaDbOptionAgainstMariaDb()
+    {
+        var mariaDb = SettingDescriptors.For(Platform.MariaDb, SettingScope.Database, "Option", 11);
+
+        Assert.That(mariaDb.RenderScript("COLLATE", "utf8mb4_uca1400_ai_ci", "db"), Does.Contain("utf8mb4_uca1400_ai_ci"));
     }
 }

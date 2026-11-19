@@ -170,6 +170,13 @@ public class SettingsCheckTests
         Assert.That(Run(Context(Platform.PostgreSQL, server: File(SettingScope.Server, S("Parameter", name, value: value)))), Is.Empty);
     }
 
+    // MariaDB 11.4+ reports a shared collation by its full name; the catalog once listed only the short one.
+    [Test]
+    public void AMariaDbFullCollationName_HasNoFinding()
+    {
+        Assert.That(Run(Context(Platform.MariaDb, database: File(SettingScope.Database, S("Option", "COLLATE", value: "utf8mb4_uca1400_ai_ci")))), Is.Empty);
+    }
+
     [Test]
     public void IsRegistered()
     {

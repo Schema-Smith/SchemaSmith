@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Schema.Domain;
 using Schema.Domain.Settings;
 
 namespace Schema.Settings;
@@ -99,6 +100,7 @@ public sealed class SqlServerOptionDescriptor : ISettingDescriptor
     public string RenderScript(string name, string value, string database)
     {
         var clause = Clause(name, value);
+        SettingCatalog.RefuseOutOfRange(Platform.SqlServer, SettingScope.Database, Kind, name, value);
         var column = Options[name].Column;
         var accepted = string.Join(", ", Spellings(value).Select(SettingSql.NLiteral));
         return $"IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = DB_NAME() AND CAST({column} AS NVARCHAR(128)) IN ({accepted}))\r\n" +
