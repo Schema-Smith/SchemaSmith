@@ -338,17 +338,32 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
     public void ARecordClearedWhileAnotherDeployWaitsToActOnIt_IsNotRestoredByThatDeploy()
     {
         using var r = Seeded();
-        r.Exec($@"CREATE TABLE ""{r.Other}"".""C"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL);
-                  INSERT INTO ""SchemaSmith"".""RebuildSetAsideForeignKeys"" (""ChildSchema"", ""ChildTable"", ""KeyName"", ""ParentSchema"", ""ParentTable"", ""Definition"", ""WasTrusted"", ""Declared"")
-                  VALUES ('{r.Other}', 'C', 'fk_cleared', '{r.Schema}', 'Parent', 'FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"")', TRUE, FALSE);");
+        r.Exec($@"CREATE TABLE ""{r.Other}"".""C"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL);");
         var deployPid = r.Scalar("SELECT pg_backend_pid()");
 
         using var holder = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
         holder.Open();
         holder.ChangeDatabase(_mainDb);
         using var holderCmd = holder.CreateCommand();
-        holderCmd.CommandText = $@"BEGIN; LOCK TABLE ""{r.Other}"".""C"" IN ACCESS EXCLUSIVE MODE;
-            DELETE FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}' AND ""KeyName"" = 'fk_cleared';";
+        // Other fixtures deploy into this database alongside this one, and any deploy restores any record, so one can take
+        // the record before this session clears it. Clearing it first (holding its row) before locking the table cannot
+        // deadlock with such a deploy; one that got there first leaves nothing to clear, and the setup goes again.
+        var cleared = 0;
+        for (var attempt = 0; attempt < 5 && cleared == 0; attempt++)
+        {
+            r.Exec($@"ALTER TABLE ""{r.Other}"".""C"" DROP CONSTRAINT IF EXISTS fk_cleared;
+                      INSERT INTO ""SchemaSmith"".""RebuildSetAsideForeignKeys"" (""ChildSchema"", ""ChildTable"", ""KeyName"", ""ParentSchema"", ""ParentTable"", ""Definition"", ""WasTrusted"", ""Declared"")
+                      VALUES ('{r.Other}', 'C', 'fk_cleared', '{r.Schema}', 'Parent', 'FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"")', TRUE, FALSE);");
+            holderCmd.CommandText = "BEGIN";
+            holderCmd.ExecuteNonQuery();
+            holderCmd.CommandText = $@"DELETE FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}' AND ""KeyName"" = 'fk_cleared'";
+            cleared = holderCmd.ExecuteNonQuery();
+            if (cleared != 0) continue;
+            holderCmd.CommandText = "ROLLBACK";
+            holderCmd.ExecuteNonQuery();
+        }
+        Assert.That(cleared, Is.EqualTo(1), "setup: this session clears the record (other deploys kept restoring it first)");
+        holderCmd.CommandText = $@"LOCK TABLE ""{r.Other}"".""C"" IN ACCESS EXCLUSIVE MODE";
         holderCmd.ExecuteNonQuery();
 
         var deploy = System.Threading.Tasks.Task.Run(() => RunTableQuenchProc(r.Conn.CreateCommand(), $$"""
