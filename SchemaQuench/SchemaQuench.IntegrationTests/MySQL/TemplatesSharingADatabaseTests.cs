@@ -14,6 +14,7 @@ public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTes
     protected override string AdminDatabase => "information_schema";
     protected override string DatabaseColumn => "table_schema";
     protected override string IdentificationScript => "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = '{{ShareDB}}'";
+    protected override string CurrentDatabaseScript => "SELECT DATABASE()";
     protected override string TableFileName(string table) => $"{table}.json";
     protected override string TableJson(string table) => MySqlFamilyTable(table);
     protected override string Qualified(string table) => $"`{table}`";

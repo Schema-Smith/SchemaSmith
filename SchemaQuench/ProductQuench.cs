@@ -621,6 +621,10 @@ public class ProductQuench
         // prepush-allow: generic-catch -- any failure to connect is reported with the server it was for
         catch (Exception e)
         {
+            // SqlClient replays a failed login to every open on that pool for up to a minute, so a database an earlier
+            // template creates could not be reached by a later one that had looked for it before it existed.
+            if (connection is Microsoft.Data.SqlClient.SqlConnection sqlConnection)
+                Microsoft.Data.SqlClient.SqlConnection.ClearPool(sqlConnection);
             connection.Dispose();
             throw new RunFailedException(ConnectFailure(_product.Platform, server, target, _config[SettingsKeys.Target.User], e.Message), e);
         }
@@ -1040,8 +1044,11 @@ public class ProductQuench
             QuenchProductScripts(_product.BeforeFolders, "Before Product", true);
             MapTemplateDatabases(templates);
 
+            var first = true;
             foreach (var template in templatesInScope)
             {
+                if (!first) MapUnmappedTemplatesAgain();
+                first = false;
                 // A template is not checkpointed: each of its databases resumes from its own checkpoint.
                 QuenchTemplate(template, suppressKindling);
                 if (_updateFailed && ShouldAbortOnFailure(template))
@@ -1053,6 +1060,7 @@ public class ProductQuench
                     break;
                 }
             }
+            WarnOfTemplatesNeverMapped();
 
             // ContinueOnDatabaseFailure keeps the other templates deploying; it does not make a failed deploy complete.
             // After Product scripts finish a product whose templates are all in place, and the version stamp tells
@@ -1742,6 +1750,7 @@ public class ProductQuench
     private readonly Dictionary<string, List<(string Template, string Schema)>> _templatesByDatabase = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Template> _templatesByName = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unmappedTemplates = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _keptForUnmapped = new(StringComparer.Ordinal);
     private bool _quietEnumeration;
 
     private ILog EnumerationProgress => _quietEnumeration ? SilentLog.Instance : _progressLog;
@@ -1754,27 +1763,50 @@ public class ProductQuench
         _templatesByDatabase.Clear();
         _templatesByName.Clear();
         _unmappedTemplates.Clear();
+        _keptForUnmapped.Clear();
         var withTables = templates.Where(t => t.Tables.Count > 0 && !string.IsNullOrWhiteSpace(t.DatabaseIdentificationScript)).ToList();
         if (withTables.Count < 2) return;
 
+        foreach (var template in withTables)
+        {
+            _templatesByName[template.Name] = template;
+            MapTemplate(template);
+        }
+    }
+
+    // A template's databases may be named in a database, or in data, that an earlier template creates in this deploy, so
+    // one that could not be listed before is listed again once another template has deployed.
+    internal void MapUnmappedTemplatesAgain()
+    {
+        foreach (var name in _unmappedTemplates.ToList())
+            MapTemplate(_templatesByName[name]);
+    }
+
+    // Said only of a template whose tables were kept for it and whose databases could still not be listed at the end.
+    internal void WarnOfTemplatesNeverMapped()
+    {
+        foreach (var name in _unmappedTemplates.Where(_keptForUnmapped.Contains))
+            _progressLog.Warn($"Template {name}: its databases could not be listed, so the other templates kept its tables in every database they deployed to.");
+    }
+
+    private void MapTemplate(Template template)
+    {
+        foreach (var here in _templatesByDatabase.Values) here.RemoveAll(e => e.Template == template.Name);
         var updateFailed = _updateFailed;
         _quietEnumeration = true;
         try
         {
-            foreach (var template in withTables)
+            // Enumeration reports a database it could not identify, or schemas it could not discover, through
+            // _updateFailed rather than by throwing.
+            _updateFailed = false;
+            var units = EnumerateWorkUnitsForTemplate(template, previewOnly: true);
+            if (_updateFailed) _unmappedTemplates.Add(template.Name);
+            else _unmappedTemplates.Remove(template.Name);
+            foreach (var unit in units)
             {
-                _templatesByName[template.Name] = template;
-                // Enumeration reports a database it could not identify, or schemas it could not discover, through
-                // _updateFailed rather than by throwing.
-                _updateFailed = false;
-                var units = EnumerateWorkUnitsForTemplate(template, previewOnly: true);
-                if (_updateFailed) _unmappedTemplates.Add(template.Name);
-                foreach (var unit in units)
-                {
-                    var key = DatabaseKey(unit.Server, unit.DatabaseName);
-                    if (!_templatesByDatabase.TryGetValue(key, out var here)) _templatesByDatabase[key] = here = [];
-                    here.Add((template.Name, unit.SchemaName ?? ""));
-                }
+                var key = DatabaseKey(unit.Server, unit.DatabaseName);
+                if (!_templatesByDatabase.TryGetValue(key, out var here)) _templatesByDatabase[key] = here = [];
+                here.Add((template.Name, unit.SchemaName ?? ""));
             }
         }
         finally
@@ -1782,9 +1814,6 @@ public class ProductQuench
             _quietEnumeration = false;
             _updateFailed = updateFailed;
         }
-
-        foreach (var name in _unmappedTemplates)
-            _progressLog.Warn($"Template {name}: its databases could not be listed before the deploy, so its tables are kept in every database the other templates deploy to.");
     }
 
     internal IReadOnlyList<(string Schema, string Name)> TablesDeclaredElsewhere(Template template, WorkUnit unit)
@@ -1805,7 +1834,10 @@ public class ProductQuench
             foreach (var (name, schema) in here.Where(e => e.Template != template.Name).Distinct())
                 Add(_templatesByName[name], schema, skipIterationTables: false);
         foreach (var name in _unmappedTemplates.Where(n => n != template.Name))
+        {
+            _keptForUnmapped.Add(name);
             Add(_templatesByName[name], "", skipIterationTables: true);
+        }
         return declared.Distinct().ToList();
     }
 

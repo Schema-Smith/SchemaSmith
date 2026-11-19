@@ -14,6 +14,7 @@ public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTes
     protected override string AdminDatabase => "postgres";
     protected override string DatabaseColumn => "table_catalog";
     protected override string IdentificationScript => "SELECT datname FROM pg_database WHERE datname = '{{ShareDB}}'";
+    protected override string CurrentDatabaseScript => "SELECT current_database()";
     protected override string TableFileName(string table) => $"public.{table}.json";
     protected override string TableJson(string table) => $$"""
         { "Schema": "public", "Name": "{{table}}",

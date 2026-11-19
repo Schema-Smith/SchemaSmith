@@ -26,6 +26,8 @@ public class TablesDeclaredElsewhereTests
 
     private static WorkUnit Unit(string template, string db, string schema = "") => new("primary", db, template, schema);
 
+    private static log4net.ILog _progress;
+
     private static void WithProbe(System.Action<Probe> body)
     {
         var package = Path.Join(Path.GetTempPath(), "TablesDeclaredElsewhere");
@@ -40,7 +42,8 @@ public class TablesDeclaredElsewhereTests
         FactoryContainer.Register(file);
         FactoryContainer.Register(directory);
         FactoryContainer.Register(Substitute.For<IEnvironment>());
-        LogFactory.Register("ProgressLog", Substitute.For<log4net.ILog>());
+        _progress = Substitute.For<log4net.ILog>();
+        LogFactory.Register("ProgressLog", _progress);
         LogFactory.Register("ErrorLog", Substitute.For<log4net.ILog>());
         try { body(new Probe()); }
         finally
@@ -110,6 +113,68 @@ public class TablesDeclaredElsewhereTests
             probe.MapTemplateDatabases([main, broken]);
 
             Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { ("[dbo]", "[p_b]") }));
+        });
+    }
+
+    // Course 7: Tenant reads its databases from a registry database that Registry creates earlier in the same deploy.
+    [Test]
+    public void ATemplateListedOnceAnEarlierTemplateHasDeployed_IsJudgedByItsDatabases_AndNotWarnedOf()
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[dbo]", "[p_a]"));
+            var tenant = Template("Tenant", ("[dbo]", "[p_b]"));
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Units["Tenant"] = [Unit("Tenant", "E")];
+            probe.Failing.Add("Tenant");
+            probe.MapTemplateDatabases([main, tenant]);
+            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { ("[dbo]", "[p_b]") }),
+                "until Tenant can be listed its tables are kept");
+
+            probe.Failing.Remove("Tenant");
+            probe.MapUnmappedTemplatesAgain();
+            probe.WarnOfTemplatesNeverMapped();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.Empty, "Tenant deploys to E, not D");
+                Assert.That(probe.TablesDeclaredElsewhere(tenant, Unit("Tenant", "E")), Is.Empty);
+                _progress.DidNotReceiveWithAnyArgs().Warn(default);
+            });
+        });
+    }
+
+    [Test]
+    public void ATemplateNeverListed_WhoseTablesWereKept_IsWarnedOfOnce()
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[dbo]", "[p_a]"));
+            var broken = Template("Broken", ("[dbo]", "[p_b]"));
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Failing.Add("Broken");
+            probe.MapTemplateDatabases([main, broken]);
+            probe.TablesDeclaredElsewhere(main, Unit("Main", "D"));
+            probe.MapUnmappedTemplatesAgain();
+            probe.WarnOfTemplatesNeverMapped();
+
+            _progress.Received(1).Warn(Arg.Is<object>(m => m.ToString() ==
+                "Template Broken: its databases could not be listed, so the other templates kept its tables in every database they deployed to."));
+        });
+    }
+
+    [Test]
+    public void ATemplateNeverListed_WhoseTablesNoDeployNeeded_IsNotWarnedOf()
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[dbo]", "[p_a]"));
+            var broken = Template("Broken", ("[dbo]", "[p_b]"));
+            probe.Failing.Add("Broken");
+            probe.MapTemplateDatabases([main, broken]);
+            probe.WarnOfTemplatesNeverMapped();
+
+            _progress.DidNotReceiveWithAnyArgs().Warn(default);
         });
     }
 

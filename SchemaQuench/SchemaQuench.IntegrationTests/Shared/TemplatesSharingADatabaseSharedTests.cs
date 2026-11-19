@@ -41,6 +41,9 @@ public abstract class TemplatesSharingADatabaseSharedTests
     [SetUp]
     public void CreateDatabase()
     {
+        // NUnit runs every test of a fixture on one instance.
+        _identification.Clear();
+        _createdBy = null;
         Db = $"shareddb_{Guid.NewGuid():N}"[..20];
         _root = Path.Join(Path.GetTempPath(), $"SharedDb_{Guid.NewGuid():N}");
         Exec(AdminDatabase, CreateDatabaseSql(Db));
@@ -101,26 +104,70 @@ public abstract class TemplatesSharingADatabaseSharedTests
         Assert.That(Rows("p_b"), Is.EqualTo(1), "a run that deploys only Main must not drop Tenant's table");
     }
 
+    // Course 7's registry layout: Main creates the database, and Tenant reads its databases from it. Before Tenant could be
+    // listed again after Main deployed, a SQL Server deploy failed to reach the database Main had just created, and every
+    // engine warned that Tenant's databases could not be listed.
+    [Test]
+    public void ATemplateIdentifiedFromADatabaseAnEarlierTemplateCreates_Deploys_WithoutAWarning()
+    {
+        foreach (var sql in DropDatabaseSql(Db).Split(";\n")) Exec(AdminDatabase, sql);
+        _identification["Tenant"] = (CurrentDatabaseScript, Db);
+        _createdBy = ("Main", Db);
+
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_b"]));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(TableExists("p_a"), Is.True, "Main created the database and deployed to it");
+            Assert.That(TableExists("p_b"), Is.True, "Tenant found the database Main created and deployed to it");
+            _progressLog.DidNotReceive().Warn(Arg.Is<object>(m => m.ToString()!.Contains("could not be listed")));
+        });
+    }
+
+    // SqlClient replayed the failed open to the next one for up to a minute, so a template could not reach a database
+    // another template had created a moment after it had been looked for.
+    [Test]
+    public void ADatabaseLookedForBeforeItExisted_IsReachedOnceItIsCreated()
+    {
+        foreach (var sql in DropDatabaseSql(Db).Split(";\n")) Exec(AdminDatabase, sql);
+        _identification["Tenant"] = (CurrentDatabaseScript, Db);
+        var package = WritePackage("v1", ("Tenant", ["p_b"]));
+
+        lock (FactoryContainer.SharedLockObject)
+        {
+            FactoryContainer.Register(_environment);
+            LogFactory.Register("ErrorLog", _errorLog);
+            LogFactory.Register("ProgressLog", _progressLog);
+            var config = FactoryContainer.Resolve<IConfigurationRoot>();
+            TemplateTargetsTestSupport.ClearTargetFilters(config);
+            TemplateTargetsTestSupport.ClearTemplateTargets(config);
+            config["SchemaPackagePath"] = package;
+            try
+            {
+                Assert.That(new ProductQuench().RunPreFlight(previewTargets: true), Is.False, "the database does not exist yet");
+                Exec(AdminDatabase, CreateDatabaseSql(Db));
+                var again = new ProductQuench();
+                Assert.That(again.RunPreFlight(previewTargets: true), Is.True, "the database exists now");
+            }
+            finally
+            {
+                config["SchemaPackagePath"] = string.Empty;
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+            }
+        }
+    }
+
+    protected abstract string CurrentDatabaseScript { get; }
+
+    private readonly System.Collections.Generic.Dictionary<string, (string Script, string Database)> _identification = new();
+    private (string Template, string Database)? _createdBy;
+
     protected void Deploy(string version, params (string Template, string[] Tables)[] layout) => Deploy(version, [], layout);
 
     protected void Deploy(string version, string[] templates, params (string Template, string[] Tables)[] layout)
     {
-        var package = Path.Join(_root, version);
-        if (Directory.Exists(package)) Directory.Delete(package, true);
-        foreach (var (template, tables) in layout)
-        {
-            var folder = Path.Join(package, "Templates", template, "Tables");
-            Directory.CreateDirectory(folder);
-            File.WriteAllText(Path.Join(package, "Templates", template, "Template.json"),
-                $$"""{ "Name": "{{template}}", "DatabaseIdentificationScript": "{{IdentificationScript}}", "ScriptFolders": [] }""");
-            foreach (var table in tables) File.WriteAllText(Path.Join(folder, TableFileName(table)), TableJson(table));
-        }
-        File.WriteAllText(Path.Join(package, "Product.json"),
-            $$"""
-            { "Name": "{{ProductName}}", "Platform": "{{ProductPlatform}}", "ValidationScript": "SELECT 1",
-              "TemplateOrder": [{{string.Join(", ", layout.Select(l => $"\"{l.Template}\""))}}], "ScriptFolders": [],
-              "ScriptTokens": { "ShareDB": "{{Db}}" } }
-            """);
+        var package = WritePackage(version, layout);
 
         lock (FactoryContainer.SharedLockObject)
         {
@@ -133,7 +180,13 @@ public abstract class TemplatesSharingADatabaseSharedTests
             Schema.Checkpointing.FileCheckpointManager.GetFromFactory().DeleteCheckpoints(ProductName);
             var config = FactoryContainer.Resolve<IConfigurationRoot>();
             TemplateTargetsTestSupport.ClearTargetFilters(config);
+            TemplateTargetsTestSupport.ClearTemplateTargets(config);
             for (var i = 0; i < templates.Length; i++) config[$"Target:Templates:{i}"] = templates[i];
+            if (_createdBy is var (creator, database))
+            {
+                config[$"Target:TemplateTargets:{creator}:Databases:0"] = database;
+                config[$"Target:TemplateTargets:{creator}:CreateIfMissing"] = "true";
+            }
             config["SchemaPackagePath"] = package;
             try
             {
@@ -143,11 +196,36 @@ public abstract class TemplatesSharingADatabaseSharedTests
             finally
             {
                 TemplateTargetsTestSupport.ClearTargetFilters(config);
+                TemplateTargetsTestSupport.ClearTemplateTargets(config);
                 config["SchemaPackagePath"] = string.Empty;
                 LogFactory.Clear();
                 FactoryContainer.Unregister<IEnvironment>();
             }
         }
+    }
+
+    private string WritePackage(string version, params (string Template, string[] Tables)[] layout)
+    {
+        var package = Path.Join(_root, version);
+        if (Directory.Exists(package)) Directory.Delete(package, true);
+        foreach (var (template, tables) in layout)
+        {
+            var folder = Path.Join(package, "Templates", template, "Tables");
+            Directory.CreateDirectory(folder);
+            var identification = _identification.TryGetValue(template, out var own)
+                ? $$"""{{own.Script}}", "IdentificationDatabase": "{{own.Database}}"""
+                : IdentificationScript;
+            File.WriteAllText(Path.Join(package, "Templates", template, "Template.json"),
+                $$"""{ "Name": "{{template}}", "DatabaseIdentificationScript": "{{identification}}", "ScriptFolders": [] }""");
+            foreach (var table in tables) File.WriteAllText(Path.Join(folder, TableFileName(table)), TableJson(table));
+        }
+        File.WriteAllText(Path.Join(package, "Product.json"),
+            $$"""
+            { "Name": "{{ProductName}}", "Platform": "{{ProductPlatform}}", "ValidationScript": "SELECT 1",
+              "TemplateOrder": [{{string.Join(", ", layout.Select(l => $"\"{l.Template}\""))}}], "ScriptFolders": [],
+              "ScriptTokens": { "ShareDB": "{{Db}}" } }
+            """);
+        return package;
     }
 
     protected void AddRow(string table) => Exec(Db, $"INSERT INTO {Qualified(table)} (id, code) VALUES (1, 'keep me')");
