@@ -45,4 +45,24 @@ public class FailureReportWriterTests
         };
         Assert.That(FailureReportWriter.Render(records), Does.Contain("none captured"));
     }
+
+    // A failed baseline's context repeated the log's hint under the entry's own Debug SQL line, which already gives it.
+    [Test]
+    public void Render_WithoutAFile_SaysHowToGetItOnce()
+    {
+        var records = new List<FailureRecord>
+        {
+            new("Template:Main", "[primary].[Db]", "Invalid baseline for this release",
+                new[] { "  Validate Baseline", "    " + DebugSql.HowToGetIt("C:/work"), "FAILED to quench:", "Invalid baseline for this release" }, null),
+        };
+
+        var report = FailureReportWriter.Render(records);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report, Does.Contain("Debug SQL: rerun with --WriteDebugSql to write it"));
+            Assert.That(report.Split("--WriteDebugSql").Length - 1, Is.EqualTo(1), report);
+            Assert.That(report, Does.Contain("  Validate Baseline").And.Contain("Context (last 3 lines):"), "the rest of the context stays");
+        });
+    }
 }

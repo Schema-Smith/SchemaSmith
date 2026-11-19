@@ -604,6 +604,51 @@ public class ResolvedSqlArtifactIntegrationTests
         }
     }
 
+    // A failed baseline without WriteDebugSql said how to get the file three times in the closing failure list.
+    [Test]
+    public void BaselineValidationScriptFailure_WithoutWriteDebugSql_SaysHowToGetTheFileOnce()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            var progressLogLines = new List<string>();
+            var failureLogLines = new List<string>();
+            SetupSharedMocks(progressLogLines, null);
+            var failureLog = Substitute.For<ILog>();
+            failureLog.When(l => l.Info(Arg.Any<object>()))
+                .Do(ci => failureLogLines.Add(ci.Arg<object>().ToString()!));
+            LogFactory.Register("FailureLog", failureLog);
+
+            var cfg = FactoryContainer.Resolve<IConfigurationRoot>();
+            cfg["SchemaPackagePath"] = TestHelper.GetTestProductPath("SqlServer", "BaselineValidationArtifactProbe");
+            cfg["ArtifactPath"] = _artifactDir;
+
+            try
+            {
+                RunSchemaQuench();
+
+                _environment.Received(1).Exit(2);
+                var progressOutput = string.Join("\n", progressLogLines);
+                var failureOutput = string.Join("\n", failureLogLines);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(progressOutput, Does.Contain("did not return true"), "setup: the baseline refused");
+                    Assert.That(progressLogLines.Count(l => l.Contains("Rerun with --WriteDebugSql")), Is.EqualTo(1),
+                        "the run's log says how to get the file once:\n" + progressOutput);
+                    Assert.That(failureOutput, Does.Contain("─── FAILED"), "setup: the closing failure list has the failure");
+                    Assert.That(failureOutput.Split("--WriteDebugSql").Length - 1, Is.EqualTo(1),
+                        "the closing failure list says how to get the file once:\n" + failureOutput);
+                });
+            }
+            finally
+            {
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+                cfg["ArtifactPath"] = null;
+                cfg["SchemaPackagePath"] = null;
+            }
+        }
+    }
+
     /// <summary>
     /// A failing VersionStampScript must write a resolved-SQL artifact and surface it with the
     /// same "Resolved SQL written to:" wording as every other script-failure surface.

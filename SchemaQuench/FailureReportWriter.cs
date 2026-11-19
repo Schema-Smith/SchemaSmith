@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -28,12 +29,14 @@ public static class FailureReportWriter
             sb.AppendLine($"─── FAILED  [{record.Phase}]  {record.ScopeKey} ───");
             sb.AppendLine($"Error: {record.Error}");
             sb.AppendLine($"Debug SQL: {record.ArtifactPath ?? (DebugSql.Enabled ? "n/a" : "rerun with --WriteDebugSql to write it")}");
-            if (record.ContextTail.Count == 0)
+            // The Debug SQL line already says how to get the file; the log's own copy of that hint is left out of the context.
+            var context = record.ContextTail.Where(line => !line.Contains(DebugSql.HowToGetItLead, StringComparison.Ordinal)).ToList();
+            if (context.Count == 0)
                 sb.AppendLine("Context: none captured");
             else
             {
-                sb.AppendLine($"Context (last {record.ContextTail.Count} lines):");
-                foreach (var line in record.ContextTail) sb.AppendLine($"  {line}");
+                sb.AppendLine($"Context (last {context.Count} lines):");
+                foreach (var line in context) sb.AppendLine($"  {line}");
             }
             sb.AppendLine();
         }

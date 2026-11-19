@@ -437,10 +437,11 @@ public class DeploymentSummaryTextTests
         Assert.Multiple(() =>
         {
             Assert.That(section, Does.StartWith("## Applied Before The Failure (4)"));
-            Assert.That(section, Does.Contain("- migration script Before/ran.sql"));
-            Assert.That(section, Does.Contain("- procedure dbo.usp_one"));
-            Assert.That(section, Does.Contain("- data dbo.Lookup"));
-            Assert.That(section, Does.Contain("- table dbo.T created"), "a schema change the run made is not rolled back either (#545)");
+            // Written as the Changes section writes them: the name as code and a verb on every line.
+            Assert.That(section, Does.Contain("- migration script `Before/ran.sql` ran"));
+            Assert.That(section, Does.Contain("- procedure `dbo.usp_one` ran"));
+            Assert.That(section, Does.Contain("- data `dbo.Lookup` delivered"));
+            Assert.That(section, Does.Contain("- table `dbo.T` created"), "a schema change the run made is not rolled back either (#545)");
             Assert.That(section, Does.Not.Contain("skip.sql").And.Not.Contain("usp_same").And.Not.Contain("dbo.T.ix").And.Not.Contain("dbo.T.ck"));
             Assert.That(DeploymentSummaryText.Render(failed with { Run = failed.Run with { Outcome = RunOutcome.Success } }),
                 Does.Not.Contain("Applied Before The Failure"));
@@ -490,13 +491,13 @@ public class DeploymentSummaryTextTests
             "## Applied Before The Failure (5)",
             "Nothing here was rolled back. `--ResumeQuench` continues from where the run stopped.",
             "### srv / tenant_001",
-            "- migration script Before/ran.sql",
-            "- table [dbo].[ShipmentEvent] created",
+            "- migration script `Before/ran.sql` ran",
+            "- table `[dbo].[ShipmentEvent]` created",
             "### srv / tenant_002",
-            "- migration script Before/ran.sql",
-            "- table [dbo].[ShipmentEvent] created",
+            "- migration script `Before/ran.sql` ran",
+            "- table `[dbo].[ShipmentEvent]` created",
             "### srv / tenant_002 [sales]",
-            "- table [sales].[Order] created")));
+            "- table `[sales].[Order]` created")));
     }
 
     private static DeploymentSummary Succeeded(params ObjectChangeDetail[] details)
@@ -572,10 +573,51 @@ public class DeploymentSummaryTextTests
 
         Assert.That(section, Is.EqualTo(string.Join("\n",
             "## Changes (6)",
-            "### srv / tenant_1, srv / tenant_2, srv / tenant_3 and 2 more",
+            "### srv / tenant_1, tenant_2, tenant_3 and 2 more",
             "- column `[dbo].[T].[C]` created",
             "### srv / tenant_6",
             "- table `[dbo].[Extra]` created")));
+    }
+
+    // A fleet's tenants finish in any order: the heading named them as they finished, so it changed from run to run.
+    [Test]
+    public void Render_AFleetHeading_IsTheSameWhateverOrderTheTargetsFinishedIn()
+    {
+        ObjectChangeDetail[] Run(params int[] order) => order
+            .Select(n => new ObjectChangeDetail("column", "[dbo].[T].[C]", "created", Server: "srv", Database: $"tenant_00{n}"))
+            .Prepend(new ObjectChangeDetail("table", "[dbo].[Extra]", "created", Server: "srv", Database: "tenant_009"))
+            .ToArray();
+
+        var first = ChangesSection(Succeeded(Run(3, 1, 4, 2, 5)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.EqualTo(string.Join("\n",
+                "## Changes (6)",
+                "### srv / tenant_001, tenant_002, tenant_003 and 2 more",
+                "- column `[dbo].[T].[C]` created",
+                "### srv / tenant_009",
+                "- table `[dbo].[Extra]` created")));
+            Assert.That(ChangesSection(Succeeded(Run(5, 2, 1, 4, 3))), Is.EqualTo(first));
+        });
+    }
+
+    // Only a server every target shares is named once; otherwise each target is named in full.
+    [Test]
+    public void Render_AFleetHeadingAcrossServers_NamesEachTargetInFull()
+    {
+        var section = ChangesSection(Succeeded(
+            new ObjectChangeDetail("column", "[dbo].[T].[C]", "created", Server: "srv2", Database: "tenant_1"),
+            new ObjectChangeDetail("column", "[dbo].[T].[C]", "created", Server: "srv1", Database: "tenant_2"),
+            new ObjectChangeDetail("column", "[sales].[T].[C]", "created", Server: "srv1", Database: "tenant_1", Schema: "sales"),
+            new ObjectChangeDetail("column", "[sales].[T].[C]", "created", Server: "srv1", Database: "tenant_2", Schema: "sales")));
+
+        Assert.That(section, Is.EqualTo(string.Join("\n",
+            "## Changes (4)",
+            "### srv1 / tenant_1 [sales], tenant_2 [sales]",
+            "- column `[sales].[T].[C]` created",
+            "### srv1 / tenant_2, srv2 / tenant_1",
+            "- column `[dbo].[T].[C]` created")));
     }
 
     [Test]

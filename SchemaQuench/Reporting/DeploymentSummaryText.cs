@@ -147,16 +147,11 @@ public static class DeploymentSummaryText
     {
         if (summary.Run.Outcome is not (RunOutcome.PartialFailure or RunOutcome.Aborted)) return;
         var migrations = summary.MigrationScripts.Where(m => m.Outcome == "Ran")
-            .Select(m => (Target: FormatScope(m.Server, m.Database, m.Schema) ?? "", Item: $"migration script {m.Path}"));
+            .Select(m => (Target: FormatScope(m.Server, m.Database, m.Schema) ?? "", Item: $"migration script {CodeSpan(m.Path)} ran"));
         var details = summary.ObjectChanges?.Details ?? [];
         var changes = details
             .Where(d => !d.Action.StartsWith("would", StringComparison.Ordinal) && !NotAChange.Contains(d.Action))
-            .Select(d => (Target: FormatScope(d.Server, d.Database, d.Schema) ?? "", Item: d.Action switch
-            {
-                "ran" => $"{d.ObjectType} {d.ObjectName}",
-                "delivered" when d.ObjectType == "dataDelivery" => $"data {d.ObjectName}",
-                _ => $"{d.ObjectType} {d.ObjectName} {d.Action}"
-            }));
+            .Select(d => (Target: FormatScope(d.Server, d.Database, d.Schema) ?? "", Item: DescribeChange(d)));
         var applied = migrations.Concat(changes).ToList();
         lines.Add($"## Applied Before The Failure ({applied.Count})");
         lines.Add("Nothing here was rolled back. `--ResumeQuench` continues from where the run stopped.");
@@ -230,19 +225,22 @@ public static class DeploymentSummaryText
 
         lines.Add("");
         lines.Add($"## Changes ({changes.Count})");
-        // A fleet run makes the same changes on many targets: targets whose lists match share one heading.
+        // A fleet run makes the same changes on many targets: targets whose lists match share one heading. Targets finish in
+        // any order, so they are sorted, and the summary reads the same from one run to the next.
         var groups = changes
-            .GroupBy(d => FormatScope(d.Server, d.Database, d.Schema) ?? "")
+            .GroupBy(d => new Target(d.Server ?? "", d.Database ?? "", d.Schema ?? ""))
             .Select(g => (Target: g.Key, Items: g.OrderBy(d => ChangeRank(d.Action)).Select(DescribeChange).ToList()))
-            .GroupBy(g => (g.Target.Length == 0, string.Join("\n", g.Items)))
-            .Select(same => (Targets: same.Select(g => g.Target).ToList(), same.First().Items))
-            .OrderBy(g => g.Targets[0].Length == 0 ? 0 : 1)
+            .GroupBy(g => (g.Target.IsNone, string.Join("\n", g.Items)))
+            .Select(same => (Targets: same.Select(g => g.Target).OrderBy(t => t.Server, StringComparer.Ordinal)
+                .ThenBy(t => t.Database, StringComparer.Ordinal).ThenBy(t => t.Schema, StringComparer.Ordinal).ToList(), same.First().Items))
+            .OrderBy(g => g.Targets[0].IsNone ? 0 : 1)
+            .ThenBy(g => FormatScope(g.Targets[0].Server, g.Targets[0].Database, g.Targets[0].Schema), StringComparer.Ordinal)
             .ToList();
         var listed = 0;
         var shown = 0;
         foreach (var (targets, items) in groups.TakeWhile(_ => listed < ChangeListCap))
         {
-            if (targets[0].Length > 0) lines.Add($"### {TargetList(targets)}");
+            if (!targets[0].IsNone) lines.Add($"### {TargetList(targets)}");
             var take = Math.Min(items.Count, ChangeListCap - listed);
             foreach (var item in items.Take(take))
                 lines.Add($"- {item}");
@@ -254,8 +252,20 @@ public static class DeploymentSummaryText
         if (rest > 0) lines.Add($"- … and {rest} more: `SchemaQuench - Summary.json` lists every one under `objectChanges.details`.");
     }
 
-    private static string TargetList(List<string> targets) =>
-        string.Join(", ", targets.Take(3)) + (targets.Count > 3 ? $" and {targets.Count - 3} more" : "");
+    private sealed record Target(string Server, string Database, string Schema)
+    {
+        public bool IsNone => Server.Length == 0 && Database.Length == 0 && Schema.Length == 0;
+    }
+
+    // A server every target shares is named once, before the first.
+    private static string TargetList(List<Target> targets)
+    {
+        var sharedServer = targets.All(t => t.Server == targets[0].Server && t.Database.Length > 0);
+        var names = targets.Take(3).Select((t, i) => sharedServer && i > 0
+            ? t.Schema.Length == 0 ? t.Database : $"{t.Database} [{t.Schema}]"
+            : FormatScope(t.Server, t.Database, t.Schema));
+        return string.Join(", ", names) + (targets.Count > 3 ? $" and {targets.Count - 3} more" : "");
+    }
 
     private static int ChangeRank(string action) => Verb(action) switch
     {

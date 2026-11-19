@@ -3715,6 +3715,7 @@ SET NOCOUNT ON
             if (!DebugSql.Enabled)
             {
                 SafeProgressLogError($"    {DebugSql.HowToGetIt(ResolveArtifactDirectory())}");
+                _debugSqlHintLogged = true;
                 return;
             }
             var fileName = GetDebugFileName($"Failed {label}");
