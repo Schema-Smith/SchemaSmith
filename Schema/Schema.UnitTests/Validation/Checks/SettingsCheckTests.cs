@@ -11,8 +11,8 @@ namespace Schema.UnitTests.Validation.Checks;
 [TestFixture]
 public class SettingsCheckTests
 {
-    private static Setting S(string kind, string name, bool? fix = true, DriftLevel? onDrift = DriftLevel.Warn, string gate = null, string variant = null) =>
-        new() { Kind = kind, Name = name, Value = "1", Fix = fix, OnDrift = onDrift, ShouldApplyExpression = gate, VariantName = variant };
+    private static Setting S(string kind, string name, bool? fix = true, DriftLevel? onDrift = DriftLevel.Warn, string gate = null, string variant = null, string value = "1") =>
+        new() { Kind = kind, Name = name, Value = value, Fix = fix, OnDrift = onDrift, ShouldApplyExpression = gate, VariantName = variant };
 
     private static SettingsFile File(SettingScope scope, params Setting[] settings) =>
         new() { Scope = scope, FilePath = scope == SettingScope.Server ? "pkg/ServerSettings.json" : "pkg/Templates/Main/DatabaseSettings.json", Settings = settings.ToList() };
@@ -37,7 +37,7 @@ public class SettingsCheckTests
         var ctx = Context(Platform.SqlServer,
             server: File(SettingScope.Server, S("Configuration", "max degree of parallelism", gate: "SELECT 1", variant: "OLTP"),
                 S("Configuration", "max degree of parallelism", gate: "SELECT 0", variant: "DW"), S("TraceFlag", "1117")),
-            database: File(SettingScope.Database, S("Option", "RECOVERY"), S("ScopedConfiguration", "MAXDOP")));
+            database: File(SettingScope.Database, S("Option", "RECOVERY", value: "SIMPLE"), S("ScopedConfiguration", "MAXDOP")));
 
         Assert.That(Run(ctx), Is.Empty);
     }
@@ -71,7 +71,7 @@ public class SettingsCheckTests
     public void TwoDeclarationsOfOneSetting_EitherUngated_IsSS_SET_003()
     {
         var findings = Run(Context(Platform.SqlServer, database: File(SettingScope.Database,
-            S("Option", "RECOVERY"), S("option", "recovery", gate: "SELECT 1", variant: "Prod"))));
+            S("Option", "RECOVERY", value: "SIMPLE"), S("option", "recovery", gate: "SELECT 1", variant: "Prod", value: "FULL"))));
 
         Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-SET-003" }));
         Assert.That(findings[0].Location, Is.EqualTo("Template 'Main' / DatabaseSettings.json / Option 'RECOVERY'"));
@@ -80,7 +80,7 @@ public class SettingsCheckTests
     [Test]
     public void DatabaseSettingsOnASchemaTemplate_IsSS_SET_004()
     {
-        var findings = Run(Context(Platform.PostgreSQL, database: File(SettingScope.Database, S("Parameter", "work_mem")), schemaTemplate: true));
+        var findings = Run(Context(Platform.PostgreSQL, database: File(SettingScope.Database, S("Parameter", "work_mem", value: "4MB")), schemaTemplate: true));
 
         Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-SET-004" }));
         Assert.That(findings[0].Message, Does.Contain("runs once per database"));
@@ -104,6 +104,44 @@ public class SettingsCheckTests
 
         Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-SET-002" }));
         Assert.That(findings[0].Message, Does.Contain("has no Name"));
+    }
+
+    // Only the server refused an out-of-range value, during the deploy, though the catalog knows the range offline.
+    [Test]
+    public void AServerValueNoVersionTakes_IsSS_SET_005_AWarningSayingWhy()
+    {
+        var findings = Run(Context(Platform.PostgreSQL, server: File(SettingScope.Server, S("Parameter", "work_mem", value: "32kB"))));
+
+        Assert.That(findings, Has.Exactly(1).Items);
+        Assert.Multiple(() =>
+        {
+            Assert.That(findings[0].Code, Is.EqualTo("SS-SET-005"));
+            Assert.That(findings[0].Severity, Is.EqualTo(Severity.Warning));
+            Assert.That(findings[0].Location, Is.EqualTo("ServerSettings.json / Parameter 'work_mem'"));
+            Assert.That(findings[0].Message, Does.Contain("work_mem = 32kB: below the minimum 64 (kB)"));
+        });
+    }
+
+    [Test]
+    public void ADatabaseValueNotAmongTheWords_IsSS_SET_005_ForTheTemplate()
+    {
+        var findings = Run(Context(Platform.PostgreSQL, database: File(SettingScope.Database, S("Parameter", "log_statement", value: "everything"))));
+
+        Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-SET-005" }));
+        Assert.Multiple(() =>
+        {
+            Assert.That(findings[0].Location, Is.EqualTo("Template 'Main' / DatabaseSettings.json / Parameter 'log_statement'"));
+            Assert.That(findings[0].Message, Does.Contain("'everything' is not one of none, ddl, mod, all"));
+        });
+    }
+
+    [TestCase("work_mem", "64kB")]
+    [TestCase("work_mem", "4MB")]
+    [TestCase("log_statement", "ddl")]
+    [TestCase("no_such_parameter", "32kB")]
+    public void AValueTheCatalogTakesOrCannotJudge_HasNoFinding(string name, string value)
+    {
+        Assert.That(Run(Context(Platform.PostgreSQL, server: File(SettingScope.Server, S("Parameter", name, value: value)))), Is.Empty);
     }
 
     [Test]

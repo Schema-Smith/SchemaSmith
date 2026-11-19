@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using Schema.Domain;
 using Schema.Domain.Settings;
+using Schema.Settings;
 
 namespace Schema.Validation.Checks;
 
@@ -13,7 +14,8 @@ namespace Schema.Validation.Checks;
 /// The declarations in ServerSettings.json and DatabaseSettings.json that a deploy would refuse: a Kind the platform does
 /// not have (<c>SS-SET-001</c>), a setting with no Name or that leaves out Fix or OnDrift (<c>SS-SET-002</c>), one setting
 /// declared twice where either declaration is ungated (<c>SS-SET-003</c>), and database settings on a schema template
-/// (<c>SS-SET-004</c>). Setting names are not checked: which names exist depends on the target's version.
+/// (<c>SS-SET-004</c>), and a value no supported version takes (<c>SS-SET-005</c>, from the settings catalog). Setting names
+/// are not checked: which names exist depends on the target's version.
 /// </summary>
 public sealed class SettingsCheck : ISchemaCheck
 {
@@ -21,6 +23,7 @@ public sealed class SettingsCheck : ISchemaCheck
     public const string IncompleteCode = "SS-SET-002";
     public const string DuplicateCode = "SS-SET-003";
     public const string SchemaTemplateCode = "SS-SET-004";
+    public const string OutOfRangeCode = "SS-SET-005";
     private const string Category = "Settings";
 
     public IEnumerable<Finding> Run(ValidationContext ctx)
@@ -61,6 +64,10 @@ public sealed class SettingsCheck : ISchemaCheck
             if (s.Fix == null || s.OnDrift == null)
                 yield return new Finding(Severity.Error, IncompleteCode, Category, $"{where} / {s.Display}",
                     "A setting must state Fix and OnDrift: Fix true or false, OnDrift Warn, Error or Ignore. SchemaTongs writes both.");
+            // A warning, not an error: the catalog stops at the versions it was captured from, and a later one may take the value.
+            if (SettingCatalog.Check(platform, file.Scope, s.Kind, s.Name, s.Value) is { } reason)
+                yield return new Finding(Severity.Warning, OutOfRangeCode, Category, $"{where} / {s.Display}",
+                    $"{reason}, on every {platform.ToDisplayName()} version SchemaSmith supports. A server refuses the value when a deploy sets it.");
         }
 
         var duplicates = file.Settings.Where(s => !string.IsNullOrWhiteSpace(s.Name))

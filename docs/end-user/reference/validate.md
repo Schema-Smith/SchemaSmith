@@ -182,7 +182,7 @@ This check is deliberately structural only -- it confirms columns exist, not tha
 
 ### Server and database settings
 
-`ServerSettings.json` and `DatabaseSettings.json` are checked for the declarations a deploy would refuse. Setting names are not checked: which names a server has depends on its version, and `--Validate` runs without one.
+`ServerSettings.json` and `DatabaseSettings.json` are checked for the declarations a deploy would refuse, and for values no supported version of the engine takes. Setting names are not checked: which names a server has depends on its version, and `--Validate` runs without one.
 
 | Code | Severity | What it means |
 |---|---|---|
@@ -190,6 +190,7 @@ This check is deliberately structural only -- it confirms columns exist, not tha
 | `SS-SET-002` | Error | A setting has no `Name`, or leaves out `Fix` or `OnDrift`. Both are required so a policy is never assumed; SchemaTongs writes them on every setting it captures. |
 | `SS-SET-003` | Error | One setting (the same `Kind` and `Name`) is declared more than once and at least one declaration has no `ShouldApplyExpression`, so more than one could apply. Gate each variant, or keep one declaration. |
 | `SS-SET-004` | Error | A schema template has a `DatabaseSettings.json`. Database settings run once per database and cannot fan out per schema; move the file to a regular template that targets the same databases. |
+| `SS-SET-005` | Warning | A setting's `Value` is one no version of the engine that SchemaSmith supports takes: below its minimum, above its maximum, or not among its allowed words (`work_mem` = `32kB` on PostgreSQL, whose minimum is `64kB`; `RECOVERY` = `1` on SQL Server). The server refuses it when a deploy sets it. A value given in a unit is converted first, so `4MB` is checked as `4096kB`. A warning rather than an error, because the ranges are read from the supported versions and a later version may take the value. A name the check does not know, or a value it cannot read as a number, is not reported. |
 
 ### Token validation
 
