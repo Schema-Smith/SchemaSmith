@@ -11,7 +11,7 @@ This lab ships two package versions per engine — `v1/` and `v2/` — that diff
 ## How the gates work here
 
 - **Product `ValidationScript`** (in `Product.json`) runs first, against the server's admin database (`master` / `postgres` / `information_schema`). It checks that an expected dependency database exists and that the server meets a version floor. A falsy result aborts with `Invalid server for this product`.
-- **Template `BaselineValidationScript`** (in `Template.json`) runs per target database, before that database's quench. It reads a **version registry** and passes only when the stamped version is at or below what this package expects (v1 requires ≤ 1, v2 requires ≤ 2). A falsy result aborts that database with `Invalid baseline for this release`.
+- **Template `BaselineValidationScript`** (in `Template.json`) runs per target database, before that database's quench. It reads a **version registry** and passes only when the stamped version is at or below what this package expects (v1 requires ≤ 1, v2 requires ≤ 2). A falsy result aborts that database with `Invalid baseline for this release`, followed by the template's name and the script as you wrote it.
 - **Template `VersionStampScript`** runs per database after a successful quench and records this package's version into the registry.
 
 The **version registry** (`SchemaVersion` / `schema_version`) is standing infrastructure — provisioned once when the database is stood up, *not* shipped inside the versioned package. Every release reads it (baseline) and writes it (stamp). This is why the lab provisions it in *Before you start*, and why the package itself manages only the business table (`LabWidget`) — there is deliberately no `SchemaVersion` table file in the package, so it won't appear in your editor's package view.
@@ -77,14 +77,14 @@ cd ../v2 && schemaquench --ConfigFile:quench.settings.json   # baseline sees 1 (
 cd ../v1 && schemaquench --ConfigFile:quench.settings.json   # baseline sees 2 (> 1) → ABORT
 ```
 
-The v2 deploy succeeds (exit 0) and moves every tenant to version 2. Re-running the *older* v1 package now fails its baseline on every tenant:
+The v2 deploy succeeds (exit 0) and moves every tenant to version 2. Re-running the *older* v1 package now fails its baseline on every tenant. On SQL Server, each tenant's line reads:
 
 ```
-Validate Baseline
-Invalid baseline for this release
+ERROR: [localhost,11433].[shop_tenant_a] FAILED to quench:
+Invalid baseline for this release: template Main's BaselineValidationScript did not return true: SELECT CAST(CASE WHEN COALESCE((SELECT MAX(Version) FROM dbo.SchemaVersion WHERE Product = 'Shop'), 0) <= 1 THEN 1 ELSE 0 END AS BIT)
 ```
 
-Exit code 2. Nothing is touched — the registry stays at 2. An older release cannot run over a newer database.
+The message names the gate that said no (template `Main`'s baseline, not the product's) and quotes its script as written, tokens unresolved and on one line, cut at 200 characters, so you can tell which check fired without opening the package. Each engine quotes its own script. Exit code 2. Nothing is touched — the registry stays at 2. An older release cannot run over a newer database.
 
 ## Scenario 5 — the gate is per database
 
@@ -109,7 +109,7 @@ Run v1 across the fleet:
 schemaquench --ConfigFile:quench.settings.json
 ```
 
-`shop_tenant_a` aborts (`Invalid baseline for this release`) while `shop_tenant_b` and `shop_tenant_c` pass and re-stamp. The run continues past the blocked tenant and reports the failure; exit code 2. The gate is evaluated independently for each database.
+`shop_tenant_a` aborts (`Invalid baseline for this release: template Main's …`) while `shop_tenant_b` and `shop_tenant_c` pass and re-stamp. The run continues past the blocked tenant and reports the failure; exit code 2. The gate is evaluated independently for each database.
 
 ## Scenario 6 — the same gates at product scope (note)
 
@@ -125,5 +125,5 @@ To return to a clean first-deploy state:
 
 ## Cross-platform
 
-The workflow is identical on all four engines; only the native SQL spelling differs. The admin database the product `ValidationScript` runs against is `master` (SQL Server), `postgres` (PostgreSQL), or `information_schema` (MySQL, MariaDB). Identifier quoting and types follow each engine (`dbo` + `SYSNAME`/`INT`; lowercase `public` + `text`/`integer`; backtick-quoted + `VARCHAR`/`INT` on MySQL and MariaDB). The gate names, the abort messages, and the exit code (2, for a failed server validation and a failed baseline alike) are the same everywhere.
+The workflow is identical on all four engines; only the native SQL spelling differs. The admin database the product `ValidationScript` runs against is `master` (SQL Server), `postgres` (PostgreSQL), or `information_schema` (MySQL, MariaDB). Identifier quoting and types follow each engine (`dbo` + `SYSNAME`/`INT`; lowercase `public` + `text`/`integer`; backtick-quoted + `VARCHAR`/`INT` on MySQL and MariaDB). The gate names, the abort messages (all but the script a failed baseline quotes), and the exit code (2, for a failed server validation and a failed baseline alike) are the same everywhere.
 
