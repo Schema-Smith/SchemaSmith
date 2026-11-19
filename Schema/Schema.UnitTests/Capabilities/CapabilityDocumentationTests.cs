@@ -11,7 +11,7 @@ namespace Schema.UnitTests.Capabilities;
 
 /// <summary>
 /// Every catalogued degrade has to be written down where a user will actually meet it: the
-/// <b>Engine Version Compatibility</b> section of <c>docs/end-user/reference/schemaquench.md</c>.
+/// <b>Engine Version Compatibility</b> page, <c>docs/end-user/reference/engine-compatibility.md</c>.
 /// <para>This is the drift that already happened. The registry is the single source of truth for
 /// "this authored feature needs a newer engine, and here is what happens below that", and the
 /// reference page is the only place a user reads it — but nothing connected the two, so the page
@@ -32,8 +32,8 @@ namespace Schema.UnitTests.Capabilities;
 [TestFixture]
 public class CapabilityDocumentationTests
 {
-    private static readonly string[] ReferencePage = ["docs", "end-user", "reference", "schemaquench.md"];
-    private const string SectionHeading = "## Engine Version Compatibility";
+    private static readonly string[] ReferencePage = ["docs", "end-user", "reference", "engine-compatibility.md"];
+    private const string SectionHeading = "# Engine Version Compatibility";
 
     /// <summary>
     /// The phrase the reference page uses for each catalogued degrade, keyed as
@@ -172,7 +172,7 @@ public class CapabilityDocumentationTests
 
         // Ends at the next heading of the same level, so a renamed subsection cannot silently shrink
         // the window this searches.
-        var end = Array.FindIndex(lines, start + 1, l => l.StartsWith("## ", StringComparison.Ordinal));
+        var end = Array.FindIndex(lines, start + 1, l => l.StartsWith("# ", StringComparison.Ordinal));
         if (end < 0) end = lines.Length;
 
         return lines[start..end];
@@ -186,8 +186,8 @@ public class CapabilityDocumentationTests
         Assert.That(DocumentedAs.ContainsKey(id), Is.True,
             $"The registry catalogues '{id}' ({capability.DisplayName}) but this test has no phrase "
             + "for it, which means nobody has decided how the reference page should describe it. Add "
-            + "a row to the Engine Version Compatibility section of "
-            + "docs/end-user/reference/schemaquench.md saying what the target does below the floor, "
+            + "a row to the Engine Version Compatibility page, "
+            + "docs/end-user/reference/engine-compatibility.md, saying what the target does below the floor, "
             + "then map it here. A degrade users cannot read about is one they meet at deploy time.");
 
         var phrase = DocumentedAs[id];
@@ -206,7 +206,7 @@ public class CapabilityDocumentationTests
 
         Assert.That(match, Is.Not.Null,
             $"'{id}' ({capability.DisplayName}) is catalogued as a degrade, but the phrase "
-            + $"{phrase} appears nowhere in the Engine Version Compatibility section. Either the "
+            + $"{phrase} appears nowhere on the Engine Version Compatibility page. Either the "
             + "documentation row was dropped, or its wording changed and this map did not follow.");
 
         // A version-gated degrade also has to quote the SAME threshold the gate compares against.

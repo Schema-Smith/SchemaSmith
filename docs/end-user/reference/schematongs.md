@@ -65,7 +65,7 @@ Before any extraction work begins, SchemaTongs detects the **source** server's v
 Source SqlServer version 16.0.4260.1 (compatibility level 160)
 ```
 
-The compatibility level is appended on SQL Server only; the other engines have no such concept. The version string is whatever the engine itself publishes — see [SchemaQuench — The detected version is reported in each engine's own form](schemaquench.md#the-detected-version-is-reported-in-each-engines-own-form) for why the four differ.
+The compatibility level is appended on SQL Server only; the other engines have no such concept. The version string is whatever the engine itself publishes — see [SchemaQuench — The detected version is reported in each engine's own form](engine-compatibility.md#the-detected-version-is-reported-in-each-engines-own-form) for why the four differ.
 
 **The floor is structural, not opt-in.** You declare nothing. It is the version below which the engine scripts do not run at all — SQL Server 2008, PostgreSQL 12, MySQL 5.7.16 (8.0.11 on the 8.0 line), MariaDB 10.2.13. A below-floor source aborts before extraction starts:
 
@@ -83,7 +83,7 @@ srv01: database Northwind is at compatibility level 90; SchemaSmith requires 100
 
 Failing here is deliberate. Without the pre-flight, a below-floor source dies deep inside extraction with a raw engine error — on SQL Server, typically `'STRING_AGG' is not a recognized built-in function name`, which reads like a SchemaSmith bug rather than an unsupported server.
 
-> **This is not `Product.MinimumVersion`.** That is a separate, opt-in gate you declare per product to raise the floor *further*, and it is a deployment-time concern — see [SchemaQuench — MinimumVersion pre-flight gate](schemaquench.md#minimumversion-pre-flight-gate). The floor described here is always enforced and cannot be lowered or disabled.
+> **This is not `Product.MinimumVersion`.** That is a separate, opt-in gate you declare per product to raise the floor *further*, and it is a deployment-time concern — see [SchemaQuench — MinimumVersion pre-flight gate](engine-compatibility.md#minimumversion-pre-flight-gate). The floor described here is always enforced and cannot be lowered or disabled.
 
 ---
 
@@ -293,7 +293,7 @@ Control exactly what gets cast from the database. Each object type can be indivi
 
 **Created once, not converged.** Schemas, user-defined and table types, synonyms, full-text catalogs and stop lists, and XML schema collections are written as a `CREATE` inside an existence check (`IF NOT EXISTS (...)`). SQL Server cannot alter most of them in place, and a type cannot be dropped while a column or parameter uses it, so the script never replaces what is there. A redeploy is therefore safe, and an edited script changes nothing once the object exists. To change one, write the change as a [migration script](schemaquench.md#migration-script-tracking): an `ALTER` where SQL Server has one (`ALTER XML SCHEMA COLLECTION ... ADD`, `ALTER FULLTEXT CATALOG`), otherwise a drop and re-create in an order its dependents allow. Module scripts (views, functions, procedures, triggers) are different: they are written as `CREATE OR ALTER` (or the `Legacy` stub and `ALTER`), so an edit deploys.
 
-**A sequence is written as declared JSON** in `Sequences/` (SQL Server 2012 and later), its current value never, so the deploy converges each attribute `ALTER SEQUENCE` can change and never resets it (see [Sequence JSON Format](schema-packages.md#sequence-json-format-postgresql-sql-server-mariadb)). A re-extraction that writes `X.json` beside the `X.sql` an earlier version wrote treats the script as superseded, not orphaned: it is reported, deleted under `DetectDeleteAndCleanup`, and never dropped by a cleanup script.
+**A sequence is written as declared JSON** in `Sequences/` (SQL Server 2012 and later), its current value never, so the deploy converges each attribute `ALTER SEQUENCE` can change and never resets it (see [Sequence JSON Format](declared-objects.md#sequence-json-format-postgresql-sql-server-mariadb)). A re-extraction that writes `X.json` beside the `X.sql` an earlier version wrote treats the script as superseded, not orphaned: it is reported, deleted under `DetectDeleteAndCleanup`, and never dropped by a cleanup script.
 
 ### PostgreSQL
 
@@ -341,7 +341,7 @@ Range types, operators and casts are created where they are missing and left alo
 - **A routine or trigger script sets the object's own `sql_mode` around its `CREATE`** and restores the session's mode afterwards. The server renders the text in that mode (double-quoted identifiers under `ANSI_QUOTES`, Oracle syntax under `ORACLE`) and runs the body under it, so the deployed object keeps it whatever mode the target server runs.
 - **A trigger's `FOLLOWS` is rebuilt from the catalog's `ACTION_ORDER`.** `SHOW CREATE TRIGGER` returns the statement as it was written, which never carries the order. A follower whose file sorts before its predecessor fails on the deploy's first pass and is created on the retry pass.
 - **A MariaDB package and its body are one file in `Packages/`**: `DROP PACKAGE IF EXISTS`, then each half under the `sql_mode` it was created in (`ORACLE`, or from 11.4 any mode), so a redeploy replaces both. A package with no body is written without one. The folder is added to `Template.json` the first time a package is extracted.
-- **A MariaDB sequence is written as declared JSON in `Sequences/`**, its options read from `SHOW CREATE SEQUENCE` and its current value never, so the deploy converges each attribute in place and never resets it (see [Sequence JSON Format](schema-packages.md#sequence-json-format-postgresql-sql-server-mariadb)). A column default of `nextval(`db`.`s`)` is written with the bare sequence name, so the package deploys to any database.
+- **A MariaDB sequence is written as declared JSON in `Sequences/`**, its options read from `SHOW CREATE SEQUENCE` and its current value never, so the deploy converges each attribute in place and never resets it (see [Sequence JSON Format](declared-objects.md#sequence-json-format-postgresql-sql-server-mariadb)). A column default of `nextval(`db`.`s`)` is written with the bare sequence name, so the package deploys to any database.
 
 A view is written as `CREATE OR REPLACE VIEW`, so a view that fails to deploy leaves the previous view in place. A reference to a table in the same database is written unqualified, and a reference to another database keeps its qualifier, so the package deploys to a database of any name.
 
@@ -487,7 +487,7 @@ An "orphan" might be a script for an object that was genuinely removed from the 
 
 Custom metadata you've attached to your tables under [`Extensions`](custom-properties.md) is preserved across re-extractions. When SchemaTongs writes a table file, it checks whether a previous file existed for the same table and copies the previous `Extensions` content forward onto the freshly extracted table.
 
-One entry is not carried: a SQL Server `MS_Description` left inside `ExtendedProperties` by an older extraction. That value is `Description` now, read fresh from the database on every extraction, so the stale copy is dropped rather than left to disagree with it (see [Descriptions](schema-packages.md#descriptions)).
+One entry is not carried: a SQL Server `MS_Description` left inside `ExtendedProperties` by an older extraction. That value is `Description` now, read fresh from the database on every extraction, so the stale copy is dropped rather than left to disagree with it (see [Descriptions](table-json.md#descriptions)).
 
 The preservation pass uses the component's `Name` (with quote/bracket characters stripped, case-insensitive). For columns and the table itself, matching also falls back to `OldName`, so renamed components keep their custom metadata as long as you set `OldName` correctly before the rename is deployed.
 
@@ -733,7 +733,7 @@ order explicitly, so the tool's own default is `Physical`.
 
 The `Product:CheckConstraintStyle` setting controls how check constraints are represented in extracted table JSON. It only takes effect when creating a new `Product.json` -- on existing products, the style is read from the product file itself.
 
-**SQL Server and PostgreSQL only.** MySQL always extracts check constraints table-level, into the `CheckConstraints` array, whatever this setting says: its catalog cannot attribute a check to a column, and a column `CheckExpression` is not accepted there. MariaDB extracts a column-level check -- the one MariaDB names after its column -- as that column's `CheckExpression`, and every other check table-level, whatever this setting says. See [Check Constraints](schema-packages.md#check-constraints).
+**SQL Server and PostgreSQL only.** MySQL always extracts check constraints table-level, into the `CheckConstraints` array, whatever this setting says: its catalog cannot attribute a check to a column, and a column `CheckExpression` is not accepted there. MariaDB extracts a column-level check -- the one MariaDB names after its column -- as that column's `CheckExpression`, and every other check table-level, whatever this setting says. See [Check Constraints](table-json.md#check-constraints).
 
 ### ColumnLevel (default)
 
@@ -807,7 +807,7 @@ SchemaTongs automatically excludes the platform's system schemas and internal in
 - **Extension members** (PostgreSQL) -- Every object an installed extension owns (`pg_trgm`'s functions, PostGIS's `spatial_ref_sys`, an extension's types, operators and views). They belong to the extension, which is a prerequisite of the target database, not to the package. The run log says how many were skipped per extension.
 - **Base types, operator classes and families, text search parsers and templates** (PostgreSQL) -- each needs support functions compiled into a server library, so a package cannot create one on an empty database; they normally come with an extension (above). Each is named in a warning and counted as skipped. An operator class's own family is not named twice.
 - **Inheritance children and typed tables** (PostgreSQL) -- table inheritance (`INHERITS`) and typed tables (`OF type`) are not modelled, so each is skipped at extraction with a warning naming it, and its triggers and rules are left out with it; the rest of the database extracts and the run exits `1`, as for any skipped object. Written as a plain table, a child would lose the columns it inherits and a typed table its type. The parent is extracted, and DataTongs reads only its own rows (`FROM ONLY`).
-- **What a PostgreSQL partition has of its own** -- a partitioned table is extracted with its partitions under `Partitioning` (see [Partitioning (PostgreSQL)](schema-packages.md#partitioning-postgresql)), and a partition gets no file of its own. An index a partition has of its own (not attached to one of the parent's) is named in a warning and left out. A trigger on the partitioned table is extracted; the copies PostgreSQL clones onto each partition are not. A partitioned table with a partition in another schema, or a foreign-table partition, cannot be declared, so it is skipped with a warning.
+- **What a PostgreSQL partition has of its own** -- a partitioned table is extracted with its partitions under `Partitioning` (see [Partitioning (PostgreSQL)](table-json.md#partitioning-postgresql)), and a partition gets no file of its own. An index a partition has of its own (not attached to one of the parent's) is named in a warning and left out. A trigger on the partitioned table is extracted; the copies PostgreSQL clones onto each partition are not. A partitioned table with a partition in another schema, or a foreign-table partition, cannot be declared, so it is skipped with a warning.
 
 ---
 

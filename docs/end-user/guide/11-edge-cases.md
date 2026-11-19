@@ -142,7 +142,7 @@ The same pattern works at the table level. In the table's JSON file:
 
 Quench, verify, remove `OldName`. The workflow is identical.
 
-The mechanics behind this -- what happens when both names are present, how a rename is ordered against drop-by-absence, what is taken down and restored around the renamed object, and case-only renames -- are in [Renames with OldName](../reference/schema-packages.md#renames-with-oldname). For the full table and column JSON schema, see the [Schema Packages Reference](../reference/schema-packages.md).
+The mechanics behind this -- what happens when both names are present, how a rename is ordered against drop-by-absence, what is taken down and restored around the renamed object, and case-only renames -- are in [Renames with OldName](../reference/table-json.md#renames-with-oldname). For the full table and column JSON schema, see the [Schema Packages Reference](../reference/schema-packages.md).
 
 ## RunScriptsTwice -- idempotency testing
 
@@ -168,7 +168,7 @@ See [SchemaQuench Reference -- RunScriptsTwice](../reference/schemaquench.md#run
 
 Declare `MinimumVersion` in `Product.json` to set the version floor for a product. SchemaQuench detects each target's version before deployment begins -- if any target is below the floor, the run aborts cleanly with a diagnostic naming the offending servers. For targets that meet the floor, SchemaSmith adapts the DDL it generates to match the engine version automatically. You deploy the same package to older and newer targets; SchemaSmith picks the right form for each.
 
-See [SchemaQuench -- Engine Version Compatibility](../reference/schemaquench.md#engine-version-compatibility) for the full pre-flight behavior, version-adaptive code generation cases, and the supported engine floors. See the [Schema Packages Reference](../reference/schema-packages.md#productjson) for accepted `MinimumVersion` value formats.
+See [SchemaQuench -- Engine Version Compatibility](../reference/engine-compatibility.md) for the full pre-flight behavior, version-adaptive code generation cases, and the supported engine floors. See the [Schema Packages Reference](../reference/schema-packages.md#productjson) for accepted `MinimumVersion` value formats.
 
 ## Orphan handling strategies
 

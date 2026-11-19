@@ -300,7 +300,7 @@ The standard deployment profile. Structural changes land, helper procedures stay
 }
 ```
 
-`DropTablesRemovedFromProduct` is environment-dependent. Set `true` in CI and staging to catch removals early. In production many teams set it `false` for rollback safety — the next release can always clean it up once the window passes. See [DropTablesRemovedFromProduct](../reference/schemaquench.md#droptablesremovedfromproduct) and the rollback guidance in [Chapter 08](08-rollback-and-recovery.md) for the full reasoning.
+`DropTablesRemovedFromProduct` is environment-dependent. Set `true` in CI and staging to catch removals early. In production many teams set it `false` for rollback safety — the next release can always clean it up once the window passes. See [DropTablesRemovedFromProduct](../reference/configuration.md#droptablesremovedfromproduct) and the rollback guidance in [Chapter 08](08-rollback-and-recovery.md) for the full reasoning.
 
 ### Datafix patch pipeline
 

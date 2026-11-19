@@ -1,6 +1,6 @@
 # Configuration Reference
 
-Applies to: SchemaQuench, SchemaTongs, DataTongs, SchemaShears — SQL Server, PostgreSQL, MySQL, and MariaDB.
+Applies to: SchemaQuench, SchemaTongs, DataTongs, SchemaShears — SQL Server, PostgreSQL, MySQL, and MariaDB. The sections from [DropSchemaBoundDependents](#dropschemabounddependents) on are SchemaQuench's deployment settings.
 
 ---
 
@@ -307,7 +307,7 @@ Each tool has one connection section. SchemaQuench uses a `Target` section (it w
 | `IntegratedSecurity` | SQL Server only. Set to `true` to force Windows Authentication, superseding any configured `User`/`Password`. |
 | `Database` | Database name. Used by SchemaTongs and DataTongs. SchemaQuench reads its target databases from the schema package instead. |
 | `ConnectionProperties` | Dictionary of additional connection string properties. Each key-value pair is appended to the built connection string. |
-| `UnsupportedFeaturePolicy` | What to do when the package declares a feature the detected target version cannot support (e.g. `NULLS NOT DISTINCT` on PostgreSQL &lt; 15, Always Encrypted on SQL Server &lt; 2016, a CHECK constraint on MySQL &lt; 8.0.16). Applies on SQL Server, PostgreSQL, MySQL, and MariaDB. `warn` (default) emits the object without the unsupported aspect and records it under **Unsupported Feature Downgrades** in the deployment summary; `fail` aborts the run with a message naming the feature and the version it requires. See [SchemaQuench — Version-adaptive code generation](schemaquench.md#version-adaptive-code-generation). |
+| `UnsupportedFeaturePolicy` | What to do when the package declares a feature the detected target version cannot support (e.g. `NULLS NOT DISTINCT` on PostgreSQL &lt; 15, Always Encrypted on SQL Server &lt; 2016, a CHECK constraint on MySQL &lt; 8.0.16). Applies on SQL Server, PostgreSQL, MySQL, and MariaDB. `warn` (default) emits the object without the unsupported aspect and records it under **Unsupported Feature Downgrades** in the deployment summary; `fail` aborts the run with a message naming the feature and the version it requires. See [SchemaQuench — Version-adaptive code generation](engine-compatibility.md#version-adaptive-code-generation). |
 
 **Windows authentication (SQL Server only):** Leave both `User` and `Password` blank, *or* set `IntegratedSecurity` to `true`. Either way the tool connects using the identity of the process. Prefer `IntegratedSecurity=true` when you are layering environment-variable or command-line overrides over a settings file that already carries a `User`/`Password`: an override can add or change a value but cannot *clear* one -- on Windows, setting an environment variable to empty deletes it, so the file's credential would otherwise remain in force. The key lives in whichever connection section the tool owns, per the section note above: `Target:IntegratedSecurity` for SchemaQuench, `Source:IntegratedSecurity` for SchemaTongs and DataTongs. It is settable from any shell (for example `SmithySettings_Target__IntegratedSecurity=true`, or `SmithySettings_Source__IntegratedSecurity=true` for the Tongs tools). PostgreSQL, MySQL, and MariaDB require explicit credentials.
 
@@ -738,7 +738,7 @@ anything, preview it: `--WhatIf` under `fail` lists every change it would refuse
 
 ## DropTablesRemovedFromProduct
 
-Controls whether SchemaQuench drops tables that exist in the database but no longer appear in the schema package. Three tiers compose to produce the effective value, resolved environment → product → template.
+Controls whether SchemaQuench drops tables that exist in the database, no longer appear in any table JSON file in the schema package, and were previously managed by this product, so the database stays clean as tables leave the package over time. Three tiers compose to produce the effective value, resolved environment → product → template.
 
 | Scope | Where to set | Default |
 |---|---|---|
@@ -746,7 +746,7 @@ Controls whether SchemaQuench drops tables that exist in the database but no lon
 | Product | `DropTablesRemovedFromProduct` in `Product.json` | `true` |
 | Template | `DropTablesRemovedFromProduct` in `Template.json` | (inherit) |
 
-A `false` at any tier is sticky — it locks the effective value to `false` for all lower tiers and cannot be re-enabled by a more-specific setting. Absent (not set) inherits from the tier above. A `true` at a lower tier overrides an inherited `true` but never an ancestor's `false`.
+A `false` at any tier is sticky — it locks the effective value to `false` for all lower tiers and cannot be re-enabled by a more-specific setting. Absent (not set) inherits from the tier above. A `true` at a lower tier overrides an inherited `true` but never an ancestor's `false`. So a `false` at the environment or product level suppresses the drop pass for every template in that product: a package can declare "never auto-drop my tables" in its own `Product.json` without every operator setting the environment flag, and an environment can suppress all auto-drops without every package opting out.
 
 > **Note:** The environment value must be `true` or `false`. Anything else -- `flase`, `0`, `yes` -- stops the run before any server is contacted, naming the setting, rather than reading as unset and falling through to the default. The same holds for every drop setting: `DropColumnsRemovedFromProduct`, `DropForeignKeysRemovedFromProduct`, `DropCheckConstraintsRemovedFromProduct`, `DropExcludeConstraintsRemovedFromProduct`, `DropStatisticsRemovedFromProduct`, `DropIndexesRemovedFromProduct`, `DropPeriodsRemovedFromProduct`, `DropEventsRemovedFromProduct`, `DropUnknownIndexes` and `DropSchemaBoundDependents`.
 
@@ -767,28 +767,95 @@ A `false` at any tier is sticky — it locks the effective value to `false` for 
 
 > **Note:** All tiers absent preserves existing behavior — if you haven't set any, table-drop-by-absence works exactly as it always has.
 
-For full guidance — environment advice, the rollback-friendly removal pattern, and the recyclebin alternative — see [DropTablesRemovedFromProduct](schemaquench.md#droptablesremovedfromproduct) in the SchemaQuench reference.
+**Environment guidance:**
+
+- **CI and local dev** -- `true`. Catch product areas that reference tables you plan to remove.
+- **Test/staging** -- `true`. Same rationale, but verify the drop is intentional before promoting to production.
+- **Production** -- Often `false`. Dropping a table is a hard drop with no built-in recovery. Teams that need rollback-friendly deployments should leave this off in production. Instead, write specialized migration scripts to rename or archive the table for a retention period before the actual drop.
+
+**The rollback-friendly removal pattern:**
+1. Remove the table from your product definition.
+2. Keep `DropTablesRemovedFromProduct: false` in the production config.
+3. Write a migration script that renames or archives the table (or verifies no dependencies remain).
+4. After the retention period, either enable the setting for one deployment or add an explicit DROP in a migration script.
+
+For an alternative that keeps auto-drops on while still protecting data, see [Recyclebin -- Soft-Drop and Restore Hooks](recyclebin.md) (posture 2: drop-but-recoverable via the `SchemaSmith.CustomTableDrop` / `SchemaSmith.CustomTableRestore` hooks).
+
+**Partitioned tables are never dropped by absence -- the run fails instead.** A partitioned table holds data spread across every partition, and no declaration can tell SchemaSmith that data is disposable. So a guard inspects each table selected for drop-by-absence and, on finding it partitioned, refuses to drop it and **fails the run closed** (exit code `2`) rather than proceeding. This applies however the table came to be partitioned -- one a DBA partitioned by hand and one SchemaSmith itself deployed from a declared `Partitioning` block (MySQL/MariaDB) or `PartitionScheme` / `PartitionColumn` (SQL Server) are equally protected. The failure names the table and tells you to drop it manually or mark it `PreventDrop`:
+
+```
+Partitioned table(s) skipped by drop-by-absence guard; drop manually or mark PreventDrop.
+  Partitioned table removed from product, not dropped (data-loss guard): <table>
+```
+
+Partition detection is per engine: `sys.partitions` on SQL Server (heap or clustered index), a partitioned parent or an `ATTACH`ed child partition on PostgreSQL, and `INFORMATION_SCHEMA.PARTITIONS` on MySQL and MariaDB.
+
+This is a safety net for the case where a partitioned table was never marked, not the primary mechanism. `PreventDrop` takes precedence and remains the intended way to protect a table from drop-by-absence: a table marked `PreventDrop` never reaches the guard at all -- the drop is skipped, the run succeeds, and the skip is recorded as `Table <name> removed from product but PreventDrop is set — skipping drop (protected)`.
 
 ---
 
 ## PreventDrop
 
-Protects a single table from drop-by-absence, and makes that protection *sticky* — it survives the table leaving the package. Unlike the `Drop…RemovedFromProduct` cascade flags (which only take effect while a table's definition is still present), `PreventDrop` is a per-table boolean set in the table's `.json` and persisted in SchemaSmith's ownership tracking, so a protected table that is later removed from the package is skipped rather than dropped.
+Some tables you never want the deployment tool to drop -- not on a rollback, not when someone trims the package, not by accident. The `Drop…RemovedFromProduct` flags help while a table is still in the package, but they share a blind spot: they gate the by-absence drop pass, so they only "see" a table whose definition is still present. The moment you delete a table's `.json`, there's nothing left to carry a `false` -- and the table becomes a drop candidate. `PreventDrop` closes that gap. Set it on a table and SchemaSmith persists the intent *in the database itself*, so the protection outlives the table's own definition.
+
+`PreventDrop` is a per-table boolean set in the table's `.json`, default `false`. When `true`, the table is never dropped by absence -- even after you remove it from the package entirely.
 
 | Scope | Where to set | Default |
 |---|---|---|
 | Table | `PreventDrop` in a table's `.json` file | `false` |
 
 ```json
-// Tables/dbo.Orders.json — never drop this table by absence, even after it leaves the package
-{ "Name": "[Orders]", "PreventDrop": true }
+{
+  "Name": "[Orders]",
+  "PreventDrop": true,
+  "Columns": [ /* ... */ ]
+}
 ```
 
-The marker is refreshed to match the package value on every run while the table is still declared. To un-protect: set `PreventDrop: false` and re-deploy while the table is still in the package (this clears the sticky marker), then remove it — or drop the table explicitly with a migration script. Ownership is reconciled against the live catalog each run, so a table dropped out-of-band has its marker pruned automatically.
+**Sticky by design.** The protection is persisted in SchemaSmith's ownership tracking, so it survives the table leaving the package. On SQL Server it's a `PreventDrop` extended property stamped on the table; on PostgreSQL, MySQL, and MariaDB it's a `PreventDrop` column on the `ProductOwnership` tracking table. Each run, while the table is still in the package, SchemaSmith refreshes the marker to match the package value -- so the stored protection always tracks what your JSON declares.
 
-> **Note:** `PreventDrop` is persisted per engine — a `PreventDrop` extended property on SQL Server, a `PreventDrop` column on the `ProductOwnership` table for PostgreSQL, MySQL, and MariaDB — but behaves identically on all four.
+**Removed, not dropped.** When a protected table is later removed from the package, SchemaSmith reads the persisted marker, logs that it's retaining the table, and skips the drop. Its inbound foreign keys -- constraints on *other* tables that reference the protected table -- are preserved too, so the table stays fully wired into the schema rather than left as an orphan.
 
-For full guidance — the persistence model, inbound-foreign-key preservation, and the deliberate two-step un-protect — see [PreventDrop](schemaquench.md#preventdrop) in the SchemaQuench reference.
+**Not a cascade flag.** Unlike `DropTablesRemovedFromProduct` (an environment → product → template cascade that *suppresses* the drop pass), `PreventDrop` is a positive, per-table guard that lives with the table and persists in the database. The cascade flag answers "should this deployment run the drop pass at all?"; `PreventDrop` answers "should this specific table ever be a drop candidate?" -- and keeps answering it after the definition is gone.
+
+### Un-protecting a table
+
+Because the marker is sticky, clearing it is a deliberate, reviewed step -- you can't un-protect a table by simply deleting its JSON, since that's exactly the case the stickiness defends against. Two ways to remove protection:
+
+1. **Refresh, then remove.** Set `PreventDrop: false` and re-deploy while the table is *still* in the package. That run refreshes the sticky marker to `false`. Now remove the table from the package on a later deployment and it drops normally.
+2. **Drop via migration script.** Write a migration script that drops the table explicitly. Migration scripts run outside the drop-by-absence pass, so they aren't gated by `PreventDrop` at all.
+
+> **Tip:** Reach for the refresh-then-remove path when you want the removal to flow through the normal declarative pipeline; reach for the migration script when you want the drop recorded as an explicit, reviewable step in the package.
+
+**Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB -- the persistence mechanism differs per engine, but the contract is the same everywhere.
+
+> **Note:** Ownership is reconciled against the live catalog on every run. If a protected table is dropped out-of-band -- by a migration script, a DBA, or a manual change -- SchemaSmith prunes its ownership record (including the sticky marker) because the table no longer exists in the catalog. No stale protection lingers to confuse a future deployment; the marker only ever protects a table that's actually there.
+
+### Environment-level protection — the `PreventDrop` setting
+
+Per-table `PreventDrop` protects tables you name one at a time. Sometimes you want the opposite default: an entire environment where the deployment tool is simply not allowed to remove anything by omission -- production, a shared staging fleet, any target where an accidental drop is unacceptable. The **environment-level `PreventDrop`** setting is that blanket guardrail.
+
+Set `PreventDrop: true` in `SchemaQuench.settings.json` (or the `SmithySettings_PreventDrop` environment variable) and, for the whole run, SchemaQuench suppresses *every* drop-by-absence pass -- tables, columns, foreign keys, check and exclude constraints, statistics, product-owned indexes, unknown out-of-band indexes, application-time periods (MariaDB) and scheduled events -- and none of those passes drops anything for being absent from the product, regardless of what any package, template, or table declares. It is off by default.
+
+```json
+{
+  "PreventDrop": true
+}
+```
+
+**It doesn't drop -- it doesn't explode.** A protected run still completes normally (exit code `0`). SchemaQuench applies every additive and modifying change as usual, skips the drops, and logs each table, column, foreign-key, constraint, statistic, index and period drop it withheld, recording them in the deployment summary under a `preventDrop` manifest -- so you get a precise list of what was *not* removed (`objectType` + `objectName`) without the run failing. The scheduled-event drop pass is simply off under protection, so an event is not listed. Read the manifest to see whether a package genuinely intends those removals; if it does, deploy that package to an unprotected environment, or clear protection deliberately.
+
+**Transient drops are untouched.** Protection suppresses only removal *by absence*. An object that is still declared but has to be dropped and recreated to apply a change -- modifying an index or a constraint, dropping an index to alter the column it covers and putting it back (SQL Server), recreating a computed column whose expression changed (SQL Server) or a generated column whose expression changed (PostgreSQL before 17) -- reconciles exactly as it always does. Those drops are part of applying your declared schema, not removing something you left out, so protected mode never blocks them.
+
+**How it relates to the other controls.** Three layers, narrowest-winning intent:
+
+- **`Drop…RemovedFromProduct` cascade** — per-object-type, four-tier (environment → product → template → table). Fine-grained: "should *this kind* of by-absence drop run *here*?"
+- **Per-table `PreventDrop`** — a sticky, persisted guard on *one named table*, surviving its removal from the package.
+- **Environment `PreventDrop`** — a whole-run blanket: "for this deployment, don't remove *anything* by absence." The simplest possible answer when the rule is "this environment never drops."
+
+They compose. The environment switch is the outermost guarantee; the cascade and per-table guards still apply beneath it for environments that aren't fully locked down.
+
+**Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB.
 
 ---
 
@@ -1178,8 +1245,6 @@ requires rewriting history, never on a re-deploy where the table already matches
 you do not want the history rewritten, the alternative is to drop system versioning, make the change,
 and re-enable it — accepting the gap deliberately rather than discovering it later.
 
-
-
 ### Application-time periods
 
 A period names a pair of columns that describe the interval a row is valid **for** — the dates a price
@@ -1208,7 +1273,7 @@ package contradict itself.
 
 A unique key or primary key can be declared over the period: name it last in `IndexColumns` and set
 `WithoutOverlaps: true` on the index (MariaDB 10.5.3+), and rows with the same values in the other key parts
-may not have overlapping periods. See [MySQL index extras](schema-packages.md#mysql-index-extras).
+may not have overlapping periods. See [MySQL index extras](table-json.md#mysql-index-extras).
 
 #### DropPeriodsRemovedFromProduct
 
@@ -1268,7 +1333,21 @@ A `false` at any tier is sticky — it locks the effective value to `false` for 
 
 > **Note:** All tiers absent preserves existing behavior — if you haven't set any, column-drop-by-absence works exactly as it always has (default `true`).
 
-For full guidance — environment advice, the four-tier cascade detail, and the rollback-friendly removal pattern — see [DropColumnsRemovedFromProduct](schemaquench.md#dropcolumnsremovedfromproduct) in the SchemaQuench reference.
+Before this setting existed, the only way to suppress column-drop-by-absence was to disable the entire table-update phase (`UpdateTables: false`), which also prevents column additions, type changes, and everything else the table quench does. `DropColumnsRemovedFromProduct` gives you a narrower knob.
+
+**Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB. The `DropColumnsRemovedFromProduct` column in the parsed-JSON temp tables lets the per-engine `ModifiedTableQuench` procedure apply the table-tier override alongside the resolved env/product/template value — both must permit the drop before SchemaQuench removes a column.
+
+**Environment guidance:**
+
+- **CI and local dev** -- `true`. Detect and exercise column removals alongside the rest of schema reconciliation.
+- **Test/staging** -- `true`. Same rationale — staging should mirror production intent, including column drops.
+- **Production** -- Consider `false` at the environment level for teams that prefer explicit migration scripts to govern column removal. Dropping a column is a hard, data-losing operation and may break dependent queries or code that the deployment tool can't see.
+
+**The rollback-friendly column removal pattern:**
+1. Remove the column from the table JSON.
+2. Keep `DropColumnsRemovedFromProduct: false` in the production config (or on the table).
+3. Write a migration script that archives or clears the column's data, then issues the `ALTER TABLE … DROP COLUMN` explicitly.
+4. Once the script has run in production, remove the table-level or environment-level override.
 
 ---
 
@@ -1283,11 +1362,13 @@ Controls whether SchemaQuench drops foreign keys that exist in the database but 
 | Template | `DropForeignKeysRemovedFromProduct` in `Template.json` | (inherit) |
 | Table | `DropForeignKeysRemovedFromProduct` in a table's `.json` file | (inherit) |
 
-Same explicit-false-sticky semantics as the other drop-control flags: a `false` at any tier locks the effective value for all lower tiers, and a table can tighten to `false` but never re-enable a higher-tier suppression. Only by-absence removal is gated — a foreign key whose definition merely changed is always dropped and recreated. On MySQL and MariaDB this flag also decouples foreign-key cleanup from `DropUnknownIndexes`, matching SQL Server and PostgreSQL.
+Same explicit-false-sticky semantics as the other drop-control flags: a `false` at any tier locks the effective value for all lower tiers, and a table can tighten to `false` but never re-enable a higher-tier suppression.
+
+**Only by-absence removal is gated.** A *modified* foreign key — one whose name still appears in the product but whose definition changed (columns, referenced table/columns, or `ON DELETE` / `ON UPDATE` action) — is always dropped and recreated so the new definition takes effect, regardless of this flag. The flag governs only the case where a foreign key has been removed from the product entirely.
+
+**Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB. On MySQL and MariaDB this flag also closes a gap: foreign-key cleanup previously required enabling `DropUnknownIndexes`, but is now governed solely by `DropForeignKeysRemovedFromProduct`, matching the other engines.
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
-
-For full guidance, see [DropForeignKeysRemovedFromProduct](schemaquench.md#dropforeignkeysremovedfromproduct) in the SchemaQuench reference.
 
 ---
 
@@ -1302,11 +1383,13 @@ Controls whether SchemaQuench drops table-level CHECK constraints that exist in 
 | Template | `DropCheckConstraintsRemovedFromProduct` in `Template.json` | (inherit) |
 | Table | `DropCheckConstraintsRemovedFromProduct` in a table's `.json` file | (inherit) |
 
-Same explicit-false-sticky semantics as the other drop-control flags: a `false` at any tier locks the effective value for all lower tiers, and a table can tighten to `false` but never re-enable a higher-tier suppression. Only by-absence removal is gated (a modified check still reconciles), and column-level `CheckExpression` checks are out of scope. With the flag on, SQL Server, MySQL, and MariaDB now drop orphaned table-level checks by absence, matching PostgreSQL.
+Same explicit-false-sticky semantics as the other drop-control flags: a `false` at any tier locks the effective value for all lower tiers, and a table can tighten to `false` but never re-enable a higher-tier suppression.
+
+**Table-level only; modified checks always reconcile.** This flag governs *table-level* checks (the `CheckConstraints` array). A column-level check — one driven by a column's `CheckExpression` — is reconciled by the column passes, not this flag. And only by-absence removal is gated: a check whose expression merely changed is always dropped and recreated so the new expression takes effect.
+
+**Cross-engine — closes a normalization gap.** Previously only PostgreSQL dropped an orphaned table-level check by absence; SQL Server, MySQL, and MariaDB dropped a check only as a side effect of dropping its column, leaving a removed check in place. With this flag (default on), all four engines now reconcile orphaned table-level checks identically.
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
-
-For full guidance, see [DropCheckConstraintsRemovedFromProduct](schemaquench.md#dropcheckconstraintsremovedfromproduct) in the SchemaQuench reference.
 
 ---
 
@@ -1339,8 +1422,6 @@ Same explicit-false-sticky semantics as the other drop-control flags; only by-ab
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
 
-For full guidance, see [DropExcludeConstraintsRemovedFromProduct](schemaquench.md#dropexcludeconstraintsremovedfromproduct) in the SchemaQuench reference.
-
 ---
 
 ## DropStatisticsRemovedFromProduct
@@ -1368,8 +1449,6 @@ Same explicit-false-sticky semantics as the other drop-control flags; only by-ab
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
 
-For full guidance, see [DropStatisticsRemovedFromProduct](schemaquench.md#dropstatisticsremovedfromproduct) in the SchemaQuench reference.
-
 ---
 
 ## DropIndexesRemovedFromProduct
@@ -1387,8 +1466,6 @@ Same explicit-false-sticky semantics as the other drop-control flags; a primary 
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
 
-For full guidance, see [DropIndexesRemovedFromProduct](schemaquench.md#dropindexesremovedfromproduct) in the SchemaQuench reference.
-
 ---
 
 ## DropUnknownIndexes
@@ -1403,7 +1480,7 @@ Controls whether SchemaQuench drops indexes on managed tables that aren't define
 
 A `false` at any tier is sticky — it locks the effective value to `false` for all lower tiers and cannot be re-enabled by a more-specific setting. Absent inherits from the tier above. A `true` at a lower tier overrides an inherited `true` (or default `false`) but never an ancestor's explicit `false`.
 
-On SQL Server, an index of a kind a package cannot declare (vector) is never dropped as unknown: nothing could put it back. A spatial index can be declared, in [`SpatialIndexes`](schema-packages.md#spatial-indexes-sql-server), a selective XML index in [`XmlIndexes`](schema-packages.md#selective-xml-indexes), and a JSON index in [`JsonIndexes`](schema-packages.md#json-indexes-sql-server), so one the package does not declare is unknown like any other index.
+On SQL Server, an index of a kind a package cannot declare (vector) is never dropped as unknown: nothing could put it back. A spatial index can be declared, in [`SpatialIndexes`](table-json.md#spatial-indexes-sql-server), a selective XML index in [`XmlIndexes`](table-json.md#selective-xml-indexes), and a JSON index in [`JsonIndexes`](table-json.md#json-indexes-sql-server), so one the package does not declare is unknown like any other index.
 
 A deploy never drops a foreign key it will not re-create to make way for an index change. An index a foreign key needs is kept as it is when the key is outside the package (a full deploy) or when the template is index-only (which never touches foreign keys). This applies to an unknown index, a removed one and a changed one. The kept index is reported as a warning naming the key that holds it, so a pipeline that treats a declared change the deploy did not apply as a failure can use `--ExitNonZeroOnWarning`. A later deploy drops or changes the index once no key needs it.
 
@@ -1431,11 +1508,11 @@ Controls whether SchemaQuench drops a scheduled event that exists on the server 
 |---|---|---|
 | Environment | `DropEventsRemovedFromProduct` in `SchemaQuench.settings.json` (or `SmithySettings_DropEventsRemovedFromProduct` environment variable) | `false` |
 
-It defaults to off for the same reason `DropPeriodsRemovedFromProduct` does: a package with no `Events` entry is not necessarily saying "this database has no events" — it may simply predate declared events. Removal also reaches only events SchemaSmith created; one made by hand, or by a scripted `Events/` file, is never touched. Under the no-drop protection tier ([`PreventDrop`](schemaquench.md#preventdrop) set for the environment) the flag is forced off along with every other drop-by-absence pass.
+It defaults to off for the same reason `DropPeriodsRemovedFromProduct` does: a package with no `Events` entry is not necessarily saying "this database has no events" — it may simply predate declared events. Removal also reaches only events SchemaSmith created; one made by hand, or by a scripted `Events/` file, is never touched. Under the no-drop protection tier ([`PreventDrop`](#preventdrop) set for the environment) the flag is forced off along with every other drop-by-absence pass.
 
 > **Note:** this is an environment setting only. `DropEventsRemovedFromProduct` is not a package property and appears in no generated `.json-schemas` file, so leaving it in a `Product.json` or `Template.json` does not quietly do nothing: the package still loads and the deploy is unaffected, but `--Validate` reports it as an unexpected property (`SS-JSON-001`, Error) and exits `2`, which fails a CI gate. Set it in `SchemaQuench.settings.json` (or via the environment variable) instead.
 
-For the package side of declared events, see [Scheduled Event JSON Format](schema-packages.md#scheduled-event-json-format-mysql--mariadb) in the Schema Packages reference.
+For the package side of declared events, see [Scheduled Event JSON Format](declared-objects.md#scheduled-event-json-format-mysql--mariadb) in the Schema Packages reference.
 
 ---
 

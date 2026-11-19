@@ -85,8 +85,8 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 | `DeliverData` | bool | `true` | Run the per-table `DataDelivery` step and the `TableData`-slot scripts. Set to `false` to ship a structure-only deployment that leaves reference data untouched -- pairs naturally with `UpdateTables: true` for "deploy schema, skip data" pipelines. |
 | `RunScriptsTwice` | bool | `false` | Run object scripts twice to verify idempotency. A CI/testing tool. |
 | `Target:SkipUnchangedObjects` | bool | `true` | Do not re-run an object script whose text is unchanged since it last applied and whose object the server still renders as it was left. A hand change on the server, an edited script, an `[ALWAYS]` name or a `-- SchemaSmith: AlwaysRun` comment runs it again. The key lives under `Target`; a top-level `SkipUnchangedObjects` is not read. See [Unchanged Object Scripts](#unchanged-object-scripts). |
-| `Target:UnsupportedFeaturePolicy` | string | `warn` | What to do when the package declares a feature the detected target version cannot support. `warn` emits the object without the unsupported aspect and records it in the deployment summary; `fail` aborts the run with a message naming the feature and the version it requires. See [Version-adaptive code generation](#version-adaptive-code-generation). |
-| `Target:CompatEncoding` | string | `auto` | **SQL Server only.** `auto`, `legacy` (XML) or `modern` (JSON): how SchemaSmith hands its own parsed schema model to SQL Server. `auto` picks from the detected compatibility level and server version; the override is a diagnostic escape hatch, not a tuning knob. See [Forcing the encoding](#forcing-the-encoding). |
+| `Target:UnsupportedFeaturePolicy` | string | `warn` | What to do when the package declares a feature the detected target version cannot support. `warn` emits the object without the unsupported aspect and records it in the deployment summary; `fail` aborts the run with a message naming the feature and the version it requires. See [Version-adaptive code generation](engine-compatibility.md#version-adaptive-code-generation). |
+| `Target:CompatEncoding` | string | `auto` | **SQL Server only.** `auto`, `legacy` (XML) or `modern` (JSON): how SchemaSmith hands its own parsed schema model to SQL Server. `auto` picks from the detected compatibility level and server version; the override is a diagnostic escape hatch, not a tuning knob. See [Forcing the encoding](engine-compatibility.md#forcing-the-encoding). |
 | `Target:DestructiveChangePolicy` | string | `warn` | What a deploy does about dropping a table or column the package no longer declares: `allow`, `warn` (log and summary), or `fail` (refuse the step before anything in it is dropped). An unknown value stops the run. See [DestructiveChangePolicy](configuration.md#destructivechangepolicy). |
 | `Target:AcceptDestructive` | string | `""` | The destructive changes that are intended, as `schema.table` or `schema.table.column`, separated by `;`; they go ahead under `fail`. Set per run, not in the package. |
 | `Target:LockTimeoutSeconds` | int | _(engine default)_ | How long one statement waits for a lock another session holds (1--86400). Set on every connection the deploy opens. Unset, a deploy waits as the engine does: on SQL Server and PostgreSQL, forever. See [Timeouts and contention](configuration.md#timeouts-and-contention). |
@@ -102,14 +102,14 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `PreventDrop` | bool | `false` | Environment-wide no-drop protection: when `true`, the drop-by-absence passes listed under [PreventDrop](#preventdrop) are suppressed for the run, and it completes normally, itemizing the withheld table, column, foreign-key, constraint, statistic, index and (MariaDB) application-time period drops in the deployment summary's `preventDrop` manifest. Transient drop-then-recreate for a declared change is unaffected. See [PreventDrop](#preventdrop). |
-| `DropTablesRemovedFromProduct` | bool | `true` | Drop tables that exist in the database but aren't defined in the schema package. Also settable as a `Product.json` property — see [DropTablesRemovedFromProduct](#droptablesremovedfromproduct). |
-| `DropColumnsRemovedFromProduct` | bool | `true` | Drop columns that exist in the database but aren't defined in the schema package. Resolves across a four-tier cascade (env → product → template → table) with explicit-false-sticky semantics. See [DropColumnsRemovedFromProduct](#dropcolumnsremovedfromproduct). |
-| `DropForeignKeysRemovedFromProduct` | bool | `true` | Drop foreign keys that exist in the database but no longer appear in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropForeignKeysRemovedFromProduct](#dropforeignkeysremovedfromproduct). |
-| `DropCheckConstraintsRemovedFromProduct` | bool | `true` | Drop table-level CHECK constraints that exist in the database but no longer appear in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropCheckConstraintsRemovedFromProduct](#dropcheckconstraintsremovedfromproduct). |
-| `DropExcludeConstraintsRemovedFromProduct` | bool | `true` | **PostgreSQL only.** Drop EXCLUDE constraints that exist in the database but no longer appear in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropExcludeConstraintsRemovedFromProduct](#dropexcludeconstraintsremovedfromproduct). |
-| `DropStatisticsRemovedFromProduct` | bool | `true` | **SQL Server and PostgreSQL.** Drop user-created statistics objects that exist in the database but no longer appear in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropStatisticsRemovedFromProduct](#dropstatisticsremovedfromproduct). |
-| `DropIndexesRemovedFromProduct` | bool | `true` | Drop a product-owned index (one SchemaSmith created and tracks) that no longer appears in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropIndexesRemovedFromProduct](#dropindexesremovedfromproduct). |
+| `PreventDrop` | bool | `false` | Environment-wide no-drop protection: when `true`, the drop-by-absence passes listed under [PreventDrop](configuration.md#preventdrop) are suppressed for the run, and it completes normally, itemizing the withheld table, column, foreign-key, constraint, statistic, index and (MariaDB) application-time period drops in the deployment summary's `preventDrop` manifest. Transient drop-then-recreate for a declared change is unaffected. See [PreventDrop](configuration.md#preventdrop). |
+| `DropTablesRemovedFromProduct` | bool | `true` | Drop tables that exist in the database but aren't defined in the schema package. Also settable as a `Product.json` property — see [DropTablesRemovedFromProduct](configuration.md#droptablesremovedfromproduct). |
+| `DropColumnsRemovedFromProduct` | bool | `true` | Drop columns that exist in the database but aren't defined in the schema package. Resolves across a four-tier cascade (env → product → template → table) with explicit-false-sticky semantics. See [DropColumnsRemovedFromProduct](configuration.md#dropcolumnsremovedfromproduct). |
+| `DropForeignKeysRemovedFromProduct` | bool | `true` | Drop foreign keys that exist in the database but no longer appear in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropForeignKeysRemovedFromProduct](configuration.md#dropforeignkeysremovedfromproduct). |
+| `DropCheckConstraintsRemovedFromProduct` | bool | `true` | Drop table-level CHECK constraints that exist in the database but no longer appear in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropCheckConstraintsRemovedFromProduct](configuration.md#dropcheckconstraintsremovedfromproduct). |
+| `DropExcludeConstraintsRemovedFromProduct` | bool | `true` | **PostgreSQL only.** Drop EXCLUDE constraints that exist in the database but no longer appear in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropExcludeConstraintsRemovedFromProduct](configuration.md#dropexcludeconstraintsremovedfromproduct). |
+| `DropStatisticsRemovedFromProduct` | bool | `true` | **SQL Server and PostgreSQL.** Drop user-created statistics objects that exist in the database but no longer appear in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropStatisticsRemovedFromProduct](configuration.md#dropstatisticsremovedfromproduct). |
+| `DropIndexesRemovedFromProduct` | bool | `true` | Drop a product-owned index (one SchemaSmith created and tracks) that no longer appears in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropIndexesRemovedFromProduct](configuration.md#dropindexesremovedfromproduct). |
 | `DropUnknownIndexes` | bool | `false` | Drop indexes on managed tables that aren't defined in the schema package -- out-of-band indexes SchemaSmith never created. Three-tier cascade (env → product → template), explicit-false-sticky. See [DropUnknownIndexes](configuration.md#dropunknownindexes). |
 | `DropSchemaBoundDependents` | bool | `false` | **SQL Server only.** Drop a `SCHEMABINDING` view or function that is blocking a column change, so the change can be applied and the module recreated afterwards. Three-tier cascade (env → product → template), explicit-false-sticky. See [DropSchemaBoundDependents](configuration.md#dropschemabounddependents). |
 | `DropPeriodsRemovedFromProduct` | bool | _(unset)_ | **MariaDB only.** `true` drops an application-time period that the package no longer declares. Unset, the period stays: this flag defaults off, unlike most of the family. A table's own `DropPeriodsRemovedFromProduct` overrides it. See [DropPeriodsRemovedFromProduct](configuration.md#dropperiodsremovedfromproduct). |
@@ -435,320 +435,6 @@ When `UpdateTables` is `false`, the table steps -- 9, 12, 13, 14, 17, 18, 19 and
 
 ---
 
-## Engine Version Compatibility
-
-Each schema package targets a single engine, declared by `Platform` in its `Product.json`, and SchemaQuench adapts the DDL it generates to the version of that engine on each target rather than demanding uniformity. The minimum supported version for every engine is listed in the table below. When you need to enforce a version floor, declare it once in `Product.json`.
-
-### Supported engine range
-
-These are the minimum versions SchemaSmith supports for deployment:
-
-| Platform | Minimum supported |
-|----------|------------------|
-| SQL Server | 2008 (major version 10) |
-| PostgreSQL | 12 |
-| MySQL | 5.7.16 on the 5.7 line; 8.0.11 on the 8.0 line |
-| MariaDB | 10.2.13 |
-
-**MySQL's floor is a patch, on two lines:** each line's oldest GA that can still be run. That is 5.7.16 on the 5.7 line (older 5.7 images no longer load) and 8.0.11 on the 8.0 line (its first GA). 5.7.0-5.7.15 and 8.0.0-8.0.10 are refused before anything runs, naming the detected version. Within the 8.0 line, features that arrived in a later patch (functional indexes and expression defaults in 8.0.13, enforced CHECK constraints in 8.0.16, multi-valued indexes in 8.0.17, invisible columns in 8.0.23) are each gated on their own patch and degrade through the unsupported-feature policy below it. MariaDB's floor is a patch too: 10.2.13. The `JSON` type SchemaSmith's helpers declare arrived in 10.2.7, but 10.2.7 and 10.2.8 return NULL from every JSON function that builds a string holding a backtick, and every extracted name holds one; table data delivery arrives altered on 10.2.9 and 10.2.10, and runs the server out of memory on 10.2.11 and 10.2.12.
-
-**And the other end of the range is measured, not assumed — new in v2.7.0.** Every engine also has a
-CI leg pinned to that engine's **`latest`** tag, so each release is exercised against whatever the vendor
-currently ships, alongside the floor and the long-term-support versions in between. A deliberate ratchet
-sits behind it: when an engine publishes a new major, that leg's build **fails** rather than quietly
-rolling forward, because a floating leg rotates coverage instead of accumulating it — the version it used
-to test stops being tested the moment it moves. Clearing that failure is a decision (pin the outgoing
-version as a permanent leg, or knowingly accept the hole), which is what keeps "through current" from
-decaying into "current as of whenever someone last looked".
-
-> **What "verified against current" does and does not promise.** It means the full suite runs green on
-> that engine — SchemaSmith's SQL parses, deploys and compares correctly there. It does **not** mean every
-> feature a newer version introduced is modelled: a data type or DDL form SchemaSmith does not know about
-> is carried through as an opaque type string or simply not offered, rather than supported natively. If
-> you depend on something a recent release added, check the [Engine Version
-> Compatibility](#engine-version-compatibility) matrix below for whether it is declared.
-
-**These floors are enforced automatically — you don't declare anything.** Before any deployment (SchemaQuench) or extraction (SchemaTongs) work begins, the target server's version is detected and logged; a below-floor server aborts the run with a clear "unsupported version" message instead of failing later with a raw engine error. For SQL Server, the target database's `compatibility_level` is checked too — it must be `100` or higher (SQL Server 2008); a database below that is reported distinctly from a too-old server. Between compatibility levels 100 and 120 SchemaSmith ingests its schema model as XML rather than JSON (`OPENJSON`'s JSON path is a parse error below 130) — automatically, see [Version-adaptive code generation](#version-adaptive-code-generation) below. `MinimumVersion` (below) is a separate, opt-in gate for raising the floor *further* per product.
-
-**MySQL 5.7 / MariaDB 10.2 — what adapts at the floor.** The schema model parses on both (a version-agnostic `JSON_EXTRACT` shred replaces `JSON_TABLE`, which is MySQL 8.0 / MariaDB 10.6), and column/index renames that need newer DDL fall back to an equivalent path automatically (a below-`RENAME COLUMN`/`RENAME INDEX` target gets `CHANGE COLUMN` / drop-and-recreate — same end state). A few features have no equivalent below their introduction and degrade through the unsupported-feature policy (`Target:UnsupportedFeaturePolicy`, default `warn` → apply without the feature + a downgrade-manifest line; `fail` → abort): **CHECK constraints** require MySQL **8.0.16** or MariaDB **10.2.22**; **descending index key parts** are stored ascending below MySQL 8.0 / MariaDB 10.8; and **automatic table-data delivery** requires MySQL **8.0** (on MariaDB 10.2 it works via a recursive-CTE shred — full support; below the MySQL floor, use manual data scripts). **The hard wall is the floor itself, and it is not really about JSON.** MySQL **5.6** and MariaDB **10.1** are rejected outright because they have no way to expand a payload into ROWS: no JSON functions (MySQL 5.7 / MariaDB 10.2), no recursive CTE (MySQL 8.0 / MariaDB 10.2), and no set-returning XML shredder at any version. They do have XML — `ExtractValue()` and `UpdateXML()` — but those are *scalar*: one XPath, one string. That is the difference from SQL Server, where the fallback below the JSON cliff works because the `xml` type carries `.nodes()`, which returns a rowset. There is no MySQL-family equivalent to fall back to, which is also why MariaDB 10.2 is the first version that can deliver data at all — it is where recursive CTEs arrive.
-
-### MinimumVersion pre-flight gate
-
-You can raise the floor for a specific product by declaring `MinimumVersion` in `Product.json`. Before any deployment work begins, SchemaQuench detects the version of every resolved target. If any target is below the declared floor, the entire run aborts with a manifest naming each below-floor server and its detected version. Nothing is deployed -- no partial work, no side effects on any target.
-
-See [Schema Packages -- Product.json](schema-packages.md#productjson) for the accepted value formats (`16` or `2022` for SQL Server; `15` for PostgreSQL; `8.0` for MySQL; `10.6` for MariaDB) and configuration details. The declared value may be any supported version — for example `5.7.16` (MySQL) or `10.2.13` (MariaDB) to pin exactly at the floor. On MySQL and MariaDB a value with a patch is compared patch for patch, so `8.0.30` refuses an 8.0.22 server; a value with a pre-release suffix, such as PostgreSQL `18beta1`, reads as its leading number.
-
-If a target's version cannot be determined, that is a hard error -- SchemaQuench never deploys blind against an unknown version. An unparseable `MinimumVersion` value fails at startup before any connections open.
-
-#### The detected version is reported in each engine's own form
-
-Pre-flight logs the version it detected for every server, and -- **with one exception** -- that string is whatever the engine itself publishes; SchemaSmith does not reshape the four into a common format. They look quite different, and that is deliberate rather than an inconsistency to work around:
-
-| Platform | Detected version reads like | Why that precision |
-|----------|-----------------------------|--------------------|
-| SQL Server | `16.0.4260.1` (full build) | Servicing level is load-bearing: `CREATE OR ALTER` arrived in 2016 **SP1**, so `13.0.4001` and `13.0.1601` are the same major and behave differently. |
-| PostgreSQL | `16` (major) | PostgreSQL gates features on the major; the minor carries no capability difference to report. The server reports `server_version_num` as a packed integer (`160013`); SchemaSmith normalizes it to the major for display. It is the one engine whose logged version is not the raw string the server published. |
-| MySQL | `8.0.45` | Feature boundaries land mid-major -- CHECK constraints at **8.0.16**, so a major alone cannot answer the question. |
-| MariaDB | `11.4.12-MariaDB-ubu2404` | Same reason, plus the vendor/build tail the server appends -- `RENAME COLUMN` at **10.5.2**, native `UUID` at **10.7**. |
-
-Normalizing all four to a bare major would read tidier and tell you less: on three of the four engines it would discard the digits SchemaSmith's own version gates turn on, and a degrade you needed to diagnose would become invisible in the log. **The comparison is unaffected either way** -- the floor check and `MinimumVersion` both parse each engine's form correctly, so a passing or failing verdict never depends on how the string is printed.
-
-What you *declare* is a separate, friendlier grammar: `MinimumVersion` takes `16` or `2022` on SQL Server, `15` on PostgreSQL, `8.0` or `8.0.30` on MySQL, `10.6` or `10.6.4` on MariaDB. You never have to match the detected string's shape -- declare the floor you need and SchemaSmith compares it correctly against whatever the server reports.
-
-### Version-adaptive code generation
-
-When the supported range across your targets diverges, SchemaSmith adapts the DDL it generates automatically. There is nothing to configure -- you deploy the same package to older and newer engine versions and SchemaSmith picks the right form for each target.
-
-#### PostgreSQL
-
-
-
-The following cases apply only to PostgreSQL, whose supported range (12 through current) spans versions that differ in available DDL.
-
-A feature a target version lacks is either taken by an equivalent longer path (same end state), or -- where there is no equivalent -- degraded through the **unsupported-feature policy** (`Target:UnsupportedFeaturePolicy`, default `warn`): the object is emitted without the unsupported aspect and each affected object is listed under **Unsupported Feature Downgrades** in the deployment summary, so you know exactly what was relaxed. Set `Target:UnsupportedFeaturePolicy=fail` (for example `SmithySettings_Target__UnsupportedFeaturePolicy=fail`) to abort instead with a "requires PostgreSQL N" message rather than deploy a silently-degraded schema.
-
-| Authored feature | Requires | Below that version, SchemaSmith… |
-|---|---|---|
-| **`NULLS NOT DISTINCT`** (unique index / constraint) | PostgreSQL 15 | emits the object *without* the clause + records a downgrade |
-| **Unlogged sequence** (`"PersistenceType": "Unlogged"`) | PostgreSQL 15 | creates the sequence logged and leaves an existing one's persistence alone + records a downgrade |
-| **`MERGE` data delivery** (`Insert/Update`) | PostgreSQL 15 | uses a manual, NULL-safe INSERT + UPDATE upsert with identical semantics |
-| **In-place generated-column expression change** (`SET EXPRESSION`) | PostgreSQL 17 | drops and re-adds the generated column (data type, collation, nullability, storage, compression preserved) |
-| **Per-column compression** (`SET COMPRESSION`) | PostgreSQL 14 | omits the compression + records a downgrade |
-| **Statistics target** (`StatisticsTarget` on an extended-statistics object) | PostgreSQL 13 | creates the object without a target + records a downgrade |
-| **Expression statistics** (`CREATE STATISTICS` on an expression) | PostgreSQL 14 | skips the statistic + records a downgrade |
-| **Removing a column's generation** (`DROP EXPRESSION`) | PostgreSQL 13 | drops and re-adds the column as a plain column + records a downgrade (the previously-computed values are not preserved, unlike the in-place conversion available on 13+). Under `fail` the deploy is refused before anything is dropped |
-| **Table access method** (changing it on an existing table, `SET ACCESS METHOD`) | PostgreSQL 15 | leaves the table on its current access method + records a downgrade. A new table gets its declared method on every supported version (`CREATE TABLE ... USING`, PostgreSQL 12) |
-| **Table access method on a partitioned table** (`AccessMethod` with `Partitioning`) | PostgreSQL 17 | creates the partitioned table without one, so its partitions take the database's default + records a downgrade |
-| **`VIRTUAL` generated columns** | PostgreSQL 18 | skips the column + records a downgrade (`STORED` is unaffected — it has been available since 12) |
-| **`NOT ENFORCED` constraints** (a check constraint or foreign key with `Enforced: false`) | PostgreSQL 18 | creates the constraint enforced + records a downgrade; `Validated: false` (`NOT VALID`) is available since 12 |
-| **`WITHOUT OVERLAPS`** (a primary key or unique constraint with `WithoutOverlaps: true`, a temporal key) | PostgreSQL 18 | creates the key without the clause + records a downgrade; on 18 the key needs the `btree_gist` extension when a key column is scalar |
-| **Online foreign key on a partitioned table** (`OnlineApply` `Prefer`) | PostgreSQL 18 | adds the key with the plain statement, which checks the rows while it holds its locks, and records `unavailable` as its mode; under `Require` the deploy is refused, naming the key |
-| **`ON DELETE SET NULL (columns)`** (a foreign key with `SetNullColumns`, also `SET DEFAULT`) | PostgreSQL 15 | creates the key with the plain action, which sets every key column + records a downgrade |
-
-The version-sensitive system-catalog reads SchemaSmith uses to compare and extract state (per-column compression, expression statistics, `NULLS NOT DISTINCT`, INCLUDE columns) are branched automatically so they parse on the older server too — extraction and idempotency work the same on 12 as on current PostgreSQL. Delete-on-absence data delivery uses a single `MERGE … WHEN NOT MATCHED BY SOURCE THEN DELETE` on 17+ and a `MERGE` + follow-on `DELETE … WHERE NOT EXISTS` (keyed identically, same merge filter) on 15/16; below 15 it is the same version-agnostic `DELETE`. In every case the end state is identical — deploy the same package to PostgreSQL 12 through current and you get the same database, minus only the features the target genuinely cannot support (which the deployment summary names).
-
-#### SQL Server
-
-
-
-Two independent adaptations, both automatic. Below **compatibility level** 130 (SQL Server 2016) SchemaSmith switches its entire model-ingest and compare encoding from JSON to XML. Separately, features introduced after the target's **server version** are degraded through the unsupported-feature policy, exactly as on the other engines.
-
-**Adaptation 1 — the encoding switch (compatibility-level gated).** This one is not a degrade; nothing is lost. SchemaSmith hands its parsed schema model to the server as JSON (`OPENJSON` / `FOR JSON`) at compatibility level 130 and above, and as XML (`.nodes()` / `.value()` / `FOR XML PATH`) below 130 — because `OPENJSON`'s JSON path is a parse error under compatibility level 130. The switch is chosen from the detected compatibility level and server version, and applies to deployment (SchemaQuench) and extraction (SchemaTongs) alike, reaching down to compatibility level 100 (SQL Server 2008). Constructs SchemaSmith itself uses — `STRING_AGG … WITHIN GROUP` and `STRING_SPLIT` — fall back to `FOR XML PATH` ordered aggregation and a split function on the XML path, so the end state is identical to a modern deployment. **These two are gated differently, and only one gate is the compatibility level.** `STRING_SPLIT` requires compatibility level 130. `STRING_AGG` requires **SQL Server 2017** (server major 14) and is not compatibility-level gated at all — it parses at every level down to 100 on a server that has it. The distinction matters because a SQL Server 2016 server reports compatibility level 130 while having no `STRING_AGG` whatsoever, so the fallback is chosen from the detected server version, not the compatibility level alone. (`STRING_AGG`'s optional `WITHIN GROUP (ORDER BY …)` clause additionally requires compatibility level 110.)
-
-##### Forcing the encoding
-
-`auto` is the default and picks correctly from the detected compatibility level and server version. The override is a diagnostic escape hatch, not a tuning knob: **there is no schema you can express on one encoding and not the other, and no performance or feature difference to buy.** The resulting database is identical either way.
-
-| Setting | Read by | Values |
-|---|---|---|
-| `Target:CompatEncoding` | SchemaQuench (deployment) | `auto` (default), `legacy` (XML), `modern` (JSON) |
-| `Source:CompatEncoding` | SchemaTongs (extraction) | same three |
-
-For example `SmithySettings_Target__CompatEncoding=legacy`. DataTongs honours `Source:CompatEncoding` too, for the queries it builds a delivery script from. Any other value forces nothing: the encoding is chosen as for `auto`, and SchemaQuench warns that the value is ignored.
-
-> **Don't confuse this with `DeliveryEncoding`.** Two settings, both with "encoding" in the name, and they control unrelated things. **`CompatEncoding`** (this one) is how SchemaSmith talks to SQL Server about *its own schema model* — invisible in your package and in the resulting database. **[`ShouldCast:DeliveryEncoding`](datatongs.md#delivery-encoding-xml-for-legacy-sql-server)** is a DataTongs feature that decides the format of the *data content files it writes* — `Json` or `Xml` — which is what you want when porting data to another platform or handing it to an external vendor. Changing one tells you nothing about the other.
-
-**What it actually changes.** The encoding is how SchemaSmith hands its own parsed model to SQL Server and reads it back — internal plumbing between the tool and the server, not anything about your package, your DDL, or the database that results. Concretely it selects which helper procedures are installed: on `legacy`, five are replaced by XML twins (`BootstrapTableQuench`, `IndexOnlyQuench`, `IndexedViewQuench`, `GenerateTableJson`, `GenerateIndexedViewJson`) and the JSON-only `fn_FormatJson` is not installed at all. The setting is part of the kindle stamp, so changing it re-installs the matching helper set on the next run.
-
-**Where you'd see it.** SchemaQuench logs the encoding it resolved for each database during pre-flight; SchemaTongs names it per object as it extracts — `Cast Json for dbo.Customer` / `Cast Xml for dbo.Customer`.
-
-**When it is genuinely useful.** Reproducing a legacy-path problem on hardware you actually have: set `legacy` against a modern server and SchemaSmith takes exactly the code path a SQL Server 2008–2016 target would, with no old server to maintain. That is the case it exists for.
-
-> **`modern` cannot rescue an old target.** Forcing JSON onto a database below compatibility level 130, or a server below 2017, enables nothing — `OPENJSON`'s JSON path is a parse error there and `STRING_AGG` does not exist, so the run fails during kindling rather than degrading. `auto` already chooses JSON wherever JSON works, so there is no target where `modern` succeeds and `auto` would not have picked it anyway.
-
-**What `legacy` costs you.** One thing, and only on extraction: the open-ended custom-property `Extensions` bag is dropped when SchemaTongs reverse-engineers a table on the XML encoding (the callout below). The typed model — columns, indexes, keys, constraints, statistics — round-trips intact.
-
-> **Legacy fallback (SQL Server only):** On the XML (legacy) encoding, the open-ended custom-property `Extensions` bag is dropped when SchemaTongs reverse-engineers a table below the JSON cliff. The typed schema model — columns, indexes, keys, constraints, statistics — round-trips intact; only the free-form `Extensions` metadata is not carried on the legacy encoding.
-
-**Adaptation 2 — feature degrades (server-version gated).** The same **unsupported-feature policy** the other engines use (`Target:UnsupportedFeaturePolicy`, default `warn`): a feature the target's server version predates is applied without the unsupported aspect and each affected object is listed under **Unsupported Feature Downgrades** in the deployment summary. Set `Target:UnsupportedFeaturePolicy=fail` to abort instead, naming the required version. These gate on the **server version**, not the compatibility level — a modern server hosting a database left at an old compatibility level still supports all of them.
-
-| Authored feature | Requires | Below that version, SchemaSmith… |
-|---|---|---|
-| **Temporal tables** (`IsTemporal`, `SYSTEM_VERSIONING`) | SQL Server 2016 | creates the table *without* system-versioning + records a downgrade |
-| **Dynamic data masking** (`MASKED WITH`) | SQL Server 2016 | creates the column *unmasked* + records a downgrade |
-| **Always Encrypted** (`ENCRYPTED WITH`) | SQL Server 2016 | creates the column *unencrypted* + records a downgrade |
-| **Nonclustered columnstore index** | SQL Server 2012 | skips the index + records a downgrade |
-| **Declared SQL Server sequence** (`Sequences/*.json`) | SQL Server 2012 | skips the sequence + records a downgrade |
-| **Clustered columnstore index** | SQL Server 2014 | skips the index + records a downgrade |
-| **Writable nonclustered columnstore** | SQL Server 2016 | skips the index + records a downgrade. On 2012 and 2014 a nonclustered columnstore index makes its table read-only, so creating it would change what the application can do. An index already on the table is left in place |
-| **Clustered columnstore beside rowstore indexes** | SQL Server 2016 | skips the columnstore index and keeps the rowstore indexes, which carry keys and uniqueness + records a downgrade. SQL Server 2014 refuses the combination. An index already on the table is left in place |
-| **Clustered columnstore over a `(max)` or computed column** (a new clustered columnstore index on a table with a `(max)` or non-persisted computed column) | SQL Server 2017 | skips the index + records a downgrade; the engine refuses it below 2017 |
-| **Ordered clustered columnstore** (`Order` on a clustered columnstore index) | SQL Server 2022 | creates the index unordered + records a downgrade |
-| **Ordered nonclustered columnstore** (`Order` on a nonclustered columnstore index) | SQL Server 2025 | creates the index unordered + records a downgrade |
-| **Spatial index AUTO_GRID tessellation** (`GEOMETRY_AUTO_GRID`, `GEOGRAPHY_AUTO_GRID`) | SQL Server 2012 | creates the index with the `GRID` scheme of the same family, and that scheme's defaults for anything not declared + records a downgrade. A redeploy leaves it as it is |
-| **Spatial index compression** (`SpatialIndexes` `CompressionType` `ROW` or `PAGE`) | SQL Server 2012 | creates the index uncompressed + records a downgrade; 2008 R2 has no `DATA_COMPRESSION` on a spatial index on any edition. A redeploy leaves it as it is |
-| **Memory-optimized constraints** (a foreign key, `CHECK`, `UNIQUE` index or constraint, or `(max)` column on a `MemoryOptimized` table) | SQL Server 2016 | refuses the deploy before any change, naming each table and what it declares: 2014's In-Memory OLTP has none of them and cannot alter the table to add them later. (2014 hosts memory-optimized tables only on Enterprise, Developer and Evaluation editions.) |
-| **Memory-optimized computed columns** | SQL Server 2017 | refuses the deploy before any change, naming each table, for the same reason |
-| **Online index build** (`OnlineApply` `Prefer`) | SQL Server 2012, Enterprise, Developer or Evaluation edition, Azure SQL Database or Managed Instance | builds the index with the plain statement and records `unavailable` as its mode; Standard, Web and Express have no online build at any version. Under `Require` the deploy is refused, naming the index |
-| **Online column change** (`OnlineApply` `Prefer`) | SQL Server 2016, Enterprise, Developer or Evaluation edition, Azure SQL Database or Managed Instance | changes the column with the plain `ALTER COLUMN` and records `unavailable` as its mode. Under `Require` the deploy is refused, naming the column |
-| **Resumable index build** (`OnlineApplyMaxDuration`) | SQL Server 2019 | builds the index online without `RESUMABLE` |
-| **Selective XML index** (`Selective`, `ForPath`) | SQL Server 2012 SP1 | skips the selective XML index and every secondary on it, so the table deploys without them + records a downgrade. On SQL Server 2012 the feature is also off in each database until `sys.sp_db_selective_xml_index` turns it on, and it is skipped the same way until then |
-| **JSON index** (`JsonIndexes`) | SQL Server 2025 | skips the JSON index, so the table deploys without it + records a downgrade. A JSON index needs a `json` column, which is 2025 too, so this is reached only by a package that declares one on another type |
-| **Graph tables** (`NODE` / `EDGE`) | SQL Server 2017 | creates the table with all its declared columns, *without* graph semantics + records a downgrade |
-| **Edge constraints** (`EdgeConstraints` on an edge table) | SQL Server 2019 | creates the edge table without the constraint + records a downgrade |
-| **Ledger tables** | SQL Server 2022 | creates an ordinary table + records a downgrade. The direction is deliberate: a ledger table cannot be converted or dropped afterwards, so not creating one is far easier to recover from than creating one by accident |
-| **Database-scoped configuration setting** (`ScopedConfiguration` in `DatabaseSettings.json`) | SQL Server 2016 | reads nothing and reports the setting as one that cannot be fixed on this server, at its `OnDrift` level |
-| **XML compression** | SQL Server 2022 | creates the table, index or XML index without the compression clause + records a downgrade. Nothing an application can observe changes — only the storage saving is lost |
-
-> **Check the manifest before deploying to a pre-2016 target.** Under the default `warn`, a masked column is created unmasked and an Always Encrypted column is created unencrypted — the deploy completes and the downgrade is recorded (the run exits `1`, outcome `Incomplete`), but the protection is not there. If a silently-unprotected column is worse for you than a failed deployment, set `Target:UnsupportedFeaturePolicy=fail`.
-
-One further case is compatibility-level gated rather than version gated: a `Json`-encoded [data delivery](schema-packages.md#content-encoding) aimed at a below-130 SQL Server target is not degraded at all. SchemaQuench converts the content to the XML shape as it reads it and delivers it through the XML merge, which works at every compatibility level, so nothing is skipped and the package needs no change.
-
-**Two are gated on the server's *edition*.** Before SQL Server 2016 SP1, **Data compression** (`CompressionType` `ROW` or `PAGE`) and **columnstore indexes** need Enterprise or Developer edition; Standard, Web and Express refuse them. There, the table or index is created uncompressed and a columnstore index is skipped, each with a downgrade recorded. From 2016 SP1 every edition has both.
-
-**Full-text statistical semantics** (`STATISTICAL_SEMANTICS` on a full-text column) needs a semantic language statistics database registered on the server; without one, SQL Server refuses the whole full-text index. The index is created without semantic statistics and a downgrade is recorded.
-
-**Full-text indexes without Full-Text Search** fail on a server that has no Full-Text Search installed, which includes the stock SQL Server Linux container images until the `mssql-server-fts` package is added. The table deploys without its full-text index and a downgrade is recorded; under `fail` the deploy is refused before any change, naming each table. A later deploy to a server that has it creates the index.
-
-**Three more route through the same policy but are gated on server *state*, not version** — every supported version can do them, if the feature is turned on. **Change Data Capture** and **Change Tracking** need the feature enabled on the database; **FILESTREAM** columns need FILESTREAM enabled on the server *and* a FILESTREAM filegroup on the database. Where the prerequisite is absent, the object is deployed without that aspect and a downgrade is recorded, exactly as a version degrade would be — so a package that assumes CDC is on does not fail, it quietly deploys without it under the default `warn`. Enable the prerequisite, or set `Target:UnsupportedFeaturePolicy=fail`, if that is not what you want.
-
-#### MySQL / MariaDB
-
-
-
-The supported range (MySQL 5.7.16 and 8.0.11 through current, MariaDB 10.2.13 through current) spans versions that differ in available DDL and JSON support, so the same package adapts per target.
-
-The schema model itself parses on every supported version — a version-agnostic `JSON_EXTRACT` shred stands in for `JSON_TABLE` (MySQL 8.0 / MariaDB 10.6), so nothing about kindling or ingest depends on the target version. Beyond that, a feature a target lacks is either taken by an equivalent path (same end state) or degraded through the **unsupported-feature policy** (`Target:UnsupportedFeaturePolicy`, default `warn` → emit without the feature + an **Unsupported Feature Downgrades** line; `fail` → abort with a "requires MySQL N" message):
-
-| Authored feature | Requires | Below that version, SchemaSmith… |
-|---|---|---|
-| **Column rename** (`RENAME COLUMN`) | MySQL 8.0 / MariaDB 10.5.2 | reproduces the rename with `CHANGE COLUMN`, reconstructing the current column definition (same end state) |
-| **Index rename** (`RENAME INDEX`) | MariaDB 10.5.2 (MySQL 5.7 has it) | drops and recreates the index under the new name from its live definition (same end state) |
-| **Instant column add or drop** (`OnlineApply` `Prefer` or `Require`) | MySQL 8.0.29 / MariaDB 10.4 | adds or drops the column with `ALGORITHM=INPLACE, LOCK=NONE` instead, which rebuilds the table without blocking writes, and records `online` as its mode. MySQL 8.0.12–8.0.28 and MariaDB 10.3 add instantly only at the end of the table; MySQL 5.7 and MariaDB 10.2 have no `INSTANT` |
-| **Online table copy** (`OnlineApply` `Prefer`, `ALGORITHM=COPY, LOCK=NONE`) | MariaDB 11.2 (MySQL: no equivalent at any version) | a change `INPLACE` cannot take, such as a column type change, runs as written, blocking writes while it copies, and records `unavailable` as its mode; under `Require` the deploy is refused, naming the statement |
-| **CHECK constraints** | MySQL 8.0.16 / MariaDB 10.2.22 | emits the table *without* the check + records a downgrade (MySQL before 8.0.16 parses and ignores CHECK, so it can neither be created nor detected; MariaDB before 10.2.22 has no `INFORMATION_SCHEMA.CHECK_CONSTRAINTS`, so a deployed check cannot be read back). On MariaDB a column's own `CheckExpression` is skipped and recorded the same way. A check's `Enforced: false` (`NOT ENFORCED`, MySQL only) rides the same gate. Because a check cannot be read on MariaDB before 10.2.22, one created outside SchemaSmith is not dropped ahead of a column it reads, so removing that column fails with the engine's error; drop the check in a `Before` script |
-| **Invisible index** (`INVISIBLE`; MariaDB `IGNORED`) | MySQL 8.0 / MariaDB 10.6 | stores the index *visible* — the visibility clause is suppressed — + records a downgrade. The modified-index compare ignores the visibility difference below the floor, so re-deploys stay idempotent instead of churning the index every run |
-| **Invisible column** (`Column.Invisible`) | MySQL 8.0.23 / MariaDB 10.3 | stores the column *visible* — the `INVISIBLE` clause is suppressed — + records a downgrade. The modified-column compare ignores the visibility difference below the floor, so re-deploys stay idempotent instead of churning the column every run |
-| **Descending index key parts** (`… DESC`) | MySQL 8.0 / MariaDB 10.8 | stores the key part ascending (the engine silently does so anyway) + records a downgrade |
-| **Automatic table-data delivery** | MySQL 8.0 | on MariaDB 10.2 uses a recursive-CTE shred (full support); below the MySQL floor, skips delivery with a clear log — use manual data scripts. MariaDB patches whose `JSON_TABLE` keeps string escapes literally (MDEV-27412: 10.6 before 10.6.20, 10.11 before 10.11.10, 11.2 before 11.2.6, 11.4 before 11.4.4, 11.6 before 11.6.2, and every 10.7–10.10, 11.0, 11.1, 11.3 and 11.5 patch) use the same shred, which is slower on large tables |
-| **Column `DEFAULT` expression** (a function or expression default, not a literal) | MySQL 8.0.13 (MariaDB: at the 10.2 floor) | **skips the whole column**, not just the default + records a downgrade — see the warning below |
-| **Functional / expression index** (a key part that is an expression) | MySQL 8.0.13 (MariaDB: no equivalent at any version) | skips the index + records a downgrade. A multi-valued index (`CAST(... AS ... ARRAY)`) needs MySQL 8.0.17, and below it is skipped the same way |
-| **Column SRID restriction** (`SRID n` on a spatial column) | MySQL 8.0.3 (MariaDB: no equivalent at any version) | creates the column without the SRID restriction + records a downgrade |
-| **Long unique key** (`UNIQUE ... USING HASH`, extracted from MariaDB 10.4+) | MariaDB 10.4 | refuses the deploy by name before anything is created, under either policy. InnoDB on 10.2/10.3 cannot enforce the key, and skipping it would drop the uniqueness. Only a key too wide for a B-tree is refused (a `TEXT`, `BLOB` or `JSON` column used in full, or a character column over 768 characters); a narrower one is built as a B-tree, as it always was |
-| **Application-time period** (`PERIOD FOR`) | MariaDB 10.4.3 (MySQL: no equivalent at any version) | creates the table without the period + records a downgrade |
-| **Temporal key** (a unique or primary key with `WithoutOverlaps: true` over a period) | MariaDB 10.5.3 (MySQL: no equivalent at any version) | creates the key over the period's end and start columns, without `WITHOUT OVERLAPS` + records a downgrade |
-| **Vector index** (`IndexType: VECTOR`) | MariaDB 11.7 (MySQL: no vector index in the Community server at any version) | skips the index + records a downgrade |
-| **Explicit system-time columns** (declared `GeneratedAlways` `RowStart` / `RowEnd` on an existing table that has the implicit pair) | MariaDB 11.7 (MySQL: no system versioning at any version) | keeps the table's hidden `row_start` / `row_end` + records a downgrade. A new table takes the declared columns on every version that has system versioning |
-| **Table-level system versioning** (`WITH SYSTEM VERSIONING`) | MariaDB 10.3 (MySQL: no equivalent at any version) | creates an ordinary, non-versioned table + records a downgrade |
-| **`SYSTEM_TIME` partitioning by count or with `STARTS`** (a `SYSTEM_TIME` table with no partition list, or with `StartsAt`) | MariaDB 10.5 (MySQL: no equivalent) | creates the versioned table without its `SYSTEM_TIME` partitioning + records a downgrade. MariaDB 10.3 and 10.4 accept only a list that names every partition, which deploys there |
-| **`COLLATE` on a generated column** | MariaDB 10.2.37 / 10.3.28 / 10.4.18 / 10.5.9, on each line (MySQL: always) | creates the column in its character set's default collation (the set read from the `Collation` when `CharacterSet` is not declared) + records a downgrade; earlier patches reject the clause, and a redeploy leaves the column as it is |
-| **`SYSTEM_TIME` partitioning with `AUTO`** | MariaDB 10.9.1 (MySQL: no equivalent) | creates the partitioning without `AUTO` + records a downgrade: the history is still partitioned, and new history partitions are added by hand |
-| **Per-column history exclusion** (`WITHOUT SYSTEM VERSIONING`) | MariaDB 10.3.4 (MySQL: no equivalent at any version) | creates the column without the exclusion + records a downgrade — the column survives, the exclusion does not |
-| **Declared sequence** (`Sequences/*.json`) | MariaDB 10.3 (MySQL: no equivalent at any version) | skips the sequence + records a downgrade |
-| **Sequence data type** (`DataType` other than `bigint`) | MariaDB 11.5 | creates the sequence as a signed `bigint` + records a downgrade |
-| **Persisted server variable** (`Variable` in `ServerSettings.json`) | MySQL 8.0 (MariaDB: no `SET PERSIST` at any version) | sets the variable with `SET GLOBAL`, which takes effect now and is lost at the next restart, and warns that the value reverts; the next deploy after a restart sets it again |
-
-> **A `DEFAULT` expression below MySQL 8.0.13 costs you the column, not the default.** Most degrades in this table relax an aspect and keep the object; this one skips the whole column, so under the default `warn` the deploy completes (exit `1`, outcome `Incomplete`) and a column your package declares is simply not there. If any table targets MySQL below 8.0.13 and uses an expression default, either give it a literal default or set `Target:UnsupportedFeaturePolicy=fail`.
-
-> **"No equivalent at any version" is not the same as "old".** Several rows above are not version gates at all — MySQL has no application-time periods or system versioning at *any* release, and MariaDB has no SRID restriction or functional index at any release. Those degrade on every target of that platform, current versions included, which is why they appear here rather than reading as legacy concerns.
-
-**One more routes through the same policy but is gated on the server's filesystem, not its version.** **Page compression** (`Compression`, MySQL only) needs a data directory on a filesystem that supports hole punching, and MySQL refuses it anywhere else with error 4029 — a Windows data directory, for one. Under `warn` the table is created without its `COMPRESSION` option and the downgrade is recorded; under `fail` the deploy stops. A changed `Compression` on an existing table is applied with `ALTER TABLE`, which compresses the pages written from then on; the pages already there keep theirs until the table is rebuilt.
-
-The version-sensitive catalog reads (CHECK constraints, index visibility) are branched so they parse on the older server too, and integer display widths / FK default actions are normalized on compare so an unchanged table doesn't phantom-modify across versions. The end state is identical — deploy the same package to MySQL 5.7.16 through current, or MariaDB 10.2.13 through current, and you get the same database, minus only the features the target genuinely cannot support (which the deployment summary names).
-
-### MariaDB (MySQL family) — where the native DDL diverges
-
-MariaDB is its own platform (`Platform: MariaDb` in `Product.json`), with its own native DDL generation. It shares dialect kinship and much of the same engine base with MySQL -- close enough that the two are often described together as the "MySQL family" -- but that kinship is dialect similarity, not package portability. You select the platform (`SqlServer`, `PostgreSQL`, `MySQL`, or `MariaDb`), and SchemaSmith emits the correct native DDL for that target; a package built for MySQL does not deploy to MariaDB, and vice versa.
-
-Within that shared family, three DDL surfaces diverge between the two engines:
-
-| Feature | MySQL | MariaDB |
-|---------|-------|---------|
-| **Invisible indexes** | `INVISIBLE` keyword; visibility read back from `INFORMATION_SCHEMA.STATISTICS.IS_VISIBLE` | No `INVISIBLE` keyword -- an index is hidden with `CREATE INDEX … IGNORED`; visibility read back from the inverted `INFORMATION_SCHEMA.STATISTICS.IGNORED` column (`'YES'` = ignored/invisible) |
-| **Invisible columns -- NOT NULL default requirement** | Permits `col INT NOT NULL INVISIBLE` with no `DEFAULT` | Rejects a `NOT NULL INVISIBLE` column with no `DEFAULT` (engine error 4108, "must have a default value") -- give it a `Default`, or leave it nullable. SchemaSmith does not pre-validate this; the engine's own error passes through unmodified |
-| **Dropping CHECK constraints** | `ALTER TABLE … DROP CHECK name` (MySQL 8.0.16+) | Rejects `DROP CHECK` -- uses the generic `ALTER TABLE … DROP CONSTRAINT name` |
-| **Column-default normalization** | Canonical form -- no normalization needed | `INFORMATION_SCHEMA.COLUMNS.COLUMN_DEFAULT` reports differently: quotes string literals, emits a literal `NULL` marker for a no-default nullable column, and adds parens to function defaults (`current_timestamp()`); SchemaSmith folds these back to the MySQL canonical form so an unchanged column doesn't phantom-modify on every deploy |
-
-SchemaSmith detects each target's platform and emits the right native form automatically -- the divergence above is handled for you, not something you configure.
-
-> **MariaDB 11.4+ default collation — a note for your own SQL.** This one is not about the DDL SchemaSmith generates; it's about comparison SQL *you* write in migration scripts, After Scripts, or `ValidationScript`. MariaDB 11.4 changed the default collation for `utf8mb4` to `utf8mb4_uca1400_ai_ci`. When you compare a string produced at runtime (for example a value derived from `JSON_TABLE`, which takes that new default) against a table column stored under a different collation, MariaDB raises `Illegal mix of collations` rather than coercing. If you hit this on MariaDB 11.4+, add an explicit `COLLATE` to one side of the comparison (e.g. `WHERE t.name = j.name COLLATE utf8mb4_general_ci`) so both operands share a collation. (Distinct from a `latin1` *target database* charset, which SchemaSmith handles internally.)
-
-### Name case on MySQL
-
-MySQL and MariaDB decide whether two names are the same object from the server setting `lower_case_table_names`. SchemaSmith asks the server and follows its answer, so one package deploys the same way whichever setting the target runs.
-
-| Setting | Database and table names | Usual default on |
-|---------|--------------------------|------------------|
-| `0` | Case-sensitive: `Orders` and `orders` are two tables | Linux |
-| `1` | Stored in lowercase; any spelling finds the table | Windows |
-| `2` | Stored as declared, compared case-insensitively | macOS |
-
-Column, index, CHECK and foreign-key names are case-insensitive on every setting. When the server holds one of them under a spelling that differs from your package only in case, SchemaSmith keeps the object and its data and converges it to your package's spelling. MySQL renames the index; MariaDB drops and re-creates it instead, because a case-only index rename corrupts the index dictionary on some MariaDB versions. On MariaDB, an index that starts with a foreign key's column keeps its existing spelling, because the engine will not drop an index a foreign key depends on.
-
-**One exception, on older MariaDB patches.** From 10.3 until 10.6.26, 10.11.17 and 11.4.11 (and the series between them, which never received the fix), MariaDB cannot change the case of an index's name while a foreign key needs that index: the statement runs and the old spelling stays. On those versions SchemaSmith leaves such an index under its existing spelling and warns, naming it, rather than rebuilding the table on every deploy to no effect. The index, the key and their data are untouched; only the spelling differs from your package. Upgrade the server to converge it.
-
-A server on setting `1` or `2` has two consequences worth knowing:
-
-- **Extraction:** SchemaTongs run against a server on setting `1` writes lowercase table names, because the server holds no other spelling. Setting `2` keeps the declared spelling.
-- **Case-colliding tables:** a template that declares two tables whose names differ only in case is refused (exit code `2`) on a server on setting `1` or `2`, before any database is touched -- the server would hold one table for both. Variants gated by `ShouldApplyExpression` are not a collision. [`--Validate`](validate.md) reports such a pair as `SS-DUP-001` whatever the target.
-
-### Triggers and views on MySQL and MariaDB
-
-Two things a deploy does on this family that the other engines do not, because the engines give no other way:
-
-- **A changed trigger is dropped and created again.** Neither engine can alter a trigger in place, so a trigger script is `DROP TRIGGER IF EXISTS` followed by `CREATE TRIGGER`, and a row written to the table between the two statements is not seen by the trigger. The window is one statement wide and exists only on a deploy that changes the trigger: an unchanged script is not re-run (see [Unchanged Object Scripts](#unchanged-object-scripts)). Deploy a trigger change when the table is quiet, or inside the maintenance window the change already needs.
-- **A redeployed view belongs to the deploying account.** `CREATE OR REPLACE VIEW` records the account that ran it as the view's `DEFINER`, so a view created by one account and redeployed by another changes definer, and with it whose privileges a `SQL SECURITY DEFINER` view runs under. A view whose script carries an explicit `DEFINER` clause keeps it, provided the deploying account may set it.
-
-
-### Server settings on MySQL and MariaDB
-
-A MySQL or MariaDB server can be configured in ways that change how SQL is read and how columns and data behave.
-SchemaSmith runs its own work under a known setting for each of those, and puts the session back afterwards. Your
-scripts (Before, After, Objects, migration scripts and `ValidationScript`) always run under the server's own settings.
-
-| Server setting | What SchemaSmith does |
-|---|---|
-| `sql_mode` | Creates its procedures and delivers data under your server's mode with the flags that change how SQL text is read taken out: `ANSI_QUOTES`, `PIPES_AS_CONCAT`, `NO_BACKSLASH_ESCAPES`, `IGNORE_SPACE`, the combination modes `ANSI`, `ORACLE`, `MSSQL`, `DB2`, `POSTGRESQL` and `MAXDB`, `NO_KEY_OPTIONS`, `NO_TABLE_OPTIONS`, `NO_FIELD_OPTIONS`, `EMPTY_STRING_IS_NULL`, `SIMULTANEOUS_ASSIGNMENT`, `HIGH_NOT_PRECEDENCE`, `REAL_AS_FLOAT` and `PAD_CHAR_TO_FULL_LENGTH`. Strictness flags such as `STRICT_TRANS_TABLES`, `NO_ZERO_DATE` and `ONLY_FULL_GROUP_BY` stay as your server has them. When the server's mode changes, the next run re-creates the procedures. |
-| `explicit_defaults_for_timestamp` | Turned on while tables are created and altered, so a `TIMESTAMP` column gets exactly the default it declares. With it off, the default on MySQL 5.7 and MariaDB before 10.10, the server would invent one. A few MariaDB versions (10.2, 10.3 and early 10.4 to 10.6 patches) do not let a session change it, and MySQL 5.7 lets only an account with `SUPER` change it (a managed service's admin user has no `SUPER`); there the deploy logs a note, and a `TIMESTAMP NOT NULL` column needs its default declared. |
-| `time_zone` | DataTongs extracts at `+00:00` and records that on the delivery it configures (`TimeZone`). Delivery uses the recorded zone, so `TIMESTAMP` values arrive unchanged whatever zone either server runs in. A delivery without `TimeZone` runs in the session's zone. |
-| `sql_mode` during data delivery | `NO_AUTO_VALUE_ON_ZERO` is added, so a row whose `AUTO_INCREMENT` key is `0` keeps `0`. |
-| `sql_require_primary_key` (MySQL), `innodb_force_primary_key` (MariaDB) | SchemaSmith's own tables all have primary keys. Your tables must declare one, because the server refuses any table without it. |
-| `sql_generate_invisible_primary_key` (MySQL 8.0.30+) | A table created without a primary key gets the server's invisible `my_row_id` key. Extraction leaves it out, a deploy never drops it, and a primary key you declare replaces it. See [Generated invisible primary keys](schema-packages.md#generated-invisible-primary-keys-mysql). |
-| `information_schema_stats_expiry` (MySQL 8.0+) | Read past for `AUTO_INCREMENT`, on deploy and on extraction, so a stale statistics cache cannot hide the table's current value. |
-| `lower_case_table_names` | See [Name case on MySQL](#name-case-on-mysql). |
-
-### Upgrading MySQL or MariaDB under a package
-
-A package that deploys cleanly today can stop deploying after the server is upgraded, because a newer engine refuses
-something the older one accepted. SchemaSmith's own DDL is kept to forms every supported version accepts; these are
-the changes that reach your declarations and your own scripts. Each was checked on the version named unless it says
-"release notes".
-
-**MySQL**
-
-| From | What changes | What to do |
-|---|---|---|
-| 8.4 | `AUTO_INCREMENT` on a `FLOAT` or `DOUBLE` column is refused (`1063 Incorrect column specifier`). | Make the column an integer type. |
-| 8.4 | `SET_USER_ID` is gone; setting another account as a routine's or view's `DEFINER` needs `SET_ANY_DEFINER`, and naming an account that does not exist needs `ALLOW_NONEXISTENT_DEFINER` (8.2 per release notes). | Grant the deploying account the new privilege if your scripts carry `DEFINER` clauses. |
-| 8.4 | A foreign key whose related columns are not a whole primary or unique key is refused while `restrict_fk_on_non_standard_key` is on, its default (`6125`). | `--Validate` warns (`SS-FK-008`); point the key at a whole key. |
-| 8.4.11 | With `sql_require_primary_key` on, a table whose only key is `UNIQUE` over `NOT NULL` columns is accepted (8.0 refuses it). | Nothing; on 8.0 such a table still needs a primary key. |
-| 9.6 | `MD5()`, `SHA1()` and `SHA()` are removed (checked on 9.7: `1305 FUNCTION ... does not exist`). | `--Validate` warns where a column, check, index or partitioning expression calls one (`SS-COL-004`); use `SHA2()`. Your own scripts need the same change. |
-| 9.7 | `enable_cascade_triggers` exists, off by default: triggers do not fire for rows changed by a foreign key's cascade. | Nothing changes unless it is turned on, and then a cascade fires triggers it did not before. |
-| 9.5 | `INTERPRET_UTF8_AS_UTF8MB4` is an `sql_mode` flag; with it set, a declared `utf8` means `utf8mb4`. | SchemaSmith writes a declared `utf8` as `utf8mb3`, so the columns it creates keep the character set the package declares. In your own scripts `utf8` means `utf8mb4` while the flag is set. |
-| 9.7 | A stricter row-size check refuses some very wide tables (release notes). | Split the table or move wide columns to `TEXT`/`BLOB`. |
-| current patches | Widening an indexed column past 767 bytes on a `COMPACT` or `REDUNDANT` row format is refused (`1071`; 8.0.46, 8.4.11, 9.7.2); older patches allowed it. | Use `DYNAMIC` (the default) or keep the column narrow enough. |
-| 8.0.29 | Before it, from 8.0.23, the catalog leaves an invisible column out of a foreign key's column list, so extraction writes the key short. | Extract from 8.0.29 or later. |
-| 8.0.23 | Before it, the catalog shows no default for a `TEXT`, `BLOB` or `JSON` column whose default is an expression such as `('x')` (checked on 8.0.22): extraction writes no default, and every deploy re-applies the declared one with `MODIFY COLUMN`. | Run 8.0.23 or later, or give the default to a `VARCHAR` column instead. |
-| 8.0.23 | Before it, inside a stored procedure or function, `SET @v := (SELECT ...)` gives `NULL` from its second run in a session on 8.0.22 (checked on 8.0.22; 8.0.21 is correct). | Nothing for SchemaSmith's own routines. In yours, write `SELECT (SELECT ...) INTO @v`. |
-| 8.0.21 | Before it, `JSON_TABLE` misreads scalars: a JSON `null` into a number column fails the insert under strict mode (before 8.0.20), into a text column it becomes the text `null`, and an integer of 2³¹ or more wraps with no warning (before 8.0.13). | Nothing for data delivery, which reads each value as JSON on those patches and converts it itself, including in a DataTongs script generated on a later MySQL: SchemaQuench rewrites its row source when it runs the script there. Your own `JSON_TABLE` scripts need the same care. |
-| 8.0.14 | Before it, the catalog reports a foreign key's referenced column in lowercase. | Nothing: extraction and rebuilds look the column up and keep its declared case. |
-| 8.0.12 | From it, a plain index on a geometry column is created `SPATIAL`; on 8.0.11 it is a `BTREE` prefix index (checked on 8.0.11 and 8.0.22). | Declare the index `SPATIAL` to get the same index on every patch. |
-| 8.0.41 | Patches before it carry engine fixes for changes SchemaSmith makes: expression defaults added or changed by `ALTER TABLE` (8.0.19, 8.0.22, 8.0.24), a collation change under a unique index (8.0.20), views over views or using `ROLLUP` (8.0.24, 8.0.26), `INSTANT` column changes (8.0.30, 8.0.31), and rows lost by an `INPLACE` rebuild (8.0.41) (release notes). | Run the latest 8.0 patch you can. On an older one, check its release notes for the features you use. |
-
-`VALUES()` inside `ON DUPLICATE KEY UPDATE` is deprecated (warning `1287`) but still runs through 26.7; SchemaSmith's own
-scripts use it.
-
-**MariaDB**
-
-| From | What changes | What to do |
-|---|---|---|
-| 11.4 | The default `utf8mb4` collation is `utf8mb4_uca1400_ai_ci` (Debian and Ubuntu packages from 11.3.2). | See the collation note under [MariaDB (MySQL family)](#mariadb-mysql-family--where-the-native-ddl-diverges); an extraction carries it, see [SchemaTongs](schematongs.md#deploying-an-extraction-to-an-older-server). |
-| 11.8 | `innodb_snapshot_isolation` is on by default: a transaction that reads a row another transaction changed after its snapshot gets error `1020` instead of reading past it. | Retry such transactions in your own scripts, or turn the setting off. |
-| 11.8 | A column with `CHARACTER SET x COMPRESSED` is refused; `COMPRESSED CHARACTER SET x` still works. | Reorder it in your scripts. SchemaSmith writes the type, with any `COMPRESSED`, before the character set. |
-| 12.3 | `CONVERSION` and `TO_DATE` are reserved words: a table or column of that name must be quoted. | The DDL SchemaSmith writes quotes table and column names; quote them in your scripts. |
-
----
-
 ## Quench Slots
 
 SchemaQuench assigns every script folder to a quench slot that determines when the folder's scripts execute and how they are handled. The slot list is the same on every platform; the **default folders** vary by platform (see [Schema Packages -- Default Folders](schema-packages.md#default-folders)).
@@ -889,7 +575,7 @@ A table the package dropped, under `DropTablesRemovedFromProduct: false`, is not
   a server setting counts on every target on that server.
 - **Reported, not counted:** a run-once migration not yet run (`pendingMigrations`) -- this release is not deployed
   yet; an object script never stamped, so whether it changed cannot be said (`unverifiable`); and a drop
-  [`PreventDrop`](#preventdrop) kept (`extra`). An `unverifiable` target is logged as a warning, since nothing counted is not the same as matching: it exits `0`, or `1` under [`--ExitNonZeroOnWarning`](configuration.md#exit-codes).
+  [`PreventDrop`](configuration.md#preventdrop) kept (`extra`). An `unverifiable` target is logged as a warning, since nothing counted is not the same as matching: it exits `0`, or `1` under [`--ExitNonZeroOnWarning`](configuration.md#exit-codes).
 - **Left out:** Setup scripts, data delivery and the version stamp, which act on every deploy by design, and scripts
   that run every deploy (`[ALWAYS]` and product Before/After scripts, and an object script that can never be
   [stamped](#unchanged-object-scripts), such as one in a folder declared without an `ObjectType`).
@@ -1101,7 +787,7 @@ SchemaQuench does its comparing and changing from inside the target: the procedu
 
 On MySQL and MariaDB the names are `SchemaSmith_KindleStamp`, `SchemaSmith_CompletedMigrationScripts`, and so on; the quench steps also create session temporary tables with a `_SchemaSmith_` prefix, which exist only for the connection and are dropped as each work unit ends.
 
-**The routines.** The quench procedures listed under [Modular Quench Procedures](#modular-quench-procedures), the functions they share, the procedures that generate table and view JSON for SchemaTongs, and the gate functions that tell the table pass what the detected version supports. Kindling runs about eighty scripts on SQL Server, seventy on PostgreSQL and a hundred and ten on MySQL and MariaDB; apart from the ones that create the schema and the tables, each creates between one and six routines. On SQL Server, a database below compatibility level 130 or a server older than SQL Server 2017 gets the XML-ingest set instead, as does any database when [`Target:CompatEncoding`](#forcing-the-encoding) is `legacy` (`modern` forces the JSON set): `BootstrapTableQuench`, `IndexOnlyQuench` and `IndexedViewQuench` come in XML versions under the same names, `GenerateTableXml` and `GenerateIndexedViewXml` are installed instead of the two JSON generators, and `fn_FormatJson` is left out. MariaDB receives its own versions of twenty MySQL routines (nineteen below 10.2.22, where it keeps MySQL's `SchemaSmith_ColumnLevelCheck`), again under the same names, for the catalog views and syntax the two engines do not share. The PostgreSQL routines run with the caller's rights; on MySQL and MariaDB sixteen are declared `SQL SECURITY DEFINER` and run with the rights of the account that kindled them.
+**The routines.** The quench procedures listed under [Modular Quench Procedures](#modular-quench-procedures), the functions they share, the procedures that generate table and view JSON for SchemaTongs, and the gate functions that tell the table pass what the detected version supports. Kindling runs about eighty scripts on SQL Server, seventy on PostgreSQL and a hundred and ten on MySQL and MariaDB; apart from the ones that create the schema and the tables, each creates between one and six routines. On SQL Server, a database below compatibility level 130 or a server older than SQL Server 2017 gets the XML-ingest set instead, as does any database when [`Target:CompatEncoding`](engine-compatibility.md#forcing-the-encoding) is `legacy` (`modern` forces the JSON set): `BootstrapTableQuench`, `IndexOnlyQuench` and `IndexedViewQuench` come in XML versions under the same names, `GenerateTableXml` and `GenerateIndexedViewXml` are installed instead of the two JSON generators, and `fn_FormatJson` is left out. MariaDB receives its own versions of twenty MySQL routines (nineteen below 10.2.22, where it keeps MySQL's `SchemaSmith_ColumnLevelCheck`), again under the same names, for the catalog views and syntax the two engines do not share. The PostgreSQL routines run with the caller's rights; on MySQL and MariaDB sixteen are declared `SQL SECURITY DEFINER` and run with the rights of the account that kindled them.
 
 **When kindling runs.** On every work unit, as step 4 of the [database quench sequence](#database-quench-sequence), after the target's version is detected and the folder gates have run, under a lock per database (`sp_getapplock`, `pg_advisory_lock` or `GET_LOCK`) so parallel work units on one database install once. The stamp is a hash of the scripts exactly as they would be installed, with the session `sql_mode` folded in on MySQL and MariaDB, and it is compared with the `KindleStamp` row. A match returns after one read; anything else re-installs every routine and rewrites the stamp. So whatever changes the installed text re-kindles: a SchemaSmith release whose helper scripts changed, a different `sql_mode`, and [`ForceReKindle`](#forcerekindle), which skips the comparison. On SQL Server the text also depends on the ingest encoding, the detected major version, whether the server reports XML compression and the unsupported-feature policy, so a change to any of them re-kindles there; on MariaDB it depends on whether the server has `INFORMATION_SCHEMA.CHECK_CONSTRAINTS`. PostgreSQL, MySQL and MariaDB read the server version and the policy at run time instead: a changed policy never re-kindles there, and a server upgrade does so only through a changed `sql_mode` or, on MariaDB, that view. `KindleTheForge: false` skips the step entirely, as does `SkipKindlingForge` passed as the first command-line argument; a `--WhatIf` run kindles like a real one.
 
@@ -1613,7 +1299,7 @@ A column change under a schema-bound view, function or security policy is govern
 | Type of a generated column | Drop and re-add the column | -- |
 | `STORED` to `VIRTUAL` or back (PostgreSQL 18) | Drop and re-add the column | -- |
 | Plain column becoming generated | Drop and re-add the column | -- |
-| Generated column becoming plain | A `STORED` column: `DROP EXPRESSION`, values kept (PostgreSQL 13 and later); below 13 the column is dropped and re-added empty, reported through the [unsupported-feature policy](#version-adaptive-code-generation). A `VIRTUAL` column (PostgreSQL 18) is dropped and re-added empty | -- |
+| Generated column becoming plain | A `STORED` column: `DROP EXPRESSION`, values kept (PostgreSQL 13 and later); below 13 the column is dropped and re-added empty, reported through the [unsupported-feature policy](engine-compatibility.md#version-adaptive-code-generation). A `VIRTUAL` column (PostgreSQL 18) is dropped and re-added empty | -- |
 | A generated column that reads a changing column | Dropped, re-added by the index pass | -- |
 | Renamed (`OldName`) | `ALTER TABLE … RENAME COLUMN`, before any other change | -- |
 | Removed from the package | Dropped under `DropColumnsRemovedFromProduct` | -- |
@@ -1625,7 +1311,7 @@ A column change under a schema-bound view, function or security policy is govern
 
 | Change | Path | Taken down and put back |
 |---|---|---|
-| Type, character set, collation, nullability, default, comment, `ON UPDATE`, invisibility, SRID | In place: `ALTER TABLE … MODIFY COLUMN`, one statement per table. Invisibility needs MySQL 8.0.23 or MariaDB 10.3, and SRID needs MySQL 8.0; where the engine lacks one -- MariaDB has no SRID attribute at any version -- it is left off and reported through the [unsupported-feature policy](#version-adaptive-code-generation) | For a type, character-set or collation change, the foreign keys on the column and the ones pointing at it are dropped first and created again by the foreign-key pass -- except a widening the engine makes with the key in place (a `VARCHAR` or `VARBINARY` made longer on the same side of 255 bytes): always on MySQL, and on MariaDB only before the releases that refuse any change to a key column (MDEV-31086). On the MariaDB versions affected by MDEV-35630, a type change on a column that follows a `STORED` generated column takes every foreign key on the table down and back. |
+| Type, character set, collation, nullability, default, comment, `ON UPDATE`, invisibility, SRID | In place: `ALTER TABLE … MODIFY COLUMN`, one statement per table. Invisibility needs MySQL 8.0.23 or MariaDB 10.3, and SRID needs MySQL 8.0; where the engine lacks one -- MariaDB has no SRID attribute at any version -- it is left off and reported through the [unsupported-feature policy](engine-compatibility.md#version-adaptive-code-generation) | For a type, character-set or collation change, the foreign keys on the column and the ones pointing at it are dropped first and created again by the foreign-key pass -- except a widening the engine makes with the key in place (a `VARCHAR` or `VARBINARY` made longer on the same side of 255 bytes): always on MySQL, and on MariaDB only before the releases that refuse any change to a key column (MDEV-31086). On the MariaDB versions affected by MDEV-35630, a type change on a column that follows a `STORED` generated column takes every foreign key on the table down and back. |
 | Generated column added, removed or switched between `VIRTUAL` and `STORED` | Drop and re-add the column | The column comes back last in column order. A column that stops being generated comes back without its values. |
 | Renamed (`OldName`) | `RENAME COLUMN` on MySQL 8.0 and MariaDB 10.5.2 and later, `CHANGE COLUMN` below them, before any other change | On MySQL a declared functional index (8.0.13 and later) that reads the column is dropped ahead of the rename and rebuilt over the new name, and a declared generated column that reads it is re-stated in the same statement. MariaDB carries both across a rename itself. |
 | Removed from the package | Dropped under `DropColumnsRemovedFromProduct` | Foreign keys that reference it first. |
@@ -1696,7 +1382,7 @@ A key whose private key is absent or password-protected cannot be used that way.
 
 Dropping by absence is only safe if SchemaQuench knows which tables are its to drop. A database holds tables from more than one product, tables a DBA made by hand and tables another tool manages, and "not in this package" describes all of them. So SchemaSmith marks what it deploys, and every by-absence drop, and every refusal to touch someone else's table, reads that mark. This is the model behind `DropTablesRemovedFromProduct`, `DropIndexesRemovedFromProduct`, `DropUnknownIndexes` and `PreventDrop`.
 
-**Becoming owned.** On the first deploy that finds a declared table physically present, SchemaQuench marks it with the product's name -- on SQL Server as a `ProductName` extended property on the table; on PostgreSQL as a row in `SchemaSmith.ProductOwnership` naming the product, the template and the object; on MySQL and MariaDB as a row in `SchemaSmith_ProductOwnership` naming the product, the database and the object, with its template column left empty. The mark is written during the table work of that run, after the table exists, and refreshed on every run while the table is in the package; the sticky [`PreventDrop`](#preventdrop) marker lives beside it. A memory-optimized SQL Server table, which cannot carry extended properties, is recorded in `SchemaSmith.ProductOwnership` instead. Indexes are marked the same way, and by declaration rather than by who built them: every index the package declares carries the mark once it exists, whether this run created it or found it already in place. On SQL Server an index on a memory-optimized table carries none. An index on a declared table that the package does not declare, and that carries no mark, is unknown.
+**Becoming owned.** On the first deploy that finds a declared table physically present, SchemaQuench marks it with the product's name -- on SQL Server as a `ProductName` extended property on the table; on PostgreSQL as a row in `SchemaSmith.ProductOwnership` naming the product, the template and the object; on MySQL and MariaDB as a row in `SchemaSmith_ProductOwnership` naming the product, the database and the object, with its template column left empty. The mark is written during the table work of that run, after the table exists, and refreshed on every run while the table is in the package; the sticky [`PreventDrop`](configuration.md#preventdrop) marker lives beside it. A memory-optimized SQL Server table, which cannot carry extended properties, is recorded in `SchemaSmith.ProductOwnership` instead. Indexes are marked the same way, and by declaration rather than by who built them: every index the package declares carries the mark once it exists, whether this run created it or found it already in place. On SQL Server an index on a memory-optimized table carries none. An index on a declared table that the package does not declare, and that carries no mark, is unknown.
 
 **Another owner's table.** Before the table step creates or renames anything, it reads the owner of every table the package declares -- under its new name, or under its `OldName` when the rename has not happened yet -- and refuses the deploy if any owner is a different product. On SQL Server and PostgreSQL the refusal reads:
 
@@ -1713,229 +1399,12 @@ preceded by one line per table: `Table [dbo].[Orders] owned by different product
 | `DropTablesRemovedFromProduct` | A table this product owns that no template of the product declares in that database. A table owned by another product, or by nobody, is never a candidate. |
 | `DropIndexesRemovedFromProduct` | An index this product owns, on a declared table, that the package no longer declares. |
 | [`DropUnknownIndexes`](configuration.md#dropunknownindexes) | An index on a declared table that the package does not declare and this product does not own -- one made by hand or by another tool. An index this product owns that the package removed is `DropIndexesRemovedFromProduct`'s, so a table that turns that off keeps it. Off by default, because nothing in the package could put it back. |
-| [`PreventDrop`](#preventdrop) | The marker stored with the ownership mark, read even after the table has left the package. |
+| [`PreventDrop`](configuration.md#preventdrop) | The marker stored with the ownership mark, read even after the table has left the package. |
 | [`ShouldApplyExpression`](#a-gate-that-turns-off-an-existing-object) | A gate that is false makes an owned object "not declared", and the controls above treat it as removed. |
 
 Ownership is reconciled against the live catalog each run: a mark whose table is gone is pruned, and a table the [recyclebin hook](recyclebin.md) moves elsewhere loses its `ProductName` property on SQL Server so the recycled copy is not treated as the product's. **Shared databases.** Two templates of one product can deploy to the same database. A table belongs to the product while any of its templates declares it there, so a template drops a table by absence only when no template of the product declares it in that database. Moving a table from one template to another keeps its rows, and a run limited to some templates with `Target.Templates` leaves the other templates' tables alone. Before the first template deploys, SchemaQuench lists every template's databases (and a schema template's schemas) to know which templates share one; a template whose databases cannot be listed has its tables kept in every database. A template's drop pass looks at the product's tables in the schemas it declares tables in on SQL Server and PostgreSQL (a schema template: the schema it is deploying), and in its database on MySQL and MariaDB.
 
 On PostgreSQL every ownership row names its template, materialized views' rows included, and each template prunes only its own rows; a table that moves to another template takes its rows, and its indexes' rows, with it on that template's next deploy. A materialized view is still judged by the template that owns it: moving one to another template drops it and creates it again, which re-runs its query. On MySQL and MariaDB the template column of a table or index row stays empty; a scheduled event's row records its template, but its drop by absence is per product and database.
-
----
-
-## DropTablesRemovedFromProduct
-
-When `DropTablesRemovedFromProduct` is `true` (the default), `ModifiedTableQuench` drops tables that:
-
-- Exist in the target database.
-- Aren't defined in any table JSON file in the schema package.
-- Were previously managed by this product.
-
-This keeps the database clean as tables are removed from the schema package over time.
-
-**Three-tier cascade — environment → product → template.** The setting resolves across three tiers, evaluated in order from broadest to narrowest:
-
-- **Environment** — `DropTablesRemovedFromProduct` in `SchemaQuench.settings.json` (or `SmithySettings_DropTablesRemovedFromProduct` environment variable). Controls all products deployed in that environment.
-- **Product** — `DropTablesRemovedFromProduct` in `Product.json`. Controls a single product regardless of which environment it deploys to.
-- **Template** — `DropTablesRemovedFromProduct` in `Template.json`. Controls a single template within a product.
-
-**Explicit-false is sticky — environment guardrail.** A `false` set at any tier locks the effective value to `false` for all lower tiers. A `true` at a lower tier overrides an inherited `true` but can never override an ancestor's `false`. Absent (not set) means inherit from the tier above. This makes a higher-tier `false` a hard guardrail: an environment that sets `false` suppresses the drop pass regardless of what any product or template declares.
-
-A `false` at either the environment or product level suppresses the drop pass for all templates in that product — so a package can declare "never auto-drop my tables" in its own `Product.json` without requiring every operator to configure the environment flag, and an environment can suppress all auto-drops globally without requiring every package to opt out.
-
-**Environment guidance:**
-
-- **CI and local dev** -- `true`. Catch product areas that reference tables you plan to remove.
-- **Test/staging** -- `true`. Same rationale, but verify the drop is intentional before promoting to production.
-- **Production** -- Often `false`. Dropping a table is a hard drop with no built-in recovery. Teams that need rollback-friendly deployments should leave this off in production. Instead, write specialized migration scripts to rename or archive the table for a retention period before the actual drop.
-
-**The rollback-friendly removal pattern:**
-1. Remove the table from your product definition.
-2. Keep `DropTablesRemovedFromProduct: false` in the production config.
-3. Write a migration script that renames or archives the table (or verifies no dependencies remain).
-4. After the retention period, either enable the setting for one deployment or add an explicit DROP in a migration script.
-
-For an alternative that keeps auto-drops on while still protecting data, see [Recyclebin -- Soft-Drop and Restore Hooks](recyclebin.md) (posture 2: drop-but-recoverable via the `SchemaSmith.CustomTableDrop` / `SchemaSmith.CustomTableRestore` hooks).
-
-**Partitioned tables are never dropped by absence -- the run fails instead.** A partitioned table holds data spread across every partition, and no declaration can tell SchemaSmith that data is disposable. So a guard inspects each table selected for drop-by-absence and, on finding it partitioned, refuses to drop it and **fails the run closed** (exit code `2`) rather than proceeding. This applies however the table came to be partitioned -- one a DBA partitioned by hand and one SchemaSmith itself deployed from a declared `Partitioning` block (MySQL/MariaDB) or `PartitionScheme` / `PartitionColumn` (SQL Server) are equally protected. The failure names the table and tells you to drop it manually or mark it `PreventDrop`:
-
-```
-Partitioned table(s) skipped by drop-by-absence guard; drop manually or mark PreventDrop.
-  Partitioned table removed from product, not dropped (data-loss guard): <table>
-```
-
-Partition detection is per engine: `sys.partitions` on SQL Server (heap or clustered index), a partitioned parent or an `ATTACH`ed child partition on PostgreSQL, and `INFORMATION_SCHEMA.PARTITIONS` on MySQL and MariaDB.
-
-This is a safety net for the case where a partitioned table was never marked, not the primary mechanism. `PreventDrop` takes precedence and remains the intended way to protect a table from drop-by-absence: a table marked `PreventDrop` never reaches the guard at all -- the drop is skipped, the run succeeds, and the skip is recorded as `Table <name> removed from product but PreventDrop is set — skipping drop (protected)`.
-
----
-
-## PreventDrop
-
-Some tables you never want the deployment tool to drop -- not on a rollback, not when someone trims the package, not by accident. The `Drop…RemovedFromProduct` flags help while a table is still in the package, but they share a blind spot: they gate the by-absence drop pass, so they only "see" a table whose definition is still present. The moment you delete a table's `.json`, there's nothing left to carry a `false` -- and the table becomes a drop candidate. `PreventDrop` closes that gap. Set it on a table and SchemaSmith persists the intent *in the database itself*, so the protection outlives the table's own definition.
-
-`PreventDrop` is a per-table boolean set in the table's `.json`, default `false`. When `true`, the table is never dropped by absence -- even after you remove it from the package entirely.
-
-```json
-{
-  "Name": "[Orders]",
-  "PreventDrop": true,
-  "Columns": [ /* ... */ ]
-}
-```
-
-**Sticky by design.** The protection is persisted in SchemaSmith's ownership tracking, so it survives the table leaving the package. On SQL Server it's a `PreventDrop` extended property stamped on the table; on PostgreSQL, MySQL, and MariaDB it's a `PreventDrop` column on the `ProductOwnership` tracking table. Each run, while the table is still in the package, SchemaSmith refreshes the marker to match the package value -- so the stored protection always tracks what your JSON declares.
-
-**Removed, not dropped.** When a protected table is later removed from the package, SchemaSmith reads the persisted marker, logs that it's retaining the table, and skips the drop. Its inbound foreign keys -- constraints on *other* tables that reference the protected table -- are preserved too, so the table stays fully wired into the schema rather than left as an orphan.
-
-**Not a cascade flag.** Unlike `DropTablesRemovedFromProduct` (an environment → product → template cascade that *suppresses* the drop pass), `PreventDrop` is a positive, per-table guard that lives with the table and persists in the database. The cascade flag answers "should this deployment run the drop pass at all?"; `PreventDrop` answers "should this specific table ever be a drop candidate?" -- and keeps answering it after the definition is gone.
-
-### Un-protecting a table
-
-Because the marker is sticky, clearing it is a deliberate, reviewed step -- you can't un-protect a table by simply deleting its JSON, since that's exactly the case the stickiness defends against. Two ways to remove protection:
-
-1. **Refresh, then remove.** Set `PreventDrop: false` and re-deploy while the table is *still* in the package. That run refreshes the sticky marker to `false`. Now remove the table from the package on a later deployment and it drops normally.
-2. **Drop via migration script.** Write a migration script that drops the table explicitly. Migration scripts run outside the drop-by-absence pass, so they aren't gated by `PreventDrop` at all.
-
-> **Tip:** Reach for the refresh-then-remove path when you want the removal to flow through the normal declarative pipeline; reach for the migration script when you want the drop recorded as an explicit, reviewable step in the package.
-
-**Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB -- the persistence mechanism differs per engine, but the contract is the same everywhere.
-
-> **Note:** Ownership is reconciled against the live catalog on every run. If a protected table is dropped out-of-band -- by a migration script, a DBA, or a manual change -- SchemaSmith prunes its ownership record (including the sticky marker) because the table no longer exists in the catalog. No stale protection lingers to confuse a future deployment; the marker only ever protects a table that's actually there.
-
-### Environment-level protection — the `PreventDrop` setting
-
-Per-table `PreventDrop` protects tables you name one at a time. Sometimes you want the opposite default: an entire environment where the deployment tool is simply not allowed to remove anything by omission -- production, a shared staging fleet, any target where an accidental drop is unacceptable. The **environment-level `PreventDrop`** setting is that blanket guardrail.
-
-Set `PreventDrop: true` in `SchemaQuench.settings.json` (or the `SmithySettings_PreventDrop` environment variable) and, for the whole run, SchemaQuench suppresses *every* drop-by-absence pass -- tables, columns, foreign keys, check and exclude constraints, statistics, product-owned indexes, unknown out-of-band indexes, application-time periods (MariaDB) and scheduled events -- and none of those passes drops anything for being absent from the product, regardless of what any package, template, or table declares. It is off by default.
-
-```json
-{
-  "PreventDrop": true
-}
-```
-
-**It doesn't drop -- it doesn't explode.** A protected run still completes normally (exit code `0`). SchemaQuench applies every additive and modifying change as usual, skips the drops, and logs each table, column, foreign-key, constraint, statistic, index and period drop it withheld, recording them in the deployment summary under a `preventDrop` manifest -- so you get a precise list of what was *not* removed (`objectType` + `objectName`) without the run failing. The scheduled-event drop pass is simply off under protection, so an event is not listed. Read the manifest to see whether a package genuinely intends those removals; if it does, deploy that package to an unprotected environment, or clear protection deliberately.
-
-**Transient drops are untouched.** Protection suppresses only removal *by absence*. An object that is still declared but has to be dropped and recreated to apply a change -- modifying an index or a constraint, dropping an index to alter the column it covers and putting it back (SQL Server), recreating a computed column whose expression changed (SQL Server) or a generated column whose expression changed (PostgreSQL before 17) -- reconciles exactly as it always does. Those drops are part of applying your declared schema, not removing something you left out, so protected mode never blocks them.
-
-**How it relates to the other controls.** Three layers, narrowest-winning intent:
-
-- **`Drop…RemovedFromProduct` cascade** — per-object-type, four-tier (environment → product → template → table). Fine-grained: "should *this kind* of by-absence drop run *here*?"
-- **Per-table `PreventDrop`** — a sticky, persisted guard on *one named table*, surviving its removal from the package.
-- **Environment `PreventDrop`** — a whole-run blanket: "for this deployment, don't remove *anything* by absence." The simplest possible answer when the rule is "this environment never drops."
-
-They compose. The environment switch is the outermost guarantee; the cascade and per-table guards still apply beneath it for environments that aren't fully locked down.
-
-**Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB.
-
----
-
-## DropColumnsRemovedFromProduct
-
-When you remove a column from a table JSON file, SchemaQuench needs to know what to do with the column that's already in the database. `DropColumnsRemovedFromProduct` is `true` by default — columns absent from the schema package are dropped, keeping the deployed database in sync with the product definition. Set it to `false` when that drop is unsafe: a production column that other systems still read, a column you want to retire gradually with a migration script rather than a hard drop, or any environment where you want human review before structural column removal happens.
-
-Before this setting existed, the only way to suppress column-drop-by-absence was to disable the entire table-update phase (`UpdateTables: false`), which also prevents column additions, type changes, and everything else the table quench does. `DropColumnsRemovedFromProduct` gives you a narrower knob.
-
-**Four-tier cascade — environment → product → template → table.** The setting resolves across four tiers, evaluated in order from broadest to narrowest:
-
-- **Environment** — `DropColumnsRemovedFromProduct` in `SchemaQuench.settings.json` (or `SmithySettings_DropColumnsRemovedFromProduct` environment variable). Controls all products deployed in that environment.
-- **Product** — `DropColumnsRemovedFromProduct` in `Product.json`. Controls a single product regardless of which environment it deploys to.
-- **Template** — `DropColumnsRemovedFromProduct` in `Template.json`. Controls a single template within a product.
-- **Table** — `DropColumnsRemovedFromProduct` in a table's `.json` file. Protects the columns of that one table only.
-
-The table tier introduces a per-table tightening option that `DropTablesRemovedFromProduct` (which has no table-level equivalent) does not have. A table can set its own `false` to protect its columns even when higher tiers permit drops. It cannot set `true` to re-enable a drop that a higher tier has suppressed — the table tier can only tighten, never loosen.
-
-**Explicit-false is sticky — hard guardrail in any direction.** A `false` at any tier locks the effective value to `false` for all lower tiers. A `true` at a lower tier overrides an inherited `true` but can never override an ancestor's explicit `false`. Absent (not set) inherits from the tier above. An environment that sets `false` suppresses column drops for the entire deployment; a product that sets `false` protects its own columns regardless of environment; a table that sets `false` protects its own columns regardless of template and product.
-
-**Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB. The `DropColumnsRemovedFromProduct` column in the parsed-JSON temp tables lets the per-engine `ModifiedTableQuench` procedure apply the table-tier override alongside the resolved env/product/template value — both must permit the drop before SchemaQuench removes a column.
-
-**Environment guidance:**
-
-- **CI and local dev** -- `true`. Detect and exercise column removals alongside the rest of schema reconciliation.
-- **Test/staging** -- `true`. Same rationale — staging should mirror production intent, including column drops.
-- **Production** -- Consider `false` at the environment level for teams that prefer explicit migration scripts to govern column removal. Dropping a column is a hard, data-losing operation and may break dependent queries or code that the deployment tool can't see.
-
-**Practical example — promote one package across risk tiers.**
-
-A common pattern: a single schema package moves through dev → staging → production. Column drops are welcome in dev and staging (reconciliation, fast feedback), but you want an explicit human step before they hit production:
-
-```json
-// SchemaQuench.settings.json (production environment)
-{ "DropColumnsRemovedFromProduct": false }
-```
-
-Dev and staging settings files omit the key (default `true`). The same package deploys to all three environments; production preserves the columns until a migration script does the removal explicitly and intentionally.
-
-**Protecting a single sensitive table.** When most tables should auto-drop columns but one carries data that must be retired carefully:
-
-```json
-// Tables/dbo.AuditLog.json
-{
-  "Name": "AuditLog",
-  "DropColumnsRemovedFromProduct": false,
-  ...
-}
-```
-
-Dev and staging drop removed columns freely on all other tables; `AuditLog` columns are never auto-dropped regardless of environment or template settings.
-
-**The rollback-friendly column removal pattern:**
-1. Remove the column from the table JSON.
-2. Keep `DropColumnsRemovedFromProduct: false` in the production config (or on the table).
-3. Write a migration script that archives or clears the column's data, then issues the `ALTER TABLE … DROP COLUMN` explicitly.
-4. Once the script has run in production, remove the table-level or environment-level override.
-
----
-
-## DropForeignKeysRemovedFromProduct
-
-When you remove a foreign key from a table's JSON, `DropForeignKeysRemovedFromProduct` controls whether SchemaQuench drops the constraint that's still in the database. It's `true` by default — foreign keys absent from the schema package are dropped, keeping the deployed database in sync. Set it `false` when an out-of-band foreign key must be preserved, or where you want human review before a constraint is removed.
-
-It resolves across the same four tiers as [DropColumnsRemovedFromProduct](#dropcolumnsremovedfromproduct) — environment → product → template → table — with the same explicit-false-sticky semantics: a `false` at any tier is a hard guardrail, and a table can tighten to `false` to protect its own foreign keys but can never re-enable a higher-tier suppression.
-
-**Only by-absence removal is gated.** A *modified* foreign key — one whose name still appears in the product but whose definition changed (columns, referenced table/columns, or `ON DELETE` / `ON UPDATE` action) — is always dropped and recreated so the new definition takes effect, regardless of this flag. The flag governs only the case where a foreign key has been removed from the product entirely.
-
-**Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB. On MySQL and MariaDB this flag also closes a gap: foreign-key cleanup previously required enabling `DropUnknownIndexes`, but is now governed solely by `DropForeignKeysRemovedFromProduct`, matching the other engines.
-
----
-
-## DropCheckConstraintsRemovedFromProduct
-
-When you remove a table-level CHECK constraint from a table's JSON, `DropCheckConstraintsRemovedFromProduct` controls whether SchemaQuench drops the constraint still in the database. It's `true` by default. Set it `false` to preserve an out-of-band check, or where you want review before a constraint is removed.
-
-It resolves across the same four tiers as [DropColumnsRemovedFromProduct](#dropcolumnsremovedfromproduct) — environment → product → template → table — with the same explicit-false-sticky semantics: a table can tighten to `false` to protect its own check constraints but can never re-enable a higher-tier suppression.
-
-**Table-level only; modified checks always reconcile.** This flag governs *table-level* checks (the `CheckConstraints` array). A column-level check — one driven by a column's `CheckExpression` — is reconciled by the column passes, not this flag. And only by-absence removal is gated: a check whose expression merely changed is always dropped and recreated so the new expression takes effect.
-
-**Cross-engine — closes a normalization gap.** Previously only PostgreSQL dropped an orphaned table-level check by absence; SQL Server, MySQL, and MariaDB dropped a check only as a side effect of dropping its column, leaving a removed check in place. With this flag (default on), all four engines now reconcile orphaned table-level checks identically.
-
----
-
-## DropExcludeConstraintsRemovedFromProduct
-
-When you remove an EXCLUDE constraint from a table's JSON, `DropExcludeConstraintsRemovedFromProduct` controls whether SchemaQuench drops the constraint still in the database. It's `true` by default.
-
-EXCLUDE constraints are a **PostgreSQL** feature, so this flag applies only to PostgreSQL — it is accepted but has no effect on SQL Server, MySQL, or MariaDB. It resolves across the same four tiers as [DropColumnsRemovedFromProduct](#dropcolumnsremovedfromproduct), with the same explicit-false-sticky semantics, and gates only by-absence removal: an exclude constraint whose definition merely changed is always dropped and recreated.
-
----
-
-## DropStatisticsRemovedFromProduct
-
-When you remove a statistics definition from a table's JSON, `DropStatisticsRemovedFromProduct` controls whether SchemaQuench drops the user-created statistics object still in the database. It's `true` by default.
-
-It resolves across the same four tiers as [DropColumnsRemovedFromProduct](#dropcolumnsremovedfromproduct), with the same explicit-false-sticky semantics. Only by-absence removal is gated — a statistics object whose definition changed is always dropped and recreated — and **auto-created statistics are never touched**, only the named statistics your product defines.
-
-**Cross-engine — closes a normalization gap.** Previously only PostgreSQL dropped an orphaned statistics object by absence; SQL Server dropped one only as a side effect of changing one of its columns. With this flag (default on), SQL Server and PostgreSQL now reconcile orphaned statistics identically. MySQL and MariaDB have no separate statistics objects, so the flag does not apply there.
-
----
-
-## DropIndexesRemovedFromProduct
-
-When you remove an index from a table's JSON, `DropIndexesRemovedFromProduct` controls whether SchemaQuench drops the **product-owned** index still in the database — an index SchemaSmith created and tracks. It's `true` by default.
-
-This is distinct from [DropUnknownIndexes](configuration.md#dropunknownindexes): that flag targets *out-of-band* indexes SchemaSmith never created, while this one targets indexes SchemaSmith owns that have dropped out of the definition. It resolves across the same four tiers as [DropColumnsRemovedFromProduct](#dropcolumnsremovedfromproduct), with the same explicit-false-sticky semantics: a table can tighten to `false` to protect its own indexes but cannot re-enable a higher-tier suppression.
-
-**Index types.** Applies to nonclustered/secondary indexes that SchemaSmith manages; a primary key is never dropped by this path. All four engines gate the removed-from-product drop directly through this flag — MySQL and MariaDB previously coupled it to `DropUnknownIndexes` (so a removed index survived unless that flag was on) and are now brought to parity with SQL Server and PostgreSQL: a product-owned index removed from the definition is dropped by default.
 
 ---
 
@@ -2039,7 +1508,7 @@ A folder gate is run as a scalar query: write it as a `SELECT` that returns a nu
 
 ### A gate that turns off an existing object
 
-> **Warning:** A declared component whose expression evaluates false is, for this deploy, not declared. The parse removes it from the working set before any comparison, so nothing downstream can tell it from a component deleted from the package: an existing table the product owns is dropped under `DropTablesRemovedFromProduct`, an existing column under `DropColumnsRemovedFromProduct`, and an index, foreign key, check constraint or statistic under its own `Drop…RemovedFromProduct` flag -- on MySQL and MariaDB the log line reads `Drop index not declared for this deploy`. A gate is a declaration about this target, not a pause. To keep an object on a target where its gate is false, set the matching `Drop…RemovedFromProduct` flag to `false` for that environment, or mark the table [`PreventDrop`](#preventdrop).
+> **Warning:** A declared component whose expression evaluates false is, for this deploy, not declared. The parse removes it from the working set before any comparison, so nothing downstream can tell it from a component deleted from the package: an existing table the product owns is dropped under `DropTablesRemovedFromProduct`, an existing column under `DropColumnsRemovedFromProduct`, and an index, foreign key, check constraint or statistic under its own `Drop…RemovedFromProduct` flag -- on MySQL and MariaDB the log line reads `Drop index not declared for this deploy`. A gate is a declaration about this target, not a pause. To keep an object on a target where its gate is false, set the matching `Drop…RemovedFromProduct` flag to `false` for that environment, or mark the table [`PreventDrop`](configuration.md#preventdrop).
 
 A folder gate has no such effect: the scripts of a gated-off folder are not run, and their run-once tracking rows are kept, because the scripts are still in the package.
 
@@ -2111,7 +1580,7 @@ Reference data doesn't have to live in a pile of hand-rolled `MERGE` scripts. De
 
 Each table that participates in data delivery carries a `DataDelivery` block in its JSON. SchemaQuench walks every table JSON, keeps the ones that declare delivery, orders them by foreign key dependencies, and merges each one using the platform's preferred idiom. Tables without a `DataDelivery` block are left untouched.
 
-See [Schema Packages -- DataDelivery](schema-packages.md#datadelivery) for the full property reference and examples.
+See [Schema Packages -- DataDelivery](table-json.md#datadelivery) for the full property reference and examples.
 
 **A deleting delivery refuses a cascading foreign key.** When a delivery whose `MergeType` deletes (`Insert/Update/Delete`) targets a table that another table references with `ON DELETE CASCADE`, data delivery for that database stops before any table is merged, because the deletes would cascade into the other table: `Table <table> uses MergeType=Insert/Update/Delete but is referenced by FK <name> on <child> with ON DELETE CASCADE.` Change the `MergeType` to `Insert/Update`, or remove the `CASCADE` rule.
 
@@ -2123,7 +1592,7 @@ A delivery's gate resolves only [`{{ServerMajorVersion}}` and `{{CompatibilityLe
 
 Gate evaluation also runs under `WhatIfONLY`, so a dry run reports the same deliver-vs-skip decisions a real quench would make. The `Insert/Update/Delete` CASCADE-FK check (above) only considers deliveries whose gate is currently passing -- a `Delete` variant that's gated off this run can't abort the deployment over a CASCADE FK it will never execute.
 
-See [Schema Packages -- Multiple Deliveries](schema-packages.md#multiple-deliveries) for the JSON shape, the three common gating patterns, and the delete-overlap warning for multi-delivery tables that mix `Insert/Update/Delete` with overlapping `MergeFilter`s.
+See [Schema Packages -- Multiple Deliveries](table-json.md#multiple-deliveries) for the JSON shape, the three common gating patterns, and the delete-overlap warning for multi-delivery tables that mix `Insert/Update/Delete` with overlapping `MergeFilter`s.
 
 ### Two-pass FK-aware delivery
 
@@ -2267,6 +1736,7 @@ A deploy that fails halfway is a question every DBA asks before the first run: w
 
 - [Configuration Reference](configuration.md) -- Shared configuration system, CLI switches, environment variables
 - [Schema Packages Reference](schema-packages.md) -- Package structure, folder layout, execution order
+- [Engine Version Compatibility](engine-compatibility.md) -- Supported versions, the `MinimumVersion` gate, and what adapts to each engine version
 - [Multi-Tenant Deployments](../guide/10-multi-tenant-deployments.md) -- Full walkthrough of schema-per-tenant and database-per-tenant patterns
 - [Custom Properties](custom-properties.md) -- The Extensions carrier and how it drives `ShouldApplyExpression`
 - [Script Tokens Reference](script-tokens.md) -- Token replacement, advanced tags, automatic tokens

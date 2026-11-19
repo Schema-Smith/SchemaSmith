@@ -10,7 +10,7 @@ When `DropTablesRemovedFromProduct` is on, a table that disappears from your pro
 
 Before you wire up the recyclebin, it helps to see where it fits among the options SchemaSmith gives you for protecting tables from unintended removal.
 
-**Posture 1 — never drop.** Set `DropTablesRemovedFromProduct: false` in your production configuration. A table that leaves your product definition is simply left in place; SchemaSmith touches nothing. No data at risk, no cleanup needed. The cost is accumulation — the database collects orphaned tables over time, and you need a manual process to retire them. Full configuration reference: [DropTablesRemovedFromProduct](schemaquench.md#droptablesremovedfromproduct).
+**Posture 1 — never drop.** Set `DropTablesRemovedFromProduct: false` in your production configuration. A table that leaves your product definition is simply left in place; SchemaSmith touches nothing. No data at risk, no cleanup needed. The cost is accumulation — the database collects orphaned tables over time, and you need a manual process to retire them. Full configuration reference: [DropTablesRemovedFromProduct](configuration.md#droptablesremovedfromproduct).
 
 **Posture 2 — drop but recoverable.** Keep auto-drops on and install the recyclebin hooks. A removed table moves to the recyclebin rather than being destroyed; it auto-restores if the table returns to the product; it is purged after the retention window. The database stays clean without permanent data loss risk.
 
@@ -150,6 +150,6 @@ MySQL Events require the event scheduler to be enabled (`SET GLOBAL event_schedu
 
 The links below cover the drop-protection setting that gates recyclebin activation, the dry-run mode that previews hook invocations, and the full quench sequence showing where the drop and restore paths sit.
 
-- [DropTablesRemovedFromProduct](schemaquench.md#droptablesremovedfromproduct) — the setting that controls whether auto-drops are on at all; the recyclebin hooks only activate on the drop path.
+- [DropTablesRemovedFromProduct](configuration.md#droptablesremovedfromproduct) — the setting that controls whether auto-drops are on at all; the recyclebin hooks only activate on the drop path.
 - [WhatIf Mode](schemaquench.md#whatif-mode) — full reference for dry-run behavior, including how hook invocations appear in WhatIf output.
 - [Database Quench Sequence](schemaquench.md#database-quench-sequence) — the full ordered sequence showing where `MissingTableAndColumnQuench` (restore path) and `ModifiedTableQuench` (drop path) fit.

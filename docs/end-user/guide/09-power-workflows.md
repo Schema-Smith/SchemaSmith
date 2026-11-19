@@ -242,7 +242,7 @@ Conditional variants remove the dilemma. Declare both shapes, and let each datab
 ]
 ```
 
-The old shape applies only where the old shape is already deployed; the new shape applies everywhere else. Write the gates that way round. When no variant matches, the table gets no full-text index at all (see [Full-Text Index](../reference/schema-packages.md#full-text-index-sql-server)), so the two gates must cover every state a database can be in -- including a brand-new database with no index yet. The rollout then runs in four steps:
+The old shape applies only where the old shape is already deployed; the new shape applies everywhere else. Write the gates that way round. When no variant matches, the table gets no full-text index at all (see [Full-Text Index](../reference/table-json.md#full-text-index-sql-server)), so the two gates must cover every state a database can be in -- including a brand-new database with no index yet. The rollout then runs in four steps:
 
 1. **Ship both variants.** Every deploy leaves each database in the shape it already has. A database still on `FT_Docs` matches the first variant, a converted one matches the second, and on both the deploy does no full-text work: nothing dropped, nothing repopulated. The rest of the release deploys as usual.
 2. **Convert out of band.** DBAs run the conversion in their own maintenance windows, at their own pace -- here, drop the full-text index and create it again on `FT_Docs_v2`. No deploy has to wait for them, and none undoes their work.
@@ -500,7 +500,7 @@ The `DataDelivery` block on a table doesn't have to be a single object. Make it 
 ]
 ```
 
-Both deliveries share a gate, so on `AppMain` both apply -- but each is scoped to its own `Category` slice by `MergeFilter`, so neither delivery's delete pass touches the other's rows. Skip that discipline and you've got a foot-gun: two `Insert/Update/Delete` deliveries without disjoint filters will delete each other's data on every quench. See [Schema Packages -- Multiple Deliveries](../reference/schema-packages.md#multiple-deliveries) for the full pattern, the delete-overlap warning, and gate examples across all four engines.
+Both deliveries share a gate, so on `AppMain` both apply -- but each is scoped to its own `Category` slice by `MergeFilter`, so neither delivery's delete pass touches the other's rows. Skip that discipline and you've got a foot-gun: two `Insert/Update/Delete` deliveries without disjoint filters will delete each other's data on every quench. See [Schema Packages -- Multiple Deliveries](../reference/table-json.md#multiple-deliveries) for the full pattern, the delete-overlap warning, and gate examples across all four engines.
 
 ### Hand-written scripts still welcome
 
@@ -508,7 +508,7 @@ Sometimes you need procedural control: conditional seeds, one-off data rebuilds,
 
 **The golden source pattern:** Extract from production (the source of truth), commit the generated artifacts to your repository, and quench to every other environment via SchemaQuench. Reference data changes travel through the same review flow as structural changes. No more "staging has stale lookup data" surprises.
 
-For the full DataTongs configuration reference -- key column detection, filter semantics, per-platform type handling, `--ConfigureDataDelivery` mechanics -- see [DataTongs Reference](../reference/datatongs.md). For the `DataDelivery` JSON schema, see [Schema Packages -- DataDelivery](../reference/schema-packages.md#datadelivery).
+For the full DataTongs configuration reference -- key column detection, filter semantics, per-platform type handling, `--ConfigureDataDelivery` mechanics -- see [DataTongs Reference](../reference/datatongs.md). For the `DataDelivery` JSON schema, see [Schema Packages -- DataDelivery](../reference/table-json.md#datadelivery).
 
 ## Emergency patch with SchemaShears
 
