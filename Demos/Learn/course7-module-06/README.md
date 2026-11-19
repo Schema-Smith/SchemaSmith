@@ -55,7 +55,7 @@ Open `out/whatif-summary.md` first — the human receipt, same `Object Changes` 
 - Unchanged (object scripts): 0
 
 ## Changes (30)
-### localhost,11433 / fleet_tenant_003, localhost,11433 / fleet_tenant_001, localhost,11433 / fleet_tenant_004 and 2 more
+### localhost,11433 / fleet_tenant_001, fleet_tenant_002, fleet_tenant_003 and 2 more
 - index `[dbo].[Customer].[IX_Customer_FullName]` would be dropped
 - column `[dbo].[Customer].[FullName]` would be modified
 - table `[dbo].[ShipmentEvent]` would be created
@@ -64,7 +64,7 @@ Open `out/whatif-summary.md` first — the human receipt, same `Object Changes` 
 - constraint `[dbo].[ShipmentEvent].[PK_ShipmentEvent]` would be created
 ```
 
-`## Changes (30)` is the counts turned into names: drops first, then one heading per target. Five tenants with the same six changes share one heading (the order of the tenants in it varies from run to run), so thirty changes read as six lines. A reviewer approves objects, not counts, and this is the section a pull-request comment shows them. On a very large run the list stops at 200 lines and ends with a line counting the rest, which `objectChanges.details` in the JSON still holds.
+`## Changes (30)` is the counts turned into names: drops first, then one heading per target. Five tenants with the same six changes share one heading, which names the server once and the tenants in order, so thirty changes read as six lines. A reviewer approves objects, not counts, and this is the section a pull-request comment shows them. On a very large run the list stops at 200 lines and ends with a line counting the rest, which `objectChanges.details` in the JSON still holds.
 
 Now `out/whatif-summary.json` — same section, structured, with the mode that marks it a preview and the itemized actions behind those counts:
 
@@ -155,7 +155,7 @@ Read the report top to bottom — it's built to be read in that order:
 - **`targets[]`** — five entries; four `Success`, `fleet_tenant_003` `Failed`. Filter on `outcome != "Success"` for your failed set.
 - **`timing`** — `bySlot` rolls per-slot time fleet-wide (watch the `targetCount`: `ModifiedTables` reaches all 5, the later slots only the 4 that got past the failure); `bottlenecks` lists the slot-on-a-target measurements over your threshold.
 - **`failures[]`** — one entry: the same duplicate-key error and phase trail Module 5 chased through `Failures.log`, now as structured data (`artifactPath` is `null` unless the run asked for `--WriteDebugSql`).
-- **Applied Before The Failure** (Markdown only) — a failed run rolls nothing back, so `deploy-summary.md` lists what it *did* apply before it stopped: `## Applied Before The Failure (33)`, then `Nothing here was rolled back. --ResumeQuench continues from where the run stopped.`, then a `### localhost,11433 / fleet_tenant_001` heading per target with one line per change under it (`- table [dbo].[ShipmentEvent] created`, `- column [dbo].[Customer].[FullName] modified`, …). It's the answer to "what state did that leave us in?" before you decide between fixing forward and resuming.
+- **Applied Before The Failure** (Markdown only) — a failed run rolls nothing back, so `deploy-summary.md` lists what it *did* apply before it stopped: `## Applied Before The Failure (33)`, then `Nothing here was rolled back. --ResumeQuench continues from where the run stopped.`, then a `### localhost,11433 / fleet_tenant_001` heading per target with one line per change under it, written the way `## Changes` writes them (``- view `.\after\Templates\Main\Views\vw_ActiveProducts.sql` ran``, ``- table `[dbo].[ShipmentEvent]` created``, ``- column `[dbo].[Customer].[FullName]` modified``, …). It's the answer to "what state did that leave us in?" before you decide between fixing forward and resuming.
 
 - **No `## Changes` section.** The named list belongs to a run that finished. A run that failed partway lists its work under *Applied Before The Failure* instead, so a reader never mistakes half a rollout for the whole one.
 
