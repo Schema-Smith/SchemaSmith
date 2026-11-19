@@ -189,7 +189,7 @@ WARN [SS-SET-005] ServerSettings.json / Configuration 'cost threshold for parall
 version SchemaSmith supports, so the extra zero shows up in review instead of in a deploy. PostgreSQL reports
 `below the minimum 64 (kB)`, MySQL and MariaDB `above the maximum 100000`. If the value reaches a deploy anyway, the
 deploy checks it against the server's own version and never sends it: the log says
-`cannot be fixed on this server: ... so it was not sent`, and the server keeps the value it had. It's a warning, so
+`cannot be fixed on this server: ... so it is not sent`, and the server keeps the value it had. It's a warning, so
 the exit code stays 0. Put the value back:
 
 <!-- walk[sqlserver]: python -I "$WALK_TOOLS/jedit.py" sqlserver/Package/ServerSettings.json set "Settings[Name=cost threshold for parallelism].Value" '"50"' -->
