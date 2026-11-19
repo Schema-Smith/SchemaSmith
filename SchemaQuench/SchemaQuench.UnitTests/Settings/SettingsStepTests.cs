@@ -180,7 +180,7 @@ public class SettingsStepTests
             _descriptor.DidNotReceive().Apply(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>());
             Assert.That(AuditActions(), Is.EqualTo(new[] { "ServerSetting Option max_connections unfixable" }));
             Assert.That(_log.Single(), Is.EqualTo((SettingLevel.Warning,
-                "Server setting Option 'max_connections' cannot be fixed on this server: max_connections = 0: below the minimum 1 on this server's version, so it was not sent")));
+                "Server setting Option 'max_connections' cannot be fixed on this server: max_connections = 0: below the minimum 1 on this server's version, so it is not sent")));
         });
     }
 
@@ -192,6 +192,8 @@ public class SettingsStepTests
         RunRefusing(true, S(true, DriftLevel.Warn, "0", "max_connections"));
 
         Assert.That(AuditActions(), Is.EqualTo(new[] { "ServerSetting Option max_connections unfixable" }));
+        // A preview sent nothing either way, so the line must not read as a deploy that happened.
+        Assert.That(_log.Single().Message, Does.EndWith("on this server's version, so it is not sent"));
     }
 
     [Test]

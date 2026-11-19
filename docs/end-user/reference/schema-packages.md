@@ -546,7 +546,7 @@ A setting that matches is silent. A fix that takes effect now but is lost at the
 Server setting Configuration 'max degree of parallelism': 4 -> 8
 Server setting Configuration 'user connections' set to 500; takes effect after a restart (running value 0)
 Server setting Configuration 'max server memory (MB)' fix failed: <the engine's message>
-Server setting Variable 'max_connections' cannot be fixed on this server: max_connections = 0: below the minimum 1 on this server's version, so it was not sent
+Server setting Variable 'max_connections' cannot be fixed on this server: max_connections = 0: below the minimum 1 on this server's version, so it is not sent
 Server setting Variable 'innodb_buffer_pool_size' cannot be fixed on this server: the server set 268435456 instead of 200000000; declare 268435456 to match it
 Database setting ScopedConfiguration 'MAXDOP' cannot be fixed on this server: database-scoped configuration needs SQL Server 2016
 Database setting Option 'RECOVERY' is FULL, declared SIMPLE (not fixed)

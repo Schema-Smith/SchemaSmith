@@ -261,7 +261,7 @@ public abstract class ServerSettingsSharedTests
             Assert.Multiple(() =>
             {
                 Assert.That(rows, Is.EqualTo(new[] { $"{Kind} {DynamicName} unfixable" }), Lines);
-                Assert.That(_log, Has.Some.Contains($"{DynamicName} = {OutOfRangeValue}: ").And.EndsWith("on this server's version, so it was not sent"), Lines);
+                Assert.That(_log, Has.Some.Contains($"{DynamicName} = {OutOfRangeValue}: ").And.EndsWith("on this server's version, so it is not sent"), Lines);
                 Assert.That(ReadValue(DynamicName), Is.EqualTo(before), "the server keeps its value");
             });
         }

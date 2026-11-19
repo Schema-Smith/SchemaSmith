@@ -61,7 +61,7 @@ public sealed class SettingsStep(Func<string, ISettingDescriptor> descriptorFor,
             if (outcome == SettingOutcome.FixedActive && refusal?.Invoke(setting.Kind, setting.Name, setting.Value) is { } refused)
             {
                 outcome = SettingOutcome.Unfixable;
-                detail = $"{refused} on this server's version, so it was not sent";
+                detail = $"{refused} on this server's version, so it is not sent";
             }
             if (outcome == SettingOutcome.FixedActive)
             {
