@@ -38,7 +38,7 @@ LEARN_CONTAINER=learn-settings-mariadb ../lab-sql.sh mariadb information_schema 
 ```
 
 Each engine folder has `Package/` (the DBA package), `dba.settings.json` (the deploy's settings) and
-`tongs.settings.json` (for Step 7).
+`tongs.settings.json` (for Step 8).
 
 ## Step 1: Report before you fix
 
@@ -160,7 +160,45 @@ leaves a server half-configured. Put it back to `Warn`:
 { "Kind": "Configuration", "Name": "optimize for ad hoc workloads", "Value": "1", "Fix": false, "OnDrift": "Warn" }
 ```
 
-## Step 5: Two classes of server, one package
+## Step 5: Catch a bad value before a deploy
+
+Some mistakes don't need a server to find. Give the enforced setting an extra zero:
+
+<!-- walk[sqlserver]: python -I "$WALK_TOOLS/jedit.py" sqlserver/Package/ServerSettings.json set "Settings[Name=cost threshold for parallelism].Value" '"50000"' -->
+<!-- walk[postgres]: python -I "$WALK_TOOLS/jedit.py" postgres/Package/ServerSettings.json set "Settings[Name=work_mem].Value" '"16kB"' -->
+<!-- walk[mysql]: python -I "$WALK_TOOLS/jedit.py" mysql/Package/ServerSettings.json set "Settings[Name=max_connections].Value" '"3000000"' -->
+<!-- walk[mariadb]: python -I "$WALK_TOOLS/jedit.py" mariadb/Package/ServerSettings.json set "Settings[Name=max_connections].Value" '"3000000"' -->
+```json
+{ "Kind": "Configuration", "Name": "cost threshold for parallelism", "Value": "50000", "Fix": true, "OnDrift": "Warn" }
+```
+
+(PostgreSQL `work_mem` `16kB`, where `16MB` was meant; MySQL and MariaDB `max_connections` `3000000`.)
+
+```bash
+# from course7-module-10/<engine>
+schemaquench --Validate --ConfigFile:dba.settings.json
+# exit 0
+```
+
+```
+WARN [SS-SET-005] ServerSettings.json / Configuration 'cost threshold for parallelism': cost threshold for parallelism = 50000: above the maximum 32767, on every SQL Server version SchemaSmith supports. A server refuses the value when a deploy sets it.
+0 error(s), 1 warning(s)
+```
+
+`--Validate` reads the package, not the server. It knows each engine's limits for the settings it catalogs, on every
+version SchemaSmith supports, so the extra zero shows up in review instead of in a deploy. PostgreSQL reports
+`below the minimum 64 (kB)`, MySQL and MariaDB `above the maximum 100000`. It's a warning, so the exit code stays 0.
+Put the value back:
+
+<!-- walk[sqlserver]: python -I "$WALK_TOOLS/jedit.py" sqlserver/Package/ServerSettings.json set "Settings[Name=cost threshold for parallelism].Value" '"50"' -->
+<!-- walk[postgres]: python -I "$WALK_TOOLS/jedit.py" postgres/Package/ServerSettings.json set "Settings[Name=work_mem].Value" '"16MB"' -->
+<!-- walk[mysql]: python -I "$WALK_TOOLS/jedit.py" mysql/Package/ServerSettings.json set "Settings[Name=max_connections].Value" '"300"' -->
+<!-- walk[mariadb]: python -I "$WALK_TOOLS/jedit.py" mariadb/Package/ServerSettings.json set "Settings[Name=max_connections].Value" '"300"' -->
+```json
+{ "Kind": "Configuration", "Name": "cost threshold for parallelism", "Value": "50", "Fix": true, "OnDrift": "Warn" }
+```
+
+## Step 6: Two classes of server, one package
 
 An OLTP server and a warehouse want different parallelism. Declare the setting twice, each variant gated on which
 class the server is. In production the gate usually reads the server's name
@@ -217,7 +255,7 @@ SmithySettings_ScriptTokens__ServerClass=Warehouse schemaquench --ConfigFile:dba
 both: `variants 'OLTP class' and 'Warehouse class' both apply`. An overlapping gate is caught the first time it
 matters, not quietly resolved one way.
 
-## Step 6: A database setting
+## Step 7: A database setting
 
 `Package/Templates/Main/DatabaseSettings.json` describes every database the template deploys to. Add one:
 
@@ -245,7 +283,7 @@ schemaquench --ConfigFile:dba.settings.json --LogPath:"$PWD/logs"
 Database settings run in each database right after its `Setup` scripts, before the first object, so everything the
 deploy builds sees them.
 
-## Step 7: Capture a reference server
+## Step 8: Capture a reference server
 
 You rarely start from a blank file. Point SchemaTongs at the server you trust. `tongs.settings.json` turns on
 `ShouldCast:ServerSettings` and `ShouldCast:DatabaseSettings`, with `SettingsDefaultPolicy: Report` so every captured
@@ -270,7 +308,7 @@ both, plus `host_cache_size` and `expire_logs_days` on MariaDB. That's the point
 server actually runs with, including what nobody remembers setting. Commit it, review it like any other
 change, and the next capture from the reference server shows every setting that moved, as a diff.
 
-## Step 8 (SQL Server): the server's own objects
+## Step 9 (SQL Server): the server's own objects
 
 A class of SQL Server is more than its settings. `tongs.settings.json` on SQL Server also turns on
 `ShouldCast:ServerObjects`, which scripts Agent jobs, operators, alerts, server triggers, audits and Extended Events
