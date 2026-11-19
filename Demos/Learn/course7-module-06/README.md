@@ -44,7 +44,7 @@ Before you touch a single tenant, ask SchemaQuench what the rollout would do wit
 schemaquench --ConfigFile:quench.settings.after.whatif.json --report:./out/whatif-summary --BottleneckThresholdMs=800
 ```
 
-Open `out/whatif-summary.md` first — the human receipt, same `Object Changes` block you'll read for real in Step 5:
+Open `out/whatif-summary.md` first — the human receipt, same `Object Changes` block you'll read for real in Step 5, and under it the changes by name:
 
 ```text
 ## Object Changes
@@ -53,7 +53,18 @@ Open `out/whatif-summary.md` first — the human receipt, same `Object Changes` 
 - Dropped: tables=0, columns=0, indexes=5, constraints=0, foreignKeys=0
 - Ran (object scripts): 0
 - Unchanged (object scripts): 0
+
+## Changes (30)
+### localhost,11433 / fleet_tenant_003, localhost,11433 / fleet_tenant_001, localhost,11433 / fleet_tenant_004 and 2 more
+- index `[dbo].[Customer].[IX_Customer_FullName]` would be dropped
+- column `[dbo].[Customer].[FullName]` would be modified
+- table `[dbo].[ShipmentEvent]` would be created
+- column `[dbo].[Customer].[Region]` would be created
+- index `[dbo].[Customer].[UQ_Customer_Email]` would be created
+- constraint `[dbo].[ShipmentEvent].[PK_ShipmentEvent]` would be created
 ```
+
+`## Changes (30)` is the counts turned into names: drops first, then one heading per target. Five tenants with the same six changes share one heading (the order of the tenants in it varies from run to run), so thirty changes read as six lines. A reviewer approves objects, not counts, and this is the section a pull-request comment shows them. On a very large run the list stops at 200 lines and ends with a line counting the rest, which `objectChanges.details` in the JSON still holds.
 
 Now `out/whatif-summary.json` — same section, structured, with the mode that marks it a preview and the itemized actions behind those counts:
 
@@ -63,7 +74,7 @@ Now `out/whatif-summary.json` — same section, structured, with the mode that m
   "instrumented": true,
   "created":  { "tables": 5, "columns": 5, "indexes": 5, "constraints": 5, "foreignKeys": 0, "procedures": 0, "views": 0, "functions": 0 },
   "modified": { "tables": 0, "columns": 5 },
-  "dropped":  { "tables": 0, "indexes": 5, "constraints": 0, "foreignKeys": 0 },
+  "dropped":  { "tables": 0, "columns": 0, "indexes": 5, "constraints": 0, "foreignKeys": 0 },
   "scriptsRan": 0,
   "details": [
     { "objectType": "table",      "objectName": "[dbo].[ShipmentEvent]",                    "action": "wouldCreate", "server": "localhost,11433", "database": "fleet_tenant_001" },
@@ -78,6 +89,20 @@ Now `out/whatif-summary.json` — same section, structured, with the mode that m
 ```
 
 Those six rows are `fleet_tenant_001`'s — every row names its `server` and `database`, and the list repeats them once per tenant, so each count above is the fleet-wide total across all five.
+
+The view isn't in `details[]`: a preview can't know what a script will do, so the object scripts the deploy would run are listed under `whatIf.wouldApply` instead, one entry per tenant, and each one says why it would run:
+
+```json
+"whatIf": {
+  "wouldApply": [
+    { "scope": "[localhost,11433].[fleet_tenant_001]", "script": ".\\after\\Templates\\Main\\Views\\vw_ActiveProducts.sql", "reason": "missing" },
+    ...
+  ],
+  "wouldSkip": [], "wouldDeliver": []
+}
+```
+
+`missing` means the view isn't on the tenant yet. A script you edited reads `scriptChanged`, and one somebody changed on the server by hand reads `serverChanged`, so the two no longer look alike. A real run's `"action": "ran"` rows in `details[]` carry the same `reason`.
 
 Now prove it did nothing. Query `fleet_tenant_001` — the first tenant this preview says it would touch — and the after-objects are still absent:
 
@@ -132,6 +157,8 @@ Read the report top to bottom — it's built to be read in that order:
 - **`failures[]`** — one entry: the same duplicate-key error and phase trail Module 5 chased through `Failures.log`, now as structured data (`artifactPath` is `null` unless the run asked for `--WriteDebugSql`).
 - **Applied Before The Failure** (Markdown only) — a failed run rolls nothing back, so `deploy-summary.md` lists what it *did* apply before it stopped: `## Applied Before The Failure (33)`, then `Nothing here was rolled back. --ResumeQuench continues from where the run stopped.`, then a `### localhost,11433 / fleet_tenant_001` heading per target with one line per change under it (`- table [dbo].[ShipmentEvent] created`, `- column [dbo].[Customer].[FullName] modified`, …). It's the answer to "what state did that leave us in?" before you decide between fixing forward and resuming.
 
+- **No `## Changes` section.** The named list belongs to a run that finished. A run that failed partway lists its work under *Applied Before The Failure* instead, so a reader never mistakes half a rollout for the whole one.
+
 - **`objectChanges`** — the centerpiece. `instrumented: true` means the counts are real. Read them as **fleet-wide totals**: on SQL Server this run reports `created` tables `5` / columns `5` / indexes `4` / constraints `4`, `modified.columns 5`, `dropped.indexes 5`, and `scriptsRan 5`. The two `created` buckets that read `4` instead of `5` (`UQ_Customer_Email`, `PK_ShipmentEvent`) are short by exactly the one tenant that died at the index phase — the counts name the failure before you read a single error. Note `created.views` stays `0` even though the view ran on every tenant: an object script is reported as **`scriptsRan`** / `"action": "ran"`, never "created", because a re-applied script can't be known to have changed anything. `created.columns` and `modified.columns` count different work on different columns — the new `Customer.Region` versus the widened `Customer.FullName` — so a release that adds and reshapes shows both.
 
 ## Step 6 (optional): clear the failure and re-read
@@ -157,7 +184,14 @@ Exit `0`, `outcome: "Success"`, empty `failures[]`, and `objectChanges` now show
 Unchanged, not re-run: .\after\Templates\Main\Views\vw_ActiveProducts.sql
 ```
 
-and the view moves from `scriptsRan` to `scriptsUnchanged` (`Unchanged (object scripts)` in the Markdown).
+and the view moves from `scriptsRan` to `scriptsUnchanged` (`Unchanged (object scripts)` in the Markdown). The run finished, so `deploy-summary.md` has a `## Changes` section again, and it names only the two objects the failed run never reached:
+
+```text
+## Changes (2)
+### localhost,11433 / fleet_tenant_003
+- index `[dbo].[Customer].[UQ_Customer_Email]` created
+- constraint `[dbo].[ShipmentEvent].[PK_ShipmentEvent]` created
+```
 
 That contrast — a busy first run, a quiet idempotent second — is the audit telling the truth about what each run actually did.
 

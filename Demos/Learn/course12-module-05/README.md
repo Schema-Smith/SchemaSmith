@@ -50,7 +50,7 @@ schemaquench --ConfigFile:deploy.settings.json --report:./rerun    # exit 0
 - Dropped: tables=0, columns=0, indexes=0, constraints=0, foreignKeys=0
 ```
 
-Zeros, on every engine. That is the claim this whole module is about, and the report is the evidence — not the
+Zeros, on every engine, and no `## Changes` section after them: a run that changed nothing has nothing to name. That is the claim this whole module is about, and the report is the evidence — not the
 absence of scary lines in a log you skimmed.
 
 ## Step 1b: Spell a type the way the standard does

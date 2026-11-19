@@ -95,7 +95,15 @@ cat out/whatif-summary.md
 - Dropped: tables=0, columns=0, indexes=0, constraints=0, foreignKeys=0
 - Ran (object scripts): 0
 - Unchanged (object scripts): 0
+
+## Changes (2)
+### localhost,11433 / learn
+- column `[dbo].[Widget].[Name]` would be modified
+- column `[dbo].[Widget].[Price]` would be created
 ```
+
+The counts say how much; `## Changes` says which, by name, one heading per database. It's the part a
+reviewer reads when this summary is posted on a pull request.
 
 Now `out/whatif-summary.json` — the machine-readable twin a CI gate reads, with the mode that marks it a
 preview and the two changes itemized (an excerpt):
@@ -112,11 +120,11 @@ cat out/whatif-summary.json
   "instrumented": true,
   "created":  { "tables": 0, "columns": 1, "indexes": 0, "constraints": 0, "foreignKeys": 0, "procedures": 0, "views": 0, "functions": 0 },
   "modified": { "tables": 0, "columns": 1 },
-  "dropped":  { "tables": 0, "indexes": 0, "constraints": 0, "foreignKeys": 0 },
+  "dropped":  { "tables": 0, "columns": 0, "indexes": 0, "constraints": 0, "foreignKeys": 0 },
   "scriptsRan": 0,
   "details": [
-    { "objectType": "column", "objectName": "[dbo].[Widget].[Name]",  "action": "wouldModify" },
-    { "objectType": "column", "objectName": "[dbo].[Widget].[Price]", "action": "wouldCreate" }
+    { "objectType": "column", "objectName": "[dbo].[Widget].[Price]", "action": "wouldCreate", "server": "localhost,11433", "database": "learn" },
+    { "objectType": "column", "objectName": "[dbo].[Widget].[Name]",  "action": "wouldModify", "server": "localhost,11433", "database": "learn" }
   ],
   "scriptsUnchanged": 0
 }

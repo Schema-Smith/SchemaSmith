@@ -191,10 +191,16 @@ change will eventually hit. A minute later the plan is on the pull request, post
 ...
 ## Object Changes
 - Created: tables=0, columns=1, indexes=0, constraints=0, foreignKeys=0, procedures=0, views=0, functions=0
+...
+## Changes (1)
+### localhost,11433 / orders_production
+- column `[dbo].[Customer].[Phone]` would be created
 ```
 
-One column created, nothing dropped, on the database the reviewer cares about. Push another commit to the branch and
-the same comment is updated, not duplicated. The statement itself is in the `review` job's log, under the WhatIf step:
+One column created, nothing dropped, on the database the reviewer cares about, and the comment names it: the reviewer
+reads `column [dbo].[Customer].[Phone] would be created` on the pull request itself, without opening the job. Push
+another commit to the branch and the same comment is updated, not duplicated. The statement that would add it is in
+the `review` job's log, under the WhatIf step, for anyone who wants the SQL:
 
 ```
 RAISERROR('  Adding 1 new columns to [dbo].[Customer]', 10, 100) WITH NOWAIT;
