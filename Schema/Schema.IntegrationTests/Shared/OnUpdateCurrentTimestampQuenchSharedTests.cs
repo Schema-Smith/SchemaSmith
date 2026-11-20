@@ -63,16 +63,25 @@ public abstract class OnUpdateCurrentTimestampQuenchSharedTests
 
     // ---- helpers -----------------------------------------------------------
 
+    // The fixture's first TableQuench on a loaded floor server outran the 30 s default, and its one connection broke for
+    // every test after it.
+    private IDbCommand Command()
+    {
+        var cmd = _connection.CreateCommand();
+        cmd.CommandTimeout = 300;
+        return cmd;
+    }
+
     private void Exec(string sql)
     {
-        using var cmd = _connection.CreateCommand();
+        using var cmd = Command();
         cmd.CommandText = sql;
         cmd.ExecuteNonQuery();
     }
 
     private long Scalar(string sql)
     {
-        using var cmd = _connection.CreateCommand();
+        using var cmd = Command();
         cmd.CommandText = sql;
         var result = cmd.ExecuteScalar();
         return result == null || result == DBNull.Value ? 0 : Convert.ToInt64(result);
@@ -80,7 +89,7 @@ public abstract class OnUpdateCurrentTimestampQuenchSharedTests
 
     private string ScalarStr(string sql)
     {
-        using var cmd = _connection.CreateCommand();
+        using var cmd = Command();
         cmd.CommandText = sql;
         var result = cmd.ExecuteScalar();
         return result == null || result == DBNull.Value ? null : result.ToString();
@@ -119,7 +128,7 @@ public abstract class OnUpdateCurrentTimestampQuenchSharedTests
 
     private MySqlTable Extract()
     {
-        using var cmd = _connection.CreateCommand();
+        using var cmd = Command();
         cmd.CommandText = $"CALL SchemaSmith_GenerateTableJSON('{_testDb}', '{TableName}')";
         var json = "";
         using (var reader = cmd.ExecuteReader())
