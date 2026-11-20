@@ -126,12 +126,29 @@ public static class SettingCatalog
     {
         var entry = Find(platform, scope, kind, name);
         if (entry == null || value == null) return null;
-        // A version that publishes no range or words for it (MySQL 5.7) says nothing about the value either way.
-        var domains = (version == null ? entry.Domains : entry.On(version) is { } d ? [d] : [])
-            .Where(d => d.Values is { Count: > 0 } || d.Min != null || d.Max != null).ToList();
+        var domains = (version == null ? entry.Domains : DomainOn(platform, entry, version) is { } d ? [d] : [])
+            .Where(Publishes).ToList();
         if (domains.Count == 0) return null;
         var reasons = domains.Select(d => Refusal(d, value)).ToList();
         return reasons.Any(r => r == null) ? null : $"{entry.Name} = {value}: {reasons[^1]}";
+    }
+
+    private static bool Publishes(SettingDomain d) => d.Values is { Count: > 0 } || d.Min != null || d.Max != null;
+
+    // MySQL 5.7 publishes no ranges, and sending max_connections = 0 there left the server at 1. Where a version has the
+    // setting but no range, the range every later version agrees on is used; where they differ, the value is not checked.
+    private static SettingDomain DomainOn(Platform platform, SettingCatalogEntry entry, string version)
+    {
+        var own = entry.On(version);
+        if (own == null || Publishes(own)) return own;
+        var later = Versions(platform).SkipWhile(v => v != version).Skip(1)
+            .Select(entry.On).Where(d => d != null && Publishes(d)).ToList();
+        if (later.Count == 0) return own;
+        var first = later[0];
+        return later.All(d => d.Min == first.Min && d.Max == first.Max && d.Unit == first.Unit
+                              && (d.Values ?? []).SequenceEqual(first.Values ?? [], StringComparer.OrdinalIgnoreCase))
+            ? first
+            : own;
     }
 
     // For a script a package runs on every deploy: a value no captured version takes would fail there, every time.

@@ -75,6 +75,18 @@ public class SettingCatalogTests
         else Assert.That(reason, Does.Contain(refusal));
     }
 
+    // MySQL 5.7 publishes no ranges: it is held to the range every later version agrees on, and not checked where they differ
+    // (slave_parallel_workers takes 0 on 5.7, 8.0 and 8.4, and not from 9.7).
+    [TestCase("max_connections", "0", "max_connections = 0: below the minimum 1")]
+    [TestCase("max_connections", "500", null)]
+    [TestCase("slave_parallel_workers", "0", null)]
+    [TestCase("slave_parallel_workers", "5000", null)]
+    public void OnMySql57_AValueIsCheckedAgainstTheRangeLaterVersionsAgreeOn(string name, string value, string refusal)
+    {
+        var reason = SettingCatalog.Check(Platform.MySQL, SettingScope.Server, "Variable", name, value, "5.7");
+        Assert.That(reason, Is.EqualTo(refusal));
+    }
+
     [Test]
     public void AMisspelledName_GetsTheNearestNames() =>
         Assert.That(SettingCatalog.Suggest(Platform.PostgreSQL, SettingScope.Server, "Parameter", "max_conections"), Does.Contain("max_connections"));
