@@ -13,6 +13,7 @@ using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
+using Schema.Configuration;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 

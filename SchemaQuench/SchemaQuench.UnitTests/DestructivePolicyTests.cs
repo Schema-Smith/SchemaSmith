@@ -1,58 +1,16 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
-using System.Collections.Generic;
-using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
-using Schema.Utility;
 using SchemaQuench.Reporting;
 
 namespace SchemaQuench.UnitTests;
 
-/// <summary>H3: the destructive-change setting, the acceptance list, and what the summary says.</summary>
+/// <summary>H3: what the summary says about destructive changes. The policy itself is tested in Schema.UnitTests.</summary>
 [TestFixture]
 public class DestructivePolicyTests
 {
-    private static IConfigurationRoot Config(Dictionary<string, string> values) =>
-        new ConfigurationBuilder().AddInMemoryCollection(values).Build();
-
-    [Test]
-    public void Unset_IsWarn()
-    {
-        Assert.That(DestructivePolicy.Read(Config([])).Policy, Is.EqualTo("warn"));
-    }
-
-    [TestCase("FAIL", "fail")]
-    [TestCase(" allow ", "allow")]
-    public void AValueIsReadWithoutCase(string raw, string expected)
-    {
-        Assert.That(DestructivePolicy.Read(Config(new() { ["Target:DestructiveChangePolicy"] = raw })).Policy, Is.EqualTo(expected));
-    }
-
-    // A typo must not disarm a safety setting.
-    [TestCase("fial")]
-    [TestCase("block")]
-    public void AnUnknownValueStopsTheRunNamingTheSetting(string raw)
-    {
-        var ex = Assert.Throws<RunFailedException>(() => DestructivePolicy.Read(Config(new() { ["Target:DestructiveChangePolicy"] = raw })));
-        Assert.That(ex!.Message, Does.Contain("Target:DestructiveChangePolicy").And.Contain(raw));
-    }
-
-    [Test]
-    public void TheAcceptedNamesAreRenderedForTheProceduresWithoutDelimitersOrCase()
-    {
-        var policy = DestructivePolicy.Read(Config(new() { ["Target:AcceptDestructive"] = "[Sales].[Orders].[Region]; sales.LegacyOrders , `db`.`T`" }));
-        Assert.That(policy.AcceptedForSql, Is.EqualTo(";sales.orders.region;sales.legacyorders;db.t;"));
-    }
-
-    [Test]
-    public void TheAcceptedNamesCanBeAnArray()
-    {
-        var policy = DestructivePolicy.Read(Config(new() { ["Target:AcceptDestructive:0"] = "dbo.A", ["Target:AcceptDestructive:1"] = "dbo.B.c" }));
-        Assert.That(policy.Accepted, Is.EqualTo(new[] { "dbo.a", "dbo.b.c" }));
-    }
-
     [Test]
     public void TheSummaryListsEachChangeWithItsOutcome_AndOmitsTheSectionWhenThereAreNone()
     {
