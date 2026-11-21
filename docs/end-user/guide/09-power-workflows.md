@@ -650,6 +650,80 @@ This is the one copy of the slot order in the guide; [Core Concepts](03-core-con
 
 **Why AfterTablesScripts exists:** Sometimes you need to run scripts after indexes and constraints are in place. Data backfills that must satisfy a new constraint go here. Triggers are already deployed by this point (step 7), so a backfill that must not fire them disables them itself for the duration, or runs in `BetweenTablesAndKeys` before the constraints exist.
 
+## Logins and grants
+
+SchemaSmith declares the schema. It does not declare who may use it: logins, users, roles and grants carry credentials and differ from one environment to the next, so no JSON file models them and SchemaTongs does not extract them. That does not mean they live outside the package. Three script slots that run on every deploy keep them in source control beside the tables they protect, on SQL Server, PostgreSQL, MySQL and MariaDB alike.
+
+| What | Scope | Where it goes |
+|---|---|---|
+| Logins, server roles, role membership | The server | A product folder in the `Before` slot |
+| Database users, database roles, grants on a schema or a database | Each database | A template folder in the `Setup` slot |
+| A grant on one procedure or function | Each database | Template `After Scripts`, in a file whose name ends in `[ALWAYS]` |
+
+**Server principals.** Product `Before` scripts run on the server, before any template, on every deploy. Declare a folder for them in `Product.json`:
+
+```json
+"ScriptFolders": [
+  { "FolderPath": "Server Principals", "QuenchSlot": "Before" }
+]
+```
+
+**Database principals.** Template `Setup` scripts run in each database on every deploy, after SchemaSmith's helpers are in place and before the first object. A grant on a whole schema or database works here because it does not need the tables to exist yet. Declare the folder in `Template.json`:
+
+```json
+{ "FolderPath": "Database Principals", "QuenchSlot": "Setup" }
+```
+
+**Routine grants.** A grant on one procedure needs the procedure, so it goes in `After Scripts`, which run once the objects exist. `After` scripts are run-once migrations, so end the file name with `[ALWAYS]` to run it on every deploy: `01 Grants on routines [ALWAYS].sql`. The marker counts only as the last thing before `.sql`; a file named `[ALWAYS] 01 Grants.sql` runs once and is skipped after that, and `--Validate` warns about it (`SS-ALW-001`).
+
+Every script checks before it creates, because it runs every time. On SQL Server the database script looks like this:
+
+```sql
+IF NOT EXISTS (SELECT * FROM sys.database_principals WHERE [name] = N'shop_app')
+    CREATE USER [shop_app] FOR LOGIN [shop_app];
+
+IF NOT EXISTS (SELECT * FROM sys.database_principals WHERE [name] = N'shop_reader' AND [type] = 'R')
+    CREATE ROLE [shop_reader];
+
+-- A schema-scope grant covers tables that do not exist yet, so it can run before the objects.
+GRANT SELECT ON SCHEMA::[dbo] TO [shop_reader];
+```
+
+A deploy that finds everything in place changes nothing. A deploy that finds a grant missing -- someone revoked it by hand -- puts it back.
+
+The same three slots work on every engine; what goes in the scripts differs:
+
+| | SQL Server | PostgreSQL | MySQL | MariaDB |
+|---|---|---|---|---|
+| The login | `CREATE LOGIN` | `CREATE ROLE ... LOGIN` | `CREATE USER IF NOT EXISTS` | `CREATE USER IF NOT EXISTS` |
+| A reader role | A database role, created in the `Setup` script | A server-wide role, created in the `Before` script | A server-wide role, created in the `Before` script | A server-wide role, created in the `Before` script |
+| Turning the role on at login | Always on | Always on | `SET DEFAULT ROLE ... TO` | `SET DEFAULT ROLE ... FOR` |
+| Read access before the tables exist | `GRANT SELECT ON SCHEMA::` | `ALTER DEFAULT PRIVILEGES ... GRANT SELECT ON TABLES` | `GRANT SELECT ON <database>.*` | `GRANT SELECT ON <database>.*` |
+
+> **PostgreSQL:** a new function is executable by everyone. Where a function is for one role only, the `[ALWAYS]` script revokes `EXECUTE` from `PUBLIC` before it grants.
+
+> **MySQL and MariaDB:** `GRANT` takes no expression, so a script that must name the current database builds the statement from `DATABASE()` and runs it as a prepared statement. Roles need MySQL 8.0 or later; on MySQL 5.7 grant to the user directly.
+
+**The password.** Keep it out of the package. Declare a token with an empty value in `Product.json` (`"ScriptTokens": { "AppLoginPassword": "" }`), use `{{AppLoginPassword}}` in the script that creates the login, and supply the value from the environment on the run that needs it:
+
+```bash
+SmithySettings_ScriptTokens__AppLoginPassword='<a strong password>' SchemaQuench
+```
+
+A token whose name contains `Password` is masked in the logs. Once the login exists the scripts no longer read the token, so later deploys run without it. To stop a first deploy that forgot it, make the product's `BaselineValidationScript` ask "does the login exist, or is the password set?" -- the run then stops before any script, with `Invalid baseline for this release` and the name of the product whose check refused it.
+
+> **Warning:** `--WriteDebugSql` writes each script as it was run, with the password in it. Leave it off on a run that sets the password, or delete the files it writes.
+
+What the pattern does not do:
+
+- **It only adds.** Delete a `GRANT` line and the grant stays on every server it reached. To take a right away, add the `REVOKE` (or `DROP USER`, `DROP ROLE`) to the script, guarded so it can run again.
+- **No password changes.** The script creates the login once and never touches it again. Rotate passwords with your secret store's own process.
+- **Drift does not see it.** `--Drift` compares what the package declares, and principals are not declared, so a revoked grant is not drift. The next deploy is what puts it back.
+
+**Rebuilds keep grants.** One part SchemaSmith does handle for you: when a deploy has to replace an object -- a rebuilt table, a re-created view or routine -- it captures the permissions on it first and puts them back afterwards. See [Preserved Permissions](../reference/schemaquench.md#preserved-permissions).
+
+The repository has this pattern as a runnable package for each engine, with the revoke-and-redeploy walk-through, under `Demos/Principals`. The slots themselves are in [Script folder execution order](#script-folder-execution-order) and [The Setup slot](../reference/schemaquench.md#the-setup-slot).
+
 ## Large tables and online changes
 
 An index rebuilt or a column changed on a large table can hold a lock for the whole operation. `OnlineApply` (an environment setting, with a per-table override in the table's JSON) asks SchemaQuench to use the engine's online form where one exists, so readers and writers keep going while the change lands. What each engine can do online, what falls back to an offline change, and the `OnlineApplyMaxDuration` companion are in [OnlineApply](../reference/configuration.md#onlineapply).
