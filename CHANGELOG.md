@@ -52,6 +52,9 @@ Releases are now numbered by date: the year and month of the release, then a cou
 
 ### Fixed
 
+- **SchemaTongs: `ShouldCast:ObjectList` names are trimmed — #774.** `"Orders, Customers"` listed ` customers`, which matched nothing, so `Customers` was silently not extracted.
+- **SchemaTongs: `--ConnectionString` extracts the database the package is named after — #773.** `Source:Database` named the template and its `<Template>Db` token while the connection went wherever the string said, or to the login's default database. A connection string naming a different database now stops the run, naming both; one naming none connects to `Source:Database`; with no `Source:Database`, the database the string names is used.
+- **SchemaTongs: a bad `FolderMapping` stops the run before anything is written — #772.** It was found after `Product.json` and the template were written, as an unhandled exception (exit `3`), and the corrected rerun then ignored the mapping because the template existed. It now stops with exit code `2` and writes nothing.
 - **SchemaShears: an always-include entry cannot reach outside the product — #771.** An entry with a `..` segment or an absolute path was accepted, and on Linux and macOS an existing `../x` was copied to `<Output>/../x`, outside the patch. It now stops the build before anything is written, as the same entry in a manifest already did.
 - **A run that failed keeps its exit code when its logs cannot be archived — #770.** Archiving that failed for a reason other than a collision with another run (permissions, a full disk) made every run exit `4`, a failed deploy included. Exit `4` now means the work succeeded and only the archive failed; a run that did not succeed keeps its own code.
 - **`Target:AcceptDestructive` written as a JSON array is not reported as unread — #769.** Each element was named as a key SchemaQuench does not read, and under `ExitNonZeroOnWarning` that warning made a clean run exit `1`.

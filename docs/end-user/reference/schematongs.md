@@ -235,7 +235,7 @@ The platform-specific `ShouldCast` flags are simply ignored when they don't appl
 
 Each connection key falls back to its `Target:` twin when the `Source:` key is absent -- `Platform`, `Server`, `Port`, `User`, `Password`, `IntegratedSecurity`, and `ConnectionProperties` -- so one settings file can point SchemaQuench and SchemaTongs at the same server.
 
-The `--ConnectionString` switch bypasses all `Source` settings entirely. When provided, `Server`, `Port`, `User`, `Password`, `Database`, and `ConnectionProperties` are all ignored. `Source:Platform` (or its `Target:Platform` twin) is still required so the right adapter can claim the connection.
+The `--ConnectionString` switch replaces the `Source` connection settings. When provided, `Server`, `Port`, `User`, `Password` and `ConnectionProperties` are ignored. `Source:Platform` (or its `Target:Platform` twin) is still required so the right adapter can claim the connection. `Source:Database` still names the template and its `<Template>Db` token, so the two must agree: a connection string that names a different database stops the run with exit code `2`, naming both; one that names no database connects to `Source:Database`; and with no `Source:Database`, the database the connection string names is used.
 
 ### Product output
 
@@ -424,7 +424,7 @@ The keys are `ScriptObjectType` values (e.g., `Schemas`, `Functions`, `Views`, `
 A few rules:
 
 - **Fixed folders cannot be remapped.** `IndexedViews` (SQL Server) and `MaterializedViews` (PostgreSQL) always live in `Indexed Views/` and `Materialized Views/`. Tables always live in `Tables/`.
-- **Duplicate folder names are rejected.** SchemaTongs validates the mapping at startup; if two object types map to the same folder, you get an error before extraction begins.
+- **Duplicate folder names are rejected.** SchemaTongs validates the mapping before it writes anything: an unknown object type, a fixed folder, or two object types mapped to the same folder stops the run with exit code `2`, and no `Product.json`, `Template.json` or folder is created, so the corrected rerun starts clean.
 - **Unmapped types use the platform default.** Anything you leave out of `FolderMapping` keeps its standard folder name.
 - **An existing template keeps its folders.** The mapping shapes a template SchemaTongs creates. Once `Template.json` exists, its `ScriptFolders` decide where each type goes, and a mapping that names a different folder draws a warning; edit `Template.json` (and move the folder) to rename one later.
 

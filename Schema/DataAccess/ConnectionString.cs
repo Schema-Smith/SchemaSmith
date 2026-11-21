@@ -63,6 +63,20 @@ public static class ConnectionString
         }
     }
 
+    /// <summary>The database <paramref name="connectionString"/> names, or null when it names none.</summary>
+    public static string DatabaseNamedIn(string connectionString, Platform platform)
+    {
+        if (string.IsNullOrWhiteSpace(connectionString)) return null;
+        var named = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => new SqlConnectionStringBuilder(connectionString).InitialCatalog,
+            Platform.PostgreSQL => new NpgsqlConnectionStringBuilder(connectionString).Database,
+            Platform.MySQL => new MySqlConnectionStringBuilder(connectionString).Database,
+            _ => null
+        };
+        return string.IsNullOrWhiteSpace(named) ? null : named;
+    }
+
     /// <summary>
     /// Rebuilds <paramref name="connectionString"/> to target <paramref name="databaseName"/>, preserving
     /// host, auth, and any other connection options. Returns the input unchanged when either argument

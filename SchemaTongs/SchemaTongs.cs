@@ -244,8 +244,12 @@ public class SchemaTongs
                                   "This is required for SchemaSmith stored procedures that use PREPARE/EXECUTE.");
             }
             var overrideFactory = GetConnectionFactory();
+            var overrideConfig = FactoryContainer.ResolveOrCreate<IConfigurationRoot>();
+            // An override that names no database reaches the one the template is named after, not the login's default.
+            if (ConnectionString.DatabaseNamedIn(connectionStringOverride, _platform) == null)
+                connectionStringOverride = ConnectionString.RetargetDatabase(connectionStringOverride, overrideConfig[SettingsKeys.Source.Database], _platform);
             var overrideConnection = overrideFactory.GetDbConnection(
-                ConnectionString.WithSourceCommandTimeout(connectionStringOverride, _platform, FactoryContainer.ResolveOrCreate<IConfigurationRoot>()));
+                ConnectionString.WithSourceCommandTimeout(connectionStringOverride, _platform, overrideConfig));
             overrideConnection.Open();
             return Prepared(overrideConnection);
         }
@@ -319,7 +323,7 @@ public class SchemaTongs
     public void PreFlightSourceVersion()
     {
         var config = FactoryContainer.ResolveOrCreate<IConfigurationRoot>();
-        var targetDb = config[SettingsKeys.Source.Database] ?? config[SettingsKeys.Source.Schema];
+        var targetDb = ResolveSourceDatabase(config, _platform);
         var server = config[SettingsKeys.Source.Server] ?? config[SettingsKeys.Target.Server] ?? "source";
         using var connection = GetConnection(targetDb);
         using var command = connection.CreateCommand();
@@ -356,17 +360,35 @@ public class SchemaTongs
             ? Environment.NewLine + "   AND NOT EXISTS (SELECT 1 FROM sys.tables lt WHERE lt.ledger_view_id = o.object_id)"
             : "";
 
+    // The database extracted is the one the template, its <Template>Db token and the version pre-flight are named after,
+    // so a --ConnectionString that names a different one is refused rather than extracting one database under another's
+    // name. With no Source:Database, the database the connection string names is used.
+    internal static string ResolveSourceDatabase(IConfiguration config, Platform platform)
+    {
+        var configured = config[SettingsKeys.Source.Database];
+        var named = ConnectionString.DatabaseNamedIn(CommandLineParser.ValueOfSwitch("ConnectionString", null), platform);
+        var comparison = platform.GetBasePlatform() == Platform.PostgreSQL ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        if (named != null && !string.IsNullOrEmpty(configured) && !string.Equals(named, configured, comparison))
+            throw new RunFailedException($"--ConnectionString connects to database '{named}', but Source:Database is '{configured}'. "
+                                         + "The template and its token are named after Source:Database, so the two must name the same database.");
+        return !string.IsNullOrEmpty(configured) ? configured : named ?? config[SettingsKeys.Source.Schema];
+    }
+
+    // ShouldCast:ObjectList: names separated by ',' or ';', compared without case; "a, b" names b, not " b".
+    internal static string[] ParseObjectList(string raw) =>
+        (raw?.ToLower() ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
     public void CastTemplate()
     {
         _stopwatch.Start();
         var config = FactoryContainer.ResolveOrCreate<IConfigurationRoot>();
-        var targetDb = config[SettingsKeys.Source.Database] ?? config[SettingsKeys.Source.Schema];
+        var targetDb = ResolveSourceDatabase(config, _platform);
         if (string.IsNullOrEmpty(targetDb)) throw new RunFailedException("Source database is required. Set 'Source:Database' in SchemaTongs.settings.json.");
         _productPath = ConfigHelper.PathSetting(config, SettingsKeys.ProductKeys.Path);
 
         LoadShouldCastSettings(config);
 
-        _objectsToCast = (config[SettingsKeys.ShouldCast.ObjectList]?.ToLower() ?? "").Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
+        _objectsToCast = ParseObjectList(config[SettingsKeys.ShouldCast.ObjectList]);
 
         var configStyle = Enum.TryParse<CheckConstraintStyle>(config[SettingsKeys.ProductKeys.CheckConstraintStyle], true, out var style)
             ? style : (CheckConstraintStyle?)null;
@@ -377,6 +399,17 @@ public class SchemaTongs
         _objectOrder = Enum.TryParse<ObjectOrder>(config[SettingsKeys.ProductKeys.ObjectOrder], true, out var order)
             ? order : ObjectOrder.Physical;
         _preserveExistingOrder = !bool.TryParse(config[SettingsKeys.ProductKeys.PreserveExistingOrder], out var preserve) || preserve;
+
+        // Checked before anything is written: found after Product.json and the template, a bad mapping left a package whose
+        // template then took no mapping on the corrected rerun.
+        try
+        {
+            new FolderMappingConfig(config, _platform).Validate();
+        }
+        catch (ArgumentException e)
+        {
+            throw new RunFailedException(e.Message);
+        }
 
         var productFile = Path.Combine(_productPath, "Product.json");
         var productIsNew = !FileWrapper.GetFromFactory().Exists(productFile);
