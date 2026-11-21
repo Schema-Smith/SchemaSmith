@@ -54,7 +54,7 @@ would fan out across. (If a required template resolved to zero databases, you'd 
 ## Step 2: Tune the throttle — `MaxThreads`
 
 SchemaSmith deploys the fleet through one bounded pool of worker threads — **not** one thread per server.
-`MaxThreads` sets the ceiling: default **10**, valid range **1–20**. Lower it to be gentle on a shared
+`MaxThreads` sets the ceiling: default **10**, valid range **1–20**. A value outside it warns (`MaxThreads '0' is not a whole number from 1 to 20; using 10.`) and runs with 10. Lower it to be gentle on a shared
 admin box; raise it for headroom on a large fleet. `quench.settings.tuned.json` pins it to `3`:
 
 ```json
