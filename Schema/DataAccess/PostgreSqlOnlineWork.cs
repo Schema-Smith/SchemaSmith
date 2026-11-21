@@ -5,7 +5,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
 
-namespace SchemaQuench;
+namespace Schema.DataAccess;
 
 /// <summary>
 /// OnlineApply on PostgreSQL. A CONCURRENTLY statement cannot run inside a transaction block, and every quench
@@ -15,13 +15,19 @@ namespace SchemaQuench;
 /// with the invalid index dropped first so the next deploy starts clean. A build that fails without leaving an invalid
 /// index (the name is taken by a valid index on another table) fails at once, and that index is left alone.
 /// </summary>
-internal static class PostgreSqlOnlineWork
+/// <remarks>
+/// Public because whoever calls a table procedure with OnlineApply on must run the queue afterwards on the same session,
+/// or the online builds are queued and never run. SchemaQuench does it after every pass; an in-process caller does the
+/// same. Nothing queued is a no-op.
+/// </remarks>
+public static class PostgreSqlOnlineWork
 {
     internal sealed record Item(string Description, string Statement, string CleanupIndex, string FollowUp);
 
     private const string QueueTable = "pg_temp.temp_deferred_online_work";
 
-    internal static void Run(IDbCommand command, Action<string> log, Action<string> logStatement)
+    /// <summary>Runs whatever the last procedure queued on this session; <paramref name="logStatement"/> sees each statement.</summary>
+    public static void Run(IDbCommand command, Action<string> log, Action<string> logStatement)
     {
         command.Parameters.Clear();
         var items = Read(command);

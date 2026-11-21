@@ -4,8 +4,10 @@ using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
 using NSubstitute;
+using NUnit.Framework;
+using Schema.DataAccess;
 
-namespace SchemaQuench.UnitTests;
+namespace Schema.UnitTests.DataAccess;
 
 public class PostgreSqlOnlineWorkTests
 {
