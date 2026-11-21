@@ -37,7 +37,7 @@ own idiom (each engine's `baseline/` package already carries it; nothing to edit
     "Partitions": [ { "Name": "p2024", "Values": "2025" }, { "Name": "p2025", "Values": "2026" },
                     { "Name": "p2026", "Values": "2027" } ] } }
 
-// PostgreSQL -- declarative partitioning is not supported; this is the tablespace beat instead
+// PostgreSQL -- the tablespace beat; its declarative partitioning is Course 12, Module 12
 { "Tablespace": "vault_ts" }
 ```
 
@@ -147,6 +147,7 @@ a deployed table because the change rewrites the table:
 | --- | --- |
 | `PartitionScheme` + `PartitionColumn` | SQL Server |
 | `Partitioning` (RANGE / LIST / HASH / KEY) | MySQL, MariaDB |
+| `Partitioning` (RANGE / LIST / HASH, with each partition's bound) | PostgreSQL |
 | `FileGroup`, `TextImageFileGroup`, `FileStreamFileGroup` | SQL Server |
 | `Tablespace` (table + index) | PostgreSQL |
 | `Tablespace` (general) | MySQL |

@@ -10,8 +10,12 @@ Custom properties live in an open **`Extensions`** bag on any component (table, 
 check constraint). They're consumed two ways:
 
 - **As tokens** in that component's expression fields — `{{PropName}}` from the component's own
-  `Extensions`, `{{Table.PropName}}` from the parent table — usable in `ShouldApplyExpression`,
-  `Default`, `CheckExpression`, `FilterExpression`.
+  `Extensions`, `{{Table.PropName}}` from the parent table — usable on every engine in
+  `ShouldApplyExpression`, a column's `Default` and a check constraint's `Expression`, and in the
+  engine-specific fields: `FilterExpression` (SQL Server, PostgreSQL), a SQL Server column's
+  `CheckExpression` and `ComputedExpression`, and `GenerationExpression` (PostgreSQL, MySQL, MariaDB).
+  An indexed view's properties resolve as `{{IndexedView.PropName}}` and a materialized view's as
+  `{{MaterializedView.PropName}}`.
 - **Via `{{TableSchema}}`** (Module 4) — the system token serializes the entire model *including*
   `Extensions`, so a deploy-time script can read your metadata and act on it. This lab uses this path.
 

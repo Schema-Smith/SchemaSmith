@@ -67,8 +67,10 @@ The first run adopts your existing tables (stamps them as managed, stands up Sch
 bookkeeping in a separate `SchemaSmith` schema). Run it a second time and nothing happens — a clean
 no-op. That no-op is the proof: the package matches the live database your DACPAC built. Your publish
 profile's `DropObjectsNotInSource` switch becomes `DropTablesRemovedFromProduct` in the quench config
-(default `true`); for the data-loss protection `BlockOnPossibleDataLoss` gave you, set that flag `false`
-(never drop) or install the recyclebin hooks (drop-but-recoverable), with WhatIf to preview first. And
+(default `true`). The data-loss protection `BlockOnPossibleDataLoss` gave you is
+`Target:DestructiveChangePolicy: fail` (from 2026.12.0), which refuses any change that removes data;
+add `DropTablesRemovedFromProduct: false` (never drop) or the recyclebin hooks (drop-but-recoverable),
+with WhatIf to preview first. And
 there's no `.dacpac` build between commit and deploy.
 
 ## The principle
