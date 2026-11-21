@@ -63,7 +63,7 @@ public interface ICheckpointing
     /// <summary>Writes this run's id into every checkpoint it saves, so a later resume can name the run it continues.</summary>
     void StampRunId(Guid runId) { }
 
-    /// <summary>The id of the run whose checkpoint this run took up; null when not resuming or the checkpoint predates 2.9.</summary>
+    /// <summary>The id of the run whose checkpoint this run took up; null when not resuming or the checkpoint predates 2026.12.0.</summary>
     Guid? ResumedRunId => null;
 }
 

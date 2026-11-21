@@ -384,7 +384,7 @@ public class ForgeKindlerIntegrationTests
     }
 
     // A helper that gains a defaulted parameter is created as a second overload beside the one an earlier build kindled,
-    // and every named-argument call then matches both (42725). The 16-parameter ModifiedTableQuench of 2.9's first build
+    // and every named-argument call then matches both (42725). The 16-parameter ModifiedTableQuench of 2026.12.0's first build
     // was on no list of signatures to drop, so a database it kindled failed its next deploy. Every overload of a helper
     // the kindle creates is dropped first, so no list has to be kept.
     [Test]

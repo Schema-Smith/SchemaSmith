@@ -466,7 +466,7 @@ public class FileCheckpointManagerTests
         Assert.That(mgr.GetDatabaseCheckpointSummary(DbScope()).CompletedSteps, Is.EqualTo(1));
     }
 
-    // A16: a checkpoint from before 2.9 may have been written by a --WhatIf run, which recorded steps it never applied.
+    // A16: a checkpoint from 2.8 or earlier may have been written by a --WhatIf run, which recorded steps it never applied.
     // It is still honoured, so a legitimate resume across the upgrade keeps its progress, but the resume says so.
     [Test]
     public void ResumingFromACheckpointWrittenBefore29_WarnsThatAPreviewMayHaveWrittenIt()
@@ -483,7 +483,7 @@ public class FileCheckpointManagerTests
             Assert.That(resume.HasCompleted(DbScope(), "ModifiedTables"), Is.True, "the older checkpoint is still honoured");
             Assert.That(resume.HasCompleted(DbScope(), "IndexesAndConstraints"), Is.False);
 
-            progress.Received(1).Warn(NSubstitute.Arg.Is<object>(o => o.ToString()!.Contains("before SchemaQuench 2.9") && o.ToString()!.Contains("--WhatIf")));
+            progress.Received(1).Warn(NSubstitute.Arg.Is<object>(o => o.ToString()!.Contains("written by SchemaQuench 2.8 or earlier") && o.ToString()!.Contains("--WhatIf")));
         }
         finally
         {

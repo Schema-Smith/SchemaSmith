@@ -1471,7 +1471,7 @@ public static class ForgeKindler
     /// Drops every overload of every routine this kindle creates, before it creates them. PostgreSQL keys a routine by its
     /// argument types, so CREATE OR REPLACE with a changed parameter list adds a second overload beside the one an earlier
     /// build kindled, and a named-argument call that both can take fails as ambiguous (42725). A list of superseded
-    /// signatures has to be kept in step with every such change and was not (2.9's first ModifiedTableQuench), so the
+    /// signatures has to be kept in step with every such change and was not (2026.12.0's first ModifiedTableQuench), so the
     /// names come from the scripts themselves. A routine another object depends on is left for its script to replace.
     /// Runs once per stamp change, under the kindle lock.
     /// </summary>

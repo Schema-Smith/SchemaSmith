@@ -276,7 +276,7 @@ public class DatabaseQuenchTests
         Assert.That(quench.GetRelativeScriptPath("Templates/Main/Before Scripts/00-Init.sql"), Is.EqualTo("Before Scripts/00-Init.sql"));
     }
 
-    // A database a zipped package was deployed to on Windows before 2.9 holds the long key; it still counts as run there.
+    // A database a zipped package was deployed to on Windows before 2026.12.0 holds the long key; it still counts as run there.
     [Test]
     public void GetPreZipFixScriptPath_IsTheKeyAWindowsZipRecorded_OrNullWhereTheyAgree()
     {

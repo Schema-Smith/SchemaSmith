@@ -3762,8 +3762,8 @@ SET NOCOUNT ON
         return stripped.TrimStart(Path.AltDirectorySeparatorChar);
     }
 
-    // TRANSITIONAL (2.9 zip run-once keys; roadmap "Transitional code"): the key a zipped package recorded on Windows
-    // before 2.9, or null where it is the same as today's. A script recorded under it has run; the next run re-keys it.
+    // TRANSITIONAL (2026.12.0 zip run-once keys; roadmap "Transitional code"): the key a zipped package recorded on Windows
+    // before 2026.12.0, or null where it is the same as today's. A script recorded under it has run; the next run re-keys it.
     internal string GetPreZipFixScriptPath(string filePath)
     {
         if (string.IsNullOrEmpty(_template.FilePath)) return null;

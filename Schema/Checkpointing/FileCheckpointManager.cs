@@ -158,7 +158,7 @@ public class FileCheckpointManager : ICheckpointing
 
     #region Database Checkpoint I/O
 
-    // Written by 2.9 and later. A preview from 2.9 on records nothing, so a file carrying this line was written by a real run.
+    // Written by 2026.12.0 and later. A preview from 2026.12.0 on records nothing, so a file carrying this line was written by a real run.
     private const string CurrentFormatLine = "# Format: 2";
 
     private DatabaseCheckpoint GetOrLoadDatabaseCheckpoint(TrackingScope scope)
@@ -195,12 +195,12 @@ public class FileCheckpointManager : ICheckpointing
             var content = FileWrapper.GetFromFactory().ReadAllText(filePath);
             var checkpoint = ParseDatabaseCheckpoint(content, scope.ProductName, scope.TemplateName, scope.Server, scope.DatabaseName, scope.SchemaName);
             ResumedRunId ??= checkpoint.RunId;
-            // TRANSITIONAL (pre-2.9 checkpoints may carry --WhatIf steps, A16): before 2.9 a preview recorded steps it never
+            // TRANSITIONAL (checkpoints from 2.8 or earlier may carry --WhatIf steps, A16): until 2026.12.0 a preview recorded steps it never
             // applied. Such a file is still honoured, so a real resume across the upgrade keeps its progress, but the resume
-            // says so. Roadmap: delete the release after 2.9, when no checkpoint written before it can still be on disk.
+            // says so. Roadmap: delete the release after 2026.12.0, when no checkpoint written before it can still be on disk.
             if (!content.Contains(CurrentFormatLine) && checkpoint.CompletedSteps.Count > 0)
                 LogFactory.GetLogger("ProgressLog").Warn(
-                    $"Resuming [{scope.DatabaseName}] from a checkpoint written before SchemaQuench 2.9; if it was left by a --WhatIf run, "
+                    $"Resuming [{scope.DatabaseName}] from a checkpoint written by SchemaQuench 2.8 or earlier; if it was left by a --WhatIf run, "
                     + "delete it and run without --ResumeQuench.");
             return checkpoint;
         }
@@ -358,7 +358,7 @@ public class FileCheckpointManager : ICheckpointing
 
     // TRANSITIONAL (product-scope checkpoints, written by 2.7 and earlier, read by none since 2.8): a run that succeeds still
     // deletes one a 2.7 run left behind, and the resume scan skips it. Delete both, and these two methods, in the release
-    // two past 2.9, when no 2.7 checkpoint can be left to clean up (Community roadmap: TRANSITIONAL entries).
+    // two past 2026.12.0, when no 2.7 checkpoint can be left to clean up (Community roadmap: TRANSITIONAL entries).
     private void DeleteProductCheckpoint(string productName)
     {
         var filePath = GetProductCheckpointPath(productName);

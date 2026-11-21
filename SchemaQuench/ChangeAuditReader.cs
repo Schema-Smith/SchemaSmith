@@ -50,7 +50,7 @@ public static class ChangeAuditReader
         }
     }
 
-    // Detail and EstimatedRows arrived with 2.9; an audit table kindled before them is read without them (see ReadRows).
+    // Detail and EstimatedRows arrived with 2026.12.0; an audit table kindled before them is read without them (see ReadRows).
     private static (string Select, string Delete)? SessionSql(Platform platform) =>
         platform.GetBasePlatform() switch
         {
