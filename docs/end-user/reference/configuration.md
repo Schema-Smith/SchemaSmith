@@ -1039,7 +1039,7 @@ statement can spend waiting is about `ContentionRetryAttempts x (LockTimeoutSeco
 `--ResumeQuench` continues from there once the other session lets go.
 
 **When it gives up.** A target whose lock wait runs out fails like any other failed target -- exit code `2` -- with a
-first line that says what happened: which setting, which step, how many attempts. The [deployment summary](deployment-summary-report.md)
+first line that says what happened: which setting, which step and how many attempts, or for one of your scripts, which script. The [deployment summary](deployment-summary-report.md)
 records the failure with `kind: lockTimeout` (or `commandTimeout`), lists each statement that had to wait in
 `lockWaits[]`, and echoes the three settings in `run.settings`. A command stopped by `CommandTimeoutSeconds` is not
 retried: it would only run as long again.
@@ -1048,6 +1048,11 @@ retried: it would only run as long again.
 a data statement (`UPDATE`, `INSERT`, `DELETE`) on its own and lets the batch go on to the next one. SchemaQuench sees
 the timeout either way and fails the script, so the deploy stops there, but statements of the same batch after the one
 that timed out may already have run. Make a script that must apply all or nothing a transaction with `XACT_ABORT ON`.
+
+**MySQL: `SLEEP()` and `BENCHMARK()` under a command timeout.** MySQL ends a `SLEEP()` or `BENCHMARK()` that
+`CommandTimeoutSeconds` cuts off as if it had finished, with no error: the call returns early, the script carries on,
+and nothing reports the timeout. A real statement that is cut off (a query, an `UPDATE`) fails the script as described above.
+MariaDB reports both as errors.
 
 Unset, `LockTimeoutSeconds` changes nothing about how a deploy waits, so a pipeline that ran before runs the same
 after upgrading. For a deploy into a database that is serving traffic, 5--30 seconds is a sensible start.

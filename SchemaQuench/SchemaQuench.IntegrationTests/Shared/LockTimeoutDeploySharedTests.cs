@@ -121,6 +121,53 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // A user script stopped by either setting was reported as kind "other", with the engine's text and no word of the setting:
+    // its error arrives wrapped, one per script, and the classifier saw only the wrapper.
+    [Test]
+    public void AScriptHeldUpByALock_IsReportedAsALockTimeoutNamingTheSetting()
+    {
+        var table = DropTable.Replace("DROP TABLE IF EXISTS ", "");
+        WritePackage("""{ "FolderPath": "After", "QuenchSlot": "After" }""", "After");
+        WriteFile("After", "01_reprice.sql", $"ALTER TABLE {table} ADD script_col INT;");
+        var blocker = Block();
+        var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string>
+        {
+            ["Target:LockTimeoutSeconds"] = LockTimeoutSeconds.ToString(),
+            ["Target:ContentionRetryAttempts"] = "2",
+        }));
+        var finishedInTime = deploy.Wait(TimeSpan.FromSeconds(60));
+        Release(blocker);
+        var result = deploy.Result;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(finishedInTime, Is.True, "the script was still waiting for the lock: the lock timeout was not applied");
+            Assert.That(result.Failure?.Kind, Is.EqualTo("lockTimeout"), result.Failure?.Error);
+            Assert.That(result.Failure?.Error, Does.Contain("01_reprice.sql").And.Contain("Target:LockTimeoutSeconds").And.Contain("--ResumeQuench"));
+        });
+    }
+
+    [Test]
+    public void AScriptThatRunsTooLong_IsReportedAsACommandTimeoutNamingTheSetting()
+    {
+        WritePackage("""{ "FolderPath": "After", "QuenchSlot": "After" }""", "After");
+        WriteFile("After", "02_rollup.sql", Platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => "WAITFOR DELAY '00:00:08';",
+            Platform.PostgreSQL => "SELECT pg_sleep(8);",
+            // MySQL ends a killed SLEEP or BENCHMARK as if it had finished; a killed scan raises 1317, as a real script would.
+            _ => "SELECT COUNT(*) FROM information_schema.COLLATIONS a, information_schema.COLLATIONS b, information_schema.COLLATIONS c, information_schema.COLLATIONS d;",
+        });
+
+        var result = Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:CommandTimeoutSeconds"] = "2" });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Failure?.Kind, Is.EqualTo("commandTimeout"), result.Failure?.Error);
+            Assert.That(result.Failure?.Error, Does.Contain("02_rollup.sql").And.Contain("Target:CommandTimeoutSeconds").And.Contain("--ResumeQuench"));
+        });
+    }
+
     [Test]
     public void ALockReleasedDuringTheRetries_LetsTheChangeThrough()
     {

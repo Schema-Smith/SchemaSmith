@@ -50,6 +50,15 @@ public class SessionTimeoutsTests
         Assert.That(ex!.Message, Does.Contain(key).And.Contain(value));
     }
 
+    // A setting with no upper bound said "a whole number from 0 to any".
+    [TestCase("Target:CommandTimeoutSeconds", "-1", "it must be a whole number, 0 or more.")]
+    [TestCase("Target:ContentionRetryAttempts", "101", "it must be a whole number from 1 to 100.")]
+    public void TheRefusal_StatesTheRangeInWords(string key, string value, string expected)
+    {
+        var ex = Assert.Throws<RunFailedException>(() => SessionTimeouts.Read(Config(new() { [key] = value })));
+        Assert.That(ex!.Message, Does.EndWith(expected));
+    }
+
     [TestCase(Platform.SqlServer, "SET LOCK_TIMEOUT 7000")]
     [TestCase(Platform.PostgreSQL, "SET lock_timeout = '7s'")]
     [TestCase(Platform.MySQL, "SET SESSION lock_wait_timeout = 7, SESSION innodb_lock_wait_timeout = 7")]

@@ -860,7 +860,20 @@ public partial class DatabaseQuench
                 SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
                 return;
             }
-            var timeoutKind = DeadlockClassifier.IsLockTimeout(e) ? "lockTimeout" : DeadlockClassifier.IsCommandTimeout(e) ? "commandTimeout" : null;
+            // A user script's error arrives wrapped, one per script; the first failure is the one the run reports.
+            if (e is ScriptQuenchException { Failures.Count: > 0 } wrapped && TimeoutKind(wrapped.Failures[0].Exception) is { } scriptTimeoutKind)
+            {
+                var script = wrapped.Failures[0];
+                var extra = wrapped.Failures.Count > 1 ? $" (+{wrapped.Failures.Count - 1} more)" : "";
+                var reason = $"Unable to quench '{script.LogPath}': {ScriptTimeoutMessage(scriptTimeoutKind)}{extra}";
+                _errorLog.Error($"{LogPrefix} {reason}", script.Exception);
+                SafeProgressLogError(reason);
+                SafeProgressLogError($"  {script.Error}");
+                LastFailure = FailureCtx.ToRecord(reason, string.IsNullOrWhiteSpace(script.ArtifactPath) ? null : script.ArtifactPath, scriptTimeoutKind);
+                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                return;
+            }
+            var timeoutKind = TimeoutKind(e);
             if (timeoutKind != null)
             {
                 var reason = TimeoutFailureMessage(timeoutKind);
@@ -951,6 +964,20 @@ public partial class DatabaseQuench
     }
 
     // H2: a timeout that ends a unit names the setting that set it, the step it stopped, and what to do.
+    private static string TimeoutKind(Exception e) =>
+        e == null ? null : DeadlockClassifier.IsLockTimeout(e) ? "lockTimeout" : DeadlockClassifier.IsCommandTimeout(e) ? "commandTimeout" : null;
+
+    // A user script is not retried, so it reports no attempt count; and it is its own step.
+    private string ScriptTimeoutMessage(string kind)
+    {
+        if (kind == "commandTimeout")
+            return $"stopped a command that ran longer than {Timeouts.CommandTimeoutSeconds} s (Target:CommandTimeoutSeconds). "
+                   + "Raise the setting (0 = no limit) and re-run with --ResumeQuench.";
+        var after = Timeouts.LockTimeoutSeconds is { } seconds ? $" after {seconds} s (Target:LockTimeoutSeconds)" : "";
+        return $"gave up waiting for a lock{after}. Another session holds a lock on an object the script changes, and a script is "
+               + "not retried; re-run with --ResumeQuench when it is free.";
+    }
+
     private string TimeoutFailureMessage(string kind)
     {
         var step = string.IsNullOrEmpty(_currentStep) ? "" : $" in step {_currentStep}";
@@ -3768,7 +3795,7 @@ SET NOCOUNT ON
             }
 
             SafeProgressLogError($"Unable to quench '{sqlScript.LogPath}': {sqlScript.Error?.Message}");
-            failures.Add(new ScriptFailure(sqlScript.LogPath, sqlScript.Error?.Message, artifactPath));
+            failures.Add(new ScriptFailure(sqlScript.LogPath, sqlScript.Error?.Message, artifactPath, sqlScript.Error));
         }
 
         // #338 refinement: carry the per-script specifics so the failure roll-up surfaces the

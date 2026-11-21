@@ -31,7 +31,9 @@ public sealed record SessionTimeouts(int CommandTimeoutSeconds, int? LockTimeout
         var raw = config?[key];
         if (string.IsNullOrWhiteSpace(raw)) return null;
         if (!int.TryParse(raw.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value < min || value > max)
-            throw new RunFailedException($"{key} is '{raw}'; it must be a whole number from {min} to {(max == int.MaxValue ? "any" : max.ToString(CultureInfo.InvariantCulture))}.");
+            throw new RunFailedException(max == int.MaxValue
+                ? $"{key} is '{raw}'; it must be a whole number, {min} or more."
+                : $"{key} is '{raw}'; it must be a whole number from {min} to {max.ToString(CultureInfo.InvariantCulture)}.");
         return value;
     }
 
