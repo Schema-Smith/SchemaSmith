@@ -1489,8 +1489,8 @@ public partial class DatabaseQuench
     /// Gets the delete SQL for CompletedMigrationScripts per platform. Strict equality on
     /// BOTH template_name and schema_name so a prune in one (template, schema) iteration
     /// can never delete rows owned by a different iteration — including legacy blank-template
-    /// rows that may be shared across multiple templates in the same product. (Reads are
-    /// permissive on template_name to pick up those legacy rows; writes/deletes are strict.)
+    /// rows that may be shared across multiple templates in the same product. (Reads also accept
+    /// those legacy rows, see <see cref="GetSelectCompletedScriptsSql"/>; writes/deletes are strict.)
     /// </summary>
     internal string GetDeleteCompletedScriptSql(string productName, string slot, string obsoleteScript, string templateName, string schemaName) => _product.Platform.GetBasePlatform() switch
     {
@@ -1501,15 +1501,17 @@ public partial class DatabaseQuench
     };
 
     /// <summary>
-    /// Gets the SELECT SQL for completed migration scripts per platform. Scoped strictly to the
-    /// active (template, schema) — per-template ownership is the design intent, and a run-once
-    /// script is complete for the template that ran it, not for every template sharing its name.
+    /// Gets the SELECT SQL for completed migration scripts per platform. Scoped to the active (template, schema) — a run-once
+    /// script is complete for the template that ran it, not for every template sharing its name — plus the rows written
+    /// before template_name and schema_name existed (v1.x and v2.0.0), which the kindle that added the columns left blank.
+    /// Those ran once for the product, so they count for every template; without them, upgrading straight from those
+    /// releases ran every recorded migration again. Nothing writes a blank name now, so this matches only those rows.
     /// </summary>
     internal string GetSelectCompletedScriptsSql(string productName, string slot, string templateName, string schemaName) => _product.Platform.GetBasePlatform() switch
     {
-        Platform.SqlServer => $"SELECT [ScriptPath] FROM SchemaSmith.CompletedMigrationScripts WITH (NOLOCK) WHERE [ProductName] = {Literal(productName)} AND [QuenchSlot] = {Literal(slot)} AND [template_name] = {Literal(templateName)} AND [schema_name] = {Literal(schemaName)}",
-        Platform.PostgreSQL => $"SELECT \"ScriptPath\" FROM \"SchemaSmith\".\"CompletedMigrationScripts\" WHERE \"ProductName\" = {Literal(productName)} AND \"QuenchSlot\" = {Literal(slot)} AND template_name = {Literal(templateName)} AND schema_name = {Literal(schemaName)}",
-        Platform.MySQL => $"SELECT `ScriptPath` FROM `SchemaSmith_CompletedMigrationScripts` WHERE `ProductName` = {Literal(productName)} AND `QuenchSlot` = {Literal(slot)} AND `template_name` = {Literal(templateName)} AND `schema_name` = {Literal(schemaName)}",
+        Platform.SqlServer => $"SELECT [ScriptPath] FROM SchemaSmith.CompletedMigrationScripts WITH (NOLOCK) WHERE [ProductName] = {Literal(productName)} AND [QuenchSlot] = {Literal(slot)} AND [template_name] IN (N'', {Literal(templateName)}) AND [schema_name] IN (N'', {Literal(schemaName)})",
+        Platform.PostgreSQL => $"SELECT \"ScriptPath\" FROM \"SchemaSmith\".\"CompletedMigrationScripts\" WHERE \"ProductName\" = {Literal(productName)} AND \"QuenchSlot\" = {Literal(slot)} AND template_name IN ('', {Literal(templateName)}) AND schema_name IN ('', {Literal(schemaName)})",
+        Platform.MySQL => $"SELECT `ScriptPath` FROM `SchemaSmith_CompletedMigrationScripts` WHERE `ProductName` = {Literal(productName)} AND `QuenchSlot` = {Literal(slot)} AND `template_name` IN ('', {Literal(templateName)}) AND `schema_name` IN ('', {Literal(schemaName)})",
         _ => throw new ArgumentOutOfRangeException()
     };
 

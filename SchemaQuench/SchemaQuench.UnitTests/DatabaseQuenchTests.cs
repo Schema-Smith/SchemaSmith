@@ -379,9 +379,9 @@ public class DatabaseQuenchTests
 
         var sql = quench.GetSelectCompletedScriptsSql("MyProduct", "Before", "T", "");
         Assert.That(sql, Does.Contain("WITH (NOLOCK)"));
-        Assert.That(sql, Does.Contain("[template_name] = N'T'"));
-        Assert.That(sql, Does.Not.Contain("IN ('',"), "the completed-scripts read is scoped strictly to the active template");
-        Assert.That(sql, Does.Contain("[schema_name] = N''"));
+        // The active template and schema, plus the blank names of rows written before those columns existed.
+        Assert.That(sql, Does.Contain("[template_name] IN (N'', N'T')"));
+        Assert.That(sql, Does.Contain("[schema_name] IN (N'', N'')"));
     }
 
     [Test]
@@ -393,9 +393,8 @@ public class DatabaseQuenchTests
         var sql = quench.GetSelectCompletedScriptsSql("MyProduct", "Before", "T", "tenant_acme");
         Assert.That(sql, Does.Not.Contain("NOLOCK"));
         Assert.That(sql, Does.Contain("\"SchemaSmith\".\"CompletedMigrationScripts\""));
-        Assert.That(sql, Does.Contain("template_name = 'T'"));
-        Assert.That(sql, Does.Not.Contain("IN ('',"), "the completed-scripts read is scoped strictly to the active template");
-        Assert.That(sql, Does.Contain("schema_name = 'tenant_acme'"));
+        Assert.That(sql, Does.Contain("template_name IN ('', 'T')"));
+        Assert.That(sql, Does.Contain("schema_name IN ('', 'tenant_acme')"));
     }
 
     [Test]
@@ -1951,8 +1950,8 @@ public class DatabaseQuenchTests
         var sql = quench.GetSelectCompletedScriptsSql(
             quench.ProductName, "Before", "TenantBody", quench.SchemaName);
 
-        Assert.That(sql, Does.Contain("[schema_name] = N'tenant_acme'"));
-        Assert.That(sql, Does.Contain("[template_name] = N'TenantBody'"));
+        Assert.That(sql, Does.Contain("[schema_name] IN (N'', N'tenant_acme')"));
+        Assert.That(sql, Does.Contain("[template_name] IN (N'', N'TenantBody')"));
     }
 
     [Test]
@@ -1965,7 +1964,7 @@ public class DatabaseQuenchTests
         var sql = quench.GetSelectCompletedScriptsSql(
             quench.ProductName, "Before", "Core", quench.SchemaName);
 
-        Assert.That(sql, Does.Contain("[schema_name] = N''"));
+        Assert.That(sql, Does.Contain("[schema_name] IN (N'', N'')"));
     }
 
     [Test]
