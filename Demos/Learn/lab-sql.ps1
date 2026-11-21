@@ -127,8 +127,11 @@ function Invoke-LabSql {
         $client = Get-LabClient $Engine
         $server = $env:LEARN_SERVER; $port = $env:LEARN_PORT
         $user = $env:LEARN_USER; $password = $env:LEARN_PASSWORD
+        # LAB_SQL_USER and LAB_SQL_PASSWORD run one call as a different login (the lab's application login) instead of the admin.
+        if ($env:LAB_SQL_USER) { $user = $env:LAB_SQL_USER; $password = $env:LAB_SQL_PASSWORD }
+        $auth = if ($env:LAB_SQL_USER) { @('-U', $user, '-P', $password) } else { @(Get-LabSqlAuth) }
         switch ($Engine) {
-            'sqlserver' { $out = & sqlcmd -S (Get-LabSqlTarget) @(Get-LabSqlAuth) -C -I -b -d $Database -h -1 -W -Q "SET NOCOUNT ON; $Sql" 2>&1 }
+            'sqlserver' { $out = & sqlcmd -S (Get-LabSqlTarget) @auth -C -I -b -d $Database -h -1 -W -Q "SET NOCOUNT ON; $Sql" 2>&1 }
             'postgres'  { $env:PGPASSWORD = $password
                           $out = & psql -h $server -p $port -U $user -d $Database -w -v ON_ERROR_STOP=1 --no-psqlrc -tAc $Sql 2>&1 }
             default     { $env:MYSQL_PWD = $password
@@ -137,11 +140,23 @@ function Invoke-LabSql {
     }
     else {
         $container = Get-LabContainer $Engine
-        switch ($Engine) {
-            'sqlserver' { $sc = Get-LabContainerSqlcmd $container; $out = docker exec $container $sc -S localhost -U sa -P 'Learn!Passw0rd' -C -I -b -d $Database -h -1 -W -Q "SET NOCOUNT ON; $Sql" 2>&1 }
-            'postgres'  { $out = docker exec $container psql -U postgres -d $Database -v ON_ERROR_STOP=1 -tAc $Sql 2>&1 }
-            'mysql'     { $out = docker exec -e MYSQL_PWD=Learn!Passw0rd $container mysql -uroot -N -s -D $Database -e $Sql 2>&1 }
-            'mariadb'   { $mc = Get-LabContainerMariaClient -Container $container; $out = docker exec -e MYSQL_PWD=Learn!Passw0rd $container $mc -uroot -N -s -D $Database -e $Sql 2>&1 }
+        if ($env:LAB_SQL_USER) {
+            # A named login connects over TCP, so its password and its '%' host entry are checked as an application's would be.
+            $u = $env:LAB_SQL_USER; $p = $env:LAB_SQL_PASSWORD
+            switch ($Engine) {
+                'sqlserver' { $sc = Get-LabContainerSqlcmd $container; $out = docker exec $container $sc -S localhost -U $u -P $p -C -I -b -d $Database -h -1 -W -Q "SET NOCOUNT ON; $Sql" 2>&1 }
+                'postgres'  { $out = docker exec -e "PGPASSWORD=$p" $container psql -h 127.0.0.1 -U $u -d $Database -w -v ON_ERROR_STOP=1 -tAc $Sql 2>&1 }
+                'mysql'     { $out = docker exec -e "MYSQL_PWD=$p" $container mysql -h 127.0.0.1 -u $u -N -s -D $Database -e $Sql 2>&1 }
+                'mariadb'   { $mc = Get-LabContainerMariaClient -Container $container; $out = docker exec -e "MYSQL_PWD=$p" $container $mc -h 127.0.0.1 -u $u -N -s -D $Database -e $Sql 2>&1 }
+            }
+        }
+        else {
+            switch ($Engine) {
+                'sqlserver' { $sc = Get-LabContainerSqlcmd $container; $out = docker exec $container $sc -S localhost -U sa -P 'Learn!Passw0rd' -C -I -b -d $Database -h -1 -W -Q "SET NOCOUNT ON; $Sql" 2>&1 }
+                'postgres'  { $out = docker exec $container psql -U postgres -d $Database -v ON_ERROR_STOP=1 -tAc $Sql 2>&1 }
+                'mysql'     { $out = docker exec -e MYSQL_PWD=Learn!Passw0rd $container mysql -uroot -N -s -D $Database -e $Sql 2>&1 }
+                'mariadb'   { $mc = Get-LabContainerMariaClient -Container $container; $out = docker exec -e MYSQL_PWD=Learn!Passw0rd $container $mc -uroot -N -s -D $Database -e $Sql 2>&1 }
+            }
         }
     }
     $streams = Split-LabStreams $out

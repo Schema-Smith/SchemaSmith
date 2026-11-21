@@ -97,30 +97,41 @@ lab_trim() {
 # result makes a query for a count return "WARNING...\n0" instead of "0". Callers compare
 # results against exact values, so contaminated output silently takes the wrong branch. That
 # is the same failure this helper exists to prevent.
+# LAB_SQL_USER and LAB_SQL_PASSWORD run one call as a different login -- the lab's own application login, to show
+# what it may and may not do -- instead of the admin.
 lab_sql() {
-  local engine="$1" db="$2" sql="$3" out err rc client container errfile
+  local engine="$1" db="$2" sql="$3" out err rc client container errfile user pass
   errfile="$(mktemp)"
   if lab_own_server; then
     client="$(lab_client "$engine")" || { rm -f "$errfile"; return 1; }
+    user="${LAB_SQL_USER:-$LEARN_USER}"; pass="$LEARN_PASSWORD"; [ -n "${LAB_SQL_USER:-}" ] && pass="${LAB_SQL_PASSWORD:-}"
     case "$engine" in
-      sqlserver) out=$(sqlcmd -S "${LEARN_SERVER},${LEARN_PORT}" -U "$LEARN_USER" -P "$LEARN_PASSWORD" \
+      sqlserver) out=$(sqlcmd -S "${LEARN_SERVER},${LEARN_PORT}" -U "$user" -P "$pass" \
                          -C -I -b -d "$db" -h -1 -W -Q "SET NOCOUNT ON; $sql" 2>"$errfile"); rc=$? ;;
-      postgres)  out=$(PGPASSWORD="$LEARN_PASSWORD" psql -h "$LEARN_SERVER" -p "$LEARN_PORT" -U "$LEARN_USER" \
+      postgres)  out=$(PGPASSWORD="$pass" psql -h "$LEARN_SERVER" -p "$LEARN_PORT" -U "$user" \
                          -d "$db" -w -v ON_ERROR_STOP=1 --no-psqlrc -tAc "$sql" 2>"$errfile"); rc=$? ;;
-      *)         out=$(MYSQL_PWD="$LEARN_PASSWORD" "$client" -h "$LEARN_SERVER" -P "$LEARN_PORT" \
-                         -u "$LEARN_USER" -N -s -D "$db" -e "$sql" 2>"$errfile"); rc=$? ;;
+      *)         out=$(MYSQL_PWD="$pass" "$client" -h "$LEARN_SERVER" -P "$LEARN_PORT" \
+                         -u "$user" -N -s -D "$db" -e "$sql" 2>"$errfile"); rc=$? ;;
     esac
   else
     container="$(lab_container "$engine")"
+    pass='Learn!Passw0rd'; [ -n "${LAB_SQL_USER:-}" ] && pass="${LAB_SQL_PASSWORD:-}"
     case "$engine" in
       # MSYS_NO_PATHCONV keeps Git Bash from rewriting the container's /opt/... path;
       # it's harmless on Linux/macOS.
       sqlserver) sc=$(lab_container_sqlcmd "$container"); out=$(MSYS_NO_PATHCONV=1 docker exec "$container" "$sc" \
-                         -S localhost -U sa -P 'Learn!Passw0rd' -C -I -b -d "$db" -h -1 -W \
+                         -S localhost -U "${LAB_SQL_USER:-sa}" -P "$pass" -C -I -b -d "$db" -h -1 -W \
                          -Q "SET NOCOUNT ON; $sql" 2>"$errfile"); rc=$? ;;
-      postgres)  out=$(docker exec "$container" psql -U postgres -d "$db" -v ON_ERROR_STOP=1 -tAc "$sql" 2>"$errfile"); rc=$? ;;
-      mysql)     out=$(docker exec -e 'MYSQL_PWD=Learn!Passw0rd' "$container" mysql -uroot -N -s -D "$db" -e "$sql" 2>"$errfile"); rc=$? ;;
-      mariadb)   mc=$(lab_container_maria_client "$container"); out=$(docker exec -e 'MYSQL_PWD=Learn!Passw0rd' "$container" "$mc" -uroot -N -s -D "$db" -e "$sql" 2>"$errfile"); rc=$? ;;
+      postgres)  if [ -n "${LAB_SQL_USER:-}" ]; then
+                   # Over TCP, so the login's password is checked as it would be from an application.
+                   out=$(docker exec -e "PGPASSWORD=$pass" "$container" psql -h 127.0.0.1 -U "$LAB_SQL_USER" -d "$db" -w \
+                           -v ON_ERROR_STOP=1 -tAc "$sql" 2>"$errfile"); rc=$?
+                 else
+                   out=$(docker exec "$container" psql -U postgres -d "$db" -v ON_ERROR_STOP=1 -tAc "$sql" 2>"$errfile"); rc=$?
+                 fi ;;
+      # A named login connects over TCP, where its '%' host entry applies; the admin keeps the socket.
+      mysql)     out=$(docker exec -e "MYSQL_PWD=$pass" "$container" mysql ${LAB_SQL_USER:+-h 127.0.0.1} -u"${LAB_SQL_USER:-root}" -N -s -D "$db" -e "$sql" 2>"$errfile"); rc=$? ;;
+      mariadb)   mc=$(lab_container_maria_client "$container"); out=$(docker exec -e "MYSQL_PWD=$pass" "$container" "$mc" ${LAB_SQL_USER:+-h 127.0.0.1} -u"${LAB_SQL_USER:-root}" -N -s -D "$db" -e "$sql" 2>"$errfile"); rc=$? ;;
     esac
   fi
   err="$(cat "$errfile" 2>/dev/null)"
