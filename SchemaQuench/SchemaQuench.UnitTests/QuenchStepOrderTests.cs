@@ -100,6 +100,10 @@ public class QuenchStepOrderTests
             if (text.Contains("compatibility_level")) return 160;
             if (text.Contains("HAS_PERMS_BY_NAME")) return 1;
             if (text.Contains("/*baseline*/")) return true;
+            // The deploy lock, free: sp_getapplock's 0, pg_try_advisory_lock's true, GET_LOCK's 1.
+            if (text.Contains("sp_getapplock")) return 0;
+            if (text.Contains("pg_try_advisory_lock")) return true;
+            if (text.Contains("GET_LOCK(")) return 1L;
             return null;
         });
         command.ExecuteReader().Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return new DataTable().CreateDataReader(); });

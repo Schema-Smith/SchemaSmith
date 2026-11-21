@@ -605,8 +605,17 @@ public partial class DatabaseQuench
         {
             DeployLock.Release(command, _product.Platform, DeployLockKey);
         }
-        catch (DbException) when (command.Connection?.State != ConnectionState.Open) { /* the session, and its lock, are gone */ }
-        catch (InvalidOperationException) when (command.Connection?.State != ConnectionState.Open) { /* the session, and its lock, are gone */ }
+        // A failed release must not replace the error that ended the unit (an aborted PostgreSQL transaction refuses every
+        // statement); the lock ends with the session in any case, so it is reported and left.
+        catch (DbException e) { WarnLockNotReleased(command, e); }
+        catch (SqlServerErrorException e) { WarnLockNotReleased(command, e); }
+        catch (InvalidOperationException e) { WarnLockNotReleased(command, e); }
+    }
+
+    private void WarnLockNotReleased(IDbCommand command, Exception e)
+    {
+        if (command.Connection?.State != ConnectionState.Open) return; // the session, and its lock, are gone
+        lock (_lockObject) _progressLog.Warn($"{LogPrefix} The deploy lock could not be released explicitly ({e.Message}); it is released when this connection's session ends, at the latest when SchemaQuench exits.");
     }
 
     private void ExecuteUnit()

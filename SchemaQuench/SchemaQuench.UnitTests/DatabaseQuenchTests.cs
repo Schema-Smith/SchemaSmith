@@ -2587,6 +2587,71 @@ public class DatabaseQuenchTests
 
     #endregion
 
+    #region Deploy lock release
+
+    // A step failed, and the release that followed failed too (an aborted PostgreSQL transaction refuses every statement);
+    // the release's error escaped the finally and the run reported it in place of the step's.
+    [Test]
+    public void AFailedLockRelease_DoesNotReplaceTheErrorThatEndedTheUnit()
+    {
+        Schema.Utility.LogFactory.Clear();
+        try
+        {
+            var warnings = new List<string>();
+            var progressLog = Substitute.For<log4net.ILog>();
+            progressLog.When(l => l.Warn(Arg.Any<object>())).Do(ci => warnings.Add(ci.Arg<object>().ToString()));
+            Schema.Utility.LogFactory.Register("ProgressLog", progressLog);
+            Schema.Utility.LogFactory.Register("ErrorLog", Substitute.For<log4net.ILog>());
+            FactoryContainer.Register<IFile>(Substitute.For<IFile>());
+            FactoryContainer.Register<Schema.Isolators.IDirectory>(Substitute.For<Schema.Isolators.IDirectory>());
+            var config = Substitute.For<IConfigurationRoot>();
+            config["Target:User"].Returns("u");
+            config["Target:Password"].Returns("p");
+            FactoryContainer.Register<IConfigurationRoot>(config);
+
+            var connection = Substitute.For<System.Data.IDbConnection>();
+            connection.State.Returns(System.Data.ConnectionState.Open);
+            var command = CreateMockCommand();
+            command.Connection.Returns(connection);
+            command.ExecuteScalar().Returns(_ => (command.CommandText ?? "").Contains("pg_try_advisory_lock") ? "true" : "160000");
+            command.When(c => c.ExecuteNonQuery()).Do(_ =>
+            {
+                var text = command.CommandText ?? "";
+                if (text.StartsWith("SET schemasmith")) return;
+                if (text.Contains("pg_advisory_unlock")) throw new InvalidOperationException("current transaction is aborted");
+                throw new InvalidOperationException("the step's own failure");
+            });
+            connection.CreateCommand().Returns(command);
+            connection.Database.Returns("pgdb");
+            var factory = Substitute.For<Schema.DataAccess.IDbConnectionFactory>();
+            factory.GetDbConnection(Arg.Any<string>()).Returns(connection);
+            FactoryContainer.Register<Schema.DataAccess.IDbConnectionFactory>(factory);
+
+            var template = new Template { Name = "T" };
+            template.Tables.Add(new Schema.Domain.Table { Name = "Orders" });
+            var checkpointing = Substitute.For<Schema.Checkpointing.ICheckpointing>();
+            checkpointing.GetDatabaseCheckpointSummary(Arg.Any<Schema.Checkpointing.TrackingScope>()).Returns(Schema.Checkpointing.DatabaseCheckpointSummary.Empty);
+            checkpointing.When(c => c.Track(Arg.Any<Schema.Checkpointing.TrackingScope>(), Arg.Any<string>(), Arg.Any<Action>())).Do(ci => ci.ArgAt<Action>(2)());
+
+            var quench = new DatabaseQuench(new Product { Name = "P", Platform = Platform.PostgreSQL }, template,
+                new DatabaseQuenchOptions { Server = "pghost", DatabaseName = "pgdb", SuppressKindling = true, DeliverData = false }, checkpointing);
+            quench.Execute();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(quench.LastFailure, Is.Not.Null, "the unit failed");
+                Assert.That(quench.LastFailure?.Error, Does.Contain("the step's own failure").And.Not.Contain("transaction is aborted"));
+                Assert.That(warnings, Has.Some.Contains("deploy lock could not be released"));
+            });
+        }
+        finally
+        {
+            Schema.Utility.LogFactory.Clear();
+        }
+    }
+
+    #endregion
+
     #region Outer-Catch Debug-Path Surfacing (PG/MySQL)
 
     [Test]
@@ -2627,13 +2692,14 @@ public class DatabaseQuenchTests
             // The mock command throws on ExecuteNonQuery, forcing the generated-SQL step to fail.
             var mockConn = Substitute.For<System.Data.IDbConnection>();
             var mockCmd = CreateMockCommand();
-            mockCmd.ExecuteScalar().Returns("160000"); // PG version detection (D3: TargetVersionDetector)
+            // PG version detection (D3: TargetVersionDetector), and the deploy lock, free.
+            mockCmd.ExecuteScalar().Returns(_ => (mockCmd.CommandText ?? "").Contains("pg_try_advisory_lock") ? "true" : "160000");
             // The per-connection session GUCs (SET schemasmith.unsupported_policy / version_override) run
             // on this same mock during connection setup; on a real server they succeed. Only the
             // generated-SQL step should fail here, so let the SET statements through.
             mockCmd.When(c => c.ExecuteNonQuery()).Do(_ =>
             {
-                if (mockCmd.CommandText?.StartsWith("SET schemasmith") == true) return;
+                if (mockCmd.CommandText?.StartsWith("SET schemasmith") == true || mockCmd.CommandText?.Contains("pg_advisory_unlock") == true) return;
                 throw new Exception("simulated generated-SQL failure");
             });
             mockConn.CreateCommand().Returns(mockCmd);
