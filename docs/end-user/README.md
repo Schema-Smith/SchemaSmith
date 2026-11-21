@@ -66,6 +66,7 @@ A hands-on journey from first contact to confident production deployment, organi
 | Chapter | What you'll learn |
 |---------|-------------------|
 | [12. Troubleshooting](guide/12-troubleshooting.md) | Common issues, log reading, diagnostics |
+| [FAQ](guide/faq.md) | Short answers for evaluators -- adopting an existing database, failure and rollback, what is installed, supported versions, licence, CI |
 
 ---
 
@@ -92,6 +93,7 @@ Already know what you're looking for? Jump straight to the details.
 | [Deployment Summary Report](reference/deployment-summary-report.md) | The `SchemaQuench - Summary.md` / `.json` pair every run writes — redirecting it with `--report`, reading `Summary.json` in a pipeline |
 | [Datafix Role Grants](reference/datafix-role-grants.md) | Least-privilege grant sets for a datafix-only deploy account on SQL Server, PostgreSQL, MySQL, and MariaDB |
 | [How We Test](reference/how-we-test.md) | The CI engine matrix, version floors, genuine old SQL Server binaries, the release hand walk, and what makes a test count |
+| [Glossary](reference/glossary.md) | The product's vocabulary in one place -- the forge terms and the working terms, each with a link to the page that covers it |
 
 ---
 
