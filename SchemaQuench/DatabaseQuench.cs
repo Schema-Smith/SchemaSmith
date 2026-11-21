@@ -160,16 +160,6 @@ public partial class DatabaseQuench
     /// </summary>
     public bool DropRemovedEvents { get; init; }
 
-    /// <summary>
-    /// MariaDB only. <c>KEEP</c> opts into altering a system-versioned table; the engine then applies the
-    /// DDL to the stored history as well, rewriting it to a shape it never had. Anything else (including
-    /// unset) leaves the engine default, which refuses such a change -- so the conservative answer needs
-    /// no configuration and the destructive one has to be asked for.
-    /// </summary>
-    private string SystemVersioningAlterHistory =>
-        EscapeSqlLiteral((FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.SystemVersioningAlterHistory]
-                          ?? "").Trim().ToUpperInvariant());
-
     // #417. NULL is the unmanaged contract, so an unset default is the SQL literal, never '' -- an empty string
     // names a filegroup that does not exist and would fail every CDC table in the template.
     private string TemplateCdcFilegroup =>
@@ -1655,10 +1645,8 @@ CALL ""SchemaSmith"".""ModifiedTableQuench""(p_DropUnknownIndexes := {SqlFlag(_d
                 var captureWouldDrop = CaptureWouldDrop ? 1 : 0;
                 var dropUnknown = _dropUnknownIndexes ? 1 : 0;
                 var dropRemovedIndexes = _dropRemovedIndexes ? 1 : 0;
+                // H3's destructive policy rides with the rebuild policy: every session variable the procedure reads, set at once.
                 SetMySqlRebuildPolicy(tableCommand);
-                // H3: in session variables, as the rebuild policy is -- a new parameter would break every direct caller.
-                tableCommand.CommandText = $"SET @schemasmith_destructive_policy = '{_destructive.Policy}', @schemasmith_accept_destructive = '{EscapeMySqlLiteral(_destructive.AcceptedForSql)}'";
-                tableCommand.ExecuteNonQuery();
                 tableCommand.CommandText = $"CALL SchemaSmith_ModifiedTableQuench('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}', {whatIf}, {dropRemoved}, {dropRemovedCols}, {dropRemovedChecks}, {dropRemovedExcludes}, {dropRemovedStats}, {captureWouldDrop}, {dropUnknown}, {dropRemovedIndexes})";
                 break;
             }
@@ -1971,15 +1959,18 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
     // each call so a pooled connection never carries a previous template's policy into this one — a stale
     // ALWAYS would rebuild tables that never asked for it. The proc reads them through COALESCE, so an
     // unset variable means NEVER.
-    private void SetMySqlRebuildPolicy(IDbCommand tableCommand)
-    {
-        tableCommand.CommandText = $"SET @ss_rebuild_policy_mode = '{RebuildPolicyMode}', "
-                                   + $"@ss_rebuild_policy_threshold = {RebuildPolicyThreshold}, "
-                                   + $"@ss_rebuild_policy_on_order_mismatch = {RebuildPolicyOnOrderMismatch}, "
-                                   + $"@ss_system_versioning_alter_history = '{SystemVersioningAlterHistory}', "
-                                   + $"@ss_drop_periods_removed = {(DropPeriodsRemovedFromProduct ? 1 : 0)}";
-        tableCommand.ExecuteNonQuery();
-    }
+    // Built by MySqlQuenchSession, which an in-process caller uses too, so both set every variable the same way.
+    private void SetMySqlRebuildPolicy(IDbCommand tableCommand) =>
+        new MySqlQuenchSession
+        {
+            RebuildPolicy = CascadedRebuildPolicy,
+            OnlineApply = OnlineApply,
+            Destructive = _destructive,
+            CaptureWouldDrop = CaptureWouldDrop,
+            DropPeriodsRemovedFromProduct = DropPeriodsRemovedFromProduct,
+            SystemVersioningAlterHistory = FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.SystemVersioningAlterHistory] ?? "",
+            UnsupportedFeaturePolicy = _unsupportedFeaturePolicy ?? "warn",
+        }.Apply(tableCommand);
 
     internal void QuenchForeignKeys(IDbCommand tableCommand)
     {
