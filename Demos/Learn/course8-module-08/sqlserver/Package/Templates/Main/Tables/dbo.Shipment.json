@@ -1,0 +1,25 @@
+{
+  "$schema": "../../../.json-schemas/tables.sqlserver.schema",
+  "Schema": "dbo",
+  "Name": "Shipment",
+  "Columns": [
+    {
+      "Name": "ShipmentId",
+      "DataType": "INT",
+      "Nullable": false
+    },
+    {
+      "Name": "Carrier",
+      "DataType": "NVARCHAR(40)",
+      "Nullable": false
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "PK_Shipment",
+      "PrimaryKey": true,
+      "Clustered": true,
+      "IndexColumns": "ShipmentId"
+    }
+  ]
+}

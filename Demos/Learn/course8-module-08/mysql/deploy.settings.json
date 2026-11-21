@@ -1,0 +1,20 @@
+{
+  "Target": {
+    "Server": "localhost",
+    "Port": "13306",
+    "User": "root",
+    "Password": "Learn!Passw0rd",
+    "ConnectionProperties": {},
+    "TemplateTargets": {
+      "Main": {
+        "Databases": [
+          "history_m8"
+        ],
+        "CreateIfMissing": true
+      }
+    }
+  },
+  "WhatIfONLY": false,
+  "SchemaPackagePath": "./Package",
+  "KindleTheForge": true
+}

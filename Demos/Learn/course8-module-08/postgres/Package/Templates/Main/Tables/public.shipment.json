@@ -1,0 +1,24 @@
+{
+  "$schema": "../../../.json-schemas/tables.postgresql.schema",
+  "Schema": "public",
+  "Name": "shipment",
+  "Columns": [
+    {
+      "Name": "shipment_id",
+      "DataType": "integer",
+      "Nullable": false
+    },
+    {
+      "Name": "carrier",
+      "DataType": "varchar(40)",
+      "Nullable": false
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "pk_shipment",
+      "PrimaryKey": true,
+      "IndexColumns": "shipment_id"
+    }
+  ]
+}

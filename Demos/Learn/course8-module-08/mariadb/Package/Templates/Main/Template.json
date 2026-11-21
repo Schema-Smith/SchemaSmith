@@ -1,0 +1,11 @@
+{
+  "$schema": "../../.json-schemas/templates.mariadb.schema",
+  "Name": "Main",
+  "DatabaseIdentificationScript": "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'history_m8'",
+  "ScriptFolders": [
+    {
+      "FolderPath": "After Scripts",
+      "QuenchSlot": "After"
+    }
+  ]
+}

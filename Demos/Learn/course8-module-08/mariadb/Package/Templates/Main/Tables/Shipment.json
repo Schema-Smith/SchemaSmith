@@ -1,0 +1,23 @@
+{
+  "$schema": "../../../.json-schemas/tables.mariadb.schema",
+  "Name": "`Shipment`",
+  "Columns": [
+    {
+      "Name": "`ShipmentId`",
+      "DataType": "INT",
+      "Nullable": false
+    },
+    {
+      "Name": "`Carrier`",
+      "DataType": "VARCHAR(40)",
+      "Nullable": false
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "PRIMARY",
+      "PrimaryKey": true,
+      "IndexColumns": "`ShipmentId`"
+    }
+  ]
+}
