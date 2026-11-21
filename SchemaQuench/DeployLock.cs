@@ -1,0 +1,69 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using System;
+using System.Data;
+using System.Security.Cryptography;
+using System.Text;
+using Schema.Domain;
+
+namespace SchemaQuench;
+
+/// <summary>
+/// One deploy at a time per database, product, template and schema. Two that overlap both ran every run-once migration
+/// neither had recorded, and the older release could undo the newer one's changes; so the second does not wait, it fails
+/// that target. The lock belongs to the session: a deploy whose process dies releases it when its connection closes.
+/// </summary>
+internal static class DeployLock
+{
+    // The run-once record and the deploy's work are both scoped to product, template and schema, so a schema template's
+    // iterations inside one deploy never meet each other's lock.
+    internal static string Key(string product, string template, string schema) => $"{product}|{template}|{schema ?? ""}";
+
+    internal static bool TryAcquire(IDbCommand command, Platform platform, string key)
+    {
+        command.Parameters.Clear();
+        switch (platform.GetBasePlatform())
+        {
+            case Platform.SqlServer:
+                // An application lock is scoped to the current database by the engine. Session-owned, no wait.
+                command.CommandText = $"DECLARE @r INT; EXEC @r = sp_getapplock @Resource = N'{SqlServerResource(key)}', @LockMode = 'Exclusive', " +
+                                      "@LockOwner = 'Session', @LockTimeout = 0; SELECT @r;";
+                return Convert.ToInt32(command.ExecuteScalar()) >= 0;
+            case Platform.PostgreSQL:
+                command.CommandText = $"SELECT pg_try_advisory_lock(hashtext(current_database() || ':{PgKey(key)}'))";
+                return Convert.ToBoolean(command.ExecuteScalar());
+            default:
+                // A named lock is server-wide on MySQL and MariaDB, and its name is limited to 64 characters, so the database is
+                // folded into a hash.
+                command.CommandText = $"SELECT GET_LOCK(CONCAT('SSD_', MD5(CONCAT(DATABASE(), ':', '{MySqlKey(key)}'))), 0)";
+                return Convert.ToInt64(command.ExecuteScalar() ?? 0L) == 1;
+        }
+    }
+
+    internal static void Release(IDbCommand command, Platform platform, string key)
+    {
+        command.Parameters.Clear();
+        command.CommandText = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => $"EXEC sp_releaseapplock @Resource = N'{SqlServerResource(key)}', @LockOwner = 'Session';",
+            Platform.PostgreSQL => $"SELECT pg_advisory_unlock(hashtext(current_database() || ':{PgKey(key)}'))",
+            _ => $"SELECT RELEASE_LOCK(CONCAT('SSD_', MD5(CONCAT(DATABASE(), ':', '{MySqlKey(key)}'))))"
+        };
+        command.ExecuteNonQuery();
+    }
+
+    internal static string RefusalMessage(string database, string product, string template, string schema, string holder) =>
+        $"Another deploy of product '{product}' (template '{template}'{(string.IsNullOrEmpty(schema) ? "" : $", schema '{schema}'")}) is running " +
+        $"against {database}{(holder == null ? "" : $": {holder}")}. Nothing was changed. Two deploys of one product to one database " +
+        "at once can run its migration scripts twice and let an older release undo a newer one, so run one at a time.";
+
+    // sp_getapplock takes a resource of up to 255 characters; a hash keeps any key inside it.
+    private static string SqlServerResource(string key) => "SchemaSmith_Deploy:" + Hash(key);
+
+    private static string PgKey(string key) => "SchemaSmith_Deploy:" + Hash(key);
+
+    private static string MySqlKey(string key) => "SchemaSmith_Deploy:" + Hash(key);
+
+    // Hex only, so the key needs no escaping in any engine's string literal.
+    private static string Hash(string key) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..32];
+}

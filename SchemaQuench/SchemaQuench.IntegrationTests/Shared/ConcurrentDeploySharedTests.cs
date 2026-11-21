@@ -1,0 +1,46 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using NUnit.Framework;
+using Schema.DataAccess;
+
+namespace SchemaQuench.IntegrationTests.Shared;
+
+/// <summary>
+/// Two deploys of one product to one database at once both ran every run-once migration neither had recorded, and the older
+/// release could undo the newer one's changes. A deploy now takes a lock for its product, template and schema in the target
+/// database, and a second deploy that finds it held fails that target at once, changing nothing.
+/// </summary>
+public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
+{
+    [Test]
+    public void ASecondDeploy_WhileAnotherHoldsTheTarget_FailsAtOnce_RunsNothing_AndAPreviewStillRuns()
+    {
+        WritePackage("""{ "FolderPath": "After", "QuenchSlot": "After" }""", "After");
+        WriteFile("After", "001_seed.sql", "SELECT 1;");
+
+        using var holder = DbConnectionFactory.ForPlatform(Platform)
+            .GetDbConnection(ConnectionString.RetargetDatabase(MainConnectionString, MainDb, Platform));
+        holder.Open();
+        using var holderCommand = holder.CreateCommand();
+        var key = DeployLock.Key(ProductName, "Main", null);
+        Assert.That(DeployLock.TryAcquire(holderCommand, Platform, key), Is.True, "the stand-in for the first deploy takes the lock");
+        try
+        {
+            var refused = Deploy(expectSuccess: false);
+            var preview = Deploy(whatIf: true);
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused.Failure?.Error, Does.Contain($"Another deploy of product '{ProductName}'").And.Contain("Nothing was changed"));
+                Assert.That(refused.Log, Has.None.Contains("001_seed.sql"), "no migration script ran");
+                Assert.That(preview.Failure, Is.Null, "a preview changes nothing and takes no lock");
+            });
+        }
+        finally
+        {
+            DeployLock.Release(holderCommand, Platform, key);
+        }
+
+        var after = Deploy();
+        Assert.That(after.Log, Has.Some.Contains("001_seed.sql"), "with the lock free, the deploy runs the script");
+    }
+}

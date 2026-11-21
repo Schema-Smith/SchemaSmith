@@ -95,6 +95,27 @@ internal static class DeploymentHistory
 
     private static object Unkinded(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
 
+    /// <summary>The newest run of this product, template and schema still marked Started, as "run &lt;id&gt;, started &lt;utc&gt;
+    /// UTC by &lt;actor&gt;", or null when there is none. Read to name the deploy that holds a target's deploy lock.</summary>
+    internal static string RunningHolder(IDbCommand command, Platform platform, string product, string template, string schema)
+    {
+        command.Parameters.Clear();
+        Add(command, "Product", product);
+        Add(command, "Template", template ?? "");
+        Add(command, "SchemaName", schema ?? "");
+        var c = (string name) => Column(platform, name);
+        var filter = $"WHERE {c("Product")} = @Product AND {c("Template")} = @Template AND COALESCE({c("SchemaName")}, '') = @SchemaName AND {c("Outcome")} = 'Started'";
+        var select = $"{c("RunId")}, {c("StartedUtc")}, {c("Actor")}";
+        command.CommandText = platform.GetBasePlatform() == Platform.SqlServer
+            ? $"SELECT TOP (1) {select} FROM {Table(platform)} {filter} ORDER BY {c("StartedUtc")} DESC"
+            : $"SELECT {select} FROM {Table(platform)} {filter} ORDER BY {c("StartedUtc")} DESC LIMIT 1";
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) return null;
+        var actor = reader.IsDBNull(2) ? null : reader.GetValue(2)?.ToString();
+        var started = Convert.ToDateTime(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture);
+        return $"run {reader.GetValue(0)}, started {started:yyyy-MM-dd HH:mm:ss} UTC{(string.IsNullOrEmpty(actor) ? "" : $" by {actor}")}";
+    }
+
     private static void Add(IDbCommand command, string name, object value, DbType nullType = DbType.String)
     {
         var parameter = command.CreateParameter();

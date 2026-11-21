@@ -567,6 +567,8 @@ The pattern is the same regardless of platform: store the credential in the plat
 
 **Keep SchemaQuench on the runner, not in the pipeline.** Pre-install the binary on your self-hosted runners or agents. This keeps pipeline definitions clean and avoids downloading tools on every run.
 
+**One deploy per target.** Give each target one deployment at a time, with a pipeline concurrency group or a lock on the environment. A second deploy of the same product that overlaps the first fails that target at once and changes nothing, but only the pipeline can keep releases in order; see [Two deploys at once](11-edge-cases.md#two-deploys-at-once).
+
 ---
 
 Your pipeline's set -- schema changes deploy automatically, validated at every stage. One artifact. Every environment. No manual steps. But what happens when you need to go backwards? The next chapter covers rollback and recovery. [Rollback and Recovery](08-rollback-and-recovery.md)

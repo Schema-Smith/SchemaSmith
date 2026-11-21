@@ -871,6 +871,10 @@ The deploy machine keeps its own traces: the log directories and the [checkpoint
 
 ---
 
+## Overlapping Deploys
+
+Two deploys of the same product to the same database must not run at once: both would run every run-once migration script neither has recorded, and an older release that finishes last would undo a newer one's changes. Before it changes anything, a deploy takes a lock for its product, template and schema in the target database (an application lock on SQL Server, an advisory lock on PostgreSQL, a named lock on MySQL and MariaDB), held by its session until that target is done. A second deploy that finds the lock held does not wait: it fails that target with exit code `2`, `Another deploy of product ... is running against <database>`, naming the other run from the [deployment record](#deployment-record) when it has written its row, and changes nothing. A process that dies releases the lock with its connection. `--WhatIf` and `--Drift` take no lock. The lock is a guard rail, not an ordering: serialize deploys per target in the pipeline, as [Two deploys at once](../guide/11-edge-cases.md#two-deploys-at-once) explains.
+
 ## Deployment Record
 
 Every deployment leaves a row in the target's `SchemaSmith.DeploymentHistory` table (`SchemaSmith_DeploymentHistory` on MySQL and MariaDB): one row per template deployed to a database, or per schema for a schema template. It answers, with a query on the database itself, when it was last deployed, from which release, by whom and how that ended, when the deployment summary from that day is somewhere else.

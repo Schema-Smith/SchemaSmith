@@ -321,6 +321,28 @@ This works across SQL Server, PostgreSQL, MySQL, and MariaDB -- wherever you can
 
 For the full property description, see [Schema Packages Reference -- Template.json](../reference/schema-packages.md#templatejson). For the quench-sequence detail of what runs and what's skipped, see [Database Quench Sequence](../reference/schemaquench.md#database-quench-sequence).
 
+## Two deploys at once
+
+Run one deployment per target at a time. Two deploys of the same product to the same database at once is never what you want:
+
+- **The same release twice** is wasted work at best.
+- **Two releases** are a race. SchemaQuench brings a database to the package it was given, object by object, so whichever deploy writes an object last decides it. An older release that finishes after a newer one undoes the newer one's changes, and nothing in either run can know which order you meant.
+- **Migration scripts.** Each run executes every run-once script it finds unrecorded, so two overlapping runs both execute it.
+
+No setting can make that safe, because the order of releases is a fact about your pipeline, not about the database. Serialize deploys per target: a concurrency group per environment in the pipeline, a lock on the environment, or one release train that every deploy waits in.
+
+**The guard rail.** SchemaQuench refuses the overlap rather than racing it. Before it changes anything, each deploy takes a lock for its product, template and schema in the target database. A second deploy that finds the lock held fails that target at once, with exit code `2`, and changes nothing:
+
+```
+Another deploy of product 'Billing' (template 'Main') is running against billing: run 5d2c1a0e-7f3b-4a55-9a0c-1c2f6f0e8b11, started 2026-11-21 14:03:22 UTC by deploy-bot. Nothing was changed. Two deploys of one product to one database at once can run its migration scripts twice and let an older release undo a newer one, so run one at a time.
+```
+
+The other run is named from the [deployment record](../reference/schemaquench.md#deployment-record) once it has written its row; a deploy that started a moment earlier may not have yet. The lock belongs to the database session, so a deploy whose process dies releases it when its connection closes, and a crashed run does not leave the target locked. A `--WhatIf` or `--Drift` run takes no lock, because it changes nothing.
+
+> **Warning:** The guard rail stops deploys that overlap. It cannot put them in order: a pipeline that runs an older release after a newer one has finished still takes the database back to the older package. Keep releases in order in the pipeline.
+
+Different products deployed to one database never share migration scripts, because each product's run-once record is its own, so the lock does not hold one back for the other. They can still change the same objects if their packages overlap, which is a reason to keep each object in one product.
+
 ---
 
 Power workflows for the common path. Escape hatches for the exceptions. You've got everything you need. If something goes wrong, the next chapter helps you diagnose it. [Troubleshooting](12-troubleshooting.md)

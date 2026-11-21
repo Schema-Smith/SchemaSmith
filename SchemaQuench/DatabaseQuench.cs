@@ -583,6 +583,32 @@ public partial class DatabaseQuench
         catch (TimeoutException e) { RecordWarning("finished", e); }
     }
 
+    private string DeployLockKey => DeployLock.Key(_product.Name, _template.Name, _schemaName);
+
+    // Names the run that holds the lock from the deployment record, where there is one; a record that cannot be read leaves it unnamed.
+    private string DeployLockHolder(IDbCommand command)
+    {
+        try
+        {
+            return DeploymentHistory.RunningHolder(command, _product.Platform, _product.Name, _template.Name, _schemaName);
+        }
+        catch (DbException) { return null; }
+        catch (SqlServerErrorException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    // Released before the connection is pooled, so the next unit that borrows it does not inherit it. A connection already gone
+    // took the lock with it.
+    private void ReleaseDeployLock(IDbCommand command)
+    {
+        try
+        {
+            DeployLock.Release(command, _product.Platform, DeployLockKey);
+        }
+        catch (DbException) when (command.Connection?.State != ConnectionState.Open) { /* the session, and its lock, are gone */ }
+        catch (InvalidOperationException) when (command.Connection?.State != ConnectionState.Open) { /* the session, and its lock, are gone */ }
+    }
+
     private void ExecuteUnit()
     {
         SafeProgressLog("Begin Quench");
@@ -633,9 +659,18 @@ public partial class DatabaseQuench
             IDbConnection silentConnection = null;
             IDbCommand silentCommand = null;
             QuenchLanes lanes = null;
+            var deployLockHeld = false;
 
             try
             {
+                // One deploy of this product, template and schema per database at a time; a preview changes nothing and takes none.
+                if (!_whatIfOnly)
+                {
+                    if (!DeployLock.TryAcquire(mainCommand, _product.Platform, DeployLockKey))
+                        throw new RunFailedException(DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(mainCommand)));
+                    deployLockHeld = true;
+                }
+
                 // Opened inside the try, so the finally closes whatever opened before one that failed.
                 if (_driftHelperDatabase != null)
                 {
@@ -774,6 +809,7 @@ public partial class DatabaseQuench
                 // pooled connection can never carry one unit's model into the next.
                 if (_product.Platform.GetBasePlatform() == Platform.MySQL)
                     CleanupMySqlTempTables(command);
+                if (deployLockHeld) ReleaseDeployLock(mainCommand);
                 connection.Close();
                 _driftHelperConnection?.Dispose();
                 tableConnection?.Dispose();
