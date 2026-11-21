@@ -247,59 +247,6 @@ public class ProductQuench
         return servers;
     }
 
-    internal static bool ResolveCascadedFlag(bool? env, bool? product, bool? template, bool defaultValue)
-    {
-        var effective = defaultValue;
-        var locked = false;
-        foreach (var level in new[] { env, product, template })
-        {
-            if (!level.HasValue) continue;
-            if (!level.Value) { effective = false; locked = true; }
-            else if (!locked) { effective = true; }
-        }
-        return effective;
-    }
-
-    // ResolveCascadedFlag (above) and ResolveCascadedPolicy (below) resolve their cascades by DIFFERENT
-    // rules on purpose. Neither is a bug in the other; do not "fix" one to match.
-    //
-    //   ResolveCascadedFlag  — veto / AND. A false at ANY level locks the result false and the levels
-    //                          COMBINE into a single answer.
-    //   ResolveCascadedPolicy — most-specific-wins on the WHOLE object. The nearest non-null level is
-    //                          returned entire and no other level is consulted at all.
-    //
-    // So a table declaring only `Mode: ALWAYS` does NOT pick up the product's `Threshold` — it gets its
-    // own policy, whole. Blending the levels field-by-field would hand a partially-specified table a
-    // trigger its author never wrote, which is the opposite of what a per-table override is for.
-    internal static RebuildPolicy ResolveCascadedPolicy(RebuildPolicy env, RebuildPolicy product, RebuildPolicy template, RebuildPolicy table) =>
-        table ?? template ?? product ?? env ?? new RebuildPolicy();
-
-    /// <summary>
-    /// Composes the environment tier's <see cref="RebuildPolicy"/> from its three flat settings keys.
-    /// Returns null when none of them is set, so an unconfigured environment stays absent from the
-    /// cascade rather than shadowing a product/template policy with an all-defaults object.
-    /// </summary>
-    internal static RebuildPolicy ReadEnvRebuildPolicy(IConfiguration config)
-    {
-        var mode = config[SettingsKeys.RebuildPolicyMode];
-        var threshold = config[SettingsKeys.RebuildPolicyThreshold];
-        var onOrderMismatch = ConfigBool(config, SettingsKeys.RebuildPolicyOnOrderMismatch);
-
-        if (string.IsNullOrWhiteSpace(mode) && string.IsNullOrWhiteSpace(threshold) && !onOrderMismatch.HasValue)
-            return null;
-
-        var policy = new RebuildPolicy { OnOrderMismatch = onOrderMismatch == true };
-        if (!string.IsNullOrWhiteSpace(mode)) policy.Mode = mode.Trim().ToUpperInvariant();
-        if (!string.IsNullOrWhiteSpace(threshold))
-        {
-            if (!int.TryParse(threshold, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedThreshold))
-                throw new RunFailedException($"{SettingsKeys.RebuildPolicyThreshold} is '{threshold}', which is not a whole number. "
-                                             + "Set it to a number of changes, or leave it out to use the package's setting.");
-            policy.Threshold = parsedThreshold;
-        }
-        return policy;
-    }
-
     // Drop settings read with ConfigBool. Most default to true, so a value that is neither true nor false must not read as
     // unset: "flase" meant as false would fall through to dropping.
     private static readonly string[] DropSettings =
@@ -2420,25 +2367,25 @@ public class ProductQuench
             return;
         }
 
-        var dropRemovedTables = ResolveCascadedFlag(
+        var dropRemovedTables = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropTablesRemovedFromProduct), _product.DropTablesRemovedFromProduct,
             template.DropTablesRemovedFromProduct, defaultValue: true);
-        var dropRemovedColumns = ResolveCascadedFlag(
+        var dropRemovedColumns = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropColumnsRemovedFromProduct), _product.DropColumnsRemovedFromProduct,
             template.DropColumnsRemovedFromProduct, defaultValue: true);
-        var dropRemovedForeignKeys = ResolveCascadedFlag(
+        var dropRemovedForeignKeys = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropForeignKeysRemovedFromProduct), _product.DropForeignKeysRemovedFromProduct,
             template.DropForeignKeysRemovedFromProduct, defaultValue: true);
-        var dropRemovedCheckConstraints = ResolveCascadedFlag(
+        var dropRemovedCheckConstraints = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropCheckConstraintsRemovedFromProduct), _product.DropCheckConstraintsRemovedFromProduct,
             template.DropCheckConstraintsRemovedFromProduct, defaultValue: true);
-        var dropRemovedExcludeConstraints = ResolveCascadedFlag(
+        var dropRemovedExcludeConstraints = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropExcludeConstraintsRemovedFromProduct), _product.DropExcludeConstraintsRemovedFromProduct,
             template.DropExcludeConstraintsRemovedFromProduct, defaultValue: true);
-        var dropRemovedStatistics = ResolveCascadedFlag(
+        var dropRemovedStatistics = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropStatisticsRemovedFromProduct), _product.DropStatisticsRemovedFromProduct,
             template.DropStatisticsRemovedFromProduct, defaultValue: true);
-        var dropRemovedIndexes = ResolveCascadedFlag(
+        var dropRemovedIndexes = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropIndexesRemovedFromProduct), _product.DropIndexesRemovedFromProduct,
             template.DropIndexesRemovedFromProduct, defaultValue: true);
         // Environment tier only. The table tier lives on MariaDbTable and is resolved inside the proc,
@@ -2447,7 +2394,7 @@ public class ProductQuench
         // Default FALSE, unlike every sibling above: a package that cannot declare its periods must not
         // have them dropped for not declaring them.
         var dropRemovedPeriods = ConfigBool(_config, SettingsKeys.DropPeriodsRemovedFromProduct) ?? false;
-        var dropUnknownIndexes = ResolveCascadedFlag(
+        var dropUnknownIndexes = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropUnknownIndexes), _product.DropUnknownIndexes,
             template.DropUnknownIndexes, defaultValue: false);
         // No-drop protection tier (#270 Slice E): a protected environment never drops an object BY
@@ -2466,8 +2413,8 @@ public class ProductQuench
         // resolved here: it lives in the parsed working set inside the database, alongside the sentinel
         // that says whether the table declared a policy at all, so the proc picks between this policy and
         // the table's own — whole, never field by field.
-        var rebuildPolicy = ResolveCascadedPolicy(
-            ReadEnvRebuildPolicy(_config), _product.RebuildPolicy, template.RebuildPolicy, table: null);
+        var rebuildPolicy = PolicyCascade.ResolveCascadedPolicy(
+            PolicyCascade.ReadEnvRebuildPolicy(_config), _product.RebuildPolicy, template.RebuildPolicy, table: null);
         var quench = new DatabaseQuench(_product, template, new DatabaseQuenchOptions
         {
             Server = unit.Server,
@@ -2507,7 +2454,7 @@ public class ProductQuench
             TablesDeclaredElsewhere = TablesDeclaredElsewhere(template, unit),
             CascadedRebuildPolicy = rebuildPolicy,
             DropPeriodsRemovedFromProduct = dropRemovedPeriods,
-            DropSchemaBoundDependents = ResolveCascadedFlag(
+            DropSchemaBoundDependents = PolicyCascade.ResolveCascadedFlag(
                 ConfigBool(_config, SettingsKeys.DropSchemaBoundDependents), _product.DropSchemaBoundDependents,
                 template.DropSchemaBoundDependents, defaultValue: false),
             // Environment-level only for now: an event is a template-scoped object, so there is no

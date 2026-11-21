@@ -118,7 +118,7 @@ namespace Schema.Domain
         /// <summary>
         /// Product tier of the rebuild-policy cascade. Null inherits from the environment. Unlike the
         /// <c>Drop*RemovedFromProduct</c> flags above it, the levels do not combine — the nearest
-        /// declared policy wins whole (<c>ProductQuench.ResolveCascadedPolicy</c>).
+        /// declared policy wins whole (<c>PolicyCascade.ResolveCascadedPolicy</c>).
         /// </summary>
         [JsonProperty(Order = 22)]
         public RebuildPolicy RebuildPolicy { get; set; }

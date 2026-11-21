@@ -128,7 +128,7 @@ public partial class DatabaseQuench
 
     /// <summary>
     /// The upper-tier <see cref="RebuildPolicy"/> for this work unit — environment, product and template
-    /// already collapsed to ONE whole policy by <c>ProductQuench.ResolveCascadedPolicy</c>. Forwarded to
+    /// already collapsed to ONE whole policy by <c>PolicyCascade.ResolveCascadedPolicy</c>. Forwarded to
     /// each engine's <c>ModifiedTableQuench</c>, which applies it only to tables that declared no policy
     /// of their own (a table that declared one takes ITS policy entire — the resolution is
     /// most-specific-wins on the whole object, never a per-field blend).

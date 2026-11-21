@@ -8,7 +8,7 @@ namespace Schema.Domain
     /// <summary>
     /// Per-table policy controlling when SchemaQuench rebuilds a table (shadow table + data copy)
     /// instead of altering it in place. Declarable at the environment, product, template and table
-    /// levels; the nearest declared level wins WHOLE (see ProductQuench.ResolveCascadedPolicy) —
+    /// levels; the nearest declared level wins WHOLE (see PolicyCascade.ResolveCascadedPolicy) —
     /// fields are never merged across levels.
     /// </summary>
     public class RebuildPolicy

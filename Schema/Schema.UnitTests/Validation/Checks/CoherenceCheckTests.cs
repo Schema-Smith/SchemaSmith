@@ -1688,7 +1688,7 @@ public class CoherenceCheckTests
     // ---- the same rule at the PRODUCT and TEMPLATE tiers ----
     //
     // A policy is resolved as a WHOLE object from the nearest level that declares one
-    // (ProductQuench.ResolveCascadedPolicy), and ModifiedTableQuench rebuilds only when Mode = THRESHOLD AND a
+    // (PolicyCascade.ResolveCascadedPolicy), and ModifiedTableQuench rebuilds only when Mode = THRESHOLD AND a
     // Threshold is present. So a threshold-less THRESHOLD at the product or template tier REPLACES an inherited
     // ALWAYS and then never fires itself -- yet only the table tier was checked.
 
