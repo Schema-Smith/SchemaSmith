@@ -481,6 +481,63 @@ SchemaQuench --RunLabel:2026.11.3
 
 Archive `SchemaQuench - Summary.json` with the build, and any summary found later says which release, commit and pipeline run it came from. Two targets whose `run.package.contentHash` match received the same package, even when it was deployed from an artifact with no commit to compare. The fields: [Run identity](../reference/deployment-summary-report.md#run-identity).
 
+## Structured logs
+
+A pipeline's logs usually end up in a log platform, and a platform wants fields, not prose. Set `LogFormat` to `json` and every tool writes one JSON object per line, to the console and to its log files:
+
+```bash
+SchemaQuench --LogFormat:json
+```
+
+```json
+{"timestamp":"2026-11-09T14:03:22.123Z","level":"info","message":"Quenching tables","tool":"SchemaQuench","runId":"5d2c1a0e-7f3b-4a55-9a0c-1c2f6f0e8b11","logger":"progress","server":"sql01","database":"Billing_0042","template":"Tenant"}
+```
+
+The fields are the ones collectors pick up without parse rules -- `timestamp`, `level`, `message` -- plus what you would otherwise have to cut out of the text: the `tool`, the `runId`, and on a target's lines the `server`, `database`, `schema` and `template`. So "every error from last night's deploy to tenant 42" is a filter, not a regular expression.
+
+Two things make it safe to switch on in an existing pipeline. The log files keep their names, so a collector already tailing `SchemaQuench - Progress.log` keeps working. And `runId` is the same id the deployment summary carries, so a log line and a `Summary.json` join on it.
+
+The setting works in all four tools and, like any setting, can come from the settings file, the `SmithySettings_LogFormat` environment variable, or the command line. The default is `text`. The field list is in [Structured logs](../reference/configuration.md#structured-logs).
+
+## Deployment record
+
+The deployment summary is a file, and files end up somewhere else. So every deployment also leaves a row in the target itself, in `SchemaSmith.DeploymentHistory` (`SchemaSmith_DeploymentHistory` on MySQL and MariaDB): one row per template deployed to a database, or per schema for a schema template. Months later, with no build artifacts to hand, the database can still say when it was last deployed, from which commit, by whom, and how that ended.
+
+**What a row holds.** The run's id, the product, template and schema; when it started and finished (UTC); the outcome and how many changes the run applied; the SchemaQuench version and the package's content hash; the commit, branch, run label and pipeline link from the [run identity](../reference/deployment-summary-report.md#run-identity); who ran it and the login the database saw. Names only -- never a credential.
+
+**How a row ends.** It is written as `Started` before the first change, so a run that dies a moment later still leaves it. When the target finishes it becomes `Success`, `Failed`, or `Incomplete` (the target lacked a feature the package declares). A row still `Started` is a run that never finished, or one still going.
+
+The last deployments to a database:
+
+```sql
+-- SQL Server
+SELECT TOP (5) StartedUtc, Outcome, Template, RunLabel, SourceCommit, DeployedAs
+  FROM SchemaSmith.DeploymentHistory ORDER BY StartedUtc DESC;
+```
+
+```sql
+-- PostgreSQL
+SELECT "StartedUtc", "Outcome", "Template", "RunLabel", "SourceCommit", "DeployedAs"
+  FROM "SchemaSmith"."DeploymentHistory" ORDER BY "StartedUtc" DESC LIMIT 5;
+```
+
+```sql
+-- MySQL and MariaDB
+SELECT StartedUtc, Outcome, Template, RunLabel, SourceCommit, DeployedAs
+  FROM SchemaSmith_DeploymentHistory ORDER BY StartedUtc DESC LIMIT 5;
+```
+
+The row's `RunId` is the `run.id` of that run's `Summary.json`, and the `runId` on its JSON log lines, so the three find each other.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `DeploymentHistory` | `on` | `off` writes no rows. |
+| `DeploymentHistoryRetentionDays` | `400` | After each deployment, this product's rows that started longer ago than this are removed. `0` keeps everything. |
+
+> **Note:** The record is evidence, never a gate. SchemaQuench does not read the table to decide anything, and a row that cannot be written is one warning in the log -- the deploy goes on. Preview and check runs (`--WhatIf`, `--Drift`) write nothing.
+
+Every column and more queries are in [Deployment Record](../reference/schemaquench.md#deployment-record).
+
 ## Secret management
 
 Every CI/CD platform has a built-in secret store. SchemaSmith's environment variable model was designed to work with all of them -- every sensitive setting injected at runtime, nothing stored in files committed to source control.
