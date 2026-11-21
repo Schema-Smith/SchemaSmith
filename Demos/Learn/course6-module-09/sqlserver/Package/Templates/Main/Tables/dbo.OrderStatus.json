@@ -1,0 +1,30 @@
+{
+  "$schema": "../../../.json-schemas/tables.sqlserver.schema",
+  "Schema": "dbo",
+  "Name": "OrderStatus",
+  "Columns": [
+    {
+      "Name": "Code",
+      "DataType": "NVARCHAR(20)",
+      "Nullable": false
+    },
+    {
+      "Name": "Label",
+      "DataType": "NVARCHAR(50)",
+      "Nullable": false
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "PK_OrderStatus",
+      "PrimaryKey": true,
+      "Clustered": true,
+      "IndexColumns": "Code"
+    }
+  ],
+  "DataDelivery": {
+    "ContentFile": "data/dbo.OrderStatus.tabledata",
+    "MergeType": "Insert/Update",
+    "MatchColumns": "Code"
+  }
+}

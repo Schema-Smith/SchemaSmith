@@ -1,0 +1,10 @@
+{
+  "$schema": ".json-schemas/products.sqlserver.schema",
+  "Name": "Locks",
+  "TemplateOrder": [
+    "Main"
+  ],
+  "ScriptTokens": {},
+  "ScriptFolders": [],
+  "Platform": "SqlServer"
+}

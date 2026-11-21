@@ -1,0 +1,21 @@
+{
+  "Target": {
+    "Server": "localhost",
+    "Port": "13306",
+    "User": "root",
+    "Password": "Learn!Passw0rd",
+    "ConnectionProperties": {},
+    "TemplateTargets": {
+      "Main": {
+        "Databases": [
+          "locks_m9"
+        ],
+        "CreateIfMissing": true
+      }
+    },
+    "LockTimeoutSeconds": 2
+  },
+  "WhatIfONLY": false,
+  "SchemaPackagePath": "./Package",
+  "KindleTheForge": true
+}

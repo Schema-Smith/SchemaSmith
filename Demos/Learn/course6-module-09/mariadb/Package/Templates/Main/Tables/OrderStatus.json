@@ -1,0 +1,28 @@
+{
+  "$schema": "../../../.json-schemas/tables.mariadb.schema",
+  "Name": "`OrderStatus`",
+  "Columns": [
+    {
+      "Name": "`Code`",
+      "DataType": "VARCHAR(20)",
+      "Nullable": false
+    },
+    {
+      "Name": "`Label`",
+      "DataType": "VARCHAR(50)",
+      "Nullable": false
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "PRIMARY",
+      "PrimaryKey": true,
+      "IndexColumns": "`Code`"
+    }
+  ],
+  "DataDelivery": {
+    "ContentFile": "data/OrderStatus.tabledata",
+    "MergeType": "Insert/Update",
+    "MatchColumns": "`Code`"
+  }
+}

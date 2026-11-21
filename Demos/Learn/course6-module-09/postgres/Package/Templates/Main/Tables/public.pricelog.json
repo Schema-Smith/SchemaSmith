@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../.json-schemas/tables.postgresql.schema",
+  "Schema": "public",
+  "Name": "pricelog",
+  "Columns": [
+    {
+      "Name": "note",
+      "DataType": "varchar(100)",
+      "Nullable": false
+    }
+  ]
+}

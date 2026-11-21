@@ -1,0 +1,4 @@
+[
+{"Code": "open", "Label": "Open order"},
+{"Code": "shipped", "Label": "Shipped"}
+]
