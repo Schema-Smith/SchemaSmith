@@ -1,0 +1,24 @@
+{
+  "$schema": "../../../.json-schemas/tables.postgresql.schema",
+  "Schema": "public",
+  "Name": "orders",
+  "Columns": [
+    {
+      "Name": "order_id",
+      "DataType": "integer",
+      "Nullable": false
+    },
+    {
+      "Name": "total",
+      "DataType": "numeric(10,2)",
+      "Nullable": true
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "pk_orders",
+      "PrimaryKey": true,
+      "IndexColumns": "order_id"
+    }
+  ]
+}

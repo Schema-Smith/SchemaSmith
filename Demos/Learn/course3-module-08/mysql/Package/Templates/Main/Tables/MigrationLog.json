@@ -1,0 +1,17 @@
+{
+  "$schema": "../../../.json-schemas/tables.mysql.schema",
+  "Name": "`MigrationLog`",
+  "Columns": [
+    {
+      "Name": "`Note`",
+      "DataType": "VARCHAR(100)",
+      "Nullable": false
+    },
+    {
+      "Name": "`LoggedAt`",
+      "DataType": "DATETIME(6)",
+      "Nullable": false,
+      "Default": "CURRENT_TIMESTAMP(6)"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "../../../.json-schemas/tables.postgresql.schema",
+  "Schema": "public",
+  "Name": "migrationlog",
+  "Columns": [
+    {
+      "Name": "note",
+      "DataType": "varchar(100)",
+      "Nullable": false
+    },
+    {
+      "Name": "logged_at",
+      "DataType": "timestamp",
+      "Nullable": false,
+      "Default": "CURRENT_TIMESTAMP"
+    }
+  ]
+}

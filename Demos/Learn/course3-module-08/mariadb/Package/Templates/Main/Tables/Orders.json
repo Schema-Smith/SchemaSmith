@@ -1,0 +1,23 @@
+{
+  "$schema": "../../../.json-schemas/tables.mariadb.schema",
+  "Name": "`Orders`",
+  "Columns": [
+    {
+      "Name": "`OrderId`",
+      "DataType": "INT",
+      "Nullable": false
+    },
+    {
+      "Name": "`Total`",
+      "DataType": "DECIMAL(10,2)",
+      "Nullable": true
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "PRIMARY",
+      "PrimaryKey": true,
+      "IndexColumns": "`OrderId`"
+    }
+  ]
+}

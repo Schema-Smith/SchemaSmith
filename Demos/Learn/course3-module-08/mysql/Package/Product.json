@@ -1,0 +1,10 @@
+{
+  "$schema": ".json-schemas/products.mysql.schema",
+  "Name": "Orders",
+  "TemplateOrder": [
+    "Main"
+  ],
+  "ScriptTokens": {},
+  "ScriptFolders": [],
+  "Platform": "MySQL"
+}
