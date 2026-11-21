@@ -106,10 +106,12 @@ public static class LogBackup
     public static int EffectiveExitCode(int exitCode, int unloggedWarnings = 0) =>
         exitCode == 0 && WarningCounter.Count + unloggedWarnings > 0 && ExitNonZeroOnWarning() ? 1 : exitCode;
 
+    // The command line wins over a settings file, so --ExitNonZeroOnWarning:false is off whatever the file says.
     private static bool ExitNonZeroOnWarning() =>
-        CommandLineParser.ContainsSwitch(SettingsKeys.ExitNonZeroOnWarning) ||
-        string.Equals(FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.ExitNonZeroOnWarning], "true",
-            StringComparison.OrdinalIgnoreCase);
+        CommandLineParser.ContainsSwitch(SettingsKeys.ExitNonZeroOnWarning)
+            ? CommandLineParser.SwitchIsOn(SettingsKeys.ExitNonZeroOnWarning)
+            : string.Equals(FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.ExitNonZeroOnWarning], "true",
+                StringComparison.OrdinalIgnoreCase);
 
     public static void UnhandledExceptionLogger(string appName, UnhandledExceptionEventArgs e)
     {

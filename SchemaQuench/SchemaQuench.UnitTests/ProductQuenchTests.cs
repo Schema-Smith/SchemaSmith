@@ -3159,6 +3159,72 @@ public class ProductQuenchTests
             .With.Message.Contains(key).And.Message.Contains($"'{value}'").And.Message.Contains("true or false"));
     }
 
+    // The switch was read by its presence alone, so --ExitZeroOnDowngrade:false turned it on.
+    [TestCase("schemaquench.exe --ExitZeroOnDowngrade:false", null, false)]
+    [TestCase("schemaquench.exe --ExitZeroOnDowngrade:false", "true", false)]
+    [TestCase("schemaquench.exe --ExitZeroOnDowngrade", null, true)]
+    [TestCase("schemaquench.exe --ExitZeroOnDowngrade:true", null, true)]
+    [TestCase("schemaquench.exe", "true", true)]
+    [TestCase("schemaquench.exe", null, false)]
+    public void ExitZeroOnDowngrade_SetToFalseOnTheCommandLine_IsOff(string commandLine, string setting, bool expected)
+    {
+        var env = Substitute.For<IEnvironment>();
+        env.CommandLine.Returns(commandLine);
+        lock (FactoryContainer.SharedLockObject)
+        {
+            FactoryContainer.Register(env);
+            try
+            {
+                Assert.That(ProductQuench.ExitZeroOnDowngradeOn(Cfg(("ExitZeroOnDowngrade", setting))), Is.EqualTo(expected));
+            }
+            finally
+            {
+                FactoryContainer.Unregister<IEnvironment>();
+            }
+        }
+    }
+
+    // A typo in the safety switch only warned, and the run went on with drop protection off.
+    [TestCase("yes")]
+    [TestCase("flase")]
+    [TestCase("1")]
+    public void PreventDropThatIsNotTrueOrFalse_StopsTheRun_RatherThanRunningUnprotected(string value)
+    {
+        Assert.That(() => ProductQuench.RefuseNonBooleanDropSettings(Cfg(("PreventDrop", value))), Throws.InstanceOf<RunFailedException>()
+            .With.Message.Contains("PreventDrop").And.Message.Contains($"'{value}'").And.Message.Contains("true or false")
+            .And.Message.Not.Contains("package's setting"));
+    }
+
+    // Any value but "fail" was read as "warn", so "Fail " or "abort" meant as fail let unsupported features degrade.
+    [TestCase("abort")]
+    [TestCase("error")]
+    [TestCase("stop")]
+    public void AnUnsupportedFeaturePolicyThatIsNotWarnOrFail_StopsTheRun_NamingIt(string value)
+    {
+        Assert.That(() => ProductQuench.RefuseUnknownUnsupportedFeaturePolicy(Cfg(("Target:UnsupportedFeaturePolicy", value))),
+            Throws.InstanceOf<RunFailedException>().With.Message.Contains("Target:UnsupportedFeaturePolicy")
+                .And.Message.Contains($"'{value}'").And.Message.Contains("warn or fail"));
+    }
+
+    [TestCase("warn")]
+    [TestCase("FAIL")]
+    [TestCase(" fail ")]
+    [TestCase(null)]
+    public void UnsupportedFeaturePolicyWarnFailOrUnset_IsAccepted(string value)
+    {
+        Assert.That(() => ProductQuench.RefuseUnknownUnsupportedFeaturePolicy(Cfg(("Target:UnsupportedFeaturePolicy", value))), Throws.Nothing);
+    }
+
+    // An accepted value means the same thing at every reader: " FAIL " was accepted and then read as warn.
+    [TestCase(" FAIL ", "fail")]
+    [TestCase("fail", "fail")]
+    [TestCase("Warn", "warn")]
+    [TestCase(null, "warn")]
+    public void UnsupportedFeaturePolicy_ResolvesTrimmedAndCaseInsensitive(string value, string expected)
+    {
+        Assert.That(ProductQuench.ResolveUnsupportedFeaturePolicy(Cfg(("Target:UnsupportedFeaturePolicy", value))), Is.EqualTo(expected));
+    }
+
     [Test]
     public void ADropSettingThatIsNotTrueOrFalse_StopsTheRunBeforeAnyServerIsContacted()
     {

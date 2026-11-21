@@ -133,6 +133,10 @@ public static class CommandLineParser
         return SwitchesAndValues.ContainsKey(switchName);
     }
 
+    /// <summary>A switch that takes true or false: on when given bare or with any value but false.</summary>
+    public static bool SwitchIsOn(string switchName) =>
+        ContainsSwitch(switchName) && !string.Equals(ValueOfSwitch(switchName), "false", StringComparison.OrdinalIgnoreCase);
+
     public static string ValueOfSwitch(string switchName, string defval = "")
     {
         return (ContainsSwitch(switchName) ? SwitchesAndValues[switchName]?.Trim('"', ' ') : defval);

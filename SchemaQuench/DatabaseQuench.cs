@@ -711,7 +711,7 @@ public partial class DatabaseQuench
                     // MySQL < 8.0 data-delivery gate. Resolved up front so both the deliver and WhatIf contexts
                     // below see them regardless of the per-engine switch.
                     _sqlServerCompatibilityLevel = versionInfo.CompatibilityLevel ?? 0;
-                    _unsupportedFeaturePolicy = FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.UnsupportedFeaturePolicy];
+                    _unsupportedFeaturePolicy = ProductQuench.ResolveUnsupportedFeaturePolicy(FactoryContainer.ResolveOrCreate<IConfigurationRoot>());
                     _skipUnchangedObjects = !string.Equals(FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.SkipUnchangedObjects], "false", StringComparison.OrdinalIgnoreCase);
                     switch (_product.Platform.GetBasePlatform())
                     {
@@ -2416,14 +2416,14 @@ SET NOCOUNT ON
         // The SQL helper defaults to 'warn', so only an explicit 'fail' matters.
         if (_product.Platform.GetBasePlatform() == Platform.PostgreSQL)
         {
-            var policy = string.Equals(config[SettingsKeys.UnsupportedFeaturePolicy], "fail", StringComparison.OrdinalIgnoreCase) ? "fail" : "warn";
+            var policy = ProductQuench.ResolveUnsupportedFeaturePolicy(config);
             using var policyCmd = Timeouts.NewCommand(connection);
             policyCmd.CommandText = $"SET schemasmith.unsupported_policy = '{policy}'";
             policyCmd.ExecuteNonQuery();
         }
         else if (_product.Platform.GetBasePlatform() == Platform.MySQL)
         {
-            var policy = string.Equals(config[SettingsKeys.UnsupportedFeaturePolicy], "fail", StringComparison.OrdinalIgnoreCase) ? "fail" : "warn";
+            var policy = ProductQuench.ResolveUnsupportedFeaturePolicy(config);
             using var policyCmd = Timeouts.NewCommand(connection);
             policyCmd.CommandText = $"SET @schemasmith_unsupported_policy = '{policy}'";
             policyCmd.ExecuteNonQuery();

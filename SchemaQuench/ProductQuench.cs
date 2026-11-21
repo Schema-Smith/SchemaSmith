@@ -160,11 +160,9 @@ public class ProductQuench
             _maxThreads = 10;
         }
         // --WhatIf is the switch people reach for; it is the same dry run as the WhatIfONLY setting.
-        var whatIfSwitch = CommandLineParser.ContainsSwitch("WhatIf")
-                           && !string.Equals(CommandLineParser.ValueOfSwitch("WhatIf"), "false", StringComparison.OrdinalIgnoreCase);
+        var whatIfSwitch = CommandLineParser.SwitchIsOn("WhatIf");
         _whatIfOnly = whatIfSwitch || _config[SettingsKeys.WhatIfOnly]?.ToLower() == "true";
-        _drift = CommandLineParser.ContainsSwitch("Drift")
-                 && !string.Equals(CommandLineParser.ValueOfSwitch("Drift"), "false", StringComparison.OrdinalIgnoreCase);
+        _drift = CommandLineParser.SwitchIsOn("Drift");
         if (_drift)
         {
             if (IsWhatIfOnly)
@@ -176,8 +174,7 @@ public class ProductQuench
         _runScriptsTwice = _config[SettingsKeys.RunScriptsTwice]?.ToLower() == "true";
         _primaryServer = PrimaryServer(_config);
         _skipKindling = _config[SettingsKeys.KindleTheForge]?.ToLower() == "false";
-        _exitZeroOnDowngrade = CommandLineParser.ContainsSwitch(SettingsKeys.ExitZeroOnDowngrade)
-                               || ConfigBool(_config, SettingsKeys.ExitZeroOnDowngrade) == true;
+        _exitZeroOnDowngrade = ExitZeroOnDowngradeOn(_config);
         if (_drift) _driftTier = DriftTiers.Choose(_product.Platform, _skipKindling, _config[SettingsKeys.DriftHelperDatabase]);
         // CLI-overridable (unlike the other kindling flags): ForceReKindle is an ad-hoc operational
         // gesture run on demand, not a sticky pipeline default, so a command-line switch is the natural UX.
@@ -195,6 +192,7 @@ public class ProductQuench
         _timeouts = SessionTimeouts.Read(_config);
         _destructive = DestructivePolicy.Read(_config);
         RefuseNonBooleanDropSettings(_config);
+        RefuseUnknownUnsupportedFeaturePolicy(_config);
         // A tier-1 drift check holds its kindle's locks until it rolls back; another session must wait a bounded time, not forever.
         if (_drift && _driftTier == 1 && _timeouts.LockTimeoutSeconds == null) _timeouts = _timeouts with { LockTimeoutSeconds = 10 };
         // A preview neither records progress nor reads or discards a failed deploy's resume point (A16).
@@ -317,7 +315,29 @@ public class ProductQuench
         foreach (var key in DropSettings)
             if (!string.IsNullOrWhiteSpace(config[key]) && ConfigBool(config, key) == null)
                 throw new RunFailedException($"{key} is '{config[key]}', which is not true or false. Set it to true or false, or leave it out to use the package's setting.");
+        // The safety switch: a typo must stop the run, not leave the environment unprotected.
+        if (!string.IsNullOrWhiteSpace(config[SettingsKeys.PreventDrop]) && ConfigBool(config, SettingsKeys.PreventDrop) == null)
+            throw new RunFailedException($"PreventDrop is '{config[SettingsKeys.PreventDrop]}', which is not true or false. Set it to true or false; left out, it is off.");
     }
+
+    // Target:UnsupportedFeaturePolicy is warn (the default) or fail. Every reader goes through this, so a value the refusal
+    // below accepts means the same thing everywhere.
+    internal static string ResolveUnsupportedFeaturePolicy(IConfiguration config) =>
+        string.Equals(config[SettingsKeys.UnsupportedFeaturePolicy]?.Trim(), "fail", StringComparison.OrdinalIgnoreCase) ? "fail" : "warn";
+
+    internal static void RefuseUnknownUnsupportedFeaturePolicy(IConfiguration config)
+    {
+        var raw = config[SettingsKeys.UnsupportedFeaturePolicy];
+        if (string.IsNullOrWhiteSpace(raw) || raw.Trim().Equals("warn", StringComparison.OrdinalIgnoreCase)
+            || raw.Trim().Equals("fail", StringComparison.OrdinalIgnoreCase)) return;
+        throw new RunFailedException($"{SettingsKeys.UnsupportedFeaturePolicy} is '{raw}', which is not warn or fail. Set it to warn or fail; left out, it is warn.");
+    }
+
+    // The command line wins over a settings file, so --ExitZeroOnDowngrade:false is off whatever the file says.
+    internal static bool ExitZeroOnDowngradeOn(IConfiguration config) =>
+        CommandLineParser.ContainsSwitch(SettingsKeys.ExitZeroOnDowngrade)
+            ? CommandLineParser.SwitchIsOn(SettingsKeys.ExitZeroOnDowngrade)
+            : ConfigBool(config, SettingsKeys.ExitZeroOnDowngrade) == true;
 
     internal static bool? ConfigBool(IConfiguration config, string key)
     {
@@ -965,8 +985,6 @@ public class ProductQuench
 
         if (_protectedMode)
             _progressLog.Info("PreventDrop is ENABLED — this environment will skip every drop-by-absence and report the suppressed drops (no objects are dropped for being absent from the product).");
-        else if (!string.IsNullOrWhiteSpace(_config[SettingsKeys.PreventDrop]) && ConfigBool(_config, SettingsKeys.PreventDrop) == null)
-            _progressLog.Warn($"PreventDrop value '{_config[SettingsKeys.PreventDrop]}' is not a recognized boolean (true/false) — the no-drop protection tier is NOT enabled.");
 
         LogProductInfo();
         if (_drift) _progressLog.Info(DriftTiers.Explain(_driftTier));

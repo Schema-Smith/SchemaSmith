@@ -97,8 +97,7 @@ public partial class DatabaseQuench
                 SafeProgressLog("  Kindling the forge");
                 // SQL Server bakes the detected server version and the resolved unsupported-feature policy into the helper
                 // functions at kindle time. Both are no-ops for PostgreSQL and MySQL (PostgreSQL reads a runtime setting).
-                var kindlePolicy = string.Equals(FactoryContainer.ResolveOrCreate<Microsoft.Extensions.Configuration.IConfigurationRoot>()[Schema.Configuration.SettingsKeys.UnsupportedFeaturePolicy],
-                    "fail", StringComparison.OrdinalIgnoreCase) ? "fail" : "warn";
+                var kindlePolicy = ProductQuench.ResolveUnsupportedFeaturePolicy(FactoryContainer.ResolveOrCreate<Microsoft.Extensions.Configuration.IConfigurationRoot>());
                 // Retried on contention: the stamp compare makes a second kindle a no-op for what the first one finished.
                 // A tier-2 drift check kindles into its helper database, not the target (H1).
                 var kindleCmd = _driftKindleCommand ?? silentCmd;
@@ -120,8 +119,7 @@ public partial class DatabaseQuench
             // H1, tier 0: a drift check without kindling reads the helpers already there, so they must be this build's.
             new("VerifyForge", null, () => _suppressKindling && IsDrift, () =>
             {
-                var policy = string.Equals(FactoryContainer.ResolveOrCreate<Microsoft.Extensions.Configuration.IConfigurationRoot>()[Schema.Configuration.SettingsKeys.UnsupportedFeaturePolicy],
-                    "fail", StringComparison.OrdinalIgnoreCase) ? "fail" : "warn";
+                var policy = ProductQuench.ResolveUnsupportedFeaturePolicy(FactoryContainer.ResolveOrCreate<Microsoft.Extensions.Configuration.IConfigurationRoot>());
                 ForgeKindler.VerifyForDrift(silentCmd, _product.Platform, _ingestEncoding, _sqlServerMajorVersion, policy);
             }, StepPreview.SameCall),
 

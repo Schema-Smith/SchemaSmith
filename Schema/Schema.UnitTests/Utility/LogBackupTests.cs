@@ -123,6 +123,33 @@ public class LogBackupTests
         }
     }
 
+    // The switch was read by its presence alone, so --ExitNonZeroOnWarning:false turned it on. The command line wins over a
+    // settings file, as it does for every setting.
+    [TestCase("app.exe --ExitNonZeroOnWarning:false", null, 0)]
+    [TestCase("app.exe --ExitNonZeroOnWarning:false", "true", 0)]
+    [TestCase("app.exe --ExitNonZeroOnWarning:true", null, 1)]
+    [TestCase("app.exe --ExitNonZeroOnWarning", null, 1)]
+    [TestCase("app.exe", "true", 1)]
+    public void ExitNonZeroOnWarning_SetToFalseOnTheCommandLine_IsOff(string commandLine, string setting, int expected)
+    {
+        _mockEnvironment.CommandLine.Returns(commandLine);
+        var values = new System.Collections.Generic.Dictionary<string, string>();
+        if (setting != null) values["ExitNonZeroOnWarning"] = setting;
+        FactoryContainer.Register<Microsoft.Extensions.Configuration.IConfigurationRoot>(
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(values).Build());
+        lock (FactoryContainer.SharedLockObject)
+        {
+            WarningCounter.Reset();
+            try
+            {
+                new WarningCounter().DoAppend(new log4net.Core.LoggingEvent(
+                    new log4net.Core.LoggingEventData { Level = log4net.Core.Level.Warn, Message = "a warning" }));
+                Assert.That(LogBackup.EffectiveExitCode(0), Is.EqualTo(expected));
+            }
+            finally { WarningCounter.Reset(); }
+        }
+    }
+
     // --Validate prints its board as plain lines, so a board of warnings logged nothing at Warn and exited 0 with the
     // switch on. Its Warning findings are passed in and count the same.
     [TestCase(true, 2, 0, 1)]
