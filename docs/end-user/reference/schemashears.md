@@ -114,6 +114,8 @@ Templates/Main/Schemas/
 - Directory entries include all files under that directory recursively.
 - Lines beginning with `#` are comments.
 - The same path normalization applies as for manifests.
+- An entry must stay inside the product root: an absolute path, or one with a `..` segment, stops the build before
+  anything is written, with `Always-include entry must name a file inside the source`.
 
 ---
 
@@ -177,7 +179,7 @@ The user promise is: _a patch won't drop objects you didn't include_ -- unless y
 
 ### Selectively re-enabling drops
 
-Use `--AllowDrops` (or the `AllowDrops` settings key) to re-enable specific categories. Pass a comma-separated list of category names -- case-insensitive:
+Use `--AllowDrops` (or the `AllowDrops` settings key) to re-enable specific categories. Pass a comma-separated list of category names -- case-insensitive. A re-enabled category is not stamped `false`, so the patch carries the source product's own setting for it, or none, and the setting's default applies:
 
 ```bash
 SchemaShears --Source:./MyProduct --Manifest:./patch.manifest --Output:./patch --AllowDrops:Columns,Indexes
@@ -189,7 +191,7 @@ Valid category names:
 |----------|---------|
 | `Tables` | Drop tables absent from the patch |
 | `Columns` | Drop columns absent from included tables |
-| `Indexes` | Drop indexes absent from included tables: ones the product no longer declares (`DropIndexesRemovedFromProduct`) and ones it never declared (`DropUnknownIndexes`) |
+| `Indexes` | Drop indexes absent from included tables: ones the product no longer declares (`DropIndexesRemovedFromProduct`, on by default) and ones it never declared (`DropUnknownIndexes`, off by default, so these stay unless the product or the target's settings turn it on) |
 | `ForeignKeys` | Drop foreign keys absent from included tables |
 | `CheckConstraints` | Drop check constraints absent from included tables |
 | `ExcludeConstraints` | Drop exclude constraints absent from included tables |

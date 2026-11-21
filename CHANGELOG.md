@@ -52,6 +52,7 @@ Releases are now numbered by date: the year and month of the release, then a cou
 
 ### Fixed
 
+- **SchemaShears: an always-include entry cannot reach outside the product — #771.** An entry with a `..` segment or an absolute path was accepted, and on Linux and macOS an existing `../x` was copied to `<Output>/../x`, outside the patch. It now stops the build before anything is written, as the same entry in a manifest already did.
 - **A run that failed keeps its exit code when its logs cannot be archived — #770.** Archiving that failed for a reason other than a collision with another run (permissions, a full disk) made every run exit `4`, a failed deploy included. Exit `4` now means the work succeeded and only the archive failed; a run that did not succeed keeps its own code.
 - **`Target:AcceptDestructive` written as a JSON array is not reported as unread — #769.** Each element was named as a key SchemaQuench does not read, and under `ExitNonZeroOnWarning` that warning made a clean run exit `1`.
 - **`--ExitNonZeroOnWarning:false` and `--ExitZeroOnDowngrade:false` turn the switch off — #768.** Both were read by their presence, so `:false` turned them on: a warned run exited 1, and a downgraded run exited 0. `:false` now means off, as it already did for `--WhatIf` and `--Drift`, and the command line wins over a settings file.

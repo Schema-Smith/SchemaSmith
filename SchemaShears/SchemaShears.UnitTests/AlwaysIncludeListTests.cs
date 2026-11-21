@@ -58,6 +58,21 @@ public class AlwaysIncludeListTests
         }));
     }
 
+    // An entry that climbed out of the source was copied to <Output>/../x, outside the patch. The manifest already refuses
+    // the same paths.
+    [Test]
+    public void Expand_AnEntryOutsideTheSource_IsRefused()
+    {
+        File.WriteAllText(Path.Join(_root, "outside.sql"), "x");
+        var cfg = Path.Join(_root, "always.txt");
+        foreach (var entry in new[] { "../outside.sql", "Templates/../../outside.sql", Path.Join(_root, "outside.sql") })
+        {
+            File.WriteAllText(cfg, entry + "\n");
+            var ex = Assert.Throws<PatchBuildException>(() => AlwaysIncludeList.Expand(cfg, _source), entry);
+            Assert.That(ex!.Message, Does.Contain("must name a file inside the source"), entry);
+        }
+    }
+
     [Test]
     public void Expand_FileEntry_IncludedAsIs()
     {
