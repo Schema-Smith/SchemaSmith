@@ -162,6 +162,22 @@ public class PluginContractTests
         Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
 
     // The public plugin names no other product.
+    // The drift and ci skills told users they needed "2.9 or later", a version that was never released, and told them to
+    // stop when the tools were older than it.
+    [Test]
+    public void EveryVersionTheProseRequires_IsAReleaseTheChangelogNames()
+    {
+        static string Normalized(string v) => string.Join('.', (v + ".0.0").Split('.').Take(3));
+        var released = Regex.Matches(File.ReadAllText(Path.Join(Root(), "CHANGELOG.md")), @"^## \[v(\d+(?:\.\d+)*)\]", RegexOptions.Multiline)
+            .Select(m => Normalized(m.Groups[1].Value)).ToHashSet();
+        var required = AllProse()
+            .SelectMany(p => Regex.Matches(p.Text, @"\bv?(\d+\.\d+(?:\.\d+)?) or later").Select(m => (p.File, Version: m.Groups[1].Value)))
+            .ToList();
+
+        Assert.That(required, Is.Not.Empty, "the drift and ci skills name the version they need");
+        Assert.That(required.Where(r => !released.Contains(Normalized(r.Version))).Select(r => $"{r.File}: {r.Version}"), Is.Empty);
+    }
+
     [Test]
     public void TheProseNamesNoOtherProduct()
     {
