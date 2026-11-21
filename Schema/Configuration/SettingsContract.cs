@@ -54,7 +54,8 @@ public static class SettingsContract
         SettingsKeys.Target.Databases,
         SettingsKeys.Target.Schemas,
         SettingsKeys.Target.SecondaryServers,
-        SettingsKeys.TablesToExtract
+        SettingsKeys.TablesToExtract,
+        SettingsKeys.AcceptDestructive
     ];
 
     private static readonly Dictionary<SettingsTool, HashSet<string>> ToolKeys = new()

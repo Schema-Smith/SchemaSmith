@@ -89,6 +89,17 @@ public class SettingsContractTests
         Assert.That(unrecognized, Is.Empty);
     }
 
+    // AcceptDestructive is read as a JSON array or a ';'-separated string. Written as an array, each element was reported
+    // as a key SchemaQuench does not read, and under ExitNonZeroOnWarning that warning made a clean run exit 1.
+    [Test]
+    public void AcceptDestructiveAsAJsonArray_IsNotUnrecognized()
+    {
+        var unrecognized = SettingsContract.UnrecognizedKeys(
+            Config(("Target:AcceptDestructive:0", "dbo.Orders"), ("Target:AcceptDestructive:1", "dbo.Customers.Phone")), SettingsTool.SchemaQuench);
+
+        Assert.That(unrecognized, Is.Empty);
+    }
+
     [TestCase("ScriptTokens:MainDB")]
     [TestCase("Target:ConnectionProperties:Encrypt")]
     [TestCase("Target:TemplateTargets:TenantBody:Databases:0")]

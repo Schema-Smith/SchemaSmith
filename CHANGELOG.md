@@ -52,6 +52,8 @@ Releases are now numbered by date: the year and month of the release, then a cou
 
 ### Fixed
 
+- **A run that failed keeps its exit code when its logs cannot be archived — #770.** Archiving that failed for a reason other than a collision with another run (permissions, a full disk) made every run exit `4`, a failed deploy included. Exit `4` now means the work succeeded and only the archive failed; a run that did not succeed keeps its own code.
+- **`Target:AcceptDestructive` written as a JSON array is not reported as unread — #769.** Each element was named as a key SchemaQuench does not read, and under `ExitNonZeroOnWarning` that warning made a clean run exit `1`.
 - **`--ExitNonZeroOnWarning:false` and `--ExitZeroOnDowngrade:false` turn the switch off — #768.** Both were read by their presence, so `:false` turned them on: a warned run exited 1, and a downgraded run exited 0. `:false` now means off, as it already did for `--WhatIf` and `--Drift`, and the command line wins over a settings file.
 - **`Target:UnsupportedFeaturePolicy` takes `warn` or `fail`, and nothing else — #767.** Any value but an exact `fail` was read as `warn`, so `abort`, `error` or ` fail ` with spaces let unsupported features degrade. `warn` and `fail` are now accepted in any case and with surrounding spaces, mean the same at every reader, and any other value stops the run with exit code `2` before any server is contacted.
 - **A `PreventDrop` value other than `true` or `false` stops the run — #766.** It logged a warning and deployed with drop protection off. It now stops with exit code `2` before any server is contacted, naming the setting, as the `Drop…RemovedFromProduct` settings already did.

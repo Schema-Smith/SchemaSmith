@@ -439,6 +439,22 @@ public class LogBackupTests
         _mockEnvironment.Received().Exit(4);
     }
 
+    // A failed run whose logs could not be archived exited 4, so a pipeline that treats 2 as "the deploy failed" read it as
+    // a log problem. Exit 4 is for a run that otherwise succeeded; any other outcome keeps its own code.
+    [TestCase(1)]
+    [TestCase(2)]
+    [TestCase(3)]
+    public void BackupLogsAndExit_ARunThatDidNotSucceed_KeepsItsCodeWhenTheLogsCannotBeArchived(int runCode)
+    {
+        _mockDirectory.Exists(Arg.Any<string>()).Returns(false);
+        _mockDirectory.CreateDirectory(Arg.Any<string>()).Returns(_ => throw new UnauthorizedAccessException("denied"));
+
+        LogBackup.BackupLogsAndExit("TestApp", runCode);
+
+        _mockEnvironment.Received(1).Exit(runCode);
+        _mockEnvironment.DidNotReceive().Exit(4);
+    }
+
     [Test]
     public void BackupLogsAndExit_UsesLogPathSwitch()
     {

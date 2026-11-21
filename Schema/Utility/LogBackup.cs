@@ -86,7 +86,8 @@ public static class LogBackup
             ConsoleOutput.Line();
             ConsoleOutput.Line($"UNABLE TO BACKUP LOG FILES TO {backupDir}");
             ConsoleOutput.Line(e.ToString());
-            EnvironmentWrapper.GetFromFactory().Exit(4);
+            // 4 says the work succeeded and only the archive failed; a run that did not succeed keeps its own code.
+            EnvironmentWrapper.GetFromFactory().Exit(exitCode == 0 ? 4 : exitCode);
         }
     }
 
