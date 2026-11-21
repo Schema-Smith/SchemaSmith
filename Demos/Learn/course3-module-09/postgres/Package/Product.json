@@ -1,0 +1,10 @@
+{
+  "$schema": ".json-schemas/products.postgresql.schema",
+  "Name": "Billing",
+  "TemplateOrder": [
+    "Main"
+  ],
+  "ScriptTokens": {},
+  "ScriptFolders": [],
+  "Platform": "PostgreSQL"
+}

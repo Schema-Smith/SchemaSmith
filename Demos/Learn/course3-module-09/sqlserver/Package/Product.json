@@ -1,0 +1,10 @@
+{
+  "$schema": ".json-schemas/products.sqlserver.schema",
+  "Name": "Billing",
+  "TemplateOrder": [
+    "Main"
+  ],
+  "ScriptTokens": {},
+  "ScriptFolders": [],
+  "Platform": "SqlServer"
+}

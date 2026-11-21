@@ -1,0 +1,3 @@
+DROP PROCEDURE IF EXISTS InvoiceTotal;
+CREATE PROCEDURE InvoiceTotal()
+SELECT SUM(Amount) AS Total FROM Invoice;
