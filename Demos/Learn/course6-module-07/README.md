@@ -247,6 +247,51 @@ schemaquench --ConfigFile:quench.settings.prefer.json        # exit 0
 #         (online unavailable: ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.)
 ```
 
+### MySQL: hand it to pt-online-schema-change
+
+Plenty of MySQL shops already have a tool for the change `Require` refuses: `pt-online-schema-change` builds a shadow
+copy of the table, keeps it in step with triggers while it fills, and swaps it in. The two work as a pair. Widen
+`Amount` in the next release, another type change MySQL can't make in place:
+
+<!-- walk[mysql]: python -I "$WALK_TOOLS/jedit.py" "mysql/change/Templates/Main/Tables/Orders.json" set 'Columns[Name=`Amount`].DataType' '"DECIMAL(12,2)"' -->
+```json
+{ "Name": "`Amount`", "DataType": "DECIMAL(12,2)", "Nullable": false }
+```
+
+`Require` refuses it by name, and the refusal carries the exact `ALTER` (a `--WhatIf` prints it too):
+
+```bash
+# from course6-module-07/mysql
+schemaquench --ConfigFile:quench.settings.require.json        # exit 2
+```
+
+```
+      OnlineApply is Require, and this cannot run online: ALTER TABLE `online_m7`.`Orders` MODIFY COLUMN `Amount` DECIMAL(12,2) NOT NULL (ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.)
+```
+
+Hand that clause to pt-osc. [`ptosc.sh`](ptosc.sh) runs it from the Percona Toolkit image on the sandbox's network
+(the first run pulls the image):
+
+```bash
+# from course6-module-07
+./ptosc.sh 'MODIFY COLUMN `Amount` DECIMAL(12,2) NOT NULL'
+```
+
+```
+Successfully altered `online_m7`.`Orders`.
+```
+
+Now deploy the same release under `Require` again:
+
+```bash
+# from course6-module-07/mysql
+schemaquench --ConfigFile:quench.settings.require.json        # exit 0
+```
+
+SchemaQuench reads the table pt-osc swapped in, finds `Amount` already matches the declaration, and has nothing left to
+change on it. Everything MySQL can do online goes out with the deploy; the change it can't is refused by name, goes to
+pt-osc, and the next deploy finds it done.
+
 ### MariaDB: the same change, online
 
 <!-- walk[mariadb]: python -I "$WALK_TOOLS/jedit.py" "mariadb/change/Templates/Main/Tables/Orders.json" set 'Columns[Name=`CustomerId`].DataType' '"BIGINT"' -->
