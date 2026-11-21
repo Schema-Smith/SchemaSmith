@@ -105,3 +105,11 @@ Nothing beats working with real data. The repository includes demo products you 
 - **Sakila** — the DVD rental store schema
 
 All four demos are deployed on all four platforms (SQL Server, PostgreSQL, MySQL, and MariaDB) by the per-platform `docker-compose.yml` files under `Demos/`. Each one was extracted and deployed end-to-end with SchemaSmith tools.
+
+Beyond the sample databases, the repository carries demos built to show one thing each:
+
+- **Conditional deployment** — five demos of `ShouldApplyExpression` on real engines: gating a column on the server version (PostgreSQL, MySQL, MariaDB), a whole folder on the database compatibility level (SQL Server), and an index on a rollout table (SQL Server). [`Demos/Conditional`](../../Demos/Conditional/README.md)
+- **Logins, users and grants** — principals kept in the package as scripts that run on every deploy and put back a grant someone removed, on all four engines. [`Demos/Principals`](../../Demos/Principals/README.md)
+- **Schema per tenant** — one template fanned out across tenant schemas in a single database (SQL Server and PostgreSQL). [`Demos/SqlServer/TenantCRM`](../../Demos/SqlServer/TenantCRM/README.md), [`Demos/PostgreSQL/TenantCRM`](../../Demos/PostgreSQL/TenantCRM/README.md)
+- **Alongside an online schema-change tool** — SchemaQuench declares a change, `pt-online-schema-change` applies it to a large MySQL table, and the next deploy finds nothing to do. [`Demos/MySQL-PtOsc-Coexistence`](../../Demos/MySQL-PtOsc-Coexistence/README.md)
+- **Hands-on labs** — a throwaway four-engine sandbox and a lab folder for each course module, from a first deployment to fleets, least privilege and recovery. [`Demos/Learn`](../../Demos/Learn/README.md)

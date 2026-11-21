@@ -654,6 +654,8 @@ This is the one copy of the slot order in the guide; [Core Concepts](03-core-con
 
 An index rebuilt or a column changed on a large table can hold a lock for the whole operation. `OnlineApply` (an environment setting, with a per-table override in the table's JSON) asks SchemaQuench to use the engine's online form where one exists, so readers and writers keep going while the change lands. What each engine can do online, what falls back to an offline change, and the `OnlineApplyMaxDuration` companion are in [OnlineApply](../reference/configuration.md#onlineapply).
 
+**Alongside online tools.** Some changes the engine cannot make without blocking, and many MySQL teams already hand those to `pt-online-schema-change`. The two work together because SchemaSmith compares state, not history: it does not care which tool made a change, only whether the table matches the package. Declare the change in the table's JSON, run SchemaQuench under `--WhatIf` to see the `ALTER TABLE` it would run, give that clause to the online tool, and deploy again -- SchemaQuench finds the table already matching and has nothing to alter. The package stays the record of what the table should be; the online tool is how one heavy change got there. `Demos/MySQL-PtOsc-Coexistence` walks it through on a table of 2.5 million rows.
+
 ## Multiple products in one database
 
 Two products can share a database as long as each owns its own tables: SchemaSmith records which product a table belongs to, adopts unowned tables on first deploy, and refuses to alter or drop a table another product owns. The drop settings -- `DropTablesRemovedFromProduct`, `DropUnknownIndexes` and the rest -- are scoped by that ownership. See [Table ownership](../reference/schemaquench.md#table-ownership).
