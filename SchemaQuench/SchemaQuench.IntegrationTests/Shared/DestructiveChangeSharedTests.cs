@@ -5,6 +5,7 @@ using System.Linq;
 using Microsoft.Extensions.Configuration;
 using NUnit.Framework;
 using Schema.Configuration;
+using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
 
@@ -63,6 +64,29 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
         var settings = new Dictionary<string, string> { ["Target:DestructiveChangePolicy"] = policy };
         if (accept != null) settings["Target:AcceptDestructive"] = accept;
         return settings;
+    }
+
+    // An in-process caller of the combined TableQuench could not apply the policy: the procedure took no policy and left
+    // ModifiedTableQuench at its 'allow' default. Passing nothing must still behave as before.
+    [Test]
+    public void TheCombinedTableQuench_AppliesThePolicyItIsGiven_AndAllowsWhenGivenNone()
+    {
+        if (Platform.GetBasePlatform() == Schema.Domain.Platform.MySQL)
+            Assert.Ignore("MySQL and MariaDB read the policy from the @schemasmith_destructive_policy session variable, not a parameter.");
+        var json = TableJson(Kept, "a").Replace("'", "''");
+        string Call(string policy) => Platform == Schema.Domain.Platform.SqlServer
+            ? $"EXEC SchemaSmith.TableQuench @ProductName = N'{ProductName}', @TableDefinitions = N'{json}'{(policy == null ? "" : $", @DestructiveChangePolicy = '{policy}'")}"
+            : $"CALL \"SchemaSmith\".\"TableQuench\"(p_ProductName := '{ProductName}', p_TableDefinitions := '{json}'{(policy == null ? "" : $", p_DestructiveChangePolicy := '{policy}'")})";
+
+        var refused = Assert.Catch(() => Exec(Call("fail")));
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused?.Message, Does.Contain("Destructive change refused").And.Contain(".b"));
+            Assert.That(ColumnExists(Kept, "b"), Is.True, "the refused column is still there");
+        });
+
+        Exec(Call(null));
+        Assert.That(ColumnExists(Kept, "b"), Is.False, "with no policy given the procedure allows the drop, as before");
     }
 
     [Test]
