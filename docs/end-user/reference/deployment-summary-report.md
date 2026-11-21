@@ -393,20 +393,6 @@ Where the counts are the summary, `details[]` is the itemized list — one row p
 
 **objectName spelling.** A table, column, index, key or other object is named as a package names it, in every section of the summary and of the drift report: every part bracketed on SQL Server (`[sales].[Orders].[IX_Region]`), no part quoted on PostgreSQL (`sales.orders.ix_region`), and no part quoted and no database on MySQL and MariaDB (`Orders.IX_Region`), since the row's `database` names it. A column's unnamed check or default constraint is named after its column, with ` (check)` or ` (default)` after the name (`[sales].[Orders].[Qty] (check)`), and a temporal table's retention change after its table, with ` (retention)`. An object script is named by its file. The one exception is a destructive change, which is named as `AcceptDestructive` takes it (the database first on MySQL and MariaDB).
 
-`details[]` also carries object types that have no dedicated count bucket. The verified-change audit records more kinds of object than the count fields cover, and those surface here rather than being dropped:
-
-- **`statistic`** — a statistics object created (SQL Server and PostgreSQL).
-- **`xmlIndex`** — an XML index created (SQL Server).
-- **`fullTextIndex`** — a full-text index created or dropped (SQL Server, MySQL, MariaDB).
-- **`constraint`** — includes exclude constraints (PostgreSQL), which land in the generic constraint type.
-- **`dataDelivery`** — a table's `DataDelivery` that ran (`delivered`), or under `WhatIf` would run (`wouldDeliver`). The name is the table's, with ` [variant]` when the delivery names one.
-- **`database`** and **`schema`** — a database or schema created because its `TemplateTargets` entry or template sets `CreateIfMissing` (`created`, or `wouldCreate` under `WhatIf`).
-- **`sequence`** — a sequence created or modified (PostgreSQL and MariaDB).
-- **`period`** — a MariaDB application-time period added to an existing table (`created`) or dropped by `DropPeriodsRemovedFromProduct` (`dropped`), named `table.period`; `wouldCreate` / `wouldDrop` under `WhatIf`.
-- **`ServerSetting`** and **`DatabaseSetting`** — a declared [server or database setting](schema-packages.md#server-and-database-settings) that differed, named `Kind Name` (such as `Option RECOVERY`): `changed`, `pendingRestart` (set, waiting for a restart), `drift` (reported, not fixed), `fixFailed`, `unfixable`, or `wouldChange` under `WhatIf`. A matching setting has no row. The `settingOutcomes` block counts them per scope.
-- **`domain type`**, **`domain constraint`**, **`enum type`** and **`enum value`** — PostgreSQL domains and enum types. An enum value the package no longer declares, or a changed value order, is recorded as `wouldDrop` / `wouldModify` even on a real run, because PostgreSQL cannot apply it without recreating the type.
-- **`changeDataCapture`**, **`changeTracking`** and **`temporal`** — SQL Server CDC, change tracking and system versioning on a table: `created` when turned on, `dropped` when turned off, `modified` for a CDC capture-instance rotation or a change-tracking reset. Disabling CDC on a table with two capture instances records one row for each.
-
 `details[]` also carries object types that have no dedicated count bucket. The verified-change audit records more kinds of object than the count fields cover, and those surface here rather than being dropped. The five counted types (`table`, `column`, `index`, `constraint`, `foreignKey`) appear on every engine; the rest are listed here with the engines that write them.
 
 **On every engine**
