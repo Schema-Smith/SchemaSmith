@@ -651,9 +651,12 @@ not create it. Name it with `"DriftHelperDatabase"` in the `Target` section or `
 Tier 1 needs the rights of a deploy, since the kindle runs before it is rolled back. Tier 2 needs read access to the
 target and ownership of the helper database.
 
-**Locks.** A tier-1 kindle holds its locks until the rollback, so tier-1 targets of one database run one at a time and
-`Target:LockTimeoutSeconds` defaults to `10` for the check: a blocked statement fails the target rather than waiting.
-Targets sharing a helper database take turns too.
+**Locks.** A tier-1 check kindles inside the transaction it rolls back, so it holds SchemaSmith's own helpers and
+tracking tables until then, and tier-1 targets of one database run one at a time. What it can wait on is those same
+objects held by another session: a deploy, or another check, on that database. A row lock on one of your tables does
+not hold it up, since the check reads your tables and changes none of them. With `Target:LockTimeoutSeconds` unset, a
+tier-1 check waits at most `10` seconds an attempt, and after `Target:ContentionRetryAttempts` attempts fails that
+target with exit code `2` rather than hanging. Targets sharing a helper database take turns too.
 
 ### Reading the result
 
@@ -1617,10 +1620,9 @@ A pipeline reads one number from SchemaQuench, so each code means one kind of ou
 |------|---------|
 | 0 | Successful quench, or a passing `--TestConnection`, `--PreviewTargets` or `--Validate` (warnings alone from `--Validate` still exit `0`). All databases quenched, logs backed up. Also a run with no arguments on an install nobody has configured, which prints what to fill in and runs nothing. |
 | 1 | Finished, but not everything the package declares is in place: a feature the target lacks was downgraded under `UnsupportedFeaturePolicy: warn`, and the deployment summary lists each one (`--ExitZeroOnDowngrade`, or the setting, makes that `0`). With `--ExitNonZeroOnWarning` (or the setting), also any run that would have exited `0` but logged a warning; the log then says so and lists them. |
-| 2 | Failed for a reason you can fix. A command-line argument was not recognized (nothing runs); a required setting is missing (the product has no `Platform`); the package could not be loaded; a validation script, product script or version check failed, a target was refused or a `TemplateTargets` rule was broken; one or more database quenches failed, in continue mode or not; the connection to the target was lost mid-deploy; a `--TestConnection` / `--PreviewTargets` pre-flight found a connection error, version violation or required-template target miss; or a `--Validate` pass found an Error-severity finding. |
+| 2 | Failed for a reason you can fix. A command-line argument was not recognized (nothing runs); a required setting is missing (the product has no `Platform`); the package could not be loaded; a validation script, product script or version check failed, a target was refused or a `TemplateTargets` rule was broken; one or more database quenches failed, in continue mode or not; the connection to the target was lost mid-deploy; another deploy of the same product held the target ([Overlapping Deploys](#overlapping-deploys)); a `--TestConnection` / `--PreviewTargets` pre-flight found a connection error, version violation or required-template target miss; or a `--Validate` pass found an Error-severity finding. |
 | 3 | Unhandled exception -- a defect in the tool. The exception is in both logs; please report it with them. |
 | 4 | Unable to back up log files. The quench itself finished successfully; check permissions and disk space in the log directory. A run that did not succeed keeps its own code when its logs cannot be archived. |
-
 | 5 | `--Drift` only: a deploy would change at least one target. A target that failed or could not be checked exits `2` instead. See [Drift Checks](#drift-checks). |
 
 ---
