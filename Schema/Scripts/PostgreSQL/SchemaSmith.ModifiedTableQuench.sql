@@ -6,7 +6,11 @@
 -- value). Placement differs by engine: SQL Server also removes here; MySQL/MariaDB remove in
 -- MissingIndexesAndConstraintsQuench instead. Do not infer capability from a missing parameter.
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."ModifiedTableQuench"
-  (p_WhatIf BOOLEAN = FALSE,
+  -- H3: allow, warn or fail (see DestructiveChangeGate). Required, and first because a parameter without a default must
+  -- come before those with one: an older release's kindle leaves its own version beside this one, and a call shaped for
+  -- that version must not match this one too, or it fails as "not unique".
+  (p_DestructiveChangePolicy TEXT,
+   p_WhatIf BOOLEAN = FALSE,
    p_DropUnknownIndexes BOOLEAN = FALSE,
    p_DropTablesRemovedFromProduct BOOLEAN = TRUE,
    p_DropColumnsRemovedFromProduct BOOLEAN = TRUE,
@@ -28,9 +32,7 @@ CREATE OR REPLACE PROCEDURE "SchemaSmith"."ModifiedTableQuench"
    -- OnlineApply (OFF, PREFER, REQUIRE), a table's own value over it: an index dropped because the package no longer
    -- declares it goes CONCURRENTLY after this procedure (DeferOnlineWork), and REQUIRE refuses a build that cannot.
    p_OnlineApply TEXT = 'OFF',
-   -- H3: allow, warn or fail, and the changes named as intended (see DestructiveChangeGate). The default keeps a direct
-   -- caller on what a deploy always did.
-   p_DestructiveChangePolicy TEXT = 'allow',
+   -- The changes named as intended under the policy (see DestructiveChangeGate).
    p_AcceptDestructive TEXT = NULL,
    -- The tables the product's other templates declare in this database, a JSON array of { "s": schema, "n": table } (#753).
    p_TablesDeclaredElsewhere TEXT = '[]')
