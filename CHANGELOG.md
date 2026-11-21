@@ -52,6 +52,7 @@ Releases are now numbered by date: the year and month of the release, then a cou
 
 ### Fixed
 
+- **PostgreSQL: a table's `PersistenceType` takes `Logged` or `Unlogged`, and `--Validate` refuses anything else.** The reference offered `TEMPORARY`, which PostgreSQL refuses for a table in a schema and has no `ALTER TABLE` form for, so it passed `--Validate` and failed at deploy.
 - **`KindleTheForge: false` on a database that was never kindled says so — #777.** It stopped on the engine's own error (`Invalid object name 'SchemaSmith.ChangeAudit'`, `schema "SchemaSmith" does not exist`, a missing `SchemaSmith_ParseTableJson`). It now stops with exit code `2` and `KindleTheForge is false, but <database> has never been kindled`, saying to deploy once with it on.
 - **DataTongs: the shipped `DataTongs.settings.json` keeps content files and tokenized scripts on — #776.** It set `ShouldCast:OutputContentFiles` and `ShouldCast:TokenizeScripts` to `false`, the opposite of their documented defaults, so a first run wrote inline-data scripts and no `.tabledata` files; two of its comments also described the settings wrongly.
 - **DataTongs: `--ConfigureDataDelivery` finds a table file in a subfolder or under another name — #775.** It looked only at the top level of `Tables/` for `<table>.json` or `<schema>.<table>.json`, though the deploy reads every table file under `Tables/` and knows a table by the name it declares. It now searches the subfolders too, by file name and then by the declared `Name` and `Schema`.

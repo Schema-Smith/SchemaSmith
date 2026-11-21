@@ -623,7 +623,9 @@
       "type": "string"
     },
     "PersistenceType": {
-      "type": "string"
+      "type": "string",
+      "pattern": "^(?:[Ll][Oo][Gg][Gg][Ee][Dd]|[Uu][Nn][Ll][Oo][Gg][Gg][Ee][Dd])$",
+      "description": "Unlogged for a table that skips the write-ahead log, or Logged. Left out, persistence is not managed."
     },
     "UpdateFillFactor": {
       "type": "boolean"

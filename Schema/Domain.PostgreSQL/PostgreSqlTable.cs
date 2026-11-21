@@ -76,6 +76,8 @@ namespace Schema.Domain.PostgreSQL
         [JsonProperty(Order = 107)]
         public string AccessMethod { get; set; }
 
+        // A table in a schema cannot be temporary, and PostgreSQL has no ALTER TABLE ... SET TEMPORARY.
+        [SchemaProperty(Pattern = "Logged|Unlogged", PatternIgnoreCase = true, Description = "Unlogged for a table that skips the write-ahead log, or Logged. Left out, persistence is not managed.")]
         [JsonProperty(Order = 108)]
         public string PersistenceType { get; set; }
 
