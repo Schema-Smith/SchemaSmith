@@ -8,6 +8,8 @@ For full release details and download links, see [GitHub Releases](https://githu
 
 Releases are now numbered by date: the year and month of the release, then a count of releases within that month (`2026.12.0`, then `2026.12.1`). A breaking change is still listed under **Breaking Changes** in the release that makes it.
 
+**After upgrading, regenerate your packages' schemas.** This release adds package properties, so the `.json-schemas` a package commits are stale and `--Validate` fails with `SS-STALE-001` until you run SchemaTongs `--WriteSchemasOnly` against the package and commit what it writes.
+
 ### Breaking Changes
 
 - **SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy — #635.** The template's connections report SQL Server errors as messages so they appear in order with a procedure's progress, and on those connections an error did not stop the statement that raised it: a folder `ShouldApplyExpression` that failed (a divide by zero, a missing object) read as false, so the folder was skipped and the run exited 0, and a failed `CREATE SCHEMA` was reported as created. Each such statement now fails the template with the server's error (exit 2). **To migrate:** a gate that relied on erroring to skip its folder now fails the run; make the expression return false instead, for example by testing `OBJECT_ID(...) IS NOT NULL` before reading the object.
