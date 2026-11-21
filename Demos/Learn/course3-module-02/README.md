@@ -52,7 +52,7 @@ Environment-variable mapping follows the standard convention: prefix `SmithySett
 
   It creates the twelve `ordersservice_{dev,staging,prod}` databases and reports `PASS` for each.
 - The CLI is on your PATH (`schemaquench --version` reports `SchemaQuench - Version: 2.7.0.0` or later; "Logs a
-  machine can read" needs **2026.12.0**).
+  machine can read" and "What the exit code tells the pipeline" need **2026.12.0**).
 
 ## Run the pipeline
 
@@ -166,6 +166,104 @@ That's PostgreSQL; your timestamps and `runId` will differ. `level` is what an a
 value as `run.id` in `logs/SchemaQuench - Summary.json`, so a log search and the summary point at the same run. In a
 real pipeline you'd set `"LogFormat": "json"` once in the settings file. The default, `text`, is what every other step
 here prints.
+
+## What the exit code tells the pipeline
+
+The pipeline doesn't read the log to decide what happens next. It reads one number. Each code means one kind of
+outcome (this needs **2026.12.0**; until that release is out, these steps run only on a CLI built from `main`):
+
+| Code | Meaning | What the pipeline does |
+| --- | --- | --- |
+| `0` | Done. Everything the package declares is in place. | Carry on. |
+| `1` | Done, but not everything asked for: a feature the target lacks was downgraded, or a warning was logged and `ExitNonZeroOnWarning` is on. | Your call: pass, or stop and read the summary. |
+| `2` | Failed for a reason you can fix: a bad argument, a failed check, a failed target. | Stop. The log says what to fix. |
+| `3` | A defect in the tool. | Stop, and report it with the logs. |
+| `4` | The deploy finished, but its logs couldn't be backed up. | Check permissions and disk space in the log directory. |
+| `5` | `--Drift` only: a deploy would change at least one target. | Stop: someone changed the database by hand. |
+
+Each step below runs against `ordersservice_prod`, which the pipeline left matching the solution package.
+
+**A warning.** `MaxThreads` takes 1 to 20. Give it 0 and the deploy warns, uses 10, and still exits `0`:
+
+```bash
+# from course3-module-02/solution/<engine>
+SmithySettings_SchemaPackagePath=./Package \
+SmithySettings_ScriptTokens__TargetDb=ordersservice_prod \
+  schemaquench --ConfigFile:./base.settings.json --MaxThreads:0
+# exit 0
+```
+
+```
+WARNING: MaxThreads '0' is not a whole number from 1 to 20; using 10.
+```
+
+A pipeline that wants a warning to stop it adds `--ExitNonZeroOnWarning` (or `"ExitNonZeroOnWarning": true` in the
+settings), and the same run exits `1`:
+
+```bash
+# from course3-module-02/solution/<engine>
+SmithySettings_SchemaPackagePath=./Package \
+SmithySettings_ScriptTokens__TargetDb=ordersservice_prod \
+  schemaquench --ConfigFile:./base.settings.json --MaxThreads:0 --ExitNonZeroOnWarning        # exit 1
+```
+
+```
+Exit code 1: 1 warning(s) and ExitNonZeroOnWarning is on.
+```
+
+`--ExitNonZeroOnWarning:false` turns it back off for one run, even when the settings file turns it on:
+
+```bash
+# from course3-module-02/solution/<engine>
+SmithySettings_SchemaPackagePath=./Package \
+SmithySettings_ScriptTokens__TargetDb=ordersservice_prod \
+  schemaquench --ConfigFile:./base.settings.json --MaxThreads:0 --ExitNonZeroOnWarning:false
+# exit 0
+```
+
+**A typo.** An argument SchemaQuench doesn't recognize stops the run before it connects to anything:
+
+```bash
+# from course3-module-02/solution/<engine>
+SmithySettings_SchemaPackagePath=./Package \
+SmithySettings_ScriptTokens__TargetDb=ordersservice_prod \
+  schemaquench --ConfigFile:./base.settings.json --WhatIff        # exit 2
+```
+
+```
+FAILED: Not recognized: --WhatIff. Nothing was run. Check the spelling (--help lists the switches); a switch value attaches with ':' or '=', never a space - e.g. --LogPath:./logs
+```
+
+**Drift.** Drop the index on prod by hand, the way a hotfix at 2 a.m. would:
+
+```bash
+# from course3-module-02
+../lab-sql.sh sqlserver ordersservice_prod "DROP INDEX IX_Customer_Email ON dbo.Customer"
+../lab-sql.sh postgres ordersservice_prod "DROP INDEX public.ix_customer_email"
+../lab-sql.sh mysql ordersservice_prod "DROP INDEX IX_Customer_Email ON Customer"
+../lab-sql.sh mariadb ordersservice_prod "DROP INDEX IX_Customer_Email ON Customer"
+```
+
+A drift check asks whether a deploy would change anything, and changes nothing itself:
+
+```bash
+# from course3-module-02/solution/<engine>
+SmithySettings_SchemaPackagePath=./Package \
+SmithySettings_ScriptTokens__TargetDb=ordersservice_prod \
+SmithySettings_KindleTheForge=false \
+  schemaquench --ConfigFile:./base.settings.json --Drift        # exit 5
+```
+
+Exit `5`: the database no longer matches the package. (A target the check couldn't read exits `2` instead, so
+"drifted" and "couldn't look" never share a code.) Deploy once more and the index is back:
+
+```bash
+# from course3-module-02/solution/<engine>
+SmithySettings_SchemaPackagePath=./Package \
+SmithySettings_ScriptTokens__TargetDb=ordersservice_prod \
+  schemaquench --ConfigFile:./base.settings.json
+# exit 0
+```
 
 ## The principle
 
