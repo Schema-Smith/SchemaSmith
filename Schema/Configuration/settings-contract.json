@@ -207,6 +207,7 @@
   ],
   "arrayKeys": [
     "Tables",
+    "Target:AcceptDestructive",
     "Target:Databases",
     "Target:Schemas",
     "Target:SecondaryServers",
