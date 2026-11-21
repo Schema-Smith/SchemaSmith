@@ -28,7 +28,9 @@ public static class FailureReportWriter
         {
             sb.AppendLine($"─── FAILED  [{record.Phase}]  {record.ScopeKey} ───");
             sb.AppendLine($"Error: {record.Error}");
-            sb.AppendLine($"Debug SQL: {record.ArtifactPath ?? (DebugSql.Enabled ? "n/a" : "rerun with --WriteDebugSql to write it")}");
+            // A deploy refused for another deploy's lock ran no SQL, so there is nothing to write.
+            if (record.Kind != "deployLocked")
+                sb.AppendLine($"Debug SQL: {record.ArtifactPath ?? (DebugSql.Enabled ? "n/a" : "rerun with --WriteDebugSql to write it")}");
             // The Debug SQL line already says how to get the file; the log's own copy of that hint is left out of the context.
             var context = record.ContextTail.Where(line => !line.Contains(DebugSql.HowToGetItLead, StringComparison.Ordinal)).ToList();
             if (context.Count == 0)

@@ -667,7 +667,7 @@ public partial class DatabaseQuench
                 if (!_whatIfOnly)
                 {
                     if (!DeployLock.TryAcquire(mainCommand, _product.Platform, DeployLockKey))
-                        throw new RunFailedException(DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(mainCommand)));
+                        throw new DeployLockedException(DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(mainCommand)));
                     deployLockHeld = true;
                 }
 
@@ -871,6 +871,15 @@ public partial class DatabaseQuench
                 _errorLog.Error($"Lost connection during {phase ?? "deployment"}", e);
                 SafeProgressLogError(lost);
                 LastFailure = FailureCtx.ToRecord(lost, null);
+                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                return;
+            }
+
+            if (e is DeployLockedException locked)
+            {
+                _errorLog.Error($"{LogPrefix} {locked.Message}");
+                SafeProgressLogError(locked.Message);
+                LastFailure = FailureCtx.ToRecord(locked.Message, null, "deployLocked");
                 SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
                 return;
             }

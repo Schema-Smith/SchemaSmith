@@ -2214,8 +2214,8 @@ public class SchemaTongsTests
             RegisterConnectionFactory(Platform.SqlServer);
             try
             {
-                try { new SchemaTongs(Platform.SqlServer).PreFlightSourceVersion(); }
-                catch (Exception) { /* the mocked server answers no version query; only the connection string matters here */ }
+                // The mocked server answers no version query, so the pre-flight stops; only the connection string matters here.
+                Assert.Catch(() => new SchemaTongs(Platform.SqlServer).PreFlightSourceVersion());
                 _connectionFactory.Received().GetDbConnection(Arg.Is<string>(s => s.Contains("Initial Catalog=testdb")));
             }
             finally

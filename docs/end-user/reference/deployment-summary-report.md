@@ -282,7 +282,7 @@ Empty on a clean run. Each entry mirrors the failure triage roll-up exactly — 
 | `error` | The engine's error text for the failure. |
 | `contextTail[]` | The captured tail of log lines leading up to the failure. |
 | `artifactPath` | Path to the resolved-SQL artifact for the failed scope, when one was written. |
-| `kind` | `lockTimeout` (it gave up waiting for another session's lock), `commandTimeout` (a command ran past `Target:CommandTimeoutSeconds`) or `other`. A timeout's `error` names the setting, the step and the attempts. Schema version 1.3 added it. |
+| `kind` | `lockTimeout` (it gave up waiting for another session's lock), `commandTimeout` (a command ran past `Target:CommandTimeoutSeconds`), `deployLocked` (another deploy of the same product held the target; see [Overlapping Deploys](schemaquench.md#overlapping-deploys)) or `other`. A timeout's `error` names the setting, the step and the attempts. Schema version 1.3 added it. |
 
 ### `lockWaits[]`
 

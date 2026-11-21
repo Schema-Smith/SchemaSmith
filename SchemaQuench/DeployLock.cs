@@ -52,10 +52,12 @@ internal static class DeployLock
         command.ExecuteNonQuery();
     }
 
+    // The product's Before scripts run per server ahead of every database, by design on every deploy, so by the time a database's
+    // lock is refused they may have run; the message says what this deploy did not change, and no more.
     internal static string RefusalMessage(string database, string product, string template, string schema, string holder) =>
         $"Another deploy of product '{product}' (template '{template}'{(string.IsNullOrEmpty(schema) ? "" : $", schema '{schema}'")}) is running " +
-        $"against {database}{(holder == null ? "" : $": {holder}")}. Nothing was changed. Two deploys of one product to one database " +
-        "at once can run its migration scripts twice and let an older release undo a newer one, so run one at a time.";
+        $"against {database}{(holder == null ? "" : $": {holder}")}. This deploy changed nothing in {database}. Two deploys of one product " +
+        "to one database at once can run its migration scripts twice and let an older release undo a newer one, so run one at a time.";
 
     // sp_getapplock takes a resource of up to 255 characters; a hash keeps any key inside it.
     private static string SqlServerResource(string key) => "SchemaSmith_Deploy:" + Hash(key);
@@ -67,3 +69,6 @@ internal static class DeployLock
     // Hex only, so the key needs no escaping in any engine's string literal.
     private static string Hash(string key) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..32];
 }
+
+/// <summary>A deploy refused because another deploy of the same product holds the target; there is no SQL to debug.</summary>
+internal sealed class DeployLockedException(string message) : Schema.Utility.RunFailedException(message);

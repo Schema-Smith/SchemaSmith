@@ -30,7 +30,9 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
             var preview = Deploy(whatIf: true);
             Assert.Multiple(() =>
             {
-                Assert.That(refused.Failure?.Error, Does.Contain($"Another deploy of product '{ProductName}'").And.Contain("Nothing was changed"));
+                Assert.That(refused.Failure?.Error, Does.Contain($"Another deploy of product '{ProductName}'").And.Contain($"This deploy changed nothing in {MainDb}"));
+                Assert.That(refused.Failure?.Kind, Is.EqualTo("deployLocked"));
+                Assert.That(refused.Log, Has.None.Contains("--WriteDebugSql"), "a lock refusal ran no SQL, so there is none to debug");
                 Assert.That(refused.Log, Has.None.Contains("001_seed.sql"), "no migration script ran");
                 Assert.That(preview.Failure, Is.Null, "a preview changes nothing and takes no lock");
             });
