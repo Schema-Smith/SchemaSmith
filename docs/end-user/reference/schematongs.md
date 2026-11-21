@@ -642,7 +642,7 @@ A policy script compares the live policy with the extracted one when it runs. It
 The first extraction is where your schema package is born. When SchemaTongs runs against a path that doesn't yet contain a schema package, it creates the full structure:
 
 1. Creates the product directory at `Product:Path`.
-2. Generates `Product.json` with the configured product name and the `Platform` from `Source:Platform`.
+2. Generates `Product.json` with the configured product name, the `Platform` from `Source:Platform`, and a `<TemplateName>Db` script token holding the source database's name. It writes no `ValidationScript`, so the package deploys to any server of that platform; add one when deployments should check they reached the right server (see [ValidationScript](schema-packages.md)).
 3. Creates the template directory under `Templates/<TemplateName>/`.
 4. Generates `Template.json` with a `DatabaseIdentificationScript` targeting the source database.
 5. Creates all standard script folders for the active platform (see [Default Folders](schema-packages.md#default-folders)).

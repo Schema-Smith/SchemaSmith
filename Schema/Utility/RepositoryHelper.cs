@@ -69,8 +69,7 @@ public static class RepositoryHelper
         var product = new Product
         {
             Name = productName,
-            Platform = platform,
-            ValidationScript = GetValidationScript(templateName, platform)
+            Platform = platform
         };
 
         if (file.Exists(productFile))
@@ -769,14 +768,6 @@ public static class RepositoryHelper
         return opening.Replace(json,
             $"{match.Groups[1].Value}{newline}{indent}\"$schema\": {encoded},{newline}{indent}", 1);
     }
-
-    internal static string GetValidationScript(string templateName, Platform platform) => platform.GetBasePlatform() switch
-    {
-        Platform.SqlServer => $"SELECT CAST(CASE WHEN EXISTS(SELECT * FROM master.sys.databases WHERE [Name] = '{{{{{templateName}Db}}}}') THEN 1 ELSE 0 END AS BIT)",
-        Platform.PostgreSQL => $"SELECT EXISTS(SELECT * FROM pg_database WHERE datname = '{{{{{templateName}Db}}}}')",
-        Platform.MySQL => $"SELECT EXISTS(SELECT * FROM information_schema.schemata WHERE SCHEMA_NAME = '{{{{{templateName}Db}}}}')",
-        _ => throw new ArgumentOutOfRangeException(nameof(platform), platform, $"Unsupported platform: {platform}")
-    };
 
     internal static string GetDatabaseIdentificationScript(string templateName, Platform platform) => platform.GetBasePlatform() switch
     {

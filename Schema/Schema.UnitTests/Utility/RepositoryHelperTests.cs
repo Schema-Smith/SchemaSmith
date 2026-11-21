@@ -133,28 +133,28 @@ public class RepositoryHelperTests
         Assert.That(names, Has.None.Contain("indexedviews"));
     }
 
-    [Test]
-    public void GetValidationScript_SqlServer_ContainsMasterSysDatabases()
+    // An extracted package used to carry a ValidationScript that looked for the source database, so it deployed only to a
+    // server that already had that database: "Invalid server for this product" anywhere else, TemplateTargets or not.
+    [TestCase(Platform.SqlServer)]
+    [TestCase(Platform.PostgreSQL)]
+    [TestCase(Platform.MySQL)]
+    [TestCase(Platform.MariaDb)]
+    public void UpdateOrInitRepository_ANewPackage_HasNoValidationScript_SoItDeploysToAServerWithoutTheSourceDatabase(Platform platform)
     {
-        var script = RepositoryHelper.GetValidationScript("MyTemplate", Platform.SqlServer);
-        Assert.That(script, Does.Contain("master.sys.databases"));
-        Assert.That(script, Does.Contain("{{MyTemplateDb}}"));
-    }
+        var written = "";
+        _file.When(f => f.WriteAllText(FakeProductFile, Arg.Any<string>())).Do(ci => written = ci.ArgAt<string>(1));
 
-    [Test]
-    public void GetValidationScript_PostgreSQL_ContainsPgDatabase()
-    {
-        var script = RepositoryHelper.GetValidationScript("MyTemplate", Platform.PostgreSQL);
-        Assert.That(script, Does.Contain("pg_database"));
-        Assert.That(script, Does.Contain("{{MyTemplateDb}}"));
-    }
+        RepositoryHelper.UpdateOrInitRepository(FakeProductPath, productName: "Shop", templateName: "Main", dbName: "shop_dev",
+            platform: platform);
 
-    [Test]
-    public void GetValidationScript_MySQL_ContainsInformationSchema()
-    {
-        var script = RepositoryHelper.GetValidationScript("MyTemplate", Platform.MySQL);
-        Assert.That(script, Does.Contain("information_schema"));
-        Assert.That(script, Does.Contain("{{MyTemplateDb}}"));
+        Assert.That(written, Is.Not.Empty, "the new package's Product.json was written");
+        var json = Newtonsoft.Json.Linq.JObject.Parse(written);
+        Assert.Multiple(() =>
+        {
+            Assert.That((string)json["ValidationScript"], Is.Null, "an extracted package writes no ValidationScript");
+            Assert.That(json["TemplateOrder"]!.ToObject<string[]>(), Is.EqualTo(new[] { "Main" }));
+            Assert.That((string)json["ScriptTokens"]!["MainDb"], Is.EqualTo("shop_dev"));
+        });
     }
 
     [Test]
