@@ -239,7 +239,7 @@ public class DataDeliveryProcessor : IDataDelivery
         // green deploy. But a single genuine failure can leave the shared connection unusable, making
         // *later* tables report that downstream symptom instead of their own root cause. Capturing the
         // first reason here lets the permanent-failure pass below report the real root, not the cascade.
-        var firstFailureReason = new Dictionary<string, string>(StringComparer.InvariantCultureIgnoreCase);
+        var firstFailureReason = new Dictionary<string, Exception>(StringComparer.InvariantCultureIgnoreCase);
         var lastCount = -1;
 
         while (tablesToDeliver.Count > 0 && tablesToDeliver.Count != lastCount)
@@ -265,7 +265,7 @@ public class DataDeliveryProcessor : IDataDelivery
                 {
                     var failedKey = DataDeliveryHelper.GetTableKey(table, context.Platform);
                     if (!firstFailureReason.ContainsKey(failedKey))
-                        firstFailureReason[failedKey] = ex.Message;
+                        firstFailureReason[failedKey] = ex;
                     remaining.Add(table);
                 }
             }
@@ -280,6 +280,7 @@ public class DataDeliveryProcessor : IDataDelivery
         // aggregate at the very end, after every deliverable table has been attempted ("deliver what
         // you can, then fail").
         var permanentFailures = new List<string>();
+        Exception firstRoot = null;
 
         foreach (var table in tablesToDeliver)
         {
@@ -292,9 +293,10 @@ public class DataDeliveryProcessor : IDataDelivery
                 var failedKey = DataDeliveryHelper.GetTableKey(table, context.Platform);
                 // Prefer the first recorded failure reason: it is the real root, captured before any
                 // connection-poisoning cascade rewrote later attempts into a downstream symptom.
-                var rootReason = firstFailureReason.TryGetValue(failedKey, out var r) ? r : ex.Message;
-                logError($"    Error delivering {failedKey}: {rootReason}");
+                var root = firstFailureReason.TryGetValue(failedKey, out var r) ? r : ex;
+                logError($"    Error delivering {failedKey}: {root.Message}");
                 permanentFailures.Add(failedKey);
+                firstRoot ??= root;
             }
         }
 
@@ -334,6 +336,7 @@ public class DataDeliveryProcessor : IDataDelivery
                         pendingArtifacts[artifactKey] = WithDeliveryTimeZone(context, delivery, mergeScript);
                         logError($"    Error in pass 2 for {tableKey}: {ex.Message}");
                         permanentFailures.Add(tableKey);
+                        firstRoot ??= ex;
                     }
                 }
             }
@@ -341,6 +344,7 @@ public class DataDeliveryProcessor : IDataDelivery
             {
                 logError($"    Error in pass 2 for {DataDeliveryHelper.GetTableKey(table, platform)}: {ex.Message}");
                 permanentFailures.Add(DataDeliveryHelper.GetTableKey(table, platform));
+                firstRoot ??= ex;
             }
         }
 
@@ -354,8 +358,8 @@ public class DataDeliveryProcessor : IDataDelivery
         if (permanentFailures.Count > 0)
         {
             var failed = permanentFailures.Distinct().ToList();
-            throw new InvalidOperationException(
-                $"Data delivery failed for {failed.Count} table(s): {string.Join(", ", failed)}");
+            throw new DataDeliveryFailedException(
+                $"Data delivery failed for {failed.Count} table(s): {string.Join(", ", failed)}", firstRoot);
         }
     }
 

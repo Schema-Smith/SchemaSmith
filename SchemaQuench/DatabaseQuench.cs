@@ -865,11 +865,23 @@ public partial class DatabaseQuench
             {
                 var script = wrapped.Failures[0];
                 var extra = wrapped.Failures.Count > 1 ? $" (+{wrapped.Failures.Count - 1} more)" : "";
-                var reason = $"Unable to quench '{script.LogPath}': {ScriptTimeoutMessage(scriptTimeoutKind)}{extra}";
+                var reason = $"Unable to quench '{script.LogPath}': {UnretriedTimeoutMessage(scriptTimeoutKind, "the script")}{extra}";
                 _errorLog.Error($"{LogPrefix} {reason}", script.Exception);
                 SafeProgressLogError(reason);
                 SafeProgressLogError($"  {script.Error}");
                 LastFailure = FailureCtx.ToRecord(reason, string.IsNullOrWhiteSpace(script.ArtifactPath) ? null : script.ArtifactPath, scriptTimeoutKind);
+                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                return;
+            }
+            // Data delivery is not retried either; its aggregate carries the first failed table's own error.
+            if (FindInChain<Schema.Delivery.DataDeliveryFailedException>(e) is { InnerException: { } deliveryRoot } delivery
+                && TimeoutKind(deliveryRoot) is { } deliveryTimeoutKind)
+            {
+                var reason = $"{delivery.Message}: {UnretriedTimeoutMessage(deliveryTimeoutKind, "data delivery")}";
+                _errorLog.Error($"{LogPrefix} {reason}", deliveryRoot);
+                SafeProgressLogError(reason);
+                SafeProgressLogError($"  {deliveryRoot.Message}");
+                LastFailure = FailureCtx.ToRecord(reason, _dataDeliveryArtifact, deliveryTimeoutKind);
                 SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
                 return;
             }
@@ -967,14 +979,21 @@ public partial class DatabaseQuench
     private static string TimeoutKind(Exception e) =>
         e == null ? null : DeadlockClassifier.IsLockTimeout(e) ? "lockTimeout" : DeadlockClassifier.IsCommandTimeout(e) ? "commandTimeout" : null;
 
-    // A user script is not retried, so it reports no attempt count; and it is its own step.
-    private string ScriptTimeoutMessage(string kind)
+    private static T FindInChain<T>(Exception e) where T : Exception
+    {
+        for (var current = e; current != null; current = current.InnerException)
+            if (current is T found) return found;
+        return null;
+    }
+
+    // A user script and data delivery are not retried, so they report no attempt count, and each is its own step.
+    private string UnretriedTimeoutMessage(string kind, string what)
     {
         if (kind == "commandTimeout")
             return $"stopped a command that ran longer than {Timeouts.CommandTimeoutSeconds} s (Target:CommandTimeoutSeconds). "
                    + "Raise the setting (0 = no limit) and re-run with --ResumeQuench.";
         var after = Timeouts.LockTimeoutSeconds is { } seconds ? $" after {seconds} s (Target:LockTimeoutSeconds)" : "";
-        return $"gave up waiting for a lock{after}. Another session holds a lock on an object the script changes, and a script is "
+        return $"gave up waiting for a lock{after}. Another session holds a lock on what {what} changes, and {what} is "
                + "not retried; re-run with --ResumeQuench when it is free.";
     }
 

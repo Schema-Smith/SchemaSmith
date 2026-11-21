@@ -48,7 +48,7 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
     public void DropTheTable() => Exec(DropTable);
 
     // The blocking session, with its lock taken and its transaction left open.
-    private (IDbConnection Connection, IDbTransaction Transaction) Block()
+    private (IDbConnection Connection, IDbTransaction Transaction) Block(string statement = null)
     {
         var connection = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
         connection.Open();
@@ -56,7 +56,7 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
         var transaction = connection.BeginTransaction();
         using var cmd = connection.CreateCommand();
         cmd.Transaction = transaction;
-        cmd.CommandText = HoldLock;
+        cmd.CommandText = statement ?? HoldLock;
         using (var reader = cmd.ExecuteReader()) while (reader.Read()) { }
         return (connection, transaction);
     }
@@ -147,19 +147,49 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // Data delivery stopped by a lock timeout was reported as "Data delivery failed for 1 table(s)", kind "other": the
+    // aggregate carried no table's own error.
+    [Test]
+    public void ADeliveryHeldUpByARowLock_IsReportedAsALockTimeoutNamingTheSetting()
+    {
+        var table = DropTable.Replace("DROP TABLE IF EXISTS ", "");
+        Exec($"INSERT INTO {table} (id, a) VALUES (1, 1)");
+        var json = TableJson(SmallType).TrimEnd();
+        WriteFile("Tables", TableFileName, json[..^1] + ", \"DataDelivery\": { \"ContentFile\": \"lk_t.tabledata\", \"MergeType\": \"Insert/Update\" } }");
+        WriteFile("", "lk_t.tabledata", "[ { \"id\": 1, \"a\": 2 } ]");
+        var blocker = Block($"UPDATE {table} SET a = a WHERE id = 1");
+        var deploy = Task.Run(() => Deploy(expectSuccess: false, deliverData: true, settings: new Dictionary<string, string>
+        {
+            ["Target:LockTimeoutSeconds"] = LockTimeoutSeconds.ToString(),
+            ["Target:ContentionRetryAttempts"] = "2",
+        }));
+        var finishedInTime = deploy.Wait(TimeSpan.FromSeconds(90));
+        Release(blocker);
+        var result = deploy.Result;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(finishedInTime, Is.True, "the delivery was still waiting for the lock: the lock timeout was not applied");
+            Assert.That(result.Failure?.Kind, Is.EqualTo("lockTimeout"),
+                result.Failure?.Error ?? string.Join("\n", result.Log.Where(l => l != null && (l.Contains("lk_t") || l.Contains("eliver")))));
+            Assert.That(result.Failure?.Error ?? "", Does.Contain("lk_t").And.Contain("Target:LockTimeoutSeconds").And.Contain("data delivery is not retried"));
+        });
+    }
+
     [Test]
     public void AScriptThatRunsTooLong_IsReportedAsACommandTimeoutNamingTheSetting()
     {
         WritePackage("""{ "FolderPath": "After", "QuenchSlot": "After" }""", "After");
         WriteFile("After", "02_rollup.sql", Platform.GetBasePlatform() switch
         {
-            Platform.SqlServer => "WAITFOR DELAY '00:00:08';",
-            Platform.PostgreSQL => "SELECT pg_sleep(8);",
+            Platform.SqlServer => "WAITFOR DELAY '00:00:20';",
+            Platform.PostgreSQL => "SELECT pg_sleep(20);",
             // MySQL ends a killed SLEEP or BENCHMARK as if it had finished; a killed scan raises 1317, as a real script would.
             _ => "SELECT COUNT(*) FROM information_schema.COLLATIONS a, information_schema.COLLATIONS b, information_schema.COLLATIONS c, information_schema.COLLATIONS d;",
         });
 
-        var result = Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:CommandTimeoutSeconds"] = "2" });
+        // 5 s, not less: under load SchemaSmith's own steps can pass a smaller limit before the script is reached.
+        var result = Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:CommandTimeoutSeconds"] = "5" });
 
         Assert.Multiple(() =>
         {
