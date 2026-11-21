@@ -36,7 +36,7 @@
   },
   "genuineSweep": { "groups": [ "shared", "sqlserver" ], "check": "bash scripts/check-sweep-record.sh" },
   "none": [
-    "docs/**", "Demos/**", "plugin/**", "packaging/**", "action/**", "action.yml", "scripts/**", ".github/**", "LICENSES/**",
+    "docs/**", "Demos/**", "plugin/**", ".claude-plugin/**", "packaging/**", "action/**", "action.yml", "scripts/**", ".github/**", "LICENSES/**",
     "LICENSE", "LICENSE-FAQ.md", "REUSE.toml", "CODEOWNERS", "README.md", "CHANGELOG.md", "CONTRIBUTING.md",
     "CODE_OF_CONDUCT.md", "AGENTS.md", "SECURITY.md", "SECURITY-POSTURE.md", ".gitignore", ".dockerignore",
     "build-schemaquench.sh", "build-schemaquench.cmd", "**/*.md"

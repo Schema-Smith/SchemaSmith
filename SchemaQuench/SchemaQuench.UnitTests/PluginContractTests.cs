@@ -162,6 +162,35 @@ public class PluginContractTests
         Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
 
     // The public plugin names no other product.
+    // The README's install is "/plugin marketplace add Schema-Smith/SchemaSmith" then "/plugin install schemasmith@schemasmith",
+    // which needs this manifest at the repository root. Its ref is a release tag, never main, so an install gets the plugin
+    // that describes released tools. It is not held to the version: after the first release, the ref moves to a new tag
+    // only once that tag exists.
+    [Test]
+    public void TheMarketplaceManifest_ServesThePluginFromAReleaseTag()
+    {
+        var manifest = JObject.Parse(File.ReadAllText(Path.Join(Root(), ".claude-plugin", "marketplace.json")));
+        var entry = (JObject)((JArray)manifest["plugins"]!).Single();
+        var source = (JObject)entry["source"]!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((string)manifest["name"], Is.EqualTo("schemasmith"), "the part after @ in schemasmith@schemasmith");
+            Assert.That((string)entry["name"], Is.EqualTo("schemasmith"));
+            Assert.That((string)source["source"], Is.EqualTo("git-subdir"));
+            Assert.That((string)source["url"], Is.EqualTo("https://github.com/Schema-Smith/SchemaSmith.git"));
+            Assert.That((string)source["path"], Is.EqualTo("plugin"));
+            Assert.That((string)source["ref"], Does.Match(@"^v\d+\.\d+\.\d+$"));
+            Assert.That(entry.ContainsKey("version"), Is.False, "plugin.json carries the version; two copies drift");
+        });
+    }
+
+    [Test]
+    public void ThePluginHasItsIcon()
+    {
+        Assert.That(File.Exists(Path.Join(Plugin, ".claude-plugin", "icon.png")), Is.True);
+    }
+
     // The drift and ci skills told users they needed "2.9 or later", a version that was never released, and told them to
     // stop when the tools were older than it.
     [Test]

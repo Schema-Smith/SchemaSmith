@@ -59,6 +59,7 @@ CHANGELOG.md
 docs/end-user/reference/*.md
 docs/end-user/reference/schemas/**
 plugin/**
+.claude-plugin/**
 .github/workflows/ci-doc-contract.yml
 
 # Top-level paths CI does not test, each a decision rather than a default: CiTestedPathsTests fails for a tracked
@@ -69,8 +70,9 @@ plugin/**
 # and the end-to-end tests deploy copies under TestProducts/.
 Demos
 docs
-# The Claude Code plugin: prose skills, held to the tools by PluginContractTests (above).
+# The Claude Code plugin: prose skills, and the marketplace manifest at the root, held to the tools by PluginContractTests (above).
 plugin
+.claude-plugin
 packaging
 action
 action.yml

@@ -16,6 +16,7 @@ on:
       - 'docs/end-user/reference/*.md'
       - 'docs/end-user/reference/schemas/**'
       - 'plugin/**'
+      - '.claude-plugin/**'
       - '.github/workflows/ci-doc-contract.yml'
   pull_request:
     branches: [main]
@@ -24,6 +25,7 @@ on:
       - 'docs/end-user/reference/*.md'
       - 'docs/end-user/reference/schemas/**'
       - 'plugin/**'
+      - '.claude-plugin/**'
       - '.github/workflows/ci-doc-contract.yml'
 
 permissions:
