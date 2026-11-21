@@ -50,7 +50,7 @@ Every SchemaSmith CLI tool recognizes these switches. They're processed before a
 | `--LogPath:<path>` | | Directory for log files and backup subdirectories. Defaults to the tool's executable directory. |
 | `--ConnectionString:<connstr>` | | Full ADO.NET / Npgsql / MySqlConnector connection string appropriate to the target platform. When provided, this bypasses all individual connection settings (`Server`, `Port`, `User`, `Password`, `ConnectionProperties`). SchemaQuench, SchemaTongs, and DataTongs. |
 | `--Encrypt` / `--NoEncrypt` | | Force transport encryption on or off using the right property per engine (SQL Server `Encrypt`, PostgreSQL `SSL Mode`, MySQL/MariaDB `SslMode`). Wins over `ConnectionProperties`. Applies to SchemaQuench, SchemaTongs, and DataTongs. |
-| `--ExitNonZeroOnWarning` | | Exit `1` instead of `0` when the run finished but logged a warning, for pipelines that treat warnings as failures. Never lowers or replaces a failure code. Also available as the `ExitNonZeroOnWarning` setting. All four tools. |
+| `--ExitNonZeroOnWarning` | | Exit `1` instead of `0` when the run finished but logged a warning, for pipelines that treat warnings as failures. Never lowers or replaces a failure code. `--ExitNonZeroOnWarning:false` turns it off, and the switch wins over the setting. Also available as the `ExitNonZeroOnWarning` setting. All four tools. |
 | `--<Key>=<value>` | | Override any configuration option -- see [Overriding any setting](#overriding-any-setting). All four tools. |
 
 ### Tool-specific switches
@@ -66,14 +66,19 @@ Each tool adds its own switches on top of the common set. They are listed here s
 | `--PreviewTargets` | Validate, then list the databases and schemas each template would target (read-only), then exit. See [Pre-Flight Diagnostics](schemaquench.md#pre-flight-diagnostics). |
 | `--WhatIf` | Dry run: report what would change and change nothing of yours. The same as `WhatIfONLY: true` in settings (`--WhatIf:false` is the same as not passing the switch). See [WhatIf Mode](schemaquench.md#whatif-mode). |
 | `--WhatIfDetail:<mode>` | WhatIf console verbosity: `concise`, `normal` (default) or `verbose`. Does not affect the WhatIf summary file. |
+
+| `--Drift` | Read-only check: does each target still match its package? Exits `0` for no drift, `5` for drift, `2` when a target failed or could not be checked. Refused together with `--WhatIf`. See [Drift Checks](schemaquench.md#drift-checks). |
+| `--DriftFailOn:<list>` | What `--Drift` counts: a comma list of actions (`create`, `modify`, `drop`) and object types. The default is `create,modify,drop,modules`. An unknown word stops the run, exit `2`. See [What counts as drift](schemaquench.md#what-counts-as-drift). |
 | `--report:<basepath>` | Write the deployment summary to `<basepath>.json` and `<basepath>.md` instead of the log directory. See [Redirecting the report](deployment-summary-report.md#redirecting-the-report). |
+
+| `--WriteSummarySchema:<path>` | Write the JSON Schema of this version's deployment summary (`Summary.json`) to `<path>`, then exit. Needs no settings file and connects to nothing. Exits `0`, or `2` when no path is given or the file cannot be written. See [Deployment Summary Report](deployment-summary-report.md). |
 | `--ResumeQuench` | Resume from an existing checkpoint when one is present. See [Checkpoint and Resume](schemaquench.md#checkpoint-and-resume). |
 | `--CheckpointDirectory:<path>` | Directory for checkpoint files. Also the `CheckpointDirectory` setting. |
 | `--ForceReKindle` | Re-deploy SchemaSmith's helper procedures this run even when the in-database kindle stamp is current. Also the `ForceReKindle` setting. See [ForceReKindle](schemaquench.md#forcerekindle). |
 | `--WriteDebugSql` | Write the resolved SQL of each step to `ArtifactPath`. Also the `WriteDebugSql` setting. See [Debug SQL files](#debug-sql-files). |
 | `--SkipKindlingForge` | Skip kindling for this run: the same as `KindleTheForge: false`. Also accepted as a bare word (`SkipKindlingForge`, no dashes). See [KindleTheForge](schemaquench.md#kindletheforge). |
 | `--verbose` | Log more of what the run does: the same as `VerboseLogging: true`. |
-| `--ExitZeroOnDowngrade` | Exit `0` instead of `1` when the run finished but downgraded a feature the target lacks; the summary still says `Incomplete` and lists each one. Also the `ExitZeroOnDowngrade` setting. See [Exit codes](#exit-codes). |
+| `--ExitZeroOnDowngrade` | Exit `0` instead of `1` when the run finished but downgraded a feature the target lacks; the summary still says `Incomplete` and lists each one. `--ExitZeroOnDowngrade:false` turns it off, and the switch wins over the setting. Also the `ExitZeroOnDowngrade` setting. See [Exit codes](#exit-codes). |
 
 **SchemaTongs** ([reference](schematongs.md))
 
@@ -116,7 +121,7 @@ DataTongs --ConnectionString:"Data Source=myserver;Initial Catalog=mydb;User ID=
 DataTongs --ConnectionString:"Host=myserver;Port=5432;Database=mydb;Username=deploy;Password=secret;"
 
 # Same thing, MySQL
-DataTongs --ConnectionString:"Server=myserver;Port=3306;Database=mydb;User=deploy;Password=secret;"
+DataTongs --ConnectionString:"Server=myserver;Port=3306;Database=mydb;User=deploy;Password=secret;AllowUserVariables=true;"
 
 # Check which version is installed
 SchemaQuench --version
@@ -187,7 +192,7 @@ A `--Key=value` override sits at the top of the [configuration hierarchy](#confi
 
 Three things to keep in mind:
 
-- The `=` is required for an override. Nest with `__` or with `:` -- `--Target__Server=prod-db` and `--Target:Server=prod-db` both set `Target:Server` -- but always end the key with `=`. `--Target:Server:prod-db` sets nothing: everything after the first `:` becomes the value of a top-level `Target` key, which no tool reads and none warns about. The named switches (`--LogPath`, `--ConfigFile`, `--ConnectionString`) accept either separator.
+- A key with no `:` in it takes `=` or `:` before its value: `--MaxThreads=4` and `--MaxThreads:4` are the same, and so are `--Target__Server=prod-db` and `--Target__Server:prod-db`. A key nested with `:` needs `=`: `--Target:Server=prod-db` sets `Target:Server`. Without an `=`, the first `:` ends the key, so `--Target:Server:prod-db` sets nothing: everything after the first `:` becomes the value of a top-level `Target` key, which no tool reads and none warns about. The named switches (`--LogPath`, `--ConfigFile`, `--ConnectionString`) accept either separator.
 - `--ConnectionString` still bypasses the individual connection settings. If you pass both `--ConnectionString` and a `--Source__Server=` / `--Target__Server=` override, the full connection string wins for connecting.
 - Few overrides are range-checked for you. `MaxThreads`, for one, accepts `1` to `20`: a value outside that range, or one that is not a whole number, falls back to the default of `10`, with a warning in the progress log naming the value.
 
@@ -300,7 +305,7 @@ Each tool has one connection section. SchemaQuench uses a `Target` section (it w
 
 | Key | Purpose |
 |---|---|
-| `Server` | Database server hostname or IP address. |
+| `Server` | Database server hostname or IP address. SchemaQuench deploys to `localhost` when `Target:Server` is absent. |
 | `Port` | TCP port. Leave blank for the platform default (SQL Server `1433`, PostgreSQL `5432`, MySQL `3306`). |
 | `User` | Login username. |
 | `Password` | Login password. |
@@ -336,10 +341,12 @@ SchemaQuench --ConnectionString:"Data Source=myserver;Initial Catalog=mydb;User 
 SchemaQuench --ConnectionString:"Host=myserver;Port=5432;Database=mydb;Username=deploy;Password=s3cret;"
 
 # MySQL
-SchemaQuench --ConnectionString:"Server=myserver;Port=3306;Database=mydb;User=deploy;Password=s3cret;"
+SchemaQuench --ConnectionString:"Server=myserver;Port=3306;Database=mydb;User=deploy;Password=s3cret;AllowUserVariables=true;"
 ```
 
 When `--ConnectionString` is provided, all individual connection settings (`Server`, `Port`, `User`, `Password`, `ConnectionProperties`) are bypassed.
+
+On MySQL and MariaDB the string must include `AllowUserVariables=true`. SchemaSmith's procedures run prepared statements that use user variables, and the connection a tool builds from the individual settings always sets it. An override without it logs a warning in SchemaQuench, SchemaTongs and DataTongs.
 
 ---
 
@@ -432,7 +439,7 @@ When a script fails, you see a short error summary on the console and in the pro
 
 ### Structured logs
 
-Set `LogFormat` to `json` and every tool writes one JSON object per line, to the console and to its log files, so a log platform (Datadog, New Relic, Sumo Logic, Splunk) ingests a run with no parse rules. The default, `text`, is the format described above. The setting applies to all four tools, and like any setting it can come from the settings file, `SmithySettings_LogFormat`, or the command line:
+Set `LogFormat` to `json` and every tool writes one JSON object per line, to the console and to its log files, so a log platform (Datadog, New Relic, Sumo Logic, Splunk) ingests a run with no parse rules. The default, `text`, is the format described above. The value is not case-sensitive; anything other than `text` or `json` logs a warning (`LogFormat '<value>' is not recognized (text or json); logging as text.`) and the run logs as text. The setting applies to all four tools, and like any setting it can come from the settings file, `SmithySettings_LogFormat`, or the command line:
 
 ```bash
 SchemaQuench --LogFormat:json
@@ -494,7 +501,7 @@ When a tool finishes (whether successfully or after an error), it backs up its l
 
 1. Determines the log directory (`--LogPath` value, or the executable directory if not specified).
 2. Creates a numbered subdirectory: `<ToolName>.0001`. If that directory already exists, it increments: `.0002`, `.0003`, and so on.
-3. Copies all files matching `<ToolName> - *.log` into the new subdirectory.
+3. Copies all files matching `<ToolName> - *.log` into the new subdirectory. SchemaQuench's deployment summary (`SchemaQuench - Summary.json` and `SchemaQuench - Summary.md`) is copied with them when it is in the log directory, which is where it is written unless `--report` sends it elsewhere.
 
 The base log files in the log directory are **not deleted** after backup. Each run overwrites the base files and writes a copy into a new numbered subdirectory. This preserves the history of every run while keeping the base files current with the latest.
 
@@ -1062,6 +1069,9 @@ deploy use them, per environment, with a per-table override.
 | `Prefer` | The online form wherever the engine's version and edition allow it, and the plain form otherwise. |
 | `Require` | The online form for each change the engine's table below lists, or the deploy is refused, naming each statement that could not run online. On SQL Server and PostgreSQL the refusal comes before any existing index, key or column on the table changes (a column the deploy adds is added first); MySQL and MariaDB cannot take DDL back, so there it stops the deploy at that statement. A change the table does not list runs as written, under `Require` too. |
 
+The value is not case-sensitive. Anything other than `Off`, `Prefer` or `Require` stops the run with exit code `2`
+before any server is contacted: `OnlineApply must be Off, Prefer or Require, not '<value>'.`
+
 It is off by default because each online form costs something you did not ask for: an online index build takes about
 twice the space and the time, a resumable one leaves its progress behind if the deploy's session ends, a PostgreSQL
 `CONCURRENTLY` build that fails leaves an invalid index to clean up, and a MySQL instant change spends one of the
@@ -1102,7 +1112,8 @@ scans it to check the rows, and SQL Server has no online form for either: its lo
 From SQL Server 2019, `OnlineApplyMaxDuration` (whole minutes, 1 to 10080) makes each new index a resumable build:
 `CREATE INDEX … WITH (ONLINE = ON, RESUMABLE = ON, MAX_DURATION = n MINUTES)`. A primary key or unique constraint, an
 index over a computed or `timestamp` key column, and an index on a table with a columnstore index are built online
-without it, because SQL Server refuses a resumable build there. Unset, nothing is resumable.
+without it, because SQL Server refuses a resumable build there. Unset, nothing is resumable. A value that is not a
+whole number from 1 to 10080 stops the run with exit code `2` before any server is contacted, on every engine.
 
 When the time runs out SQL Server pauses the build and **ends the deploy's session**, so the deploy fails at that
 statement. A paused build blocks every other change to its table, so the next deploy deals with it first, whatever its

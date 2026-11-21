@@ -171,7 +171,7 @@ MariaDB tables carry every MySQL property above, plus the ones below for feature
 | `IsSystemVersioned` | bool | `false` | The table keeps its own row history (`WITH SYSTEM VERSIONING`, MariaDB 10.3+). **Deployed, not just extracted:** a new table is created `WITH SYSTEM VERSIONING`, and an existing ordinary table that starts declaring it converges through `ALTER TABLE … ADD SYSTEM VERSIONING`. Detected from `INFORMATION_SCHEMA.TABLES.TABLE_TYPE`, which answers for both authoring forms. **Removing it is refused by name** — MariaDB's `DROP SYSTEM VERSIONING` purges the accumulated row history rather than switching the attribute off, so SchemaSmith stops instead, and **the refusal fires under `--WhatIf` too**. Extraction only writes the property when it is true, so that refusal reaches you only after a deliberate hand-edit. Requires MariaDB 10.3; below that, and on MySQL at any version, the clause is dropped and the degrade is reported through [`Target:UnsupportedFeaturePolicy`](configuration.md). |
 | `Encrypted` | bool | `false` | **MariaDB only.** InnoDB at-rest tablespace encryption (`ENCRYPTED=YES`). MySQL uses the `Encryption` string instead. **Converges both ways** — toggling it rebuilds the tablespace in place and discards nothing, so neither direction is refused. A server with no encryption plugin configured rejects the statement with its own error. |
 | `EncryptionKeyId` | int | `null` | **MariaDB only.** The encryption key to use (`ENCRYPTION_KEY_ID`). Only meaningful alongside `Encrypted`. |
-| `Periods` | array | `[]` | Application-time period definitions (`PERIOD FOR`). See the MariaDB period notes. |
+| `Periods` | array | `[]` | Application-time period definitions (`PERIOD FOR`, MariaDB 10.4.3+). Each entry is `{ "Name": "Validity", "StartColumn": "ValidFrom", "EndColumn": "ValidTo" }`: the period's name, the column holding the start of the interval (inclusive) and the column holding its end (exclusive). Both columns must be columns of the table (`--Validate` reports `SS-PER-001` otherwise). The system-versioning period is not declared here; `IsSystemVersioned` covers it. See [Application-time periods](configuration.md#application-time-periods). |
 | `DropPeriodsRemovedFromProduct` | bool | `null` | Overrides the environment-level flag for this table. Defaults **off**, unlike the other drop-by-absence flags. |
 | `PageCompressed` | bool | `false` | **MariaDB only.** InnoDB page compression — MariaDB's equivalent of MySQL's `Compression`, which it does not support. Cannot be combined with `RowFormat: "COMPRESSED"` (errno 140); `--Validate` reports `SS-CO-001`. `true` turns it on for an existing table; `false` or omitted never turns it off, so to uncompress a table, alter it yourself. |
 | `PageCompressionLevel` | int | `null` | **MariaDB only.** Compression level 1–9. Ignored unless `PageCompressed` is set, which `--Validate` reports as `SS-CO-002`. A changed level is applied to an existing table. |
@@ -587,8 +587,10 @@ Where each kind of index is declared. Most are entries in `Indexes`; a kind keye
 
 On a graph table, an index can name the engine's pseudo-columns as key parts: `$node_id` on a node table, `$edge_id`, `$from_id` and `$to_id` on an edge table (`"IndexColumns": "$from_id,$to_id"`, bare, as `CREATE INDEX` takes them). SchemaTongs writes such an index under those names; the GUID-suffixed columns SQL Server stores it over never reach the package, and the engine's own `GRAPH_UNIQUE_INDEX` is neither extracted nor dropped as an unknown index.
 
-`CompressionType` (NONE/ROW/PAGE, or MIXED to keep the live compression; unset on a columnstore index means COLUMNSTORE), `Clustered`, `ColumnStore`, `FillFactor`, `UpdateFillFactor`,
+`CompressionType` (NONE/ROW/PAGE, or MIXED to keep the live compression; unset on a columnstore index means COLUMNSTORE), `XmlCompression`, `Clustered`, `ColumnStore`, `FillFactor`, `UpdateFillFactor`,
 `FileGroup`, `PartitionScheme`, `PartitionColumn`, `IgnoreDuplicateKey`, `PadIndex`, `BucketCount`, `Disabled`.
+
+`XmlCompression` (bool, default `false`, SQL Server 2022+) compresses the XML column data an index carries (`XML_COMPRESSION = ON`). It is the index's own setting, separate from the table's `XmlCompression` and from `CompressionType`, so an index can carry both. Below 2022 the clause is left out. It is read back where the server reports it, as for the table's [`XmlCompression`](#sql-server-sqlservertable); elsewhere SchemaTongs carries the value forward from the package it is refreshing.
 
 | Property | Type | Default | Notes |
 |---|---|---|---|
@@ -616,7 +618,9 @@ On a graph table, an index can name the engine's pseudo-columns as key parts: `$
 
 ### PostgreSQL index extras
 
-`AccessMethod` (e.g., `btree`, `gin`, `gist`), `IncludeColumns` (PostgreSQL 11+ covering indexes), `Tablespace`, and `StorageParameters`.
+`AccessMethod` (e.g., `btree`, `gin`, `gist`), `IncludeColumns` (PostgreSQL 11+ covering indexes), `Tablespace`, `StorageParameters`, and `UpdateFillFactor`.
+
+`UpdateFillFactor` (bool, default `false`) is the index tier of the fill-factor switch: `true` converges this index's `FillFactor` even when the table and the template leave `UpdateFillFactor` off. The three levels are OR'd -- see [Template settings intent](schema-packages.md#template-settings-intent).
 
 **Operator classes and collations go in the key.** PostgreSQL writes them positionally inside the key list, so `IndexColumns` carries them the same way: `"name gin_trgm_ops"`, `"name COLLATE \"C\" DESC"`, `"lower(name) COLLATE \"C\" text_pattern_ops"`, and operator-class parameters on 13+ as `"body gist_trgm_ops (siglen=32)"`. SchemaSmith compares keys in the engine's own form. An operator class that is the access method's default for the column's type, or a `COLLATE` naming the column's own collation, is the same index as one written without it, so spelling it out does not churn. A changed operator class, collation or parameter replaces the index. SchemaTongs writes only what differs from the defaults. The same key syntax works on materialized-view indexes and in an exclusion constraint's `Column`.
 
@@ -656,7 +660,7 @@ comparison is order-insensitive, because PostgreSQL returns `reloptions` in its 
 
 ### MySQL index extras
 
-`IndexType` (`BTREE`, `HASH`, `FULLTEXT`, `SPATIAL`; `VECTOR` on MariaDB), `Visible`/`Invisible` flag where supported. MySQL and MariaDB indexes take no `IncludeColumns` or `FilterExpression`: neither engine has covering or partial indexes.
+`IndexType` (default `BTREE`; `HASH`, `FULLTEXT`, `SPATIAL`; `VECTOR` on MariaDB) and `Visible` (bool, default `true`). `"Visible": false` hides the index from the optimizer: `INVISIBLE` on MySQL 8.0+, `IGNORED` on MariaDB 10.6+. Below those versions the index is created visible, per the [unsupported-feature policy](engine-compatibility.md#version-adaptive-code-generation). There is no `Invisible` property on an index; that name belongs to columns. MySQL and MariaDB indexes take no `IncludeColumns` or `FilterExpression`: neither engine has covering or partial indexes.
 
 **Primary keys on an existing table.** A table that already exists takes the primary key its package declares: one is added where the table has none, and a key over different columns is replaced in a single `ALTER TABLE`, rows intact. An `AUTO_INCREMENT` column that no longer leads the key gets an index of its own unless another index already leads with it. A key a foreign key needs, on either side of the relationship, is kept as it is and the deploy says so; change the foreign key first. A primary key the package does not declare is never dropped. Full and [`IndexOnlyTableQuenches`](schema-packages.md#template-settings-intent) deploys behave the same, and `--WhatIf` reports the change without making it.
 
@@ -1286,8 +1290,8 @@ SQL Server allows one full-text index per table. Declare it as a single `FullTex
 |---|---|---|
 | `FullTextCatalog` | string | Name of the full-text catalog. |
 | `KeyIndex` | string | Name of the unique index used as the full-text key. |
-| `ChangeTracking` | string | `"OFF"`, `"MANUAL"`, or `"AUTO"`. |
-| `StopList` | string | Name of a full-text stop list. |
+| `ChangeTracking` | string | `"OFF"`, `"MANUAL"`, or `"AUTO"`. Defaults to `"AUTO"`. |
+| `StopList` | string | Name of a full-text stop list. Defaults to `"SYSTEM"`, the system stop list. |
 | `Columns` | string | Comma-separated column specification, e.g. `"[Title],[Body] TYPE COLUMN [BodyType] LANGUAGE 1033 STATISTICAL_SEMANTICS"`. Each entry is a bracketed column name, optionally followed by `TYPE COLUMN [col]` (the column holding the document's file extension for a binary column), `LANGUAGE <lcid>` (the word breaker to tokenize with), and `STATISTICAL_SEMANTICS` (semantic key phrase and document similarity indexing). Order matters -- SQL Server expects exactly that sequence. |
 | `ShouldApplyExpression` | string | Boolean SQL expression evaluated on the target; the index (or variant) applies only when it is true. |
 | `VariantName` | string | Optional label for a conditional variant. Appears in deployment log messages when the variant applies, and documents the intent behind the `ShouldApplyExpression`. Max 128 characters. |

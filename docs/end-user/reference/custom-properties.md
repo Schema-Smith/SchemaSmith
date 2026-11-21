@@ -97,6 +97,8 @@ In earlier versions of SchemaSmith, custom properties were sprinkled directly in
 | IndexedView | Top-level indexed view definition file | Yes |
 | IndexedView Index | `Indexes` array inside an indexed view definition | Yes |
 
+| Sequence | Top-level file in `Sequences/` | Metadata only |
+
 ### PostgreSQL Additional
 
 | Object | Lives In | Tokens |
@@ -110,6 +112,8 @@ In earlier versions of SchemaSmith, custom properties were sprinkled directly in
 | Domain constraint | `CheckConstraints` array inside a domain type | Metadata only |
 | EnumType | Top-level file in `Enum Types/` | Metadata only |
 | Sequence | Top-level file in `Sequences/` | Metadata only |
+| Partitioning | `Partitioning` object, on the table or on a partition that is partitioned again | Metadata only |
+| Partition | `Partitions` array inside `Partitioning` | Metadata only |
 
 ### MySQL Additional
 
@@ -142,6 +146,8 @@ Here's where custom properties stop being passive metadata and start driving beh
 - **Component-level `Extensions`** are available in that component's own expression fields using bare names (`{{MaskInNonProd}}`).
 - Within a component's expression, the script tokens, the parent table's `Table.`-prefixed tokens and the component's own bare-name tokens are all available. The prefix keeps table and component names apart, so those two never collide.
 - **First definition wins.** The token list is built in the order *script tokens* (`Product.json` and `Template.json` `ScriptTokens`, plus the automatic `ProductName` and `TemplateName`), then the table's `Table.`-prefixed values, then the component's bare values -- and a name is replaced by the first entry that matches it. So a bare custom property that happens to share a name with a `ScriptTokens` entry resolves to the **script token**, not the custom property; the same holds for a table's own bare names in its own `ShouldApplyExpression`. Pick names that do not shadow your script tokens.
+
+- **Views use their own prefix.** In an indexed view file, the view's `Extensions` are `{{IndexedView.Name}}`; in a materialized view file, `{{MaterializedView.Name}}`. The prefix is required everywhere in the file, including the view's own `ShouldApplyExpression` -- a view has no bare-name form, and `Table.` does not apply to it. An index inside the view reads the view's values through the same prefix and its own `Extensions` by bare name. The order is the same as for a table: script tokens, then the view's prefixed values, then the index's bare values.
 
 ### Flattening rules
 
@@ -226,6 +232,32 @@ At quench time, the index is declared only where the deploy's `DeployEnvironment
 ```
 
 Bare names pull from the column's own `Extensions`; `Table.`-prefixed names climb to the parent table, and script tokens such as `DeployEnvironment` resolve here too. Where the gate is false -- a PII column in a non-production deploy -- the column is not declared, so an existing copy is dropped with its data. That is the point of this gate: the column never lives outside production.
+
+### Example — a view and its index
+
+A materialized view reads its own `Extensions` through the `MaterializedView.` prefix, in its own gate and in its indexes. An indexed view works the same way with `IndexedView.`.
+
+```json
+{
+  "Schema": "public",
+  "Name": "mv_sales_summary",
+  "Definition": "SELECT region, SUM(total) AS total FROM public.orders GROUP BY region",
+  "Extensions": {
+    "Audience": "Reporting"
+  },
+  "ShouldApplyExpression": "'{{MaterializedView.Audience}}' = 'Reporting' AND '{{DeployEnvironment}}' = 'Production'",
+  "Indexes": [
+    {
+      "Name": "ix_mv_sales_summary_region",
+      "IndexColumns": "region",
+      "Extensions": { "Tier": "Hot" },
+      "ShouldApplyExpression": "'{{MaterializedView.Audience}}' = 'Reporting' AND '{{Tier}}' = 'Hot'"
+    }
+  ]
+}
+```
+
+`{{MaterializedView.Audience}}` comes from the view, `{{Tier}}` from the index's own `Extensions`, and `{{DeployEnvironment}}` from the script tokens. A bare `{{Audience}}` in the view's gate would not resolve: it reaches the server as literal text and the deploy fails there.
 
 ---
 

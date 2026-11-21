@@ -44,13 +44,21 @@ Tokens are replaced in every place SchemaSmith processes script content -- both 
 - `DatabaseIdentificationScript`
 - `VersionStampScript`
 
-**Table-component expression fields** (table JSON files):
+**Table-component expression fields** (table, indexed-view and materialized-view JSON files). Script tokens are substituted in these fields and no others:
 
-- `CheckExpression` on columns
-- `Default` on columns
-- `Expression` on table-level check constraints
-- `FilterExpression` on indexes (where supported)
-- `ShouldApplyExpression` on tables, columns, indexes, foreign keys, check constraints, indexed views, materialized views, data deliveries, and other supported components
+| Field | Where |
+|---|---|
+| `ShouldApplyExpression` | Every engine: the table, and every column, index, foreign key and check constraint. SQL Server: XML, spatial and JSON indexes, statistics and full-text index variants. PostgreSQL: statistics, exclude constraints and policies. An indexed or materialized view and its indexes |
+| `Default` | Every column, every engine |
+| `Expression` | Table-level check constraints, every engine |
+| `CheckExpression`, `ComputedExpression` | SQL Server columns |
+| `GenerationExpression` | PostgreSQL, MySQL and MariaDB columns |
+| `FilterExpression` | SQL Server indexes and statistics; PostgreSQL indexes, exclude constraints and materialized-view indexes |
+| `UsingExpression`, `WithCheckExpression` | PostgreSQL policies |
+
+**Not on the list.** A column's `CheckExpression` on PostgreSQL and MariaDB, the `ShouldApplyExpression` of a MySQL or MariaDB `FullTextIndexes` entry, and the `ShouldApplyExpression` of a SQL Server `EdgeConstraints` entry are not substituted: a script token written there reaches the server as literal text. A data delivery's `ShouldApplyExpression` resolves three tokens only -- see [Conditional Application](schema-packages.md#conditional-application).
+
+**Three tokens reach every field.** `{{SchemaName}}`, `{{ServerMajorVersion}}` and `{{CompatibilityLevel}}` are substituted across the whole table definition at deploy time, so they resolve in any field of a table file, the ones above included.
 
 **SQL script files** in every product and template script folder:
 
@@ -134,7 +142,7 @@ SchemaSmith adds these tokens automatically. You don't define them -- they appea
 | `{{EventSchema}}` | Full serialized JSON of every **declared** scheduled event in the current template -- the `.json` files in `Events/` (MySQL, MariaDB). Scripted `.sql` events are not in it. `[]` on a template with none, which includes every SQL Server and PostgreSQL template | Template scripts |
 | `{{DomainTypeSchema}}` | Full serialized JSON of every declared domain type -- the `.json` files in `Domain Types/` (PostgreSQL). `[]` elsewhere | Template scripts |
 | `{{EnumTypeSchema}}` | Full serialized JSON of every declared enum type -- the `.json` files in `Enum Types/` (PostgreSQL). `[]` elsewhere | Template scripts |
-| `{{SequenceSchema}}` | Full serialized JSON of every declared sequence -- the `.json` files in `Sequences/`: the PostgreSQL sequences on PostgreSQL, the MariaDB sequences on MariaDB. `[]` on SQL Server and MySQL, which load no declared sequences | Template scripts |
+| `{{SequenceSchema}}` | Full serialized JSON of every declared sequence -- the `.json` files in `Sequences/` -- in the package's own engine shape (PostgreSQL, SQL Server or MariaDB). `[]` on a template with none, which includes every MySQL template: MySQL has no sequence | Template scripts |
 | `{{TableXml}}` | XML twin of `{{TableSchema}}` — the same table model as ingest XML, for shredding with `.nodes()`/`.value()` on a below-compat-130 SQL Server where `OPENJSON` parse-errors. See [Model-payload XML twins](#model-payload-xml-twins) | Template scripts |
 | `{{IndexedViewXml}}` | XML twin of `{{IndexedViewSchema}}` | Template scripts |
 | `{{MaterializedViewXml}}` | XML twin of `{{MaterializedViewSchema}}` | Template scripts |
@@ -566,6 +574,8 @@ Add a `ScriptTokens` section to your tool's settings file (e.g., `SchemaQuench.s
 ```
 
 Config overrides only apply to tokens that **already exist** in `Product.json`. You can't introduce new tokens via configuration alone -- the package declares the contract, the environment fills in the values.
+
+An empty override is ignored and the package's value stands, so a token cannot be blanked for one environment. That is deliberate: a pipeline that fills an override from a secret or variable that is missing passes an empty string, and blanking the token then would deploy with it empty. To vary a token down to nothing, give the package an empty default and set the value where it is wanted.
 
 ---
 

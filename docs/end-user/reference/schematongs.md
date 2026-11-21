@@ -43,7 +43,7 @@ SchemaTongs connects to the source database, reads every enabled object type, an
 
 ### Schema-only mode
 
-If you just need to regenerate the `.json-schemas/*.schema` validation files for an existing product -- without connecting to a database -- use the `--WriteSchemasOnly` switch. It also adds the `$schema` reference to each package file that lacks one, which is how a package extracted before v2.7.0 gains editor validation without being re-extracted. The product path comes from your `SchemaTongs.settings.json` (or an environment variable override), not from the command line:
+If you just need to regenerate the `.json-schemas/*.schema` validation files for an existing product -- without connecting to a database -- use the `--WriteSchemasOnly` switch. It also adds the `$schema` reference to each package file that lacks one, which is how a package extracted before v2.7.0 gains editor validation without being re-extracted. The product path is the `Product:Path` setting, read from your `SchemaTongs.settings.json`, an environment variable or a `--Key=value` override on the command line; left blank, it is the current directory:
 
 ```bash
 # Run from the directory that contains SchemaTongs.settings.json with Product:Path already set
@@ -51,6 +51,10 @@ SchemaTongs --WriteSchemasOnly
 
 # Or set the path inline via environment variable (note the double underscore for the nested key)
 SmithySettings_Product__Path=./my-product SchemaTongs --WriteSchemasOnly
+
+
+# Or as a command-line override (an override needs the '=')
+SchemaTongs --WriteSchemasOnly --Product__Path=./my-product
 ```
 
 This reads the `Platform` from `Product.json`, regenerates the schema files on the fly from the current engine's C# domain types, and exits. No database connection, no extraction. Useful when you've updated SchemaSmith and want CI validation to match the new engine without re-extracting.
@@ -241,7 +245,7 @@ The `--ConnectionString` switch replaces the `Source` connection settings. When 
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `Product:Path` | string | _(required)_ | Directory where the schema package is created or updated. |
+| `Product:Path` | string | `"."` | Directory where the schema package is created or updated. Blank or left out, it is the current directory. |
 | `Product:Name` | string | _(directory name)_ | Product name written to `Product.json`. If blank, defaults to the last segment of `Product:Path`. |
 | `Product:CheckConstraintStyle` | string | `ColumnLevel` | Controls how check constraints are written when creating a new `Product.json`. See [CheckConstraintStyle](#checkconstraintstyle). |
 | `Product:ObjectOrder` | string | `Physical` | Sequence used for a table's **column list** when there is nothing to preserve. `Physical` uses the table's own column order; `Name` sorts alphabetically. Every other list is always name-ordered. See [Column and object order](#column-and-object-order). |
@@ -457,8 +461,8 @@ Databases change. Objects get dropped or renamed. The old script files linger in
 | Mode | Behavior |
 |---|---|
 | `Detect` | Orphaned files are logged as warnings. No files are modified or deleted. **Default.** |
-| `DetectWithCleanupScripts` | Orphaned files are logged. For each orphan in a script folder, a cleanup script containing a `DROP` statement is generated as `_OrphanCleanup_<FolderName>.sql` in the log directory. An orphaned schema, operator or cast gets no `DROP` line -- a schema is never dropped this way, and an operator's or cast's file name cannot be read back into the signature a `DROP` needs -- but it is still reported. The orphaned files themselves are left in place. |
-| `DetectDeleteAndCleanup` | Orphaned files are deleted from the package. Cleanup `DROP` scripts are generated in the log directory. |
+| `DetectWithCleanupScripts` | Orphaned files are logged. For each orphan in a script folder, a cleanup script containing a `DROP` statement is generated as `_OrphanCleanup_<FolderName>.sql` in the template's `Logs` folder (`Templates/<Name>/Logs/`), with any spaces in the folder name removed (`_OrphanCleanup_TextSearchConfigurations.sql`). An orphaned schema, operator or cast gets no `DROP` line -- a schema is never dropped this way, and an operator's or cast's file name cannot be read back into the signature a `DROP` needs -- but it is still reported. The orphaned files themselves are left in place. |
+| `DetectDeleteAndCleanup` | Orphaned files are deleted from the package. Cleanup `DROP` scripts are generated in the template's `Logs` folder, as above. |
 
 ### When to use each mode
 
@@ -468,7 +472,7 @@ Databases change. Objects get dropped or renamed. The old script files linger in
 
 ### How it works
 
-SchemaTongs builds a file index for each extraction folder before extraction begins. As objects are extracted and written to disk, each file is marked as "written." After extraction completes, any indexed file that wasn't written is an orphan. Cleanup scripts from previous runs are archived into numbered `SchemaTongs.NNNN` backup directories before new ones are generated.
+SchemaTongs builds a file index for each extraction folder before extraction begins. As objects are extracted and written to disk, each file is marked as "written." After extraction completes, any indexed file that wasn't written is an orphan. Cleanup scripts a previous run left in the template's `Logs` folder are moved into a subfolder of it named for the time of the move (`yyyy-MM-dd_HHmmss`) before new ones are generated.
 
 Orphan detection only runs for object types that were fully extracted (`ShouldCast` flag enabled and no `ObjectList` filter active).
 
@@ -577,7 +581,7 @@ Validation failures aren't always genuine errors. Common false positives include
 
 To override a false positive, rename the file from `.sqlerror` to `.sql`. SchemaQuench will then include it in the next deployment.
 
-When any scripts fail validation, SchemaTongs generates an `_InvalidObjectCleanup.sql` file in the log directory containing diagnostic information for all invalid objects detected during the extraction run.
+When any scripts fail validation, SchemaTongs writes an `_InvalidObjectCleanup.sql` file in the template's `Logs` folder (`Templates/<Name>/Logs/`). It holds a count of the invalid objects the run found and a `DROP` statement for each one a `DROP` can be written for. Review it before running any of it: a false positive is listed there too. A file a previous run left is moved into a subfolder named for the time of the move (`yyyy-MM-dd_HHmmss`).
 
 ### Exit code
 
@@ -586,7 +590,7 @@ Extraction carries on past an object it cannot write, and the exit code tells a 
 | Code | Meaning |
 |---|---|
 | `0` | Every object was extracted. |
-| `1` | Finished, but the package is missing something: a script failed validation (saved as `.sqlerror` or removed), an existing `.sqlerror` was skipped with validation off, a module is encrypted (SQL Server), an index is of a kind a package cannot declare yet (SQL Server vector indexes), a table is a FileTable or an external table, a PostgreSQL table inherits from another or is a typed table, a procedure is numbered, or an object's definition came back empty. The summary counts them under `Skipped` and `Invalid`. |
+| `1` | Finished, but the package is missing something: a script failed validation (saved as `.sqlerror` or removed), an existing `.sqlerror` was skipped with validation off, a module is encrypted (SQL Server), an index is of a kind a package cannot declare yet (SQL Server vector indexes), a table is a FileTable or an external table, a PostgreSQL table inherits from another or is a typed table, a PostgreSQL partitioned table has a partition in another schema or a foreign-table partition, a PostgreSQL base type, operator class or family, or text search parser or template needs a server library, a procedure is numbered, a MySQL routine is written in a language other than SQL, the server did not return a MySQL or MariaDB object's definition, or an object's definition came back empty. The summary counts them under `Skipped` and `Invalid`. |
 | `2` | At least one table failed to extract. |
 
 The full table of codes is in [Configuration -- Exit Codes](configuration.md#exit-codes).

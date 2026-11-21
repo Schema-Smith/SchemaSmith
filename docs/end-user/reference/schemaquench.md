@@ -35,10 +35,10 @@ SchemaQuench --ConnectionString:"Data Source=myserver;Initial Catalog=master;Use
 SchemaQuench --ConnectionString:"Host=myserver;Port=5432;Database=postgres;Username=deploy;Password=secret;"
 
 # MySQL
-SchemaQuench --ConnectionString:"Server=myserver;Port=3306;Database=mysql;User=deploy;Password=secret;"
+SchemaQuench --ConnectionString:"Server=myserver;Port=3306;Database=mysql;User=deploy;Password=secret;AllowUserVariables=true;"
 ```
 
-The `--ConnectionString` switch bypasses all `Target` settings and passes the value directly to the platform-appropriate driver.
+The `--ConnectionString` switch bypasses all `Target` settings and passes the value directly to the platform-appropriate driver. On MySQL and MariaDB the string must include `AllowUserVariables=true`: SchemaSmith's procedures run prepared statements that use user variables, and the connection SchemaQuench builds from `Target` settings always sets it. An override without it logs a warning.
 
 ---
 
@@ -50,7 +50,7 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `Target:Server` | string | _(required)_ | Database server hostname or IP. |
+| `Target:Server` | string | `localhost` | Database server hostname or IP. When the key is absent, SchemaQuench deploys to `localhost`. |
 | `Target:Port` | string | platform default | TCP port. SQL Server `1433`, PostgreSQL `5432`, MySQL `3306`, MariaDB `3306`. |
 | `Target:User` | string | _(empty)_ | Login username. SQL Server allows blank for Windows auth. |
 | `Target:Password` | string | _(empty)_ | Login password. |
@@ -76,8 +76,8 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 | `KindleTheForge` | bool | `true` | Deploy SchemaSmith helper procedures and the migration tracking table to each target database before quenching. |
 | `ForceReKindle` | bool | `false` | Re-deploy SchemaSmith's helper procedures even when the in-database kindle stamp is current. The `--ForceReKindle` switch turns it on for one run. See [ForceReKindle](#forcerekindle). |
 | `UpdateTables` | bool | `true` | Apply table structure changes (columns, indexes, constraints, foreign keys) from the schema package. |
-| `OnlineApply` | string | `Off` | `Off`, `Prefer` or `Require`: whether a deploy uses the engine's lower-lock forms of index and column changes. A table's own `OnlineApply` overrides it. See [OnlineApply](configuration.md#onlineapply). |
-| `OnlineApplyMaxDuration` | int | _(unset)_ | **SQL Server only.** Whole minutes, 1 to 10080. From SQL Server 2019, makes each new index a resumable build. Unset, nothing is resumable. See [OnlineApplyMaxDuration](configuration.md#onlineapplymaxduration). |
+| `OnlineApply` | string | `Off` | `Off`, `Prefer` or `Require`: whether a deploy uses the engine's lower-lock forms of index and column changes. A table's own `OnlineApply` overrides it. Any other value stops the run with exit code `2` before a server is contacted. See [OnlineApply](configuration.md#onlineapply). |
+| `OnlineApplyMaxDuration` | int | _(unset)_ | **SQL Server only.** Whole minutes, 1 to 10080. From SQL Server 2019, makes each new index a resumable build. Unset, nothing is resumable. A value outside that range, or not a whole number, stops the run with exit code `2` before a server is contacted, on every engine. See [OnlineApplyMaxDuration](configuration.md#onlineapplymaxduration). |
 | `RebuildPolicyMode` | string | _(unset)_ | The environment tier of the rebuild policy: `NEVER`, `ALWAYS` or `THRESHOLD`, deciding when SchemaQuench rebuilds a table instead of altering it in place. A product, template or table that declares its own policy replaces it whole. With no policy declared anywhere, tables are altered in place. See [RebuildPolicy](configuration.md#rebuildpolicy). |
 | `RebuildPolicyThreshold` | int | _(unset)_ | With `THRESHOLD`, the number of pending column modifications that triggers a rebuild. |
 | `RebuildPolicyOnOrderMismatch` | bool | _(unset)_ | `true` also rebuilds a table whose deployed column order has drifted from the package. Composes with any mode. On MySQL and MariaDB under `OnlineApply` `Prefer` or `Require`, a table rebuilt only for its column order has its columns moved into order in place instead. See [OnlineApply](configuration.md#onlineapply). |
@@ -85,13 +85,15 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 | `DeliverData` | bool | `true` | Run the per-table `DataDelivery` step and the `TableData`-slot scripts. Set to `false` to ship a structure-only deployment that leaves reference data untouched -- pairs naturally with `UpdateTables: true` for "deploy schema, skip data" pipelines. |
 | `RunScriptsTwice` | bool | `false` | Run object scripts twice to verify idempotency. A CI/testing tool. |
 | `Target:SkipUnchangedObjects` | bool | `true` | Do not re-run an object script whose text is unchanged since it last applied and whose object the server still renders as it was left. A hand change on the server, an edited script, an `[ALWAYS]` name or a `-- SchemaSmith: AlwaysRun` comment runs it again. The key lives under `Target`; a top-level `SkipUnchangedObjects` is not read. See [Unchanged Object Scripts](#unchanged-object-scripts). |
-| `Target:UnsupportedFeaturePolicy` | string | `warn` | What to do when the package declares a feature the detected target version cannot support. `warn` emits the object without the unsupported aspect and records it in the deployment summary; `fail` aborts the run with a message naming the feature and the version it requires. See [Version-adaptive code generation](engine-compatibility.md#version-adaptive-code-generation). |
+| `Target:UnsupportedFeaturePolicy` | string | `warn` | What to do when the package declares a feature the detected target version cannot support. `warn` emits the object without the unsupported aspect and records it in the deployment summary; `fail` aborts the run with a message naming the feature and the version it requires. Any other value stops the run with exit code `2` before any server is contacted. See [Version-adaptive code generation](engine-compatibility.md#version-adaptive-code-generation). |
 | `Target:CompatEncoding` | string | `auto` | **SQL Server only.** `auto`, `legacy` (XML) or `modern` (JSON): how SchemaSmith hands its own parsed schema model to SQL Server. `auto` picks from the detected compatibility level and server version; the override is a diagnostic escape hatch, not a tuning knob. See [Forcing the encoding](engine-compatibility.md#forcing-the-encoding). |
 | `Target:DestructiveChangePolicy` | string | `warn` | What a deploy does about dropping a table or column the package no longer declares: `allow`, `warn` (log and summary), or `fail` (refuse the step before anything in it is dropped). An unknown value stops the run. See [DestructiveChangePolicy](configuration.md#destructivechangepolicy). |
 | `Target:AcceptDestructive` | string | `""` | The destructive changes that are intended, as `schema.table` or `schema.table.column`, separated by `;`; they go ahead under `fail`. Set per run, not in the package. |
 | `Target:LockTimeoutSeconds` | int | _(engine default)_ | How long one statement waits for a lock another session holds (1--86400). Set on every connection the deploy opens. Unset, a deploy waits as the engine does: on SQL Server and PostgreSQL, forever. See [Timeouts and contention](configuration.md#timeouts-and-contention). |
 | `Target:ContentionRetryAttempts` | int | `20` | How many times a statement that timed out waiting for a lock, or lost a deadlock, is run (1--100). SchemaSmith's own steps and the kindle only; scripts and data delivery are never retried. |
 | `Target:CommandTimeoutSeconds` | int | `0` | How long one command may run; `0` is no limit. A command stopped by it is not retried. |
+
+| `Target:DriftHelperDatabase` | string | _(unset)_ | **MySQL and MariaDB.** The database a `--Drift` check kindles SchemaSmith's helpers into, so the target is left untouched. It must exist and the drift account must own it. Read only by `--Drift`. See [How it reads the targets](#how-it-reads-the-targets). |
 | `TrackRunOnceMigrations` | bool | `true` | Track run-once migration scripts. When `false`, all scripts run on every deployment. |
 | `PruneObsoleteMigrationTracking` | bool | `true` | Remove tracking entries for scripts no longer in the package. When `Target` filters are active, prune is restricted to the targeted scope. See [PruneObsoleteMigrationTracking](#pruneobsoletemigrationtracking). |
 | `CheckpointDirectory` | string | `""` | Directory for checkpoint files used by `--ResumeQuench`. When blank, defaults to a per-platform temp location. See [Checkpoint and Resume](#checkpoint-and-resume). |
@@ -102,7 +104,7 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `PreventDrop` | bool | `false` | Environment-wide no-drop protection: when `true`, the drop-by-absence passes listed under [PreventDrop](configuration.md#preventdrop) are suppressed for the run, and it completes normally, itemizing the withheld table, column, foreign-key, constraint, statistic, index and (MariaDB) application-time period drops in the deployment summary's `preventDrop` manifest. Transient drop-then-recreate for a declared change is unaffected. See [PreventDrop](configuration.md#preventdrop). |
+| `PreventDrop` | bool | `false` | Environment-wide no-drop protection: when `true`, the drop-by-absence passes listed under [PreventDrop](configuration.md#preventdrop) are suppressed for the run, and it completes normally, itemizing the withheld table, column, foreign-key, constraint, statistic, index and (MariaDB) application-time period drops in the deployment summary's `preventDrop` manifest. Transient drop-then-recreate for a declared change is unaffected. A value other than `true` or `false` stops the run with exit code `2` before any server is contacted. See [PreventDrop](configuration.md#preventdrop). |
 | `DropTablesRemovedFromProduct` | bool | `true` | Drop tables that exist in the database but aren't defined in the schema package. Also settable as a `Product.json` property — see [DropTablesRemovedFromProduct](configuration.md#droptablesremovedfromproduct). |
 | `DropColumnsRemovedFromProduct` | bool | `true` | Drop columns that exist in the database but aren't defined in the schema package. Resolves across a four-tier cascade (env → product → template → table) with explicit-false-sticky semantics. See [DropColumnsRemovedFromProduct](configuration.md#dropcolumnsremovedfromproduct). |
 | `DropForeignKeysRemovedFromProduct` | bool | `true` | Drop foreign keys that exist in the database but no longer appear in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropForeignKeysRemovedFromProduct](configuration.md#dropforeignkeysremovedfromproduct). |
@@ -119,13 +121,20 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `VerboseLogging` | bool | `false` | Include informational output from user scripts in the progress log: `PRINT` and low-severity messages on SQL Server, `RAISE NOTICE` on PostgreSQL. SchemaSmith's own progress messages always appear. SchemaQuench does not log informational messages from MySQL or MariaDB scripts, so the setting has no effect there. |
+| `VerboseLogging` | bool | `false` | Include informational output from user scripts in the progress log: `PRINT` and low-severity messages on SQL Server, `RAISE NOTICE` and `RAISE WARNING` on PostgreSQL. SchemaSmith's own progress messages always appear. SchemaQuench does not log informational messages from MySQL or MariaDB scripts, so the setting has no effect there. The `--verbose` switch turns it on for one run. |
 | `WriteDebugSql` | bool | `false` | Write the SQL of each step SchemaQuench runs to `.sql` files in `ArtifactPath`. The files hold real values, for local debugging only. The `--WriteDebugSql` switch turns it on for one run. See [Debug SQL output](#debug-sql-output). |
 | `ArtifactPath` | string | _(unset)_ | Directory where `WriteDebugSql` writes the files. Unset, the current working directory; a relative path is resolved from it. The directory is created if it does not exist. See [ArtifactPath](configuration.md#artifactpath). |
 | `FailureContextLines` | int | `25` | How many lines of lead-up context each failure captures in `SchemaQuench - Failures.log`. `0` disables context capture; the roll-up still lists the failed scopes and their errors. See [Failure triage roll-up](configuration.md#failure-triage-roll-up). |
 | `BottleneckThresholdMs` | int | `30000` | The milliseconds an individual slot measurement must exceed to be listed as a bottleneck in the deployment summary. See [Tuning bottleneck detection](deployment-summary-report.md#tuning-bottleneck-detection). |
-| `ExitNonZeroOnWarning` | bool | `false` | Exit `1` instead of `0` when the run finished but logged a warning, for pipelines that treat warnings as failures. Never lowers or replaces a failure code. The `--ExitNonZeroOnWarning` switch turns it on for one run. See [Exit Codes](#exit-codes). |
+| `ExitNonZeroOnWarning` | bool | `false` | Exit `1` instead of `0` when the run finished but logged a warning, for pipelines that treat warnings as failures. Never lowers or replaces a failure code. The `--ExitNonZeroOnWarning` switch turns it on for one run, and `--ExitNonZeroOnWarning:false` off, whatever the settings file says. See [Exit Codes](#exit-codes). |
+
+| `ExitZeroOnDowngrade` | bool | `false` | Exit `0` instead of `1` when the run finished but downgraded a feature the target lacks. The deployment summary still says `Incomplete` and lists each one. Not applied to a `--Drift` check. The `--ExitZeroOnDowngrade` switch (`:false` to turn it off, whatever the settings file says) turns it on for one run. See [Exit Codes](#exit-codes). |
 | `LogHygiene` | object | _(unset)_ | Tunes how sensitive values are kept out of the logs, with the `LogTokens`, `ScrubTokens`, `ScrubPatterns` and `AllowTokens` keys. Unset, the default scrubbing applies. See [Tuning the scrubbing](configuration.md#tuning-the-scrubbing). |
+
+| `LogFormat` | string | `text` | `text` or `json`. `json` writes one JSON object per line to the console and to the log files. Any other value logs a warning and the run logs as text. See [Structured logs](configuration.md#structured-logs). |
+| `DeploymentHistory` | string | `on` | `off` (or `false`) writes no row to the target's deployment record. `on` and `true` write it; any other value logs a warning and the row is written. See [Deployment Record](#deployment-record). |
+| `DeploymentHistoryRetentionDays` | int | `400` | How many days the deployment record keeps this product's rows; `0` keeps everything. A value that is not a whole number, 0 or more, logs a warning and `400` is used. See [Deployment Record](#deployment-record). |
+| `RunLabel`, `RunCommit`, `RunBranch`, `RunRepository`, `RunPipeline`, `RunPipelineRunId`, `RunUrl`, `RunActor`, `RunEnvironment` | string | _(unset)_ | The run identity written into the deployment summary and the deployment record. Each one overrides what was detected from the CI environment; a blank value is unset. See [Run identity settings](configuration.md#run-identity-settings). |
 
 `ScrubArtifacts` is deprecated and does nothing; a settings file that still carries it gets a warning. See [ScrubArtifacts](configuration.md#scrubartifacts).
 
@@ -151,7 +160,13 @@ Every setting SchemaQuench reads. Apart from `Server`, `ConnectionProperties` an
     "TemplateTargets": {},
     "SkipUnchangedObjects": true,
     "UnsupportedFeaturePolicy": "warn",
-    "CompatEncoding": ""
+    "CompatEncoding": "",
+    "DestructiveChangePolicy": "warn",
+    "AcceptDestructive": "",
+    "LockTimeoutSeconds": "",
+    "ContentionRetryAttempts": 20,
+    "CommandTimeoutSeconds": 0,
+    "DriftHelperDatabase": ""
   },
   "SchemaPackagePath": "./MyProduct",
   "WhatIfONLY": false,
@@ -189,6 +204,19 @@ Every setting SchemaQuench reads. Apart from `Server`, `ConnectionProperties` an
   "FailureContextLines": 25,
   "BottleneckThresholdMs": 30000,
   "ExitNonZeroOnWarning": false,
+  "ExitZeroOnDowngrade": false,
+  "LogFormat": "text",
+  "DeploymentHistory": "on",
+  "DeploymentHistoryRetentionDays": 400,
+  "RunLabel": "",
+  "RunCommit": "",
+  "RunBranch": "",
+  "RunRepository": "",
+  "RunPipeline": "",
+  "RunPipelineRunId": "",
+  "RunUrl": "",
+  "RunActor": "",
+  "RunEnvironment": "",
   "LogHygiene": {
     "LogTokens": true
   }
@@ -197,7 +225,7 @@ Every setting SchemaQuench reads. Apart from `Server`, `ConnectionProperties` an
 
 `DropUnknownIndexes` and `DropSchemaBoundDependents` default to `false` but are shown as `""` on purpose. An explicit `false` at the environment tier is sticky: it locks the flag off for every product and template, so a product that turns it on is overruled. Leaving it unset lets them decide.
 
-Settings that apply to one engine or a subset: `Target:IntegratedSecurity`, `Target:SecondaryServers`, `Target:CompatEncoding`, `OnlineApplyMaxDuration` and `DropSchemaBoundDependents` are SQL Server only; `Target:Schemas` and `DropStatisticsRemovedFromProduct` apply on SQL Server and PostgreSQL; `DropExcludeConstraintsRemovedFromProduct` is PostgreSQL only; `DropEventsRemovedFromProduct` applies on MySQL and MariaDB; `DropPeriodsRemovedFromProduct` and `SystemVersioningAlterHistory` are MariaDB only. `VerboseLogging` has no effect on MySQL or MariaDB.
+Settings that apply to one engine or a subset: `Target:IntegratedSecurity`, `Target:SecondaryServers`, `Target:CompatEncoding`, `OnlineApplyMaxDuration` and `DropSchemaBoundDependents` are SQL Server only; `Target:Schemas` and `DropStatisticsRemovedFromProduct` apply on SQL Server and PostgreSQL; `DropExcludeConstraintsRemovedFromProduct` is PostgreSQL only; `DropEventsRemovedFromProduct` and `Target:DriftHelperDatabase` apply on MySQL and MariaDB; `DropPeriodsRemovedFromProduct` and `SystemVersioningAlterHistory` are MariaDB only. `VerboseLogging` has no effect on MySQL or MariaDB.
 
 For environment variable mapping, see [Configuration Reference -- Environment Variables](configuration.md#environment-variables).
 
@@ -328,7 +356,7 @@ For a worked end-to-end example -- single canonical package, per-region settings
 
 The `MaxThreads` setting controls how many of a template's work units run concurrently. A work unit is one database iteration for a regular template, or one `(database, schema)` iteration for a schema template. Templates themselves run one at a time, in `TemplateOrder`, so the limit applies within each template and two templates never run at once.
 
-Default: `10`. Range: `1`--`20`. A value outside that range, or one that does not parse as a whole number, is replaced by the default without a message, so `MaxThreads: 32` runs ten at a time, not twenty.
+Default: `10`. Range: `1`--`20`. A value outside that range, or one that does not parse as a whole number, is replaced by the default, with a warning in the progress log naming the value (`MaxThreads '32' is not a whole number from 1 to 20; using 10.`), so `MaxThreads: 32` runs ten at a time, not twenty.
 
 With schema templates, a single database can contribute many work units -- one per discovered schema. A product with a single `TenantWorkspace` template applied to one database hosting 100 tenant schemas produces 100 work units. At `MaxThreads: 8`, the dispatcher runs up to 8 of that template's schema iterations concurrently, across however many databases are in scope.
 
@@ -377,6 +405,23 @@ When `false`, the first iteration failure stops the dispatcher: no new iteration
 When SchemaQuench runs, the product quench executes these steps in order:
 
 1. **Log product info** -- Logs the product name, platform, template order, validation script, and any configured script tokens.
+2. **Check online settings** -- Reads `OnlineApply` and `OnlineApplyMaxDuration`. A value neither accepts stops the run before any server is contacted.
+3. **Test server connection** -- Opens a connection to the target server and runs a platform-appropriate liveness check. Aborts if the connection fails.
+4. **Check server versions** -- Reads each server's version and checks it against the oldest version SchemaSmith supports, then against `Product.MinimumVersion` when the product declares one. Aborts if a server is below either. See [Engine Version Compatibility](engine-compatibility.md).
+5. **Validate server** -- If `Product.ValidationScript` is configured, executes it against the platform's administrative database (`master` on SQL Server, `postgres` on PostgreSQL, `information_schema` on MySQL and MariaDB). Aborts if the result is falsy.
+6. **Validate baseline** -- If `Product.BaselineValidationScript` is configured, executes it. Aborts if the result is falsy.
+7. **Resolve product tokens** -- If the product declares query tokens, runs each query on the administrative connection and substitutes the results into the product-level scripts.
+8. **Load and check templates** -- Loads every template in `Product.TemplateOrder`, merging template-level `ScriptTokens` over the product token set, then checks `TemplateTargets` and `Target.Templates` against them and, on a MySQL or MariaDB server that folds table names, refuses two tables differing only in case. None of this touches a database, so an error here stops the run before anything has changed.
+9. **Server settings** -- If the package has a `ServerSettings.json`, applies the settings it declares on the primary server and, on SQL Server, on each secondary server. Without the file no server is contacted for this step. Never checkpointed, so a resumed run applies them again. See [Server and Database Settings](../guide/13-server-settings.md).
+10. **Product Before scripts** -- Executes scripts from `Before Product` folder(s). On SQL Server with secondary servers, scripts run in parallel to all eligible servers.
+11. **Quench each template** -- For each template in scope, in `Product.TemplateOrder`:
+   - Executes `DatabaseIdentificationScript` against the administrative database to discover target databases.
+   - For schema templates: executes `SchemaIdentificationScript` against each discovered database to produce one work unit per `(database, schema)` pair. For regular templates: one work unit per discovered database.
+   - Dispatches all work units to a pool of up to `MaxThreads` concurrent workers. Each worker runs the full [database quench sequence](#database-quench-sequence) for its assigned iteration.
+   - If any iteration fails, logs the failure. Failure routing follows the template's `ContinueOnDatabaseFailure` (regular templates) or `ContinueOnSchemaFailure` (schema templates) settings.
+12. **Product After scripts** -- Executes scripts from `After Product` folder(s). Skipped when any template failed.
+13. **Stamp product version** -- If `Product.VersionStampScript` is configured, executes it. Skipped when any template failed.
+14. **Log completion** -- Logs "Completed quench of {ProductName}".
 2. **Test server connection** -- Opens a connection to the target server and runs a platform-appropriate liveness check. Aborts if the connection fails.
 3. **Validate server** -- If `Product.ValidationScript` is configured, executes it against the platform's administrative database (`master` on SQL Server, `postgres` on PostgreSQL, `information_schema` on MySQL and MariaDB). Aborts if the result is falsy.
 4. **Validate baseline** -- If `Product.BaselineValidationScript` is configured, executes it. Aborts if the result is falsy.
@@ -406,7 +451,7 @@ This list is the authoritative order. A step named for a procedure (`ModifiedTab
 3. **Folder gates** -- Every template folder with a `ShouldApplyExpression` is evaluated against this database (and schema), and the scripts of a folder whose gate is false leave every slot list for this iteration. The version tokens are then substituted into the scripts and the table, view, event, type and sequence payloads. See [When each gate is evaluated](#when-each-gate-is-evaluated).
 4. **Kindle the Forge** -- Installs or refreshes SchemaSmith's helper procedures, functions and tables, stamp-gated so an up-to-date database pays one read. Never checkpointed; skipped when `KindleTheForge` is `false`. See [What SchemaSmith Installs In Your Database](#what-schemasmith-installs-in-your-database).
 5. **Validate baseline** -- Executes `Template.BaselineValidationScript` if configured; a falsy result or an error stops the deploy. Checkpointed as `ValidateBaseline`.
-6. **Setup scripts** -- Executes scripts from any folder in the `Setup` slot, before any object or table is touched. Sequential, run on every deploy, and the first error stops the deploy. See [The Setup slot](#the-setup-slot).
+6. **Setup scripts** -- Executes scripts from any folder in the `Setup` slot, before any object or table is touched. Sequential, run on every deploy, and the first error stops the deploy. See [The Setup slot](#the-setup-slot). Then, when the template folder holds a `DatabaseSettings.json`, applies the database settings it declares, still before the first object pass. Never checkpointed, so a resumed run applies them again. See [Server and Database Settings](../guide/13-server-settings.md).
 7. **Objects, first pass** -- Executes the `Objects`-slot scripts whose text holds no `{{…}}` token (a script that needs a query token is held back), using the dependency retry loop. If `RunScriptsTwice` is enabled, runs a complete second pass to verify idempotency.
 8. **Types and sequences** -- PostgreSQL deploys the template's declared domain types, enum types and sequences; SQL Server and MariaDB their sequences. Before the tables, because a column can be of a domain or enum type and a default can call `nextval()` or `NEXT VALUE FOR`. Checkpointed as `DomainTypeQuench`, `EnumTypeQuench` and `SequenceQuench`.
 9. **Add tables and columns** -- Parses `Tables/*.json` into session working tables for every later table step, then, in this order: refuses the deploy if another product owns a declared table (see [Table Ownership](#table-ownership)); on SQL Server neutralizes or refuses what the detected version cannot support (`DegradeUnsupportedFeatures`) and refuses a CDC change the capture-instance limit would block (`CdcPreflight`); checks each expression SchemaSmith has not recorded on a scratch copy (`ExpressionMapAdopt`, see [Expression change detection](#expression-change-detection)); and runs `MissingTableAndColumnQuench`, which renames tables and columns by `OldName`, creates missing tables and adds missing columns. Never checkpointed -- a resumed run repeats it to rebuild the session working tables. Skipped when `UpdateTables` is `false` or the template is index-only.
@@ -414,9 +459,9 @@ This list is the authoritative order. A step named for a procedure (`ModifiedTab
 11. **Before scripts** -- Executes migration scripts from any folder in the `Before` slot. Sequential and tracked.
 12. **Database toggles check** (SQL Server, only when the template has Before scripts) -- Decides whether the database has the Change Data Capture and Change Tracking its tables ask for, after the Setup and Before scripts so either can enable them. Without Before scripts this check runs inside step 9, before any table is created, which is still after the Setup scripts.
 13. **ModifiedTableQuench** -- Drops tables removed from the product (their inbound foreign keys and temporal history first), elects tables for a [rebuild](configuration.md#rebuildpolicy), drops modified or removed indexes, foreign keys, check constraints, statistics and (PostgreSQL) exclude constraints, alters existing columns, drops columns removed from the product, and converges table attributes (compression on SQL Server; engine, collation, comment, row format, encryption, compression, auto-increment seed and system versioning on MySQL and MariaDB). On SQL Server it also converges a ledger table's generated columns and view name (SQL Server 2022) and stamps table ownership; on SQL Server and PostgreSQL the views and routines it had to drop for a column change are queued for the after-tables object pass. See [Column Changes](#column-changes). Checkpointed as `ModifiedTables`.
-14. **Vector index rebuild** (MariaDB 11.7 and later) -- Drops a `VECTOR` index whose `M` or `Distance` changed, for step 17 to build again as declared.
-15. **AfterTablesObjects pass** -- Executes `AfterTablesObjects`-slot scripts (triggers, DDL triggers, rules, post-table views, schema-bound modules) using the dependency retry loop, together with any `Objects`-slot script not yet applied -- including the ones steps 7 and 10 held back for a query token, whose values step 10 has since resolved.
-16. **BetweenTablesAndKeys** -- Executes migration scripts from any folder in the `BetweenTablesAndKeys` slot. Sequential and tracked.
+14. **AfterTablesObjects pass** -- Executes `AfterTablesObjects`-slot scripts (triggers, DDL triggers, rules, post-table views, schema-bound modules) using the dependency retry loop, together with any `Objects`-slot script not yet applied -- including the ones steps 7 and 10 held back for a query token, whose values step 10 has since resolved.
+15. **BetweenTablesAndKeys** -- Executes migration scripts from any folder in the `BetweenTablesAndKeys` slot. Sequential and tracked.
+16. **Vector index rebuild** (MariaDB 11.7 and later) -- Drops a `VECTOR` index whose `M` or `Distance` changed, for step 17 to build again as declared.
 17. **MissingIndexesAndConstraintsQuench** -- Adds computed and generated columns, (SQL Server) period columns and system versioning for temporal tables, missing indexes, statistics, defaults, check constraints and full-text indexes, and (PostgreSQL) exclude constraints and row-level security policies. On PostgreSQL the same step then applies declared descriptions (`DescriptionQuench`), replica identity (`ReplicaIdentityQuench`) and records table and index ownership. An index-only template runs `IndexOnlyQuench` here instead. On PostgreSQL the index and constraint work queued for [OnlineApply](configuration.md#onlineapply) runs after the procedure returns. Checkpointed as `IndexesAndConstraints`.
 18. **Table features** (SQL Server) -- Converges declared index `Disabled` state (`IndexStateQuench`), FILESTREAM columns, Change Data Capture (`CdcQuench`, including a capture-instance rotation step 13 decided on) and Change Tracking, in that order, because each needs what the one before it created. Checkpointed as `TableFeatures`.
 19. **Record expressions** -- Records what each expression-bearing object was applied with, so the next deploy compares against it. A failure here is logged and does not fail the deploy.
@@ -431,7 +476,7 @@ This list is the authoritative order. A step named for a procedure (`ModifiedTab
 
 As the work unit ends, SchemaQuench reads and clears the change-audit rows its procedures wrote for the deployment summary, and on MySQL and MariaDB drops the session working tables.
 
-When `UpdateTables` is `false`, the table steps -- 9, 12, 13, 14, 17, 18, 19 and 23 -- are skipped; scripts, data delivery and step 24 still run. When `IndexOnlyTableQuenches` is enabled on a template, steps 9, 12, 13, 18 and 23 are skipped and step 17 runs the platform's `IndexOnlyQuench` procedure instead, so the template manages only the indexes of tables it does not own.
+When `UpdateTables` is `false`, the table steps -- 9, 12, 13, 16, 17, 18, 19 and 23 -- are skipped; scripts, data delivery and step 24 still run. When `IndexOnlyTableQuenches` is enabled on a template, steps 9, 12, 13, 18 and 23 are skipped and step 17 runs the platform's `IndexOnlyQuench` procedure instead, so the template manages only the indexes of tables it does not own.
 
 ---
 
@@ -771,7 +816,7 @@ SchemaQuench does its comparing and changing from inside the target: the procedu
 
 **Where it lives.** On SQL Server and PostgreSQL, a schema named `SchemaSmith`, created on the first kindle if it is absent, holds everything. MySQL and MariaDB have no schema inside a database, so every object sits in the target database itself with a `SchemaSmith_` prefix. Nothing is installed outside the databases being deployed to and, because SchemaTongs kindles the same set before it extracts, the databases being extracted from (a read-only source is checked, not written). The admin database (`master`, `postgres`, `information_schema`) only ever runs your product scripts and discovery queries.
 
-**The tables.** Six on SQL Server and PostgreSQL, seven on MySQL and MariaDB:
+**The tables.** Eight on SQL Server and PostgreSQL, nine on MySQL and MariaDB:
 
 | Table | What it holds |
 |---|---|
@@ -787,9 +832,9 @@ SchemaQuench does its comparing and changing from inside the target: the procedu
 
 On MySQL and MariaDB the names are `SchemaSmith_KindleStamp`, `SchemaSmith_CompletedMigrationScripts`, and so on; the quench steps also create session temporary tables with a `_SchemaSmith_` prefix, which exist only for the connection and are dropped as each work unit ends.
 
-**The routines.** The quench procedures listed under [Modular Quench Procedures](#modular-quench-procedures), the functions they share, the procedures that generate table and view JSON for SchemaTongs, and the gate functions that tell the table pass what the detected version supports. Kindling runs about eighty scripts on SQL Server, seventy on PostgreSQL and a hundred and ten on MySQL and MariaDB; apart from the ones that create the schema and the tables, each creates between one and six routines. On SQL Server, a database below compatibility level 130 or a server older than SQL Server 2017 gets the XML-ingest set instead, as does any database when [`Target:CompatEncoding`](engine-compatibility.md#forcing-the-encoding) is `legacy` (`modern` forces the JSON set): `BootstrapTableQuench`, `IndexOnlyQuench` and `IndexedViewQuench` come in XML versions under the same names, `GenerateTableXml` and `GenerateIndexedViewXml` are installed instead of the two JSON generators, and `fn_FormatJson` is left out. MariaDB receives its own versions of twenty MySQL routines (nineteen below 10.2.22, where it keeps MySQL's `SchemaSmith_ColumnLevelCheck`), again under the same names, for the catalog views and syntax the two engines do not share. The PostgreSQL routines run with the caller's rights; on MySQL and MariaDB sixteen are declared `SQL SECURITY DEFINER` and run with the rights of the account that kindled them.
+**The routines.** The quench procedures listed under [Modular Quench Procedures](#modular-quench-procedures), the functions they share, the procedures that generate table and view JSON for SchemaTongs, and the gate functions that tell the table pass what the detected version supports. Kindling runs about eighty-five scripts on SQL Server, eighty on PostgreSQL and a hundred and twenty on MySQL and MariaDB; apart from the ones that create the schema and the tables, each creates between one and seven routines. On SQL Server, a database below compatibility level 130 or a server older than SQL Server 2017 gets the XML-ingest set instead, as does any database when [`Target:CompatEncoding`](engine-compatibility.md#forcing-the-encoding) is `legacy` (`modern` forces the JSON set): `BootstrapTableQuench`, `IndexOnlyQuench` and `IndexedViewQuench` come in XML versions under the same names, `GenerateTableXml` and `GenerateIndexedViewXml` are installed instead of the two JSON generators, and `fn_FormatJson` is left out. MariaDB receives its own versions of twenty MySQL routines (nineteen below 10.2.22, where it keeps MySQL's `SchemaSmith_ColumnLevelCheck`), again under the same names, for the catalog views and syntax the two engines do not share. The PostgreSQL routines run with the caller's rights; on MySQL and MariaDB twenty-three are declared `SQL SECURITY DEFINER` and run with the rights of the account that kindled them.
 
-**When kindling runs.** On every work unit, as step 4 of the [database quench sequence](#database-quench-sequence), after the target's version is detected and the folder gates have run, under a lock per database (`sp_getapplock`, `pg_advisory_lock` or `GET_LOCK`) so parallel work units on one database install once. The stamp is a hash of the scripts exactly as they would be installed, with the session `sql_mode` folded in on MySQL and MariaDB, and it is compared with the `KindleStamp` row. A match returns after one read; anything else re-installs every routine and rewrites the stamp. So whatever changes the installed text re-kindles: a SchemaSmith release whose helper scripts changed, a different `sql_mode`, and [`ForceReKindle`](#forcerekindle), which skips the comparison. On SQL Server the text also depends on the ingest encoding, the detected major version, whether the server reports XML compression and the unsupported-feature policy, so a change to any of them re-kindles there; on MariaDB it depends on whether the server has `INFORMATION_SCHEMA.CHECK_CONSTRAINTS`. PostgreSQL, MySQL and MariaDB read the server version and the policy at run time instead: a changed policy never re-kindles there, and a server upgrade does so only through a changed `sql_mode` or, on MariaDB, that view. `KindleTheForge: false` skips the step entirely, as does `SkipKindlingForge` passed as the first command-line argument; a `--WhatIf` run kindles like a real one.
+**When kindling runs.** On every work unit, as step 4 of the [database quench sequence](#database-quench-sequence), after the target's version is detected and the folder gates have run, under a lock per database (`sp_getapplock`, `pg_advisory_lock` or `GET_LOCK`) so parallel work units on one database install once. The stamp is a hash of the scripts exactly as they would be installed, with the session `sql_mode` folded in on MySQL and MariaDB, and it is compared with the `KindleStamp` row. A match returns after one read; anything else re-installs every routine and rewrites the stamp. So whatever changes the installed text re-kindles: a SchemaSmith release whose helper scripts changed, a different `sql_mode`, and [`ForceReKindle`](#forcerekindle), which skips the comparison. On SQL Server the text also depends on the ingest encoding, the detected major version, whether the server reports XML compression and the unsupported-feature policy, so a change to any of them re-kindles there; on MariaDB it depends on whether the server has `INFORMATION_SCHEMA.CHECK_CONSTRAINTS`. PostgreSQL, MySQL and MariaDB read the server version and the policy at run time instead: a changed policy never re-kindles there, and a server upgrade does so only through a changed `sql_mode` or, on MariaDB, that view. `KindleTheForge: false` skips the step entirely, as does the `--SkipKindlingForge` switch, or the bare word `SkipKindlingForge` anywhere on the command line; a `--WhatIf` run kindles like a real one.
 
 **Removing it.** SchemaSmith's objects are ordinary objects, and dropping them takes nothing of yours with them. Your tables, indexes, scripts and data are untouched; what you lose is the memory of what was applied, so the next deploy re-kindles, runs every migration script again unless you keep the tracking table, and compares expressions by the engine's rendering until it has recorded them again.
 
@@ -845,8 +890,8 @@ A row is written as `Started` before the first change, on its own connection, so
 
 | Setting | Default | Effect |
 |---|---|---|
-| `DeploymentHistory` | `on` | `off` writes nothing. The table is there either way, as an empty helper table. |
-| `DeploymentHistoryRetentionDays` | `400` | After each deployment, this product's rows that started longer ago than this are removed. `0` keeps everything. |
+| `DeploymentHistory` | `on` | `off` (or `false`) writes nothing. The table is there either way, as an empty helper table. `on` and `true` write the row; any other value logs a warning and the row is written. |
+| `DeploymentHistoryRetentionDays` | `400` | After each deployment, this product's rows that started longer ago than this are removed. `0` keeps everything. A value that is not a whole number, 0 or more, logs a warning and `400` is used. |
 
 The last five deployments, the last 30 days, and runs that started and never finished (a `Started` row may also be a run still going):
 
@@ -890,7 +935,7 @@ SchemaQuench runs as whatever login the connection string names, and it asks tha
 
 > **PostgreSQL:** kindling runs `CREATE SCHEMA IF NOT EXISTS "SchemaSmith"`, which needs `CREATE` on the database the first time, then `CREATE OR REPLACE PROCEDURE`, `CREATE OR REPLACE FUNCTION` and `CREATE TABLE` in that schema, which the role that created the schema owns; each time it installs, it also runs `DROP PROCEDURE IF EXISTS` and `DROP FUNCTION IF EXISTS` for the signatures some routines had in earlier releases. Every helper runs with the caller's rights -- none is `SECURITY DEFINER` -- and PostgreSQL lets only a table's owner, or a member of the owning role, run `ALTER TABLE`, `CREATE INDEX` on it, `COMMENT ON` it or set its `REPLICA IDENTITY`, so the deploy role must own the product's tables or be a member of the role that does. The table steps also use `CREATE TEMPORARY TABLE` (the database's `TEMPORARY` privilege), and a column type change that takes a published table out of its publication and back runs `ALTER PUBLICATION`, which only the publication's owner may do.
 
-> **MySQL and MariaDB:** kindling runs `DROP` and `CREATE PROCEDURE` and `FUNCTION` in the target database, `CREATE TABLE` for the `SchemaSmith_*` tables and `CREATE TEMPORARY TABLE` for the working set, so the account needs the right to create routines, tables and temporary tables there. With binary logging on, the server's own rule for who may create a stored function applies (`log_bin_trust_function_creators`, or the privilege your version substitutes for it). Sixteen of the routines are `SQL SECURITY DEFINER`, so they keep running with the kindling account's rights after a lower-privilege account takes over the deploys. The table steps run `CREATE`, `ALTER`, `DROP` and `RENAME TABLE`, `CREATE INDEX` and `ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY` in the database; a declared event runs `CREATE EVENT` and `DROP EVENT`; and the permission carry-across reads `mysql.procs_priv` to see a routine's grants before a script drops it -- an account that cannot read it is told so and the deploy continues without them.
+> **MySQL and MariaDB:** kindling runs `DROP` and `CREATE PROCEDURE` and `FUNCTION` in the target database, `CREATE TABLE` for the `SchemaSmith_*` tables and `CREATE TEMPORARY TABLE` for the working set, so the account needs the right to create routines, tables and temporary tables there. With binary logging on, the server's own rule for who may create a stored function applies (`log_bin_trust_function_creators`, or the privilege your version substitutes for it). Twenty-three of the routines are `SQL SECURITY DEFINER`, so they keep running with the kindling account's rights after a lower-privilege account takes over the deploys. The table steps run `CREATE`, `ALTER`, `DROP` and `RENAME TABLE`, `CREATE INDEX` and `ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY` in the database; a declared event runs `CREATE EVENT` and `DROP EVENT`; and the permission carry-across reads `mysql.procs_priv` to see a routine's grants before a script drops it -- an account that cannot read it is told so and the deploy continues without them.
 
 **CreateIfMissing** provisions databases and schemas and needs the rights that implies; see [CreateIfMissing](#createifmissing).
 
@@ -1562,7 +1607,7 @@ For a narrative walkthrough and decision guide (when to use the sentinel vs. `Sh
 
 ## Exit Codes
 
-A pipeline reads one number from SchemaQuench, so each code means one kind of outcome: done, done but not everything asked for, failed for a reason you can fix, a defect, or the logs could not be kept. This table is SchemaQuench's own; the shared table in the [Configuration Reference](configuration.md#exit-codes) covers every tool and the bare-run case.
+A pipeline reads one number from SchemaQuench, so each code means one kind of outcome: done, done but not everything asked for, failed for a reason you can fix, a defect, the logs could not be kept, or, under `--Drift`, a target has drifted. This table is SchemaQuench's own; the shared table in the [Configuration Reference](configuration.md#exit-codes) covers every tool and the bare-run case.
 
 | Code | Meaning |
 |------|---------|
@@ -1570,7 +1615,9 @@ A pipeline reads one number from SchemaQuench, so each code means one kind of ou
 | 1 | Finished, but not everything the package declares is in place: a feature the target lacks was downgraded under `UnsupportedFeaturePolicy: warn`, and the deployment summary lists each one (`--ExitZeroOnDowngrade`, or the setting, makes that `0`). With `--ExitNonZeroOnWarning` (or the setting), also any run that would have exited `0` but logged a warning; the log then says so and lists them. |
 | 2 | Failed for a reason you can fix. A command-line argument was not recognized (nothing runs); a required setting is missing (the product has no `Platform`); the package could not be loaded; a validation script, product script or version check failed, a target was refused or a `TemplateTargets` rule was broken; one or more database quenches failed, in continue mode or not; the connection to the target was lost mid-deploy; a `--TestConnection` / `--PreviewTargets` pre-flight found a connection error, version violation or required-template target miss; or a `--Validate` pass found an Error-severity finding. |
 | 3 | Unhandled exception -- a defect in the tool. The exception is in both logs; please report it with them. |
-| 4 | Unable to back up log files. The quench itself finished; check permissions and disk space in the log directory. |
+| 4 | Unable to back up log files. The quench itself finished successfully; check permissions and disk space in the log directory. A run that did not succeed keeps its own code when its logs cannot be archived. |
+
+| 5 | `--Drift` only: a deploy would change at least one target. A target that failed or could not be checked exits `2` instead. See [Drift Checks](#drift-checks). |
 
 ---
 

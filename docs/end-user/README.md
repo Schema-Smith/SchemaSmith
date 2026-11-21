@@ -33,6 +33,9 @@ A hands-on journey from first contact to confident production deployment, organi
 | [1. Why SchemaSmith](guide/01-why-schemasmith.md) | The problem, the vision, and why state-based changes everything |
 | [2. Quick Start](guide/02-quick-start.md) | Extract, view, deploy, and change a database -- the full cycle, end to end |
 
+| [Use Your Own Server](guide/use-your-own-server.md) | Stand up the demo databases on a server you already run -- no Docker |
+| [Using SchemaSmith with Claude Code](guide/claude-code.md) | The Claude Code plugin -- install the tools, extract, preview, and deploy from a conversation |
+
 ### Shape -- Give your database form
 
 | Chapter | What you'll learn |
@@ -78,7 +81,10 @@ Already know what you're looking for? Jump straight to the details.
 | [DataTongs](reference/datatongs.md) | Data extraction — MERGE generation, type handling, key detection |
 | [SchemaShears](reference/schemashears.md) | Patch builder — carve an object-level patch package from a full product via a manifest |
 | [Configuration](reference/configuration.md) | Shared CLI switches, config hierarchy, environment variables, logging |
-| [Schema Packages](reference/schema-packages.md) | Product/Template JSON, folder structure, table definition format |
+| [Schema Packages](reference/schema-packages.md) | Product/Template JSON, folder structure, file naming, schema templates, server and database settings |
+| [Table JSON](reference/table-json.md) | Every table, column, index, and constraint property on each engine — plus `DataDelivery`, renames with `OldName`, and the per-engine table features |
+| [Declared Objects](reference/declared-objects.md) | The JSON forms beyond tables — sequences, PostgreSQL domain and enum types, MySQL and MariaDB scheduled events, indexed and materialized views |
+| [Engine Version Compatibility](reference/engine-compatibility.md) | Supported engine versions, the `MinimumVersion` gate, and what SchemaSmith adapts or downgrades on each version |
 | [Custom Properties](reference/custom-properties.md) | Attach your own metadata via the `Extensions` carrier, driving tokens and governance |
 | [Script Tokens](reference/script-tokens.md) | Token syntax, resolution order, overrides, environment variables |
 | [Error Codes & Reporting](reference/error-codes-and-reporting.md) | Per-platform error codes, the three reporting channels, where each engine logs faults, `VerboseLogging` |

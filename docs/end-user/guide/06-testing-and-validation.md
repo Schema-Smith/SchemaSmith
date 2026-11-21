@@ -14,7 +14,7 @@ That single command does everything: pulls the published SchemaQuench image, sta
 
 Here's how the compose pattern is structured:
 
-**db server** starts a database container with a health check that polls readiness. Nothing else starts until the server reports healthy. Environment variables configure the credentials, and the port maps to a non-default value on the host so it doesn't collide with any existing local database.
+**db server** starts a database container with a health check that polls readiness. Nothing else starts until the server reports healthy. Environment variables configure the credentials and the host port. SQL Server maps to `1440` and MariaDB to `3317`, so neither collides with a local instance on the standard port; PostgreSQL and MySQL map to their standard ports, `5432` and `3306`, so change the port in that folder's `.env` if you already run one locally.
 
 **quench** runs the published SchemaQuench image, mounts the schema package as a volume at `/metadata`, and deploys it to the database server. All configuration flows through environment variables -- target server, credentials, package path, and any tokens the package expects. It depends on the database container with a `service_healthy` condition, so it waits for the server to be ready before attempting deployment.
 

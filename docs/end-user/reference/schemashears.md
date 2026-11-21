@@ -38,7 +38,7 @@ For the full list of CLI switches shared by all SchemaSmith tools, see the [Conf
 | `--Source:<path>` | `SourcePath` | Path to the full schema product that is the source of the patch. Points to the product root (the folder containing `Product.json`). _(Required)_ |
 | `--Manifest:<path>` | `ManifestPath` | Path to the manifest file -- a newline-delimited list of paths, relative to `--Source`, that belong in the patch. Lines beginning with `#` are ignored as comments. _(Required)_ |
 | `--AlwaysInclude:<path>` | `AlwaysIncludePath` | Path to an always-include file -- a newline-delimited list of paths or directories, relative to `--Source`, that are added to the patch unconditionally regardless of the manifest. Lines beginning with `#` are ignored. _(Optional)_ |
-| `--Output:<path>` | `OutputPath` | Directory where the patch package is written. Created automatically if it doesn't exist. _(Required)_ |
+| `--Output:<path>` | `OutputPath` | Directory where the patch package is written. Created automatically if it doesn't exist; a folder that exists must be empty. _(Required)_ |
 | `--Zip` | `Zip` | After writing the patch package, compress the output directory into a `.zip` archive alongside it. _(Optional; default `false`)_ |
 | `--AllowDrops:<list>` | `AllowDrops` | Comma-separated list of drop categories the deployed patch is permitted to reconcile-away. By default all drops are suppressed. See [Drop suppression](#drop-suppression) below. _(Optional)_ |
 
@@ -80,7 +80,7 @@ Templates/Main/Functions/dbo.AuditChange.sql
 - Blank lines are ignored.
 - Paths use forward slashes or backslashes; SchemaShears normalizes them.
 - Paths must be relative to the product root (the folder containing `Product.json`).
-- Every entry must name a **file** that exists under the source. An entry that does not -- a typo, a file deleted since the diff was taken, or a directory (directories belong in the [always-include file](#always-include-file)) -- stops the build before anything is written, with `Manifest path does not exist under source: '<entry>'` and exit code `2`. A manifest with no usable entries is refused the same way.
+- Every entry must name a **file** that exists under the source. An entry that does not -- a typo, a file deleted since the diff was taken, or a directory (directories belong in the [always-include file](#always-include-file)) -- stops the build before anything is written, with `Manifest path does not exist under source: '<entry>'` and exit code `2`. An absolute path, or one with a `..` segment, is refused the same way, with `Manifest path must name a file inside the source: '<entry>'`. So is a manifest with no usable entries.
 
 > **Tip:** The natural producer of a manifest is your VCS. Generate one from a commit range with the shell one-liner below and paste or pipe the output directly into your manifest file.
 
@@ -139,7 +139,7 @@ When `--Zip` is set, SchemaShears additionally compresses the output directory i
 
 ### Exit code
 
-SchemaShears exits `0` when the patch is built. It exits `2` when the request cannot be built: the source folder, `Product.json`, the manifest or the always-include file is missing, a manifest entry names a file that does not exist under the source, the manifest has no usable entries, an always-include entry does not exist, no output path was given, the output folder or zip already exists, or `--AllowDrops` names an unknown category. Nothing is skipped silently: one bad entry fails the whole build. The reason is in the progress log and in `SchemaShears - Errors.log`. These checks run before anything is written, so a failed request leaves no partial output. The full table of codes is in [Configuration -- Exit Codes](configuration.md#exit-codes).
+SchemaShears exits `0` when the patch is built. It exits `2` when the request cannot be built: the source folder, `Product.json`, the manifest or the always-include file is missing, a manifest entry names a file that does not exist under the source or a path outside it, the manifest has no usable entries, an always-include entry does not exist or names a path outside the source, no output path was given, the output folder already exists and is not empty, the zip already exists, or `--AllowDrops` names an unknown category. Nothing is skipped silently: one bad entry fails the whole build. The reason is in the progress log and in `SchemaShears - Errors.log`. These checks run before anything is written, so a failed request leaves no partial output. The full table of codes is in [Configuration -- Exit Codes](configuration.md#exit-codes).
 
 ---
 

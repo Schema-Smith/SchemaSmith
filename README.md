@@ -74,7 +74,7 @@ Installs all four CLI commands (`SchemaQuench`, `SchemaTongs`, `DataTongs`, `Sch
 curl -fsSL https://schemasmith.com/dl/install.sh | sh
 ```
 
-Installs the CLI tools (`schemaquench`, `schematongs`, `datatongs`, `schemashears`) from the official release binaries — to `/usr/local/bin` as root, otherwise `~/.local/bin`. Resolves the latest release automatically; pin a version with `INSTALL_VERSION=x.y.z` or redirect with `INSTALL_DIR=<path>`. Targets glibc-based Linux and macOS (Alpine/musl isn't supported — use the `.deb` / `.rpm` packages or a glibc base image).
+Installs the CLI tools (`schemaquench`, `schematongs`, `datatongs`, `schemashears`) from the official release binaries — to `/usr/local/bin` as root, otherwise `~/.local/bin`. Resolves the latest release automatically; pin a version with `INSTALL_VERSION=x.y.z` or redirect with `INSTALL_DIR=<path>`. Targets glibc-based Linux and macOS (Alpine/musl isn't supported — the binaries need glibc, so use a glibc-based distro or base image).
 
 ### GitHub Releases
 
@@ -123,7 +123,7 @@ docker run --rm -v "$PWD/schema:/pkg" \
   ghcr.io/schema-smith/schemaquench:2.8.0 --Validate
 ```
 
-Tags: `latest`, `X.Y.Z` (immutable), `X.Y`, `X`. Multi-arch (`linux/amd64` + `linux/arm64`). Configure via `SmithySettings_` environment variables (`__` denotes nesting) or a mounted `SchemaQuench.settings.json`; append `--Key:value` overrides as needed.
+Tags: `latest`, `YYYY.MM.N` (the full version, immutable) and `YYYY.MM` (that month's newest release). Multi-arch (`linux/amd64` + `linux/arm64`). Configure via `SmithySettings_` environment variables (`__` denotes nesting) or a mounted `SchemaQuench.settings.json`; append `--Key:value` overrides as needed.
 
 ## Claude Code
 
@@ -162,8 +162,8 @@ Run SchemaQuench in a workflow with the **SchemaSmith Deploy** action ([GitHub M
 
 The action fetches the matching self-contained binary for the runner OS at run time — no runtime install. **Pinning a release tag (`@v2.8.0` above) is recommended for production** — a tag pins both the action and the CLI version it runs; `@main` tracks the latest action instead (the `version` input defaults from the ref).
 
-- **Inputs:** `version`, `mode` (`deploy` / `whatif` / `validate` / `test-connection` / `preview-targets`), `product-path`, `server`, `user`, `password` (passed via env, never on the command line), `extra-args` (raw `--Key:value` passthrough — port, template/database/schema filters, `Drop*` toggles, connection properties, and more).
-- **Outputs:** `exit-code`, `log-dir`, `summary-path` (the `SchemaQuench - Summary.md`/`.json` — e.g. post a WhatIf summary as a PR comment).
+- **Inputs:** `version`, `mode` (`deploy` / `whatif` / `drift` / `validate` / `test-connection` / `preview-targets`), `product-path`, `server`, `user`, `password` (passed via env, never on the command line), `step-summary` (write the deployment summary to the job page; on by default), `pr-comment` (on a pull request, post the summary as a comment and update it on later runs; off by default, needs `pull-requests: write`), `extra-args` (raw `--Key:value` passthrough — port, template/database/schema filters, `Drop*` toggles, connection properties, and more).
+- **Outputs:** `exit-code`, `log-dir`, `summary-path` (`SchemaQuench - Summary.md`), `summary-json-path` (`SchemaQuench - Summary.json`).
 
 ## Quick Start
 

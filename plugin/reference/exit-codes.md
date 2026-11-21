@@ -8,7 +8,7 @@ Every SchemaSmith tool ends with one of these codes. The full table is in the co
 | `1` | Finished, but did not produce everything asked: a feature the target lacks was downgraded, or an object or table was left out. | The progress log names each one and why. |
 | `2` | Failed for a reason you can fix: an argument or setting, a package that does not load, a refused target, a failed script or deployment. | Read the progress and error logs (use `explain-run`). |
 | `3` | An unexpected error: a defect in the tool. | Report it with the logs. |
-| `4` | The run's work finished, but its logs could not be archived. | Check the log folder's permissions and free space. |
+| `4` | The run's work succeeded, but its logs could not be archived. A run that did not succeed keeps its own code instead. | Check the log folder's permissions and free space. |
 | `5` | `--Drift` only: at least one target has drifted from its package. | Read the summary's `drift` section. |
 
 With `--ExitNonZeroOnWarning`, a run that logged a warning returns `1` instead of `0`.

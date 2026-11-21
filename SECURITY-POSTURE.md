@@ -20,7 +20,7 @@ data.
 ## Data handling
 
 **What the tools read.** Schema definitions from your schema package (table JSON,
-`Project.json`, configuration), and database catalog metadata from the targets you point
+`Product.json`, configuration), and database catalog metadata from the targets you point
 them at.
 
 **Credentials.** Connection settings come from your configuration files or from

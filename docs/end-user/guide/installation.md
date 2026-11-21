@@ -77,7 +77,8 @@ docker pull schemasmithyfree/schemaquench:latest
 The SchemaQuench container image is published multi-arch (`linux/amd64` +
 `linux/arm64`) to Docker Hub (`schemasmithyfree/schemaquench`) and GHCR
 (`ghcr.io/schema-smith/schemaquench`) with each release. Tags: `latest`,
-immutable `X.Y.Z`, and floating `X.Y` and `X`. This channel ships SchemaQuench
+immutable `YYYY.MM.N`, and floating `YYYY.MM` (that month's newest release).
+There is no single-number tag. This channel ships SchemaQuench
 only, for running deployments where nothing may be installed. Configure
 through `SmithySettings_` environment variables or a mounted
 `SchemaQuench.settings.json`.
@@ -208,6 +209,8 @@ Useful for procurement review and dependency auditing.
 | AUR | Upgrade `schemasmith-bin` with your AUR helper |
 | Manual `.tar.gz` / `.zip` | Extract the new bundle over the old one |
 | Docker | Pull the newer tag |
+
+**Read the release notes.** Releases are numbered by date: the year and month of the release, then a count of releases within that month (`2026.12.0`, then `2026.12.1`). The number says when a release shipped, not how much it changed -- `2026.12.0` is the release after `2.8.0`. A release that changes existing behaviour lists it under **Breaking Changes** in the [CHANGELOG](https://github.com/Schema-Smith/SchemaSmith/blob/main/CHANGELOG.md), so read that section for every release between the one you run and the one you are moving to before you upgrade a pipeline.
 
 **Your databases follow.** SchemaQuench keeps a small set of helper procedures, functions and tracking tables in each database it deploys to, and stamps each database with a hash of the helper content it installed (`SchemaSmith.KindleStamp` on SQL Server and PostgreSQL, `SchemaSmith_KindleStamp` on MySQL and MariaDB). At the start of every deploy it compares that stamp with the helpers the running CLI would install; when a newer CLI ships different helpers, the first deploy from it re-kindles them before touching your objects. There is nothing to run by hand -- and `--ForceReKindle` re-installs them unconditionally if you ever need to. Deploying with an *older* CLI against a database a newer one kindled re-installs the older helpers the same way, so keep your runners on one version.
 

@@ -22,17 +22,17 @@ The practical approach works the same way across all alignment settings:
 
 2. **Build up the repository in stages.** Don't try to capture everything in one shot. Add objects to your schema package in controlled stages -- maybe one schema area at a time. Deploy each stage, verify performance, confirm the deployment window is acceptable.
 
-3. **Keep enforcement off during alignment.** While building up the repository, you don't want to accidentally drop objects you haven't captured yet. Leave enforcement settings (`DropUnknownIndexes`, `DropTablesRemovedFromProduct`) off until you're confident the repository represents the complete desired state.
+3. **Keep enforcement off during alignment.** While building up the repository, you don't want to accidentally drop objects you haven't captured yet. Two of the settings below are on unless you turn them off, so set them before the first deploy: `"DropTablesRemovedFromProduct": false` in `SchemaQuench.settings.json` (or `SmithySettings_DropTablesRemovedFromProduct=false` in the environment), and `"UpdateFillFactor": false` in each `Template.json`. `DropUnknownIndexes` is off by default -- leave it off. Keep all three off until you're confident the repository represents the complete desired state.
 
 4. **Turn on enforcement to prevent drift from returning.** Once the schema definition is clear and you have verified alignment across environments, enable the enforcement settings. From then on, each deploy removes what those settings cover, so drift of that kind does not survive the next run. SchemaSmith does not stop someone changing a database between deploys.
 
 ### Settings that follow this pattern
 
-| Setting | What it enforces | What goes wrong if you enable too early |
-|---------|-----------------|----------------------------------------|
-| `DropUnknownIndexes` | Index alignment | Indexes dropped that you haven't captured yet. Deployment may take much longer than expected, and query performance may degrade. |
-| `DropTablesRemovedFromProduct` | Table cleanup | Tables dropped, data gone, rollback requires restore from backup. |
-| `UpdateFillFactor` | Fill factor alignment | Every index on every table rebuilt to match declared fill factors -- potentially hours of deployment time on large databases. |
+| Setting | Default | What it enforces | What goes wrong if you enable too early |
+|---------|---------|-----------------|----------------------------------------|
+| `DropUnknownIndexes` | Off | Index alignment | Indexes dropped that you haven't captured yet. Deployment may take much longer than expected, and query performance may degrade. |
+| `DropTablesRemovedFromProduct` | On | Table cleanup | Tables dropped, data gone, rollback requires restore from backup. |
+| `UpdateFillFactor` | On (in `Template.json`; SQL Server and PostgreSQL) | Fill factor alignment | Every index on every table rebuilt to match declared fill factors -- potentially hours of deployment time on large databases. |
 
 ### Bite-sized is the only size
 

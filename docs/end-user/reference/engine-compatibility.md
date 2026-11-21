@@ -15,14 +15,20 @@ These are the minimum versions SchemaSmith supports for deployment:
 
 **MySQL's floor is a patch, on two lines:** each line's oldest GA that can still be run. That is 5.7.16 on the 5.7 line (older 5.7 images no longer load) and 8.0.11 on the 8.0 line (its first GA). 5.7.0-5.7.15 and 8.0.0-8.0.10 are refused before anything runs, naming the detected version. Within the 8.0 line, features that arrived in a later patch (functional indexes and expression defaults in 8.0.13, enforced CHECK constraints in 8.0.16, multi-valued indexes in 8.0.17, invisible columns in 8.0.23) are each gated on their own patch and degrade through the unsupported-feature policy below it. MariaDB's floor is a patch too: 10.2.13. The `JSON` type SchemaSmith's helpers declare arrived in 10.2.7, but 10.2.7 and 10.2.8 return NULL from every JSON function that builds a string holding a backtick, and every extracted name holds one; table data delivery arrives altered on 10.2.9 and 10.2.10, and runs the server out of memory on 10.2.11 and 10.2.12.
 
-**And the other end of the range is measured, not assumed — new in v2.7.0.** Every engine also has a
-CI leg pinned to that engine's **`latest`** tag, so each release is exercised against whatever the vendor
-currently ships, alongside the floor and the long-term-support versions in between. A deliberate ratchet
-sits behind it: when an engine publishes a new major, that leg's build **fails** rather than quietly
-rolling forward, because a floating leg rotates coverage instead of accumulating it — the version it used
-to test stops being tested the moment it moves. Clearing that failure is a decision (pin the outgoing
-version as a permanent leg, or knowingly accept the hole), which is what keeps "through current" from
+**And the other end of the range is measured, not assumed.** Every CI leg names a fixed version, never
+`latest`: each engine's newest release has a leg of its own, alongside the floor and the versions in
+between. On a merge that is SQL Server 2017, 2019, 2022 and 2025; PostgreSQL 12 through 18; MySQL 5.7.16,
+5.7, 8.0.11, 8.0, 8.4, 9.7 and 26; and MariaDB 10.2, 10.6, 11.4, 11.8, 12.3 and 13. A separate check, the
+Engine Ceiling Ratchet, asks each engine's newest published image which version it is and **fails** when
+no pinned leg covers it. A leg that floated would rotate coverage instead of accumulating it: the version
+it used to test would stop being tested the moment it moved. Clearing that failure is a decision (add a
+leg for the new version, or knowingly accept the hole), which is what keeps "through current" from
 decaying into "current as of whenever someone last looked".
+
+**SQL Server 2008 to 2016.** Microsoft publishes no Linux container image for SQL Server 2008 R2, 2012,
+2014 or 2016, so CI cannot start them. They are tested as real installations before every release, and
+each result is recorded against the commit it ran on. [How We Test](how-we-test.md) lists every leg, in
+CI and out of it.
 
 > **What "verified against current" does and does not promise.** It means the full suite runs green on
 > that engine — SchemaSmith's SQL parses, deploys and compares correctly there. It does **not** mean every
@@ -311,3 +317,5 @@ scripts use it.
 - [Table JSON Reference](table-json.md) -- The table features the version gates apply to
 - [Declared Objects Reference](declared-objects.md) -- Sequences, types, events and views, and their version gates
 - [Configuration Reference](configuration.md) -- Shared configuration system, CLI switches, environment variables
+
+- [How We Test](how-we-test.md) -- Every engine version in the CI matrix, and the versions tested outside it

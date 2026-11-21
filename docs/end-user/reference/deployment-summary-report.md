@@ -66,6 +66,8 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
     "outcome": "Incomplete",        // Success | Incomplete | PartialFailure | Aborted
     "exitCode": 1,                  // 1 because unsupportedDowngrade below is populated
     "resumedFromCheckpoint": false,
+
+    "driftTier": null,              // 0, 1 or 2 on a Drift run; null otherwise
     "settings": { "commandTimeoutSeconds": 0, "lockTimeoutSeconds": 10, "contentionRetryAttempts": 20 },
     "id": "5d2c1a0e-7f3b-4a55-9a0c-1c2f6f0e8b11",   // this run; the progress log's "Run <id>" line too
     "label": "2026.11.3",           // RunLabel, when the pipeline supplies one
@@ -134,7 +136,8 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
       { "objectType": "table",     "objectName": "[sales].[Orders]",            "action": "created",  "server": "db01", "database": "Shop" },
       { "objectType": "column",    "objectName": "[sales].[Orders].[Region]",     "action": "modified", "server": "db01", "database": "Shop" },
       { "objectType": "index",     "objectName": "[sales].[Orders].[IX_Region]",  "action": "dropped",  "server": "db01", "database": "Shop" },
-      { "objectType": "procedure", "objectName": "Procedures/GetOrders.sql", "action": "ran",     "server": "db01", "database": "Shop" }
+      { "objectType": "procedure", "objectName": "Procedures/GetOrders.sql", "action": "ran",     "server": "db01", "database": "Shop" },
+      { "objectType": "ServerSetting", "objectName": "Configuration cost threshold for parallelism", "action": "changed", "server": "db01" }
     ]
   },
   "preventDrop": null,              // null unless the environment's PreventDrop is on -- its own section below
@@ -142,6 +145,19 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
     "downgrades": [
       { "feature": "expression statistics (PG14)", "objectName": "public.metric.ST_metric_expr" }
     ]
+  },
+  "destructive": {                  // null unless a change removed data -- its own section below
+    "policy": "warn",
+    "changes": [
+      { "kind": "typeChange", "objectName": "sales.Orders.Region", "detail": "nvarchar(100) -> nvarchar(50)",
+        "server": "db01", "database": "Shop", "estimatedRows": 18250, "rowSource": "catalog",
+        "accepted": true, "outcome": "applied" }
+    ]
+  },
+  "drift": null,                    // populated only for a Drift-mode run
+  "settingOutcomes": {              // null when the package declares no settings, or every setting matched
+    "server": { "changed": 1, "pendingRestart": 0, "drift": 0, "fixFailed": 0, "unfixable": 0, "wouldChange": 0 },
+    "database": null                // null for a scope with nothing reported
   }
 }
 ```
@@ -171,7 +187,9 @@ Pick the file by the summary's `schemaVersion`.
 | `lockWaits` | Each statement that had to wait on another session's lock, or lost a deadlock, and was tried again — its own section below. Empty when nothing waited. |
 | `destructive` | Each table or column the run dropped, or refused to drop, because the package no longer declares it — its own section below. `null` when there were none. Schema version 1.3 added it. |
 | `settingOutcomes` | What the [server and database settings](schema-packages.md#server-and-database-settings) steps reported, counted per scope: `server` and `database`, each with `changed`, `pendingRestart`, `drift`, `fixFailed`, `unfixable` and `wouldChange` (`null` for a scope with nothing reported). `null` when the package declares no settings, or every setting matched. Schema version 1.3 added it. |
-| `whatIf` | The would-apply / would-skip / would-deliver plan; `null` unless the run was `WhatIf` mode. |
+
+| `drift` | A [drift check](schemaquench.md#drift-checks)'s verdict: whether any target has drifted, what counted, and each target's status and changes -- its own section below. `null` unless the run was `Drift` mode. Schema version 1.3 added it. |
+| `whatIf` | The would-apply / would-skip / would-deliver plan; `null` unless the run was `WhatIf` or `Drift` mode. |
 | `objectChanges` | Verified DDL changes and object-script runs — its own section below. |
 | `preventDrop` | The no-drop protection manifest: what the run would have dropped by absence and withheld — its own section below. `null` unless the environment's `PreventDrop` is on. |
 | `unsupportedDowngrade` | Features the package declared that the target version couldn't take, emitted in a degraded form and recorded — its own section below. `null` when nothing was degraded. |
@@ -223,7 +241,7 @@ Octopus Deploy does not put its variables in the environment, so pass them as se
 | --- | --- |
 | `server` / `database` / `schema` | The target's coordinates; `schema` is `null` when the target has no schema. |
 | `template` | The template that produced this target. |
-| `outcome` | `Success`, `Failed`, or `Skipped`. A target skipped because a `TemplateTargets` database or schema does not exist and `CreateIfMissing` is `false` is listed as `Skipped`. |
+| `outcome` | `Success`, `Failed`, or `Skipped`. A target is `Skipped` when a `TemplateTargets` database or schema does not exist and `CreateIfMissing` is `false`, or when the database is read-only and its template sets `SkipIfReadOnly`. |
 | `durationMs` | Milliseconds spent on this target. |
 | `slots[]` | Per-slot timing for this target: `slot`, `durationMs`, `scriptsRun`. |
 | `connectedAs` | The login the engine reported for this target's session: `ORIGINAL_LOGIN()` on SQL Server, `session_user` on PostgreSQL, `USER()` without its host on MySQL and MariaDB. Asked of the engine, not read from the settings file, so it names the real identity under Windows authentication or a cloud identity too. A name, never a credential. `null` when it could not be read. Schema version 1.4 added it. |
@@ -307,7 +325,7 @@ section says that it removed data.
 
 | Key | Meaning |
 | --- | --- |
-| `targets[]` | One per target: `server`, `database`, `schema`, `template`, `status` (`drifted`, `clean`, `unverifiable` -- nothing counted but an object script that cannot be compared -- or `failed`), `counted`, `plan` and `changes[]`, each counted change with its `objectType`, `objectName` and `action` (`create`, `modify` or `drop`), and for an object script (`modules`) its `reason`. |
+| `targets[]` | One per target: `server`, `database`, `schema`, `template`, `status` (`drifted`, `clean`, `unverifiable` -- nothing counted, but an object script cannot be compared, or the target was skipped because its `TemplateTargets` database or schema does not exist -- or `failed`), `counted`, `plan` and `changes[]`, each counted change with its `objectType`, `objectName` and `action` (`create`, `modify` or `drop`), and for an object script (`modules`) its `reason`. |
 | `planGroups[]` | Targets of one template that need the same changes, schema name set aside: `template`, `plan`, `targets` (how many) and `sample` (one of them). |
 | `pendingMigrations[]` | Run-once scripts the target has not run: reported, and counted only under `--DriftFailOn:migrations`. |
 | `unverifiable[]` | Object scripts never stamped, so whether they changed cannot be said, each with its `reason` (`notStamped`, or `notAModule` and the others that keep a script from being stamped). Never counted. |
@@ -318,7 +336,7 @@ scripts.
 
 ### `whatIf`
 
-`null` for a real quench. On a `WhatIf`-mode run it holds the plan, split three ways — and no entry carries a SQL body: a script entry carries its *path*, a `DataDelivery` entry the table's name. This block is the *script-level* plan; the engine-generated structural changes a WhatIf run would make (tables, columns, indexes, constraints, foreign keys) preview in [`objectChanges`](#objectchanges--what-actually-changed) with `would*` actions.
+`null` for a real quench. On a `WhatIf`-mode run, and on a `Drift` run, it holds the plan, split three ways — and no entry carries a SQL body: a script entry carries its *path*, a `DataDelivery` entry the table's name. This block is the *script-level* plan; the engine-generated structural changes a WhatIf run would make (tables, columns, indexes, constraints, foreign keys) preview in [`objectChanges`](#objectchanges--what-actually-changed) with `would*` actions.
 
 | Key | Meaning |
 | --- | --- |
@@ -389,7 +407,49 @@ Where the counts are the summary, `details[]` is the itemized list — one row p
 - **`domain type`**, **`domain constraint`**, **`enum type`** and **`enum value`** — PostgreSQL domains and enum types. An enum value the package no longer declares, or a changed value order, is recorded as `wouldDrop` / `wouldModify` even on a real run, because PostgreSQL cannot apply it without recreating the type.
 - **`changeDataCapture`**, **`changeTracking`** and **`temporal`** — SQL Server CDC, change tracking and system versioning on a table: `created` when turned on, `dropped` when turned off, `modified` for a CDC capture-instance rotation or a change-tracking reset. Disabling CDC on a table with two capture instances records one row for each.
 
-These appear as `details[]` rows with their real `objectType` and `action` even though no top-level count field aggregates them — the detail is preserved even where the summary doesn't bucket it.
+`details[]` also carries object types that have no dedicated count bucket. The verified-change audit records more kinds of object than the count fields cover, and those surface here rather than being dropped. The five counted types (`table`, `column`, `index`, `constraint`, `foreignKey`) appear on every engine; the rest are listed here with the engines that write them.
+
+**On every engine**
+
+- **`procedure`**, **`view`**, **`function`** and **`objectScript`** — an object script that `ran` or was left `unchanged`, typed by its folder: `Procedures`, `StoredProcedures` or `Procs`; `Views`; `Functions` or `Funcs`. A script in any other folder is `objectScript`.
+- **`dataDelivery`** — a table's `DataDelivery` that ran (`delivered`), or under `WhatIf` would run (`wouldDeliver`). The name is the table's, with ` [variant]` when the delivery names one.
+- **`database`** and **`schema`** — a database or schema created because its `TemplateTargets` entry or template sets `CreateIfMissing` (`created`, or `wouldCreate` under `WhatIf`).
+- **`ServerSetting`** and **`DatabaseSetting`** — a declared [server or database setting](schema-packages.md#server-and-database-settings) that differed, named `Kind Name` (such as `Option RECOVERY`): `changed`, `pendingRestart` (set, waiting for a restart), `drift` (reported, not fixed), `fixFailed`, `unfixable`, or `wouldChange` under `WhatIf`. A matching setting has no row. The `settingOutcomes` block counts them per scope.
+- **`constraint`** — a counted type, noted here for what it covers: check constraints on every engine, primary and unique keys on SQL Server and PostgreSQL (MySQL and MariaDB record a key as `index`), and exclude constraints on PostgreSQL.
+- **`trigger`** and **`event`**, with `table`, `view`, `function` and `procedure` — the type on a `reapplied` or `resigned` row is the kind of object whose permissions or signature were put back. An indexed view is `view` there, and a PostgreSQL materialized view is `matview`.
+
+**SQL Server**
+
+- **`statistic`** — a statistics object created.
+- **`xmlIndex`** — an XML index created.
+- **`fullTextIndex`** — a full-text index created or dropped.
+- **`sequence`** — a declared sequence created or modified.
+- **`indexedView`** — an indexed view created, modified or dropped.
+- **`edgeConstraint`** — an edge constraint on an edge table created or dropped.
+- **`schemaBoundModule`** and **`securityPolicy`** — a schema-bound view or function, or a security policy, dropped so a column it is bound to could change ([`DropSchemaBoundDependents`](configuration.md#dropschemabounddependents)). A security policy is `created` again in the same run; a module comes back when its own script runs.
+- **`view`** — besides object scripts, a ledger table's view renamed to the name the package declares (`modified`).
+- **`changeDataCapture`**, **`changeTracking`** and **`temporal`** — CDC, change tracking and system versioning on a table: `created` when turned on, `dropped` when turned off, `modified` for a CDC capture-instance rotation or a change-tracking reset. Disabling CDC on a table with two capture instances records one row for each. A temporal table's retention change is `changed` (`wouldChange` under `WhatIf`), with ` (retention)` after the table's name.
+
+**PostgreSQL**
+
+- **`statistic`** — an extended statistics object created or modified.
+- **`sequence`** — a sequence created or modified.
+- **`policy`** — a row-level security policy created, modified or dropped.
+- **`partition`** — a declared partition created.
+- **`domain type`**, **`domain constraint`**, **`enum type`** and **`enum value`** — domains and enum types. An enum value the package no longer declares, or a changed value order, is recorded as `wouldDrop` / `wouldModify` even on a real run, because PostgreSQL cannot apply it without recreating the type.
+- **`materialized view`** — a materialized view whose description was set or removed (`modified`).
+- **`materializedView`**, **`view`** and **`rule`** — a materialized view, view or rule that reads a column the run changes, `dropped` ahead of the change.
+- **`trigger`** and **`publication`** — a trigger, or a table's membership of a publication, that reads a column whose type changes: `dropped` ahead of the change and `created` again after it.
+
+**MySQL and MariaDB**
+
+- **`fullTextIndex`** — a full-text index created or dropped.
+- **`partition`** — a partition added to a partitioned table.
+- **`event`** — a declared scheduled event created or dropped. A changed event is dropped and created again, so it has a row for each; under `WhatIf` it is one `wouldModify`.
+- **`sequence`** — a sequence created or modified (MariaDB).
+- **`period`** — a MariaDB application-time period added to an existing table (`created`) or dropped by `DropPeriodsRemovedFromProduct` (`dropped`), named `table.period`; `wouldCreate` / `wouldDrop` under `WhatIf`.
+
+These appear as `details[]` rows with their real `objectType` and `action` even though no top-level count field aggregates them — the detail is preserved even where the summary doesn't bucket it. PostgreSQL writes a materialized view under three spellings, as listed above, so match all three when you filter for one.
 
 A row also carries `mode` when [`OnlineApply`](configuration.md#onlineapply) decided how the change ran: `online`, `instant` (MySQL and MariaDB), `resumable` (SQL Server), `unavailable` for the plain statement where the online one could not be used, or `notCovered` for a change OnlineApply has no form for on that engine (a check constraint or foreign key on SQL Server, a column change on PostgreSQL), which ran as written. On MySQL and MariaDB a `WhatIf` row carries no `mode`, since only the engine can say which form it accepts. A row has no `mode` key at all when nothing chose a form, so a deploy with `OnlineApply` off reports exactly what it did before the field existed (schema version 1.2 added it).
 
@@ -463,7 +523,7 @@ The whole field is `null` when nothing was degraded. In `Summary.md` the same in
 
 ## Cross-platform
 
-The report shape is identical on SQL Server, PostgreSQL, MySQL, and MariaDB — same keys, same nesting, same enum values. The `platform` field tells you which engine produced it, and a few `details[]` object types are engine-specific (statistics on SQL Server and PostgreSQL, XML indexes on SQL Server, full-text indexes on SQL Server / MySQL / MariaDB, exclude constraints and the sequence, domain and enum types on PostgreSQL, the CDC, change-tracking and temporal types on SQL Server), but the contract is one shape across all four. A dashboard that parses a SQL Server report parses a MySQL or MariaDB one unchanged.
+The report shape is identical on SQL Server, PostgreSQL, MySQL, and MariaDB — same keys, same nesting, same enum values. The `platform` field tells you which engine produced it, and some `details[]` object types are engine-specific (the list under [`details[]`](#details) names the engines for each: sequences on SQL Server, PostgreSQL and MariaDB, for one), but the contract is one shape across all four. A dashboard that parses a SQL Server report parses a MySQL or MariaDB one unchanged.
 
 ## What's next
 

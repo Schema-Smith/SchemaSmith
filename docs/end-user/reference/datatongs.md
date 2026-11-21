@@ -100,6 +100,8 @@ The typical placement inside a schema package is `ScriptPath` pointing at `Templ
 | `Filter` | string | _(empty)_ | SQL `WHERE` clause (without the `WHERE` keyword) to filter which rows are extracted. Also applied to the delete clause when `MergeDelete` is enabled. |
 | `MergeType` | string | _(derived)_ | Per-table override for the `DataDelivery:MergeType` default. Values: `None`, `Insert`, `Insert/Update`, `Insert/Update/Delete`. When blank, derived from global `ShouldCast:MergeUpdate` + `ShouldCast:MergeDelete`. |
 
+| `VariantName` | string | _(empty)_ | Used by `--ConfigureDataDelivery` only, and only when the table's `DataDelivery` is an array: names the one delivery in the array, by its `VariantName` (case-insensitive), that this extraction updates. Blank, an array is left untouched. It is not used, and not written, when `DataDelivery` is a single object or absent. See [What it does](#what-it-does). |
+
 ### Script generation flags (ShouldCast)
 
 | Key | Type | Default | Description |
@@ -508,6 +510,8 @@ For every table that produces output, DataTongs finds the table's JSON file in t
 | `MergeType` | Either the per-table `MergeType` from config, or a default derived from `ShouldCast:MergeUpdate` + `ShouldCast:MergeDelete` (see below). |
 | `MatchColumns` | The per-table `KeyColumns`, if one was specified. Otherwise `MatchColumns` is left out, and SchemaQuench detects the key on the target at deploy, with the same logic that drives the generated script (see [Key columns](#key-columns)). |
 | `MergeFilter` | The per-table `Filter`, if one was specified. |
+
+| `Columns` | **SQL Server.** The comma-separated columns the content file was extracted with, written when the table's `SelectColumns` is blank and removed when it is set. SQL Server leaves a column that is NULL in every row out of the extracted data, so this list is how delivery knows the column is there. See [Schema Packages -- DataDelivery](table-json.md#datadelivery). |
 | `MergeDisableTriggers` | Mirrors `ShouldCast:DisableTriggers`. |
 | `MergeDisableRules` | **PostgreSQL.** Mirrors `ShouldCast:DisableRules`. |
 | `MergeUpdateDescendents` | **PostgreSQL.** Mirrors `ShouldCast:UpdateDescendents` (default `true`). |
@@ -516,7 +520,7 @@ For every table that produces output, DataTongs finds the table's JSON file in t
 
 Tables whose JSON file doesn't exist in the template are skipped with a warning. No file is created from scratch -- this tool configures existing tables, it doesn't scaffold new ones (use SchemaTongs for that).
 
-**Authored arrays of gated deliveries are left alone.** If a table's `DataDelivery` is already an array of two or more deliveries -- hand-authored gating or environment variants, see [Schema Packages -- Multiple Deliveries](table-json.md#multiple-deliveries) -- `--ConfigureDataDelivery` does not touch it. There's no single-delivery identity to reconcile extraction output against, so the array survives untouched and a warning is logged noting it was left as-is. Configure the single-object form first, then hand-edit it into a gated array once you need per-target variants or additive slices.
+**Arrays need a name.** If a table's `DataDelivery` is already an array -- hand-authored gating or environment variants, see [Schema Packages -- Multiple Deliveries](table-json.md#multiple-deliveries) -- `--ConfigureDataDelivery` updates one delivery in it: the one whose `VariantName` matches the `VariantName` on the table's `Tables[]` entry, compared case-insensitively. The other deliveries are not touched. The whole array is left untouched, with a warning that says why, when the `Tables[]` entry has no `VariantName`, when no delivery in the array carries that name, or when more than one does. Extraction never adds a delivery to an array. Configure the single-object form first, then hand-edit it into a gated array once you need per-target variants or additive slices.
 
 ### Default MergeType derivation
 

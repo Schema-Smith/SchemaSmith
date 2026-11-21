@@ -25,9 +25,9 @@ The `Product.json` file sits at the root of the schema package and is the top-le
 | `MinimumVersion` | string | | No | Minimum target server version floor. Optional; omit to deploy against any version. If any resolved target is below the floor, SchemaQuench aborts before touching anything. See [Settings intent](#settings-intent) below. |
 | `CheckConstraintStyle` | string | `"ColumnLevel"` | No | Controls how SchemaTongs writes check constraints during extraction: `"ColumnLevel"` (inline `CheckExpression` on the column) or `"TableLevel"` (named constraints in the `CheckConstraints` array). SQL Server and PostgreSQL only -- MySQL always extracts table-level, and on MariaDB a check named after its column is extracted as that column's `CheckExpression` whatever this says (see [Check Constraints](table-json.md#check-constraints)). |
 | `ScriptFolders` | array | `[]` | No | Optional product-level folder definitions. Used to add custom folder paths or assign secondary-server filtering. See [Custom Script Folders](#custom-script-folders). |
-| `BranchNameFile` | string | `"{{repo_path}}/.git/HEAD"` | No | Path to the file SchemaSmith reads to derive the `{{BranchName}}` automatic token. Default points at Git's `HEAD`. Use any VCS that exposes the current branch as a single-line file (Mercurial's `.hg/branch`, Subversion working-copy markers, etc.); the only requirement is that the file exists and contains the branch identifier somewhere on its first line. |
-| `BeforeBranchNameMask` | string | `"ref: refs/heads/"` | No | Prefix to strip from the line read out of `BranchNameFile`. Default matches Git's `ref: refs/heads/<branch>` format. Set to `""` for VCSs whose branch file already contains the bare branch name. |
-| `AfterBranchNameMask` | string | `""` | No | Suffix to strip after the prefix is removed. Default empty. Set when your VCS appends extra text after the branch name. |
+| `BranchNameFile` | string | `"{{repo_path}}/.git/HEAD"` | No | Recorded in the package for tools that display the current branch: the file whose first line names it. The command-line tools do not read this setting, and they define no `{{BranchName}}` or `{{repo_path}}` token for scripts. To use a branch name in a deployment, pass it as an ordinary [script token](script-tokens.md) override from your pipeline. |
+| `BeforeBranchNameMask` | string | `"ref: refs/heads/"` | No | The prefix such a tool strips from the line in `BranchNameFile`. Not read by the command-line tools. |
+| `AfterBranchNameMask` | string | `""` | No | The suffix such a tool strips after the prefix. Not read by the command-line tools. |
 | `DropTablesRemovedFromProduct` | bool | `true` | No | Product tier of the [drop cascade](#drop-cascade) for tables SchemaSmith owns that the package no longer declares. See [DropTablesRemovedFromProduct](configuration.md#droptablesremovedfromproduct). |
 | `DropColumnsRemovedFromProduct` | bool | omitted = inherit | No | Product tier of the [drop cascade](#drop-cascade) for columns of declared tables. See [DropColumnsRemovedFromProduct](configuration.md#dropcolumnsremovedfromproduct). |
 | `DropForeignKeysRemovedFromProduct` | bool | omitted = inherit | No | Product tier for foreign keys. See [DropForeignKeysRemovedFromProduct](configuration.md#dropforeignkeysremovedfromproduct). |
@@ -125,7 +125,7 @@ Each template directory under `Templates/` must contain a `Template.json` file. 
 
 | Property | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `Name` | string | | Yes | Template name. Must match the containing directory name. Automatically added as a `{{TemplateName}}` script token. |
+| `Name` | string | | Yes | Template name. Automatically added as a `{{TemplateName}}` script token, and used in the log, in script tracking and in the cross-template `*_<TemplateName>` tokens. The folder is found from `TemplateOrder`, not from this value, and the two are not compared -- keep them the same so a log line and a folder name point at the same template. |
 | `DatabaseIdentificationScript` | string | | No | SQL query that returns one or more database names. SchemaQuench reads the first column of each row. Supports token replacement. Omitted or blank, the template names no database: SchemaQuench logs `Template <name> has no DatabaseIdentificationScript, so it names no database to deploy to -- skipped.` and moves on to the next template. (On MySQL and MariaDB a legacy `SchemaIdentificationScript` is migrated into this field first.) |
 | `IdentificationDatabase` | string | | No | Re-targets which database the `DatabaseIdentificationScript` runs against. Empty (the default) uses the platform init database. Point it at a control-plane registry database to enumerate a roster from a registry table. Token-resolvable. See [Template settings intent](#template-settings-intent). |
 | `VersionStampScript` | string | | No | SQL executed per database after that database's quench completes successfully. |
@@ -578,10 +578,13 @@ MyProduct/
     materializedviews.postgresql.schema       PostgreSQL packages
     sequences.postgresql.schema               PostgreSQL packages
     sequences.sqlserver.schema                SQL Server packages
+    sequences.mariadb.schema                  MariaDB packages
     enumtypes.postgresql.schema               PostgreSQL packages
     domaintypes.postgresql.schema             PostgreSQL packages
     events.mysql.schema                       MySQL packages
     events.mariadb.schema                     MariaDB packages
+    serversettings.<platform>.schema          Packages with a ServerSettings.json
+    databasesettings.<platform>.schema        Packages with a DatabaseSettings.json
   Before Product/                   SQL scripts run before all templates (when Product.json ScriptFolders declares it)
   After Product/                    SQL scripts run after all templates (when Product.json ScriptFolders declares it)
   Templates/
@@ -681,10 +684,15 @@ Each file carries a platform infix matching the package's platform -- `<platform
 | `materializedviews.postgresql.schema` | Materialized view JSON files (PostgreSQL packages) |
 | `sequences.postgresql.schema` | Sequence JSON files (PostgreSQL packages) |
 | `sequences.sqlserver.schema` | Sequence JSON files (SQL Server packages) |
+
+| `sequences.mariadb.schema` | Sequence JSON files (MariaDB packages) |
 | `enumtypes.postgresql.schema` | Enum type JSON files (PostgreSQL packages) |
 | `domaintypes.postgresql.schema` | Domain type JSON files (PostgreSQL packages) |
 | `events.mysql.schema` | Scheduled event JSON files (MySQL packages) |
 | `events.mariadb.schema` | Scheduled event JSON files (MariaDB packages) |
+
+| `serversettings.<platform>.schema` | `ServerSettings.json`, beside `Product.json`. Written only for a package that has the file. |
+| `databasesettings.<platform>.schema` | `DatabaseSettings.json`, in a template folder. Written only for a package that has one. |
 
 Beside them, `schemasmith-release.json` names the release and the tool that last wrote the folder -- `{ "release": "2026.12.0", "tool": "SchemaTongs" }` -- rewritten each time the schemas are. It is a record for tools that read packages; no deploy reads it, and `--Validate` ignores it.
 
@@ -692,7 +700,7 @@ Beside them, `schemasmith-release.json` names the release and the tool that last
 
 Not every setting means something on every engine, and a generated schema reflects that in one of two ways.
 
-**Most inapplicable settings are simply absent.** `MemoryOptimized` is a SQL Server table property, so it appears in `tables.sqlserver.schema` and in no other engine's table schema; `RowLevelSecurity` and `ExcludeConstraints` appear only in the PostgreSQL one, `Partitioning` only in the MySQL and the MariaDB ones. Of the ~70 table properties, more than 50 differ by engine. The shared `Product.json` and `Template.json` shapes are filtered the same way:
+**Most inapplicable settings are simply absent.** `MemoryOptimized` is a SQL Server table property, so it appears in `tables.sqlserver.schema` and in no other engine's table schema; `RowLevelSecurity` and `ExcludeConstraints` appear only in the PostgreSQL one, `Partitioning` in the PostgreSQL, MySQL and MariaDB ones but not the SQL Server one, where a table is placed with `PartitionScheme` and `PartitionColumn` instead. Of the ~70 table properties, more than 50 differ by engine. The shared `Product.json` and `Template.json` shapes are filtered the same way:
 
 | Setting | Offered in `products.*` / `templates.*` |
 |---|---|
@@ -749,6 +757,8 @@ Object names can contain characters that are illegal in file paths on Windows, m
 - **Leading spaces and dots** are encoded (`%20` for space, `%2E` for dot) because many filesystems strip or reject them at the start of filenames.
 - **Trailing spaces and dots** are similarly encoded.
 - **Reserved Windows device names** (CON, PRN, AUX, NUL, COM1--COM9, LPT1--LPT9) have their first character percent-encoded.
+
+- **Control characters** (anything below a space, such as a tab) are encoded as `%` and their two-digit hex code -- a tab is `%09`. Windows refuses them in a file name.
 
 SchemaQuench decodes these filenames transparently when reading definitions. You generally don't need to worry about encoding unless you're creating JSON files by hand for tables with unusual names.
 

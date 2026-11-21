@@ -26,7 +26,7 @@ No `Target`, no `--ConnectionString`, no credentials of any kind -- `--Validate`
 
 ## The pre-flight gate family
 
-SchemaQuench gives you four read-only gates that run before (or instead of) a real deployment, each validating a different layer:
+SchemaQuench gives you five read-only gates that run before (or instead of) a real deployment, each validating a different layer:
 
 | Gate | Needs a connection? | Needs a target? | What it checks |
 |------|:---:|:---:|---|
@@ -35,7 +35,9 @@ SchemaQuench gives you four read-only gates that run before (or instead of) a re
 | `--PreviewTargets` | Yes | Yes | The database/schema roster a real quench would touch |
 | `WhatIfONLY` | Yes | Yes | The actual SQL a real quench would generate |
 
-`--Validate` is the only target-less, connection-less member of the family -- run it on every commit, from any machine, against any package, with nothing installed but SchemaQuench itself. The other three need a live server to answer their question; `--Validate` answers its question from the files alone. For the full behavior of the connection-based gates, see [SchemaQuench -- Pre-Flight Diagnostics](schemaquench.md#pre-flight-diagnostics); for a full dry-run of the deployment itself, see [WhatIf Mode](schemaquench.md#whatif-mode).
+| `--Drift` | Yes | Yes | Whether a deploy would change any target -- exit code `5` when one has drifted from its package |
+
+`--Validate` is the only target-less, connection-less member of the family -- run it on every commit, from any machine, against any package, with nothing installed but SchemaQuench itself. The other four need a live server to answer their question; `--Validate` answers its question from the files alone. For the full behavior of the connection-based gates, see [SchemaQuench -- Pre-Flight Diagnostics](schemaquench.md#pre-flight-diagnostics); for a full dry-run of the deployment itself, see [WhatIf Mode](schemaquench.md#whatif-mode); for comparing each target with its package, see [Drift Checks](schemaquench.md#drift-checks).
 
 ---
 
