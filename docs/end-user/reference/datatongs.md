@@ -500,7 +500,7 @@ The switch can also be enabled via configuration:
 
 ### What it does
 
-For every table that produces output, DataTongs finds the table's JSON file in the template's `Tables/` folder -- `<table>.json` first, then `<schema>.<table>.json`, then either name matched case-insensitively -- and writes (or overwrites) a `DataDelivery` block with:
+For every table that produces output, DataTongs finds the table's JSON file in the template's `Tables/` folder -- `<table>.json` first, then `<schema>.<table>.json`, then either name matched case-insensitively anywhere under `Tables/`, subfolders included, then the file whose declared `Name` and `Schema` are the table's, whatever the file is called -- and writes (or overwrites) a `DataDelivery` block with:
 
 | Property | Value |
 |---|---|
@@ -540,7 +540,7 @@ A per-table `MergeType` on the `Tables[]` entry always wins over the derived def
 
 `ShouldCast:OutputScripts` defaults to producing merge scripts, so with `--ConfigureDataDelivery` on, and without this rule, a table would get delivered twice -- once through the `DataDelivery` block, once through a generated merge script carrying the same rows. When delivery is actually configured for a table this run, DataTongs does not also emit that table's merge script.
 
-The check is per table, not a global switch: `--ConfigureDataDelivery` can decline for an individual table (its `Tables/<name>.json` isn't found, or its `DataDelivery` is an authored array with no matching `VariantName`), and a table delivery never covered still gets its script normally. A table whose delivery genuinely was configured -- freshly written or already up to date -- is the only one that loses its script.
+The check is per table, not a global switch: `--ConfigureDataDelivery` can decline for an individual table (no file under `Tables/` declares it, or its `DataDelivery` is an authored array with no matching `VariantName`), and a table delivery never covered still gets its script normally. A table whose delivery genuinely was configured -- freshly written or already up to date -- is the only one that loses its script.
 
 DataTongs logs this once at startup, not per table (the per-table `Updated data delivery config for <table>` message already covers the detail):
 

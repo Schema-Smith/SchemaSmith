@@ -64,6 +64,25 @@ public class DataDeliveryConfiguratorImplTests
         ProgressLog = _progress.Add
     };
 
+    // The deploy reads every table file under Tables/, subfolders included, and knows a table by the name it declares, but the
+    // configurator looked for two file names at the top level only, so these tables were reported as unreachable.
+    [Test]
+    public void FindTableJsonFile_FindsATableInASubfolderOrUnderAnotherFileName()
+    {
+        _file.Exists(TableJsonPath).Returns(false);
+        var inSubfolder = Path.Join(TablesDir, "Sales", "dbo.TestTable.json");
+        var otherName = Path.Join(TablesDir, "Reference", "test_table_v2.json");
+        var unrelated = Path.Join(TablesDir, "dbo.Other.json");
+
+        _directory.GetFiles(TablesDir, "*.json", SearchOption.AllDirectories).Returns([unrelated, inSubfolder]);
+        Assert.That(DataDeliveryConfiguratorImpl.FindTableJsonFile(TemplateRoot, "dbo", "TestTable"), Is.EqualTo(inSubfolder));
+
+        _directory.GetFiles(TablesDir, "*.json", SearchOption.AllDirectories).Returns([unrelated, otherName]);
+        _file.ReadAllText(unrelated).Returns("""{ "Schema": "[dbo]", "Name": "[Other]", "Columns": [] }""");
+        _file.ReadAllText(otherName).Returns("""{ "Schema": "[dbo]", "Name": "[TestTable]", "Columns": [] }""");
+        Assert.That(DataDeliveryConfiguratorImpl.FindTableJsonFile(TemplateRoot, "dbo", "TestTable"), Is.EqualTo(otherName));
+    }
+
     [Test]
     public void Configure_WhenDataDeliveryAbsent_CreatesSingleObject()
     {

@@ -24,17 +24,17 @@
     },
     "ScriptPath": "", // Output path for generated merge scripts
     "ContentPath": "", // Output path for raw data content files
-    "TemplatePath": "", // Template directory the generated scripts belong to. Blank = alongside ScriptPath.
+    "TemplatePath": "", // Template directory the generated scripts belong to. Blank = the nearest folder above ContentPath holding a Template.json.
     "Tables": [
         // { "Name": "", "KeyColumns": "", "SelectColumns": "", "Filter": "", "MergeType": "" }
     ],
     "ShouldCast": {
-        "OutputContentFiles": false, // Write raw data to content files (omitted = true)
+        "OutputContentFiles": true, // Write raw data to .tabledata content files
         "OutputScripts": true, // Generate merge scripts
         // "DeliveryEncoding": "Json", // Json (default) | Xml — how the content payload is encoded.
                                        // Xml is what makes data delivery work on the legacy SQL Server
                                        // tier, where the JSON functions do not exist.
-        "TokenizeScripts": false, // Replace the database name with a script token in output, every engine (omitted = true)
+        "TokenizeScripts": true, // Embed each table's data in its merge script as a {{<table>.tabledata}} content token, not inline text
         "DisableTriggers": false, // Wrap data delivery in trigger disable/enable
         "MergeUpdate": true, // Include UPDATE clause in merge scripts
         "MergeDelete": false, // Include DELETE clause in merge scripts
