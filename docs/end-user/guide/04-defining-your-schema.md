@@ -355,6 +355,101 @@ A MariaDB package carries every MySQL property above -- generated columns, full-
 
 **Vector indexes.** `"IndexType": "VECTOR"` over one `NOT NULL` `VECTOR(n)` column deploys `CREATE VECTOR INDEX` (MariaDB 11.7+) for nearest-neighbour search with `VEC_DISTANCE`; `M` and `Distance` set the index options. Because MariaDB cannot alter either option, a changed `M` or `Distance` rebuilds the index. See [Indexes](../reference/table-json.md#indexes).
 
+## Partitioning
+
+A table that grows without end -- orders, events, ledger entries -- is usually partitioned so old data can be managed apart from new. The partitioning lives in the same table file as the columns, on every engine. One rule holds everywhere, and it is worth knowing before you declare anything:
+
+> **Note:** SchemaSmith creates a table with the partitioning you declare and checks it on every deploy after that. It never repartitions a table that already holds rows. A declaration that disagrees with the deployed table stops the deploy and names both, because changing a partition layout rewrites every row and no comparison of two layouts can tell a split from a merge. Repartition by hand, then correct the file to match.
+
+Leave partitioning undeclared and SchemaSmith does not manage it at all: a table someone partitioned by hand is left exactly as it is.
+
+**SQL Server.** A table points at a partition scheme by name and names the column the scheme's function is applied to. The scheme and its function are yours to create; SchemaSmith places the table on them.
+
+```json
+{
+  "Schema": "[dbo]",
+  "Name": "[LedgerEntry]",
+  "PartitionScheme": "ps_vault_year",
+  "PartitionColumn": "[EntryYear]",
+  "Columns": [
+    { "Name": "[EntryId]", "DataType": "BIGINT", "Nullable": false },
+    { "Name": "[EntryYear]", "DataType": "INT", "Nullable": false }
+  ]
+}
+```
+
+When SchemaTongs extracts a database with partitioned tables, it writes the functions and schemes to `Prerequisites/PartitionSchemes.sql`, so the package deploys to an empty database. An index takes the same two properties and does not have to follow its table.
+
+**PostgreSQL.** `Partitioning` names the method (`RANGE`, `LIST` or `HASH`), the key, and the partitions, each with its bound written the way `\d+` shows it. A partition that is partitioned again carries its own `Partitioning` one level down.
+
+```json
+{
+  "Name": "events",
+  "Columns": [
+    { "Name": "id", "DataType": "bigint", "Nullable": false },
+    { "Name": "created_at", "DataType": "timestamp with time zone", "Nullable": false }
+  ],
+  "Partitioning": {
+    "Method": "RANGE",
+    "Expression": "created_at",
+    "Partitions": [
+      { "Name": "events_2026", "Bound": "FOR VALUES FROM ('2026-01-01 00:00:00+00') TO ('2027-01-01 00:00:00+00')" },
+      { "Name": "events_rest", "Bound": "DEFAULT" }
+    ]
+  }
+}
+```
+
+Add a partition to the file and the next deploy creates it. A partition the package does not name is reported and left alone -- never dropped, never detached -- so a partition manager that creates partitions on a schedule can keep doing so.
+
+**MySQL.** The whole definition rides in the table: `Method` (`RANGE`, `LIST`, `HASH`, `KEY` and their `COLUMNS` and `LINEAR` forms), `Expression`, and either the named `Partitions` or a `PartitionCount`.
+
+```json
+{
+  "Name": "`order_history`",
+  "Columns": [
+    { "Name": "`Id`", "DataType": "int", "Nullable": false },
+    { "Name": "`Placed`", "DataType": "date", "Nullable": false }
+  ],
+  "Indexes": [
+    { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "`Id`" }
+  ],
+  "Partitioning": {
+    "Method": "RANGE",
+    "Expression": "Id",
+    "Partitions": [
+      { "Name": "p_early", "Values": "1000000" },
+      { "Name": "p_rest", "Values": "MAXVALUE" }
+    ]
+  }
+}
+```
+
+> **MySQL and MariaDB:** every primary and unique key must contain every partitioning column, and a partitioned InnoDB table can have no foreign keys in either direction. Those are the engine's rules; `--Validate` reports both before a deploy does (`SS-PART-005`, `SS-PART-008`).
+
+**MariaDB.** Everything MySQL has, plus one method of its own: `SYSTEM_TIME` splits the history of a system-versioned table, so old row versions move out of the way of current ones.
+
+```json
+{
+  "Name": "`price`",
+  "IsSystemVersioned": true,
+  "Columns": [
+    { "Name": "`Id`", "DataType": "int", "Nullable": false },
+    { "Name": "`Amount`", "DataType": "decimal(10,2)", "Nullable": false }
+  ],
+  "Partitioning": {
+    "Method": "SYSTEM_TIME",
+    "SystemTime": { "Interval": "1 MONTH", "Auto": true }
+  }
+}
+```
+
+Not every MariaDB version accepts every form; an older server gets the table without what it cannot have, and the deployment summary records the difference.
+
+One more protection comes with a partitioned table: taking it out of the package does not drop it. Where a deploy would drop a table the package no longer declares, it stops and names the partitioned table instead. With `DropTablesRemovedFromProduct` off nothing is dropped anyway, and the table is simply left in place.
+
+Every property, the comparison rules and the checks `--Validate` runs are in the Table JSON reference: [SQL Server placement](../reference/table-json.md#sql-server-sqlservertable), [Partitioning (PostgreSQL)](../reference/table-json.md#partitioning-postgresql), [Partitioning (MySQL / MariaDB)](../reference/table-json.md#partitioning-mysql--mariadb) and [History partitioning (MariaDB)](../reference/table-json.md#history-partitioning-mariadb).
+
 ---
 
 That's how you shape your schema -- adding tables, modifying columns, writing procedures, casting changes, and bootstrapping new environments. Clean, repeatable, no surprises. When you're ready to bring your team into the process, the next chapter shows how schema-as-files transforms collaboration. [Working with Your Team](05-working-with-your-team.md)
