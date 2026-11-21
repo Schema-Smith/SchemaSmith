@@ -857,8 +857,8 @@ public partial class DatabaseQuench
                 var extra = wrapped.Failures.Count > 1 ? $" (+{wrapped.Failures.Count - 1} more)" : "";
                 var reason = $"Unable to quench '{script.LogPath}': {UnretriedTimeoutMessage(scriptTimeoutKind, "the script")}{extra}";
                 _errorLog.Error($"{LogPrefix} {reason}", script.Exception);
+                // The engine's own text is already on the "Unable to quench" line above it.
                 SafeProgressLogError(reason);
-                SafeProgressLogError($"  {script.Error}");
                 LastFailure = FailureCtx.ToRecord(reason, string.IsNullOrWhiteSpace(script.ArtifactPath) ? null : script.ArtifactPath, scriptTimeoutKind);
                 SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
                 return;
@@ -869,8 +869,8 @@ public partial class DatabaseQuench
             {
                 var reason = $"{delivery.Message}: {UnretriedTimeoutMessage(deliveryTimeoutKind, "data delivery")}";
                 _errorLog.Error($"{LogPrefix} {reason}", deliveryRoot);
+                // The engine's own text is already on the "Error delivering" line above it.
                 SafeProgressLogError(reason);
-                SafeProgressLogError($"  {deliveryRoot.Message}");
                 LastFailure = FailureCtx.ToRecord(reason, _dataDeliveryArtifact, deliveryTimeoutKind);
                 SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
                 return;
@@ -977,14 +977,17 @@ public partial class DatabaseQuench
     }
 
     // A user script and data delivery are not retried, so they report no attempt count, and each is its own step.
+    // A drift check changes nothing of the user's and has nothing to resume, so it is simply run again.
+    private string RunAgain => IsDrift ? "re-run the drift check" : "re-run with --ResumeQuench";
+
     private string UnretriedTimeoutMessage(string kind, string what)
     {
         if (kind == "commandTimeout")
             return $"stopped a command that ran longer than {Timeouts.CommandTimeoutSeconds} s (Target:CommandTimeoutSeconds). "
-                   + "Raise the setting (0 = no limit) and re-run with --ResumeQuench.";
+                   + $"Raise the setting (0 = no limit) and {RunAgain}.";
         var after = Timeouts.LockTimeoutSeconds is { } seconds ? $" after {seconds} s (Target:LockTimeoutSeconds)" : "";
         return $"gave up waiting for a lock{after}. Another session holds a lock on what {what} changes, and {what} is "
-               + "not retried; re-run with --ResumeQuench when it is free.";
+               + $"not retried; {RunAgain} when it is free.";
     }
 
     private string TimeoutFailureMessage(string kind)
@@ -992,10 +995,11 @@ public partial class DatabaseQuench
         var step = string.IsNullOrEmpty(_currentStep) ? "" : $" in step {_currentStep}";
         if (kind == "commandTimeout")
             return $"stopped a command that ran longer than {Timeouts.CommandTimeoutSeconds} s (Target:CommandTimeoutSeconds){step}. "
-                   + "Raise the setting (0 = no limit) and re-run with --ResumeQuench.";
+                   + $"Raise the setting (0 = no limit) and {RunAgain}.";
         var after = Timeouts.LockTimeoutSeconds is { } seconds ? $" after {seconds} s (Target:LockTimeoutSeconds)" : "";
+        var held = IsDrift ? "a SchemaSmith object this check reads or kindles" : "the object being changed";
         return $"gave up waiting for a lock{after}{step}, after {_lastAttempts} {(_lastAttempts == 1 ? "attempt" : "attempts")}. "
-               + "Another session holds a lock on the object being changed; re-run with --ResumeQuench when it is free.";
+               + $"Another session holds a lock on {held}; {RunAgain} when it is free.";
     }
 
     #region Per-Iteration Content (Schema Templates)

@@ -1033,7 +1033,9 @@ public class ProductQuench
             // --ResumeQuench that completes the failed templates runs them then.
             if (_anyFailure)
             {
-                _progressLog.Error("Skipped the After Product scripts and the product version stamp: one or more templates failed.");
+                // A drift check runs neither, so there is nothing to say it skipped.
+                if (!_drift)
+                    _progressLog.Error("Skipped the After Product scripts and the product version stamp: one or more templates failed.");
             }
             else
             {

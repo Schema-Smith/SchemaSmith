@@ -51,6 +51,10 @@ public abstract class DriftLockDefaultSharedTests : ObjectScriptDeployFixture
             Assert.That(run.DriftTier, Is.EqualTo(1), run.Describe());
             Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
             Assert.That(string.Join("\n", run.Log), Does.Contain("Target:LockTimeoutSeconds"), run.Describe());
+            // Worded for a drift check: it changes nothing of the user's and has nothing to resume, and it runs no After
+            // Product scripts, so it skipped none.
+            Assert.That(string.Join("\n", run.Log), Does.Contain("re-run the drift check").And.Not.Contain("--ResumeQuench"));
+            Assert.That(run.Log, Has.None.Contains("Skipped the After Product scripts"));
             Assert.That(clock.Elapsed.TotalSeconds, Is.InRange(8, 45), "one attempt at the 10 s default");
         });
     }
