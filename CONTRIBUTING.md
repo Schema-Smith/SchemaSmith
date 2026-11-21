@@ -65,7 +65,7 @@ From the repo root:
 dotnet test SchemaSmith.sln
 ```
 
-Integration tests require live database containers. The Docker compose stack above is the supported way to run them locally; CI runs against fresh containers for each push.
+Integration tests require live database containers. The Docker compose stack above is the supported way to run them locally. CI then runs the full engine matrix, from each engine's oldest supported version to its newest, against fresh containers. [How We Test](docs/end-user/reference/how-we-test.md) lists every CI leg, the version-floor and old-SQL-Server sweeps maintainers run before a release, and the principles a test has to meet.
 
 ## Project and Solution Organization
 
@@ -198,7 +198,7 @@ Common types: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `perf`, `ci`. 
 
 ### Pull Request Guidelines
 
-- **One concern per PR.** A 2,000-line PR mixing a feature, a refactor, and a bug fix is harder to review than three smaller PRs.
+- **Keep related work in one PR.** Review time is the scarcest thing this project has, so one complete PR is easier for us than a series of partial ones. Make it readable with clean commits, one per concern, and a description that walks a reviewer through them.
 - **Tests in the same PR as the behavior.** Don't promise "tests in a follow-up."
 - **Reference related issues** in the PR description (`Fixes #42`, `Part of #100`).
 - **PR description matters.** Summarize the change and the reasoning, list any user-visible behavior changes, call out anything reviewers should pay extra attention to (security implications, performance considerations, OS portability or Database Platform parity concerns, coverage changes).

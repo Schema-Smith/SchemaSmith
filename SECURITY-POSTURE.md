@@ -45,8 +45,11 @@ HTTP client and open no sockets of their own.
 - **Secret scanning.** Enabled, with push protection, on the public repository.
 - **Test gate.** Unit tests and a full integration suite run against SQL Server,
   PostgreSQL, MySQL, and MariaDB in containers on every pull request and every push to the
-  default branch that changes code or tests, including a
-  supported-floor version leg for PostgreSQL and MariaDB alongside the current release.
+  default branch that changes code or tests. A pull request runs each engine's oldest supported
+  and newest version; a merge runs 26 legs covering every supported version line. Before a
+  release, maintainers also run local sweeps CI cannot: the patch-level version floors,
+  genuine SQL Server 2008 R2-2016 binaries, Linux and case-folded-name legs, and tests that
+  change server settings. [How We Test](docs/end-user/reference/how-we-test.md) lists every leg.
 - **Dependency monitoring.** Dependency and GitHub Actions updates are tracked
   automatically, with security advisories surfaced against the repository's dependency
   graph.

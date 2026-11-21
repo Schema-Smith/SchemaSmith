@@ -85,6 +85,7 @@ Already know what you're looking for? Jump straight to the details.
 | [`--Validate`](reference/validate.md) | The no-database package lint — every check and its code, reading the output, exit codes, use in CI |
 | [Deployment Summary Report](reference/deployment-summary-report.md) | The `SchemaQuench - Summary.md` / `.json` pair every run writes — redirecting it with `--report`, reading `Summary.json` in a pipeline |
 | [Datafix Role Grants](reference/datafix-role-grants.md) | Least-privilege grant sets for a datafix-only deploy account on SQL Server, PostgreSQL, MySQL, and MariaDB |
+| [How We Test](reference/how-we-test.md) | The CI engine matrix, version floors, genuine old SQL Server binaries, the release hand walk, and what makes a test count |
 
 ---
 
