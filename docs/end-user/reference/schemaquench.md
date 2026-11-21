@@ -749,7 +749,7 @@ KindleTheForge runs on every quench, but the install itself is **version-stamped
 
 On MySQL and MariaDB the helper tables are created `ROW_FORMAT=DYNAMIC` whatever the server's `innodb_default_row_format`, because several of their keys index a column wider than the 767 bytes `COMPACT` and `REDUNDANT` allow. MySQL 5.7 and MariaDB 10.2 with `innodb_large_prefix` turned off hold `DYNAMIC` to 767 bytes too, and kindling stops with "Specified key was too long"; turn it back on (its default) before deploying.
 
-**When to set false:** Partial-package datafix deployments flip this off along with the rest of the datafix profile. See [Partial-Package Deployments (Data Fixes)](#partial-package-deployments-data-fixes) for the full profile and the reasoning behind each flag.
+**When to set false:** Partial-package datafix deployments flip this off along with the rest of the datafix profile. A deploy with it off runs on the helpers an earlier deploy installed, so the database must have been deployed to with it on at least once; a database that never was stops with exit code `2` and `KindleTheForge is false, but <database> has never been kindled`. See [Partial-Package Deployments (Data Fixes)](#partial-package-deployments-data-fixes) for the full profile and the reasoning behind each flag.
 
 ---
 

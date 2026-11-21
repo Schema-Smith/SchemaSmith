@@ -193,6 +193,44 @@ public abstract class TemplateTargetsHappyPathTestsSharedTests
         }
     }
 
+    // KindleTheForge off on a database that was never kindled stopped on the engine's own "Invalid object name
+    // 'SchemaSmith.ChangeAudit'", which says nothing about what to do.
+    [Test]
+    public void KindleTheForgeOff_IntoANewDatabase_SaysTheDatabaseWasNeverKindled()
+    {
+        var transientDb = MakeTransientDbName("ttdb_nokindle");
+
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetupSharedMocks();
+            ClearCheckpointsForProduct();
+            DropTransientDb(transientDb);
+            var config = FactoryContainer.Resolve<IConfigurationRoot>();
+            config["SchemaPackagePath"] = TestHelper.GetTestProductPath(ProductPlatformFolder, ProductName);
+            ClearTargetFilters(config);
+            ClearTemplateTargets(config);
+
+            config["Target:TemplateTargets:Body:Databases:0"] = transientDb;
+            config["Target:TemplateTargets:Body:CreateIfMissing"] = "true";
+
+            try
+            {
+                Program.Main(["SkipKindlingForge"]);
+                _environment.Received().Exit(2);
+                _progressLog.Received().Error(Arg.Is<string>(s => s.Contains("KindleTheForge is false") && s.Contains(transientDb)
+                    && s.Contains("has never been kindled")));
+            }
+            finally
+            {
+                ClearTemplateTargets(config);
+                ClearTargetFilters(config);
+                DropTransientDb(transientDb);
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+            }
+        }
+    }
+
     [Test]
     public void DatabaseOverrideWithoutCreateIfMissing_SkipsMissingDbWithInfoLog()
     {

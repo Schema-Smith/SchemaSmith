@@ -839,6 +839,18 @@ public partial class DatabaseQuench
                 return;
             }
 
+            // With kindling off the helpers must already be there; the engine's own "invalid object" says nothing about why.
+            if (_suppressKindling && !IsDrift && MissingHelper(e) is { } missing)
+            {
+                var reason = $"KindleTheForge is false, but {_databaseName} has never been kindled ({missing.Message.Trim()}). A deploy runs on "
+                             + "SchemaSmith's helpers, and kindling is what installs them: deploy to this database once with KindleTheForge on.";
+                _errorLog.Error($"{LogPrefix} {reason}", e);
+                SafeProgressLogError(reason);
+                LastFailure = FailureCtx.ToRecord(reason, null);
+                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                return;
+            }
+
             SafeProgressLogError($"FAILED to quench:\r\n{e.Message}");
             if (!string.IsNullOrWhiteSpace(_debugFileLocation))
                 SafeProgressLogError($"Resolved SQL written to: {_debugFileLocation}");
@@ -3616,6 +3628,21 @@ SET NOCOUNT ON
         MySqlConnector.MySqlException { Number: 1146 } => true,
         _ => false
     };
+
+    // A SchemaSmith helper the run needed is not in the database: a table, a procedure or function, or (PostgreSQL) the schema.
+    // The table-quench connection on SQL Server reports errors as SqlServerErrorException, keeping the number.
+    internal static Exception MissingHelper(Exception e)
+    {
+        for (var ex = e; ex != null; ex = ex.InnerException)
+        {
+            if (!ex.Message.Contains("SchemaSmith", StringComparison.OrdinalIgnoreCase)) continue;
+            if (ex is SqlServerErrorException { Number: 208 or 2812 }) return ex;
+            if (ex is DbException db && (IsMissingTable(db) || db is SqlException { Number: 2812 }
+                    or Npgsql.PostgresException { SqlState: "42883" } or MySqlConnector.MySqlException { Number: 1305 }))
+                return db;
+        }
+        return null;
+    }
 
     private static bool IsDuplicateKey(DbException ex) => ex switch
     {
