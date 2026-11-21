@@ -10,7 +10,7 @@
     },
     "ValidationScript": {
       "type": "string",
-      "description": "Recommended. SQL run after deployment to validate the product; skipped when unset."
+      "description": "Recommended. SQL run on the server before any deployment work, to confirm this is the right server; a result that is not true stops the run. Skipped when unset."
     },
     "TemplateOrder": {
       "type": "array",

@@ -34,7 +34,7 @@ namespace Schema.Domain
         // Recommended, not required: SchemaQuench runs it only when it is set
         // (ProductQuench: `if (!string.IsNullOrWhiteSpace(...))`), so marking it Required made
         // --Validate reject packages that deploy perfectly well.
-        [SchemaProperty(Description = "Recommended. SQL run after deployment to validate the product; skipped when unset.")]
+        [SchemaProperty(Description = "Recommended. SQL run on the server before any deployment work, to confirm this is the right server; a result that is not true stops the run. Skipped when unset.")]
         [JsonProperty(Order = 2)]
         public string ValidationScript { get; set; }
 

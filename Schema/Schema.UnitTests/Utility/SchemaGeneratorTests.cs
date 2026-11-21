@@ -967,6 +967,9 @@ public class SchemaGeneratorTests
                 Does.Not.Contain("ValidationScript"));
             Assert.That(schema["properties"]!["ValidationScript"]!["description"]!.Value<string>(),
                 Does.Contain("Recommended"));
+            // It said "run after deployment", and every editor showed that, but SchemaQuench runs it first, before any work.
+            Assert.That(schema["properties"]!["ValidationScript"]!["description"]!.Value<string>(),
+                Does.Contain("before any deployment work").And.Not.Contain("after deployment"));
         });
     }
 
