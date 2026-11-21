@@ -171,7 +171,7 @@ BEGIN
                                  -- SYSTEM_TIME has no expression: it partitions the history by INTERVAL or LIMIT, AUTO from 10.9.1.
                                  IF(t.PartitionMethod = 'SYSTEM_TIME',
                                     CONCAT(COALESCE(CONCAT(' INTERVAL ', t.SystemTimeInterval,
-                                                           COALESCE(CONCAT(' STARTS ', QUOTE(t.SystemTimeStarts)), '')), ''),
+                                                           IF(t.SystemTimeStarts IS NULL, '', CONCAT(' STARTS ', QUOTE(t.SystemTimeStarts)))), ''),
                                            COALESCE(CONCAT(' LIMIT ', t.SystemTimeLimit), ''),
                                            IF(t.SystemTimeAuto = 1 AND SchemaSmith_SupportsSystemTimeAutoPartitions() = 1, ' AUTO', '')),
                                     CONCAT(CASE WHEN t.PartitionMethod IN ('KEY', 'LINEAR KEY') AND t.PartitionKeyAlgorithm IS NOT NULL
@@ -711,7 +711,7 @@ BEGIN
                                        -- SYSTEM_TIME has no expression: it partitions the history by INTERVAL or LIMIT, AUTO from 10.9.1.
                                        IF(t.PartitionMethod = 'SYSTEM_TIME',
                                           CONCAT(COALESCE(CONCAT(' INTERVAL ', t.SystemTimeInterval,
-                                                                 COALESCE(CONCAT(' STARTS ', QUOTE(t.SystemTimeStarts)), '')), ''),
+                                                                 IF(t.SystemTimeStarts IS NULL, '', CONCAT(' STARTS ', QUOTE(t.SystemTimeStarts)))), ''),
                                                  COALESCE(CONCAT(' LIMIT ', t.SystemTimeLimit), ''),
                                                  IF(t.SystemTimeAuto = 1 AND SchemaSmith_SupportsSystemTimeAutoPartitions() = 1, ' AUTO', '')),
                                           CONCAT(CASE WHEN t.PartitionMethod IN ('KEY', 'LINEAR KEY') AND t.PartitionKeyAlgorithm IS NOT NULL

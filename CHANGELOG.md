@@ -52,6 +52,7 @@ Releases are now numbered by date: the year and month of the release, then a cou
 
 ### Fixed
 
+- **MariaDB: `SYSTEM_TIME` partitioning by interval without `StartsAt` can be created — #778.** The clause was built as `INTERVAL ... STARTS NULL` (the engine's `QUOTE(NULL)` is the word NULL), so the server refused the table with `wrong value for 'STARTS'`. `STARTS` is now added only when `StartsAt` is declared.
 - **PostgreSQL: a table's `PersistenceType` takes `Logged` or `Unlogged`, and `--Validate` refuses anything else.** The reference offered `TEMPORARY`, which PostgreSQL refuses for a table in a schema and has no `ALTER TABLE` form for, so it passed `--Validate` and failed at deploy.
 - **`KindleTheForge: false` on a database that was never kindled says so — #777.** It stopped on the engine's own error (`Invalid object name 'SchemaSmith.ChangeAudit'`, `schema "SchemaSmith" does not exist`, a missing `SchemaSmith_ParseTableJson`). It now stops with exit code `2` and `KindleTheForge is false, but <database> has never been kindled`, saying to deploy once with it on.
 - **DataTongs: the shipped `DataTongs.settings.json` keeps content files and tokenized scripts on — #776.** It set `ShouldCast:OutputContentFiles` and `ShouldCast:TokenizeScripts` to `false`, the opposite of their documented defaults, so a first run wrote inline-data scripts and no `.tabledata` files; two of its comments also described the settings wrongly.
