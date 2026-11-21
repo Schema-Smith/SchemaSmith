@@ -67,6 +67,8 @@ dotnet test SchemaSmith.sln
 
 Integration tests require live database containers. The Docker compose stack above is the supported way to run them locally. CI then runs the full engine matrix, from each engine's oldest supported version to its newest, against fresh containers. [How We Test](docs/end-user/reference/how-we-test.md) lists every CI leg, the version-floor and old-SQL-Server sweeps maintainers run before a release, and the principles a test has to meet.
 
+The same local gates the maintainers run are open to you. Run `python3 scripts/pretest.py` first: it checks lint and copyright headers in seconds, and every gate script refuses to start until it has passed on your tree. Then `bash scripts/run-gate.sh` runs the unit tests and the full four-engine integration suite against the compose stacks. To have the pre-push hook enforce the gates your changes reach, install it once with `bash scripts/install-git-hooks.sh`.
+
 ## Project and Solution Organization
 
 The solution is organized around the four end-user CLI tools and the shared schema library:

@@ -105,9 +105,24 @@ The local gates are enforced by a pre-push hook, installed once per clone with `
 Each gate script records its pass in a ledger, against a hash of the inputs that gate depends on.
 `scripts/gate-inputs.json` maps paths to gates: shared code reaches every gate, one engine's scripts and tests reach
 only that engine's gates, unit tests reach the unit gate, and documentation reaches none. The hook refuses a push while
-any gate the branch's changes reach has not passed on what the push carries. Before any test sweep starts, a set of
-seconds-long pre-test checks (lint, copyright headers) must pass on the exact tree under test. A partial run, such as
-one engine or a test filter, records nothing.
+any gate the branch's changes reach has not passed on what the push carries. Before any test sweep starts,
+`python3 scripts/pretest.py` must pass on the exact tree under test: in seconds it runs the lint for the code-quality
+patterns CI's review bot flags and the copyright-header check, then writes the marker every gate script looks for. A
+clone can add its own checks to it with `git config schemasmith.pretestExtraChecks "<command>"`; the command runs from
+the repository root, and the marker is written only when it passes too. A partial run, such as one engine or a test
+filter, records nothing.
+
+### Running the gates yourself
+
+Every local gate except one runs on any machine with Docker, the .NET SDK, Python 3 and bash (Git Bash on Windows):
+
+- **`scripts/run-gate.sh`** runs against the four engine stacks under `Demos/` (`docker compose up demoserver -d` in
+  each engine's folder). The tests connect with each test project's `test.settings.json`, whose ports and logins
+  match the stacks' `.env` defaults.
+- **The floor, Linux, `lower_case_table_names=1` and disposable-server sweeps** start their own throwaway containers
+  and remove them when they finish. They take hours, not minutes, and need memory for one engine container at a time.
+- **The genuine-binary sweep** is maintainer-only: it needs licensed SQL Server 2008 R2-2016 installations, which no
+  container provides.
 
 ### What a pull request needs
 
@@ -117,8 +132,8 @@ one engine or a test filter, records nothing.
 | **A change to engine behaviour** | Also the Genuine Sweep Record. A maintainer runs the genuine sweep on the branch and commits its record, because the old binaries are not something a contributor can be asked to install. |
 | **Maintainers, before a release-ready push** | The full local schedule, in this order: pre-test checks, the four-engine suite (`scripts/run-gate.sh`), the floor sweep, the Linux leg, the `lower_case_table_names=1` legs, the disposable-server legs at modern and floor versions, then the genuine sweep, last, on the exact commit being pushed. |
 
-A contributor's local check is `dotnet test SchemaSmith.sln` against the Docker compose stacks under `Demos/`, which
-runs the unit tests and the four-engine integration suite; CI then runs the matrix. See
+For a contributor, `python3 scripts/pretest.py` then `bash scripts/run-gate.sh` is the local check that matters most:
+it runs every unit test and the full integration suite on all four engines. CI then runs the matrix. See
 [CONTRIBUTING.md](../../../CONTRIBUTING.md#running-tests).
 
 ## What makes a test count

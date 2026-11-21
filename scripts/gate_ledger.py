@@ -117,8 +117,8 @@ def require_pretest(tree):
     marker = open(MARKER, encoding="ascii").read().split()[0] if os.path.exists(MARKER) else None
     if marker == tree:
         return True
-    print("The pre-test checks (lint, copyright headers, the term sweep) have not passed on this tree. Run them, fix what they"
-          " report, and start again: a test run on a tree they have not passed does not count toward a push.", file=sys.stderr)
+    print("The pre-test checks have not passed on this tree. Run python3 scripts/pretest.py, fix what it reports, and start"
+          " again: a test run on a tree they have not passed does not count toward a push.", file=sys.stderr)
     return False
 
 
