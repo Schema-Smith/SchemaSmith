@@ -365,6 +365,25 @@ public class DeploymentSummaryTextTests
         Assert.That(result, Does.Contain("(not instrumented)"));
     }
 
+    // The preview of a deploy into a new database read "(not instrumented)" and "Would apply: 0", as if nothing would happen.
+    [Test]
+    public void Render_NotInstrumented_ANewDatabase_SaysItWouldBeCreatedWithEveryDeclaredObject()
+    {
+        var summary = BuildFullyPopulatedSummary();
+        summary = summary with
+        {
+            ObjectChanges = summary.ObjectChanges with
+            {
+                Details = [new ObjectChangeDetail("database", "shop_test", "wouldCreate", Server: "localhost", Database: "shop_test")]
+            }
+        };
+
+        var section = DeploymentSummaryText.Render(summary).Split("## Object Changes")[1];
+
+        Assert.That(section, Does.Contain("Database `shop_test` on `localhost` does not exist yet: it would be created, and every object the package declares would be created in it."));
+        Assert.That(section, Does.Not.Contain("(not instrumented)"));
+    }
+
     [Test]
     public void Render_ObjectChangesInstrumented_ShowsRealCounts_NotNotInstrumentedMarker()
     {

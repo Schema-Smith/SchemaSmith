@@ -468,6 +468,8 @@ public class TemplateTargetsHappyPathTests
                 _progressLog.DidNotReceive().Error(Arg.Any<string>());
                 _environment.DidNotReceive().Exit(Arg.Is<int>(code => code != 0));
                 _progressLog.Received().Info(Arg.Is<string>(s => s.Contains("Would create database") && s.Contains(transientDb)));
+                Assert.That(SummaryRecords("database", transientDb, "wouldCreate"), Is.True,
+                    "the preview's summary must name the database it would create");
                 _progressLog.Received().Info(Arg.Is<string>(s => s.Contains(transientDb) && s.Contains("new, empty database")));
                 Assert.That(DatabaseExists(transientDb), Is.False, "WhatIf creates nothing");
             }

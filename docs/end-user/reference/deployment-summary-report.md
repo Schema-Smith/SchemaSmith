@@ -433,7 +433,7 @@ instead.
 | Value | Meaning |
 | --- | --- |
 | `true` | The run's engine produced a real audit read; the counts and details are populated. |
-| `false` | The engine couldn't read the audit (for example, kindling was suppressed), so every count is `0` and `details[]` is empty. |
+| `false` | The engine couldn't read the audit (for example, kindling was suppressed), so every count is `0` and `details[]` holds only the databases and schemas `CreateIfMissing` created, or under `WhatIf` would create. A `WhatIf` into a database that does not exist yet reads no audit: its `details[]` names the new database (`wouldCreate`), and every object the package declares would be created in it. |
 
 > **Note:** `instrumented: false` means *unknown*, not *nothing happened*. A run whose audit couldn't be read reports honestly-empty change data rather than pretending zero changes occurred. Read the progress log for what the run actually did in that case.
 

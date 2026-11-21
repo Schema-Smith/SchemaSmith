@@ -198,7 +198,9 @@ public static class DeploymentSummaryText
 
         if (!objectChanges.Instrumented)
         {
-            lines.Add("- (not instrumented)");
+            var provisioned = objectChanges.Details.Where(d => d.ObjectType is "database" or "schema").ToList();
+            if (provisioned.Count == 0) lines.Add("- (not instrumented)");
+            foreach (var d in provisioned) lines.Add($"- {DescribeProvisioned(d)}");
             return;
         }
 
@@ -210,6 +212,15 @@ public static class DeploymentSummaryText
         lines.Add($"- Dropped: tables={dropped.Tables}, columns={dropped.Columns}, indexes={dropped.Indexes}, constraints={dropped.Constraints}, foreignKeys={dropped.ForeignKeys}");
         lines.Add($"- Ran (object scripts): {objectChanges.ScriptsRan}");
         lines.Add($"- Unchanged (object scripts): {objectChanges.ScriptsUnchanged}");
+    }
+
+    private static string DescribeProvisioned(ObjectChangeDetail d)
+    {
+        var what = d.ObjectType == "schema" ? $"Schema `{d.ObjectName}` in `{d.Database}`" : $"Database `{d.ObjectName}`";
+        var where = string.IsNullOrEmpty(d.Server) ? "" : $" on `{d.Server}`";
+        return d.Action == "wouldCreate"
+            ? $"{what}{where} does not exist yet: it would be created, and every object the package declares would be created in it."
+            : $"{what}{where} was created.";
     }
 
     // A pull-request comment is this file, and a reviewer approves objects, not counts. Capped so a large first deploy

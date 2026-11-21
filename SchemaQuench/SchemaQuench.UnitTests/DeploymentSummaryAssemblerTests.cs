@@ -294,6 +294,26 @@ public class DeploymentSummaryAssemblerTests
         Assert.That(oc.Created.Tables, Is.EqualTo(0));
     }
 
+    // A WhatIf into a database CreateIfMissing would create reads no audit, and the summary dropped the one row it had: the
+    // preview said nothing would happen.
+    [Test]
+    public void Assemble_NotInstrumented_KeepsTheDatabaseItWouldCreate_AndCountsNothing()
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("database", "shop_test", "wouldCreate", target: new ChangeTarget("localhost", "shop_test"));
+        cap.RecordRan("procedure", "dbo.GetOrders", new ChangeTarget("localhost", "shop_test"));
+
+        var oc = AssembleWith(changeAudit: cap).ObjectChanges;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(oc.Instrumented, Is.False);
+            Assert.That(oc.Details, Is.EqualTo(new[] { new ObjectChangeDetail("database", "shop_test", "wouldCreate", Server: "localhost", Database: "shop_test") }));
+            Assert.That(oc.ScriptsRan, Is.EqualTo(0));
+            Assert.That(oc.Created, Is.EqualTo(new CreatedCounts(0, 0, 0, 0, 0, 0, 0, 0)));
+        });
+    }
+
     [Test]
     public void Assemble_MapsRunMetadata_Verbatim()
     {

@@ -219,6 +219,8 @@ public static class DeploymentSummaryAssembler
     /// </summary>
     private static ObjectChangeSummary BuildObjectChanges(ChangeAuditCapture changeAudit)
     {
+        // A database or schema CreateIfMissing creates is recorded before any audit is read, and a WhatIf into a new
+        // database reads none, so that row is the whole of its preview.
         if (changeAudit is not { Instrumented: true })
             return new ObjectChangeSummary(
                 Instrumented: false,
@@ -226,7 +228,7 @@ public static class DeploymentSummaryAssembler
                 Modified: new ModifiedCounts(0, 0),
                 Dropped: new DroppedCounts(0, 0, 0, 0, 0),
                 ScriptsRan: 0,
-                Details: Array.Empty<ObjectChangeDetail>());
+                Details: (changeAudit?.Snapshot() ?? []).Where(r => r.ObjectType is "database" or "schema").Select(ToDetail).ToArray());
 
         var rows = changeAudit.Snapshot();
 
@@ -268,11 +270,14 @@ public static class DeploymentSummaryAssembler
         // rows ARE previewed changes and stay in the detail.
         var details = rows
             .Where(r => r.Action != "dropSuppressed" && r.Action != "downgraded" && r.Action != DestructiveLog.Action)
-            .Select(r => new ObjectChangeDetail(r.ObjectType, r.ObjectName, r.Action, r.Mode, r.Target?.Server, r.Target?.Database, r.Target?.Schema, r.Reason))
+            .Select(ToDetail)
             .ToArray();
 
         return new ObjectChangeSummary(true, created, modified, dropped, scriptsRan, details, scriptsUnchanged);
     }
+
+    private static ObjectChangeDetail ToDetail(ChangeAuditRow r) =>
+        new(r.ObjectType, r.ObjectName, r.Action, r.Mode, r.Target?.Server, r.Target?.Database, r.Target?.Schema, r.Reason);
 
     /// <summary>
     /// Object-script WhatIf logging (<c>WhatIfLogScripts</c> in <see cref="DatabaseQuench"/>) runs
