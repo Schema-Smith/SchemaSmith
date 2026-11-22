@@ -757,6 +757,17 @@ BEGIN
               WHERE ist.TableKey = t.OldNameKey
           );
 
+        -- A rename runs only where no table has the new name, so a row already under it describes a table that is gone
+        -- (one dropped by hand); it is replaced by the renamed table's rows below rather than colliding with them.
+        DELETE po FROM SchemaSmith_ProductOwnership po
+        INNER JOIN _SchemaSmith_TableRenames r
+            ON (po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'TABLE' COLLATE utf8mb4_unicode_ci
+                AND SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(r.NewTableName))
+            OR (po.ObjectType COLLATE utf8mb4_unicode_ci IN ('INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT')
+                AND SUBSTRING(po.ObjectName, CHAR_LENGTH(r.NewTableName) + 1, 1) = '.'
+                AND SchemaSmith_IdentifierKey(LEFT(po.ObjectName, CHAR_LENGTH(r.NewTableName))) = SchemaSmith_IdentifierKey(r.NewTableName))
+        WHERE SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName);
+
         -- Update ProductOwnership for the renamed tables (set-based join, one UPDATE for all pairs).
         UPDATE SchemaSmith_ProductOwnership po
         INNER JOIN _SchemaSmith_TableRenames r

@@ -1825,6 +1825,18 @@ BEGIN TRY
                            FROM #IndexRenames ir WITH (NOLOCK)
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  -- #781: a preview only prints the renames, so the later passes would find the index under its old name and plan a drop
+  -- and a create. Under WhatIf the declaration takes the name the index has, as it has the declared one after a deploy.
+  -- The removed-from-product set was read before the renames: a deploy no longer finds a renamed index under its old name.
+  IF @WhatIf = 1
+  BEGIN
+    UPDATE i SET [IndexName] = QUOTENAME(ir.[OldName])
+      FROM #Indexes i
+      JOIN #IndexRenames ir WITH (NOLOCK) ON ir.[Schema] = i.[Schema] AND ir.[TableName] = i.[TableName] AND ir.[NewName] = i.[IndexName]
+    DELETE x
+      FROM #IndexesRemovedFromProduct x
+      JOIN #IndexRenames ir WITH (NOLOCK) ON ir.[Schema] = x.[Schema] AND ir.[TableName] = x.[TableName] AND ir.[OldName] = SchemaSmith.fn_StripBracketWrapping(x.[IndexName])
+  END
 
   {{CollectSelectiveXmlIndexes}}
   IF OBJECT_ID('tempdb..#ExistingXmlIndexes') IS NOT NULL DROP TABLE #ExistingXmlIndexes
@@ -1899,6 +1911,20 @@ BEGIN TRY
                            FROM #XmlIndexRenames ir WITH (NOLOCK)
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  -- #781: as for the indexes, under WhatIf the declaration takes the name the XML index has; a secondary names its primary.
+  IF @WhatIf = 1
+  BEGIN
+    UPDATE i SET [PrimaryIndex] = QUOTENAME(ir.[OldName])
+      FROM #XmlIndexes i
+      JOIN #XmlIndexRenames ir WITH (NOLOCK) ON ir.[Schema] = i.[Schema] AND ir.[TableName] = i.[TableName]
+                                          AND SchemaSmith.fn_StripBracketWrapping(ir.[NewName]) = SchemaSmith.fn_StripBracketWrapping(i.[PrimaryIndex])
+    UPDATE i SET [IndexName] = QUOTENAME(ir.[OldName])
+      FROM #XmlIndexes i
+      JOIN #XmlIndexRenames ir WITH (NOLOCK) ON ir.[Schema] = i.[Schema] AND ir.[TableName] = i.[TableName] AND ir.[NewName] = i.[IndexName]
+    DELETE x
+      FROM #IndexesRemovedFromProduct x
+      JOIN #XmlIndexRenames ir WITH (NOLOCK) ON ir.[Schema] = x.[Schema] AND ir.[TableName] = x.[TableName] AND ir.[OldName] = SchemaSmith.fn_StripBracketWrapping(x.[IndexName])
+  END
 
   -- JSON indexes (2025): the live set, read dynamically because sys.json_indexes exists only there.
   RAISERROR('Collect Existing JSON Index Definitions', 10, 100) WITH NOWAIT

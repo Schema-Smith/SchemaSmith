@@ -1185,6 +1185,13 @@ BEGIN
       INTO sql_script
       FROM temp_index_renames rn;
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    -- #781: a preview only prints the renames, so the later passes would find the index under its old name and plan an
+    -- add. Under WhatIf the declaration takes the name the index has, as it has the declared one after a deploy.
+    IF p_WhatIf THEN
+      UPDATE temp_indexes i SET "Name" = rn."OldName"
+        FROM temp_index_renames rn
+       WHERE rn."TableSchema" = i."TableSchema" AND rn."TableName" = i."TableName" AND rn."NewName" = i."Name";
+    END IF;
 
     RAISE NOTICE 'Identify Unknown, Removed, and Modified Indexes to Drop';
     DROP TABLE IF EXISTS temp_indexes_to_drop;

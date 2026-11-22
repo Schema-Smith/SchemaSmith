@@ -1,5 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Collections.Generic;
+using System.Linq;
 using Schema.Domain;
 using Schema.Utility;
 
@@ -68,5 +70,51 @@ public class ObjectNameSpellingTests
         var acme = DriftVerdict.Fingerprint([("column", "[acme].[Orders].[Note]", "create")], "acme");
         var beta = DriftVerdict.Fingerprint([("column", "[beta].[Orders].[Note]", "create")], "beta");
         Assert.That(acme, Is.EqualTo(beta));
+    }
+
+    // #781: a preview only prints a rename, so a later step can name the object, or what belongs to it, by its old name.
+    [Test]
+    public void APreview_NamesWhatItWouldChangeAfterARename_AsTheDeployDoes()
+    {
+        var rows = new List<ChangeAuditRow>
+        {
+            new("table", "[dbo].[Orders2]", "wouldRename", Detail: "[dbo].[Orders]"),
+            new("column", "[dbo].[Orders].[Total]", "wouldRename", Detail: "[dbo].[Orders].[Amount]"),
+            new("column", "[dbo].[orders].[Amount]", "wouldModify"),
+            new("index", "[dbo].[Orders].[IX_Amount]", "wouldModify"),
+            new("constraint", "[dbo].[Orders].[Amount] (default)", "wouldModify"),
+            new("table", "[dbo].[OrdersArchive]", "wouldModify"),
+            new("column", "[dbo].[Orders].[Amount]", "modified"),
+        };
+        var respelled = ObjectNameSpelling.WithPreviewRenames(Platform.SqlServer, rows);
+        Assert.That(respelled.Take(2).Select(r => r.Detail), Is.EqualTo(new[] { "[dbo].[Orders]", "[dbo].[Orders2].[Amount]" }),
+            "the table rename keeps its old name; the column rename's old name follows the table");
+        var result = respelled.Select(r => r.ObjectName).ToList();
+        Assert.That(result, Is.EqualTo(new[]
+        {
+            "[dbo].[Orders2]", "[dbo].[Orders2].[Total]",
+            "[dbo].[Orders2].[Total]", "[dbo].[Orders2].[IX_Amount]", "[dbo].[Orders2].[Total] (default)",
+            "[dbo].[OrdersArchive]", "[dbo].[Orders].[Amount]",
+        }), "an old-name row is respelled, a similar name is not, and a real deploy's row is left alone");
+    }
+
+    [Test]
+    public void APreview_OnPostgreSql_MatchesARenamedNameExactly()
+    {
+        var rows = new List<ChangeAuditRow>
+        {
+            new("table", "public.t2", "wouldRename", Detail: "public.t"),
+            new("column", "public.t.a", "wouldModify"),
+            new("column", "public.T.a", "wouldModify"),
+        };
+        Assert.That(ObjectNameSpelling.WithPreviewRenames(Platform.PostgreSQL, rows).Select(r => r.ObjectName),
+            Is.EqualTo(new[] { "public.t2", "public.t2.a", "public.T.a" }));
+    }
+
+    [Test]
+    public void ARunWithNoRename_IsUnchanged()
+    {
+        var rows = new List<ChangeAuditRow> { new("column", "Plans.ZzHandCol", "wouldDrop") };
+        Assert.That(ObjectNameSpelling.WithPreviewRenames(Platform.MySQL, rows), Is.SameAs(rows));
     }
 }

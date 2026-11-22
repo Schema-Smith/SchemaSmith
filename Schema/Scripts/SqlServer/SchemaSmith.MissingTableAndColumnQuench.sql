@@ -171,6 +171,13 @@ BEGIN TRY
   END
 
   RAISERROR('Handle Table Renames', 10, 100) WITH NOWAIT
+  -- #781: the renames this step makes, recorded once it has made them (or, under WhatIf, would make them).
+  IF OBJECT_ID('tempdb..#RenamedTables') IS NOT NULL DROP TABLE #RenamedTables
+  SELECT t.[Schema], t.[OldName], t.[Name]
+    INTO #RenamedTables
+    FROM #Tables t WITH (NOLOCK)
+    WHERE OBJECT_ID(t.[Schema] + '.' + t.[OldName]) IS NOT NULL
+      AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Rename ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[OldName], '''', ''''''), '%', '%%') + ' to ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'EXEC sp_rename N''' + REPLACE((t.[Schema] + '.' + t.[OldName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(t.[Name]), '''', '''''') + ''';' + CHAR(13) + CHAR(10) AS NVARCHAR(MAX))
                            FROM #Tables t WITH (NOLOCK)
@@ -178,6 +185,32 @@ BEGIN TRY
                              AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT @@SPID, 'table', (r.[Schema] + '.' + r.[Name]) COLLATE DATABASE_DEFAULT, CASE WHEN @WhatIf = 1 THEN 'wouldRename' ELSE 'renamed' END,
+           (r.[Schema] + '.' + r.[OldName]) COLLATE DATABASE_DEFAULT
+      FROM #RenamedTables r WITH (NOLOCK)
+
+  -- #781: a preview only prints a rename, so every later step would find the table under its old name and nothing under
+  -- the new one, and plan a create and a drop. Under WhatIf the working set names it as the server still does, so the
+  -- preview plans what the deploy does after the rename; its audit rows are respelled to the new name in SchemaQuench.
+  IF @WhatIf = 1 AND EXISTS (SELECT 1 FROM #RenamedTables WITH (NOLOCK))
+  BEGIN
+    UPDATE x SET [Name] = r.[OldName] FROM #Tables x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[Name]
+    UPDATE x SET [TableName] = r.[OldName] FROM #Columns x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #Indexes x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #XmlIndexes x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #SpatialIndexes x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #JsonIndexes x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #ForeignKeys x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [RelatedTable] = r.[OldName] FROM #ForeignKeys x JOIN #RenamedTables r ON r.[Schema] = x.[RelatedTableSchema] AND r.[Name] = x.[RelatedTable]
+    UPDATE x SET [TableName] = r.[OldName] FROM #CheckConstraints x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #EdgeConstraints x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #Statistics x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #FullTextIndexes x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #LedgerColumns x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = SchemaSmith.fn_StripBracketWrapping(r.[OldName])
+      FROM #ExtendedProperties x JOIN #RenamedTables r ON r.[Schema] = SchemaSmith.fn_SafeBracketWrap(x.[Schema]) AND r.[Name] = SchemaSmith.fn_SafeBracketWrap(x.[TableName])
+  END
 
   RAISERROR('Drop Objects That Block Column Renames', 10, 100) WITH NOWAIT
   -- sp_rename refuses a column while a check constraint, a computed column, a filtered index or a filtered statistic
@@ -324,6 +357,12 @@ BEGIN TRY
       WHERE RTRIM(ISNULL(c.[ComputedExpression], '')) <> ''
 
   RAISERROR('Handle Column Renames', 10, 100) WITH NOWAIT
+  IF OBJECT_ID('tempdb..#RenamedColumns') IS NOT NULL DROP TABLE #RenamedColumns
+  SELECT c.[Schema], c.[TableName], c.[OldName], c.[ColumnName]
+    INTO #RenamedColumns
+    FROM #Columns c WITH (NOLOCK)
+    WHERE COLUMNPROPERTY(OBJECT_ID(c.[Schema] + '.' + c.[TableName]), SchemaSmith.fn_StripBracketWrapping(c.[OldName]), 'AllowsNull') IS NOT NULL
+      AND COLUMNPROPERTY(OBJECT_ID(c.[Schema] + '.' + c.[TableName]), SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), 'AllowsNull') IS NULL
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Rename ' + REPLACE(REPLACE(c.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[OldName], '''', ''''''), '%', '%%') + ' to ' + REPLACE(REPLACE(c.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[ColumnName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'EXEC sp_rename N''' + REPLACE((c.[Schema] + '.' + c.[TableName] + '.' + c.[OldName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), '''', '''''') + ''', ''COLUMN'';' + CHAR(13) + CHAR(10) AS NVARCHAR(MAX))
                            FROM #Columns c WITH (NOLOCK)
@@ -331,6 +370,58 @@ BEGIN TRY
                              AND COLUMNPROPERTY(OBJECT_ID(c.[Schema] + '.' + c.[TableName]), SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), 'AllowsNull') IS NULL
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT @@SPID, 'column', (r.[Schema] + '.' + r.[TableName] + '.' + r.[ColumnName]) COLLATE DATABASE_DEFAULT, CASE WHEN @WhatIf = 1 THEN 'wouldRename' ELSE 'renamed' END,
+           (r.[Schema] + '.' + r.[TableName] + '.' + r.[OldName]) COLLATE DATABASE_DEFAULT
+      FROM #RenamedColumns r WITH (NOLOCK)
+
+  -- #781: as for tables above, under WhatIf the working set names a renamed column as the server still does, in its own
+  -- row and in every column list that names it (lists are bracketed by parse). Expressions are left as written.
+  IF @WhatIf = 1 AND EXISTS (SELECT 1 FROM #RenamedColumns WITH (NOLOCK))
+  BEGIN
+    -- What the deploy drops before the rename and the later passes put back, which this preview's later passes find in place.
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+      SELECT @@SPID, b.[AuditType], b.[AuditName], 'wouldCreate'
+        FROM #RenameBlockers b WITH (NOLOCK)
+        WHERE b.[Kind] <> 'statistic'
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+      SELECT @@SPID, 'column', (bc.[Schema] + '.' + bc.[TableName] + '.' + QUOTENAME(bc.[ColumnName])) COLLATE DATABASE_DEFAULT, 'wouldCreate'
+        FROM #RenameBlockingColumns bc WITH (NOLOCK)
+
+    DECLARE @v_RnSchema NVARCHAR(500), @v_RnTable NVARCHAR(500), @v_RnOld NVARCHAR(500), @v_RnNew NVARCHAR(500)
+    DECLARE RenamedColumnCursor CURSOR LOCAL FAST_FORWARD FOR
+      SELECT [Schema], [TableName], [OldName], [ColumnName] FROM #RenamedColumns WITH (NOLOCK)
+    OPEN RenamedColumnCursor
+    FETCH NEXT FROM RenamedColumnCursor INTO @v_RnSchema, @v_RnTable, @v_RnOld, @v_RnNew
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+      UPDATE #Columns SET [ColumnName] = @v_RnOld WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable AND [ColumnName] = @v_RnNew
+      UPDATE #Tables SET [PartitionColumn] = @v_RnOld WHERE [Schema] = @v_RnSchema AND [Name] = @v_RnTable AND [PartitionColumn] = @v_RnNew
+      UPDATE #Indexes
+         SET [IndexColumns] = REPLACE([IndexColumns], @v_RnNew, @v_RnOld),
+             [Order] = REPLACE([Order], @v_RnNew, @v_RnOld),
+             [PartitionColumn] = CASE WHEN [PartitionColumn] = @v_RnNew THEN @v_RnOld ELSE [PartitionColumn] END,
+             -- Included columns are kept sorted, as they are read back.
+             [IncludeColumns] = STUFF((SELECT ',' + REPLACE(s.[value], @v_RnNew, @v_RnOld)
+                                         FROM SchemaSmith.fn_SplitList([IncludeColumns], ',') s
+                                         ORDER BY REPLACE(s.[value], @v_RnNew, @v_RnOld)
+                                         FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')
+       WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable
+      UPDATE #XmlIndexes SET [Column] = @v_RnOld WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable AND [Column] = @v_RnNew
+      UPDATE #SpatialIndexes SET [Column] = @v_RnOld WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable AND [Column] = @v_RnNew
+      UPDATE #JsonIndexes SET [Column] = @v_RnOld WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable AND [Column] = @v_RnNew
+      UPDATE #ForeignKeys SET [Columns] = REPLACE([Columns], @v_RnNew, @v_RnOld) WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable
+      UPDATE #ForeignKeys SET [RelatedColumns] = REPLACE([RelatedColumns], @v_RnNew, @v_RnOld) WHERE [RelatedTableSchema] = @v_RnSchema AND [RelatedTable] = @v_RnTable
+      UPDATE #Statistics SET [Columns] = REPLACE([Columns], @v_RnNew, @v_RnOld) WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable
+      UPDATE #FullTextIndexes SET [Columns] = REPLACE([Columns], @v_RnNew, @v_RnOld) WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable
+      UPDATE #ExtendedProperties SET [ObjectName] = SchemaSmith.fn_StripBracketWrapping(@v_RnOld)
+       WHERE [ObjectType] = 'column' AND SchemaSmith.fn_SafeBracketWrap([Schema]) = @v_RnSchema AND SchemaSmith.fn_SafeBracketWrap([TableName]) = @v_RnTable
+         AND SchemaSmith.fn_SafeBracketWrap([ObjectName]) = @v_RnNew
+      FETCH NEXT FROM RenamedColumnCursor INTO @v_RnSchema, @v_RnTable, @v_RnOld, @v_RnNew
+    END
+    CLOSE RenamedColumnCursor
+    DEALLOCATE RenamedColumnCursor
+  END
 
   IF OBJECT_ID('SchemaSmith.CustomTableRestore') IS NOT NULL
   BEGIN

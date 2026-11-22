@@ -296,7 +296,8 @@ public static class DeploymentSummaryText
         var name = CodeSpan(change.ObjectName);
         var what = change.ObjectType == "dataDelivery" ? $"data {name}" : $"{change.ObjectType} {name}";
         var verb = Verb(change.Action);
-        if (verb == change.Action) return $"{what} {verb}";
+        var from = verb == "rename" || change.Action == "renamed" ? (string.IsNullOrEmpty(change.From) ? "" : $" from {CodeSpan(change.From)}") : "";
+        if (verb == change.Action) return $"{what} {verb}{from}";
         var participle = verb switch
         {
             "drop" => "dropped",
@@ -306,7 +307,7 @@ public static class DeploymentSummaryText
             _ when verb.EndsWith('e') => verb + "d",
             _ => verb + "ed"
         };
-        return $"{what} would be {participle}";
+        return $"{what} would be {participle}{from}";
     }
 
     private static string CodeSpan(string text)

@@ -17,11 +17,20 @@ DECLARE
   restored_table TEXT;
   saved_time_zone TEXT;
   refused_partitions TEXT;
+  renamed_column RECORD;
   -- The database's own default tablespace, which a partitioned table may not name.
   db_default_tablespace TEXT = (SELECT t.spcname FROM pg_catalog.pg_tablespace t JOIN pg_catalog.pg_database d ON d.dattablespace = t.oid
                               WHERE d.datname = current_database());
 BEGIN
   RAISE NOTICE 'Handle Table Renames';
+  -- #781: the renames this step makes, recorded once it has made them (or, under WhatIf, would make them).
+  DROP TABLE IF EXISTS temp_renamed_tables;
+  CREATE TEMPORARY TABLE temp_renamed_tables AS
+    SELECT tt."Schema", tt."OldName", tt."Name"
+      FROM temp_tables tt
+     WHERE NOT EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name")
+       AND tt."OldName" IS NOT NULL
+       AND EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."OldName");
   SELECT STRING_AGG('RAISE NOTICE ''  Rename Table %.% to %'', ''' || REPLACE((tt."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tt."OldName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tt."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     'ALTER TABLE ' || "SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."OldName") || ' RENAME TO ' || "SchemaSmith"."QuoteName"(tt."Name") || ';', CHR(10))
     INTO sql_script
@@ -30,8 +39,36 @@ BEGIN
       AND tt."OldName" IS NOT NULL
       AND EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."OldName");
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+    SELECT pg_backend_pid(), 'table', r."Schema" || '.' || r."Name", CASE WHEN p_WhatIf THEN 'wouldRename' ELSE 'renamed' END, r."Schema" || '.' || r."OldName"
+      FROM temp_renamed_tables r;
+
+  -- #781: a preview only prints a rename, so every later step would find the table under its old name and nothing under
+  -- the new one, and plan a create and a drop. Under WhatIf the working set names it as the server still does, so the
+  -- preview plans what the deploy does after the rename; its audit rows are respelled to the new name in SchemaQuench.
+  IF p_WhatIf AND EXISTS (SELECT 1 FROM temp_renamed_tables) THEN
+    UPDATE temp_tables x SET "Name" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."Schema" AND r."Name" = x."Name";
+    UPDATE temp_columns x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_indexes x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_checks x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_fks x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_fks x SET "RelatedTable" = r."OldName" FROM temp_renamed_tables r
+     WHERE r."Schema" = COALESCE(NULLIF(x."RelatedTableSchema", ''), x."TableSchema") AND r."Name" = x."RelatedTable";
+    UPDATE temp_statistics x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_excludes x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_policies x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_partitions x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_partitions x SET "ParentName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."ParentName";
+  END IF;
 
   RAISE NOTICE 'Handle Column Renames';
+  DROP TABLE IF EXISTS temp_renamed_columns;
+  CREATE TEMPORARY TABLE temp_renamed_columns AS
+    SELECT tc."TableSchema", tc."TableName", tc."OldName", tc."Name"
+      FROM temp_columns tc
+     WHERE NOT EXISTS(SELECT * FROM information_schema.columns c WHERE c.table_schema = tc."TableSchema" AND c.table_name = tc."TableName" AND c.column_name = tc."Name")
+       AND tc."OldName" IS NOT NULL
+       AND EXISTS(SELECT * FROM information_schema.columns c WHERE c.table_schema = tc."TableSchema" AND c.table_name = tc."TableName" AND c.column_name = tc."OldName");
   SELECT STRING_AGG('RAISE NOTICE ''  Rename Column %.%.% to %'', ''' || REPLACE((tc."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."OldName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     'ALTER TABLE ' || "SchemaSmith"."QuoteName"(tc."TableSchema") || '.' || "SchemaSmith"."QuoteName"(tc."TableName") || ' RENAME COLUMN ' || "SchemaSmith"."QuoteName"(tc."OldName") || ' TO ' || "SchemaSmith"."QuoteName"(tc."Name") || ';', CHR(10))
     INTO sql_script
@@ -40,6 +77,31 @@ BEGIN
       AND tc."OldName" IS NOT NULL
       AND EXISTS(SELECT * FROM information_schema.columns c WHERE c.table_schema = tc."TableSchema" AND c.table_name = tc."TableName" AND c.column_name = tc."OldName");
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+    SELECT pg_backend_pid(), 'column', r."TableSchema" || '.' || r."TableName" || '.' || r."Name", CASE WHEN p_WhatIf THEN 'wouldRename' ELSE 'renamed' END,
+           r."TableSchema" || '.' || r."TableName" || '.' || r."OldName"
+      FROM temp_renamed_columns r;
+
+  -- #781: as for tables above, under WhatIf the working set names a renamed column as the server still does, in its own
+  -- row and in each column list where it is an entry's first word (bare or quoted). Expressions are left as written.
+  IF p_WhatIf THEN
+    FOR renamed_column IN SELECT * FROM temp_renamed_columns LOOP
+      UPDATE temp_columns SET "Name" = renamed_column."OldName"
+       WHERE "TableSchema" = renamed_column."TableSchema" AND "TableName" = renamed_column."TableName" AND "Name" = renamed_column."Name";
+      UPDATE temp_indexes
+         SET "IndexColumns" = "SchemaSmith"."RenameInList"("IndexColumns", renamed_column."Name", renamed_column."OldName"),
+             "IncludeColumns" = "SchemaSmith"."RenameInList"("IncludeColumns", renamed_column."Name", renamed_column."OldName")
+       WHERE "TableSchema" = renamed_column."TableSchema" AND "TableName" = renamed_column."TableName";
+      UPDATE temp_excludes SET "IncludeColumns" = "SchemaSmith"."RenameInList"("IncludeColumns", renamed_column."Name", renamed_column."OldName")
+       WHERE "TableSchema" = renamed_column."TableSchema" AND "TableName" = renamed_column."TableName";
+      UPDATE temp_statistics SET "StatisticsColumns" = "SchemaSmith"."RenameInList"("StatisticsColumns", renamed_column."Name", renamed_column."OldName")
+       WHERE "TableSchema" = renamed_column."TableSchema" AND "TableName" = renamed_column."TableName";
+      UPDATE temp_fks SET "Columns" = "SchemaSmith"."RenameInList"("Columns", renamed_column."Name", renamed_column."OldName")
+       WHERE "TableSchema" = renamed_column."TableSchema" AND "TableName" = renamed_column."TableName";
+      UPDATE temp_fks SET "RelatedColumns" = "SchemaSmith"."RenameInList"("RelatedColumns", renamed_column."Name", renamed_column."OldName")
+       WHERE COALESCE(NULLIF("RelatedTableSchema", ''), "TableSchema") = renamed_column."TableSchema" AND "RelatedTable" = renamed_column."TableName";
+    END LOOP;
+  END IF;
 
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_namespace n ON p.pronamespace = n.oid WHERE p.proname = 'CustomTableRestore' AND n.nspname = 'SchemaSmith' ) THEN
     RAISE NOTICE 'Handle Custom Table Restore';

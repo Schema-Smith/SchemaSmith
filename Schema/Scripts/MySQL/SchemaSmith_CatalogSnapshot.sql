@@ -189,3 +189,128 @@ BEGIN
       JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey
      WHERE CAST(isc.COLUMN_NAME AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(c.ColumnName) AS BINARY);
 END //
+
+-- #781: a column list with one column renamed, for a preview that reads the working set under the names the server still
+-- has. An entry is renamed where the column is its first word, bare or in backticks, and keeps the rest (a prefix length,
+-- DESC); any other entry is left as written.
+DROP FUNCTION IF EXISTS SchemaSmith_RenameInList//
+
+CREATE FUNCTION SchemaSmith_RenameInList(p_List TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+                                         p_From VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+                                         p_To VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+RETURNS TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+DETERMINISTIC
+BEGIN
+    DECLARE v_Rest TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT p_List;
+    DECLARE v_Out TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+    DECLARE v_Entry TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_Trim TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_Quoted VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT CONCAT('`', REPLACE(p_From, '`', '``'), '`');
+    IF p_List IS NULL OR p_List = '' THEN
+        RETURN p_List;
+    END IF;
+    WHILE v_Rest IS NOT NULL DO
+        IF LOCATE(',', v_Rest) > 0 THEN
+            SET v_Entry = SUBSTRING_INDEX(v_Rest, ',', 1);
+            SET v_Rest = SUBSTRING(v_Rest, CHAR_LENGTH(v_Entry) + 2);
+        ELSE
+            SET v_Entry = v_Rest;
+            SET v_Rest = NULL;
+        END IF;
+        SET v_Trim = TRIM(v_Entry);
+        IF v_Trim = p_From OR LEFT(v_Trim, CHAR_LENGTH(p_From) + 1) IN (CONCAT(p_From, ' '), CONCAT(p_From, '(')) THEN
+            SET v_Entry = CONCAT(p_To, SUBSTRING(v_Trim, CHAR_LENGTH(p_From) + 1));
+        ELSEIF LEFT(v_Trim, CHAR_LENGTH(v_Quoted)) = v_Quoted THEN
+            SET v_Entry = CONCAT('`', REPLACE(p_To, '`', '``'), '`', SUBSTRING(v_Trim, CHAR_LENGTH(v_Quoted) + 1));
+        END IF;
+        SET v_Out = IF(v_Out IS NULL, v_Entry, CONCAT(v_Out, ',', v_Entry));
+    END WHILE;
+    RETURN v_Out;
+END //
+
+-- #781: a preview only prints a rename, so every later step would find the table under its old name and nothing under the
+-- new one, and plan a create and a drop. Under WhatIf the working set names each table SchemaSmith_MarkTableRenames
+-- found as the server still does, so the preview plans what the deploy does after the rename; its audit rows are
+-- respelled to the new name in SchemaQuench.
+DROP PROCEDURE IF EXISTS SchemaSmith_PreviewTableRenames//
+
+CREATE PROCEDURE SchemaSmith_PreviewTableRenames()
+SQL SECURITY DEFINER
+proc_body: BEGIN
+    IF NOT EXISTS (SELECT 1 FROM _SchemaSmith_TableRenameReady) THEN
+        LEAVE proc_body;
+    END IF;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_PreviewRenamedTables;
+    CREATE TEMPORARY TABLE _SchemaSmith_PreviewRenamedTables (
+        NewKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+        OldKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        OldName VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    INSERT IGNORE INTO _SchemaSmith_PreviewRenamedTables (NewKey, OldKey, OldName)
+    SELECT t.TableKey, t.OldNameKey, SchemaSmith_SafeBacktickWrap(SchemaSmith_StripBacktickWrapping(t.OldName))
+      FROM _SchemaSmith_Tables t
+     WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
+
+    UPDATE _SchemaSmith_Tables x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
+    UPDATE _SchemaSmith_Columns x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
+    UPDATE _SchemaSmith_Indexes x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
+    UPDATE _SchemaSmith_CheckConstraints x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
+    UPDATE _SchemaSmith_FullTextIndexes x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
+    UPDATE _SchemaSmith_ForeignKeys x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
+    UPDATE _SchemaSmith_ForeignKeys x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.RelatedTableKey SET x.RelatedTable = p.OldName, x.RelatedTableKey = p.OldKey;
+    UPDATE _SchemaSmith_SystemPeriods x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(x.TableName)) SET x.TableName = p.OldName;
+    UPDATE _SchemaSmith_Periods x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(x.TableName)) SET x.TableName = p.OldName;
+    UPDATE _SchemaSmith_Partitions x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(x.TableName)) SET x.TableName = p.OldName;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_PreviewRenamedTables;
+END //
+
+-- #781: as for tables above, under WhatIf the working set names each column SchemaSmith_MarkColumnRenames found as the
+-- server still does, in its own row and in each column list where it is an entry's first word. Expressions are left as
+-- written. Then a column parse flagged new because it looked under the new table name is not new.
+DROP PROCEDURE IF EXISTS SchemaSmith_PreviewColumnRenames//
+
+CREATE PROCEDURE SchemaSmith_PreviewColumnRenames(IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+SQL SECURITY DEFINER
+BEGIN
+    DECLARE v_Id INT;
+    DECLARE v_RowId INT;
+    DECLARE v_TableKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    DECLARE v_From VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_To VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_PreviewRenamedColumns;
+    CREATE TEMPORARY TABLE _SchemaSmith_PreviewRenamedColumns (
+        Id INT AUTO_INCREMENT PRIMARY KEY,
+        RowId INT NOT NULL,
+        TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        FromName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+        ToName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    INSERT INTO _SchemaSmith_PreviewRenamedColumns (RowId, TableKey, FromName, ToName)
+    SELECT c.RowId, c.TableKey, SchemaSmith_StripBacktickWrapping(c.ColumnName), r.LiveName
+      FROM _SchemaSmith_Columns c
+      JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
+
+    SELECT MIN(Id) INTO v_Id FROM _SchemaSmith_PreviewRenamedColumns;
+    WHILE v_Id IS NOT NULL DO
+        SELECT RowId, TableKey, FromName, ToName INTO v_RowId, v_TableKey, v_From, v_To FROM _SchemaSmith_PreviewRenamedColumns WHERE Id = v_Id;
+        UPDATE _SchemaSmith_Columns SET ColumnName = SchemaSmith_SafeBacktickWrap(v_To), ColumnKey = SchemaSmith_NameKeyCI(v_To) WHERE RowId = v_RowId;
+        UPDATE _SchemaSmith_Indexes
+           SET IndexColumns = SchemaSmith_RenameInList(IndexColumns, v_From, v_To),
+               CompareColumns = SchemaSmith_RenameInList(CompareColumns, v_From, v_To),
+               EmitColumns = SchemaSmith_RenameInList(EmitColumns, v_From, v_To)
+         WHERE TableKey = v_TableKey;
+        UPDATE _SchemaSmith_ForeignKeys SET Columns = SchemaSmith_RenameInList(Columns, v_From, v_To) WHERE TableKey = v_TableKey;
+        UPDATE _SchemaSmith_ForeignKeys SET RelatedColumns = SchemaSmith_RenameInList(RelatedColumns, v_From, v_To) WHERE RelatedTableKey = v_TableKey;
+        UPDATE _SchemaSmith_FullTextIndexes SET Columns = SchemaSmith_RenameInList(Columns, v_From, v_To) WHERE TableKey = v_TableKey;
+        UPDATE _SchemaSmith_Tables SET AutoIncrementColumn = SchemaSmith_RenameInList(AutoIncrementColumn, v_From, v_To) WHERE TableKey = v_TableKey;
+        SELECT MIN(Id) INTO v_Id FROM _SchemaSmith_PreviewRenamedColumns WHERE Id > v_Id;
+    END WHILE;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_PreviewRenamedColumns;
+
+    CALL SchemaSmith_SnapshotCatalogColumns(p_DatabaseName);
+    UPDATE _SchemaSmith_Columns c
+       SET c.NewColumn = 0
+     WHERE c.NewColumn = 1
+       AND EXISTS (SELECT 1 FROM _SchemaSmith_CatColumns ic WHERE ic.TableKey = c.TableKey AND ic.ColumnKey = c.ColumnKey);
+END //

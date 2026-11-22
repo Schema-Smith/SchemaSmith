@@ -952,6 +952,12 @@
             "string",
             "null"
           ]
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1488,18 +1494,18 @@
             "string",
             "null"
           ]
-        }
-      },
-      "required": [
-        "server",
-        "database",
-        "schema",
         },
         "port": {
           "type": [
             "string",
             "null"
           ]
+        }
+      },
+      "required": [
+        "server",
+        "database",
+        "schema",
         "template",
         "outcome",
         "durationMs",

@@ -163,7 +163,9 @@ public sealed record ObjectChangeDetail(string ObjectType, string ObjectName, st
     [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Server = null,
     [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Database = null,
     [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Schema = null,
-    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Reason = null);
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Reason = null,
+    // A rename's old name, spelled as ObjectName is.
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string From = null);
 
 /// <summary>
 /// No-drop protection tier manifest (#270 Slice E). Present only when the environment-level

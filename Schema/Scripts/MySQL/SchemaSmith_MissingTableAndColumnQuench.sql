@@ -597,7 +597,6 @@ BEGIN
     IF p_WhatIf = 1 THEN
         -- WhatIf mode: output the actual SQL that would be executed
         CALL SchemaSmith_MarkTableRenames(p_DatabaseName);
-        CALL SchemaSmith_MarkColumnRenames(p_DatabaseName);
 
         -- Declarative renames would run here (before add-columns). Log the statements only.
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -607,6 +606,15 @@ BEGIN
         FROM _SchemaSmith_Tables t
         WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
 
+        -- #781: the renames this run would make, recorded as a deploy records the ones it makes; then the working set
+        -- names each renamed table as the server still does, so the column renames below are found in it.
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(t.TableName), 'wouldRename', SchemaSmith_StripBacktickWrapping(t.OldName)
+        FROM _SchemaSmith_Tables t
+        WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
+        CALL SchemaSmith_PreviewTableRenames();
+        CALL SchemaSmith_MarkColumnRenames(p_DatabaseName);
+
         -- Descriptive (version-agnostic) preview: the executed DDL is RENAME COLUMN or, below MySQL 8.0 /
         -- MariaDB 10.5.2, CHANGE COLUMN preserving the current definition (see the real-path block below).
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -614,6 +622,13 @@ BEGIN
                       '` to `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '` on `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.TableName)), '`')
         FROM _SchemaSmith_Columns c
         JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
+
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'column', CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)), 'wouldRename',
+               CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', r.LiveName)
+        FROM _SchemaSmith_Columns c
+        JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
+        CALL SchemaSmith_PreviewColumnRenames(p_DatabaseName);
 
         IF @has_custom_restore = 1 THEN
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Attempt custom table restore for tables being added');
@@ -837,6 +852,11 @@ BEGIN
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_TableRenameStmts WHERE RowId > @v_tablerename_id) INTO @v_tablerename_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TableRenameStmts;
+        -- #781: each rename made, recorded.
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(t.TableName), 'renamed', SchemaSmith_StripBacktickWrapping(t.OldName)
+        FROM _SchemaSmith_Tables t
+        WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
 
         -- Column renames: fold each table's column renames into one multi-clause ALTER, then drain.
         -- Catalog-based predicate (old column present, new column absent) so a column rename that
@@ -1013,6 +1033,11 @@ BEGIN
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_ColRenameStmts WHERE RowId > @v_colrename_id) INTO @v_colrename_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ColRenameStmts;
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'column', CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)), 'renamed',
+               CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', r.LiveName)
+        FROM _SchemaSmith_Columns c
+        JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
 
         -- After renames, clear NewColumn for any column now present under its (possibly renamed)
         -- table: parse flagged carried/renamed columns as new because it checked under the

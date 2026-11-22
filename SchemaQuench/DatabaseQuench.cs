@@ -2789,7 +2789,8 @@ SET NOCOUNT ON
             return;
         }
         // One spelling of objectName in every section, the package's, whichever procedure wrote the row.
-        var rows = read.Select(r => ObjectNameSpelling.ForPackage(_product.Platform, r, _databaseName)).ToList();
+        var rows = ObjectNameSpelling.WithPreviewRenames(_product.Platform,
+            read.Select(r => ObjectNameSpelling.ForPackage(_product.Platform, r, _databaseName)).ToList());
         foreach (var r in rows) ChangeAudit.Record(r.ObjectType, r.ObjectName, r.Action, r.Mode, AuditTarget, r.Detail, r.EstimatedRows);
         foreach (var line in DowngradeLog.Lines(_product.Platform, rows)) SafeProgressLog(line);
         foreach (var (warn, line) in DestructiveLog.Lines(LogPrefix, rows))
@@ -3749,12 +3750,12 @@ SET NOCOUNT ON
         _ => false
     };
 
-    // Both sides in one separator before the template folder comes off: a zipped package's entries use '/' on every OS,
     // The summary, drift report and preview list are shared and compared between runs, so a script is named by its path in
     // the package, not by where this machine keeps the package (which can carry a user name).
     internal string GetPackageScriptPath(string filePath) =>
         ProductQuench.MakeScriptPathRelative(filePath, Path.GetDirectoryName(LongPathSupport.StripLongPathPrefix(_product.FilePath ?? "")) ?? "");
 
+    // Both sides in one separator before the template folder comes off: a zipped package's entries use '/' on every OS,
     // and on Windows Path.GetDirectoryName turns the template's into '', so the folder was never stripped and a zip
     // recorded a different key from the same package deployed as a folder.
     internal string GetRelativeScriptPath(string filePath)

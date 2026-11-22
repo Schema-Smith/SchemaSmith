@@ -234,9 +234,6 @@ public static class DeploymentSummaryAssembler
 
         var rows = changeAudit.Snapshot();
 
-        int Count(string type, string action) =>
-            rows.Count(r => r.ObjectType == type && r.Action == action);
-
         // WhatIf preview actions (#363) map into the same buckets as their executed counterparts:
         // wouldCreate -> created, wouldModify -> modified, wouldDrop -> dropped. The run's mode field
         // tells a reader whether these are previews or executed changes.
@@ -254,8 +251,8 @@ public static class DeploymentSummaryAssembler
             Functions: 0);
 
         var modified = new ModifiedCounts(
-            Tables: Count2("table", "modified", "wouldModify") + Count("table", "renamed"),
-            Columns: Count2("column", "modified", "wouldModify"));
+            Tables: Count2("table", "modified", "wouldModify") + Count2("table", "renamed", "wouldRename"),
+            Columns: Count2("column", "modified", "wouldModify") + Count2("column", "renamed", "wouldRename"));
 
         var dropped = new DroppedCounts(
             Tables: Count2("table", "dropped", "wouldDrop"),
@@ -279,7 +276,8 @@ public static class DeploymentSummaryAssembler
     }
 
     private static ObjectChangeDetail ToDetail(ChangeAuditRow r) =>
-        new(r.ObjectType, r.ObjectName, r.Action, r.Mode, r.Target?.Server, r.Target?.Database, r.Target?.Schema, r.Reason);
+        new(r.ObjectType, r.ObjectName, r.Action, r.Mode, r.Target?.Server, r.Target?.Database, r.Target?.Schema, r.Reason,
+            r.Action is "renamed" or "wouldRename" ? r.Detail : null);
 
     /// <summary>
     /// Object-script WhatIf logging (<c>WhatIfLogScripts</c> in <see cref="DatabaseQuench"/>) runs
