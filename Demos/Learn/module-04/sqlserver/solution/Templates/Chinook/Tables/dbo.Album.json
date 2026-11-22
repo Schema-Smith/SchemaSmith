@@ -4,30 +4,15 @@
   "Columns": [
     {
       "Name": "[AlbumId]",
-      "DataType": "INT IDENTITY(1, 1)",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "INT IDENTITY(1, 1)"
     },
     {
       "Name": "[Title]",
-      "DataType": "NVARCHAR(160)",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "NVARCHAR(160)"
     },
     {
       "Name": "[ArtistId]",
-      "DataType": "INT",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "INT"
     }
   ],
   "Indexes": [
@@ -55,7 +40,6 @@
     }
   ],
   "CheckConstraints": [],
-  "OldName": "",
   "Schema": "[dbo]",
   "XmlIndexes": [],
   "Statistics": []

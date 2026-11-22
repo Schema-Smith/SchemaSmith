@@ -4,78 +4,38 @@
   "Columns": [
     {
       "Name": "[TrackId]",
-      "DataType": "INT IDENTITY(1, 1)",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "INT IDENTITY(1, 1)"
     },
     {
       "Name": "[Name]",
-      "DataType": "NVARCHAR(200)",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "NVARCHAR(200)"
     },
     {
       "Name": "[AlbumId]",
       "DataType": "INT",
-      "Nullable": true,
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "Nullable": true
     },
     {
       "Name": "[MediaTypeId]",
-      "DataType": "INT",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "INT"
     },
     {
       "Name": "[GenreId]",
       "DataType": "INT",
-      "Nullable": true,
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "Nullable": true
     },
     {
       "Name": "[Composer]",
       "DataType": "NVARCHAR(220)",
-      "Nullable": true,
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "Nullable": true
     },
     {
       "Name": "[Milliseconds]",
-      "DataType": "INT",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "INT"
     },
     {
       "Name": "[UnitPrice]",
-      "DataType": "DECIMAL(10, 2)",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "DECIMAL(10, 2)"
     }
   ],
   "Indexes": [
@@ -121,7 +81,6 @@
     }
   ],
   "CheckConstraints": [],
-  "OldName": "",
   "Schema": "[dbo]",
   "XmlIndexes": [],
   "Statistics": []

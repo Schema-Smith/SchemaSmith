@@ -42,6 +42,7 @@
     }
   ],
   "CheckConstraints": [],
+  "Engine": "InnoDB",
   "RowFormat": "Dynamic",
   "CharacterSet": "utf8mb4",
   "Collation": "utf8mb4_uca1400_ai_ci",

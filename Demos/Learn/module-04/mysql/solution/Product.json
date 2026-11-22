@@ -1,7 +1,6 @@
 {
   "$schema": ".json-schemas/products.mysql.schema",
   "Name": "Chinook",
-  "ValidationScript": "SELECT EXISTS(SELECT * FROM information_schema.schemata WHERE SCHEMA_NAME = '{{ChinookDb}}')",
   "TemplateOrder": [
     "Chinook"
   ],
@@ -9,6 +8,5 @@
     "ChinookDb": "chinook"
   },
   "ScriptFolders": [],
-  "AfterBranchNameMask": "",
   "Platform": "MySQL"
 }

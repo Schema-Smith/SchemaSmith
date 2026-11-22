@@ -4,22 +4,12 @@
   "Columns": [
     {
       "Name": "[ArtistId]",
-      "DataType": "INT IDENTITY(1, 1)",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "INT IDENTITY(1, 1)"
     },
     {
       "Name": "[Name]",
       "DataType": "NVARCHAR(120)",
-      "Nullable": true,
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "Nullable": true
     }
   ],
   "Indexes": [
@@ -33,7 +23,6 @@
   ],
   "ForeignKeys": [],
   "CheckConstraints": [],
-  "OldName": "",
   "Schema": "[dbo]",
   "XmlIndexes": [],
   "Statistics": []

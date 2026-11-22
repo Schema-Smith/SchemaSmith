@@ -5,8 +5,6 @@
     {
       "Name": "album_id",
       "DataType": "int4",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "GENERATED ALWAYS AS IDENTITY(START WITH 1 INCREMENT BY 1)",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -14,8 +12,6 @@
     {
       "Name": "title",
       "DataType": "varchar(160)",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "EXTENDED",
       "Compression": "DEFAULT"
@@ -23,8 +19,6 @@
     {
       "Name": "artist_id",
       "DataType": "int4",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -34,7 +28,6 @@
     {
       "Name": "ix_album_artist_id",
       "IndexColumns": "artist_id",
-      "ShouldApplyExpression": "",
       "AccessMethod": "btree"
     },
     {
@@ -42,7 +35,6 @@
       "PrimaryKey": true,
       "Unique": true,
       "IndexColumns": "album_id",
-      "ShouldApplyExpression": "",
       "AccessMethod": "btree"
     }
   ],
@@ -54,13 +46,10 @@
       "RelatedColumns": "artist_id",
       "DeleteAction": "",
       "UpdateAction": "",
-      "ShouldApplyExpression": "",
       "RelatedTableSchema": "public"
     }
   ],
   "CheckConstraints": [],
-  "ShouldApplyExpression": "",
-  "OldName": "",
   "Statistics": [],
   "ExcludeConstraints": [],
   "Policies": [],

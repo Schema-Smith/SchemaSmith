@@ -5,8 +5,6 @@
     {
       "Name": "playlist_id",
       "DataType": "int4",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -14,8 +12,6 @@
     {
       "Name": "track_id",
       "DataType": "int4",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -27,7 +23,6 @@
       "PrimaryKey": true,
       "Unique": true,
       "IndexColumns": "playlist_id,track_id",
-      "ShouldApplyExpression": "",
       "AccessMethod": "btree"
     }
   ],
@@ -39,7 +34,6 @@
       "RelatedColumns": "playlist_id",
       "DeleteAction": "",
       "UpdateAction": "",
-      "ShouldApplyExpression": "",
       "RelatedTableSchema": "public"
     },
     {
@@ -49,13 +43,10 @@
       "RelatedColumns": "track_id",
       "DeleteAction": "",
       "UpdateAction": "",
-      "ShouldApplyExpression": "",
       "RelatedTableSchema": "public"
     }
   ],
   "CheckConstraints": [],
-  "ShouldApplyExpression": "",
-  "OldName": "",
   "Statistics": [],
   "ExcludeConstraints": [],
   "Policies": [],
