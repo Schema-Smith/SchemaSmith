@@ -1,8 +1,12 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System.IO;
+using log4net;
 using Newtonsoft.Json.Linq;
+using NSubstitute;
 using NUnit.Framework;
+using Schema.Isolators;
+using Schema.Utility;
 using SchemaShears;
 
 namespace SchemaShears.UnitTests;
@@ -118,6 +122,42 @@ public class PatchBuilderTests
             SourcePath = _source, ManifestPath = manifest, OutputPath = "  "
         }));
         Assert.That(ex.Message, Does.Contain("Output path is required"));
+    }
+
+    // A refusal over a folder that is not empty used to follow the "N files into" summary, which read as a success.
+    [Test]
+    public void Build_IntoAFolderThatIsNotEmpty_RefusesBeforeSayingWhatItWouldWrite()
+    {
+        var manifest = Path.Join(_root, "m.txt");
+        File.WriteAllText(manifest, "Templates/Main/Tables/dbo.Orders.json\n");
+        Directory.CreateDirectory(_output);
+        File.WriteAllText(Path.Join(_output, "earlier.txt"), "x");
+        var progress = Substitute.For<ILog>();
+
+        PatchBuildException ex;
+        lock (FactoryContainer.SharedLockObject)
+        {
+            LogFactory.Clear();
+            LogFactory.Register("ProgressLog", progress);
+            try
+            {
+                ex = Assert.Throws<PatchBuildException>(() => new PatchBuilder().Build(new PatchBuildRequest
+                {
+                    SourcePath = _source, ManifestPath = manifest, OutputPath = _output
+                }));
+            }
+            finally
+            {
+                LogFactory.Clear();
+            }
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain("Output path already exists and is not empty"));
+            progress.DidNotReceive().Info(Arg.Is<object>(m => m.ToString()!.Contains("files into")));
+            Assert.That(Directory.GetFileSystemEntries(_output), Has.Length.EqualTo(1), "nothing was written beside what was there");
+        });
     }
 
     [Test]

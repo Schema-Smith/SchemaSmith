@@ -10,11 +10,16 @@ namespace SchemaShears;
 
 public static class PatchPackageWriter
 {
-    public static void Write(IReadOnlyDictionary<string, IncludeReason> includeSet, string sourcePath, string outputPath)
+    public static void RequireEmptyOutput(string outputPath)
     {
         if (DirectoryWrapper.GetFromFactory().Exists(outputPath) &&
             DirectoryWrapper.GetFromFactory().EnumerateFileSystemEntries(outputPath, "*", SearchOption.TopDirectoryOnly).Any())
             throw new PatchBuildException($"Output path already exists and is not empty: '{outputPath}'.");
+    }
+
+    public static void Write(IReadOnlyDictionary<string, IncludeReason> includeSet, string sourcePath, string outputPath)
+    {
+        RequireEmptyOutput(outputPath);
 
         DirectoryWrapper.GetFromFactory().CreateDirectory(outputPath);
 

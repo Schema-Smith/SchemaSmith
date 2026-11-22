@@ -30,6 +30,7 @@ public class PatchBuilder
         if (string.IsNullOrWhiteSpace(request.OutputPath))
             throw new PatchBuildException("Output path is required.");
         DropSuppressionStamp.ValidateCategories(request.AllowDrops ?? Array.Empty<string>());
+        PatchPackageWriter.RequireEmptyOutput(request.OutputPath);
         if (request.Zip)
             PatchZipper.RequireNoExistingZip(request.OutputPath);
 
