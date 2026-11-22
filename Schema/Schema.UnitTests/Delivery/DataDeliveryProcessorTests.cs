@@ -684,7 +684,7 @@ public class DataDeliveryProcessorTests
             _executedScripts.Add(script);
         };
 
-        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context));
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
 
         Assert.That(tasksRuns, Is.EqualTo(2), "pass 1 and pass 2 both ran");
         Assert.That(recorded, Is.EqualTo(new[] { "dbo.Employees" }));
@@ -1376,7 +1376,7 @@ public class DataDeliveryProcessorTests
 
         // Act: the permanent failure is logged + artifact-written per table, then aggregated into a
         // single throw at the end so the deploy fails (#334). The artifact write happens before the throw.
-        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context));
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
 
         // Assert: callback fired EXACTLY ONCE despite the table being attempted in both the while
         // loop and the circular-fallback loop, and carried the table key + generated merge SQL.
@@ -1425,7 +1425,7 @@ public class DataDeliveryProcessorTests
         context.WriteResolvedSqlArtifact = (label, sql) => invocations.Add((label, sql));
 
         // The child's permanent deferred-merge failure is aggregated into a throw at the end (#334).
-        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context));
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
 
         Assert.That(invocations, Has.Count.EqualTo(1),
             "Deferred-path failure must write exactly one artifact for the failing table");
@@ -1485,7 +1485,7 @@ public class DataDeliveryProcessorTests
         context.ExecuteScript = (name, script) => throw new Exception("permanent failure");
         context.WriteResolvedSqlArtifact = (label, sql) => invocations.Add(label);
 
-        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context));
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
 
         Assert.That(invocations, Has.Count.EqualTo(1), "A permanently-failed delivery must write exactly one artifact");
         Assert.That(invocations[0], Does.Contain("Broken"));
@@ -1511,7 +1511,7 @@ public class DataDeliveryProcessorTests
 
         // The permanent failure aggregates into a throw at the end (#334); the per-table error log
         // must still fire before that.
-        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context));
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
 
         Assert.That(_logs, Has.Some.Contains("ERROR:").And.Some.Contains("Error delivering"));
     }
@@ -1536,7 +1536,7 @@ public class DataDeliveryProcessorTests
         context.ExecuteScript = (name, script) => throw new Exception("DB error");
         context.WriteResolvedSqlArtifact = null;
 
-        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context),
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context),
             "A permanent delivery failure must fail the deploy via the aggregate exception, not an NRE");
     }
 
