@@ -226,6 +226,35 @@ public class CoherenceCheckTests
         Assert.That(findings.Select(f => f.Severity), Is.EquivalentTo(new[] { Severity.Error, Severity.Warning }));
     }
 
+    // No engine takes two primary keys on a table; the deploy failed partway. Keys behind a ShouldApplyExpression may be
+    // alternatives, so only unconditional ones count.
+    [Test]
+    public void TwoPrimaryKeys_IsSS_IDX_007_OnEveryEngine()
+    {
+        Schema.Domain.PostgreSQL.PostgreSqlIndex PgKey(string name, string expr = null) =>
+            new() { Name = name, PrimaryKey = true, Unique = true, IndexColumns = "id", ShouldApplyExpression = expr };
+        var pg = new Schema.Domain.PostgreSQL.PostgreSqlTable { Name = "widget", Schema = "public", Columns = { new Schema.Domain.PostgreSQL.PostgreSqlColumn { Name = "id", DataType = "integer" } } };
+        pg.Indexes.Add(PgKey("pk_one"));
+        pg.Indexes.Add(PgKey("pk_two"));
+        var findings = RunOnPgTable(pg).Where(f => f.Code == "SS-IDX-007").ToArray();
+        Assert.That(findings, Has.Length.EqualTo(1), "one finding for the table");
+        Assert.That(findings[0].Severity, Is.EqualTo(Severity.Error));
+        Assert.That(findings[0].Message, Does.Contain("pk_one").And.Contain("pk_two"));
+
+        var ss = new SqlServerTable { Name = "[Widget]", Schema = "[dbo]", Columns = { new SqlServerColumn { Name = "[id]", DataType = "INT" } } };
+        ss.Indexes.Add(new SqlServerIndex { Name = "[PK_A]", PrimaryKey = true, IndexColumns = "[id]" });
+        ss.Indexes.Add(new SqlServerIndex { Name = "[PK_B]", PrimaryKey = true, IndexColumns = "[id]" });
+        Assert.That(RunOn(ss).Select(f => f.Code), Does.Contain("SS-IDX-007"), "SQL Server");
+
+        var my = new Schema.Domain.MySQL.MySqlTable { Name = "widget", Columns = { new Schema.Domain.MySQL.MySqlColumn { Name = "id", DataType = "INT" } } };
+        my.Indexes.Add(new Schema.Domain.MySQL.MySqlIndex { Name = "PRIMARY", PrimaryKey = true, IndexColumns = "id" });
+        my.Indexes.Add(new Schema.Domain.MySQL.MySqlIndex { Name = "pk2", PrimaryKey = true, IndexColumns = "id" });
+        Assert.That(RunOnMy(my).Select(f => f.Code), Does.Contain("SS-IDX-007"), "MySQL");
+
+        pg.Indexes[1].ShouldApplyExpression = "SELECT 1";
+        Assert.That(RunOnPgTable(pg).Where(f => f.Code == "SS-IDX-007"), Is.Empty, "a conditional key may be the alternative");
+    }
+
     [Test]
     public void PgPartitioning_AClusteredIndexIsAnError_SS_PART_022_ButLegalOnAnUnpartitionedTable()
     {

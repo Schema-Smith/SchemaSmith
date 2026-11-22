@@ -41,6 +41,7 @@ public sealed class CoherenceCheck : ISchemaCheck
     private const string NullsNotDistinctOnKeyCode = "SS-IDX-004";
     private const string VectorIndexColumnCode = "SS-IDX-005";
     private const string VectorIndexCountCode = "SS-IDX-006";
+    private const string PrimaryKeyCountCode = "SS-IDX-007";
     private const string PeriodPairIncompleteCode = "SS-TMP-001";
     private const string PeriodRoleRepeatedCode = "SS-TMP-002";
     private const string PeriodWithoutTemporalCode = "SS-TMP-003";
@@ -149,6 +150,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         [NullsNotDistinctOnKeyCode] = WarningLevel,
         [VectorIndexColumnCode] = ErrorLevel,
         [VectorIndexCountCode] = ErrorLevel,
+        [PrimaryKeyCountCode] = ErrorLevel,
         [PeriodPairIncompleteCode] = ErrorLevel,
         [PeriodRoleRepeatedCode] = ErrorLevel,
         [PeriodWithoutTemporalCode] = ErrorLevel,
@@ -321,6 +323,7 @@ public sealed class CoherenceCheck : ISchemaCheck
             findings.AddRange(CheckMariaDbPeriods(table, location));
             findings.AddRange(CheckPartitionedForeignKeys(table, location, tablesByKey));
             findings.AddRange(CheckMemoryOptimizedPlacement(table, location));
+            findings.AddRange(CheckPrimaryKeyCount(table, location));
         }
 
         return findings;
@@ -1641,6 +1644,18 @@ public sealed class CoherenceCheck : ISchemaCheck
     /// MemoryOptimized is a contradiction the engine rejects with its own error. Caught here by name so the
     /// author sees which two settings conflict rather than a raw CREATE failure.
     /// </summary>
+    // No engine takes a second primary key; the deploy failed after creating the table. A key behind a
+    // ShouldApplyExpression may be the other's alternative, so only unconditional keys are counted.
+    private static IEnumerable<Finding> CheckPrimaryKeyCount(Table table, string tableLocation)
+    {
+        var keys = table.Indexes.Where(i => i.PrimaryKey && string.IsNullOrWhiteSpace(i.ShouldApplyExpression))
+            .Select(i => i.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (keys.Count > 1)
+            yield return new Finding(Severity.Error, PrimaryKeyCountCode, Category, tableLocation,
+                $"Table '{table.Name}' declares {keys.Count} primary keys ({string.Join(", ", keys.Select(k => $"'{k}'"))}); a table takes one. " +
+                "Keep one as PrimaryKey and make the others Unique.");
+    }
+
     private static IEnumerable<Finding> CheckMemoryOptimizedPlacement(Table table, string tableLocation)
     {
         if (table is not SqlServerTable sqlTable || !sqlTable.MemoryOptimized) yield break;
