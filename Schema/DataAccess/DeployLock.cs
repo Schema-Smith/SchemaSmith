@@ -23,8 +23,8 @@ namespace Schema.DataAccess;
 /// lock). So call <see cref="Release"/> in a <c>finally</c> on the connection that took the lock. If <see cref="Release"/>
 /// throws on a connection that is still open, end that session rather than return it: on PostgreSQL clear its pool
 /// (<c>NpgsqlConnection.ClearPool</c>); on MySQL and MariaDB run <c>KILL CONNECTION_ID()</c> on it, since clearing a
-/// MySqlConnector data source's pool does not reach the session (measured); on SQL Server, where <c>sp_reset_connection</c>
-/// runs only on reuse, clear its pool (<c>SqlConnection.ClearPool</c>). SchemaQuench only warns, because its process ends,
+/// MySqlConnector data source's pool does not reach the session; on SQL Server, where <c>sp_reset_connection</c> runs only
+/// on reuse, clear its pool (<c>SqlConnection.ClearPool</c>). Each was measured against the engine. SchemaQuench only warns, because its process ends,
 /// and every session with it, when the deploy does.
 /// </para>
 /// </remarks>
