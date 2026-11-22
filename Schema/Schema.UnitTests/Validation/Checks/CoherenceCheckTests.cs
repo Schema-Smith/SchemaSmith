@@ -227,6 +227,20 @@ public class CoherenceCheckTests
     }
 
     [Test]
+    public void PgPartitioning_AClusteredIndexIsAnError_SS_PART_022_ButLegalOnAnUnpartitionedTable()
+    {
+        var table = PgPartitioned("RANGE", "id", ("p", "FOR VALUES FROM (1) TO (10)"));
+        table.Indexes.Add(new Schema.Domain.PostgreSQL.PostgreSqlIndex { Name = "ix_by_id", IndexColumns = "id", Clustered = true });
+        var findings = RunOnPgTable(table).Where(f => f.Code == "SS-PART-022").ToArray();
+        Assert.That(findings, Has.Length.EqualTo(1), "one finding for the clustered index");
+        Assert.That(findings[0].Severity, Is.EqualTo(Severity.Error));
+        Assert.That(findings[0].Message, Does.Contain("ix_by_id").And.Contain("Clustered"));
+
+        table.Partitioning = null;
+        Assert.That(RunOnPgTable(table).Where(f => f.Code == "SS-PART-022"), Is.Empty, "CLUSTER ON an unpartitioned table is legal");
+    }
+
+    [Test]
     public void PgPartitioning_RangeWithNoPartitions_IsAWarning_SS_PART_023()
     {
         var finding = RunOnPgTable(PgPartitioned("RANGE", "d")).Single(f => f.Code == "SS-PART-023");

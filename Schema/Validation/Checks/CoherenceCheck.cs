@@ -1676,6 +1676,9 @@ public sealed class CoherenceCheck : ISchemaCheck
         if (pg.ExcludeConstraints.Count > 0)
             yield return new Finding(Severity.Warning, PgPartitionedTableUnsupportedCode, Category, location,
                 $"Table '{table.Name}' is partitioned and declares an exclusion constraint, which PostgreSQL accepts on a partitioned table from 17; below that the deploy fails creating it.");
+        foreach (var index in pg.Indexes.OfType<PostgreSqlIndex>().Where(i => i.Clustered))
+            yield return new Finding(Severity.Error, PgPartitionedTableUnsupportedCode, Category, location,
+                $"Index '{index.Name}' on table '{table.Name}' is Clustered, but the table is partitioned: PostgreSQL cannot mark an index clustered on a partitioned table, and the deploy fails after creating the table. Remove Clustered.");
         if (pg.UpdateFillFactor || pg.FillFactor is not (0 or 100))
             yield return new Finding(Severity.Warning, PartitioningValueInertCode, Category, location,
                 $"Table '{table.Name}' is partitioned, and a partitioned table holds no rows: its FillFactor is not applied. Declare it on no partitioned table.");

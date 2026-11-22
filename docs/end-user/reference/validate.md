@@ -174,7 +174,7 @@ The JSON schema can enforce shape, but it can't confirm that a foreign key actua
 | `SS-PART-019` | Error | PostgreSQL — an incoherent set of HASH partitions: a remainder not below its modulus, the same modulus and remainder twice, or a modulus that is not a factor of the next larger one. |
 | `SS-PART-020` | Error | PostgreSQL — a partition name used twice in one tree, or a partition that is also declared as a table in the same schema. A partition is declared in its parent's `Partitioning` only. |
 | `SS-PART-021` | Error | PostgreSQL — a partition key column the table does not declare, or a generated column in the key, which PostgreSQL refuses. |
-| `SS-PART-022` | Error or Warning | PostgreSQL — `PersistenceType` `Unlogged` on a partitioned table (Error: 18 refuses it, 12 to 17 ignore it); an exclusion constraint on a partitioned table (Warning: accepted from PostgreSQL 17). |
+| `SS-PART-022` | Error or Warning | PostgreSQL — `PersistenceType` `Unlogged` on a partitioned table (Error: 18 refuses it, 12 to 17 ignore it); a `Clustered` index on a partitioned table (Error: no version allows it); an exclusion constraint on a partitioned table (Warning: accepted from PostgreSQL 17). |
 | `SS-PART-023` | Warning | PostgreSQL — a RANGE or LIST partitioned table with no partitions declared, so every insert fails until one exists. Expected when a partition manager creates them. |
 | `SS-PER-001` | Error | MariaDB — a period's `StartColumn` or `EndColumn` names no column of the table; MariaDB refuses the period. |
 | `SS-PER-002` | Error | MariaDB — a table declares more than one period; MariaDB allows one application-time period per table. |
