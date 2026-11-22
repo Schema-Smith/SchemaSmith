@@ -2739,7 +2739,7 @@ SET NOCOUNT ON
                     script.Outcome = ScriptOutcome.Unchanged;
                     SafeProgressLog($"    Unchanged, not re-run: {script.LogPath}");
                     _checkpointing.MarkScriptCompleted(DbScope, slot.ToString(), script.LogPath);
-                    ChangeAudit?.Record(ObjectScriptClassifier.Classify(script.LogPath), script.LogPath, "unchanged", target: AuditTarget);
+                    ChangeAudit?.Record(ObjectScriptClassifier.Classify(script.LogPath), GetPackageScriptPath(script.LogPath), "unchanged", target: AuditTarget);
                     continue;
                 }
 
@@ -2760,7 +2760,7 @@ SET NOCOUNT ON
                 {
                     _checkpointing.MarkScriptCompleted(DbScope, slot.ToString(), script.LogPath);
                     if (slot is DatabaseScriptSlot.Object or DatabaseScriptSlot.AfterTablesObject)
-                        ChangeAudit?.RecordRan(ObjectScriptClassifier.Classify(script.LogPath), script.LogPath, AuditTarget, RunReason(script, slot, stamp));
+                        ChangeAudit?.RecordRan(ObjectScriptClassifier.Classify(script.LogPath), GetPackageScriptPath(script.LogPath), AuditTarget, RunReason(script, slot, stamp));
                     if (stamp != null && script.Outcome == ScriptOutcome.Applied) RecordScriptStamp(destCmd, stamp);
                 }
             }
@@ -3022,8 +3022,8 @@ SET NOCOUNT ON
             if (skippedAsUnchanged)
             {
                 var objectType = ObjectScriptClassifier.Classify(dependent.LogPath);
-                ChangeAudit?.Retract(objectType, dependent.LogPath, "unchanged", AuditTarget);
-                ChangeAudit?.RecordRan(objectType, dependent.LogPath, AuditTarget, ModuleRunReason.DependencyDropped);
+                ChangeAudit?.Retract(objectType, GetPackageScriptPath(dependent.LogPath), "unchanged", AuditTarget);
+                ChangeAudit?.RecordRan(objectType, GetPackageScriptPath(dependent.LogPath), AuditTarget, ModuleRunReason.DependencyDropped);
             }
             if (ProbeScriptStamp(destCmd, dependent, DatabaseScriptSlot.AfterTablesObject) is { } stamp) RecordScriptStamp(destCmd, stamp);
         }
@@ -3165,7 +3165,7 @@ SET NOCOUNT ON
                 {
                     view.Script.HasBeenQuenched = false;
                     view.Script.Outcome = ScriptOutcome.Applied;
-                    ChangeAudit?.Retract(ObjectScriptClassifier.Classify(view.Script.LogPath), view.Script.LogPath, "unchanged", AuditTarget);
+                    ChangeAudit?.Retract(ObjectScriptClassifier.Classify(view.Script.LogPath), GetPackageScriptPath(view.Script.LogPath), "unchanged", AuditTarget);
                     _tablesChangedThisRun.Add(view.Identity.Name);
                     requeued.Add(view);
                 }
@@ -3639,7 +3639,7 @@ SET NOCOUNT ON
         foreach (var script in scripts)
         {
             entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
-            WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, script.LogPath);
+            WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, GetPackageScriptPath(script.LogPath));
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))
             SafeProgressLog(line);
@@ -3750,6 +3750,11 @@ SET NOCOUNT ON
     };
 
     // Both sides in one separator before the template folder comes off: a zipped package's entries use '/' on every OS,
+    // The summary, drift report and preview list are shared and compared between runs, so a script is named by its path in
+    // the package, not by where this machine keeps the package (which can carry a user name).
+    internal string GetPackageScriptPath(string filePath) =>
+        ProductQuench.MakeScriptPathRelative(filePath, Path.GetDirectoryName(LongPathSupport.StripLongPathPrefix(_product.FilePath ?? "")) ?? "");
+
     // and on Windows Path.GetDirectoryName turns the template's into '', so the folder was never stripped and a zip
     // recorded a different key from the same package deployed as a folder.
     internal string GetRelativeScriptPath(string filePath)
@@ -4055,12 +4060,12 @@ SET NOCOUNT ON
             {
                 script.Outcome = ScriptOutcome.Unchanged;
                 entries.Add(new WhatIfConsoleEntry("skip (unchanged)", "SKIP (unchanged)", script.LogPath));
-                WhatIf?.Record(WhatIfCategory.Skip, LogPrefix, script.LogPath);
-                ChangeAudit?.Record(ObjectScriptClassifier.Classify(script.LogPath), script.LogPath, "unchanged", target: AuditTarget);
+                WhatIf?.Record(WhatIfCategory.Skip, LogPrefix, GetPackageScriptPath(script.LogPath));
+                ChangeAudit?.Record(ObjectScriptClassifier.Classify(script.LogPath), GetPackageScriptPath(script.LogPath), "unchanged", target: AuditTarget);
                 continue;
             }
             entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
-            WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, script.LogPath, RunReason(script, slot, probe));
+            WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, GetPackageScriptPath(script.LogPath), RunReason(script, slot, probe));
             if (CaptureModulePermissions(destCmd, script) != null)
             {
                 var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
@@ -4112,7 +4117,7 @@ SET NOCOUNT ON
         foreach (var script in scripts)
         {
             entries.Add(new WhatIfConsoleEntry("deliver", "DELIVER", Path.GetFileNameWithoutExtension(script.LogPath)));
-            WhatIf?.Record(WhatIfCategory.Deliver, LogPrefix, script.LogPath);
+            WhatIf?.Record(WhatIfCategory.Deliver, LogPrefix, GetPackageScriptPath(script.LogPath));
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))
             SafeProgressLog(line);
@@ -4131,7 +4136,7 @@ SET NOCOUNT ON
             : probe.Stamped ? DriftModuleState.WouldApply
             : ModuleDefinitionReader.Read(destCmd, _product.Platform, probe.Identity) == null ? DriftModuleState.Missing
             : DriftModuleState.Unverifiable;
-        DriftCapture.RecordModule(AuditTarget, script.LogPath, state, RunReason(script, slot, probe));
+        DriftCapture.RecordModule(AuditTarget, GetPackageScriptPath(script.LogPath), state, RunReason(script, slot, probe));
     }
 
     private void WhatIfLogTemplateScripts(IDbCommand destCmd, string slot, List<SqlScript> scripts, DatabaseScriptSlot checkpointSlot)
@@ -4143,15 +4148,15 @@ SET NOCOUNT ON
             if (!ShouldAlwaysRun(script.Name) && alreadyRan.Contains(GetRelativeScriptPath(script.LogPath)))
             {
                 entries.Add(new WhatIfConsoleEntry("skip", "SKIP (previously quenched)", script.LogPath));
-                WhatIf?.Record(WhatIfCategory.Skip, LogPrefix, script.LogPath);
+                WhatIf?.Record(WhatIfCategory.Skip, LogPrefix, GetPackageScriptPath(script.LogPath));
             }
             else
             {
                 entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
-                WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, script.LogPath);
+                WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, GetPackageScriptPath(script.LogPath));
                 // A script that runs every deploy says nothing about whether this one is deployed.
                 if (IsDrift && _trackRunOnceMigrations && !ShouldAlwaysRun(script.Name))
-                    DriftCapture?.RecordMigration(AuditTarget, script.LogPath, slot);
+                    DriftCapture?.RecordMigration(AuditTarget, GetPackageScriptPath(script.LogPath), slot);
             }
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))

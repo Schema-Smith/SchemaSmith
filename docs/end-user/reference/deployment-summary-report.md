@@ -136,7 +136,7 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
       { "objectType": "table",     "objectName": "[sales].[Orders]",            "action": "created",  "server": "db01", "database": "Shop" },
       { "objectType": "column",    "objectName": "[sales].[Orders].[Region]",     "action": "modified", "server": "db01", "database": "Shop" },
       { "objectType": "index",     "objectName": "[sales].[Orders].[IX_Region]",  "action": "dropped",  "server": "db01", "database": "Shop" },
-      { "objectType": "procedure", "objectName": "Procedures/GetOrders.sql", "action": "ran",     "server": "db01", "database": "Shop" },
+      { "objectType": "procedure", "objectName": "Templates/Main/Procedures/GetOrders.sql", "action": "ran", "server": "db01", "database": "Shop" },
       { "objectType": "ServerSetting", "objectName": "Configuration cost threshold for parallelism", "action": "changed", "server": "db01" }
     ]
   },
@@ -398,7 +398,7 @@ Where the counts are the summary, `details[]` is the itemized list — one row p
 
 **On every engine**
 
-- **`procedure`**, **`view`**, **`function`** and **`objectScript`** — an object script that `ran` or was left `unchanged`, typed by its folder: `Procedures`, `StoredProcedures` or `Procs`; `Views`; `Functions` or `Funcs`. A script in any other folder is `objectScript`.
+- **`procedure`**, **`view`**, **`function`** and **`objectScript`** — an object script that `ran` or was left `unchanged`, typed by its folder: `Procedures`, `StoredProcedures` or `Procs`; `Views`; `Functions` or `Funcs`. A script in any other folder is `objectScript`. Its `objectName` is the script's path inside the package, such as `Templates/Main/Procedures/GetOrders.sql`, wherever the package sits on the machine that ran it; the `whatIf` and `drift` blocks name scripts the same way.
 - **`dataDelivery`** — a table's `DataDelivery` that ran (`delivered`), or under `WhatIf` would run (`wouldDeliver`). The name is the table's, with ` [variant]` when the delivery names one.
 - **`database`** and **`schema`** — a database or schema created because its `TemplateTargets` entry or template sets `CreateIfMissing` (`created`, or `wouldCreate` under `WhatIf`).
 - **`ServerSetting`** and **`DatabaseSetting`** — a declared [server or database setting](schema-packages.md#server-and-database-settings) that differed, named `Kind Name` (such as `Option RECOVERY`): `changed`, `pendingRestart` (set, waiting for a restart), `drift` (reported, not fixed), `fixFailed`, `unfixable`, or `wouldChange` under `WhatIf`. A matching setting has no row. The `settingOutcomes` block counts them per scope.

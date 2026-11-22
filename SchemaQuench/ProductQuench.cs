@@ -2517,7 +2517,7 @@ public class ProductQuench
             if (IsWhatIfOnly)
             {
                 _progressLog.Info($"{serverMsg}[{initDb}]    Would Quench {script.LogPath}");
-                _whatIf.Record(WhatIfCategory.Apply, $"{serverMsg}[{initDb}]", script.LogPath);
+                _whatIf.Record(WhatIfCategory.Apply, $"{serverMsg}[{initDb}]", MakeScriptPathRelative(script.LogPath, Path.GetDirectoryName(_product.FilePath) ?? ""));
                 script.HasBeenQuenched = true;
                 continue;
             }

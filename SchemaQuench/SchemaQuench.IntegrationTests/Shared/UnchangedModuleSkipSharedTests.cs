@@ -276,6 +276,30 @@ public abstract class UnchangedModuleSkipSharedTests : ObjectScriptDeployFixture
         Assert.That(RanReasons(Deploy()), Is.EquivalentTo(new Dictionary<string, string> { ["Views"] = "alwaysName" }), "an [ALWAYS] script");
     }
 
+    // The summary is shared and compared between runs: a script is named by its path in the package, never by the folder
+    // this machine keeps the package in.
+    [Test]
+    public void AScriptIsNamedByItsPathInThePackage_InTheDeployTheWhatIfAndTheDriftCheck()
+    {
+        WritePackage(Scripts);
+        var deploy = Deploy();
+        Exec(AlterViewByHand);
+        var whatIf = Deploy(whatIf: true);
+        var drift = RunDrift(settings: new Dictionary<string, string> { ["KindleTheForge"] = "false" });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(deploy.Audit.Where(r => r.Action == "ran").Select(r => r.ObjectName),
+                Has.Member("Templates/Main/Procedures/p_unchanged.sql"), "the deploy's audit");
+            Assert.That(whatIf.WhatIf.Where(w => w.Category == WhatIfCategory.Apply).Select(w => w.Script),
+                Has.Member("Templates/Main/Views/v_unchanged.sql"), "the WhatIf");
+            Assert.That(drift.Report.Targets.SelectMany(t => t.Changes).Where(c => c.ObjectType == "modules").Select(c => c.ObjectName),
+                Has.Member("Templates/Main/Views/v_unchanged.sql"), "the drift check: " + drift.Describe());
+            Assert.That(deploy.Audit.Select(r => r.ObjectName).Concat(whatIf.WhatIf.Select(w => w.Script)),
+                Has.None.Contains(Path.GetFileName(PackageDir)), "no machine folder in any name");
+        });
+    }
+
     private static string FolderOf(string scriptPath) => Path.GetFileName(Path.GetDirectoryName(scriptPath.Replace('\\', '/')) ?? "");
 
     private static Dictionary<string, string> RanReasons(DeployResult result) =>

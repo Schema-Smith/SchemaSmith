@@ -276,6 +276,31 @@ public class DatabaseQuenchTests
         Assert.That(quench.GetRelativeScriptPath("Templates/Main/Before Scripts/00-Init.sql"), Is.EqualTo("Before Scripts/00-Init.sql"));
     }
 
+    // The summary, drift report and preview list are meant to be shared and compared: a script is named by where it sits in
+    // the package, never by where this machine keeps the package.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void GetPackageScriptPath_IsThePathInsideThePackage(bool absolute)
+    {
+        var root = absolute ? System.IO.Path.Join(System.IO.Path.GetTempPath(), "someone", "Package") : System.IO.Path.Join(".", "Package");
+        var product = new Product { Name = "Test", Platform = Platform.SqlServer, FilePath = System.IO.Path.Join(root, "Product.json") };
+        var template = new Template { Name = "Main", FilePath = System.IO.Path.Join(root, "Templates", "Main", "Template.json") };
+        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false }, null);
+
+        var script = System.IO.Path.Join(root, "Templates", "Main", "Procedures", "recyclebin.CleanupJob.sql");
+        Assert.That(quench.GetPackageScriptPath(script), Is.EqualTo("Templates/Main/Procedures/recyclebin.CleanupJob.sql"));
+    }
+
+    [Test]
+    public void GetPackageScriptPath_ForAZippedPackage_IsTheEntryPath()
+    {
+        var product = new Product { Name = "Test", Platform = Platform.SqlServer, FilePath = "Product.json" };
+        var quench = new DatabaseQuench(product, new Template { Name = "Main", FilePath = "Templates/Main/Template.json" },
+            new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false }, null);
+
+        Assert.That(quench.GetPackageScriptPath("Templates/Main/Views/dbo.V.sql"), Is.EqualTo("Templates/Main/Views/dbo.V.sql"));
+    }
+
     // A database a zipped package was deployed to on Windows before 2026.12.0 holds the long key; it still counts as run there.
     [Test]
     public void GetPreZipFixScriptPath_IsTheKeyAWindowsZipRecorded_OrNullWhereTheyAgree()
