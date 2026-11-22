@@ -6,9 +6,10 @@ using System.Data;
 using Npgsql;
 using NSubstitute;
 using NUnit.Framework;
+using Schema.DataAccess;
 using Schema.Domain;
 
-namespace SchemaQuench.UnitTests;
+namespace Schema.UnitTests.DataAccess;
 
 /// <summary>
 /// Unit tests for <see cref="SchemaProvisioner"/>. The provisioner emits per-engine idempotent

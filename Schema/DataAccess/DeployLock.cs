@@ -18,12 +18,14 @@ namespace Schema.DataAccess;
 /// they exclude each other only while <see cref="Key"/> and <see cref="LockName"/> produce identical names on both
 /// sides. Changing either format lets an older caller and a newer one run at once. DeployLockContractTests pins both.
 /// <para>
-/// The lock belongs to the session, and a pooled connection's session outlives <c>Close()</c>: SqlClient and MySqlConnector
-/// reset a session only when the pool next hands that connection out, so a lock left on it stays held while it sits idle
-/// (Npgsql discards the session's locks when the connection goes back to the pool). So call <see cref="Release"/> in a
-/// <c>finally</c> on the connection that took the lock, and if <see cref="Release"/> throws on a connection that is still
-/// open, clear that connection's pool (<c>SqlConnection.ClearPool</c>, <c>MySqlConnection.ClearPool</c>) rather than
-/// return it. SchemaQuench only warns there, because its process ends, and its pools with it, when the deploy does.
+/// The lock belongs to the session, and a pooled connection's session outlives <c>Close()</c>: a lock left on it stays held
+/// while the connection sits in the pool, on every engine (measured: Npgsql's reset on return does not release an advisory
+/// lock). So call <see cref="Release"/> in a <c>finally</c> on the connection that took the lock. If <see cref="Release"/>
+/// throws on a connection that is still open, end that session rather than return it: on PostgreSQL clear its pool
+/// (<c>NpgsqlConnection.ClearPool</c>); on MySQL and MariaDB run <c>KILL CONNECTION_ID()</c> on it, since clearing a
+/// MySqlConnector data source's pool does not reach the session (measured); on SQL Server, where <c>sp_reset_connection</c>
+/// runs only on reuse, clear its pool (<c>SqlConnection.ClearPool</c>). SchemaQuench only warns, because its process ends,
+/// and every session with it, when the deploy does.
 /// </para>
 /// </remarks>
 public static class DeployLock

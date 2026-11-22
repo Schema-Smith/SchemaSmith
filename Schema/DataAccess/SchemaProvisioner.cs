@@ -5,7 +5,7 @@ using System.Data;
 using Npgsql;
 using Schema.Domain;
 
-namespace SchemaQuench;
+namespace Schema.DataAccess;
 
 /// <summary>
 /// Idempotently provisions schemas when <c>TemplateTargets.&lt;name&gt;.CreateIfMissing</c>
@@ -16,7 +16,7 @@ namespace SchemaQuench;
 /// parallel quenches against the same target is safe.
 /// <para>
 /// The provisioner is a thin pure-DDL helper — existence checking and the broader
-/// skip-missing flow live in <see cref="DatabaseQuench.EnsureSchemaExists(IDbCommand)"/>,
+/// skip-missing flow live in SchemaQuench's <c>DatabaseQuench.EnsureSchemaExists</c>,
 /// which invokes the provisioner only after determining the schema is missing AND the
 /// override declared <c>CreateIfMissing: true</c>. Splitting the responsibility this way
 /// keeps the DDL strings testable in isolation and avoids duplicating quoting / escaping
