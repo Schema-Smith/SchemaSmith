@@ -201,7 +201,7 @@ This check is deliberately structural only -- it confirms columns exist, not tha
 
 | Code | Severity | Meaning |
 |------|----------|---------|
-| `SS-TOK-001` | Error | A `{{Token}}` reference has no matching definition anywhere in the package. |
+| `SS-TOK-001` | Error | A `{{Token}}` reference has no matching definition anywhere in the package, or `{{SchemaName}}` is used in a template that is not a schema template (it has a value only in one). |
 | `SS-TOK-002` | Error | A file contains an unmatched `{{` with no closing `}}`. |
 | `SS-TOK-003` | Warning | A `ScriptTokens` entry is defined but never referenced anywhere in the package. |
 | `SS-TOK-004` | Error | A `<*File*>`/`<*BinaryFile*>`/`<*QueryFile*>` ScriptTokens entry points at a file that doesn't exist (or can't be read). |

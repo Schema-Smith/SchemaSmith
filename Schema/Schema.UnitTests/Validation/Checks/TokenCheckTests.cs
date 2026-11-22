@@ -76,6 +76,31 @@ public class TokenCheckTests
         Assert.That(findings[0].Location, Is.EqualTo(tableFile));
     }
 
+    // {{SchemaName}} has a value only on a schema template's iterations; anywhere else the deploy runs it as literal text.
+    [TestCase(null, null, 1)]
+    [TestCase("SELECT name FROM sys.schemas", null, 0)]
+    [TestCase(null, "SchemaName", 0)]
+    public void SchemaName_OutsideASchemaTemplate_IsError(string schemaIdentificationScript, string declaredToken, int expected)
+    {
+        var templateFile = Path.Join(PackagePath, "Templates", "Main", "Template.json");
+        var script = Path.Join(PackagePath, "Templates", "Main", "Procedures", "p.sql");
+        SqlFiles(script);
+        FileContent(script, "SELECT '{{SchemaName}}';");
+        if (declaredToken != null)
+        {
+            JsonFiles(templateFile);
+            FileContent(templateFile, $$"""{ "Name": "Main", "ScriptTokens": { "{{declaredToken}}": "sales" } }""");
+        }
+        var template = new Template { Name = "Main", FilePath = templateFile, SchemaIdentificationScript = schemaIdentificationScript };
+
+        var findings = new TokenCheck().Run(new ValidationContext(Product(), new List<Template> { template }, PackagePath))
+            .Where(f => f.Code == "SS-TOK-001").ToList();
+
+        Assert.That(findings, Has.Count.EqualTo(expected));
+        if (expected == 1)
+            Assert.That(findings[0].Message, Does.Contain("{{SchemaName}}").And.Contain("Main").And.Contain("SchemaIdentificationScript"));
+    }
+
     [Test]
     public void UndefinedTokenInDataDeliveryShouldApplyExpression_IsError()
     {

@@ -191,7 +191,7 @@ That expression combines metadata on the parent table with a script token each e
 
 Schema templates make the active iteration's schema name available everywhere tokens resolve — script bodies, JSON field values, table data references, and dependent token values. Without `{{SchemaName}}`, deploying a product to dozens or hundreds of tenant schemas would require either per-tenant script files or a complex external preprocessing step. With it, a single set of scripts fans out to every schema in one quench, and each iteration sees a fully-qualified, unambiguous version of every object reference it touches.
 
-`{{SchemaName}}` is a built-in token set by the engine at the start of each schema-template iteration. You don't define it in `ScriptTokens` — it appears automatically when the engine is running inside a schema template's iteration context.
+`{{SchemaName}}` is a built-in token set by the engine at the start of each schema-template iteration. You don't define it in `ScriptTokens` — it appears automatically when the engine is running inside a schema template's iteration context. A regular template has no iteration, so there `{{SchemaName}}` has no value and would reach the database as written; `--Validate` reports it (`SS-TOK-001`) unless the package declares its own `SchemaName` in `ScriptTokens`.
 
 ### Availability
 

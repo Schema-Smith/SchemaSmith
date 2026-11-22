@@ -98,6 +98,7 @@ public sealed class TokenCheck : ISchemaCheck
             .ToList();
 
         var defined = new HashSet<string>(BuiltInTokens, StringComparer.OrdinalIgnoreCase);
+        var declared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // First occurrence wins — good enough for a "does this exist anywhere" unused check;
         // the location just needs to point somewhere useful, not enumerate every definition site.
         var scriptTokenSources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -117,6 +118,7 @@ public sealed class TokenCheck : ISchemaCheck
                 foreach (var prop in scriptTokens.Properties())
                 {
                     defined.Add(prop.Name);
+                    declared.Add(prop.Name);
                     if (!scriptTokenSources.ContainsKey(prop.Name))
                         scriptTokenSources[prop.Name] = jsonFile;
                 }
@@ -146,6 +148,13 @@ public sealed class TokenCheck : ISchemaCheck
                 // resolver's own rule and nothing narrower. Filtering it by TokenIdentifierPattern reported a
                 // token named "My Token" as never referenced (SS-TOK-003) while the deploy substituted it.
                 referenced.Add(token);
+                if (string.Equals(token, SchemaNameToken, StringComparison.OrdinalIgnoreCase) && !declared.Contains(token)
+                    && OutsideASchemaTemplate(scannedFile, ctx) is { } template && flaggedUndefined.Add((scannedFile, token)))
+                {
+                    findings.Add(new Finding(Severity.Error, UndefinedCode, Category, scannedFile,
+                        $"References '{{{{{token}}}}}', which has a value only in a schema template (one with a SchemaIdentificationScript); template '{template}' is not one, so the deploy would run the text as written."));
+                    continue;
+                }
                 if (defined.Contains(token)) continue;
                 // The identifier filter belongs HERE and only here: it keeps text that merely looks like a
                 // token -- a PostgreSQL array literal '{{ns,http://...}}' -- out of UNDEFINED detection.
@@ -164,6 +173,23 @@ public sealed class TokenCheck : ISchemaCheck
         }
 
         return findings;
+    }
+
+    private const string SchemaNameToken = "SchemaName";
+
+    // The name of the regular template whose folder holds the file, or null (a schema template's file, or one outside any
+    // template folder, which keeps the safety valve).
+    private static string OutsideASchemaTemplate(string file, ValidationContext ctx)
+    {
+        static string Normal(string p) => (p ?? "").Replace('\\', '/').TrimEnd('/');
+        var path = Normal(file);
+        return ctx.Templates?
+            .Where(t => !string.IsNullOrEmpty(t.FilePath))
+            .Select(t => (Template: t, Dir: Normal(Path.GetDirectoryName(LongPathSupport.StripLongPathPrefix(t.FilePath)))))
+            .Where(x => x.Dir.Length > 0 && path.StartsWith(x.Dir + "/", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(x => x.Dir.Length)
+            .Select(x => x.Template)
+            .FirstOrDefault() is { IsSchemaTemplate: false } regular ? regular.Name : null;
     }
 
     private static string SafeReadText(IFile file, string path)
