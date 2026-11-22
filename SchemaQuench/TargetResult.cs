@@ -20,7 +20,8 @@ public sealed record TargetResult(
     long DurationMs,
     string DatabaseSource = "",
     string SchemaSource = "",
-    string ConnectedAs = null)
+    string ConnectedAs = null,
+    string Port = null)
 {
     /// <summary>
     /// Derives a work unit's <see cref="TargetOutcome"/> from <c>DatabaseQuench.QuenchSuccessful</c>

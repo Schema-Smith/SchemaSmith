@@ -231,6 +231,17 @@ public class ProductQuench
 
     // SQL Server names a server on another port `host,port`. An array item is one server whole; in the comma-separated
     // string, an all-digit item is the port of the server before it.
+    // The port a target's connection used when Target:Port supplied it (ConnectionString.Build applies it to every server,
+    // except a SQL Server name that carries its own after a comma), so two servers on one host differ in the summary.
+    private string PortFor(string server) => PortFor(_config[SettingsKeys.Target.Port], _product.Platform, server);
+
+    internal static string PortFor(string configuredPort, Platform platform, string server)
+    {
+        var port = configuredPort?.Trim();
+        if (string.IsNullOrEmpty(port)) return null;
+        return platform.GetBasePlatform() == Platform.SqlServer && (server ?? "").Contains(',') ? null : port;
+    }
+
     internal static List<string> ReadSecondaryServers(IConfiguration config)
     {
         var listed = ReadFilterArray(config, SettingsKeys.Target.SecondaryServers);
@@ -1100,7 +1111,7 @@ public class ProductQuench
             var summary = DeploymentSummaryAssembler.Assemble(
                 _product.Name, _product.Platform.ToString(), CommandLineParser.ToolVersion(),
                 _startedUtc, DateTime.UtcNow, mode, outcome, LogBackup.EffectiveExitCode(exitCode), resumed,
-                _targetResults.ToArray(), _runTiming, _migrationScripts.Snapshot(),
+                _targetResults.Select(t => t with { Port = PortFor(t.Server) }).ToArray(), _runTiming, _migrationScripts.Snapshot(),
                 _whatIf.Snapshot(), _failureRecords.ToArray(), BottleneckThresholdMs(), _changeAudit,
                 protectedModeEnabled: _protectedMode, lockWaits: _contention.Snapshot(), settings: _timeouts,
                 destructivePolicy: _destructive.Policy, drift: DriftReport, driftTier: _drift ? _driftTier : null,

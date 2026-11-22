@@ -76,7 +76,8 @@ public static class DeploymentSummaryAssembler
                 Slots: timing.SlotsForScope(tr.ScopeKey),
                 DatabaseSource: tr.DatabaseSource,
                 SchemaSource: tr.SchemaSource,
-                ConnectedAs: tr.ConnectedAs))
+                ConnectedAs: tr.ConnectedAs,
+                Port: tr.Port))
             .ToList();
 
         var mappedMigrationScripts = migrationScripts

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
+using Schema.Domain;
 using Schema.Reporting;
 using SchemaQuench.Reporting;
 
@@ -72,6 +73,32 @@ public class DeploymentSummaryAssemblerTests
             changeAudit: changeAudit,
             protectedModeEnabled: protectedModeEnabled,
             identity: identity);
+    }
+
+    // Two servers on one host, reached through Target:Port, read as the same server in the summary without the port.
+    [Test]
+    public void Assemble_CarriesEachTargetsPort()
+    {
+        var targets = new List<TargetResult>
+        {
+            new("[localhost].[chinook]", "localhost", "chinook", "", "Main", TargetOutcome.Success, 10, Port: "11433"),
+            new("[localhost].[chinook]", "localhost", "chinook", "", "Main", TargetOutcome.Success, 10, Port: "15432"),
+            new("[other].[db]", "other", "db", "", "Main", TargetOutcome.Success, 10)
+        };
+
+        var mapped = AssembleWith(targets: targets).Targets;
+
+        Assert.That(mapped.Select(t => t.Port), Is.EqualTo(new[] { "11433", "15432", null }));
+    }
+
+    [TestCase("11433", Platform.PostgreSQL, "localhost", "11433", TestName = "PortForAServer_FromTargetPort")]
+    [TestCase(" 3306 ", Platform.MariaDb, "localhost", "3306", TestName = "PortForAServer_Trimmed")]
+    [TestCase(null, Platform.MySQL, "localhost", null, TestName = "PortForAServer_NoneSet")]
+    [TestCase("1433", Platform.SqlServer, "db01", "1433", TestName = "PortForAServer_SqlServerAppended")]
+    [TestCase("1433", Platform.SqlServer, "db01,1434", null, TestName = "PortForAServer_SqlServerNameCarriesItsOwn")]
+    public void PortFor_IsThePortTheConnectionUsed(string configured, Platform platform, string server, string expected)
+    {
+        Assert.That(ProductQuench.PortFor(configured, platform, server), Is.EqualTo(expected));
     }
 
     [Test]

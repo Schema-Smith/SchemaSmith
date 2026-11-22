@@ -245,6 +245,7 @@ Octopus Deploy does not put its variables in the environment, so pass them as se
 | `durationMs` | Milliseconds spent on this target. |
 | `slots[]` | Per-slot timing for this target: `slot`, `durationMs`, `scriptsRun`. |
 | `connectedAs` | The login the engine reported for this target's session: `ORIGINAL_LOGIN()` on SQL Server, `session_user` on PostgreSQL, `USER()` without its host on MySQL and MariaDB. Asked of the engine, not read from the settings file, so it names the real identity under Windows authentication or a cloud identity too. A name, never a credential. `null` when it could not be read. Schema version 1.4 added it. |
+| `port` | The port the connection used when `Target:Port` supplied it, apart from `server`; `null` when no port was set, or when a SQL Server `server` names its own (`db01,1434`). Two servers on one host differ only here. Schema version 1.4 added it. |
 | `databaseSource` / `schemaSource` | Where each axis of this target came from — the discovery script, or a `TemplateTargets` override naming the template and key. This is the run's source-disclosure audit trail: it answers "was this tenant selected by the script, or overridden in config?" per target. A regular template has no schema axis, so its targets carry `schemaSource: "(regular template)"` -- which is every target on MySQL and MariaDB, where schema templates do not apply. Empty on a run with no source information recorded. |
 
 ### `migrationScripts[]`

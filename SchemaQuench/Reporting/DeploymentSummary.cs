@@ -92,7 +92,10 @@ public sealed record TargetSummary(
     string DatabaseSource = "",
     string SchemaSource = "",
     // 1.4: the login the engine reported for the session; null when it could not be read.
-    string ConnectedAs = null);
+    string ConnectedAs = null,
+    // 1.4: the port the connection used when Target:Port set it apart from Server; null when Server carries it or none
+    // was set. Two servers on one host differ only here.
+    string Port = null);
 
 /// <summary>Per-target slot timing — distinct from E1's aggregate <see cref="SlotTiming"/>.</summary>
 public sealed record TargetSlotTiming(string Slot, long DurationMs, int ScriptsRun);

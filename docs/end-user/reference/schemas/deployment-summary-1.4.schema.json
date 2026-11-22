@@ -1494,13 +1494,20 @@
         "server",
         "database",
         "schema",
+        },
+        "port": {
+          "type": [
+            "string",
+            "null"
+          ]
         "template",
         "outcome",
         "durationMs",
         "slots",
         "databaseSource",
         "schemaSource",
-        "connectedAs"
+        "connectedAs",
+        "port"
       ],
       "additionalProperties": false
     },
