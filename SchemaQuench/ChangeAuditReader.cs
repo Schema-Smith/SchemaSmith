@@ -31,24 +31,7 @@ public static class ChangeAuditReader
     /// id to this one; read at the end, they would be reported as this deploy's changes. Best-effort, like the drain:
     /// before kindling the table does not exist yet, and then there is nothing stale to discard.
     /// </summary>
-    public static void DiscardStale(Platform platform, IDbCommand command)
-    {
-        if (SessionSql(platform) is not { } sql) return;
-        try
-        {
-            command.Parameters.Clear();
-            // SQL Server's table connection reports user errors as info messages, which the run logs as errors, instead
-            // of throwing -- so the missing table is checked for rather than caught.
-            command.CommandText = platform.GetBasePlatform() == Platform.SqlServer
-                ? $"IF OBJECT_ID(N'SchemaSmith.ChangeAudit', N'U') IS NOT NULL {sql.Delete}"
-                : sql.Delete;
-            command.ExecuteNonQuery();
-        }
-        catch (DbException)
-        {
-            // Audit table absent (kindling not yet run, or suppressed): nothing to discard.
-        }
-    }
+    public static void DiscardStale(Platform platform, IDbCommand command) => Schema.DataAccess.ChangeAuditSession.DiscardStale(platform, command);
 
     // Detail and EstimatedRows arrived with 2026.12.0; an audit table kindled before them is read without them (see ReadRows).
     private static (string Select, string Delete)? SessionSql(Platform platform) =>
