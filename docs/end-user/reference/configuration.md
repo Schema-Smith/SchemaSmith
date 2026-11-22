@@ -46,7 +46,7 @@ Every SchemaSmith CLI tool recognizes these switches. They're processed before a
 |---|---|---|
 | `--version` | `-v`, `--ver` | Print the tool name and version number, then exit. |
 | `--help` | `-h`, `-?` | Print the available command-line switches, then exit. |
-| `--ConfigFile:<path>` | | Path to the settings file. Overrides the default `<ToolName>.settings.json`. |
+| `--ConfigFile:<path>` | | Path to the settings file. Overrides the default `<ToolName>.settings.json`; its values are still overridden by `SmithySettings_` environment variables and `--Key=value` switches. |
 | `--LogPath:<path>` | | Directory for log files and backup subdirectories. Defaults to the tool's executable directory. |
 | `--ConnectionString:<connstr>` | | Full ADO.NET / Npgsql / MySqlConnector connection string appropriate to the target platform. When provided, this bypasses all individual connection settings (`Server`, `Port`, `User`, `Password`, `ConnectionProperties`). SchemaQuench, SchemaTongs, and DataTongs. |
 | `--Encrypt` / `--NoEncrypt` | | Force transport encryption on or off using the right property per engine (SQL Server `Encrypt`, PostgreSQL `SSL Mode`, MySQL/MariaDB `SslMode`). Wins over `ConnectionProperties`. Applies to SchemaQuench, SchemaTongs, and DataTongs. |
@@ -136,12 +136,12 @@ SchemaTongs --help
 
 SchemaSmith layers configuration so you can set sensible defaults in a file and override just the pieces that change per environment. Later sources override earlier ones. The full chain, from lowest to highest priority:
 
-1. **Settings file** -- `<ToolName>.settings.json`
+1. **Settings file** -- `<ToolName>.settings.json`, or the file `--ConfigFile` names
 2. **User secrets** -- .NET user secrets (debug builds only, not present in release builds)
 3. **Environment variables** -- prefixed with `SmithySettings_`
-4. **CLI switches** -- the named switches (`--ConnectionString`, `--ConfigFile`, `--LogPath`) plus the `--Key=value` override form described below
+4. **CLI switches** -- the named switches (`--ConnectionString`, `--LogPath`) plus the `--Key=value` override form described below
 
-This means a value set in the settings file can be overridden by an environment variable, and a CLI switch always wins.
+This means a value set in the settings file can be overridden by an environment variable, and a CLI switch always wins. `--ConfigFile` only chooses which file is the first layer, so a `SmithySettings_` variable set in the environment still overrides a value in the file it names; a tool that writes a settings file and then runs SchemaQuench with it should clear or set those variables itself.
 
 ### Override example
 
