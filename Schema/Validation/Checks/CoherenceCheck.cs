@@ -67,6 +67,7 @@ public sealed class CoherenceCheck : ISchemaCheck
     private const string DeprecatedNumericFormCode = "SS-COL-006";
     private const string QuotedExpressionDefaultCode = "SS-COL-007";
     private const string NullableKeyColumnCode = "SS-COL-008";
+    private const string IdentityRepeatedCode = "SS-COL-009";
     private const string WrappedPostgreSqlNameCode = "SS-IDENT-003";
     private const string RebuildThresholdCode = "SS-TBL-001";
     private const string IgnoredThresholdCode = "SS-TBL-002";
@@ -174,6 +175,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         [DeprecatedNumericFormCode] = WarningLevel,
         [QuotedExpressionDefaultCode] = WarningLevel,
         [NullableKeyColumnCode] = WarningLevel,
+        [IdentityRepeatedCode] = ErrorLevel,
         [RebuildThresholdCode] = ErrorLevel,
         [IgnoredThresholdCode] = WarningLevel,
         [EdgeConstraintTableKindCode] = ErrorLevel,
@@ -288,6 +290,7 @@ public sealed class CoherenceCheck : ISchemaCheck
             findings.AddRange(CheckMySqlFamilyForeignKeys(table, location, tablesByKey, ctx.Product.Platform));
             findings.AddRange(CheckMySqlFamilyColumnTypes(table, location, ctx.Product.Platform));
             findings.AddRange(CheckQuotedExpressionDefaults(table, location, ctx.Product.Platform));
+            findings.AddRange(CheckSqlServerIdentityClauses(table, location, ctx.Product.Platform));
 
             foreach (var index in table.Indexes)
                 findings.AddRange(CheckIndex(table, index, location, columnsAreOwnedElsewhere));
@@ -544,6 +547,17 @@ public sealed class CoherenceCheck : ISchemaCheck
                 yield return new Finding(Severity.Warning, DeprecatedNumericFormCode, Category, location,
                     $"'{column.DataType}' uses a form MySQL 8.0.17 deprecated (FLOAT(M,D), UNSIGNED on FLOAT, DOUBLE or DECIMAL, or ZEROFILL), which a later release will remove.");
         }
+    }
+
+    private static readonly Regex IdentityClause = new(@"\bIDENTITY\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // SQL Server refuses a column with two IDENTITY clauses (8148) at CREATE TABLE, which aborts the template.
+    private static IEnumerable<Finding> CheckSqlServerIdentityClauses(Table table, string tableLocation, Platform platform)
+    {
+        if (platform != Platform.SqlServer) yield break;
+        foreach (var column in table.Columns.Where(c => IdentityClause.Matches(c.DataType ?? "").Count > 1))
+            yield return new Finding(Severity.Error, IdentityRepeatedCode, Category, $"{tableLocation} / Column '{column.Name}'",
+                $"'{column.DataType}' declares IDENTITY more than once; SQL Server refuses the table (8148). Declare it once.");
     }
 
     /// <summary>
@@ -1956,6 +1970,18 @@ public sealed class CoherenceCheck : ISchemaCheck
     // Every primary and unique key must hold each partitioning column whole (1503 on every MySQL and MariaDB version);
     // a prefix key part does not count. Checked where the method names columns: KEY (an empty list means the primary
     // key's) and the COLUMNS forms. An expression method's columns are not parsed.
+    private static readonly Regex ExpressionIdentifier = new(@"`((?:[^`]|``)+)`|\b([A-Za-z_][A-Za-z0-9_$]*)\b", RegexOptions.Compiled);
+
+    private static List<string> ExpressionColumns(string expression, IEnumerable<string> declaredColumns)
+    {
+        var declared = declaredColumns.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return ExpressionIdentifier.Matches(expression ?? "")
+            .Select(m => m.Groups[1].Success ? m.Groups[1].Value.Replace("``", "`") : m.Groups[2].Value)
+            .Where(declared.Contains)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
     private static IEnumerable<Finding> CheckMyPartitionKeys(MySqlTable table, string method, string expression, string tableLocation)
     {
         var keys = table.Indexes.Where(i => i.PrimaryKey || i.Unique || i.UniqueConstraint).ToList();
@@ -1969,6 +1995,10 @@ public sealed class CoherenceCheck : ISchemaCheck
         }
         else if (method is "RANGE COLUMNS" or "LIST COLUMNS")
             columns = SplitNames(expression).Select(NormalizeIdentifier).ToList();
+        else if (method is "RANGE" or "LIST" or "HASH" or "LINEAR HASH")
+            // An expression: its columns are the identifiers in it that name a declared column, so a function name
+            // (YEAR, TO_DAYS) or a keyword (DIV) is never taken for one.
+            columns = ExpressionColumns(expression, table.Columns.Select(c => NormalizeIdentifier(c.Name ?? "")));
         else
             yield break;
 

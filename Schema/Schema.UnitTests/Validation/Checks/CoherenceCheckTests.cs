@@ -1335,6 +1335,19 @@ public class CoherenceCheckTests
         Assert.That(RunOnMy(table).Single(f => f.Code == "SS-PART-004").Severity, Is.EqualTo(Severity.Error));
     }
 
+    // SS-COL-009: SQL Server refuses a column with two IDENTITY clauses (8148) at CREATE TABLE, after --Validate passed it.
+    [TestCase("INT IDENTITY(1, 1) IDENTITY(1,1)", true, TestName = "IdentityTwice")]
+    [TestCase("int identity identity(5, 2)", true, TestName = "IdentityTwiceBareAndArgued")]
+    [TestCase("INT IDENTITY(1,1)", false, TestName = "IdentityOnce")]
+    [TestCase("INT", false, TestName = "NoIdentity")]
+    public void ASqlServerColumnDeclaringIdentityTwice_IsError(string dataType, bool expected)
+    {
+        var table = new SqlServerTable { Name = "AuditLog", Schema = "dbo", Columns = { new SqlServerColumn { Name = "AuditLogId", DataType = dataType } } };
+        var findings = RunOn(table).Where(f => f.Code == "SS-COL-009").ToList();
+        Assert.That(findings, expected ? Has.Count.EqualTo(1) : Is.Empty, string.Join("; ", findings.Select(f => f.Message)));
+        if (expected) Assert.That(findings[0].Severity, Is.EqualTo(Severity.Error));
+    }
+
     // SS-PART-005: every primary and unique key holds each partitioning column whole, or the engine refuses the table
     // with 1503 (MySQL 8.0.46 and 8.4.11, MariaDB 11.8.9: the same four shapes).
     [TestCase("KEY", "", "`a`(10)", true, TestName = "KeyOverAPrefixedPrimaryKey")]
@@ -1342,6 +1355,11 @@ public class CoherenceCheckTests
     [TestCase("KEY", "`a`", "`a`(10),`b`", true, TestName = "KeyOnAColumnTheKeyHoldsAsAPrefix")]
     [TestCase("RANGE COLUMNS", "`b`", "`a`", true, TestName = "RangeColumnsOnAColumnOutsideTheKey")]
     [TestCase("LINEAR KEY", "a, b", "a,b", false, TestName = "LinearKeyOnTheWholeKey")]
+    // An expression method names its columns inside the expression; the function names around them are not columns.
+    [TestCase("RANGE", "YEAR(`b`)", "`a`", true, TestName = "RangeOnAFunctionOfAColumnOutsideTheKey")]
+    [TestCase("RANGE", "YEAR(b)", "a,b", false, TestName = "RangeOnAFunctionOfAKeyColumn")]
+    [TestCase("HASH", "b", "a", true, TestName = "HashOnAColumnOutsideTheKey")]
+    [TestCase("LIST", "b DIV 10", "a,b", false, TestName = "ListOnAnExpressionOfAKeyColumn_KeywordsAreNotColumns")]
     public void PartitioningAColumnAKeyDoesNotHoldWhole_IsError(string method, string expression, string keyColumns, bool expected)
     {
         var table = new Schema.Domain.MySQL.MySqlTable
