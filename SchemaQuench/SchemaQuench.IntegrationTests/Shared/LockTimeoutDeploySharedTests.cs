@@ -180,16 +180,18 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
     public void AScriptThatRunsTooLong_IsReportedAsACommandTimeoutNamingTheSetting()
     {
         WritePackage("""{ "FolderPath": "After", "QuenchSlot": "After" }""", "After");
+        // A deploy without the script first: on a loaded server the first run's kindling and plan compiles in
+        // SchemaSmith's own steps could pass the limit before the script was reached (seen on SQL Server at 5 s).
+        Deploy();
         WriteFile("After", "02_rollup.sql", Platform.GetBasePlatform() switch
         {
-            Platform.SqlServer => "WAITFOR DELAY '00:00:20';",
-            Platform.PostgreSQL => "SELECT pg_sleep(20);",
+            Platform.SqlServer => "WAITFOR DELAY '00:00:40';",
+            Platform.PostgreSQL => "SELECT pg_sleep(40);",
             // MySQL ends a killed SLEEP or BENCHMARK as if it had finished; a killed scan raises 1317, as a real script would.
             _ => "SELECT COUNT(*) FROM information_schema.COLLATIONS a, information_schema.COLLATIONS b, information_schema.COLLATIONS c, information_schema.COLLATIONS d;",
         });
 
-        // 5 s, not less: under load SchemaSmith's own steps can pass a smaller limit before the script is reached.
-        var result = Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:CommandTimeoutSeconds"] = "5" });
+        var result = Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:CommandTimeoutSeconds"] = "10" });
 
         Assert.Multiple(() =>
         {
