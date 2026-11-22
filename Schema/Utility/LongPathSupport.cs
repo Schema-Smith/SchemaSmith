@@ -1,6 +1,8 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace Schema.Utility;
 
@@ -22,7 +24,7 @@ public static class LongPathSupport
 
         // UNC path -> \\?\UNC\server\share
         if (path.StartsWith(@"\\"))
-            return $@"\\?\UNC\{path.Substring(2)}";
+            return $@"\\?\UNC\{Resolve(path.Substring(2), rootSegments: 2)}";
 
         // The \\?\ prefix requires a FULLY-QUALIFIED path. Only a rooted drive path (e.g. C:\dir) qualifies; a
         // relative path (e.g. "Package\Product.json") must be returned unprefixed so the File/Directory APIs resolve
@@ -32,9 +34,29 @@ public static class LongPathSupport
         // long path names, and it is safe for short paths too:
         //     https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation?tabs=registry
         if (path.Length >= 3 && char.IsLetter(path[0]) && path[1] == ':' && path[2] == '\\')
-            return $@"\\?\{path}";
+            return $@"\\?\{Resolve(path, rootSegments: 1)}";
 
         return path;
+    }
+
+    // Windows passes a \\?\ path to the file system as written: "." and ".." are not resolved, so they must be here.
+    // Path.GetFullPath is not used because it follows the runtime's rules, and the Windows logic is tested on Linux too.
+    private static string Resolve(string path, int rootSegments)
+    {
+        var segments = path.Split('\\');
+        var resolved = new List<string>(segments.Take(rootSegments));
+        foreach (var segment in segments.Skip(rootSegments))
+        {
+            if (segment is "" or ".") continue;
+            if (segment == "..")
+            {
+                if (resolved.Count > rootSegments) resolved.RemoveAt(resolved.Count - 1);
+                continue;
+            }
+            resolved.Add(segment);
+        }
+        var result = string.Join('\\', resolved);
+        return resolved.Count == rootSegments || path.EndsWith('\\') ? result + '\\' : result;
     }
 
     public static string StripLongPathPrefix(string path)

@@ -48,6 +48,39 @@ public class LongPathSupportTests
         Assert.That(result, Is.EqualTo(@"\\?\C:\dir\file.json"));
     }
 
+    // Windows does not collapse "." / ".." / doubled separators inside a \\?\ path, so they must be resolved first.
+    [TestCase(@"C:\dir\.\Ex", @"\\?\C:\dir\Ex")]
+    [TestCase(@"C:\dir\sub\..\Ex", @"\\?\C:\dir\Ex")]
+    [TestCase(@"C:\dir\sub\.\..\Ex\.", @"\\?\C:\dir\Ex")]
+    [TestCase(@"C:\dir\\Ex", @"\\?\C:\dir\Ex")]
+    [TestCase(@"C:\..\Ex", @"\\?\C:\Ex")]
+    [TestCase("C:/dir/./Ex", @"\\?\C:\dir\Ex")]
+    [TestCase(@"C:\dir\.hidden\Ex", @"\\?\C:\dir\.hidden\Ex")]
+    [TestCase(@"C:\dir\.\", @"\\?\C:\dir\")]
+    [TestCase(@"C:\", @"\\?\C:\")]
+    [TestCase(@"\\server\share\x\..\y\.\f.txt", @"\\?\UNC\server\share\y\f.txt")]
+    public void DotSegments_AreResolvedBeforeTheLongPathPrefix(string path, string expected)
+    {
+        Assert.That(LongPathSupport.MakeSafeLongFilePath(path, overrideIsLinux: false), Is.EqualTo(expected));
+    }
+
+    [Test]
+    [Platform("Win")]
+    public void AnAbsolutePathWithDotSegments_FindsTheDirectory()
+    {
+        var dir = System.IO.Directory.CreateTempSubdirectory("lps").FullName;
+        try
+        {
+            System.IO.Directory.CreateDirectory(System.IO.Path.Join(dir, "Ex"));
+            Assert.That(System.IO.Directory.Exists(LongPathSupport.MakeSafeLongFilePath($@"{dir}\.\Ex")), Is.True, "with a . segment");
+            Assert.That(System.IO.Directory.Exists(LongPathSupport.MakeSafeLongFilePath($@"{dir}\sub\..\Ex")), Is.True, "with a .. segment");
+        }
+        finally
+        {
+            System.IO.Directory.Delete(dir, true);
+        }
+    }
+
     [Test]
     public void UncPath_GetsUncLongPathPrefix()
     {
