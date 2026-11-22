@@ -120,6 +120,17 @@ BEGIN
                               WHERE mv.schemaname = tp."Schema"
                                 AND mv.matviewname = tp."TableName");
     END IF;
+    -- The rows each table removed from the product holds, for DestructiveChangeGate, which runs after the drops below.
+    DROP TABLE IF EXISTS temp_table_drop_rows;
+    CREATE TEMP TABLE temp_table_drop_rows ("TableName" TEXT, "EstimatedRows" BIGINT);
+    IF p_DropTablesRemovedFromProduct THEN
+      INSERT INTO temp_table_drop_rows ("TableName", "EstimatedRows")
+        SELECT tp."Schema" || '.' || tp."TableName", "SchemaSmith"."EstimatedTableRows"(tp."Schema", tp."TableName")
+          FROM temp_product_ownership tp
+          WHERE tp."IndexName" IS NULL
+            AND NOT COALESCE(tp."PreventDrop", FALSE)
+            AND NOT EXISTS (SELECT 1 FROM temp_tables t WHERE tp."Schema" = t."Schema" AND tp."TableName" = t."Name");
+    END IF;
     IF p_DropTablesRemovedFromProduct THEN
       -- Data-loss guard: a partitioned table spreads data across multiple physical partitions
       -- that DROP TABLE destroys outright. Whether the package declared the partitioning or a DBA

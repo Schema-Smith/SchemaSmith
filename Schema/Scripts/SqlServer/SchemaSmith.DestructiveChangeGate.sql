@@ -98,7 +98,10 @@ BEGIN
     SET @v_List = STUFF((SELECT '; ' + CASE Kind WHEN 'table drop' THEN 'table ' + ObjectName + ' dropped'
                                                  WHEN 'column drop' THEN 'column ' + ObjectName + ' dropped'
                                                  ELSE Kind + ' ' + ObjectName + ' ' + ISNULL(Detail, '') END
-                                + CASE WHEN EstimatedRows IS NULL THEN '' ELSE ' (about ' + CAST(EstimatedRows AS NVARCHAR(20)) + ' rows)' END
+                                -- Grouped by thousands (1,200), as the summary writes it; FORMAT is 2012+, so through MONEY's style 1.
+                                + CASE WHEN EstimatedRows IS NULL THEN ''
+                                       ELSE ' (about ' + REPLACE(CONVERT(NVARCHAR(30), CAST(EstimatedRows AS MONEY), 1), '.00', '')
+                                            + CASE WHEN EstimatedRows = 1 THEN ' row)' ELSE ' rows)' END END
                            FROM @v_Changes WHERE Disposition = 'refused' ORDER BY ObjectName
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
     IF LEN(@v_List) > 1400 SET @v_List = LEFT(@v_List, 1400) + '...'

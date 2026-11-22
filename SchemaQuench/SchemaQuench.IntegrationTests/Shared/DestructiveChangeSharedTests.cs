@@ -153,6 +153,40 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // The refusal is read by people: a row count is grouped by thousands, as the summary writes it, and one row is a row.
+    [Test]
+    public void TheRefusal_GroupsTheRowCountByThousands()
+    {
+        var gone = Qualified(Gone);
+        Exec(Platform.GetBasePlatform() switch
+        {
+            Schema.Domain.Platform.SqlServer => $"INSERT INTO {gone} (a) SELECT TOP 5000 1 FROM sys.all_objects x CROSS JOIN sys.all_objects y",
+            Schema.Domain.Platform.PostgreSQL => $"INSERT INTO {gone} (a) SELECT 1 FROM generate_series(1, 5000) g; ANALYZE {gone}",
+            _ => $"INSERT INTO {gone} (a) SELECT 1 FROM information_schema.COLLATIONS x, information_schema.COLLATIONS y LIMIT 5000",
+        });
+        if (Platform.GetBasePlatform() == Schema.Domain.Platform.MySQL) Exec($"ANALYZE TABLE {gone}");
+        StopDeclaringColumnBAndTableGone();
+
+        var result = Deploy(expectSuccess: false, dropRemovedTables: true, settings: Policy("fail"));
+
+        // The run reports its own rendering of the refused changes. The engine's text, which an in-process caller of the
+        // procedure sees, follows it on the error-log line as the exception's message; MySQL and MariaDB cap that message,
+        // so they list the changes as status lines in the run log instead.
+        var grouped = $@"{System.Text.RegularExpressions.Regex.Escape(gone)} dropped \(about \d{{1,3}}(,\d{{3}})+ rows\)";
+        var reported = result.Failure?.Error;
+        Assert.That(reported, Is.Not.Null, "the deploy was refused");
+        var engineText = Platform.GetBasePlatform() == Schema.Domain.Platform.MySQL
+            ? string.Join("\n", result.Log.Where(l => l != null && l.Contains("  Destructive change refused: ")))
+            : result.Log.Where(l => l != null && l.StartsWith("ERROR " + reported + " ")).Select(l => l["ERROR ".Length..][(reported.Length + 1)..]).FirstOrDefault();
+        Assert.Multiple(() =>
+        {
+            Assert.That(reported, Does.Match(grouped), "the table's rows, grouped, in the run's report");
+            Assert.That(reported, Does.Contain($"{Qualified(Kept)}.b dropped (about 1 row)"), "one row, in the run's report");
+            Assert.That(engineText, Does.Match(grouped), "the table's rows, grouped, in the engine's refusal");
+            Assert.That(engineText, Does.Contain($"{Qualified(Kept)}.b dropped (about 1 row)"), "one row, in the engine's refusal");
+        });
+    }
+
     // The refusal names each change by its kind: a table the package stopped declaring is one table drop, never a column drop
     // for each of its columns, and the kept table's missing column is a column drop.
     [Test]

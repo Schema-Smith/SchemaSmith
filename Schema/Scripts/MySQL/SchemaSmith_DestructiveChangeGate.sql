@@ -174,7 +174,8 @@ gate: BEGIN
                                        CASE Kind WHEN 'table drop' THEN CONCAT('table ', ObjectName, ' dropped')
                                                  WHEN 'column drop' THEN CONCAT('column ', ObjectName, ' dropped')
                                                  ELSE CONCAT(Kind, ' ', ObjectName, ' ', COALESCE(Detail, '')) END,
-                                       IF(EstimatedRows IS NULL, '', CONCAT(' (about ', EstimatedRows, ' rows)')))
+                                       -- Grouped by thousands (1,200), as the summary writes it, whatever the session's locale.
+                                       IF(EstimatedRows IS NULL, '', CONCAT(' (about ', FORMAT(EstimatedRows, 0, 'en_US'), IF(EstimatedRows = 1, ' row)', ' rows)'))))
           FROM _SchemaSmith_Destructive WHERE Disposition = 'refused';
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Destructive;
         -- Keep < 128 chars: MySQL refuses an over-long MESSAGE_TEXT. SchemaQuench reports the full list from the audit.

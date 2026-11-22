@@ -109,7 +109,7 @@ A rollback is the deployment most likely to remove data: the prior package no lo
 **What a refusal says.** Under `fail`, the log and the failure report name every change the step would have made, with the catalog's estimate of the rows involved:
 
 ```
-Destructive change refused (DestructiveChangePolicy is fail): column dbo.Orders.LegacyNote dropped (about 1200 rows). Nothing in this step was dropped or altered. Name each one in AcceptDestructive to proceed, restore it to the package, or keep it with DropColumnsRemovedFromProduct or PreventDrop.
+Destructive change refused (DestructiveChangePolicy is fail): column dbo.Orders.LegacyNote dropped (about 1,200 rows). Nothing in this step was dropped or altered. Name each one in AcceptDestructive to proceed, restore it to the package, or keep it with DropColumnsRemovedFromProduct or PreventDrop.
 ```
 
 The steps before the refused one have already run -- new tables and columns, `Before` scripts -- and a re-run converges from there.
