@@ -56,6 +56,7 @@ Releases are now numbered by date: the year and month of the release, then a cou
 
 ### Fixed
 
+- **Enumerated table properties read the same in any case — #793.** `--Validate` rejected values not in their documented case (`"Generated": "stored"`, `"ContentEncoding": "xml"`, and twenty more on every engine) that the deploy reads in any case; they now pass. On a case-sensitive SQL Server database, the deploy compared four values exactly: `"GraphType": "node"` created an ordinary table, `"Ledger": "appendonly"` an ordinary table and `"off"` a ledger one, `"EncryptionType": "none"` failed the deploy, and `"SecondaryIndexType": "path"` rebuilt the XML index on every deploy. All four are now read in any case.
 - **Data delivery refuses an unknown `ContentEncoding` — #792.** A value other than `Json` or `Xml` (a typo such as `Jsn`) was delivered as if it were `Json`. Like an unknown `MergeType`, it now stops data delivery for the database before any table is merged, naming the table and the value. `--Validate` already reported it.
 - **`--Validate` names a MySQL table and key without their backticks in `SS-PART-005` — #791.** The message quoted extracted names with their backticks inside its own quotes (``Table '`Parts`' … key '`ux_a`'``); it now reads `Table 'Parts' … key 'ux_a'`.
 - **A data delivery tried again says so.** A table whose delivery fails is tried again after the tables it may depend on, and each attempt logged the same `Delivering …` line, so one failing table read as several deliveries. A repeated attempt now ends `(retry)`.

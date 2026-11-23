@@ -27,12 +27,12 @@ namespace Schema.Domain.PostgreSQL
         /// table with only RESTRICTIVE policies still returns nothing, because there is no permissive
         /// policy to grant anything in the first place.
         /// </summary>
-        [SchemaProperty(Pattern = "PERMISSIVE|RESTRICTIVE")]
+        [SchemaProperty(Pattern = "PERMISSIVE|RESTRICTIVE", PatternIgnoreCase = true)]
         [JsonProperty(Order = 2)]
         [DefaultValue("PERMISSIVE")]
         public string Permissive { get; set; } = "PERMISSIVE";
 
-        [SchemaProperty(Pattern = "ALL|SELECT|INSERT|UPDATE|DELETE")]
+        [SchemaProperty(Pattern = "ALL|SELECT|INSERT|UPDATE|DELETE", PatternIgnoreCase = true)]
         [JsonProperty(Order = 3)]
         [DefaultValue("ALL")]
         public string Command { get; set; } = "ALL";

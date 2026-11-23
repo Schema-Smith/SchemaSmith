@@ -1059,10 +1059,10 @@ public sealed class CoherenceCheck : ISchemaCheck
 
         // A SQL Server graph table's pseudo-columns are key parts a package can name without declaring them:
         // $node_id on a node table; $edge_id, $from_id and $to_id on an edge table.
-        var graphPseudoColumns = (table as SqlServerTable)?.GraphType switch
+        var graphPseudoColumns = (table as SqlServerTable)?.GraphType?.Trim().ToUpperInvariant() switch
         {
-            "Node" => new[] { "$node_id" },
-            "Edge" => new[] { "$edge_id", "$from_id", "$to_id" },
+            "NODE" => new[] { "$node_id" },
+            "EDGE" => new[] { "$edge_id", "$from_id", "$to_id" },
             _ => Array.Empty<string>()
         };
 

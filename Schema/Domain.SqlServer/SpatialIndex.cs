@@ -21,7 +21,7 @@ namespace Schema.Domain.SqlServer
         [JsonProperty(Order = 2)]
         public string Column { get; set; }
 
-        [SchemaProperty(Pattern = "GEOMETRY_GRID|GEOGRAPHY_GRID|GEOMETRY_AUTO_GRID|GEOGRAPHY_AUTO_GRID",
+        [SchemaProperty(Pattern = "GEOMETRY_GRID|GEOGRAPHY_GRID|GEOMETRY_AUTO_GRID|GEOGRAPHY_AUTO_GRID", PatternIgnoreCase = true,
             Description = "USING: GEOMETRY_GRID or GEOMETRY_AUTO_GRID on a geometry column, GEOGRAPHY_GRID or GEOGRAPHY_AUTO_GRID on a geography column. The AUTO_GRID schemes are SQL Server 2012+. Omitted, the engine chooses.")]
         [JsonProperty(Order = 3, NullValueHandling = NullValueHandling.Ignore)]
         public string Tessellation { get; set; }
@@ -82,19 +82,19 @@ namespace Schema.Domain.SqlServer
 
     public class SpatialGrids
     {
-        [SchemaProperty(Pattern = "LOW|MEDIUM|HIGH")]
+        [SchemaProperty(Pattern = "LOW|MEDIUM|HIGH", PatternIgnoreCase = true)]
         [JsonProperty(Order = 1, NullValueHandling = NullValueHandling.Ignore)]
         public string Level1 { get; set; }
 
-        [SchemaProperty(Pattern = "LOW|MEDIUM|HIGH")]
+        [SchemaProperty(Pattern = "LOW|MEDIUM|HIGH", PatternIgnoreCase = true)]
         [JsonProperty(Order = 2, NullValueHandling = NullValueHandling.Ignore)]
         public string Level2 { get; set; }
 
-        [SchemaProperty(Pattern = "LOW|MEDIUM|HIGH")]
+        [SchemaProperty(Pattern = "LOW|MEDIUM|HIGH", PatternIgnoreCase = true)]
         [JsonProperty(Order = 3, NullValueHandling = NullValueHandling.Ignore)]
         public string Level3 { get; set; }
 
-        [SchemaProperty(Pattern = "LOW|MEDIUM|HIGH")]
+        [SchemaProperty(Pattern = "LOW|MEDIUM|HIGH", PatternIgnoreCase = true)]
         [JsonProperty(Order = 4, NullValueHandling = NullValueHandling.Ignore)]
         public string Level4 { get; set; }
     }

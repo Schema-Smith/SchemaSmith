@@ -211,6 +211,50 @@ public class SqlServerScriptGuardTests
         });
     }
 
+    // Each of these is read in any case by the deploy (traced per property, the drift comparison included; the four
+    // SQL Server ones upper-case or canonicalise at ingest), so --Validate must accept every value in lower case too.
+    [TestCase(typeof(Schema.Delivery.DataDelivery), "ContentEncoding")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlColumn), "Generated")]
+    [TestCase(typeof(Schema.Domain.MariaDb.MariaDbColumn), "GeneratedAlways")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlIndex), "IndexType")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlPartitioning), "Method")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlSubpartitioning), "Method")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlTable), "Encryption")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlEvent), "ScheduleType")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlEvent), "Status")]
+    [TestCase(typeof(Schema.Domain.SqlServer.EdgeConstraint), "DeleteAction")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SqlServerTable), "Durability")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SqlServerTable), "GraphType")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SqlServerTable), "Ledger")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SqlServerColumn), "GeneratedAlways")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SqlServerColumn), "EncryptionType")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SpatialIndex), "Tessellation")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SpatialGrids), "Level1")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SpatialGrids), "Level4")]
+    [TestCase(typeof(Schema.Domain.SqlServer.XmlIndex), "SecondaryIndexType")]
+    [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlTable), "ReplicaIdentity")]
+    [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlSequence), "DataType")]
+    [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlPartitioning), "Method")]
+    [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlForeignKey), "MatchType")]
+    [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlPolicy), "Permissive")]
+    [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlPolicy), "Command")]
+    public void APropertyTheDeployReadsInAnyCase_AcceptsEveryValueInLowerAndUpperCase(Type type, string property)
+    {
+        var attr = type.GetProperty(property)?.GetCustomAttribute<Schema.Domain.SchemaPropertyAttribute>();
+        Assert.That(attr?.Pattern, Is.Not.Null.And.Not.Empty, $"{type.Name}.{property} has no declared pattern");
+        var emitted = Schema.Utility.SchemaGenerator.DeclaredPatternForTest(attr!.Pattern, attr.PatternIgnoreCase);
+
+        Assert.Multiple(() =>
+        {
+            foreach (var value in attr.Pattern.Split('|'))
+            {
+                Assert.That(Regex.IsMatch(value.ToLowerInvariant(), emitted), Is.True, $"'{value.ToLowerInvariant()}' against {emitted}");
+                Assert.That(Regex.IsMatch(value.ToUpperInvariant(), emitted), Is.True, $"'{value.ToUpperInvariant()}' against {emitted}");
+            }
+            Assert.That(Regex.IsMatch("X" + attr.Pattern.Split('|')[0], emitted), Is.False, "still anchored");
+        });
+    }
+
     /// <summary>
     /// No member carries back-to-back <c>&lt;summary&gt;</c> blocks.
     /// <para>

@@ -85,7 +85,7 @@ namespace Schema.Domain.MySQL
         // ENCRYPTION='Y'/'N' string, so this stays scoped to MySQL rather than offer MariaDB a setting its
         // grammar rejects. Order starts at 115, not 110: MariaDbTable (a subclass of this type) already
         // occupies 110-114, so anything added here must clear that range or collide (SharedTypeSerializationOrderTests).
-        [SchemaProperty(Pattern = "Y|N", Platforms = [Platform.MySQL],
+        [SchemaProperty(Pattern = "Y|N", PatternIgnoreCase = true, Platforms = [Platform.MySQL],
             Description = "MySQL only. InnoDB at-rest tablespace encryption ('Y' or 'N'). MariaDB spells this ENCRYPTED=YES/NO instead.")]
         [JsonProperty(Order = 115, NullValueHandling = NullValueHandling.Ignore)]
         public string Encryption { get; set; }

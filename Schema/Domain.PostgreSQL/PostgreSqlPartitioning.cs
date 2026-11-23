@@ -14,7 +14,7 @@ namespace Schema.Domain.PostgreSQL
     /// </summary>
     public class PostgreSqlPartitioning : DynamicBase
     {
-        [SchemaProperty(Required = true, Pattern = "RANGE|LIST|HASH",
+        [SchemaProperty(Required = true, Pattern = "RANGE|LIST|HASH", PatternIgnoreCase = true,
             Description = "RANGE, LIST or HASH.")]
         [JsonProperty(Order = 1)]
         public string Method { get; set; }

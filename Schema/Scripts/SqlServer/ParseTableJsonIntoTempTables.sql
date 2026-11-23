@@ -602,8 +602,8 @@
         -- CDC change-table placement (#417): NULL means unmanaged; CdcPreflight applies the template default.
         [CdcFilegroup] = SchemaSmith.fn_SafeBracketWrap([CdcFilegroup]),
         [CdcIndexName] = SchemaSmith.fn_SafeBracketWrap(NULLIF(RTRIM([CdcIndexName]), '')),
-        [GraphType] = RTRIM(ISNULL([GraphType], 'None')),
-        [Ledger] = RTRIM(ISNULL([Ledger], 'Off')),
+        [GraphType] = CASE UPPER(RTRIM(ISNULL([GraphType], 'None'))) WHEN 'NODE' THEN 'Node' WHEN 'EDGE' THEN 'Edge' WHEN 'NONE' THEN 'None' ELSE RTRIM(ISNULL([GraphType], 'None')) END,
+        [Ledger] = CASE UPPER(RTRIM(ISNULL([Ledger], 'Off'))) WHEN 'OFF' THEN 'Off' WHEN 'APPENDONLY' THEN 'AppendOnly' WHEN 'UPDATABLE' THEN 'Updatable' ELSE RTRIM(ISNULL([Ledger], 'Off')) END,
         [MemoryOptimized] = ISNULL([MemoryOptimized], 0),
         [Durability] = UPPER(RTRIM(ISNULL(NULLIF([Durability], ''), 'SCHEMA_AND_DATA'))),
         [TrackColumnsUpdated] = ISNULL([TrackColumnsUpdated], 0),
@@ -703,7 +703,7 @@
         [FileStream] = ISNULL([FileStream], 0),
         [IsColumnSet] = ISNULL([IsColumnSet], 0),
         [BackfillExistingRows] = ISNULL([BackfillExistingRows], 0),
-        [EncryptionType] = ISNULL([EncryptionType], 'NONE'),
+        [EncryptionType] = ISNULL(UPPER([EncryptionType]), 'NONE'),
         [EncryptionKey] = RTRIM(ISNULL([EncryptionKey], '')),
         [EncryptionAlgorithm] = RTRIM(ISNULL([EncryptionAlgorithm], '')),
         -- Empty string, not NULL: the XML twin produces '' for these and the two paths are asserted
@@ -1005,7 +1005,7 @@
          -- INGEST ONLY -- NORMALIZE below owns the transforms.
          t.[Schema], t.[Name] AS [TableName], i.[IndexName], i.[IsPrimary],
          i.[Column], i.[PrimaryIndex],
-         i.[SecondaryIndexType], i.[XmlCompression], i.[ShouldApplyExpression], i.[VariantName], i.[Selective], i.[ForPath], i.[Description]
+         UPPER(i.[SecondaryIndexType]), i.[XmlCompression], i.[ShouldApplyExpression], i.[VariantName], i.[Selective], i.[ForPath], i.[Description]
     FROM #TableDefinitions t WITH (NOLOCK)
     CROSS APPLY OPENJSON(XmlIndexes) WITH (
       [IndexName] NVARCHAR(500) '$.Name',

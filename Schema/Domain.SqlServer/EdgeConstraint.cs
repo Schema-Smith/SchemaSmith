@@ -22,7 +22,7 @@ namespace Schema.Domain.SqlServer
         [JsonProperty(Order = 2)]
         public List<EdgeConstraintClause> Clauses { get; set; } = [];
 
-        [SchemaProperty(Pattern = "NO ACTION|CASCADE", Description = "ON DELETE action when a connected node row is deleted: NO ACTION (the default) refuses the delete while an edge connects the node; CASCADE deletes the edges too.")]
+        [SchemaProperty(Pattern = "NO ACTION|CASCADE", PatternIgnoreCase = true, Description = "ON DELETE action when a connected node row is deleted: NO ACTION (the default) refuses the delete while an edge connects the node; CASCADE deletes the edges too.")]
         [JsonProperty(Order = 3, NullValueHandling = NullValueHandling.Ignore)]
         [DefaultValue("NO ACTION")]
         public string DeleteAction { get; set; }

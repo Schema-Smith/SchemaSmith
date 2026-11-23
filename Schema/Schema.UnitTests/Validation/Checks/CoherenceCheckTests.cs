@@ -2282,14 +2282,16 @@ public class CoherenceCheckTests
         Assert.That(findings[0].Message, Does.Contain("'Country'").And.Contain("dbo.Country"));
     }
 
-    [Test]
-    public void GraphPseudoColumns_AreKeyParts_OnTheTableKindThatHasThem()
+    // The deploy reads GraphType in any case, so "edge" is an edge table here too.
+    [TestCase("Edge")]
+    [TestCase("edge")]
+    public void GraphPseudoColumns_AreKeyParts_OnTheTableKindThatHasThem(string edgeType)
     {
         var edge = new SqlServerTable
         {
             Name = "Knows",
             Schema = "dbo",
-            GraphType = "Edge",
+            GraphType = edgeType,
             Columns = { new SqlServerColumn { Name = "Since", DataType = "date" } },
             Indexes = { new SqlServerIndex { Name = "IX_Knows_From", IndexColumns = "$from_id,$to_id" } }
         };
