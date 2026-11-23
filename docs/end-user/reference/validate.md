@@ -196,6 +196,14 @@ This check is deliberately structural only -- it confirms columns exist, not tha
 | `SS-SET-004` | Error | A schema template has a `DatabaseSettings.json`. Database settings run once per database and cannot fan out per schema; move the file to a regular template that targets the same databases. |
 | `SS-SET-005` | Warning | A setting's `Value` is one no version of the engine that SchemaSmith supports takes: below its minimum, above its maximum, or not among its allowed words (`work_mem` = `32kB` on PostgreSQL, whose minimum is `64kB`; `RECOVERY` = `1` on SQL Server). A deploy does not send it to a server whose version does not take it: the setting is reported as one that cannot be fixed, and the server keeps its value. A value given in a unit is converted first, so `4MB` is checked as `4096kB`. A warning rather than an error, because the ranges are read from the supported versions and a later version may take the value. A name the check does not know, or a value it cannot read as a number, is not reported. |
 
+### Data delivery content
+
+Each table's `DataDelivery` content file is read and compared with its `ContentEncoding`. A file in the other encoding passes every other check and fails only when the deploy reaches that table, after the tables before it have delivered.
+
+| Code | Severity | What it means |
+|---|---|---|
+| `SS-DATA-001` | Error | A data delivery's content file is not in its declared `ContentEncoding`: XML rows (`<rows>`) under `Json`, or a JSON array under `Xml`. Set `ContentEncoding` to what the file holds, or extract the data again in the declared encoding. A missing file is left to the deploy, which reports it. |
+
 ### Token validation
 
 `{{Token}}` references are resolved at deploy time, which means a typo or a forgotten definition normally surfaces only when SchemaQuench actually runs -- deep into a deployment, possibly against a production target. `--Validate` scans every script and JSON file in the package as raw text (the same way `Template.Load` itself resolves tokens) and catches the problem before that ever happens:

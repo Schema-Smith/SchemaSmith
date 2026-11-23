@@ -27,6 +27,7 @@ public static class ValidationCheckRegistry
         new DescriptionCheck(),
         new ConstraintAttributeCheck(),
         new SettingsCheck(),
+        new DataDeliveryContentCheck(),
         new JsonSchemaCheck()
     };
 }

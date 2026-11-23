@@ -1,0 +1,82 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using NSubstitute;
+using Schema.Delivery;
+using Schema.Domain;
+using Schema.Isolators;
+using Schema.Validation;
+using Schema.Validation.Checks;
+
+namespace Schema.UnitTests.Validation.Checks;
+
+[TestFixture]
+public class DataDeliveryContentCheckTests
+{
+    private const string PackagePath = @"C:\pkg";
+    private static readonly string TemplateRoot = Path.Join(PackagePath, "Templates", "Main");
+    private static readonly string ContentPath = Path.Join(TemplateRoot, "TableContents", "dbo.MediaType.tabledata");
+
+    private IFile _mockFile;
+
+    [SetUp]
+    public void SetUp()
+    {
+        FactoryContainer.Clear();
+        _mockFile = Substitute.For<IFile>();
+        FactoryContainer.Register(_mockFile);
+    }
+
+    [TearDown]
+    public void TearDown() => FactoryContainer.Clear();
+
+    private List<Finding> Check(string declaredEncoding, string content)
+    {
+        _mockFile.Exists(ContentPath).Returns(content != null);
+        _mockFile.ReadAllText(ContentPath).Returns(content);
+        var table = new Table { Name = "MediaType" };
+        table.DataDelivery.Add(new DataDelivery { ContentFile = "TableContents/dbo.MediaType.tabledata", ContentEncoding = declaredEncoding });
+        var template = new Template { Name = "Main", FilePath = Path.Join(TemplateRoot, "Template.json") };
+        template.Tables.Add(table);
+        var ctx = new ValidationContext(new Product { Name = "Acme", Platform = Platform.SqlServer }, new List<Template> { template }, PackagePath);
+        return new DataDeliveryContentCheck().Run(ctx).ToList();
+    }
+
+    private const string Json = "[{\"media_type_id\":1}]";
+    private const string Xml = "<rows><row><c n=\"media_type_id\">1</c></row></rows>";
+
+    [TestCase(null, Json)]
+    [TestCase("Json", Json)]
+    [TestCase("json", "  \r\n[]")]
+    [TestCase("Xml", Xml)]
+    [TestCase("Xml", "<rows/>")]
+    [TestCase("Json", "")]
+    public void ContentInItsDeclaredEncoding_IsClean(string declared, string content)
+    {
+        Assert.That(Check(declared, content), Is.Empty);
+    }
+
+    [TestCase(null, Xml, "Json", "XML")]
+    [TestCase("Json", Xml, "Json", "XML")]
+    [TestCase("Xml", Json, "Xml", "JSON")]
+    public void ContentInTheOtherEncoding_IsAnError_ThatTheDeployWouldOtherwiseFindAfterOtherTablesDelivered(string declared, string content, string says, string holds)
+    {
+        var findings = Check(declared, content);
+        Assert.That(findings, Has.Exactly(1).Items);
+        Assert.Multiple(() =>
+        {
+            Assert.That(findings[0].Code, Is.EqualTo("SS-DATA-001"));
+            Assert.That(findings[0].Severity, Is.EqualTo(Severity.Error));
+            Assert.That(findings[0].Location, Does.Contain("Table 'MediaType'"));
+            Assert.That(findings[0].Message, Does.Contain($"ContentEncoding is {says}").And.Contain($"holds {holds}"));
+        });
+    }
+
+    [Test]
+    public void AMissingContentFile_IsLeftToTheDelivery()
+    {
+        Assert.That(Check("Json", null), Is.Empty);
+    }
+}
