@@ -1732,6 +1732,9 @@ BEGIN
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
     RAISE NOTICE 'Add New Physical Columns Switched From Generated';
+    -- Adds back a declared plain column an earlier step here dropped, found as missing from the catalog. A preview drops
+    -- nothing, so a column missing then is one the package adds new, which "Add New Physical Columns" already previewed.
+    IF NOT p_WhatIf THEN
     SELECT STRING_AGG('RAISE NOTICE ''  Add new physical columns to %.% (%)'', ''' || REPLACE((tt."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tt."Name")::TEXT, '''', '''''') || ''', ''' || REPLACE(((SELECT STRING_AGG(tc."Name" || CASE WHEN COALESCE(tc."VariantName", '') <> '' THEN ' (variant: ' || REPLACE(tc."VariantName", '''', '''''') || ')' ELSE '' END, ', ')
                          FROM temp_columns tc
                          WHERE tc."TableSchema" = tt."Schema" AND tc."TableName" = tt."Name"
@@ -1756,6 +1759,7 @@ BEGIN
                         AND (COALESCE(tc."Generated", 'NEVER') = 'NEVER' OR COALESCE(tc."Generated", '') LIKE 'GENERATED%IDENTITY%')
                         AND NOT EXISTS (SELECT 1 FROM information_schema.columns ic WHERE ic.table_name = tc."TableName" AND ic.table_schema = tc."TableSchema" AND ic.column_name = tc."Name"));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    END IF;
 
     RAISE NOTICE 'Recreate Generated Columns With Changed Expression (PG < 17)';
     -- Sole handler for a generated-expression change on a generated column (status unchanged) on PG < 17.

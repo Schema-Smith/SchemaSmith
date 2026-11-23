@@ -96,4 +96,23 @@ public abstract class WhatIfDropsOnceSharedTests : ObjectScriptDeployFixture
             Assert.That(Audited(real, "dropped"), Is.EqualTo(1), "the real run records the key's drop once: " + real.DescribeAudit());
         });
     }
+
+    // A new column is added once. WhatIf adds nothing, so a later step that adds what the catalog lacks found the new
+    // column missing again and previewed a second ADD (PostgreSQL), which fails when the preview is run as a script.
+    [Test]
+    public void ANewColumn_IsPreviewedOnce()
+    {
+        WriteTables(newerRelease: false);
+        Deploy();
+        WriteTables(newerRelease: true);
+
+        var preview = Deploy(whatIf: true);
+
+        // Each engine prints the statement; the column's ADD is the one naming it that is not the foreign key's.
+        var adds = preview.Log.Where(l => l != null && l.Contains("ADD ", StringComparison.Ordinal)
+                                          && l.Contains("promotion_id", StringComparison.OrdinalIgnoreCase)
+                                          && !l.Contains("CONSTRAINT", StringComparison.OrdinalIgnoreCase)
+                                          && !l.Contains("FOREIGN KEY", StringComparison.OrdinalIgnoreCase)).ToList();
+        Assert.That(adds, Has.Count.EqualTo(1), "one ADD for the new column:\n" + string.Join("\n", adds));
+    }
 }
