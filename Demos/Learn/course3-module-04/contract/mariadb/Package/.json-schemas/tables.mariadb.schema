@@ -52,7 +52,7 @@
           },
           "Generated": {
             "type": "string",
-            "pattern": "^(?:STORED|VIRTUAL)$"
+            "pattern": "^(?:[Ss][Tt][Oo][Rr][Ee][Dd]|[Vv][Ii][Rr][Tt][Uu][Aa][Ll])$"
           },
           "CharacterSet": {
             "type": "string"
@@ -83,7 +83,7 @@
           },
           "GeneratedAlways": {
             "type": "string",
-            "pattern": "^(?:RowStart|RowEnd)$",
+            "pattern": "^(?:[Rr][Oo][Ww][Ss][Tt][Aa][Rr][Tt]|[Rr][Oo][Ww][Ee][Nn][Dd])$",
             "description": "MariaDB only, on a table with IsSystemVersioned. The column is the engine's ROW START or ROW END: declare both, as TIMESTAMP(6) (or BIGINT UNSIGNED for transaction-precise history), and the pair becomes PERIOD FOR SYSTEM_TIME. Invisible hides one. Omitted, the table has the implicit hidden row_start/row_end. An existing table with the implicit pair takes declared ones from MariaDB 11.7, with SystemVersioningAlterHistory set to KEEP; below 11.7 it keeps the implicit pair and the deploy records a downgrade. MariaDB adds the ROW END column to every unique key of such a table itself, so a key declared without it compares equal."
           },
           "Extensions": {}
@@ -129,7 +129,7 @@
           },
           "IndexType": {
             "type": "string",
-            "pattern": "^(?:BTREE|HASH|FULLTEXT|SPATIAL|VECTOR)$"
+            "pattern": "^(?:[Bb][Tt][Rr][Ee][Ee]|[Hh][Aa][Ss][Hh]|[Ff][Uu][Ll][Ll][Tt][Ee][Xx][Tt]|[Ss][Pp][Aa][Tt][Ii][Aa][Ll]|[Vv][Ee][Cc][Tt][Oo][Rr])$"
           },
           "Visible": {
             "type": "boolean"
@@ -271,7 +271,7 @@
             },
             "ContentEncoding": {
               "type": "string",
-              "pattern": "^(?:Json|Xml)$"
+              "pattern": "^(?:[Jj][Ss][Oo][Nn]|[Xx][Mm][Ll])$"
             },
             "TimeZone": {
               "type": "string",
@@ -316,7 +316,7 @@
               },
               "ContentEncoding": {
                 "type": "string",
-                "pattern": "^(?:Json|Xml)$"
+                "pattern": "^(?:[Jj][Ss][Oo][Nn]|[Xx][Mm][Ll])$"
               },
               "TimeZone": {
                 "type": "string",
@@ -459,7 +459,7 @@
       "properties": {
         "Method": {
           "type": "string",
-          "pattern": "^(?:RANGE|LIST|HASH|KEY|LINEAR HASH|LINEAR KEY|RANGE COLUMNS|LIST COLUMNS|SYSTEM_TIME)$",
+          "pattern": "^(?:[Rr][Aa][Nn][Gg][Ee]|[Ll][Ii][Ss][Tt]|[Hh][Aa][Ss][Hh]|[Kk][Ee][Yy]|[Ll][Ii][Nn][Ee][Aa][Rr]\\ [Hh][Aa][Ss][Hh]|[Ll][Ii][Nn][Ee][Aa][Rr]\\ [Kk][Ee][Yy]|[Rr][Aa][Nn][Gg][Ee]\\ [Cc][Oo][Ll][Uu][Mm][Nn][Ss]|[Ll][Ii][Ss][Tt]\\ [Cc][Oo][Ll][Uu][Mm][Nn][Ss]|[Ss][Yy][Ss][Tt][Ee][Mm]_[Tt][Ii][Mm][Ee])$",
           "description": "RANGE, LIST, HASH, KEY, LINEAR HASH, LINEAR KEY, RANGE COLUMNS, LIST COLUMNS or SYSTEM_TIME. The LINEAR forms take a PartitionCount, as HASH and KEY do. SYSTEM_TIME (MariaDB) partitions a system-versioned table's history and takes SystemTime instead of an Expression."
         },
         "Expression": {
@@ -482,7 +482,7 @@
           "properties": {
             "Method": {
               "type": "string",
-              "pattern": "^(?:HASH|KEY|LINEAR HASH|LINEAR KEY)$",
+              "pattern": "^(?:[Hh][Aa][Ss][Hh]|[Kk][Ee][Yy]|[Ll][Ii][Nn][Ee][Aa][Rr]\\ [Hh][Aa][Ss][Hh]|[Ll][Ii][Nn][Ee][Aa][Rr]\\ [Kk][Ee][Yy])$",
               "description": "HASH, KEY, LINEAR HASH or LINEAR KEY."
             },
             "Expression": {

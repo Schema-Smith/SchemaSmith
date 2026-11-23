@@ -64,7 +64,7 @@
           },
           "EncryptionType": {
             "type": "string",
-            "pattern": "^(?:DETERMINISTIC|RANDOMIZED|NONE)$"
+            "pattern": "^(?:[Dd][Ee][Tt][Ee][Rr][Mm][Ii][Nn][Ii][Ss][Tt][Ii][Cc]|[Rr][Aa][Nn][Dd][Oo][Mm][Ii][Zz][Ee][Dd]|[Nn][Oo][Nn][Ee])$"
           },
           "EncryptionKey": {
             "type": "string"
@@ -88,7 +88,7 @@
           },
           "GeneratedAlways": {
             "type": "string",
-            "pattern": "^(?:RowStart|RowEnd|TransactionIdStart|TransactionIdEnd|SequenceNumberStart|SequenceNumberEnd)$",
+            "pattern": "^(?:[Rr][Oo][Ww][Ss][Tt][Aa][Rr][Tt]|[Rr][Oo][Ww][Ee][Nn][Dd]|[Tt][Rr][Aa][Nn][Ss][Aa][Cc][Tt][Ii][Oo][Nn][Ii][Dd][Ss][Tt][Aa][Rr][Tt]|[Tt][Rr][Aa][Nn][Ss][Aa][Cc][Tt][Ii][Oo][Nn][Ii][Dd][Ee][Nn][Dd]|[Ss][Ee][Qq][Uu][Ee][Nn][Cc][Ee][Nn][Uu][Mm][Bb][Ee][Rr][Ss][Tt][Aa][Rr][Tt]|[Ss][Ee][Qq][Uu][Ee][Nn][Cc][Ee][Nn][Uu][Mm][Bb][Ee][Rr][Ee][Nn][Dd])$",
             "description": "A column the engine fills. RowStart or RowEnd (SQL Server 2016+): a temporal table's period column; declare both, as DATETIME2(n), on a table with IsTemporal, and the pair becomes PERIOD FOR SYSTEM_TIME. A rename or a change to Hidden is applied in place; a precision change is reported, because SQL Server cannot alter a period column. Omitted on a new temporal table, the columns are ValidFrom and ValidTo DATETIME2(7). TransactionIdStart, TransactionIdEnd, SequenceNumberStart or SequenceNumberEnd (SQL Server 2022): a ledger table's generated column, BIGINT; an append-only table has only the two Start columns. One left out takes the engine's name (ledger_start_transaction_id and so on), hidden. A rename or a change to Hidden is applied in place."
           },
           "Hidden": {
@@ -351,7 +351,7 @@
             },
             "ContentEncoding": {
               "type": "string",
-              "pattern": "^(?:Json|Xml)$"
+              "pattern": "^(?:[Jj][Ss][Oo][Nn]|[Xx][Mm][Ll])$"
             },
             "Columns": {
               "type": "string",
@@ -391,7 +391,7 @@
               },
               "ContentEncoding": {
                 "type": "string",
-                "pattern": "^(?:Json|Xml)$"
+                "pattern": "^(?:[Jj][Ss][Oo][Nn]|[Xx][Mm][Ll])$"
               },
               "Columns": {
                 "type": "string",
@@ -489,7 +489,7 @@
           },
           "SecondaryIndexType": {
             "type": "string",
-            "pattern": "^(?:VALUE|PATH|PROPERTY)$"
+            "pattern": "^(?:[Vv][Aa][Ll][Uu][Ee]|[Pp][Aa][Tt][Hh]|[Pp][Rr][Oo][Pp][Ee][Rr][Tt][Yy])$"
           },
           "ShouldApplyExpression": {
             "type": "string"
@@ -728,11 +728,11 @@
     },
     "GraphType": {
       "type": "string",
-      "pattern": "^(?:None|Node|Edge)$"
+      "pattern": "^(?:[Nn][Oo][Nn][Ee]|[Nn][Oo][Dd][Ee]|[Ee][Dd][Gg][Ee])$"
     },
     "Ledger": {
       "type": "string",
-      "pattern": "^(?:Off|AppendOnly|Updatable)$"
+      "pattern": "^(?:[Oo][Ff][Ff]|[Aa][Pp][Pp][Ee][Nn][Dd][Oo][Nn][Ll][Yy]|[Uu][Pp][Dd][Aa][Tt][Aa][Bb][Ll][Ee])$"
     },
     "EdgeConstraints": {
       "type": "array",
@@ -767,7 +767,7 @@
           },
           "DeleteAction": {
             "type": "string",
-            "pattern": "^(?:NO ACTION|CASCADE)$",
+            "pattern": "^(?:[Nn][Oo]\\ [Aa][Cc][Tt][Ii][Oo][Nn]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee])$",
             "description": "ON DELETE action when a connected node row is deleted: NO ACTION (the default) refuses the delete while an edge connects the node; CASCADE deletes the edges too."
           },
           "ShouldApplyExpression": {
@@ -806,7 +806,7 @@
     },
     "Durability": {
       "type": "string",
-      "pattern": "^(?:SCHEMA_AND_DATA|SCHEMA_ONLY)$",
+      "pattern": "^(?:[Ss][Cc][Hh][Ee][Mm][Aa]_[Aa][Nn][Dd]_[Dd][Aa][Tt][Aa]|[Ss][Cc][Hh][Ee][Mm][Aa]_[Oo][Nn][Ll][Yy])$",
       "description": "Memory-optimized durability: SCHEMA_AND_DATA (default, data persists) or SCHEMA_ONLY (rows are transient). Only meaningful with MemoryOptimized. Create-time only."
     },
     "CdcFilegroup": {
@@ -837,7 +837,7 @@
           },
           "Tessellation": {
             "type": "string",
-            "pattern": "^(?:GEOMETRY_GRID|GEOGRAPHY_GRID|GEOMETRY_AUTO_GRID|GEOGRAPHY_AUTO_GRID)$",
+            "pattern": "^(?:[Gg][Ee][Oo][Mm][Ee][Tt][Rr][Yy]_[Gg][Rr][Ii][Dd]|[Gg][Ee][Oo][Gg][Rr][Aa][Pp][Hh][Yy]_[Gg][Rr][Ii][Dd]|[Gg][Ee][Oo][Mm][Ee][Tt][Rr][Yy]_[Aa][Uu][Tt][Oo]_[Gg][Rr][Ii][Dd]|[Gg][Ee][Oo][Gg][Rr][Aa][Pp][Hh][Yy]_[Aa][Uu][Tt][Oo]_[Gg][Rr][Ii][Dd])$",
             "description": "USING: GEOMETRY_GRID or GEOMETRY_AUTO_GRID on a geometry column, GEOGRAPHY_GRID or GEOGRAPHY_AUTO_GRID on a geography column. The AUTO_GRID schemes are SQL Server 2012+. Omitted, the engine chooses."
           },
           "BoundingBox": {
@@ -870,19 +870,19 @@
             "properties": {
               "Level1": {
                 "type": "string",
-                "pattern": "^(?:LOW|MEDIUM|HIGH)$"
+                "pattern": "^(?:[Ll][Oo][Ww]|[Mm][Ee][Dd][Ii][Uu][Mm]|[Hh][Ii][Gg][Hh])$"
               },
               "Level2": {
                 "type": "string",
-                "pattern": "^(?:LOW|MEDIUM|HIGH)$"
+                "pattern": "^(?:[Ll][Oo][Ww]|[Mm][Ee][Dd][Ii][Uu][Mm]|[Hh][Ii][Gg][Hh])$"
               },
               "Level3": {
                 "type": "string",
-                "pattern": "^(?:LOW|MEDIUM|HIGH)$"
+                "pattern": "^(?:[Ll][Oo][Ww]|[Mm][Ee][Dd][Ii][Uu][Mm]|[Hh][Ii][Gg][Hh])$"
               },
               "Level4": {
                 "type": "string",
-                "pattern": "^(?:LOW|MEDIUM|HIGH)$"
+                "pattern": "^(?:[Ll][Oo][Ww]|[Mm][Ee][Dd][Ii][Uu][Mm]|[Hh][Ii][Gg][Hh])$"
               }
             },
             "additionalProperties": false,

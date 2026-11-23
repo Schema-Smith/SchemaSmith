@@ -14,7 +14,7 @@
     },
     "DataType": {
       "type": "string",
-      "pattern": "^(?:smallint|integer|bigint)$",
+      "pattern": "^(?:[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt]|[Ii][Nn][Tt][Ee][Gg][Ee][Rr]|[Bb][Ii][Gg][Ii][Nn][Tt])$",
       "description": "The sequence's data type: smallint, integer or bigint. Defaults to bigint, matching PostgreSQL."
     },
     "Start": {
