@@ -264,20 +264,27 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
         });
     }
 
-    [Test]
-    public void AnUndeclaredKeyOnTheProductsOwnTable_IsKept_AsTheInPlacePathKeepsIt()
+    // A declared table's undeclared key is dropped, as on every engine, unless the table sets
+    // DropForeignKeysRemovedFromProduct to false; the rebuild of the table it references changes neither outcome.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void AnUndeclaredKeyOnTheProductsOwnTable_FollowsDropForeignKeysRemovedFromProduct_AsTheInPlacePathDoes(bool dropRemoved)
     {
         using var r = Seeded();
-        Deploy(r, r.Json("VARCHAR(50)", child: true));
+        string Json(string valType) => dropRemoved
+            ? r.Json(valType, child: true)
+            : r.Json(valType, child: true).Replace($"\"Name\": \"{r.Child}\",", $"\"Name\": \"{r.Child}\", \"DropForeignKeysRemovedFromProduct\": false,");
+        Assert.That(Json("VARCHAR(50)"), dropRemoved ? Does.Not.Contain("DropForeignKeysRemovedFromProduct") : Does.Contain("DropForeignKeysRemovedFromProduct"));
+        Deploy(r, Json("VARCHAR(50)"));
         r.Exec($"ALTER TABLE `{r.Child}` ADD CONSTRAINT `fk_extra_{r.Uid}` FOREIGN KEY (`ParentId`) REFERENCES `{r.Parent}` (`Id`)");
 
-        Deploy(r, r.Json("VARCHAR(60)", child: true));
+        Deploy(r, Json("VARCHAR(60)"));
 
         Assert.Multiple(() =>
         {
             Assert.That(r.Key(r.Child, r.ChildKey), Is.Not.Null, "the declared key is back" + r.Why());
-            Assert.That(r.Key(r.Child, $"fk_extra_{r.Uid}"), Is.Not.Null,
-                "a key this product never declared is not its to drop, rebuild or not");
+            Assert.That(r.Key(r.Child, $"fk_extra_{r.Uid}"), dropRemoved ? Is.Null : Is.Not.Null,
+                dropRemoved ? "an undeclared key on a declared table is dropped" : "the table keeps keys the package does not declare");
             Assert.That(r.SetAside(r.Child), Is.EqualTo("0"));
         });
     }
