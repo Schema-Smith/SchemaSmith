@@ -437,6 +437,8 @@ When a script fails, you see a short error summary on the console and in the pro
 
 > **Tip:** CI agents that capture stdout get the progress stream for free. If your pipeline step only saves stdout, you still have a readable transcript of successes and error summaries; archive the error log separately to keep each failure's full exception and, on SQL Server, the engine's line-numbered errors.
 
+**Output encoding.** In a terminal, the console output uses the terminal's own code page. When a program starts a tool on Windows without a console window and reads its output, as a CI agent, scheduler or service does, the output is UTF-8. The log files are always UTF-8.
+
 ### Structured logs
 
 Set `LogFormat` to `json` and every tool writes one JSON object per line, to the console and to its log files, so a log platform (Datadog, New Relic, Sumo Logic, Splunk) ingests a run with no parse rules. The default, `text`, is the format described above. The value is not case-sensitive; anything other than `text` or `json` logs a warning (`LogFormat '<value>' is not recognized (text or json); logging as text.`) and the run logs as text. The setting applies to all four tools, and like any setting it can come from the settings file, `SmithySettings_LogFormat`, or the command line:
