@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Linq;
 using Schema.DataAccess;
 using Schema.Domain;
 
@@ -8,10 +9,8 @@ namespace SchemaQuench.IntegrationTests.Shared;
 
 public abstract class TableQuench_DropForeignKeysSharedTests : BaseTableQuenchTests
 {
-    // A dedicated product name so concurrent MySQL tests (which share the default product name)
-    // do not reconcile this test's product-owned FKs: MySQL STEP 4 drops ALL FKs owned by a
-    // product that are absent from the CURRENT quench's definition, so a sibling quench under
-    // the shared product name would otherwise drop FK_FkDropSuppressed_Ref out from under us.
+    // A dedicated product name, so these tables' ownership is not reconciled by sibling quenches under the shared
+    // default product name.
     private const string FkProductName = "FK Drop Tests";
 
     // The FKs are deployed through the product (so they are owned), then removed in a second
@@ -38,11 +37,11 @@ public abstract class TableQuench_DropForeignKeysSharedTests : BaseTableQuenchTe
 
     // MySQL backs a key with an index of its own name when no index leads with its columns, and a later key on the
     // leading columns uses that index rather than making one. A key the package drops or changes can leave its index
-    // holding up a key it does not own; the deploy keeps that index rather than failing.
+    // holding up another key the package keeps; the deploy keeps that index rather than failing.
     [Test]
     public void AKeyTheProductDrops_WhoseIndexAnotherKeyUses_IsDropped_AndTheDeploySucceeds()
     {
-        DeployOverAKeyThatSharesItsIndex(_ => "", (uid, keys, _) =>
+        DeployOverAKeyThatSharesItsIndex(_ => null, (uid, keys, _) =>
             Assert.That(keys($"fk_owned_{uid}"), Is.EqualTo(0), "the key the package dropped is gone"));
     }
 
@@ -59,20 +58,26 @@ public abstract class TableQuench_DropForeignKeysSharedTests : BaseTableQuenchTe
     }
 
     private static string OwnedKey(string uid, string deleteAction) =>
-        $$""", "ForeignKeys": [ { "Name": "fk_owned_{{uid}}", "Columns": "RefId,RefId2", "RelatedTable": "si_parent_{{uid}}", "RelatedColumns": "Id,Id2", "DeleteAction": "{{deleteAction}}" } ]""";
+        $$"""{ "Name": "fk_owned_{{uid}}", "Columns": "RefId,RefId2", "RelatedTable": "si_parent_{{uid}}", "RelatedColumns": "Id,Id2", "DeleteAction": "{{deleteAction}}" }""";
+
+    // Added by hand on the leading column after the first deploy, so it takes the packaged key's index; the second
+    // package declares it, as it is, so the deploy keeps it.
+    private static string SecondKey(string uid) =>
+        $$"""{ "Name": "fk_hand_{{uid}}", "Columns": "RefId", "RelatedTable": "si_parent_{{uid}}", "RelatedColumns": "Id", "DeleteAction": "RESTRICT", "UpdateAction": "RESTRICT" }""";
 
     private void DeployOverAKeyThatSharesItsIndex(Func<string, string> secondKeys,
         Action<string, Func<string, int>, Func<string, string>> assertAfter)
     {
         var uid = Guid.NewGuid().ToString("N")[..8];
         var product = $"Shared index {uid}";
-        string Json(string keys) => $$"""
+        string Json(params string[] keys) => $$"""
             [
             { "Name": "si_parent_{{uid}}", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false }, { "Name": "Id2", "DataType": "INT", "Nullable": false } ],
               "Indexes": [ { "Name": "PK_si_parent_{{uid}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "Id,Id2" },
                            { "Name": "UQ_si_parent_{{uid}}", "Unique": true, "IndexColumns": "Id" } ] },
             { "Name": "si_child_{{uid}}", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false }, { "Name": "RefId", "DataType": "INT", "Nullable": true }, { "Name": "RefId2", "DataType": "INT", "Nullable": true } ],
-              "Indexes": [ { "Name": "PK_si_child_{{uid}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "Id" } ]{{keys}} }
+              "Indexes": [ { "Name": "PK_si_child_{{uid}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "Id" } ],
+              "ForeignKeys": [ {{string.Join(", ", keys.Where(k => k != null))}} ] }
             ]
             """;
         using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
@@ -89,17 +94,17 @@ public abstract class TableQuench_DropForeignKeysSharedTests : BaseTableQuenchTe
         try
         {
             RunTableQuenchProc(cmd, Json(OwnedKey(uid, "RESTRICT")), productName: product);
-            Scalar($"ALTER TABLE `si_child_{uid}` ADD CONSTRAINT `fk_hand_{uid}` FOREIGN KEY (`RefId`) REFERENCES `si_parent_{uid}` (`Id`)");
+            Scalar($"ALTER TABLE `si_child_{uid}` ADD CONSTRAINT `fk_hand_{uid}` FOREIGN KEY (`RefId`) REFERENCES `si_parent_{uid}` (`Id`) ON DELETE RESTRICT ON UPDATE RESTRICT");
             Assert.That(Scalar("SELECT GROUP_CONCAT(DISTINCT INDEX_NAME ORDER BY INDEX_NAME) FROM INFORMATION_SCHEMA.STATISTICS "
                                + $"WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME = 'si_child_{uid}'"),
                 Is.EqualTo($"fk_owned_{uid},PRIMARY"), "the key added by hand uses the packaged key's index rather than one of its own");
 
-            Assert.DoesNotThrow(() => RunTableQuenchProc(cmd, Json(secondKeys(uid)), productName: product));
+            Assert.DoesNotThrow(() => RunTableQuenchProc(cmd, Json(secondKeys(uid), SecondKey(uid)), productName: product));
 
             Assert.Multiple(() =>
             {
                 assertAfter(uid, Keys, Scalar);
-                Assert.That(Keys($"fk_hand_{uid}"), Is.EqualTo(1), "and the key it does not own is untouched");
+                Assert.That(Keys($"fk_hand_{uid}"), Is.EqualTo(1), "and the key it keeps is there");
             });
         }
         finally

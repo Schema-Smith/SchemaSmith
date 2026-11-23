@@ -615,21 +615,15 @@ BEGIN
         INSERT IGNORE INTO _SchemaSmith_WouldDropFKs (TableName, ConstraintName)
         SELECT fe.TableName, fe.ConstraintName
         FROM _SchemaSmith_FkExist fe
-        JOIN SchemaSmith_ProductOwnership po
-          ON SchemaSmith_OwnedNameMatches(po.ObjectName, fe.TableName, fe.ConstraintName) = 1
-        WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
-          AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
-          AND po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'FOREIGN KEY' COLLATE utf8mb4_unicode_ci
+        -- Any key on a table the package declares, whoever made it, as on SQL Server and PostgreSQL; a table it does not
+        -- declare is not its to change.
+        WHERE EXISTS (SELECT 1 FROM _SchemaSmith_Tables t
+                       WHERE t.TableKey = fe.TableKey AND COALESCE(t.DropForeignKeysRemovedFromProduct, 1) = 1)
           -- Not in current definition
           AND NOT EXISTS (
               SELECT 1 FROM _SchemaSmith_ForeignKeys f
               WHERE f.TableKey = fe.TableKey AND f.KeyNameKey = fe.ConstraintKey
-          )
-          -- Per-table tightening: a table may set DropForeignKeysRemovedFromProduct:false to protect its own FKs.
-          AND COALESCE((SELECT t.DropForeignKeysRemovedFromProduct
-                          FROM _SchemaSmith_Tables t
-                          WHERE t.TableKey = fe.TableKey
-                          LIMIT 1), 1) = 1;
+          );
 
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
         SELECT CONNECTION_ID(), 'foreignKey', CONCAT(TableName, '.', ConstraintName), 'dropSuppressed'
@@ -639,7 +633,7 @@ BEGIN
     END IF;
 
     -- =========================================================================
-    -- STEP 4: Drop FKs owned by product but not in definition
+    -- STEP 4: Drop FKs on the package's tables that it does not declare
     -- Gated by DropForeignKeysRemovedFromProduct (decoupled from DropUnknownIndexes):
     -- MySQL FK cleanup no longer requires enabling index drops.
     -- =========================================================================
@@ -651,25 +645,18 @@ BEGIN
             PRIMARY KEY (TableName, ConstraintName)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-        -- Find FKs owned by product but not in current definition
         INSERT IGNORE INTO _SchemaSmith_FKsToDrop (TableName, ConstraintName)
         SELECT fe.TableName, fe.ConstraintName
         FROM _SchemaSmith_FkExist fe
-        JOIN SchemaSmith_ProductOwnership po
-          ON SchemaSmith_OwnedNameMatches(po.ObjectName, fe.TableName, fe.ConstraintName) = 1
-        WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
-          AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
-          AND po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'FOREIGN KEY' COLLATE utf8mb4_unicode_ci
+        -- Any key on a table the package declares, whoever made it, as on SQL Server and PostgreSQL; a table it does not
+        -- declare is not its to change.
+        WHERE EXISTS (SELECT 1 FROM _SchemaSmith_Tables t
+                       WHERE t.TableKey = fe.TableKey AND COALESCE(t.DropForeignKeysRemovedFromProduct, 1) = 1)
           -- Not in current definition
           AND NOT EXISTS (
               SELECT 1 FROM _SchemaSmith_ForeignKeys f
               WHERE f.TableKey = fe.TableKey AND f.KeyNameKey = fe.ConstraintKey
-          )
-          -- Per-table tightening: a table may set DropForeignKeysRemovedFromProduct:false to protect its own FKs.
-          AND COALESCE((SELECT t.DropForeignKeysRemovedFromProduct
-                          FROM _SchemaSmith_Tables t
-                          WHERE t.TableKey = fe.TableKey
-                          LIMIT 1), 1) = 1;
+          );
 
         IF p_WhatIf = 1 THEN
             -- WhatIf drops nothing, so a key the table step would drop is still in the catalog here; preview it once.
