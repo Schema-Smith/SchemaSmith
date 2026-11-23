@@ -94,6 +94,13 @@ public class DataDeliveryContentCheckTests
         });
     }
 
+    // SS-JSON-001 reports the value itself; SS-DATA-001 would otherwise say "ContentEncoding is Json" of a "Csv".
+    [Test]
+    public void AnUnknownContentEncoding_IsNotJudgedAsJson()
+    {
+        Assert.That(Check("Csv", Xml), Is.Empty);
+    }
+
     [Test]
     public void AMissingContentFile_NamesThePathItLookedFor()
     {

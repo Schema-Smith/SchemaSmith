@@ -592,6 +592,55 @@ public class DataDeliveryProcessorTests
         Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(MakeContext(tables)));
     }
 
+    // An encoding the deploy does not know was read as JSON; like a MergeType it does not know, it stops the delivery
+    // before any table delivers, whether or not that delivery's gate would pass.
+    [TestCase("Csv", null)]
+    [TestCase("Jsn", null)]
+    [TestCase("Csv", "1 = 0")]
+    public void DeliverTables_UnknownContentEncoding_StopsBeforeAnyTableDelivers(string encoding, string gate)
+    {
+        var processor = new DataDeliveryProcessor();
+        var tables = new List<IDeliverableTable>
+        {
+            new TestTable { Name = "Roles", Schema = "dbo", DataDeliveries = [new DataDelivery { MergeType = "Insert", ContentFile = "roles.json" }] },
+            new TestTable
+            {
+                Name = "Users", Schema = "dbo",
+                DataDeliveries = [new DataDelivery { MergeType = "Insert", ContentFile = "users.json", ContentEncoding = encoding, ShouldApplyExpression = gate }]
+            }
+        };
+
+        var ex = Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(MakeContext(tables)));
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain("ContentEncoding"));
+            Assert.That(_logs, Has.Some.Contains("Users").And.Contains($"'{encoding}'").And.Contains("Json, Xml"));
+            Assert.That(_executedScripts, Is.Empty, "no table delivers");
+        });
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("Json")]
+    [TestCase("json")]
+    [TestCase("XML")]
+    public void DeliverTables_AKnownContentEncoding_InAnyCase_Delivers(string encoding)
+    {
+        var processor = new DataDeliveryProcessor();
+        var tables = new List<IDeliverableTable>
+        {
+            new TestTable
+            {
+                Name = "Users", Schema = "dbo",
+                DataDeliveries = [new DataDelivery { MergeType = "Insert", ContentFile = "users.json", ContentEncoding = encoding }]
+            }
+        };
+
+        processor.DeliverTables(MakeContext(tables));
+
+        Assert.That(_logs, Has.Some.EqualTo("    Delivering dbo.Users"));
+    }
+
     [Test]
     public void DeliverTables_DependencyOrder_ParentBeforeChild()
     {

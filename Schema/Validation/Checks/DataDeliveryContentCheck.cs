@@ -47,6 +47,9 @@ public sealed class DataDeliveryContentCheck : ISchemaCheck
                     }
 
                     var holds = Shape(file.ReadAllText(path));
+                    // An unknown encoding is SS-JSON-001's to report; what the file holds cannot be judged against it.
+                    if (!string.IsNullOrWhiteSpace(delivery.ContentEncoding) && !delivery.ContentEncoding.Equals("Json", StringComparison.OrdinalIgnoreCase)
+                        && !delivery.ContentEncoding.Equals("Xml", StringComparison.OrdinalIgnoreCase)) continue;
                     var declared = string.Equals(delivery.ContentEncoding, "Xml", StringComparison.OrdinalIgnoreCase) ? "Xml" : "Json";
                     if (holds == null || string.Equals(holds, declared, StringComparison.OrdinalIgnoreCase)) continue;
 

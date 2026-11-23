@@ -94,6 +94,14 @@ public class DataDeliveryProcessor : IDataDelivery
             throw new InvalidOperationException("Data delivery aborted: Invalid MergeType values detected.");
         }
 
+        var encodingErrors = ValidateContentEncodings(tablesToDeliver);
+        if (encodingErrors.Count > 0)
+        {
+            foreach (var error in encodingErrors)
+                logError($"    {error}");
+            throw new InvalidOperationException("Data delivery aborted: Invalid ContentEncoding values detected.");
+        }
+
         // Gate-aware applicable deliveries per table: non-None MergeType AND a passing
         // ShouldApplyExpression (blank expression always applies). Evaluated once per table so
         // sequenced gate mocks/real scalar reads see each delivery's gate exactly once, and so
@@ -676,4 +684,15 @@ WHERE tc_p.TABLE_SCHEMA = '{schema.Replace("'", "''")}'
         }
         return errors;
     }
+
+    // Blank means Json. Any other value was read as Json, so a typo delivered as if it were the default.
+    private static readonly string[] ValidContentEncodings = ["Json", "Xml"];
+
+    private static List<string> ValidateContentEncodings(IList<IDeliverableTable> tables) =>
+        tables.SelectMany(table => ApplicableDeliveries(table)
+                .Where(x => !string.IsNullOrWhiteSpace(x.Delivery.ContentEncoding) &&
+                            !ValidContentEncodings.Any(v => v.Equals(x.Delivery.ContentEncoding, StringComparison.OrdinalIgnoreCase)))
+                .Select(x => $"Table {table.Name} has invalid ContentEncoding '{x.Delivery.ContentEncoding}'. " +
+                             $"Valid values: {string.Join(", ", ValidContentEncodings)}"))
+            .ToList();
 }
