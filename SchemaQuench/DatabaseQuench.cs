@@ -859,7 +859,9 @@ public partial class DatabaseQuench
                 _errorLog.Error($"{LogPrefix} {reason}", script.Exception);
                 // The engine's own text is already on the "Unable to quench" line above it.
                 SafeProgressLogError(reason);
-                LastFailure = FailureCtx.ToRecord(reason, string.IsNullOrWhiteSpace(script.ArtifactPath) ? null : script.ArtifactPath, scriptTimeoutKind);
+                // The record names the script by its path in the package, as the summary's other records do.
+                LastFailure = FailureCtx.ToRecord($"Unable to quench '{GetPackageScriptPath(script.LogPath)}': {UnretriedTimeoutMessage(scriptTimeoutKind, "the script")}{extra}",
+                    string.IsNullOrWhiteSpace(script.ArtifactPath) ? null : script.ArtifactPath, scriptTimeoutKind);
                 SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
                 return;
             }
@@ -933,7 +935,7 @@ public partial class DatabaseQuench
             {
                 var first = scriptFailure.Failures[0];
                 var extra = scriptFailure.Failures.Count > 1 ? $" (+{scriptFailure.Failures.Count - 1} more)" : "";
-                LastFailure = FailureCtx.ToRecord($"Unable to quench '{first.LogPath}': {first.Error}{extra}",
+                LastFailure = FailureCtx.ToRecord($"Unable to quench '{GetPackageScriptPath(first.LogPath)}': {first.Error}{extra}",
                     string.IsNullOrWhiteSpace(first.ArtifactPath) ? null : first.ArtifactPath);
             }
             else

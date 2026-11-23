@@ -300,6 +300,22 @@ public abstract class UnchangedModuleSkipSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // A shared summary's failures named a script by the path the run was given, the user's folder included.
+    [Test]
+    public void AFailedScript_IsNamedByItsPathInThePackage_InTheFailureRecord()
+    {
+        WritePackage(new Dictionary<string, string>(Scripts) { ["Procedures"] = "SELECT no_such_column FROM no_such_table_anywhere;" });
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.That(run.Failure?.Error, Is.Not.Null, "the deploy failed");
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure.Error, Does.Contain("'Templates/Main/Procedures/p_unchanged.sql'"), "the script by its path in the package");
+            Assert.That(run.Failure.Error, Does.Not.Contain(Path.GetFileName(PackageDir)), "no machine folder");
+        });
+    }
+
     private static string FolderOf(string scriptPath) => Path.GetFileName(Path.GetDirectoryName(scriptPath.Replace('\\', '/')) ?? "");
 
     private static Dictionary<string, string> RanReasons(DeployResult result) =>

@@ -2615,7 +2615,7 @@ public class ProductQuench
                 _failureRecords.Add(new FailureRecord(
                     isBefore ? "BeforeScripts" : "AfterScripts", $"[{server}]",
                     scriptError,
-                    new[] { $"Unable to quench '{sqlScript.LogPath}'" }, artifactPath));
+                    new[] { $"Unable to quench '{MakeScriptPathRelative(sqlScript.LogPath, Path.GetDirectoryName(_product.FilePath) ?? "")}'" }, artifactPath));
             }
 
             throw new RunFailedException($"{serverMsg}[{initDb}] Unable to quench one or more scripts");
