@@ -240,9 +240,12 @@ public class SqlServerScriptGuardTests
     [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlPolicy), "Command")]
     public void APropertyTheDeployReadsInAnyCase_AcceptsEveryValueInLowerAndUpperCase(Type type, string property)
     {
-        var attr = type.GetProperty(property)?.GetCustomAttribute<Schema.Domain.SchemaPropertyAttribute>();
-        Assert.That(attr?.Pattern, Is.Not.Null.And.Not.Empty, $"{type.Name}.{property} has no declared pattern");
-        var emitted = Schema.Utility.SchemaGenerator.DeclaredPatternForTest(attr!.Pattern, attr.PatternIgnoreCase);
+        if (type.GetProperty(property)?.GetCustomAttribute<Schema.Domain.SchemaPropertyAttribute>() is not { Pattern.Length: > 0 } attr)
+        {
+            Assert.Fail($"{type.Name}.{property} has no declared pattern");
+            return;
+        }
+        var emitted = Schema.Utility.SchemaGenerator.DeclaredPatternForTest(attr.Pattern, attr.PatternIgnoreCase);
 
         Assert.Multiple(() =>
         {
