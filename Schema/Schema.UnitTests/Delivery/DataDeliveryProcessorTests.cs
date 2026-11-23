@@ -1516,6 +1516,35 @@ public class DataDeliveryProcessorTests
         Assert.That(_logs, Has.Some.Contains("ERROR:").And.Some.Contains("Error delivering"));
     }
 
+    // A failed delivery is tried again after the tables it may depend on; each attempt logged the same line, so one
+    // failing table read as several deliveries.
+    [Test]
+    public void DeliverTables_ATableTriedAgain_SaysSoOnTheRetry()
+    {
+        var processor = new DataDeliveryProcessor();
+        var tables = new List<IDeliverableTable>
+        {
+            new TestTable
+            {
+                Name = "Products", Schema = "dbo",
+                DataDeliveries = new List<DataDelivery> { new DataDelivery { MergeType = "Insert", ContentFile = "products.json" } }
+            }
+        };
+        var context = MakeContext(tables);
+        context.ExecuteScript = (name, script) => throw new Exception("DB error");
+        context.WriteResolvedSqlArtifact = (_, _) => { };
+
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
+
+        var attempts = _logs.Where(l => l.Contains("Delivering dbo.Products")).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(attempts, Has.Count.GreaterThan(1), "the table is tried again: " + string.Join(" | ", attempts));
+            Assert.That(attempts[0], Does.Not.Contain("(retry)"), "the first attempt");
+            Assert.That(attempts.Skip(1), Has.All.Contains("(retry)"), "and every later one says it is a retry");
+        });
+    }
+
     [Test]
     public void DeliverTables_OnMergeFailure_NullCallback_ThrowsAggregateNotNullRef()
     {

@@ -56,6 +56,7 @@ Releases are now numbered by date: the year and month of the release, then a cou
 
 ### Fixed
 
+- **A data delivery tried again says so.** A table whose delivery fails is tried again after the tables it may depend on, and each attempt logged the same `Delivering …` line, so one failing table read as several deliveries. A repeated attempt now ends `(retry)`.
 - **`--Validate` catches a data delivery in the wrong encoding — #790.** A `DataDelivery` whose content file is in the other encoding (XML rows under `"ContentEncoding": "Json"`, or a JSON array under `Xml`) passed `--Validate` and `--WhatIf` and failed on the deploy when it reached that table, after the tables before it had delivered. It is now `SS-DATA-001`, an error.
 - **DataTongs names an empty table the way its other lines do — #789.** `No rows found for … Skipping merge script.` printed the table name as configured, delimiters included (`[PlaylistTrack]`, `` `PlaylistTrack` ``), where every other skip line names it `schema.table`. It now does too.
 - **A tool started without a console window writes UTF-8 — #788.** On Windows, a program that starts a tool without a console window (a CI agent, a scheduler, a service) and reads its output got the OEM code page, so every non-ASCII character, the `─── FAILED` banner included, arrived garbled. That output is now UTF-8; a terminal keeps its own code page.

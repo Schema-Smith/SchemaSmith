@@ -403,7 +403,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
             if (deferredColumns.Count > 0 && !isCircularFallback)
             {
-                log($"    Delivering {tableKey}{VariantSuffix(delivery)}{content.Note} (pass 1 - deferred columns as NULL)");
+                log($"    Delivering {tableKey}{VariantSuffix(delivery)}{content.Note} (pass 1 - deferred columns as NULL){Retry(pendingArtifacts, artifactKey)}");
 
                 var mergeScript = BuildDeferredMergeScript(context, schemaOrDb, table, delivery, content, keyColumns, deferredColumns);
 
@@ -423,7 +423,7 @@ public class DataDeliveryProcessor : IDataDelivery
             }
             else
             {
-                log($"    Delivering {tableKey}{VariantSuffix(delivery)}{content.Note}");
+                log($"    Delivering {tableKey}{VariantSuffix(delivery)}{content.Note}{Retry(pendingArtifacts, artifactKey)}");
                 var update = (delivery.MergeType ?? "").IndexOf("Update", StringComparison.OrdinalIgnoreCase) >= 0;
                 var delete = (delivery.MergeType ?? "").IndexOf("Delete", StringComparison.OrdinalIgnoreCase) >= 0;
                 var mergeFilter = ResolveMergeFilter(delivery.MergeFilter, context.SchemaName);
@@ -583,6 +583,11 @@ WHERE tc_p.TABLE_SCHEMA = '{schema.Replace("'", "''")}'
             ? raw
             : raw.Replace("{{SchemaName}}", iterationSchemaName);
     }
+
+    // A failed attempt leaves its artifact pending until a later one succeeds, so a pending one marks a retry: the table is
+    // tried again after the tables it may depend on, and the line says so rather than reading as another delivery.
+    private static string Retry(Dictionary<string, string> pendingArtifacts, string artifactKey) =>
+        pendingArtifacts.ContainsKey(artifactKey) ? " (retry)" : "";
 
     internal static string ResolveContentFilePath(string templateRootPath, string contentFile)
     {
