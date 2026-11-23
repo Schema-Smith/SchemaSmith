@@ -1475,7 +1475,7 @@ MySQL and MariaDB carry a table's partition definition in the table DDL itself â
 
 **A changed partition `Comment` is reported, not applied.** The engine changes a partition's comment only by reorganizing the partition, which rewrites its rows, so the deploy logs a warning naming the partition and both comments and leaves the table as it is. A partition added above the deployed maximum is created with its comment. Per-partition options other than the comment (`DATA DIRECTORY`, `ENGINE`, `MAX_ROWS`, `MIN_ROWS`) are not modelled: a partition is created with the table's.
 
-**MySQL requires every `UNIQUE` and `PRIMARY KEY` to contain every partitioning column, whole.** That is the engine's rule, not SchemaSmith's: a key that leaves a partitioning column out, or holds only a prefix of it (`` `code`(10) ``), fails with error `1503`. [`--Validate`](validate.md) reports it first (`SS-PART-005`) where the method names its columns, as `KEY` and the `COLUMNS` forms do.
+**MySQL requires every `UNIQUE` and `PRIMARY KEY` to contain every partitioning column, whole.** That is the engine's rule, not SchemaSmith's: a key that leaves a partitioning column out, or holds only a prefix of it (`` `code`(10) ``), fails with error `1503`. [`--Validate`](validate.md) reports it first (`SS-PART-005`), reading the columns `KEY` and the `COLUMNS` forms name and the declared columns an expression method's expression names (`YEAR(PlayedAt)` reads as `PlayedAt`).
 
 **A partitioned InnoDB table has no foreign keys**, in either direction: the engines refuse a foreign key on a partitioned table and one that references it, and `--Validate` reports both (`SS-PART-008`). MySQL also refuses to rename a column the partitioning uses (`SS-PART-009`); MariaDB renames it.
 

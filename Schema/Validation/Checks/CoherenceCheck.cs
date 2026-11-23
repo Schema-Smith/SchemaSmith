@@ -1987,8 +1987,10 @@ public sealed class CoherenceCheck : ISchemaCheck
 
     // Every primary and unique key must hold each partitioning column whole (1503 on every MySQL and MariaDB version);
     // a prefix key part does not count. Checked where the method names columns: KEY (an empty list means the primary
-    // key's) and the COLUMNS forms. An expression method's columns are not parsed.
-    private static readonly Regex ExpressionIdentifier = new(@"`((?:[^`]|``)+)`|\b([A-Za-z_][A-Za-z0-9_$]*)\b", RegexOptions.Compiled);
+    // key's), the COLUMNS forms and an expression method's identifiers. A string literal is matched so its text is
+    // skipped: a column's name inside quotes is not a column.
+    private static readonly Regex ExpressionIdentifier = new(
+        @"'(?:[^'\\]|\\.|'')*'|""(?:[^""\\]|\\.|"""")*""|`((?:[^`]|``)+)`|\b([A-Za-z_][A-Za-z0-9_$]*)\b", RegexOptions.Compiled);
 
     private static List<string> ExpressionColumns(string expression, IEnumerable<string> declaredColumns)
     {
@@ -2026,7 +2028,7 @@ public sealed class CoherenceCheck : ISchemaCheck
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var column in columns.Where(c => c.Length > 0 && !whole.Contains(c)))
                 yield return new Finding(Severity.Error, MyPartitionKeyMissesColumnCode, Category, tableLocation,
-                    $"Table '{table.Name}' partitions by {method} on '{column}', which key '{key.Name}' does not hold whole " +
+                    $"Table '{NormalizeIdentifier(table.Name)}' partitions by {method} on '{column}', which key '{NormalizeIdentifier(key.Name)}' does not hold whole " +
                     "(a prefix part does not count). Every primary and unique key must include every partitioning column, " +
                     "or the engine refuses the table — add the column to the key, or partition on columns the keys hold.");
         }

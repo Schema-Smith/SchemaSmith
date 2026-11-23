@@ -1403,6 +1403,9 @@ public class CoherenceCheckTests
     [TestCase("RANGE", "YEAR(b)", "a,b", false, TestName = "RangeOnAFunctionOfAKeyColumn")]
     [TestCase("HASH", "b", "a", true, TestName = "HashOnAColumnOutsideTheKey")]
     [TestCase("LIST", "b DIV 10", "a,b", false, TestName = "ListOnAnExpressionOfAKeyColumn_KeywordsAreNotColumns")]
+    // A column's name inside a string literal is text, not a partitioning column.
+    [TestCase("LIST", "CASE b WHEN 1 THEN 'a' ELSE 'it''s a' END", "b", false, TestName = "ListOnAKeyColumn_AColumnNameInASingleQuotedStringIsNotAColumn")]
+    [TestCase("HASH", "IF(b > 0, \"a\", \"x\\\" a\") IS NULL", "b", false, TestName = "HashOnAKeyColumn_AColumnNameInADoubleQuotedStringIsNotAColumn")]
     public void PartitioningAColumnAKeyDoesNotHoldWhole_IsError(string method, string expression, string keyColumns, bool expected)
     {
         var table = new Schema.Domain.MySQL.MySqlTable
@@ -1422,6 +1425,26 @@ public class CoherenceCheckTests
         };
         var findings = RunOnMy(table).Where(f => f.Code == "SS-PART-005").ToList();
         Assert.That(findings, expected ? Has.Count.GreaterThan(0) : Is.Empty, string.Join("; ", findings.Select(f => f.Message)));
+    }
+
+    // Extracted MySQL packages quote their names with backticks; the message names the table and key as the engine does.
+    [Test]
+    public void PartitioningAColumnAKeyDoesNotHoldWhole_NamesTheTableAndKeyWithoutTheirQuotes()
+    {
+        var table = new Schema.Domain.MySQL.MySqlTable
+        {
+            Name = "`Parts`",
+            Partitioning = new Schema.Domain.MySQL.MySqlPartitioning { Method = "KEY", Expression = "`b`", PartitionCount = 2, Partitions = [] },
+            Columns =
+            {
+                new Schema.Domain.MySQL.MySqlColumn { Name = "`a`", DataType = "int" },
+                new Schema.Domain.MySQL.MySqlColumn { Name = "`b`", DataType = "int" }
+            },
+            Indexes = { new Schema.Domain.MySQL.MySqlIndex { Name = "`ux_a`", Unique = true, IndexColumns = "`a`" } }
+        };
+        var finding = RunOnMy(table).SingleOrDefault(f => f.Code == "SS-PART-005");
+        Assert.That(finding, Is.Not.Null, "a unique key without the partitioning column is SS-PART-005");
+        Assert.That(finding!.Message, Does.StartWith("Table 'Parts' partitions by KEY on 'b', which key 'ux_a' does not hold whole"));
     }
 
     // SS-PART-006 / SS-PART-007: SYSTEM_TIME partitions a versioned MariaDB table's history and takes no Expression;

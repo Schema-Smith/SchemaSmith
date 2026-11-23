@@ -9,14 +9,19 @@ using Schema.Isolators;
 namespace Schema.Validation.Checks;
 
 /// <summary>
-/// Reports a data delivery whose content file is not in its declared <c>ContentEncoding</c> (<c>SS-DATA-001</c>, Error):
-/// XML rows declared as JSON, or a JSON array declared as XML. The engine refuses the content when the deploy reaches
-/// that table, after the tables before it have delivered, and a re-extraction in the other encoding or a one-word edit
-/// is enough to cause it.
+/// Reports a data delivery whose content file the deploy cannot use. The deploy reads every content file before it
+/// delivers a row and stops the delivery at the first it cannot use, after the template's tables and the templates
+/// before it have deployed; a re-extraction in the other encoding, a one-word edit or a mistyped path is enough.
+/// <list type="bullet">
+/// <item><c>SS-DATA-001</c> (Error): the content is not in its declared <c>ContentEncoding</c>.</item>
+/// <item><c>SS-DATA-002</c>: there is no file at the path, or the path leaves the template. An Error, or a Warning
+/// when a <c>ShouldApplyExpression</c> gates the delivery, which reads the file only when the gate is true.</item>
+/// </list>
 /// </summary>
 public sealed class DataDeliveryContentCheck : ISchemaCheck
 {
     public const string Code = "SS-DATA-001";
+    public const string MissingFileCode = "SS-DATA-002";
     private const string Category = "DataDelivery";
 
     public IEnumerable<Finding> Run(ValidationContext ctx)
@@ -28,21 +33,41 @@ public sealed class DataDeliveryContentCheck : ISchemaCheck
             foreach (var table in template.Tables)
                 foreach (var delivery in table.DataDeliveries)
                 {
-                    // A path that names a token is resolved at deploy time; the delivery reports a file it cannot find.
-                    if (string.IsNullOrWhiteSpace(delivery.ContentFile) || delivery.ContentFile.Contains("{{")) continue;
+                    // MergeType None (or none at all) delivers nothing and reads no file.
+                    if (string.IsNullOrWhiteSpace(delivery.MergeType) || delivery.MergeType.Equals("None", StringComparison.OrdinalIgnoreCase)) continue;
+                    // A path that names a token is resolved at deploy time.
+                    if (delivery.ContentFile?.Contains("{{") == true) continue;
+
+                    var location = $"Template '{template.Name}' / Table '{table.Name}'";
                     var path = DataDeliveryProcessor.ResolveContentFilePath(root, delivery.ContentFile);
-                    if (path == null || !file.Exists(path)) continue;
+                    if (path == null || !file.Exists(path))
+                    {
+                        yield return Missing(location, delivery, path);
+                        continue;
+                    }
 
                     var holds = Shape(file.ReadAllText(path));
                     var declared = string.Equals(delivery.ContentEncoding, "Xml", StringComparison.OrdinalIgnoreCase) ? "Xml" : "Json";
                     if (holds == null || string.Equals(holds, declared, StringComparison.OrdinalIgnoreCase)) continue;
 
-                    yield return new Finding(Severity.Error, Code, Category, $"Template '{template.Name}' / Table '{table.Name}'",
+                    yield return new Finding(Severity.Error, Code, Category, location,
                         $"ContentEncoding is {declared} but '{delivery.ContentFile}' holds {holds.ToUpperInvariant()}. The deploy refuses " +
                         "the content when it reaches this table, after the tables before it have delivered. Set ContentEncoding to " +
                         $"{holds}, or extract the data again in {declared}.");
                 }
         }
+    }
+
+    private static Finding Missing(string location, DataDelivery delivery, string path)
+    {
+        var gated = !string.IsNullOrWhiteSpace(delivery.ShouldApplyExpression);
+        var what = path == null
+            ? $"ContentFile '{delivery.ContentFile ?? ""}' does not name a file inside the template folder."
+            : $"ContentFile '{delivery.ContentFile}' was not found at '{path}'.";
+        var when = gated ? "When its ShouldApplyExpression is true, the deploy" : "The deploy";
+        return new Finding(gated ? Severity.Warning : Severity.Error, MissingFileCode, Category, location,
+            $"{what} {when} stops the data delivery here, after the template's tables have deployed. ContentFile is " +
+            "relative to the folder that holds Template.json.");
     }
 
     // What the content starts with: a JSON array or object, or XML rows. Empty content is either.

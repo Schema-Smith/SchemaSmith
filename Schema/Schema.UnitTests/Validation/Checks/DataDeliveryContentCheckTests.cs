@@ -32,12 +32,13 @@ public class DataDeliveryContentCheckTests
     [TearDown]
     public void TearDown() => FactoryContainer.Clear();
 
-    private List<Finding> Check(string declaredEncoding, string content)
+    private List<Finding> Check(string declaredEncoding, string content, string contentFile = "TableContents/dbo.MediaType.tabledata",
+        string mergeType = "Insert/Update", string shouldApply = null)
     {
         _mockFile.Exists(ContentPath).Returns(content != null);
         _mockFile.ReadAllText(ContentPath).Returns(content);
         var table = new Table { Name = "MediaType" };
-        table.DataDelivery.Add(new DataDelivery { ContentFile = "TableContents/dbo.MediaType.tabledata", ContentEncoding = declaredEncoding });
+        table.DataDelivery.Add(new DataDelivery { ContentFile = contentFile, ContentEncoding = declaredEncoding, MergeType = mergeType, ShouldApplyExpression = shouldApply });
         var template = new Template { Name = "Main", FilePath = Path.Join(TemplateRoot, "Template.json") };
         template.Tables.Add(table);
         var ctx = new ValidationContext(new Product { Name = "Acme", Platform = Platform.SqlServer }, new List<Template> { template }, PackagePath);
@@ -74,9 +75,38 @@ public class DataDeliveryContentCheckTests
         });
     }
 
-    [Test]
-    public void AMissingContentFile_IsLeftToTheDelivery()
+    // The deploy reads every content file before it delivers a row, and stops the delivery at a file it cannot find or
+    // a path outside the template, after the template's tables and the templates before it have deployed.
+    [TestCase("TableContents/dbo.MediaType.tabledata", null, Severity.Error, TestName = "AContentFileThatDoesNotExist_IsAnError")]
+    [TestCase("TableContents/dbo.MediaType.tabledata", "1 = 1", Severity.Warning, TestName = "AGatedDeliverysMissingContentFile_IsAWarning_ItFailsOnlyWhenTheGateIsTrue")]
+    [TestCase("../outside.tabledata", null, Severity.Error, TestName = "AContentFileOutsideTheTemplate_IsAnError")]
+    [TestCase("", null, Severity.Error, TestName = "ADeliveryWithNoContentFile_IsAnError")]
+    public void AContentFileTheDeployCannotRead_IsReported(string contentFile, string shouldApply, Severity severity)
     {
-        Assert.That(Check("Json", null), Is.Empty);
+        var findings = Check("Json", null, contentFile, shouldApply: shouldApply);
+        Assert.That(findings, Has.Exactly(1).Items, string.Join("; ", findings.Select(f => f.Message)));
+        Assert.Multiple(() =>
+        {
+            Assert.That(findings[0].Code, Is.EqualTo("SS-DATA-002"));
+            Assert.That(findings[0].Severity, Is.EqualTo(severity));
+            Assert.That(findings[0].Location, Does.Contain("Table 'MediaType'"));
+            Assert.That(findings[0].Message, Does.Contain($"'{contentFile}'"));
+        });
+    }
+
+    [Test]
+    public void AMissingContentFile_NamesThePathItLookedFor()
+    {
+        var findings = Check("Json", null);
+        Assert.That(findings, Has.Exactly(1).Items);
+        Assert.That(findings[0].Message, Does.Contain(ContentPath));
+    }
+
+    [TestCase("{{DataFolder}}/dbo.MediaType.tabledata", "Insert/Update", TestName = "AContentFileNamedByAToken_IsResolvedAtDeploy")]
+    [TestCase("TableContents/dbo.MediaType.tabledata", "None", TestName = "ADeliveryWithMergeTypeNone_ReadsNoFile")]
+    [TestCase("", null, TestName = "ADeliveryWithNoMergeType_ReadsNoFile")]
+    public void AContentFileTheDeployNeverReads_IsNotReported(string contentFile, string mergeType)
+    {
+        Assert.That(Check("Json", null, contentFile, mergeType), Is.Empty);
     }
 }
