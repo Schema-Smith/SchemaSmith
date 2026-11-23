@@ -301,6 +301,17 @@ BEGIN
         WHERE t."Schema" = c.table_schema
           AND t."Name" = c.table_name;
 
+    -- Storage DEFAULT is the column type's own strategy, which the catalog reads back by name: compared as written it
+    -- never matched, and SET STORAGE DEFAULT is 16+. The declared type's strategy, or the live column's type's.
+    UPDATE temp_columns tc
+       SET "Storage" = CASE ty.typstorage WHEN 'p' THEN 'PLAIN' WHEN 'm' THEN 'MAIN' WHEN 'e' THEN 'EXTERNAL' ELSE 'EXTENDED' END
+      FROM pg_type ty
+     WHERE UPPER(COALESCE(tc."Storage", '')) = 'DEFAULT'
+       AND ty.oid = COALESCE(to_regtype(tc."DataType"),
+                             (SELECT a.atttypid FROM pg_attribute a
+                               WHERE a.attrelid = to_regclass(QUOTE_IDENT(tc."TableSchema") || '.' || QUOTE_IDENT(tc."TableName"))
+                                 AND a.attname = tc."Name" AND NOT a.attisdropped));
+
     -- A package from an earlier release can spell a column's type or collation the way extraction used to: an
     -- extension type without its modifier (public.geometry), an array of a public type unqualified (e[]), a collation
     -- by its bare name. Each names what the live column already has, so it takes the live spelling instead of reading
