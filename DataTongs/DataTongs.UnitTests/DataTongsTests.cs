@@ -1558,6 +1558,71 @@ public class DataTongsTests
         }
     }
 
+    // The line named the table as configured, delimiters included, where every other skip line names it schema.table.
+    [Test]
+    public void CastData_EmptyDataResult_NamesTheTableAsTheOtherSkipLinesDo()
+    {
+        var progressLog = Substitute.For<ILog>();
+        var connectionFactory = Substitute.For<IDbConnectionFactory>();
+        var connection = Substitute.For<IDbConnection>();
+        var command = Substitute.For<IDbCommand>();
+        var dirWrapper = Substitute.For<IDirectory>();
+        var fileWrapper = Substitute.For<IFile>();
+
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
+        {
+            ["Source:Server"] = "localhost",
+            ["Source:Database"] = "testdb",
+            ["Source:User"] = "user",
+            ["Source:Password"] = "pass",
+            ["ShouldCast:OutputContentFiles"] = "true",
+            ["ShouldCast:OutputScripts"] = "false",
+            ["ContentPath"] = "./content",
+            ["Tables:0:Name"] = "[Users]",
+            ["Tables:0:KeyColumns"] = "[Id]"
+        }).Build();
+
+        connectionFactory.GetDbConnection(Arg.Any<string>()).Returns(connection);
+        connection.CreateCommand().Returns(command);
+
+        var callCount = 0;
+        command.ExecuteScalar().Returns(_ =>
+        {
+            // The source-version probe (encoding choice) is answered by text so it does not shift the sequence.
+            if (command.CommandText?.Contains("CONVERT(varchar(50), SERVERPROPERTY") == true) return "16.0.1000.6";
+            if (command.CommandText?.Contains("FROM sys.databases WHERE name = N'") == true) return 160;
+            callCount++;
+            return callCount switch
+            {
+                1 => (object)true, // TableExists
+                2 => "[Id],[Name]", // GetSelectColumns
+                3 => (object)null, // GetTableDataJson — no rows
+                _ => null
+            };
+        });
+
+        lock (FactoryContainer.SharedLockObject)
+        {
+            FactoryContainer.Register<IConfigurationRoot>(config);
+            FactoryContainer.Register<IDbConnectionFactory>(connectionFactory);
+            FactoryContainer.Register(dirWrapper);
+            FactoryContainer.Register(fileWrapper);
+            LogFactory.Register("ProgressLog", progressLog);
+
+            var dt = new global::DataTongs.DataTongs(Platform.SqlServer);
+            dt.CastData();
+
+            // Written delimited and unqualified, the name reads schema.table, as on every engine and every skip line.
+            progressLog.Received().Info(Arg.Is<string>(s => s.Contains("No rows found for dbo.Users. Skipping merge script.")));
+            fileWrapper.Received().WriteAllText(
+                Arg.Is<string>(s => s.Contains("dbo.Users.tabledata")),
+                Arg.Is<string>(s => s == "[]"));
+
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+        }
+    }
+
     #endregion
 
     #region CastData — Error Handling

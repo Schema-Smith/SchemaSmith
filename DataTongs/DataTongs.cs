@@ -441,7 +441,7 @@ public class DataTongs
 
         if (string.IsNullOrEmpty(tableData) || tableData == "null" || tableData == "[]" || tableData == "<rows></rows>" || tableData == "<rows/>")
         {
-            _progressLog.Info($"    No rows found for {table.TableName}. Skipping merge script.");
+            _progressLog.Info($"    No rows found for {displayName}. Skipping merge script.");
 
             if (run.OutputContents)
             {
