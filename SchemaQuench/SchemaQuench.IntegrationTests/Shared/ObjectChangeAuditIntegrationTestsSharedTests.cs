@@ -308,7 +308,7 @@ public abstract class ObjectChangeAuditIntegrationTestsSharedTests : BaseTableQu
                 { "Name": "`Id`", "DataType": "INT", "Nullable": false },
                 { "Name": "`ParentId`", "DataType": "INT", "Nullable": false },
                 { "Name": "`Name`", "DataType": "VARCHAR(100)", "Nullable": true },
-                { "Name": "`Calc`", "DataType": "INT", "GeneratedExpression": "`Id` + `ParentId`" }
+                { "Name": "`Calc`", "DataType": "INT", "GenerationExpression": "`Id` + `ParentId`", "Generated": "VIRTUAL" }
             ],
             "Indexes": [ { "Name": "`PK_AuditChild`", "PrimaryKey": true, "IndexColumns": "`Id`" } ]
         }

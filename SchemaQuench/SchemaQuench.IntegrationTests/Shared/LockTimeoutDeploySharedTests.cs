@@ -152,6 +152,9 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
     [Test]
     public void ADeliveryHeldUpByARowLock_IsReportedAsALockTimeoutNamingTheSetting()
     {
+        // Below 8.0 MySQL has no JSON_TABLE, so the deploy downgrades the delivery and there is nothing for the lock to hold up.
+        if (Platform == Platform.MySQL && Scalar("SELECT VERSION()")?.ToString() is { } version && version.StartsWith("5."))
+            Assert.Ignore("Data delivery requires MySQL 8.0 (JSON_TABLE); this target downgrades it, so no delivery waits on the lock.");
         var table = DropTable.Replace("DROP TABLE IF EXISTS ", "");
         Exec($"INSERT INTO {table} (id, a) VALUES (1, 1)");
         var json = TableJson(SmallType).TrimEnd();
