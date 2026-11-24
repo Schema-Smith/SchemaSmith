@@ -180,7 +180,7 @@ jobs:
 
       - name: Keep the deployment summary
         if: always() && steps.deploy.outputs.summary-json-path != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: deployment-summary
           path: |
