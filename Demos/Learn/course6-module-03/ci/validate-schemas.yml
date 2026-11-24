@@ -46,7 +46,7 @@ jobs:
             schema: mysql/Package/.json-schemas/tables.mysql.schema
             files: mysql/Package/Templates/**/Tables/**/*.json
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Validate ${{ matrix.name }}
         uses: GrantBirki/json-yaml-validate@v3.3.0
         with:

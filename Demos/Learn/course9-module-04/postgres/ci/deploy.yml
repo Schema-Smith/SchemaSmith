@@ -30,7 +30,7 @@ jobs:
       SmithySettings_Target__User: ${{ secrets.CATALOG_DB_USER }}
       SmithySettings_Target__Password: ${{ secrets.CATALOG_DB_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install SchemaSmith
         run: curl -fsSL https://schemasmith.com/dl/install.sh | sh
@@ -61,7 +61,7 @@ jobs:
       SmithySettings_Target__User: ${{ secrets.CATALOG_DB_USER }}
       SmithySettings_Target__Password: ${{ secrets.CATALOG_DB_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install SchemaSmith
         run: curl -fsSL https://schemasmith.com/dl/install.sh | sh
