@@ -44,7 +44,7 @@ jobs:
 
       - name: Upload WhatIf logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: whatif-logs-postgres
           path: postgres/logs/
@@ -75,7 +75,7 @@ jobs:
 
       - name: Upload deploy logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: deploy-logs-postgres
           path: postgres/logs/
