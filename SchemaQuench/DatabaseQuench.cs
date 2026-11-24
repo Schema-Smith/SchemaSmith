@@ -3000,7 +3000,7 @@ SET NOCOUNT ON
         if (open) RollBackOpenTransaction(destCmd);
         SafeProgressLog($"    Rolled back {script.LogPath} and the objects dropped for it: {policy} could not be put back, so it stays as it was");
         script.HasBeenQuenched = false;
-        script.Error = new Exception($"{script.LogPath} was rolled back so that {policy} keeps protecting its table: {failure.Message}", failure);
+        script.Error = new Exception($"{GetPackageScriptPath(script.LogPath)} was rolled back so that {policy} keeps protecting its table: {failure.Message}", failure);
     }
 
     private static void RollBackOpenTransaction(IDbCommand destCmd)
