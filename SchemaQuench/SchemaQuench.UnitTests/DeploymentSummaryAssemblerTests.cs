@@ -199,6 +199,26 @@ public class DeploymentSummaryAssemblerTests
         Assert.That(summary.ObjectChanges.Details.Select(d => d.Action), Does.Not.Contain("dropSuppressed"));
     }
 
+    // A table whose engine and collation both change is one table modified, though each option writes its own row; the
+    // same name on another target is another table.
+    [TestCase("modified")]
+    [TestCase("wouldModify")]
+    public void Assemble_ObjectChanges_CountEachObjectOnce_PerTarget(string action)
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("table", "orders", action, detail: "ENGINE: InnoDB -> MyISAM", target: new ChangeTarget("srv", "db1", null));
+        cap.Record("table", "orders", action, detail: "COLLATE: utf8mb4_unicode_ci -> utf8mb4_bin", target: new ChangeTarget("srv", "db1", null));
+        cap.Record("table", "orders", action, target: new ChangeTarget("srv", "db2", null));
+        cap.Record("column", "orders.total", action, target: new ChangeTarget("srv", "db1", null));
+        cap.MarkInstrumented();
+
+        var oc = AssembleWith(changeAudit: cap, protectedModeEnabled: false).ObjectChanges;
+
+        Assert.That(oc.Modified.Tables, Is.EqualTo(2), "orders on db1 once, orders on db2 once");
+        Assert.That(oc.Modified.Columns, Is.EqualTo(1));
+        Assert.That(oc.Details, Has.Count.EqualTo(4), "the detail keeps every row, so each option change stays visible");
+    }
+
     [Test]
     public void Assemble_ObjectChanges_WhatIfWouldActions_MapIntoCreatedModifiedDroppedBuckets()
     {

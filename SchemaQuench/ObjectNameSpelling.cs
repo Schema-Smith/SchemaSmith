@@ -65,8 +65,29 @@ internal static class ObjectNameSpelling
             : IsRename(r) ? r with { ObjectName = Renamed(platform, r.ObjectType, r.ObjectName, tables, comparer), Detail = Renamed(platform, r.ObjectType, r.Detail, tables, comparer) }
             : r with { ObjectName = Renamed(platform, r.ObjectType, r.ObjectName, tables, comparer) }).ToList();
 
-        var others = RenameMap(platform, rows.Where(r => IsRename(r) && r.ObjectType != "table"));
-        return rows.Select(r => IsPreviewChange(r) && !IsRename(r) ? r with { ObjectName = Renamed(platform, r.ObjectType, r.ObjectName, others, comparer) } : r).ToList();
+        // Below the table a name has no children, so a rename names one object: the same kind, exactly. An index can share
+        // its column's name, and the column's own unnamed default and check carry its name with a suffix.
+        var others = rows.Where(r => IsRename(r) && r.ObjectType != "table").ToList();
+        return rows.Select(r =>
+        {
+            if (!IsPreviewChange(r) || IsRename(r)) return r;
+            var applicable = RenameMap(platform, others.Where(o => SameKind(o.ObjectType, r)))
+                .Where(m => m.Old.Count == PartCount(platform, r.ObjectName)).ToList();
+            return applicable.Count == 0 ? r : r with { ObjectName = Renamed(platform, r.ObjectType, r.ObjectName, applicable, comparer) };
+        }).ToList();
+    }
+
+    private static readonly HashSet<string> IndexKinds = new(StringComparer.Ordinal) { "index", "constraint", "xmlIndex", "fullTextIndex" };
+
+    private static bool SameKind(string renamedType, ChangeAuditRow row) =>
+        renamedType == row.ObjectType
+        || (renamedType == "column" && Suffixes.Any(s => row.ObjectName.EndsWith(s, StringComparison.Ordinal)))
+        || (renamedType != "column" && IndexKinds.Contains(renamedType) && IndexKinds.Contains(row.ObjectType ?? ""));
+
+    private static int PartCount(Platform platform, string objectName)
+    {
+        var suffix = Suffixes.FirstOrDefault(s => objectName.EndsWith(s, StringComparison.Ordinal)) ?? "";
+        return Identifier.SplitQualifiedParts(objectName[..^suffix.Length], platform).Count;
     }
 
     private static bool IsRename(ChangeAuditRow r) => r.Action == "wouldRename" && !string.IsNullOrEmpty(r.Detail) && !string.IsNullOrEmpty(r.ObjectName);

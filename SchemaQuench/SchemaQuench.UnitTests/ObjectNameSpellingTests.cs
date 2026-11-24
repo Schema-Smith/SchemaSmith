@@ -98,6 +98,26 @@ public class ObjectNameSpellingTests
         }), "an old-name row is respelled, a similar name is not, and a real deploy's row is left alone");
     }
 
+    // An index is often named after its column: renaming one must not respell the other.
+    [Test]
+    public void APreview_RespellsOnlyTheKindOfObjectThatWasRenamed()
+    {
+        var rows = new List<ChangeAuditRow>
+        {
+            new("index", "orders.ix_total", "wouldRename", Detail: "orders.total"),
+            new("column", "orders.code", "wouldRename", Detail: "orders.label"),
+            new("column", "orders.total", "wouldModify"),
+            new("index", "orders.total", "wouldModify"),
+            new("index", "orders.label", "wouldDrop"),
+            new("column", "orders.label", "wouldModify"),
+            new("constraint", "orders.label (check)", "wouldModify"),
+        };
+        Assert.That(ObjectNameSpelling.WithPreviewRenames(Platform.MySQL, rows).Skip(2).Select(r => r.ObjectName), Is.EqualTo(new[]
+        {
+            "orders.total", "orders.ix_total", "orders.label", "orders.code", "orders.code (check)",
+        }), "a column keeps its name through an index rename, and an index keeps its name through a column rename");
+    }
+
     [Test]
     public void APreview_OnPostgreSql_MatchesARenamedNameExactly()
     {

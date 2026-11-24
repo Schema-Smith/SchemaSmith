@@ -237,8 +237,10 @@ public static class DeploymentSummaryAssembler
         // WhatIf preview actions (#363) map into the same buckets as their executed counterparts:
         // wouldCreate -> created, wouldModify -> modified, wouldDrop -> dropped. The run's mode field
         // tells a reader whether these are previews or executed changes.
+        // Objects, not rows: a table can carry one row per option that changed.
         int Count2(string type, string executed, string previewed) =>
-            rows.Count(r => r.ObjectType == type && (r.Action == executed || r.Action == previewed));
+            rows.Where(r => r.ObjectType == type && (r.Action == executed || r.Action == previewed))
+                .Select(r => (r.Target, r.ObjectName)).Distinct().Count();
 
         var created = new CreatedCounts(
             Tables: Count2("table", "created", "wouldCreate"),
