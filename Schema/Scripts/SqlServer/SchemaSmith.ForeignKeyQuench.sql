@@ -47,6 +47,12 @@ BEGIN TRY
                                                FROM sys.foreign_keys sf
                                                WHERE sf.[parent_object_id] = OBJECT_ID(f.[Schema] + '.' + f.[TableName])
                                                  AND sf.[name] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]))
+                              -- Under WhatIf a changed key was not really dropped, but the real run adds it back. The drop passes
+                              -- spell the name more than one way, so the brackets are not compared.
+                              OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                           WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'foreignKey'
+                                                             AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
+                                                               = REPLACE(REPLACE(f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF CHARINDEX('@v_ss_m', @v_SQL) > 0 SET @v_SQL = 'DECLARE @v_ss_m NVARCHAR(2048);' + CHAR(13) + CHAR(10) + @v_SQL
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
@@ -61,6 +67,10 @@ BEGIN TRY
                             FROM sys.foreign_keys sf
                             WHERE sf.[parent_object_id] = OBJECT_ID(f.[Schema] + '.' + f.[TableName])
                               AND sf.[name] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]))
+           OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                       WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'foreignKey'
+                         AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
+                           = REPLACE(REPLACE(f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT)
 
   -- The inbound keys a table rebuild set aside (RebuildTable). A key back on its table -- declared and added above, or
   -- re-created by hand -- is done with; one whose table is gone cannot come back. Every other one is added again as it

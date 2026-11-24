@@ -1,0 +1,356 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Linq;
+using Schema.DataAccess;
+using Schema.Domain;
+
+namespace SchemaQuench.IntegrationTests.SqlServer;
+
+// --WhatIf and --Drift count the 'would' rows the table passes write. Each test here makes a change the real deploy
+// applies, previews it, and asserts the preview counted it. Each also runs the real deploy afterwards and checks the
+// catalog moved, so a green result cannot come from a change that was never a change.
+[Category("SqlServer")]
+public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
+{
+    private const string Product = "WhatIfPreviewCompleteness Tests";
+    private static readonly string[] CountedActions = ["wouldCreate", "wouldModify", "wouldRename", "wouldRebuild", "wouldChange", "wouldDrop"];
+
+    // G1a
+    [Test]
+    public void ANewComputedColumnOnAnExistingTable_IsListedByThePreview()
+    {
+        const string t = "WPC_G1a";
+        Scenario([t], Table(t, Cols("[A]", "[B]")), Table(t, Cols("[A]", "[B]") + Computed("[Calc]", "[A]+[B]", false)),
+            ["column"], "[Calc]", $"SELECT CASE WHEN COL_LENGTH('dbo.{t}', 'Calc') IS NULL THEN 'absent' ELSE 'present' END",
+            requiredActions: ["wouldCreate"], deployedActions: ["created"]);
+    }
+
+    // G1b
+    [TestCase("[A]+[B]", false, "[A]*[B]", false, TestName = "AComputedColumnExpressionChange_IsListedByThePreview")]
+    [TestCase("[A]+[B]", false, "[A]+[B]", true, TestName = "AComputedColumnPersistedToggle_IsListedByThePreview")]
+    [TestCase(null, false, "[A]+[B]", false, TestName = "APhysicalColumnBecomingComputed_IsListedByThePreview")]
+    public void AComputedColumnRedefinition_IsListedByThePreview(string beforeExpr, bool beforePersisted, string afterExpr, bool afterPersisted)
+    {
+        const string t = "WPC_G1b";
+        var before = beforeExpr == null ? Cols("[A]", "[B]", "[Calc]") : Cols("[A]", "[B]") + Computed("[Calc]", beforeExpr, beforePersisted);
+        Scenario([t], Table(t, before), Table(t, Cols("[A]", "[B]") + Computed("[Calc]", afterExpr, afterPersisted)),
+            ["column"], "[Calc]",
+            $"SELECT ISNULL(cc.[definition], 'physical') + '|' + CAST(ISNULL(cc.is_persisted, 0) AS VARCHAR(1)) FROM sys.columns c LEFT JOIN sys.computed_columns cc ON cc.[object_id] = c.[object_id] AND cc.column_id = c.column_id WHERE c.[object_id] = OBJECT_ID('dbo.{t}') AND c.[name] = 'Calc'",
+            requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"]);
+    }
+
+    // G2
+    [Test]
+    public void AnIdentityRemoval_IsListedByThePreview()
+    {
+        const string t = "WPC_G2";
+        string Json(string seqType) => Table(t, Cols("[A]") + $$""", { "Name": "[Seq]", "DataType": "{{seqType}}", "Nullable": false }""");
+        Scenario([t], Json("INT IDENTITY(1,1)"), Json("INT"),
+            ["column"], "[Seq]", $"SELECT CAST(COLUMNPROPERTY(OBJECT_ID('dbo.{t}'), 'Seq', 'IsIdentity') AS VARCHAR(5))",
+            requiredActions: ["wouldModify"], deployedActions: ["modified"]);
+    }
+
+    // G3
+    [Test]
+    public void ADefaultExpressionChange_IsListedByThePreview()
+    {
+        const string t = "WPC_G3";
+        string Json(string dflt) => Table(t, Cols("[A]") + $$""", { "Name": "[Status]", "DataType": "INT", "Nullable": false, "Default": "{{dflt}}" }""");
+        Scenario([t], Json("0"), Json("1"),
+            ["constraint", "column"], "[Status]",
+            $"SELECT ISNULL((SELECT dc.[definition] FROM sys.default_constraints dc WHERE dc.parent_object_id = OBJECT_ID('dbo.{t}') AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = 'Status'), 'none')",
+            requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"]);
+    }
+
+    // G4
+    [Test]
+    public void AStatisticWhoseColumnsChange_IsListedByThePreview()
+    {
+        const string t = "WPC_G4";
+        string Json(string columns) => Table(t, Cols("[A]", "[B]"), $$""", "Statistics": [ { "Name": "[ST_WPC_G4]", "Columns": "{{columns}}" } ]""");
+        Scenario([t], Json("[A]"), Json("[A],[B]"), ["statistic"], "ST_WPC_G4", StatColumnsProbe(t, "ST_WPC_G4"),
+            requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"]);
+    }
+
+    // G5
+    [Test]
+    public void AStatisticRemovedFromTheProduct_IsListedByThePreview()
+    {
+        const string t = "WPC_G5";
+        Scenario([t], Table(t, Cols("[A]"), """, "Statistics": [ { "Name": "[ST_WPC_G5]", "Columns": "[A]" } ]"""), Table(t, Cols("[A]")),
+            ["statistic"], "ST_WPC_G5", StatColumnsProbe(t, "ST_WPC_G5"), requiredActions: ["wouldDrop"], deployedActions: ["dropped"]);
+    }
+
+    // G6
+    [TestCase("[Title],[Body]", TestName = "AFullTextIndexColumnChange_IsListedByThePreview")]
+    [TestCase(null, TestName = "AFullTextIndexRemovedFromTheProduct_IsListedByThePreview")]
+    public void AFullTextIndexChange_IsListedByThePreview(string changedColumns)
+    {
+        const string t = "WPC_G6";
+        const string catalog = "WPC_FTCatalog";
+        using (var probe = Open())
+        {
+            probe.CommandText = "SELECT CAST(FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') AS INT)";
+            if (Convert.ToInt32(probe.ExecuteScalar()) != 1) Assert.Ignore("Full-text search is not installed on this SQL Server.");
+        }
+        string Json(string columns) => Table(t, Cols("[A]") + """, { "Name": "[Title]", "DataType": "VARCHAR(200)", "Nullable": true }, { "Name": "[Body]", "DataType": "VARCHAR(200)", "Nullable": true }""",
+            ", \"Indexes\": [ { \"Name\": \"[UDX_WPC_G6]\", \"IndexColumns\": \"[Id]\", \"Unique\": true } ]" +
+            (columns == null ? "" : $$""", "FullTextIndex": { "FullTextCatalog": "[{{catalog}}]", "KeyIndex": "[UDX_WPC_G6]", "Columns": "{{columns}}", "ChangeTracking": "OFF" }"""));
+        Scenario([t], Json("[Title]"), Json(changedColumns), ["fullTextIndex"], t,
+            $"SELECT ISNULL((SELECT STRING_AGG(COL_NAME(ic.[object_id], ic.column_id), ',') WITHIN GROUP (ORDER BY COL_NAME(ic.[object_id], ic.column_id)) FROM sys.fulltext_index_columns ic WHERE ic.[object_id] = OBJECT_ID('dbo.{t}')), 'none')",
+            setup: cmd => Exec(cmd, $"IF NOT EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE [name] = '{catalog}') CREATE FULLTEXT CATALOG [{catalog}]"),
+            cleanup: cmd => Exec(cmd, $"IF EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE [name] = '{catalog}') DROP FULLTEXT CATALOG [{catalog}]"),
+            requiredActions: changedColumns == null ? ["wouldDrop"] : ["wouldDrop", "wouldCreate"],
+            deployedActions: changedColumns == null ? ["dropped"] : ["dropped", "created"]);
+    }
+
+    // G7
+    [Test]
+    public void AnIndexRename_IsListedByThePreview()
+    {
+        const string t = "WPC_G7";
+        string Json(string name) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[{{name}}]", "IndexColumns": "[B]" } ]""");
+        Scenario([t], Json("IX_WPC_G7_Old"), Json("IX_WPC_G7_New"), ["index"], "IX_WPC_G7", IndexNamesProbe(t),
+            requiredActions: ["wouldRename"], deployedActions: ["renamed"]);
+    }
+
+    // G8
+    [Test]
+    public void AnIndexFillFactorChange_IsListedByThePreview()
+    {
+        const string t = "WPC_G8";
+        string Json(int fill) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[IX_WPC_G8]", "IndexColumns": "[B]", "FillFactor": {{fill}}, "UpdateFillFactor": true } ]""");
+        Scenario([t], Json(90), Json(80), ["index"], "IX_WPC_G8",
+            $"SELECT CAST(fill_factor AS VARCHAR(5)) FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = 'IX_WPC_G8'",
+            requiredActions: ["wouldModify"], deployedActions: ["modified"]);
+    }
+
+    // G9
+    [Test]
+    public void AnIndexXmlCompressionChange_IsListedByThePreview()
+    {
+        const string t = "WPC_G9";
+        using (var probe = Open())
+        {
+            probe.CommandText = "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'";
+            if (Convert.ToInt32(probe.ExecuteScalar()) == 0) Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
+        }
+        string Json(bool on) => Table(t, Cols("[A]", "[B]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
+            $$""", "Indexes": [ { "Name": "[IX_WPC_G9]", "IndexColumns": "[B]", "XmlCompression": {{(on ? "true" : "false")}} } ]""");
+        Scenario([t], Json(false), Json(true), ["index"], "IX_WPC_G9",
+            $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions p JOIN sys.indexes i ON i.[object_id] = p.[object_id] AND i.index_id = p.index_id WHERE i.[object_id] = OBJECT_ID(''dbo.{t}'') AND i.[name] = ''IX_WPC_G9''')",
+            requiredActions: ["wouldModify"], deployedActions: ["modified"]);
+    }
+
+    // G10
+    [Test]
+    public void AClusteredIndexDisplacedByTheDeclaredOne_IsListedByThePreview()
+    {
+        const string t = "WPC_G10";
+        var baseline = Table(t, Cols("[A]", "[B]"));
+        var changed = Table(t, Cols("[A]", "[B]"), """, "Indexes": [ { "Name": "[CIX_WPC_G10_Declared]", "IndexColumns": "[A]", "Clustered": true } ]""");
+        Scenario([t], baseline, changed, ["index", "constraint"], "CIX_WPC_G10_Rogue",
+            $"SELECT ISNULL((SELECT [name] FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [type] = 1), 'heap')",
+            afterBaseline: cmd => Exec(cmd, $"CREATE CLUSTERED INDEX [CIX_WPC_G10_Rogue] ON dbo.{t} ([B])"),
+            requiredActions: ["wouldDrop"], deployedActions: ["dropped"]);
+    }
+
+    // G11
+    [Test]
+    public void ANewColumnOnASystemVersionedTable_IsListedByThePreview()
+    {
+        const string t = "WPC_G11";
+        string Json(string extra) => Table(t, Cols("[A]") + extra,
+            $$""", "IsTemporal": true, "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]""");
+        Scenario([t], Json(""), Json(""", { "Name": "[Extra]", "DataType": "INT", "Nullable": true }"""),
+            ["column"], "[Extra]", $"SELECT CASE WHEN COL_LENGTH('dbo.{t}', 'Extra') IS NULL THEN 'absent' ELSE 'present' END",
+            requiredActions: ["wouldCreate"], deployedActions: ["created"]);
+    }
+
+    // G12
+    [Test]
+    public void ALedgerViewRename_IsListedByThePreview()
+    {
+        const string t = "WPC_G12";
+        using (var probe = Open())
+        {
+            probe.CommandText = "SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))";
+            if (Convert.ToInt32(probe.ExecuteScalar()) < 16) Assert.Ignore("Ledger tables need SQL Server 2022 (major 16).");
+        }
+        var suffix = DateTime.UtcNow.ToString("HHmmssfff");
+        string Json(string view) => Table(t, Cols("[A]"),
+            $$""", "Ledger": "Updatable", "LedgerView": { "Name": "[{{view}}]" }, "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]""");
+        Scenario([t], Json($"WPC_G12_ViewA_{suffix}"), Json($"WPC_G12_ViewB_{suffix}"), ["view", "table"], "WPC_G12_View",
+            $"EXEC('SELECT OBJECT_NAME(ledger_view_id) FROM sys.tables WHERE [object_id] = OBJECT_ID(''dbo.{t}'')')", tableFragment: "",
+            requiredActions: ["wouldModify"], deployedActions: ["modified"]);
+    }
+
+    // D1
+    [Test]
+    public void AChangedCheckExpression_IsPreviewedAsADropAndACreate()
+    {
+        const string t = "WPC_D1";
+        string Json(string expr) => Table(t, Cols("[Qty]"), $$""", "CheckConstraints": [ { "Name": "[CK_WPC_D1]", "Expression": "{{expr}}" } ]""");
+        Scenario([t], Json("[Qty] <= 10"), Json("[Qty] <= 20"), ["constraint"], "CK_WPC_D1",
+            $"SELECT [definition] FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID('dbo.{t}') AND [name] = 'CK_WPC_D1'",
+            requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"]);
+    }
+
+    // D2
+    [Test]
+    public void AChangedForeignKey_IsPreviewedAsADropAndACreate()
+    {
+        const string child = "WPC_D2_Child";
+        const string parent = "WPC_D2_Parent";
+        var parentJson = Table(parent, "", $$""", "Indexes": [ { "Name": "[PK_{{parent}}]", "PrimaryKey": true, "IndexColumns": "[Id]" } ]""");
+        string Json(string action) => "[" + Strip(parentJson) + "," + Strip(Table(child, Cols("[ParentId]"),
+            $$""", "ForeignKeys": [ { "Name": "[FK_WPC_D2]", "Columns": "[ParentId]", "RelatedTable": "[{{parent}}]", "RelatedTableSchema": "[dbo]", "RelatedColumns": "[Id]", "DeleteAction": "{{action}}" } ]""")) + "]";
+        Scenario([child, parent], Json("NO ACTION"), Json("CASCADE"), ["foreignKey"], "FK_WPC_D2",
+            "SELECT delete_referential_action_desc FROM sys.foreign_keys WHERE [name] = 'FK_WPC_D2'",
+            requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], tableFragment: child);
+    }
+
+    private void Scenario(string[] tables, string baseline, string changed, string[] types, string nameFragment, string probeSql,
+        string[] requiredActions = null, Action<IDbCommand> setup = null, Action<IDbCommand> afterBaseline = null,
+        Action<IDbCommand> cleanup = null, string tableFragment = null, string[] deployedActions = null)
+    {
+        tableFragment ??= tables[0];
+        using var cmd = Open();
+        foreach (var t in tables) DropTable(cmd, t);
+        try
+        {
+            setup?.Invoke(cmd);
+            RunTableQuenchProc(cmd, baseline, productName: Product);
+            afterBaseline?.Invoke(cmd);
+            var before = Probe(cmd, probeSql);
+
+            ClearAudit(cmd);
+            RunTableQuenchProc(cmd, changed, whatIf: true, productName: Product);
+            var preview = ReadAudit(cmd);
+            var afterPreview = Probe(cmd, probeSql);
+
+            ClearAudit(cmd);
+            RunTableQuenchProc(cmd, changed, productName: Product);
+            var deployed = ReadAudit(cmd);
+            var afterDeploy = Probe(cmd, probeSql);
+
+            var report = $"{Environment.NewLine}  preview rows: {Describe(preview)}{Environment.NewLine}  deploy rows: {Describe(deployed)}" +
+                         $"{Environment.NewLine}  catalog before / after preview / after deploy: {before} / {afterPreview} / {afterDeploy}";
+            TestContext.Out.WriteLine(report);
+            bool Names(AuditRow r) => types.Contains(r.Type) && r.Name.Contains(tableFragment) && r.Name.Contains(nameFragment);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(afterDeploy, Is.Not.EqualTo(before), "the real deploy must change the database, or this test proves nothing." + report);
+                Assert.That(afterPreview, Is.EqualTo(before), "the preview must not apply the change." + report);
+                if (requiredActions == null)
+                    Assert.That(preview.Any(r => Names(r) && CountedActions.Contains(r.Action)),
+                        $"expected a counted {string.Join("/", types)} row naming {nameFragment}." + report);
+                else
+                    foreach (var action in requiredActions)
+                        Assert.That(preview.Any(r => Names(r) && r.Action == action),
+                            $"expected a {string.Join("/", types)} {action} row naming {nameFragment}." + report);
+                // The real run's summary lists the change too, from the same statement the preview read.
+                foreach (var action in deployedActions ?? [])
+                    Assert.That(deployed.Any(r => Names(r) && r.Action == action),
+                        $"expected the deploy to record a {string.Join("/", types)} {action} row naming {nameFragment}." + report);
+            });
+        }
+        finally
+        {
+            foreach (var t in tables) DropTable(cmd, t);
+            cleanup?.Invoke(cmd);
+        }
+    }
+
+    private static string Cols(params string[] names) =>
+        string.Concat(names.Select(n => $$""", { "Name": "{{n}}", "DataType": "INT", "Nullable": true }"""));
+
+    private static string Computed(string name, string expression, bool persisted) =>
+        $$""", { "Name": "{{name}}", "DataType": "INT", "ComputedExpression": "{{expression}}", "Persisted": {{(persisted ? "true" : "false")}} }""";
+
+    // Every table gets an Id column first; extra columns arrive with their leading comma.
+    private static string Table(string name, string extraColumns, string extraProperties = "") => $$"""
+        [{ "Schema": "[dbo]", "Name": "[{{name}}]", "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }{{extraColumns}} ]{{extraProperties}} }]
+        """;
+
+    private static string Strip(string tableArray) => tableArray.Trim().TrimStart('[').TrimEnd(']');
+
+    private static string StatColumnsProbe(string table, string stat) =>
+        $"SELECT ISNULL((SELECT STRING_AGG(COL_NAME(sc.[object_id], sc.column_id), ',') WITHIN GROUP (ORDER BY sc.stats_column_id) FROM sys.stats s JOIN sys.stats_columns sc ON sc.[object_id] = s.[object_id] AND sc.stats_id = s.stats_id WHERE s.[object_id] = OBJECT_ID('dbo.{table}') AND s.[name] = '{stat}'), 'none')";
+
+    private static string IndexNamesProbe(string table) =>
+        $"SELECT ISNULL((SELECT STRING_AGG([name], ',') WITHIN GROUP (ORDER BY [name]) FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{table}') AND index_id > 0), 'none')";
+
+    private IDbCommand Open()
+    {
+        var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mainDb);
+        var cmd = new DisposingCommand(conn);
+        cmd.CommandTimeout = 300;
+        return cmd;
+    }
+
+    // Closes the connection with the command, so a helper can hand out one disposable.
+    private sealed class DisposingCommand(IDbConnection conn) : IDbCommand
+    {
+        private readonly IDbCommand _inner = conn.CreateCommand();
+        public void Dispose() { _inner.Dispose(); conn.Dispose(); }
+        public void Cancel() => _inner.Cancel();
+        public IDbDataParameter CreateParameter() => _inner.CreateParameter();
+        public int ExecuteNonQuery() => _inner.ExecuteNonQuery();
+        public IDataReader ExecuteReader() => _inner.ExecuteReader();
+        public IDataReader ExecuteReader(CommandBehavior behavior) => _inner.ExecuteReader(behavior);
+        public object ExecuteScalar() => _inner.ExecuteScalar();
+        public void Prepare() => _inner.Prepare();
+        public string CommandText { get => _inner.CommandText; set => _inner.CommandText = value; }
+        public int CommandTimeout { get => _inner.CommandTimeout; set => _inner.CommandTimeout = value; }
+        public CommandType CommandType { get => _inner.CommandType; set => _inner.CommandType = value; }
+        public IDbConnection Connection { get => _inner.Connection; set => _inner.Connection = value; }
+        public IDataParameterCollection Parameters => _inner.Parameters;
+        public IDbTransaction Transaction { get => _inner.Transaction; set => _inner.Transaction = value; }
+        public UpdateRowSource UpdatedRowSource { get => _inner.UpdatedRowSource; set => _inner.UpdatedRowSource = value; }
+    }
+
+    private static void Exec(IDbCommand cmd, string sql)
+    {
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    private static string Probe(IDbCommand cmd, string sql)
+    {
+        cmd.CommandText = sql;
+        var value = cmd.ExecuteScalar();
+        return value == null || value is DBNull ? "<null>" : value.ToString();
+    }
+
+    // A system-versioned table's history goes with it; a dropped ledger table is renamed aside by the engine.
+    private static void DropTable(IDbCommand cmd, string table) => Exec(cmd, $"""
+        DECLARE @h NVARCHAR(600) = (SELECT QUOTENAME(OBJECT_SCHEMA_NAME(history_table_id)) + '.' + QUOTENAME(OBJECT_NAME(history_table_id))
+                                      FROM sys.tables WHERE [object_id] = OBJECT_ID('dbo.{table}') AND temporal_type = 2)
+        IF @h IS NOT NULL BEGIN ALTER TABLE dbo.{table} SET (SYSTEM_VERSIONING = OFF); EXEC('DROP TABLE ' + @h) END
+        DROP TABLE IF EXISTS dbo.{table}
+        """);
+
+    private static void ClearAudit(IDbCommand cmd) => Exec(cmd, "DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID");
+
+    private static List<AuditRow> ReadAudit(IDbCommand cmd)
+    {
+        cmd.CommandText = "SELECT ObjectType, ObjectName, ActionType FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID ORDER BY Id";
+        using var reader = cmd.ExecuteReader();
+        var rows = new List<AuditRow>();
+        while (reader.Read())
+            rows.Add(new AuditRow(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+        return rows;
+    }
+
+    private static string Describe(List<AuditRow> rows) =>
+        rows.Count == 0 ? "(none)" : string.Join("; ", rows.Select(r => $"{r.Type}/{r.Action}/{r.Name}"));
+
+    private sealed record AuditRow(string Type, string Name, string Action);
+}

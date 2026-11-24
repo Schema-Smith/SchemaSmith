@@ -27,7 +27,9 @@ BEGIN
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  ' + REPLACE(REPLACE(CASE WHEN i.[IndexName] IS NULL THEN 'Abandoning' ELSE 'Resuming' END, '''', ''''''), '%', '%%') + ' the paused build of ' +
                                   REPLACE(REPLACE((p.[Schema] + '.' + p.[TableName] + '.' + QUOTENAME(p.[IndexName])) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'ALTER INDEX ' + QUOTENAME(p.[IndexName]) + ' ON ' + p.[Schema] + '.' + p.[TableName] +
-                                  CASE WHEN i.[IndexName] IS NULL THEN ' ABORT;'
+                                  CASE WHEN i.[IndexName] IS NULL THEN ' ABORT;' + CHAR(13) + CHAR(10) +
+                                            'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''index'', N''' +
+                                            REPLACE((p.[Schema] + '.' + p.[TableName] + '.' + QUOTENAME(p.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');'
                                        ELSE ' RESUME' + ISNULL(' WITH (MAX_DURATION = ' + CONVERT(VARCHAR(10), @OnlineApplyMaxDuration) + ' MINUTES)', '') + ';' + CHAR(13) + CHAR(10) +
                                             'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, ''index'', ''' +
                                             REPLACE((p.[Schema] + '.' + p.[TableName] + '.' + QUOTENAME(p.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'', ''resumable'');'
@@ -38,5 +40,5 @@ BEGIN
                                                              AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = p.[IndexName]
                            ORDER BY p.[Schema], p.[TableName], p.[IndexName]
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
 END

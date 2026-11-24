@@ -42,6 +42,10 @@ BEGIN TRY
                     WHERE c.TABLE_SCHEMA = SchemaSmith.fn_StripBracketWrapping(#Columns.[Schema]) 
                       AND c.TABLE_NAME = SchemaSmith.fn_StripBracketWrapping(#Columns.[TableName]) 
                       AND c.COLUMN_NAME = SchemaSmith.fn_StripBracketWrapping(#Columns.[ColumnName]))
+      -- Under WhatIf a redefined computed column was not really dropped, but the real run adds it back.
+      AND NOT (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                        WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'column'
+                                          AND a.ObjectName = #Columns.[Schema] + '.' + #Columns.[TableName] + '.' + #Columns.[ColumnName]))
 
   RAISERROR('Add New Computed Columns', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Adding ' + REPLACE(REPLACE(CAST(ColumnCount AS NVARCHAR(100)), '''', ''''''), '%', '%%') + ' new column(s) to ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') +
@@ -61,11 +65,12 @@ BEGIN TRY
 
   -- Object-change audit (#243 E5): one row per computed column added (the ALTER above folds a
   -- table's new computed columns into one statement, so this cannot weave into it).
-  IF @WhatIf = 0
-    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-      SELECT @@SPID, 'column', c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName], 'created'
-        FROM #Columns c WITH (NOLOCK)
-        WHERE c.NewColumn = 1 AND RTRIM(ISNULL(c.[ComputedExpression], '')) <> ''
+  INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+    SELECT @@SPID, 'column', c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName], CASE WHEN @WhatIf = 1 THEN 'wouldCreate' ELSE 'created' END
+      FROM #Columns c WITH (NOLOCK)
+      WHERE c.NewColumn = 1 AND RTRIM(ISNULL(c.[ComputedExpression], '')) <> ''
+        -- A table a preview would create is listed as the table.
+        AND OBJECT_ID(c.[Schema] + '.' + c.[TableName]) IS NOT NULL
 
   -- Before the indexes, so an index may name a period column: the pair and PERIOD FOR SYSTEM_TIME exist from here on.
   IF EXISTS (SELECT 1 FROM #Tables WITH (NOLOCK) WHERE [IsTemporal] = 1) EXEC SchemaSmith.PeriodColumnQuench @WhatIf
@@ -400,6 +405,10 @@ BEGIN TRY
                                                FROM sys.stats ss
                                                WHERE ss.[object_id] = OBJECT_ID(s.[Schema] + '.' + s.[TableName])
                                                  AND ss.[name] = SchemaSmith.fn_StripBracketWrapping(s.[StatisticName]))
+                              -- Under WhatIf a modified statistic was not really dropped, but the real run re-creates it.
+                              OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                           WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'statistic'
+                                                             AND a.ObjectName = s.[Schema] + '.' + s.[TableName] + '.' + s.[StatisticName]))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 
@@ -411,6 +420,9 @@ BEGIN TRY
         WHERE NOT EXISTS (SELECT * FROM sys.stats ss
                             WHERE ss.[object_id] = OBJECT_ID(s.[Schema] + '.' + s.[TableName])
                               AND ss.[name] = SchemaSmith.fn_StripBracketWrapping(s.[StatisticName]))
+           OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                       WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'statistic'
+                         AND a.ObjectName = s.[Schema] + '.' + s.[TableName] + '.' + s.[StatisticName])
 
   RAISERROR('Add Missing Defaults', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Altering Column ' + REPLACE(REPLACE(c.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[ColumnName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
@@ -418,10 +430,14 @@ BEGIN TRY
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE((c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ' (default)'', ''created'');' AS NVARCHAR(MAX))
                            FROM #Columns c WITH (NOLOCK)
                            WHERE RTRIM(ISNULL(c.[Default], '')) <> ''
-                             AND NOT EXISTS (SELECT *
-                                               FROM sys.default_constraints dc
-                                               WHERE dc.[parent_object_id] = OBJECT_ID(c.[Schema] + '.' + c.[TableName])
-                                                 AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = SchemaSmith.fn_StripBracketWrapping(c.ColumnName))
+                             AND (NOT EXISTS (SELECT *
+                                                FROM sys.default_constraints dc
+                                                WHERE dc.[parent_object_id] = OBJECT_ID(c.[Schema] + '.' + c.[TableName])
+                                                  AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = SchemaSmith.fn_StripBracketWrapping(c.ColumnName))
+                                  -- Under WhatIf a changed default was not really dropped, but the real run adds it back.
+                                  OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                               WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'constraint'
+                                                                 AND a.ObjectName = c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName] + ' (default)')))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 
@@ -431,9 +447,12 @@ BEGIN TRY
       SELECT @@SPID, 'constraint', c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName] + ' (default)', 'wouldCreate'
         FROM #Columns c WITH (NOLOCK)
         WHERE RTRIM(ISNULL(c.[Default], '')) <> ''
-          AND NOT EXISTS (SELECT * FROM sys.default_constraints dc
-                            WHERE dc.[parent_object_id] = OBJECT_ID(c.[Schema] + '.' + c.[TableName])
-                              AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = SchemaSmith.fn_StripBracketWrapping(c.ColumnName))
+          AND (NOT EXISTS (SELECT * FROM sys.default_constraints dc
+                             WHERE dc.[parent_object_id] = OBJECT_ID(c.[Schema] + '.' + c.[TableName])
+                               AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = SchemaSmith.fn_StripBracketWrapping(c.ColumnName))
+               OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                           WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'constraint'
+                             AND a.ObjectName = c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName] + ' (default)'))
 
   RAISERROR('Add Missing Check Constraints', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Adding check constraint ' + REPLACE(REPLACE(cc.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(cc.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(cc.[ConstraintName], '''', ''''''), '%', '%%') + REPLACE(CASE WHEN RTRIM(ISNULL(cc.[VariantName], '')) <> '' THEN ' (variant: ' + REPLACE(RTRIM(cc.[VariantName]), '''', '''''') + ')' ELSE '' END, '%', '%%') +
@@ -447,6 +466,12 @@ BEGIN TRY
                                                FROM sys.check_constraints sc
                                                WHERE sc.[parent_object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName])
                                                  AND sc.[name] = SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]))
+                              -- Under WhatIf a changed check was not really dropped, but the real run re-creates it. The drop
+                              -- passes name it with its bare name, so the brackets are not compared.
+                              OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                           WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'constraint'
+                                                             AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '')
+                                                               = REPLACE(REPLACE(cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ConstraintName], '[', ''), ']', '')))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 
@@ -459,6 +484,10 @@ BEGIN TRY
         WHERE NOT EXISTS (SELECT * FROM sys.check_constraints sc
                             WHERE sc.[parent_object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName])
                               AND sc.[name] = SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]))
+           OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                       WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'constraint'
+                         AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '')
+                           = REPLACE(REPLACE(cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ConstraintName], '[', ''), ']', ''))
 
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Adding check constrain to column ' + REPLACE(REPLACE(c.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[ColumnName], '''', ''''''), '%', '%%') +
                                   REPLACE(REPLACE(CASE WHEN EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = c.[Schema] AND ot.[Name] = c.[TableName] AND ot.[Mode] <> 'OFF') THEN ' (not covered by OnlineApply)' ELSE '' END, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
@@ -486,6 +515,10 @@ BEGIN TRY
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''fullTextIndex'', N''' + REPLACE((fi.[Schema] + '.' + fi.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'');' AS NVARCHAR(MAX))
                            FROM #FullTextIndexes fi WITH (NOLOCK)
                            WHERE NOT EXISTS (SELECT * FROM sys.fulltext_indexes ft WHERE ft.[object_id] = OBJECT_ID(fi.[Schema] + '.' + fi.[TableName]))
+                              -- Under WhatIf a changed full-text index was not really dropped, but the real run re-creates it.
+                              OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                           WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'fullTextIndex'
+                                                             AND a.ObjectName = fi.[Schema] + '.' + fi.[TableName]))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 
@@ -495,6 +528,9 @@ BEGIN TRY
       SELECT @@SPID, 'fullTextIndex', fi.[Schema] + '.' + fi.[TableName], 'wouldCreate'
         FROM #FullTextIndexes fi WITH (NOLOCK)
         WHERE NOT EXISTS (SELECT * FROM sys.fulltext_indexes ft WHERE ft.[object_id] = OBJECT_ID(fi.[Schema] + '.' + fi.[TableName]))
+           OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                       WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'fullTextIndex'
+                         AND a.ObjectName = fi.[Schema] + '.' + fi.[TableName])
 
   SET NOCOUNT OFF
 END TRY
