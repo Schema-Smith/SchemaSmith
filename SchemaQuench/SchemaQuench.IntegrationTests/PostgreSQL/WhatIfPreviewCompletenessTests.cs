@@ -296,6 +296,31 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             new Expect("column", "wpc_p10.g", DropAndCreatePreview, DropAndCreateDeployed));
     }
 
+    // P10b: the generation expression itself changes; the preview lists what the deploy does to g, once. PostgreSQL 17 sets
+    // a new expression in place; below it the column is dropped and added again.
+    [Test]
+    public void AGenerationExpressionChange_IsListedByThePreview()
+    {
+        int version;
+        using (var conn = Open(_mainDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT current_setting('server_version_num')::int";
+            version = Convert.ToInt32(cmd.ExecuteScalar());
+        }
+        var expected = version >= 170000
+            ? new Expect("column", "wpc_p10b.g", ["wouldModify"], ["modified"])
+            : new Expect("column", "wpc_p10b.g", DropAndCreatePreview, DropAndCreateDeployed);
+        static string Json(string expression) => $$"""
+            [{ "Schema": "public", "Name": "wpc_p10b",
+               "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true },
+                            { "Name": "g", "DataType": "bigint", "Nullable": true, "Generated": "ALWAYS", "GenerationExpression": "{{expression}}" } ] }]
+            """;
+        Verify(["wpc_p10b"], Json("a * 2"), Json("a * 3"),
+            "EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'wpc_p10b' AND column_name = 'g' AND generation_expression LIKE '%3%')",
+            expected);
+    }
+
     // D1
     [Test]
     public void ATableCheckChange_IsPreviewedAsDropAndCreate()

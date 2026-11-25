@@ -228,7 +228,7 @@ CREATE SCHEMA {from};
 CREATE SCHEMA {to};
 CREATE TYPE {from}.tier AS ENUM ('basic', 'gold', 'closed');
 CREATE TYPE {from}.money_pair AS (amount NUMERIC(12, 2), currency CHAR(3));
-CREATE DOMAIN {from}.premium_tier AS {from}.tier CHECK (VALUE <> 'basic'::{from}.tier);
+CREATE DOMAIN {from}.premium_tier AS {from}.tier DEFAULT 'gold'::{from}.tier CHECK (VALUE <> 'basic'::{from}.tier);
 CREATE TABLE {from}.accounts (
     account_id INT NOT NULL CONSTRAINT pk_accounts PRIMARY KEY,
     tier {from}.tier NOT NULL CONSTRAINT ck_accounts_open CHECK (tier <> 'closed'::{from}.tier),
@@ -236,14 +236,17 @@ CREATE TABLE {from}.accounts (
     balance {from}.money_pair NULL);
 CREATE INDEX ix_accounts_gold ON {from}.accounts ((tier = 'gold'::{from}.tier));
 ALTER TABLE {from}.accounts ENABLE ROW LEVEL SECURITY;
-CREATE POLICY p_open ON {from}.accounts USING (tier <> 'closed'::{from}.tier);");
+CREATE POLICY p_open ON {from}.accounts USING (tier <> 'closed'::{from}.tier);
+CREATE MATERIALIZED VIEW {from}.account_tiers AS SELECT account_id, tier FROM {from}.accounts;
+CREATE INDEX ix_account_tiers_gold ON {from}.account_tiers ((tier = 'gold'::{from}.tier));");
 
         var progressLog = Substitute.For<ILog>();
         var environment = Substitute.For<IEnvironment>();
         var config = BuildConfig(from, productPath, "TenantRefProduct", new Dictionary<string, string>
         {
             ["ShouldCast:Views"] = "false", ["ShouldCast:Procedures"] = "false",
-            ["ShouldCast:DomainTypes"] = "true", ["ShouldCast:EnumTypes"] = "true", ["ShouldCast:CompositeTypes"] = "true"
+            ["ShouldCast:DomainTypes"] = "true", ["ShouldCast:EnumTypes"] = "true", ["ShouldCast:CompositeTypes"] = "true",
+            ["ShouldCast:MaterializedViews"] = "true"
         });
         lock (FactoryContainer.SharedLockObject)
         {
@@ -262,6 +265,8 @@ CREATE POLICY p_open ON {from}.accounts USING (tier <> 'closed'::{from}.tier);")
                 var leftovers = Directory.GetFiles(templatePath, "*.*", SearchOption.AllDirectories)
                     .Where(f => !f.Contains(".json-schemas") && Path.GetFileName(f) != "Template.json" && File.ReadAllText(f).Contains(from)).ToList();
                 Assert.That(leftovers, Is.Empty, $"no extracted file names {from}");
+                Assert.That(SchemaTemplateLiterals.TokensNotEscapedWhenReplaced(templatePath), Is.Empty,
+                    "a {{SchemaName}} inside a string literal follows its opening quote, so a tenant name with a quote in it is escaped");
 
                 var templateJsonPath = Path.Join(templatePath, "Template.json");
                 var templateJson = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(templateJsonPath));
@@ -294,6 +299,14 @@ SELECT bn.nspname FROM pg_type d JOIN pg_type b ON b.oid = d.typbasetype JOIN pg
                     Assert.That(definitions, Has.Count.GreaterThanOrEqualTo(3), "the check, the expression index and the policy deploy");
                     Assert.That(definitions, Has.All.Contains($"{to}.tier").And.All.Not.Contains(from),
                         "the check, the expression index and the policy compare with the tenant's own type");
+                    var domainParts = QueryRows($@"
+SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.contypid = '{to}.premium_tier'::regtype
+UNION ALL SELECT t.typdefault FROM pg_type t WHERE t.oid = '{to}.premium_tier'::regtype");
+                    Assert.That(domainParts, Has.Count.EqualTo(2).And.All.Contains($"{to}.tier"),
+                        "the domain's check and default name the tenant's own type");
+                    Assert.That(QueryRows($@"
+SELECT pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid = to_regclass('{to}.account_tiers')"),
+                        Has.Count.EqualTo(1).And.All.Contains($"{to}.tier"), "the materialized view's expression index names the tenant's own type");
                 });
             }
             finally

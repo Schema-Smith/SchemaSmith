@@ -100,13 +100,18 @@ public class EncryptionQuenchTests
 
     // Mirrors CreateOptionsSharedTests.Deploy: a single primary-keyed table, extraProps spliced into the
     // table object so each test declares only what it is testing.
-    private void Deploy(string extraProps)
+    private void Deploy(string extraProps, bool whatIf = false)
     {
         var json = "[{ \"Name\": \"`" + TableName + "`\", \"Engine\": \"InnoDB\"" + extraProps
                    + ", \"Columns\": [ { \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false } ],"
                    + " \"Indexes\": [ { \"Name\": \"`pk_" + TableName + "`\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" } ] }]";
-        Exec($"CALL SchemaSmith_TableQuench('EncryptionQuenchProduct', '{_testDb}', '{json.Replace("'", "''")}', 0, 0, 0)");
+        Exec($"CALL SchemaSmith_TableQuench('EncryptionQuenchProduct', '{_testDb}', '{json.Replace("'", "''")}', {(whatIf ? 1 : 0)}, 0, 0)");
     }
+
+    // The table rows this session's audit holds, as "action|detail".
+    private string TableAudit() => ScalarStr(
+        $"SELECT GROUP_CONCAT(CONCAT(ActionType, '|', COALESCE(Detail, '')) ORDER BY ActionType SEPARATOR ';') FROM SchemaSmith_ChangeAudit "
+        + $"WHERE SessionId = CONNECTION_ID() AND ObjectType = 'table' AND ObjectName = '{TableName}'");
 
     private string ExtractedJson()
     {
@@ -193,10 +198,21 @@ public class EncryptionQuenchTests
         Assert.That(CreateOptions().ToUpperInvariant(), Does.Not.Contain("ENCRYPTED"),
             "Precondition: table must deploy unencrypted first.");
 
+        Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
+        Deploy(", \"Encrypted\": true", whatIf: true);
+        var preview = TableAudit();
+        Assert.That(CreateOptions().ToUpperInvariant(), Does.Not.Contain("ENCRYPTED"), "the preview leaves the table as it was");
+
+        Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
         Deploy(", \"Encrypted\": true");
 
-        Assert.That(CreateOptions().ToUpperInvariant(), Does.Contain("ENCRYPTED=YES"),
-            "Redeploying an existing table with Encrypted:true must ALTER it to encrypted (STEP 6.5).");
+        Assert.Multiple(() =>
+        {
+            Assert.That(CreateOptions().ToUpperInvariant(), Does.Contain("ENCRYPTED=YES"),
+                "Redeploying an existing table with Encrypted:true must ALTER it to encrypted (STEP 6.5).");
+            Assert.That(preview, Does.StartWith("wouldModify|ENCRYPTED: NO -> YES").And.Not.Contains(";"), "the preview lists the change once");
+            Assert.That(TableAudit(), Does.StartWith("modified|ENCRYPTED: NO -> YES").And.Not.Contains(";"), "the deploy records it once");
+        });
     }
 
     [Test]

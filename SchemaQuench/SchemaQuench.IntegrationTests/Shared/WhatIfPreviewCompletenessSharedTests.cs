@@ -57,6 +57,18 @@ public abstract class WhatIfPreviewCompletenessSharedTests : BaseTableQuenchTest
 
     // M1
     [Test]
+    public void ATableDefaultCharacterSetChange_IsListedByThePreview()
+    {
+        const string t = "wpc_m1_charset";
+        Scenario([t], TableJson(t, options: """, "CharacterSet": "utf8mb4" """), TableJson(t, options: """, "CharacterSet": "latin1" """),
+            "table", t, ModifyPreview, ModifyDeployed,
+            cmd => Assert.That(Scalar(cmd, $"SELECT TABLE_COLLATION FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{t}'"),
+                Does.StartWith("latin1_"), "the real deploy must have changed the table's default character set"),
+            details: ["CHARACTER SET"]);
+    }
+
+    // M1
+    [Test]
     public void ATableCommentChange_IsListedByThePreview()
     {
         const string t = "wpc_m1_comment";
@@ -298,6 +310,19 @@ public abstract class WhatIfPreviewCompletenessSharedTests : BaseTableQuenchTest
             cmd => Assert.That(Scalar(cmd, "SELECT DELETE_RULE FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS"
                                           + $" WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = '{p}_child' AND CONSTRAINT_NAME = 'FK_{p}'"),
                 Is.EqualTo("CASCADE"), "the real deploy must have changed the key's ON DELETE rule"));
+    }
+
+    // M4b: tables spelled in mixed case, which a lower_case_table_names=1 server stores in lowercase; the key is still
+    // listed once to drop and once to create, whichever pass lists it.
+    [Test]
+    public void AForeignKeyOnMixedCaseTables_IsListedOnceByThePreview()
+    {
+        const string p = "Wpc_M4_Case";
+        Scenario([$"{p}_child", $"{p}_parent"], FkJson(p, "Id", "NO ACTION"), FkJson(p, "Code", "CASCADE"),
+            "foreignKey", $"FK_{p}", DropAndCreatePreview, DropAndCreateDeployed,
+            cmd => Assert.That(Scalar(cmd, "SELECT DELETE_RULE FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS"
+                                          + $" WHERE CONSTRAINT_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = LOWER('{p}_child') AND LOWER(CONSTRAINT_NAME) = LOWER('FK_{p}')"),
+                Is.EqualTo("CASCADE"), "the real deploy must have changed the key"));
     }
 
     // ---------------------------------------------------------------- M5: index renames

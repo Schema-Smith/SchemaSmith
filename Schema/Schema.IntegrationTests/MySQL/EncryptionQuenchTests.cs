@@ -92,13 +92,18 @@ public class EncryptionQuenchTests
     private string CreateOptions() => ScalarStr(
         $"SELECT COALESCE(CREATE_OPTIONS, '') FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{TableName}'") ?? "";
 
-    private void Deploy(string extraProps)
+    private void Deploy(string extraProps, bool whatIf = false)
     {
         var json = "[{ \"Name\": \"`" + TableName + "`\", \"Engine\": \"InnoDB\"" + extraProps
                    + ", \"Columns\": [ { \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false } ],"
                    + " \"Indexes\": [ { \"Name\": \"`PRIMARY`\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" } ] }]";
-        Exec($"CALL SchemaSmith_TableQuench('EncryptionQuenchProduct', '{_testDb}', '{json.Replace("'", "''")}', 0, 0, 0)");
+        Exec($"CALL SchemaSmith_TableQuench('EncryptionQuenchProduct', '{_testDb}', '{json.Replace("'", "''")}', {(whatIf ? 1 : 0)}, 0, 0)");
     }
+
+    // The table rows this session's audit holds, as "action|detail".
+    private string TableAudit() => ScalarStr(
+        $"SELECT GROUP_CONCAT(CONCAT(ActionType, '|', COALESCE(Detail, '')) ORDER BY ActionType SEPARATOR ';') FROM SchemaSmith_ChangeAudit "
+        + $"WHERE SessionId = CONNECTION_ID() AND ObjectType = 'table' AND ObjectName = '{TableName}'");
 
     private string ExtractedJson()
     {
@@ -143,14 +148,18 @@ public class EncryptionQuenchTests
         Deploy("");
         Assert.That(ServerEncryption(), Is.EqualTo("N"), "precondition: the table deploys unencrypted first");
         Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
+        Deploy(", \"Encryption\": \"Y\"", whatIf: true);
+        var preview = TableAudit();
+        Assert.That(ServerEncryption(), Is.EqualTo("N"), "the preview leaves the table as it was");
 
+        Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
         Deploy(", \"Encryption\": \"Y\"");
 
         Assert.Multiple(() =>
         {
             Assert.That(ServerEncryption(), Is.EqualTo("Y"), "an existing table declared encrypted is altered to encrypted");
-            Assert.That(ScalarStr($"SELECT GROUP_CONCAT(ActionType) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'table' AND ObjectName = '{TableName}'"),
-                Is.EqualTo("modified"), "and the change is recorded");
+            Assert.That(preview, Does.StartWith("wouldModify|ENCRYPTION: N -> Y").And.Not.Contains(";"), "the preview lists the change once");
+            Assert.That(TableAudit(), Does.StartWith("modified|ENCRYPTION: N -> Y").And.Not.Contains(";"), "the deploy records it once");
         });
     }
 
