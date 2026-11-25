@@ -30,7 +30,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         const string t = "WPC_G1a";
         Scenario([t], Table(t, Cols("[A]", "[B]")), Table(t, Cols("[A]", "[B]") + Computed("[Calc]", "[A]+[B]", false)),
             ["column"], "[Calc]", $"SELECT CASE WHEN COL_LENGTH('dbo.{t}', 'Calc') IS NULL THEN 'absent' ELSE 'present' END",
-            requiredActions: ["wouldCreate"], deployedActions: ["created"]);
+            requiredActions: ["wouldCreate"], requireTwins: true, deployedActions: ["created"]);
     }
 
     // G1b
@@ -44,7 +44,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         Scenario([t], Table(t, before), Table(t, Cols("[A]", "[B]") + Computed("[Calc]", afterExpr, afterPersisted)),
             ["column"], "[Calc]",
             $"SELECT ISNULL(cc.[definition], 'physical') + '|' + CAST(ISNULL(cc.is_persisted, 0) AS VARCHAR(1)) FROM sys.columns c LEFT JOIN sys.computed_columns cc ON cc.[object_id] = c.[object_id] AND cc.column_id = c.column_id WHERE c.[object_id] = OBJECT_ID('dbo.{t}') AND c.[name] = 'Calc'",
-            requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"]);
+            requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"]);
     }
 
     // G2
@@ -55,7 +55,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         string Json(string seqType) => Table(t, Cols("[A]") + $$""", { "Name": "[Seq]", "DataType": "{{seqType}}", "Nullable": false }""");
         Scenario([t], Json("INT IDENTITY(1,1)"), Json("INT"),
             ["column"], "[Seq]", $"SELECT CAST(COLUMNPROPERTY(OBJECT_ID('dbo.{t}'), 'Seq', 'IsIdentity') AS VARCHAR(5))",
-            requiredActions: ["wouldModify"], deployedActions: ["modified"]);
+            requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
 
     // G3
@@ -67,7 +67,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         Scenario([t], Json("0"), Json("1"),
             ["constraint", "column"], "[Status]",
             $"SELECT ISNULL((SELECT dc.[definition] FROM sys.default_constraints dc WHERE dc.parent_object_id = OBJECT_ID('dbo.{t}') AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = 'Status'), 'none')",
-            requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"]);
+            requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"]);
     }
 
     // G4
@@ -77,7 +77,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         const string t = "WPC_G4";
         string Json(string columns) => Table(t, Cols("[A]", "[B]"), $$""", "Statistics": [ { "Name": "[ST_WPC_G4]", "Columns": "{{columns}}" } ]""");
         Scenario([t], Json("[A]"), Json("[A],[B]"), ["statistic"], "ST_WPC_G4", StatColumnsProbe(t, "ST_WPC_G4"),
-            requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"]);
+            requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"]);
     }
 
     // G5
@@ -86,7 +86,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     {
         const string t = "WPC_G5";
         Scenario([t], Table(t, Cols("[A]"), """, "Statistics": [ { "Name": "[ST_WPC_G5]", "Columns": "[A]" } ]"""), Table(t, Cols("[A]")),
-            ["statistic"], "ST_WPC_G5", StatColumnsProbe(t, "ST_WPC_G5"), requiredActions: ["wouldDrop"], deployedActions: ["dropped"]);
+            ["statistic"], "ST_WPC_G5", StatColumnsProbe(t, "ST_WPC_G5"), requiredActions: ["wouldDrop"], requireTwins: true, deployedActions: ["dropped"]);
     }
 
     // G6
@@ -109,7 +109,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             setup: cmd => Exec(cmd, $"IF NOT EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE [name] = '{catalog}') CREATE FULLTEXT CATALOG [{catalog}]"),
             cleanup: cmd => Exec(cmd, $"IF EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE [name] = '{catalog}') DROP FULLTEXT CATALOG [{catalog}]"),
             requiredActions: changedColumns == null ? ["wouldDrop"] : ["wouldDrop", "wouldCreate"],
-            deployedActions: changedColumns == null ? ["dropped"] : ["dropped", "created"]);
+            requireTwins: true, deployedActions: changedColumns == null ? ["dropped"] : ["dropped", "created"]);
     }
 
     // G7
@@ -119,7 +119,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         const string t = "WPC_G7";
         string Json(string name) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[{{name}}]", "IndexColumns": "[B]" } ]""");
         Scenario([t], Json("IX_WPC_G7_Old"), Json("IX_WPC_G7_New"), ["index"], "IX_WPC_G7", IndexNamesProbe(t),
-            requiredActions: ["wouldRename"], deployedActions: ["renamed"]);
+            requiredActions: ["wouldRename"], requireTwins: true, deployedActions: ["renamed"]);
     }
 
     // G8
@@ -130,7 +130,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         string Json(int fill) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[IX_WPC_G8]", "IndexColumns": "[B]", "FillFactor": {{fill}}, "UpdateFillFactor": true } ]""");
         Scenario([t], Json(90), Json(80), ["index"], "IX_WPC_G8",
             $"SELECT CAST(fill_factor AS VARCHAR(5)) FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = 'IX_WPC_G8'",
-            requiredActions: ["wouldModify"], deployedActions: ["modified"]);
+            requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
 
     // G9
@@ -147,7 +147,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             $$""", "Indexes": [ { "Name": "[IX_WPC_G9]", "IndexColumns": "[B]", "XmlCompression": {{(on ? "true" : "false")}} } ]""");
         Scenario([t], Json(false), Json(true), ["index"], "IX_WPC_G9",
             $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions p JOIN sys.indexes i ON i.[object_id] = p.[object_id] AND i.index_id = p.index_id WHERE i.[object_id] = OBJECT_ID(''dbo.{t}'') AND i.[name] = ''IX_WPC_G9''')",
-            requiredActions: ["wouldModify"], deployedActions: ["modified"]);
+            requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
 
     // G10
@@ -160,7 +160,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         Scenario([t], baseline, changed, ["index", "constraint"], "CIX_WPC_G10_Rogue",
             $"SELECT ISNULL((SELECT [name] FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [type] = 1), 'heap')",
             afterBaseline: cmd => Exec(cmd, $"CREATE CLUSTERED INDEX [CIX_WPC_G10_Rogue] ON dbo.{t} ([B])"),
-            requiredActions: ["wouldDrop"], deployedActions: ["dropped"]);
+            requiredActions: ["wouldDrop"], requireTwins: true, deployedActions: ["dropped"]);
     }
 
     // G11
@@ -172,7 +172,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             $$""", "IsTemporal": true, "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]""");
         Scenario([t], Json(""), Json(""", { "Name": "[Extra]", "DataType": "INT", "Nullable": true }"""),
             ["column"], "[Extra]", $"SELECT CASE WHEN COL_LENGTH('dbo.{t}', 'Extra') IS NULL THEN 'absent' ELSE 'present' END",
-            requiredActions: ["wouldCreate"], deployedActions: ["created"]);
+            requiredActions: ["wouldCreate"], requireTwins: true, deployedActions: ["created"]);
     }
 
     // G12
@@ -190,7 +190,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             $$""", "Ledger": "Updatable", "LedgerView": { "Name": "[{{view}}]" }, "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]""");
         Scenario([t], Json($"WPC_G12_ViewA_{suffix}"), Json($"WPC_G12_ViewB_{suffix}"), ["view", "table"], "WPC_G12_View",
             $"EXEC('SELECT OBJECT_NAME(ledger_view_id) FROM sys.tables WHERE [object_id] = OBJECT_ID(''dbo.{t}'')')", tableFragment: "",
-            requiredActions: ["wouldModify"], deployedActions: ["modified"]);
+            requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
 
     // D1
@@ -201,7 +201,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         string Json(string expr) => Table(t, Cols("[Qty]"), $$""", "CheckConstraints": [ { "Name": "[CK_WPC_D1]", "Expression": "{{expr}}" } ]""");
         Scenario([t], Json("[Qty] <= 10"), Json("[Qty] <= 20"), ["constraint"], "CK_WPC_D1",
             $"SELECT [definition] FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID('dbo.{t}') AND [name] = 'CK_WPC_D1'",
-            requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"]);
+            requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"]);
     }
 
     // D2
@@ -215,7 +215,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             $$""", "ForeignKeys": [ { "Name": "[FK_WPC_D2]", "Columns": "[ParentId]", "RelatedTable": "[{{parent}}]", "RelatedTableSchema": "[dbo]", "RelatedColumns": "[Id]", "DeleteAction": "{{action}}" } ]""")) + "]";
         Scenario([child, parent], Json("NO ACTION"), Json("CASCADE"), ["foreignKey"], "FK_WPC_D2",
             "SELECT delete_referential_action_desc FROM sys.foreign_keys WHERE [name] = 'FK_WPC_D2'",
-            requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], tableFragment: child);
+            requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"], tableFragment: child);
     }
 
     // G14: sp_rename carries a primary XML index's secondaries over, so renaming it rebuilds nothing; the other index is

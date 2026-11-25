@@ -55,8 +55,9 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
         WriteFile("Before Scripts", "001_note.sql", "-- Use a plain select here.\nSELECT 1;");
         Deploy();
 
+        // A fresh session: every engine's deploy lock is re-entrant, so a pooled session that still held it would be granted it again.
         using var next = DbConnectionFactory.ForPlatform(Platform)
-            .GetDbConnection(ConnectionString.RetargetDatabase(MainConnectionString, MainDb, Platform));
+            .GetDbConnection(ConnectionString.RetargetDatabase(MainConnectionString, MainDb, Platform) + ";Pooling=false");
         next.Open();
         using var nextCommand = next.CreateCommand();
         var key = DeployLock.Key(ProductName, "Main", null);

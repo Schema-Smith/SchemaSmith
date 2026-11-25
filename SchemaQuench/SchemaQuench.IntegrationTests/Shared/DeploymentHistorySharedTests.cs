@@ -396,6 +396,12 @@ public abstract class DeploymentHistorySharedTests : ObjectScriptDeployFixture
             Assert.That(run.ExitCode, Is.EqualTo(1), run.Describe());
 
             Assert.That(Field(runId, "Outcome"), Is.EqualTo("Incomplete"));
+            // #801: each downgrade the engine reported says where it happened.
+            var downgrades = Newtonsoft.Json.Linq.JObject.Parse(run.SummaryJson!).SelectTokens("unsupportedDowngrade.downgrades[*]").ToList();
+            Assert.That(downgrades, Is.Not.Empty, "the summary lists the downgrade");
+            Assert.That(downgrades.Select(d => ((string)d["server"], (string)d["database"])),
+                Has.All.Matches<(string Server, string Database)>(d => !string.IsNullOrEmpty(d.Server) && d.Database == MainDb),
+                "every downgrade names the server and the database it was made on");
 
             // #616: a pipeline that expects the downgrade exits 0, and the record still says Incomplete.
             Exec(down.Drop);

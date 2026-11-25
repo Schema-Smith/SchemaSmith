@@ -6,7 +6,7 @@ cannot mount the required plugin config. So encryption integration tests run loc
 `scripts/run-encryption-sweep.sh`, the same pattern as the genuine-binary sweep, not in CI.
 
 - **`mariadb/`** — WORKING. `file_key_management` plugin + a fixed TEST key. `run-encryption-sweep.sh`
-  builds this image and runs the `Encryption` MariaDB tests against it.
+  builds this image and runs the `Encryption` MariaDB tests against it, then runs the MySQL leg below.
 - **MySQL** — WORKS with the older `keyring_file` plugin, loaded early, on the stock `mysql:8.0` image (8.4
   removed the plugin):
 
@@ -18,10 +18,9 @@ cannot mount the required plugin config. So encryption integration tests run loc
 
   `MSYS_NO_PATHCONV=1` matters from Git Bash: without it the `--keyring_file_data` path reaches Docker
   rewritten to a Windows path, the plugin fails to initialize, and every `ENCRYPTION='Y'` is refused with
-  "Can't find master key from keyring". Check `information_schema.PLUGINS` shows `keyring_file` `ACTIVE`, point
-  the `MySQL` test settings at the container (`SmithySettings_MySQL__Port` and friends) and run
-  `Schema.IntegrationTests.MySQL.EncryptionQuenchTests` by name; it is `[Explicit]` because no CI container has a
-  keyring. `mysql/` holds an earlier attempt with `component_keyring_file`, which stayed `Disabled` inside the
-  image's entrypoint.
+  "Can't find master key from keyring". `run-encryption-sweep.sh` starts this container, checks that an
+  `ENCRYPTION='Y'` table can be created, and runs `Schema.IntegrationTests.MySQL.EncryptionQuenchTests` by name; the
+  fixture is `[Explicit]` because no CI container has a keyring. `mysql/` holds an earlier attempt with
+  `component_keyring_file`, which stayed `Disabled` inside the image's entrypoint.
 
 The keys here are TEST-ONLY fixtures (like the TestUser password), not secrets.

@@ -23,10 +23,9 @@ namespace Schema.IntegrationTests.MariaDb;
 /// <c>information_schema.PLUGINS</c> for <c>file_key_management</c> and <c>Assert.Ignore</c>s the whole
 /// fixture when it is absent, so this file is also safe to run (as a no-op) against an ordinary MariaDB
 /// container that never opted into the encryption image.</para>
-/// <para><b>MySQL has no counterpart here.</b> MySQL's <c>component_keyring_file</c> will not initialize
-/// inside the stock Oracle <c>mysql:8.0</c> entrypoint (bug #108197 family) -- see
-/// <c>Schema.IntegrationTests.MySQL.EncryptionQuenchTests</c>, a single <c>[Explicit]</c> test documenting
-/// that gap, and <c>scripts/test-infra/encryption/README.md</c>.</para>
+/// <para><b>MySQL's counterpart</b> is <c>Schema.IntegrationTests.MySQL.EncryptionQuenchTests</c>, run by the same
+/// sweep against <c>mysql:8.0</c> with the <c>keyring_file</c> plugin loaded early; it is <c>[Explicit]</c> because no
+/// CI container has a keyring. See <c>scripts/test-infra/encryption/README.md</c>.</para>
 /// </summary>
 [Category("MariaDb")]
 [Category("Encryption")]

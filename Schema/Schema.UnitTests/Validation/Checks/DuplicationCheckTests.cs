@@ -464,6 +464,21 @@ public class DuplicationCheckTests
         });
     }
 
+    // Gating one side is not enough: where the gated table deploys, the ungated enum is there too.
+    [Test]
+    public void OnPostgreSql_OnlyOneOfTheTwoGated_IsStillAnError()
+    {
+        var findings = PgNameClashes(t =>
+        {
+            var table = PgTable("contacts");
+            table.ShouldApplyExpression = "SELECT 1";
+            t.Tables.Add(table);
+            Modeled("enum type").Add(t, "public", "contacts", null);
+        });
+
+        Assert.That(findings.Select(f => f.Severity), Is.EqualTo(new[] { Severity.Error }));
+    }
+
     [Test]
     public void OnOtherEngines_TheRuleDoesNotApply()
     {
