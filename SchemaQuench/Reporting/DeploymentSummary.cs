@@ -194,7 +194,11 @@ public sealed record WouldDropEntry(string ObjectType, string ObjectName);
 public sealed record UnsupportedDowngradeSummary(
     IReadOnlyList<UnsupportedDowngradeEntry> Downgrades);
 
-public sealed record UnsupportedDowngradeEntry(string Feature, string ObjectName);
+// Server, Database and Schema say on which target the feature was downgraded; a run can reach several.
+public sealed record UnsupportedDowngradeEntry(string Feature, string ObjectName,
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Server = null,
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Database = null,
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Schema = null);
 
 public enum RunMode
 {

@@ -82,7 +82,7 @@ assert_eq "$(printf '%s\n' "$DRIFT" | grep -c '^::warning')" "3" "three warnings
 assert_eq "$(printf '%s\n' "$DRIFT" | grep -c '^::error')" "0" "no errors"
 assert_eq "$(printf '%s\n' "$DRIFT" | grep -c 'Billing_1\] \[Schema: tenant_1\] has 2 change')" "1" "drifted target named"
 assert_eq "$(printf '%s\n' "$DRIFT" | grep -c 'Billing_2')" "0" "clean target not named"
-assert_eq "$(printf '%s\n' "$DRIFT" | grep -c 'public.ix_orders')" "1" "downgrade named"
+assert_eq "$(printf '%s\n' "$DRIFT" | grep -c 'Downgraded on \[pg14\].\[Orders\]: public.ix_orders')" "1" "downgrade named with its target"
 assert_eq "$(printf '%s\n' "$DRIFT" | grep -c '\[dbo\].\[T\].\[Old\]')" "1" "refused change named"
 assert_eq "$(printf '%s\n' "$DRIFT" | grep -c 'Gone')" "0" "applied change not named"
 

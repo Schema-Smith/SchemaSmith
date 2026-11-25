@@ -333,6 +333,20 @@ public class DeploymentSummaryAssemblerTests
         Assert.That(summary.ObjectChanges.Details.Select(d => d.Action), Does.Not.Contain("downgraded"));
     }
 
+    // A run over several targets downgraded the same feature on some of them; each entry says where.
+    [Test]
+    public void Assemble_UnsupportedDowngrade_NamesTheTargetOfEachEntry()
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("NULLS NOT DISTINCT (PG15)", "public.t.uq_t", "downgraded", target: new ChangeTarget("pg14", "Orders"));
+        cap.Record("NULLS NOT DISTINCT (PG15)", "t.uq_t", "downgraded", target: new ChangeTarget("pg14", "Tenants", "acme"));
+
+        var summary = AssembleWith(changeAudit: cap);
+
+        Assert.That(summary.UnsupportedDowngrade?.Downgrades.Select(d => (d.ObjectName, d.Server, d.Database, d.Schema)),
+            Is.EquivalentTo(new[] { ("public.t.uq_t", "pg14", "Orders", (string)null), ("t.uq_t", "pg14", "Tenants", "acme") }));
+    }
+
     [Test]
     public void Assemble_AggregatesChangeAudit_WhenInstrumented()
     {

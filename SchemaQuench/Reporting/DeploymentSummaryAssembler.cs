@@ -156,7 +156,7 @@ public static class DeploymentSummaryAssembler
 
         var downgrades = changeAudit.Snapshot()
             .Where(r => r.Action == "downgraded")
-            .Select(r => new UnsupportedDowngradeEntry(r.ObjectType, r.ObjectName))
+            .Select(r => new UnsupportedDowngradeEntry(r.ObjectType, r.ObjectName, r.Target?.Server, r.Target?.Database, r.Target?.Schema))
             .ToArray();
 
         return downgrades.Length == 0 ? null : new UnsupportedDowngradeSummary(downgrades);

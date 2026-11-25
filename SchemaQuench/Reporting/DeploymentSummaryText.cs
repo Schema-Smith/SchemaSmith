@@ -357,7 +357,10 @@ public static class DeploymentSummaryText
         lines.Add("## Unsupported Feature Downgrades");
         lines.Add($"- {downgrade.Downgrades.Count} feature(s) declared but unsupported at the target version — emitted without the unsupported aspect:");
         foreach (var entry in downgrade.Downgrades)
-            lines.Add($"  - {entry.Feature}: {entry.ObjectName}");
+        {
+            var scope = FormatScope(entry.Server, entry.Database, entry.Schema);
+            lines.Add($"  - {entry.Feature}: {entry.ObjectName}{(string.IsNullOrEmpty(scope) ? "" : $" — {scope}")}");
+        }
     }
 
     private static void RenderDestructive(DeploymentSummary summary, List<string> lines)

@@ -143,7 +143,7 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
   "preventDrop": null,              // null unless the environment's PreventDrop is on -- its own section below
   "unsupportedDowngrade": {         // null unless a feature was degraded for the target version
     "downgrades": [
-      { "feature": "expression statistics (PG14)", "objectName": "public.metric.ST_metric_expr" }
+      { "feature": "expression statistics (PG14)", "objectName": "public.metric.ST_metric_expr", "server": "pg13", "database": "Metrics" }
     ]
   },
   "destructive": {                  // null unless a change removed data -- its own section below
@@ -496,19 +496,21 @@ These downgrades are recorded **separately** from `objectChanges` — they are n
 // the unsupportedDowngrade member of Summary.json
 "unsupportedDowngrade": {
   "downgrades": [
-    { "feature": "expression statistics (PG14)", "objectName": "public.metric.ST_metric_expr" },
-    { "feature": "CHECK constraint (MySQL 8.0.16)", "objectName": "Ledger.CK_Ledger_Amount" }
+    { "feature": "expression statistics (PG14)", "objectName": "public.metric.ST_metric_expr", "server": "pg13", "database": "Metrics" },
+    { "feature": "CHECK constraint (MySQL 8.0.16)", "objectName": "Ledger.CK_Ledger_Amount", "server": "mysql57", "database": "Ledger" }
   ]
 }
 ```
 
 | Key | Meaning |
 | --- | --- |
-| `downgrades[]` | One entry per object emitted in a degraded form. |
+| `downgrades[]` | One entry per object emitted in a degraded form, on each target where it was. A run that reaches several targets lists the same object once for every target that lacks the feature. |
 | `downgrades[].feature` | The feature that was relaxed, tagged with the version it needs — for example `expression statistics (PG14)`, `INDEX (invisible, MySQL 8.0 / MariaDB 10.6)`. |
 | `downgrades[].objectName` | The affected object, `schema.table.item`. |
+| `downgrades[].server`, `downgrades[].database` | The target the object was degraded on. |
+| `downgrades[].schema` | The schema template's tenant the object was degraded in; omitted for a regular template. |
 
-The whole field is `null` when nothing was degraded. In `Summary.md` the same information renders under an **Unsupported Feature Downgrades** heading, one bullet per feature — the human-readable receipt a reviewer reads after a mixed-version release.
+The whole field is `null` when nothing was degraded. In `Summary.md` the same information renders under an **Unsupported Feature Downgrades** heading, one bullet per feature and target — the human-readable receipt a reviewer reads after a mixed-version release.
 
 ## Cross-platform
 

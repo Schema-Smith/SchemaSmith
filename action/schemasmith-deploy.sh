@@ -118,7 +118,8 @@ annotations_from_summary() {
     ( if .drift.drifted == true then (.drift.targets // [])[] | select(.status == "drifted")
         | "Drift: [\(.server)].[\(.database)]\(if (.schema // "") != "" then " [Schema: \(.schema)]" else "" end) has \(.counted) change(s) a deploy would make", "\u0000"
       else empty end ),
-    ( (.unsupportedDowngrade.downgrades // [])[] | "Downgraded on the target: \(.objectName) - \(.feature)", "\u0000" ),
+    ( (.unsupportedDowngrade.downgrades // [])[]
+        | "Downgraded on \(if (.server // "") != "" then "[\(.server)].[\(.database)]\(if (.schema // "") != "" then " [Schema: \(.schema)]" else "" end)" else "the target" end): \(.objectName) - \(.feature)", "\u0000" ),
     ( (.destructive.changes // [])[] | select(.outcome == "refused" or .outcome == "wouldRefuse")
         | "Refused by DestructiveChangePolicy: \(.kind) \(.objectName) on [\(.server)].[\(.database)]", "\u0000" )' "$summary")
   local i

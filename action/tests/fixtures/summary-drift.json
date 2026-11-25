@@ -14,7 +14,7 @@
     "extra": []
   },
   "unsupportedDowngrade": {
-    "downgrades": [ { "feature": "NULLS NOT DISTINCT (PG15)", "objectName": "public.ix_orders" } ]
+    "downgrades": [ { "feature": "NULLS NOT DISTINCT (PG15)", "objectName": "public.ix_orders", "server": "pg14", "database": "Orders" } ]
   },
   "destructive": {
     "policy": "fail",

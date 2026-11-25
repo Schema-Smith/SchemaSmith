@@ -320,6 +320,20 @@ public class DeploymentSummaryTextTests
     }
 
     [Test]
+    public void Render_UnsupportedDowngrade_NamesTheTarget()
+    {
+        var summary = BuildFullyPopulatedSummary() with
+        {
+            UnsupportedDowngrade = new UnsupportedDowngradeSummary(new[]
+            {
+                new UnsupportedDowngradeEntry("NULLS NOT DISTINCT (PG15)", "t.uq_t", "pg14", "Tenants", "acme")
+            })
+        };
+
+        Assert.That(DeploymentSummaryText.Render(summary), Does.Contain("NULLS NOT DISTINCT (PG15): t.uq_t — pg14 / Tenants [acme]"));
+    }
+
+    [Test]
     public void Render_WithoutUnsupportedDowngrade_OmitsDowngradeSection()
     {
         var summary = BuildFullyPopulatedSummary() with { UnsupportedDowngrade = null };
