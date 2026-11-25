@@ -538,7 +538,7 @@ public class SchemaTongs
         {
             col.Default = RewriteJsonExpression(col.Default, relPath, $"Column.Default '{col.Name}'");
             // A user-defined type in the source schema ([acme].[Phone], acme.customer_tier) is each tenant's own type.
-            col.DataType = RewriteJsonExpression(col.DataType, relPath, $"Column.DataType '{col.Name}'");
+            col.DataType = RewriteDataType(col.DataType, relPath, $"Column.DataType '{col.Name}'");
         }
 
         switch (tableObj)
@@ -600,6 +600,19 @@ public class SchemaTongs
                     pg.Partitioning.Expression = RewriteJsonExpression(pg.Partitioning.Expression, relPath, "Partitioning.Expression");
                 break;
         }
+    }
+
+    // SQL Server reads a typed XML column back as XML([tenant].[Collection]), so a bracketed source schema keeps its
+    // brackets; the plain rewrite would write XML({{SchemaName}}.[Collection]) and the column would differ on every deploy.
+    private string RewriteDataType(string dataType, string relPath, string propertyContext)
+    {
+        if (_platform == Platform.SqlServer && !string.IsNullOrEmpty(dataType))
+        {
+            var bracketed = $"[{Identifier.EscapeDelimited(Identifier.Unwrap(_sourceSchema, _platform), Platform.SqlServer)}].";
+            var rewritten = dataType.Replace(bracketed, $"[{SchemaDefaultResolver.SchemaNameToken}].", _schemaNameComparison);
+            if (rewritten != dataType) return rewritten;
+        }
+        return RewriteJsonExpression(dataType, relPath, propertyContext);
     }
 
     private bool IsSourceSchema(string schema) =>
@@ -2677,8 +2690,11 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
             command.CommandText = $"SELECT CAST(XML_SCHEMA_NAMESPACE(N'{EscapeSql(schema)}', N'{EscapeSql(name)}') AS NVARCHAR(MAX))";
             var xmlContent = (string)command.ExecuteScalar();
 
+            var guardSchema = _isSchemaTemplate && IsSourceSchema(schema)
+                ? SchemaDefaultResolver.SchemaNameToken
+                : EscapeSql(Identifier.EscapeDelimited(schema, Platform.SqlServer));
             var script =
-                $"IF NOT EXISTS (SELECT * FROM sys.xml_schema_collections c, sys.schemas s WHERE c.schema_id = s.schema_id AND (quotename(s.name) + '.' + quotename(c.name)) = N'[{EscapeSql(Identifier.EscapeDelimited(schema, Platform.SqlServer))}].[{EscapeSql(Identifier.EscapeDelimited(name, Platform.SqlServer))}]')\r\n" +
+                $"IF NOT EXISTS (SELECT * FROM sys.xml_schema_collections c, sys.schemas s WHERE c.schema_id = s.schema_id AND (quotename(s.name) + '.' + quotename(c.name)) = N'[{guardSchema}].[{EscapeSql(Identifier.EscapeDelimited(name, Platform.SqlServer))}]')\r\n" +
                 $"CREATE XML SCHEMA COLLECTION [{Identifier.EscapeDelimited(schema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(name, Platform.SqlServer)}] AS N'{xmlContent}'";
             script = FormatXmlInScript(script);
 

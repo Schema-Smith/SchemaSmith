@@ -193,6 +193,20 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             new Expect("index", "ix_wpc_p5_a", ["wouldModify"], ["modified"]));
     }
 
+    // P5b: an index rebuilt for another change takes its new fill factor in the rebuild; nothing modifies it as well.
+    [Test]
+    public void AnIndexRebuiltWithANewFillFactor_IsPreviewedAsADropAndACreateOnly()
+    {
+        static string Json(string columns, int fillFactor) => $$"""
+            [{ "Schema": "public", "Name": "wpc_p5b",
+               "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true }, { "Name": "b", "DataType": "integer", "Nullable": true } ],
+               "Indexes": [ { "Name": "ix_wpc_p5b", "IndexColumns": "{{columns}}", "FillFactor": {{fillFactor}} } ] }]
+            """;
+        Verify(["wpc_p5b"], Json("a", 90), Json("a, b", 70),
+            "COALESCE((SELECT 'fillfactor=70' = ANY (reloptions) FROM pg_class WHERE oid = to_regclass('public.ix_wpc_p5b')), false)",
+            new Expect("index", "ix_wpc_p5b", ["wouldDrop", "wouldCreate"], ["dropped", "created"]));
+    }
+
     // P6
     [TestCase("wpc_p6u", "\"PersistenceType\": \"Unlogged\"", "relpersistence = 'u'")]
     [TestCase("wpc_p6r", "\"RowLevelSecurity\": true", "relrowsecurity")]

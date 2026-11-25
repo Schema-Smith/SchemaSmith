@@ -1749,7 +1749,8 @@ public class SchemaTemplateExtractionTests
             SetUpMocks();
             var json = CastSqlServerTableJson("Visits",
                 "{\"Name\":\"Visits\",\"Schema\":\"[tenant_seed]\",\"OldName\":\"\",\"ForeignKeys\":[],\"GraphType\":\"Edge\"," +
-                "\"Columns\":[{\"Name\":\"Phone\",\"DataType\":\"[tenant_seed].[Phone]\"},{\"Name\":\"Code\",\"DataType\":\"[dbo].[Code]\"}]," +
+                "\"Columns\":[{\"Name\":\"Phone\",\"DataType\":\"[tenant_seed].[Phone]\"},{\"Name\":\"Code\",\"DataType\":\"[dbo].[Code]\"}," +
+                "{\"Name\":\"Body\",\"DataType\":\"XML([Tenant_Seed].[NoteSchema])\"}]," +
                 "\"IsTemporal\":true,\"HistoryTableSchema\":\"[tenant_seed]\",\"HistoryTableName\":\"[VisitsHistory]\"," +
                 "\"Ledger\":\"Updatable\",\"LedgerView\":{\"Schema\":\"tenant_seed\",\"Name\":\"VisitsLedger\"}," +
                 "\"EdgeConstraints\":[{\"Name\":\"EC_Visits\",\"Clauses\":[{\"FromTable\":\"[tenant_seed].[Person]\",\"ToTable\":\"[dbo].[City]\"}]}]}");
@@ -1757,14 +1758,16 @@ public class SchemaTemplateExtractionTests
             var table = JObject.Parse(json);
             Assert.Multiple(() =>
             {
-                Assert.That(table["Columns"]![0]!["DataType"]?.ToString(), Is.EqualTo("{{SchemaName}}.[Phone]"), "a type in the source schema is each tenant's own");
+                Assert.That(table["Columns"]![0]!["DataType"]?.ToString(), Is.EqualTo("[{{SchemaName}}].[Phone]"), "a type in the source schema is each tenant's own");
                 Assert.That(table["Columns"]![1]!["DataType"]?.ToString(), Is.EqualTo("[dbo].[Code]"), "a type in a shared schema stays shared");
+                Assert.That(table["Columns"]![2]!["DataType"]?.ToString(), Is.EqualTo("XML([{{SchemaName}}].[NoteSchema])"),
+                    "a typed XML column keeps the brackets the catalog reports, in whatever case the source schema is spelled");
                 Assert.That(table["HistoryTableSchema"], Is.Null, "left out, the history table goes in the tenant's schema");
                 Assert.That(table["HistoryTableName"]?.ToString(), Is.EqualTo("[VisitsHistory]"));
                 Assert.That(table["LedgerView"]!["Schema"], Is.Null, "left out, the ledger view goes in the tenant's schema");
                 Assert.That(table["EdgeConstraints"]![0]!["Clauses"]![0]!["FromTable"]?.ToString(), Is.EqualTo("[Person]"));
                 Assert.That(table["EdgeConstraints"]![0]!["Clauses"]![0]!["ToTable"]?.ToString(), Is.EqualTo("[dbo].[City]"));
-                Assert.That(json, Does.Not.Contain("tenant_seed"), "no reference to the source schema is left");
+                Assert.That(json, Does.Not.Contain("tenant_seed").IgnoreCase, "no reference to the source schema is left");
             });
 
             FactoryContainer.Clear();

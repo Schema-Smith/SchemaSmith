@@ -270,6 +270,9 @@ CREATE TABLE [{from}].[Contacts] (
     PERIOD FOR SYSTEM_TIME ([ValidFrom], [ValidTo]))
   WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = [{from}].[ContactsArchive]));");
         Exec($"CREATE VIEW [{from}].[ContactPhones] AS SELECT [ContactID], [Phone] FROM [{from}].[Contacts];");
+        Exec($@"
+CREATE XML SCHEMA COLLECTION [{from}].[NoteSchema] AS N'<xs:schema xmlns:xs=""http://www.w3.org/2001/XMLSchema""><xs:element name=""note"" type=""xs:string""/></xs:schema>';
+EXEC('CREATE TABLE [{from}].[Notes] ([NoteID] INT NOT NULL CONSTRAINT [PK_Notes] PRIMARY KEY, [Body] XML([{from}].[NoteSchema]) NULL)');");
         // Edge constraints arrived in SQL Server 2019.
         if (edges)
             Exec($@"
@@ -280,7 +283,7 @@ EXEC('CREATE TABLE [{from}].[Knows] ([Since] INT NULL, CONSTRAINT [EC_Knows] CON
         var environment = Substitute.For<IEnvironment>();
         var config = BuildConfig(from, productPath, "TenantRefProduct", new Dictionary<string, string>
         {
-            ["ShouldCast:Procedures"] = "false", ["ShouldCast:UserDefinedTypes"] = "true",
+            ["ShouldCast:Procedures"] = "false", ["ShouldCast:UserDefinedTypes"] = "true", ["ShouldCast:XMLSchemaCollections"] = "true",
             // The guarded-stub form, whose guard and stub are string literals.
             ["ShouldCast:ModuleSyntax"] = "Legacy"
         });
@@ -328,12 +331,22 @@ SELECT CONVERT(NVARCHAR(100), value) FROM sys.fn_listextendedproperty(N'MS_Descr
                         Is.EqualTo("A phone number"), "the type's description is on the tenant's own type");
                     Assert.That(ScalarCount($"SELECT COUNT(*) FROM sys.views WHERE [object_id] = OBJECT_ID('[{to}].[ContactPhones]')"), Is.EqualTo(1),
                         "the view's guarded stub is created in the tenant's own schema");
+                    Assert.That(ScalarString($@"
+SELECT SCHEMA_NAME(x.schema_id) FROM sys.columns c JOIN sys.xml_schema_collections x ON x.xml_collection_id = c.xml_collection_id
+ WHERE c.[object_id] = OBJECT_ID('[{to}].[Notes]') AND c.name = 'Body'"), Is.EqualTo(to), "the typed XML column uses the tenant's own schema collection");
                     if (edges)
                         Assert.That(ScalarString($@"
 SELECT OBJECT_SCHEMA_NAME(cl.from_object_id) + '|' + OBJECT_SCHEMA_NAME(cl.to_object_id)
   FROM sys.edge_constraints ec JOIN sys.edge_constraint_clauses cl ON cl.[object_id] = ec.[object_id]
  WHERE ec.parent_object_id = OBJECT_ID('[{to}].[Knows]')"), Is.EqualTo($"{to}|{to}"), "the edge connects the tenant's own nodes");
                 });
+
+                // Deployed again, the tenant matches its template: nothing reads as changed.
+                SchemaQuench.Program.Main(["SkipKindlingForge"]);
+                var changes = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(Path.Join(ConfigHelper.ResolveLogPath(), "SchemaQuench - Summary.json")))
+                    .SelectTokens("objectChanges.details[*]").Where(d => (string)d["action"] is "created" or "modified" or "dropped" or "rebuilt" or "renamed")
+                    .Select(d => $"{d["objectType"]} {d["objectName"]} {d["action"]}").ToList();
+                Assert.That(changes, Is.Empty, "a second deploy of the same template changes nothing");
             }
             finally
             {
@@ -352,6 +365,10 @@ EXEC sp_executesql @sql;
 SET @sql = N'';
 SELECT @sql = @sql + 'DROP TABLE ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) + ';'
   FROM sys.tables WHERE SCHEMA_NAME(schema_id) IN ('{from}', '{to}') ORDER BY CASE WHEN is_edge = 1 THEN 0 ELSE 1 END;
+EXEC sp_executesql @sql;
+SET @sql = N'';
+SELECT @sql = @sql + 'DROP XML SCHEMA COLLECTION ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) + ';'
+  FROM sys.xml_schema_collections WHERE SCHEMA_NAME(schema_id) IN ('{from}', '{to}');
 EXEC sp_executesql @sql;
 SET @sql = N'';
 SELECT @sql = @sql + 'DROP TYPE ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) + ';'

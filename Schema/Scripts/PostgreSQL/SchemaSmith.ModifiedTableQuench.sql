@@ -1486,7 +1486,12 @@ BEGIN
         -- Positive gate, not a deny-list: an extension AM (e.g. pgvector's hnsw/ivfflat) can't be
         -- enumerated in advance, so allow-listing the AMs verified to accept fillfactor fails safe
         -- (skip the ALTER) instead of failing loud (PostgreSQL's "unrecognized parameter" error).
-        AND COALESCE(ti."AccessMethod", 'btree') IN ('btree', 'gist', 'hash', 'spgist');
+        AND COALESCE(ti."AccessMethod", 'btree') IN ('btree', 'gist', 'hash', 'spgist')
+        -- A preview leaves a modified index in place; the deploy has dropped it by now and the add pass builds it new.
+        AND NOT (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                                       WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop'
+                                         AND a."ObjectType" IN ('index', 'constraint')
+                                         AND a."ObjectName" = ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name"));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
     IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
