@@ -93,9 +93,11 @@ public class EncryptionQuenchTests
     // this file that inspects CREATE_OPTIONS text is backtick-robust -- without this, Does.Contain
     // ("ENCRYPTED=YES") pins MySQL's bare-key shape and fails on MariaDB even when the table genuinely
     // is encrypted, which is exactly the raw-string pinning that passes over a real defect.
+    // Recent MariaDB releases also quote the VALUES (ENCRYPTED='YES' ENCRYPTION_KEY_ID='1'), which SchemaSmith_CreateOption
+    // strips too, so the quotes go here as well.
     private string CreateOptions() => (ScalarStr(
         $"SELECT COALESCE(CREATE_OPTIONS, '') FROM INFORMATION_SCHEMA.TABLES "
-        + $"WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{TableName}'") ?? "").Replace("`", "");
+        + $"WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{TableName}'") ?? "").Replace("`", "").Replace("'", "");
 
     // Mirrors CreateOptionsSharedTests.Deploy: a single primary-keyed table, extraProps spliced into the
     // table object so each test declares only what it is testing.
