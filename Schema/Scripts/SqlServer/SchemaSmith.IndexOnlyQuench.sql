@@ -1364,10 +1364,14 @@ BEGIN TRY
     FROM #Indexes i WITH (NOLOCK)
     LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = i.[Schema] AND ol.[TableName] = i.[TableName]
                                            AND ol.[IndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
-    WHERE NOT EXISTS (SELECT * 
+    WHERE NOT EXISTS (SELECT *
                         FROM sys.indexes si
-                        WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName]) 
-                          AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))    
+                        WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
+                          AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
+      -- Under WhatIf a paused build is still missing from sys.indexes, but the real run resumes it rather than creating it.
+      AND NOT (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                        WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldCreate' AND a.ObjectType = 'index' AND a.Mode = 'resumable'
+                                          AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))))
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
   IF @WhatIf = 1
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode)
@@ -1375,13 +1379,17 @@ BEGIN TRY
         FROM #Indexes i WITH (NOLOCK)
         LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = i.[Schema] AND ol.[TableName] = i.[TableName]
                                                AND ol.[IndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
-        WHERE NOT EXISTS (SELECT * FROM sys.indexes si
-                            WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
-                              AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
-              -- Under WhatIf a modified index was not really dropped, but the real run re-creates it.
-              OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
-                          WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
-                            AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName])))
+        WHERE (NOT EXISTS (SELECT * FROM sys.indexes si
+                             WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
+                               AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
+               -- Under WhatIf a modified index was not really dropped, but the real run re-creates it.
+               OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                           WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
+                             AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))))
+          -- The resume step already listed a paused build it finishes.
+          AND NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                           WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldCreate' AND a.ObjectType = 'index' AND a.Mode = 'resumable'
+                             AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName])))
 
   RAISERROR('Resume System Versioning Suspended For A Primary Key Rebuild', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Resuming system versioning on ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +

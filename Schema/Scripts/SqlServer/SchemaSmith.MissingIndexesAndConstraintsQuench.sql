@@ -157,14 +157,18 @@ BEGIN TRY
     LEFT JOIN #Tables xt WITH (NOLOCK) ON xt.[Schema] = i.[Schema] AND xt.[Name] = i.[TableName]
     LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = i.[Schema] AND ol.[TableName] = i.[TableName]
                                            AND ol.[IndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
-    WHERE NOT EXISTS (SELECT *
-                        FROM sys.indexes si
-                        WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
-                          AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
-                       -- Under WhatIf a modified index was not really dropped, but the real run re-creates it.
-                       OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
-                                                    WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
-                                                      AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))))
+    WHERE (NOT EXISTS (SELECT *
+                         FROM sys.indexes si
+                         WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
+                           AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
+                        -- Under WhatIf a modified index was not really dropped, but the real run re-creates it.
+                        OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                     WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
+                                                       AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName])))))
+      -- Under WhatIf a paused build is still missing from sys.indexes, but the real run resumes it rather than creating it.
+      AND NOT (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                        WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldCreate' AND a.ObjectType = 'index' AND a.Mode = 'resumable'
+                                          AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))))
     ORDER BY i.[Schema], i.[TableName], CASE WHEN i.[Clustered] =  1 THEN 0 ELSE 1 END, i.[IndexName]
     FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
@@ -176,13 +180,17 @@ BEGIN TRY
         FROM #Indexes i WITH (NOLOCK)
         LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = i.[Schema] AND ol.[TableName] = i.[TableName]
                                            AND ol.[IndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
-        WHERE NOT EXISTS (SELECT * FROM sys.indexes si
-                            WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
-                              AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
-                       -- Under WhatIf a modified index was not really dropped, but the real run re-creates it.
-                       OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
-                                                    WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
-                                                      AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))))
+        WHERE (NOT EXISTS (SELECT * FROM sys.indexes si
+                             WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
+                               AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
+                -- Under WhatIf a modified index was not really dropped, but the real run re-creates it.
+                OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                            WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
+                              AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))))
+          -- The resume step already listed a paused build it finishes.
+          AND NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                           WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldCreate' AND a.ObjectType = 'index' AND a.Mode = 'resumable'
+                             AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName])))
 
   RAISERROR('Add Missing Xml Indexes', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  Creating index ' + REPLACE(REPLACE(i.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[IndexName], '''', ''''''), '%', '%%') + REPLACE(CASE WHEN RTRIM(ISNULL(i.[VariantName], '')) <> '' THEN ' (variant: ' + REPLACE(RTRIM(i.[VariantName]), '''', '''''') + ')' ELSE '' END, '%', '%%') + REPLACE(REPLACE((CASE WHEN ol.[Form] = 'online' THEN ' (online)' WHEN ol.[Form] = 'resumable' THEN ' (online, resumable)' WHEN ol.[Form] = 'unavailable' THEN ' (offline: ' + ol.[Reason] + ')' ELSE '' END) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
@@ -198,6 +206,10 @@ BEGIN TRY
                         FROM sys.xml_indexes si
                         WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
                           AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
+          -- Under WhatIf a changed XML index was not really dropped, but the real run re-creates it.
+          OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                       WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'xmlIndex')
+                                         AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))))
     ORDER BY i.[Schema], i.[TableName], CASE WHEN i.IsPrimary =  1 THEN 0 ELSE 1 END, i.[IndexName]
     FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
@@ -212,6 +224,9 @@ BEGIN TRY
         WHERE NOT EXISTS (SELECT * FROM sys.xml_indexes si
                             WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
                               AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
+              OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                          WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'xmlIndex')
+                            AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName])))
 
   -- Versioning suspended by ModifiedTableQuench while a primary key was rebuilt comes back on here, now that the key
   -- exists again, with the history table recorded when it was suspended and the data checked against it. The tables this

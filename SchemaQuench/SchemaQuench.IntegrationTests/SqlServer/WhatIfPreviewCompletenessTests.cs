@@ -4,6 +4,9 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
 using Schema.DataAccess;
 using Schema.Domain;
 
@@ -213,9 +216,102 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], tableFragment: child);
     }
 
+    // G14
+    [TestCase(true, TestName = "APrimaryXmlIndexRename_IsListedByThePreview")]
+    [TestCase(false, TestName = "ASecondaryXmlIndexRename_IsListedByThePreview")]
+    public void AnXmlIndexRename_IsListedByThePreview(bool renamePrimary)
+    {
+        const string t = "WPC_G14";
+        string Json(string primary, string secondary) => Table(t, Cols("[A]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
+            $$"""
+            , "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ],
+              "XmlIndexes": [ { "Name": "[{{primary}}]", "Column": "[Doc]", "IsPrimary": true },
+                              { "Name": "[{{secondary}}]", "Column": "[Doc]", "IsPrimary": false, "PrimaryIndex": "[{{primary}}]", "SecondaryIndexType": "PATH" } ]
+            """);
+        var (oldName, newName) = renamePrimary ? ("XI_WPC_G14_P_Old", "XI_WPC_G14_P_New") : ("XI_WPC_G14_S_Old", "XI_WPC_G14_S_New");
+        Scenario([t], renamePrimary ? Json(oldName, "XI_WPC_G14_S") : Json("XI_WPC_G14_P", oldName),
+            renamePrimary ? Json(newName, "XI_WPC_G14_S") : Json("XI_WPC_G14_P", newName),
+            ["xmlIndex"], newName,
+            $"SELECT ISNULL((SELECT STRING_AGG([name], ',') WITHIN GROUP (ORDER BY [name]) FROM sys.xml_indexes WHERE [object_id] = OBJECT_ID('dbo.{t}')), 'none')",
+            requiredActions: ["wouldRename"], deployedActions: ["renamed"], detailFragment: $"[{oldName}]", requireTwins: true);
+    }
+
+    // G13: a build an earlier deploy left paused is resumed, and listed once.
+    [TestCase(false, TestName = "APausedIndexBuildResume_IsListedOnceByThePreview")]
+    [TestCase(true, TestName = "APausedIndexBuildResume_IsListedOnceByTheIndexOnlyPreview")]
+    [NonParallelizable]
+    public void APausedIndexBuildResume_IsListedOnceByThePreview(bool indexOnly)
+    {
+        const string t = "WPC_G13";
+        const string index = "IX_WPC_G13";
+        using (var probe = Open())
+        {
+            probe.CommandText = "SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion')) * 10 + CASE WHEN SERVERPROPERTY('EngineEdition') IN (3, 5, 8) THEN 1 ELSE 0 END";
+            var v = Convert.ToInt32(probe.ExecuteScalar());
+            if (v / 10 < 15 || v % 10 == 0) Assert.Ignore("A resumable online CREATE INDEX needs SQL Server 2019 (major 15) in an edition with online index operations.");
+        }
+        string Json(string indexes) => Table(t, """, { "Name": "[W]", "DataType": "INT", "Nullable": true }""",
+            $$""", "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" }{{indexes}} ]""");
+        Scenario([t], Json(""), Json($$""", { "Name": "[{{index}}]", "IndexColumns": "[W]" }"""), ["index"], index,
+            $"SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = '{index}') THEN 'built' " +
+            $"WHEN EXISTS (SELECT 1 FROM sys.index_resumable_operations WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = '{index}' AND [state] = 1) THEN 'paused' ELSE 'none' END",
+            afterBaseline: cmd =>
+            {
+                cmd.CommandTimeout = 600;
+                Exec(cmd, $"""
+                    WITH n AS (SELECT TOP (1000000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) r FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+                    INSERT dbo.{t} (Id, W) SELECT r, CHECKSUM(NEWID()) FROM n
+                    """);
+                PauseABuild(t, index);
+            },
+            requiredActions: ["wouldCreate"], deployedActions: ["created"], requireTwins: true, indexOnly: indexOnly);
+    }
+
+    // G2: ANSI_PADDING is fixed when a column is created, so a declared change replaces the column in place.
+    [TestCase(true, false, TestName = "AnAnsiPaddingOffChange_IsListedByThePreview")]
+    [TestCase(false, true, TestName = "AnAnsiPaddingOnChange_IsListedByThePreview")]
+    public void AnAnsiPaddingChange_IsListedByThePreview(bool before, bool after)
+    {
+        const string t = "WPC_G2P";
+        string Json(bool padded) => Table(t, $$""", { "Name": "[Code]", "DataType": "VARCHAR(10)", "Nullable": true, "AnsiPadding": {{(padded ? "true" : "false")}} }""");
+        Scenario([t], Json(before), Json(after), ["column"], "[Code]",
+            $"SELECT CAST(is_ansi_padded AS VARCHAR(5)) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = 'Code'",
+            afterBaseline: cmd => Exec(cmd, $"INSERT dbo.{t} (Id, Code) VALUES (1, 'ab')"),
+            requiredActions: ["wouldModify"], deployedActions: ["modified"], requireTwins: true);
+    }
+
+    private void PauseABuild(string table, string index)
+    {
+        var build = Task.Run(() =>
+        {
+            using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+            conn.Open();
+            conn.ChangeDatabase(_mainDb);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = 600;
+            cmd.CommandText = $"CREATE INDEX [{index}] ON dbo.{table} ([W]) WITH (ONLINE = ON, RESUMABLE = ON, MAXDOP = 1)";
+            try { cmd.ExecuteNonQuery(); } catch (SqlException) { }
+        });
+        using var probe = Open();
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        while (DateTime.UtcNow < deadline && !build.IsCompleted)
+        {
+            if (Probe(probe, $"SELECT COUNT(*) FROM sys.index_resumable_operations WHERE [object_id] = OBJECT_ID('dbo.{table}') AND [name] = '{index}' AND [state] = 0") == "1")
+            {
+                Exec(probe, $"ALTER INDEX [{index}] ON dbo.{table} PAUSE");
+                break;
+            }
+            Thread.Sleep(50);
+        }
+        build.Wait(TimeSpan.FromSeconds(120));
+        Assert.That(Probe(probe, $"SELECT COUNT(*) FROM sys.index_resumable_operations WHERE [object_id] = OBJECT_ID('dbo.{table}') AND [name] = '{index}' AND [state] = 1"), Is.EqualTo("1"),
+            $"{index} was not paused before it finished; grow the table if the build now outruns the poll");
+    }
+
     private void Scenario(string[] tables, string baseline, string changed, string[] types, string nameFragment, string probeSql,
         string[] requiredActions = null, Action<IDbCommand> setup = null, Action<IDbCommand> afterBaseline = null,
-        Action<IDbCommand> cleanup = null, string tableFragment = null, string[] deployedActions = null)
+        Action<IDbCommand> cleanup = null, string tableFragment = null, string[] deployedActions = null,
+        string detailFragment = null, bool requireTwins = false, bool indexOnly = false)
     {
         tableFragment ??= tables[0];
         using var cmd = Open();
@@ -228,12 +324,12 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             var before = Probe(cmd, probeSql);
 
             ClearAudit(cmd);
-            RunTableQuenchProc(cmd, changed, whatIf: true, productName: Product);
+            Quench(cmd, changed, whatIf: true, indexOnly);
             var preview = ReadAudit(cmd);
             var afterPreview = Probe(cmd, probeSql);
 
             ClearAudit(cmd);
-            RunTableQuenchProc(cmd, changed, productName: Product);
+            Quench(cmd, changed, whatIf: false, indexOnly);
             var deployed = ReadAudit(cmd);
             var afterDeploy = Probe(cmd, probeSql);
 
@@ -257,6 +353,14 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
                 foreach (var action in deployedActions ?? [])
                     Assert.That(deployed.Any(r => Names(r) && r.Action == action),
                         $"expected the deploy to record a {string.Join("/", types)} {action} row naming {nameFragment}." + report);
+                if (detailFragment != null)
+                    foreach (var r in preview.Concat(deployed).Where(r => Names(r) && r.Action is "wouldRename" or "renamed"))
+                        Assert.That(r.Detail ?? "", Does.Contain(detailFragment), $"the {r.Action} row for {r.Name} must name the old name {detailFragment} in Detail." + report);
+                // Every change the deploy records for these tables is one the preview listed, once, and nothing more.
+                if (requireTwins)
+                    Assert.That(Twins(preview, tables, r => CountedActions.Contains(r.Action), PreviewToApplied),
+                        Is.EquivalentTo(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a)),
+                        "the preview and the real deploy must list the same changes for these tables." + report);
             });
         }
         finally
@@ -265,6 +369,29 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             cleanup?.Invoke(cmd);
         }
     }
+
+    private void Quench(IDbCommand cmd, string json, bool whatIf, bool indexOnly)
+    {
+        if (!indexOnly)
+        {
+            RunTableQuenchProc(cmd, json, whatIf: whatIf, productName: Product);
+            return;
+        }
+        cmd.CommandTimeout = 600;
+        Exec(cmd, $"EXEC SchemaSmith.IndexOnlyQuench @ProductName = '{Product}', @TableDefinitions = N'{json.Replace("'", "''")}', @WhatIf = {(whatIf ? 1 : 0)}");
+    }
+
+    private static readonly string[] AppliedActions = ["created", "modified", "renamed", "rebuilt", "changed", "dropped"];
+
+    private static string PreviewToApplied(string action) => action switch
+    {
+        "wouldCreate" => "created", "wouldModify" => "modified", "wouldRename" => "renamed",
+        "wouldRebuild" => "rebuilt", "wouldChange" => "changed", "wouldDrop" => "dropped", _ => action
+    };
+
+    private static List<string> Twins(List<AuditRow> rows, string[] tables, Func<AuditRow, bool> counts, Func<string, string> action) =>
+        rows.Where(r => counts(r) && tables.Any(t => r.Name.Contains(t)))
+            .Select(r => $"{r.Type} | {r.Name} | {action(r.Action)}").ToList();
 
     private static string Cols(params string[] names) =>
         string.Concat(names.Select(n => $$""", { "Name": "{{n}}", "DataType": "INT", "Nullable": true }"""));
@@ -329,8 +456,14 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         return value == null || value is DBNull ? "<null>" : value.ToString();
     }
 
-    // A system-versioned table's history goes with it; a dropped ledger table is renamed aside by the engine.
+    // A system-versioned table's history goes with it; a dropped ledger table is renamed aside by the engine; a paused
+    // index build is abandoned first.
     private static void DropTable(IDbCommand cmd, string table) => Exec(cmd, $"""
+        DECLARE @p NVARCHAR(128)
+        IF OBJECT_ID('sys.index_resumable_operations') IS NOT NULL
+          EXEC sp_executesql N'SELECT TOP 1 @p = [name] FROM sys.index_resumable_operations WHERE [object_id] = OBJECT_ID(''dbo.{table}'')', N'@p NVARCHAR(128) OUTPUT', @p OUTPUT
+        DECLARE @abort NVARCHAR(400) = N'ALTER INDEX ' + QUOTENAME(@p) + N' ON dbo.{table} ABORT'
+        IF @p IS NOT NULL EXEC(@abort)
         DECLARE @h NVARCHAR(600) = (SELECT QUOTENAME(OBJECT_SCHEMA_NAME(history_table_id)) + '.' + QUOTENAME(OBJECT_NAME(history_table_id))
                                       FROM sys.tables WHERE [object_id] = OBJECT_ID('dbo.{table}') AND temporal_type = 2)
         IF @h IS NOT NULL BEGIN ALTER TABLE dbo.{table} SET (SYSTEM_VERSIONING = OFF); EXEC('DROP TABLE ' + @h) END
@@ -341,16 +474,16 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
 
     private static List<AuditRow> ReadAudit(IDbCommand cmd)
     {
-        cmd.CommandText = "SELECT ObjectType, ObjectName, ActionType FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID ORDER BY Id";
+        cmd.CommandText = "SELECT ObjectType, ObjectName, ActionType, Detail FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID ORDER BY Id";
         using var reader = cmd.ExecuteReader();
         var rows = new List<AuditRow>();
         while (reader.Read())
-            rows.Add(new AuditRow(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+            rows.Add(new AuditRow(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3)));
         return rows;
     }
 
     private static string Describe(List<AuditRow> rows) =>
-        rows.Count == 0 ? "(none)" : string.Join("; ", rows.Select(r => $"{r.Type}/{r.Action}/{r.Name}"));
+        rows.Count == 0 ? "(none)" : string.Join("; ", rows.Select(r => $"{r.Type}/{r.Action}/{r.Name}{(r.Detail == null ? "" : $" ({r.Detail})")}"));
 
-    private sealed record AuditRow(string Type, string Name, string Action);
+    private sealed record AuditRow(string Type, string Name, string Action, string Detail);
 }
