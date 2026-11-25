@@ -410,7 +410,7 @@ A `renamed` or `wouldRename` row is a table or column renamed through `OldName`,
 **SQL Server**
 
 - **`statistic`** — a statistics object created or dropped. A changed one is dropped and created again, so it has a row for each.
-- **`xmlIndex`** — an XML index created or renamed. An XML index dropped to be changed is recorded as `index`.
+- **`xmlIndex`** — an XML index created, dropped or renamed. A changed one is dropped and created again, so it has a row for each.
 - **`fullTextIndex`** — a full-text index created or dropped.
 - **`sequence`** — a declared sequence created or modified.
 - **`indexedView`** — an indexed view created, modified or dropped.

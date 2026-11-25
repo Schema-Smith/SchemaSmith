@@ -296,7 +296,11 @@ BEGIN
       AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 AND SchemaSmith_SupportsWithoutOverlaps() = 1 AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1))
       AND i.IsUnique = (snap.NonUnique = 0);
 
-    -- Handle renames
+    -- Handle renames. Recorded under the new name with the old one in Detail, as the table quench records them.
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'index', CONCAT(TableName, '.', NewIndexName), CASE WHEN p_WhatIf = 1 THEN 'wouldRename' ELSE 'renamed' END,
+           CONCAT(TableName, '.', OldIndexName)
+    FROM _SchemaSmith_IndexRenames;
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Handle index renames');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -363,6 +367,17 @@ BEGIN
     -- affects (10.6.0-.25, 10.11.0-.16, 11.4.0-.10), and drop/re-create also keeps its full declared definition.
     -- =========================================================================
     IF VERSION() NOT LIKE '%MariaDB%' THEN
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'index', CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName)),
+               CASE WHEN p_WhatIf = 1 THEN 'wouldRename' ELSE 'renamed' END,
+               CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName)
+          FROM _SchemaSmith_Indexes i
+          JOIN _SchemaSmith_IdxDetectSnap snap
+            ON snap.TableKey = i.TableKey
+           AND snap.IndexKey = i.IndexKey
+         WHERE i.IsPrimaryKey = 0
+           AND CAST(snap.IndexName AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(i.IndexName) AS BINARY);
+
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_IndexCaseRenames;
         CREATE TEMPORARY TABLE _SchemaSmith_IndexCaseRenames (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT)
             ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -340,6 +340,59 @@ public abstract class WhatIfPreviewCompletenessSharedTests : BaseTableQuenchTest
             renamedFrom: mariaDb ? null : before, renamedTo: mariaDb ? null : after);
     }
 
+    // ---------------------------------------------------------------- IO: the index-only path
+
+    // IO1: the index-only path records a rename as the full quench does. These engines have no index fill factor.
+    [Test]
+    public void AnIndexRename_IsListedByTheIndexOnlyPreview()
+    {
+        const string t = "wpc_io1_rename";
+        const string before = "IX_wpc_io1_before";
+        const string after = "IX_wpc_io1_after";
+        Scenario([t], TableJson(t, columns: LabelColumn, indexes: LabelIndex(before)), TableJson(t, columns: LabelColumn, indexes: LabelIndex(after)),
+            "index", "IX_wpc_io1_", ["wouldRename"], ["renamed"],
+            cmd => Assert.Multiple(() =>
+            {
+                Assert.That(IndexExists(cmd, t, after), Is.True, "the real deploy must have the index under its new name");
+                Assert.That(IndexExists(cmd, t, before), Is.False, "and no longer under its old one");
+            }),
+            renamedFrom: before, renamedTo: after, indexOnly: true, exactDeploy: [$"index | {t}.{after.ToLowerInvariant()} | renamed"]);
+    }
+
+    // IO2: MySQL renames an index respelled only in case; MariaDB drops and re-creates it (see M5).
+    [Test]
+    public void AnIndexRespelledOnlyInCase_IsListedByTheIndexOnlyPreview()
+    {
+        const string t = "wpc_io2_case";
+        const string before = "IX_Wpc_Io2_Case";
+        const string after = "ix_wpc_io2_CASE";
+        var mariaDb = Platform == Platform.MariaDb;
+        Scenario([t], TableJson(t, columns: LabelColumn, indexes: LabelIndex(before)), TableJson(t, columns: LabelColumn, indexes: LabelIndex(after)),
+            "index", after, mariaDb ? DropAndCreatePreview : ["wouldRename"], mariaDb ? DropAndCreateDeployed : ["renamed"],
+            cmd => Assert.That(Scalar(cmd, "SELECT DISTINCT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS"
+                                          + $" WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{t}' AND LOWER(INDEX_NAME) = LOWER('{after}')"),
+                Is.EqualTo(after), "the real deploy must have respelled the index"),
+            renamedFrom: mariaDb ? null : before, renamedTo: mariaDb ? null : after, indexOnly: true,
+            exactDeploy: mariaDb ? [$"index | {t}.{after.ToLowerInvariant()} | dropped", $"index | {t}.{after.ToLowerInvariant()} | created"]
+                                 : [$"index | {t}.{after.ToLowerInvariant()} | renamed"]);
+    }
+
+    // IO3
+    [Test]
+    public void AChangedIndex_IsPreviewedAsADropAndACreateByTheIndexOnlyPreview()
+    {
+        const string t = "wpc_io3_changed";
+        const string index = "IX_wpc_io3";
+        const string columns = LabelColumn + """, { "Name": "`Code`", "DataType": "VARCHAR(20)", "Nullable": true }""";
+        string Index(string keys) => $$""", { "Name": "`{{index}}`", "IndexColumns": "{{keys}}", "Unique": false, "PrimaryKey": false }""";
+        Scenario([t], TableJson(t, columns: columns, indexes: Index("`Label`")), TableJson(t, columns: columns, indexes: Index("`Label`,`Code`")),
+            "index", index, DropAndCreatePreview, DropAndCreateDeployed,
+            cmd => Assert.That(Scalar(cmd, "SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS"
+                                          + $" WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{t}' AND INDEX_NAME = '{index}'"),
+                Is.EqualTo("2"), "the real deploy must have re-created the index over both columns"),
+            indexOnly: true, exactDeploy: [$"index | {t}.{index.ToLowerInvariant()} | dropped", $"index | {t}.{index.ToLowerInvariant()} | created"]);
+    }
+
     // ---------------------------------------------------------------- M6: explicit ROW START / ROW END on a versioned table
 
     // M6
@@ -373,31 +426,45 @@ public abstract class WhatIfPreviewCompletenessSharedTests : BaseTableQuenchTest
     // carries the old one in Detail.
     private void Scenario(string[] tables, string baselineJson, string changedJson, string expectedType, string expectedName,
         string[] previewActions, string[] deployedActions, Action<IDbCommand> assertChangeApplied,
-        string[]? details = null, string? renamedFrom = null, string? renamedTo = null, Action<IDbCommand>? afterBaseline = null)
+        string[]? details = null, string? renamedFrom = null, string? renamedTo = null, Action<IDbCommand>? afterBaseline = null,
+        bool indexOnly = false, string[]? exactDeploy = null)
     {
         using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandTimeout = 300;
         DropAll(cmd, tables);
+        // The index-only path (a template's IndexOnlyTableQuenches), called as the deploy calls it; the baseline is
+        // always deployed by the full quench.
+        void Quench(string json, bool whatIf)
+        {
+            if (!indexOnly)
+            {
+                RunTableQuenchProc(cmd, json, productName: Product, whatIf: whatIf);
+                return;
+            }
+            var call = $"CALL SchemaSmith_ParseTableJson('{_mainDb}', '{json.Replace("'", "''")}'); " +
+                       $"CALL SchemaSmith_IndexOnlyQuench('{Product}', '{_mainDb}', {(whatIf ? 1 : 0)}, 0, 1);";
+            RetryingTransientConcurrency(() => { cmd.CommandText = call; cmd.ExecuteNonQuery(); });
+        }
         try
         {
             RunTableQuenchProc(cmd, baselineJson, productName: Product);
             afterBaseline?.Invoke(cmd);
 
             ClearAudit(cmd);
-            RunTableQuenchProc(cmd, baselineJson, productName: Product, whatIf: true);
+            Quench(baselineJson, whatIf: true);
             var control = ReadAudit(cmd).Where(r => CountedActions.Contains(r.Action) && tables.Any(tb => NameHas(r, tb))).ToList();
             Assert.That(control, Is.Empty,
                 "setup: previewing the unchanged baseline must count nothing for these tables, or the row asserted below could come from churn. Rows counted:\n"
                 + Describe(control));
 
             ClearAudit(cmd);
-            RunTableQuenchProc(cmd, changedJson, productName: Product, whatIf: true);
+            Quench(changedJson, whatIf: true);
             var preview = ReadAudit(cmd);
 
             ClearAudit(cmd);
-            RunTableQuenchProc(cmd, changedJson, productName: Product);
+            Quench(changedJson, whatIf: false);
             var deployed = ReadAudit(cmd);
 
             var report = $"\nPreview rows:\n{Describe(preview)}\nDeploy rows:\n{Describe(deployed)}";
@@ -423,6 +490,9 @@ public abstract class WhatIfPreviewCompletenessSharedTests : BaseTableQuenchTest
                 Assert.That(Twins(preview, tables, r => CountedActions.Contains(r.Action), PreviewToApplied),
                     Is.EquivalentTo(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a)),
                     "the preview and the real deploy must list the same changes for these tables." + report);
+                if (exactDeploy != null)
+                    Assert.That(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a), Is.EquivalentTo(exactDeploy),
+                        "the real deploy must record exactly these rows for these tables." + report);
                 if (renamedFrom != null)
                     foreach (var r in previewed.Concat(applied))
                     {

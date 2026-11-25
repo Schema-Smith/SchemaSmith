@@ -7,6 +7,7 @@ using System.Data.Common;
 using System.Linq;
 using Schema.DataAccess;
 using Schema.Domain;
+using SchemaQuench.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.PostgreSQL;
 
@@ -314,17 +315,114 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             new Expect("foreignKey", "fk_wpc_d2", DropAndCreatePreview, DropAndCreateDeployed));
     }
 
+    // IO1-IO5: the index-only path records the index changes the table quench does. A statistics object the package no
+    // longer declares stays: by-absence removal of statistics belongs to the full quench.
+    [Test]
+    public void AnIndexRename_IsListedByTheIndexOnlyPreview()
+    {
+        static string Json(string indexName) => $$"""
+            [{ "Schema": "public", "Name": "wpc_io1",
+               "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": false } ],
+               "Indexes": [ { "Name": "{{indexName}}", "IndexColumns": "a" } ] }]
+            """;
+        VerifyIndexOnly(["wpc_io1"], Json("wpc_io1_k_old"), Json("wpc_io1_k_new"),
+            "to_regclass('public.wpc_io1_k_new') IS NOT NULL AND to_regclass('public.wpc_io1_k_old') IS NULL",
+            ["index | public.wpc_io1.wpc_io1_k_new | renamed"],
+            new Expect("index", "wpc_io1_k_", ["wouldRename"], ["renamed"], DetailFragment: "public.wpc_io1.wpc_io1_k_old"));
+    }
+
+    [Test]
+    public void AnIndexFillFactorChange_IsListedByTheIndexOnlyPreview()
+    {
+        static string Json(int fillFactor) => $$"""
+            [{ "Schema": "public", "Name": "wpc_io2",
+               "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true } ],
+               "Indexes": [ { "Name": "ix_wpc_io2_a", "IndexColumns": "a", "FillFactor": {{fillFactor}} } ] }]
+            """;
+        VerifyIndexOnly(["wpc_io2"], Json(90), Json(70),
+            "COALESCE((SELECT 'fillfactor=70' = ANY (reloptions) FROM pg_class WHERE oid = to_regclass('public.ix_wpc_io2_a')), false)",
+            ["index | public.wpc_io2.ix_wpc_io2_a | modified"],
+            new Expect("index", "ix_wpc_io2_a", ["wouldModify"], ["modified"]));
+    }
+
+    [Test]
+    public void AChangedIndex_IsPreviewedAsDropAndCreateByTheIndexOnlyPreview()
+    {
+        static string Json(string columns) => $$"""
+            [{ "Schema": "public", "Name": "wpc_io3",
+               "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true }, { "Name": "b", "DataType": "integer", "Nullable": true } ],
+               "Indexes": [ { "Name": "ix_wpc_io3", "IndexColumns": "{{columns}}" } ] }]
+            """;
+        VerifyIndexOnly(["wpc_io3"], Json("a"), Json("a, b"),
+            "COALESCE((SELECT indnatts = 2 FROM pg_index WHERE indexrelid = to_regclass('public.ix_wpc_io3')), false)",
+            ["index | public.wpc_io3.ix_wpc_io3 | dropped", "index | public.wpc_io3.ix_wpc_io3 | created"],
+            new Expect("index", "ix_wpc_io3", DropAndCreatePreview, DropAndCreateDeployed));
+    }
+
+    [Test]
+    public void AStatisticsColumnChange_IsListedByTheIndexOnlyPreview()
+    {
+        static string Json(string columns) => $$"""
+            [{ "Schema": "public", "Name": "wpc_io4",
+               "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true },
+                            { "Name": "b", "DataType": "integer", "Nullable": true },
+                            { "Name": "c", "DataType": "integer", "Nullable": true } ],
+               "Statistics": [ { "Name": "st_wpc_io4", "StatisticsColumns": "{{columns}}" } ] }]
+            """;
+        VerifyIndexOnly(["wpc_io4"], Json("a, b"), Json("a, c"),
+            "EXISTS (SELECT 1 FROM pg_statistic_ext s JOIN pg_attribute a ON a.attrelid = s.stxrelid AND a.attnum = ANY (s.stxkeys::int2[]) WHERE s.stxname = 'st_wpc_io4' AND a.attname = 'c')",
+            ["statistic | public.wpc_io4.st_wpc_io4 | dropped", "statistic | public.wpc_io4.st_wpc_io4 | created"],
+            new Expect("statistic", "st_wpc_io4", DropAndCreatePreview, DropAndCreateDeployed));
+    }
+
+    [Test]
+    public void AClusterOnChange_IsListedByTheIndexOnlyPreview()
+    {
+        static string Json(bool clustered) => $$"""
+            [{ "Schema": "public", "Name": "wpc_io5",
+               "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true } ],
+               "Indexes": [ { "Name": "ix_wpc_io5_a", "IndexColumns": "a", "Clustered": {{(clustered ? "true" : "false")}} } ] }]
+            """;
+        VerifyIndexOnly(["wpc_io5"], Json(false), Json(true),
+            "COALESCE((SELECT indisclustered FROM pg_index WHERE indexrelid = to_regclass('public.ix_wpc_io5_a')), false)",
+            ["table | public.wpc_io5 | modified"],
+            new Expect("table", "wpc_io5", ["wouldModify"], ["modified"]));
+    }
+
     // Deploys the baseline, previews the changed JSON, then deploys it for real, and asserts everything at the end so a
     // red test still says whether the change itself was real. changedSql is a boolean query: true once the change is in.
     private void Verify(string[] tables, string baselineJson, string changedJson, string changedSql, params Expect[] expected) =>
         Run(null, tables, baselineJson, changedJson, changedSql, expected);
 
-    private void Run(string setupSql, string[] tables, string baselineJson, string changedJson, string changedSql, Expect[] expected)
+    // The index-only path (a template's IndexOnlyTableQuenches): the baseline is deployed by the full quench, the
+    // previews and the change by IndexOnlyQuench, called as the deploy calls it. exactDeploy lists every counted row
+    // ("type | name | action") the real deploy records for these tables, and no other.
+    private void VerifyIndexOnly(string[] tables, string baselineJson, string changedJson, string changedSql, string[] exactDeploy, params Expect[] expected) =>
+        Run(null, tables, baselineJson, changedJson, changedSql, expected, indexOnly: true, exactDeploy: exactDeploy);
+
+    private void IndexOnlyQuench(IDbCommand cmd, string json, bool whatIf)
+    {
+        var flag = whatIf ? "true" : "false";
+        cmd.CommandText = $"""
+            CALL "SchemaSmith"."IndexOnlyQuench"(p_ProductName := '{Product}', p_TableDefinitions := '{json.Replace("'", "''")}', p_WhatIf := {flag});
+            CALL "SchemaSmith"."ReplicaIdentityQuench"(p_WhatIf := {flag});
+            CALL "SchemaSmith"."FixupIndexOwnership"(p_ProductName := '{Product}', p_WhatIf := {flag});
+            """;
+        TransientRetry.Run(() => cmd.ExecuteNonQuery());
+    }
+
+    private void Run(string setupSql, string[] tables, string baselineJson, string changedJson, string changedSql, Expect[] expected,
+        bool indexOnly = false, string[] exactDeploy = null)
     {
         using var conn = Open(_mainDb);
         using var cmd = conn.CreateCommand();
         cmd.CommandTimeout = 300;
         Cleanup(cmd, tables);
+        void Quench(string json, bool whatIf)
+        {
+            if (indexOnly) IndexOnlyQuench(cmd, json, whatIf);
+            else RunTableQuenchProc(cmd, json, productName: Product, whatIf: whatIf);
+        }
         try
         {
             if (setupSql != null) Exec(conn, setupSql);
@@ -332,16 +430,16 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             var changedBefore = IsTrue(cmd, changedSql);
 
             ClearAudit(cmd);
-            RunTableQuenchProc(cmd, baselineJson, productName: Product, whatIf: true);
+            Quench(baselineJson, whatIf: true);
             var baselineNoise = ReadAudit(cmd).Where(IsCounted).ToList();
 
             ClearAudit(cmd);
-            RunTableQuenchProc(cmd, changedJson, productName: Product, whatIf: true);
+            Quench(changedJson, whatIf: true);
             var preview = ReadAudit(cmd);
             var changedByPreview = IsTrue(cmd, changedSql);
 
             ClearAudit(cmd);
-            RunTableQuenchProc(cmd, changedJson, productName: Product);
+            Quench(changedJson, whatIf: false);
             var deployed = ReadAudit(cmd);
             var changedByDeploy = IsTrue(cmd, changedSql);
 
@@ -369,6 +467,9 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
                 Assert.That(Twins(preview, tables, IsCounted, PreviewToApplied),
                     Is.EquivalentTo(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a)),
                     "the preview and the real deploy must list the same changes for these tables." + report);
+                if (exactDeploy != null)
+                    Assert.That(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a), Is.EquivalentTo(exactDeploy),
+                        "the real deploy must record exactly these rows for these tables." + report);
                 Assert.That(changedByPreview, Is.False, "the WhatIf preview applied the change");
                 Assert.That(changedByDeploy, Is.True, "the real deploy did not apply the change, so the JSON change is a no-op and the test proves nothing");
             });
