@@ -568,7 +568,10 @@ BEGIN TRY
                                   REPLACE(CASE WHEN RTRIM(ISNULL(t.[VariantName], '')) <> '' THEN ' (variant: ' + REPLACE(RTRIM(t.[VariantName]), '''', '''''') + ')' ELSE '' END, '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   -- The statement runs inside EXEC(N'...'), so every quote in it -- a name's, a default's -- is doubled, once.
                                   'EXEC(N''' + REPLACE((CASE WHEN t.[HasPaddingOff] = 1 THEN 'SET ANSI_PADDING OFF; ' ELSE '' END +
-                                  'CREATE TABLE ' + t.[Schema] + '.' + t.[Name] + ' (' + ScriptColumns + InlineIndexes + ')' +
+                                  'CREATE TABLE ' + t.[Schema] + '.' + t.[Name] +
+                                  -- An edge table may have no columns of its own, and then takes no column list: an empty one made the whole
+                                  -- statement NULL, which dropped the table from the batch without a word.
+                                  ISNULL(' (' + ScriptColumns + InlineIndexes + ')', '') +
                                   -- Filegroup placement (#filegroups): ON comes right after the column list,
                                   -- BEFORE the WITH clause, per CREATE TABLE's own grammar. Existence was
                                   -- already validated above, so this can emit unconditionally.

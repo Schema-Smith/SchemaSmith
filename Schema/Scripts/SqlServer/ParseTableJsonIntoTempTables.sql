@@ -898,11 +898,13 @@
   -- A ledger table's declared generated columns, by role; on an existing table they converge in LedgerQuench.
   IF EXISTS (SELECT 1 FROM #Columns WITH (NOLOCK) WHERE UPPER([GeneratedAlways]) IN ('TRANSACTIONIDSTART', 'TRANSACTIONIDEND', 'SEQUENCENUMBERSTART', 'SEQUENCENUMBEREND')) EXEC SchemaSmith.LiftLedgerColumns
 
-  -- Don't try to apply tables without columns
+  -- Don't try to apply tables without columns, except an edge table, which needs none of its own
   DELETE FROM #Tables
     WHERE NOT EXISTS (SELECT * FROM #Columns c WITH (NOLOCK) WHERE c.[Schema] = #Tables.[Schema] AND c.[TableName] = #Tables.[Name])
+      AND ISNULL(#Tables.[GraphType], '') <> 'Edge'
   DELETE FROM #TableDefinitions
     WHERE NOT EXISTS (SELECT * FROM #Columns c WITH (NOLOCK) WHERE c.[Schema] = #TableDefinitions.[Schema] AND c.[TableName] = #TableDefinitions.[Name])
+      AND ISNULL(#TableDefinitions.[GraphType], '') <> 'Edge'
 
   RAISERROR('Parse Indexes from Json', 10, 100) WITH NOWAIT
   INSERT INTO #Indexes ([_RowId], [Schema], [TableName], [IndexName], [CompressionType], [XmlCompression], [PrimaryKey], [Unique], [UniqueConstraint], [Clustered], [ColumnStore], [FillFactor], [FilterExpression], [FileGroup], [PartitionScheme], [PartitionColumn], [BucketCount], [UpdateFillFactor], [IndexColumns], [IncludeColumns], [IgnoreDuplicateKey], [PadIndex], [Disabled], [Order], [ShouldApplyExpression], [VariantName], [Description])

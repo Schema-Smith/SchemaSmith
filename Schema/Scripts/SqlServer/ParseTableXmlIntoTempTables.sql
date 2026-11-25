@@ -208,11 +208,13 @@
                                [RoleType] TINYINT NOT NULL, [ColumnName] NVARCHAR(200) COLLATE DATABASE_DEFAULT NULL, [Hidden] BIT NOT NULL)
   IF EXISTS (SELECT 1 FROM #Columns WITH (NOLOCK) WHERE UPPER([GeneratedAlways]) IN ('TRANSACTIONIDSTART', 'TRANSACTIONIDEND', 'SEQUENCENUMBERSTART', 'SEQUENCENUMBEREND')) EXEC SchemaSmith.LiftLedgerColumns
 
-  -- Don't try to apply tables without columns
+  -- Don't try to apply tables without columns, except an edge table, which needs none of its own
   DELETE FROM #Tables
     WHERE NOT EXISTS (SELECT * FROM #Columns c WITH (NOLOCK) WHERE c.[Schema] = #Tables.[Schema] AND c.[TableName] = #Tables.[Name])
+      AND ISNULL(#Tables.[GraphType], '') <> 'Edge'
   DELETE FROM #TableDefinitions
     WHERE NOT EXISTS (SELECT * FROM #Columns c WITH (NOLOCK) WHERE c.[Schema] = #TableDefinitions.[Schema] AND c.[TableName] = #TableDefinitions.[Name])
+      AND ISNULL(#TableDefinitions.[GraphType], '') <> 'Edge'
 
   RAISERROR('Parse Indexes from Xml', 10, 100) WITH NOWAIT
   -- Graph key parts (#graph): an index over $from_id / $to_id is four hidden columns in the catalog; the staging

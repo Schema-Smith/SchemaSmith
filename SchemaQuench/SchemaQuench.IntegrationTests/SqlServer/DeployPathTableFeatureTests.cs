@@ -460,6 +460,29 @@ public class DeployPathTableFeatureTests
         });
     }
 
+    // An edge table needs no columns of its own, and SQL Server takes it only without a column list. Its empty column list made
+    // the whole CREATE TABLE NULL, which dropped it from the batch: the deploy succeeded and the table was never created.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AnEdgeTableWithNoColumnsOfItsOwn_IsCreatedByARealDeploy(bool xmlIngest)
+    {
+        using (var conn = OpenMaster())
+        using (var probe = conn.CreateCommand())
+        {
+            probe.CommandText = "SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))";
+            if (Convert.ToInt32(probe.ExecuteScalar()) < 14) Assert.Ignore("Graph tables are SQL Server 2017.");
+        }
+        RunScenario("DeployBareEdge", null, (deploy, db, cmd) =>
+        {
+            const string edge = """{ "Schema": "[dbo]", "Name": "[DeployProbe]", "GraphType": "Edge", "Columns": [] }""";
+            deploy(edge);
+            deploy(edge);
+
+            cmd.CommandText = "SELECT is_edge FROM sys.tables WHERE [object_id] = OBJECT_ID('dbo.DeployProbe')";
+            Assert.That(cmd.ExecuteScalar(), Is.EqualTo(true), "the edge table is created, and a second deploy leaves it be");
+        }, xmlIngest: xmlIngest);
+    }
+
     // The last edge constraint leaving the package is still dropped: the package then declares none, and the step runs
     // because the table holds one.
     [Test]
