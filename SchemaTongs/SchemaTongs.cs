@@ -475,7 +475,7 @@ public class SchemaTongs
 
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("The following extracted files contain unqualified object references. " +
-                      "Review them and add `{{SchemaName}}.` qualification where the reference " +
+                      $"Review them and add `{QuotedSchemaToken}.` qualification where the reference " +
                       "targets the iteration schema. Unqualified references that target a shared " +
                       "schema (built-in functions, shared lookup tables) can stay as-is — make that " +
                       "decision deliberately, because the deployed engine does not set a default " +
@@ -496,7 +496,7 @@ public class SchemaTongs
     private string RewriteSqlBodyForSchemaTemplate(string body, string fileName)
     {
         if (!_isSchemaTemplate) return body;
-        var result = SqlBodyRewriter.Rewrite(body, _sourceSchema, _schemaNameComparison == StringComparison.OrdinalIgnoreCase);
+        var result = SqlBodyRewriter.Rewrite(body, _sourceSchema, _schemaNameComparison == StringComparison.OrdinalIgnoreCase, QuotedSchemaToken);
         if (result.UnqualifiedReferenceLines.Count > 0)
         {
             var relativePath = fileName.StartsWith(_templatePath, StringComparison.OrdinalIgnoreCase)
@@ -538,7 +538,7 @@ public class SchemaTongs
         {
             col.Default = RewriteJsonExpression(col.Default, relPath, $"Column.Default '{col.Name}'");
             // A user-defined type in the source schema ([acme].[Phone], acme.customer_tier) is each tenant's own type.
-            col.DataType = RewriteDataType(col.DataType, relPath, $"Column.DataType '{col.Name}'");
+            col.DataType = RewriteJsonExpression(col.DataType, relPath, $"Column.DataType '{col.Name}'");
         }
 
         switch (tableObj)
@@ -602,18 +602,12 @@ public class SchemaTongs
         }
     }
 
-    // SQL Server reads a typed XML column back as XML([tenant].[Collection]), so a bracketed source schema keeps its
-    // brackets; the plain rewrite would write XML({{SchemaName}}.[Collection]) and the column would differ on every deploy.
-    private string RewriteDataType(string dataType, string relPath, string propertyContext)
-    {
-        if (_platform == Platform.SqlServer && !string.IsNullOrEmpty(dataType))
-        {
-            var bracketed = $"[{Identifier.EscapeDelimited(Identifier.Unwrap(_sourceSchema, _platform), Platform.SqlServer)}].";
-            var rewritten = dataType.Replace(bracketed, $"[{SchemaDefaultResolver.SchemaNameToken}].", _schemaNameComparison);
-            if (rewritten != dataType) return rewritten;
-        }
-        return RewriteJsonExpression(dataType, relPath, propertyContext);
-    }
+    // The token quoted as the engine quotes a name, so a tenant whose name needs quoting is found: a capital letter on
+    // PostgreSQL, a space or a hyphen on SQL Server. SQL Server also reads a typed XML column back as
+    // XML([tenant].[Collection]), which the bracketed form matches on the next deploy.
+    private string QuotedSchemaToken => _platform == Platform.SqlServer
+        ? $"[{SchemaDefaultResolver.SchemaNameToken}]"
+        : $"\"{SchemaDefaultResolver.SchemaNameToken}\"";
 
     private bool IsSourceSchema(string schema) =>
         string.Equals(Identifier.Unwrap(schema, _platform), Identifier.Unwrap(_sourceSchema, _platform), _schemaNameComparison);
@@ -656,7 +650,7 @@ public class SchemaTongs
     private string RewriteJsonExpression(string value, string relPath, string propertyContext)
     {
         if (string.IsNullOrEmpty(value)) return value;
-        var result = SqlBodyRewriter.Rewrite(value, _sourceSchema, _schemaNameComparison == StringComparison.OrdinalIgnoreCase);
+        var result = SqlBodyRewriter.Rewrite(value, _sourceSchema, _schemaNameComparison == StringComparison.OrdinalIgnoreCase, QuotedSchemaToken);
         if (result.UnqualifiedReferenceLines.Count > 0 && !string.IsNullOrEmpty(relPath))
             _unqualifiedPropertyAudit.Add((relPath, propertyContext));
         return result.Body;
@@ -1211,9 +1205,13 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
     internal static string ScriptForValidation(string script, bool isSchemaTemplate, string sourceSchema, Platform platform)
     {
         if (!isSchemaTemplate || string.IsNullOrEmpty(sourceSchema) || script == null) return script;
-        var name = Identifier.EscapeDelimited(Identifier.Unwrap(sourceSchema, platform), platform);
+        var unwrapped = Identifier.Unwrap(sourceSchema, platform);
+        var name = Identifier.EscapeDelimited(unwrapped, platform);
+        var token = SchemaDefaultResolver.SchemaNameToken;
         var quoted = platform.GetBasePlatform() == Platform.PostgreSQL ? $"\"{name}\"" : $"[{name}]";
-        return script.Replace(SchemaDefaultResolver.SchemaNameToken, quoted);
+        // The token arrives quoted where it names an object and bare inside a string, as the deploy substitutes it.
+        return script.Replace($"\"{token}\"", quoted).Replace($"[{token}]", quoted)
+            .Replace($"'{token}", "'" + unwrapped.Replace("'", "''")).Replace(token, quoted);
     }
 
     internal void ValidateAndHandleScript(IDbConnection connection, string filePath, string script,

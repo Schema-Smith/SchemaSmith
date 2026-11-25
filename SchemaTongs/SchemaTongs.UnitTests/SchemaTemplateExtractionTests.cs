@@ -1794,16 +1794,16 @@ public class SchemaTemplateExtractionTests
             var table = JObject.Parse(json);
             Assert.Multiple(() =>
             {
-                Assert.That(table["Columns"]![0]!["DataType"]?.ToString(), Is.EqualTo("{{SchemaName}}.tier"));
-                Assert.That(table["Columns"]![0]!["CheckExpression"]?.ToString(), Is.EqualTo("(tier <> 'gold'::{{SchemaName}}.tier)"));
+                Assert.That(table["Columns"]![0]!["DataType"]?.ToString(), Is.EqualTo("\"{{SchemaName}}\".tier"));
+                Assert.That(table["Columns"]![0]!["CheckExpression"]?.ToString(), Is.EqualTo("(tier <> 'gold'::\"{{SchemaName}}\".tier)"));
                 Assert.That(table["Columns"]![1]!["DataType"]?.ToString(), Is.EqualTo("public.geography"), "a type in a shared schema stays shared");
-                Assert.That(table["Columns"]![2]!["DataType"]?.ToString(), Is.EqualTo("{{SchemaName}}.label[]"));
-                Assert.That(table["Indexes"]![0]!["IndexColumns"]?.ToString(), Is.EqualTo("(tier = 'gold'::{{SchemaName}}.tier)"));
-                Assert.That(table["ExcludeConstraints"]![0]!["ExcludeColumns"]![0]!["Column"]?.ToString(), Is.EqualTo("{{SchemaName}}.span(starts, ends)"));
-                Assert.That(table["Statistics"]![0]!["StatisticsColumns"]?.ToString(), Is.EqualTo("{{SchemaName}}.norm(code), tier"));
-                Assert.That(table["Policies"]![0]!["UsingExpression"]?.ToString(), Is.EqualTo("(tier <> 'closed'::{{SchemaName}}.tier)"));
-                Assert.That(table["Policies"]![0]!["WithCheckExpression"]?.ToString(), Is.EqualTo("({{SchemaName}}.allowed(tier))"));
-                Assert.That(table["Partitioning"]!["Expression"]?.ToString(), Is.EqualTo("{{SchemaName}}.bucket(created)"));
+                Assert.That(table["Columns"]![2]!["DataType"]?.ToString(), Is.EqualTo("\"{{SchemaName}}\".label[]"));
+                Assert.That(table["Indexes"]![0]!["IndexColumns"]?.ToString(), Is.EqualTo("(tier = 'gold'::\"{{SchemaName}}\".tier)"));
+                Assert.That(table["ExcludeConstraints"]![0]!["ExcludeColumns"]![0]!["Column"]?.ToString(), Is.EqualTo("\"{{SchemaName}}\".span(starts, ends)"));
+                Assert.That(table["Statistics"]![0]!["StatisticsColumns"]?.ToString(), Is.EqualTo("\"{{SchemaName}}\".norm(code), tier"));
+                Assert.That(table["Policies"]![0]!["UsingExpression"]?.ToString(), Is.EqualTo("(tier <> 'closed'::\"{{SchemaName}}\".tier)"));
+                Assert.That(table["Policies"]![0]!["WithCheckExpression"]?.ToString(), Is.EqualTo("(\"{{SchemaName}}\".allowed(tier))"));
+                Assert.That(table["Partitioning"]!["Expression"]?.ToString(), Is.EqualTo("\"{{SchemaName}}\".bucket(created)"));
                 Assert.That(json, Does.Not.Contain("tenant_seed"), "no reference to the source schema is left");
             });
 

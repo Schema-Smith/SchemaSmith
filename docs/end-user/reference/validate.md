@@ -224,6 +224,7 @@ Each table's `DataDelivery` content file is found and read, and compared with it
 | `SS-TOK-002` | Error | A file contains an unmatched `{{` with no closing `}}`. |
 | `SS-TOK-003` | Warning | A `ScriptTokens` entry is defined but never referenced anywhere in the package. |
 | `SS-TOK-004` | Error | A `<*File*>`/`<*BinaryFile*>`/`<*QueryFile*>` ScriptTokens entry points at a file that doesn't exist (or can't be read). |
+| `SS-TOK-005` | Warning | A script in a SQL Server or PostgreSQL schema template names an object with a bare `{{SchemaName}}` -- outside a string, a comment or a quoted name -- so a tenant whose name needs quoting is not found: one with a capital letter on PostgreSQL, where an unquoted name folds to lowercase, or a space or a hyphen on SQL Server. Write `"{{SchemaName}}"` or `[{{SchemaName}}]`. Reported once per file, at the first such line. A token inside a single-quoted string is not read, so a bare token in dynamic SQL built from a string is not reported; a PostgreSQL dollar-quoted body is read as the code it is. |
 
 Built-in tokens (`ProductName`, `TemplateName`, `SchemaName`, `TableSchema`, `MaterializedViewSchema`, `IndexedViewSchema`, `TableXml`, `MaterializedViewXml`, `IndexedViewXml`, `EventSchema`, `DomainTypeSchema`, `EnumTypeSchema`, `SequenceSchema`, `ServerMajorVersion`, `CompatibilityLevel`, `repo_path`, `BranchName`) always count as defined, along with every `ScriptTokens` entry and every name derived from an `Extensions` block, in every prefixed form (`Table.`, `MaterializedView.`, `IndexedView.`) a token could legitimately take. When it's unclear whether a name is a genuine custom token, `--Validate` always resolves the uncertainty toward "assume defined" -- a linter that flags a token you actually defined is worse than one that occasionally misses a stale one.
 
@@ -353,5 +354,5 @@ Pair it with the connection-based gates for a layered pipeline: `--Validate` on 
 - [SchemaQuench -- WhatIf Mode](schemaquench.md#whatif-mode) -- The full dry-run gate, for seeing the actual SQL a deployment would generate
 - [Custom Properties -- JSON Schema Validation](custom-properties.md#json-schema-validation) -- Authoring governance fragments that `SS-JSON-001` enforces
 - [Schema Packages Reference](schema-packages.md#conditional-application) -- `ShouldApplyExpression` and `VariantName`, the mechanism `SS-DUP-001`/`SS-DUP-VAR-002` reason about
-- [Script Tokens Reference](script-tokens.md) -- Token syntax and resolution, the mechanism `SS-TOK-001`/`SS-TOK-002`/`SS-TOK-003`/`SS-TOK-004` check
+- [Script Tokens Reference](script-tokens.md) -- Token syntax and resolution, the mechanism `SS-TOK-001`/`SS-TOK-002`/`SS-TOK-003`/`SS-TOK-004`/`SS-TOK-005` check
 - [Testing and Validation Guide](../guide/06-testing-and-validation.md) -- Where `--Validate` fits alongside Docker-based testing and WhatIf

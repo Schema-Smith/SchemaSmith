@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
+using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
 
@@ -35,6 +36,7 @@ public sealed class TokenCheck : ISchemaCheck
     private const string UndefinedCode = "SS-TOK-001";
     private const string MalformedCode = "SS-TOK-002";
     private const string UnusedCode = "SS-TOK-003";
+    private const string BareSchemaNameCode = "SS-TOK-005";
     private const string Category = "Token";
 
     // Built-in / context tokens are always present after Template.Load regardless of what
@@ -172,7 +174,34 @@ public sealed class TokenCheck : ISchemaCheck
                 $"ScriptTokens entry '{name}' (defined in {sourceFile}) is never referenced anywhere in the package."));
         }
 
+        if (ctx.Product is { } product && product.Platform.GetBasePlatform() is Domain.Platform.SqlServer or Domain.Platform.PostgreSQL)
+        {
+            var postgres = product.Platform == Domain.Platform.PostgreSQL;
+            foreach (var sqlFile in sqlFiles.Where(f => OutsideASchemaTemplate(f, ctx) == null))
+                if (SafeReadText(file, sqlFile) is { } sql && FirstBareSchemaName(sql, product.Platform) is { } line)
+                    findings.Add(new Finding(Severity.Warning, BareSchemaNameCode, Category, sqlFile,
+                        $"Line {line}: '{{{{SchemaName}}}}' is not quoted where it names an object, so a tenant whose name needs quoting -- " +
+                        (postgres ? "one with a capital letter, such as \"TenantB\" --" : "one with a space or a hyphen --") +
+                        $" is not found. Write it {(postgres ? "\"{{SchemaName}}\"" : "[{{SchemaName}}]")}."));
+        }
+
         return findings;
+    }
+
+    // Comments, string literals and quoted identifiers are blanked; a token left over names an object unquoted. A
+    // PostgreSQL dollar-quoted body is code and is read. Brackets quote only on SQL Server (PostgreSQL arrays use them).
+    private static readonly Regex SqlServerNonCode = new(
+        @"--[^\r\n]*|/\*[\s\S]*?\*/|N?'(?:[^']|'')*'|""(?:[^""]|"""")*""|\[(?:[^\]]|\]\])*\]", RegexOptions.Compiled);
+    private static readonly Regex PostgreSqlNonCode = new(
+        @"--[^\r\n]*|/\*[\s\S]*?\*/|[EeNn]?'(?:[^']|'')*'|""(?:[^""]|"""")*""", RegexOptions.Compiled);
+    private static readonly Regex SchemaNameReference = new(@"\{\{SchemaName\}\}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    internal static int? FirstBareSchemaName(string sql, Domain.Platform platform)
+    {
+        var nonCode = platform == Domain.Platform.PostgreSQL ? PostgreSqlNonCode : SqlServerNonCode;
+        var code = nonCode.Replace(sql, m => new string(m.Value.Select(c => c is '\r' or '\n' ? c : ' ').ToArray()));
+        var match = SchemaNameReference.Match(code);
+        return match.Success ? code[..match.Index].Count(c => c == '\n') + 1 : null;
     }
 
     private const string SchemaNameToken = "SchemaName";

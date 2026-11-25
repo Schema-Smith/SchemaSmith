@@ -247,6 +247,8 @@ $$;
 
 Notice that `{{SchemaName}}` qualifies the procedure itself, the insert target, and also appears as a plain string value in the `GlobalAuditLog` insert — recording which tenant's schema this event came from. `{{SchemaName}}` substitutes as text before the script executes, so it can play both roles: identifier qualifier and string literal.
 
+**Quote it where it names an object:** `[{{SchemaName}}]` on SQL Server, `"{{SchemaName}}"` on PostgreSQL, as above. The substitution is plain text, so a bare `{{SchemaName}}.customers` becomes `TenantB.customers`, which PostgreSQL folds to `tenantb` and does not find, and which SQL Server cannot parse for a tenant named with a space or a hyphen. Inside a string, leave it bare: a quote in the tenant's name is doubled where the token directly follows the string's opening quote. `--Validate` reports a bare token that names an object as `SS-TOK-005`.
+
 Cross-schema references like `[dbo].[GlobalAuditLog]` and `public.global_audit_log` are hard-coded with their literal schema prefix. Shared tables that span tenants are not in the iteration schema, so they stay fully qualified with their actual schema name.
 
 ### In table JSON

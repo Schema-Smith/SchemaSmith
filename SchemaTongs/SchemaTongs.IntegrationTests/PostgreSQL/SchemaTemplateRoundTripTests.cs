@@ -328,6 +328,117 @@ $$;");
         }
     }
 
+    // A tenant named with a capital letter folds to lowercase wherever its name is written unquoted, so a template extracted
+    // with a bare {{SchemaName}}.x deployed nothing that named it. Extracted, deployed to "Xt796_Mixed" and extracted again
+    // from there, the template comes back as it went in.
+    [Test]
+    public void ATemplateDeploysToAMixedCaseTenant_AndExtractsFromItUnchanged()
+    {
+        const string from = "xt796_low", to = "Xt796_Mixed";
+        var firstPath = Path.Join(Path.GetTempPath(), $"SchemaTongsMixedCase1_{Guid.NewGuid():N}");
+        var secondPath = Path.Join(Path.GetTempPath(), $"SchemaTongsMixedCase2_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(firstPath);
+        Directory.CreateDirectory(secondPath);
+        Exec($@"
+CREATE SCHEMA {from};
+CREATE SCHEMA ""{to}"";
+CREATE TYPE {from}.tier AS ENUM ('basic', 'gold');
+CREATE TABLE {from}.items (item_id INT NOT NULL CONSTRAINT pk_items PRIMARY KEY, tier {from}.tier NOT NULL, qty INT NOT NULL);
+CREATE FUNCTION {from}.item_count() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM {from}.items';
+CREATE VIEW {from}.gold_items AS SELECT item_id FROM {from}.items WHERE tier = 'gold'::{from}.tier;");
+
+        var progressLog = Substitute.For<ILog>();
+        var environment = Substitute.For<IEnvironment>();
+        IConfigurationRoot Config(string schema, string path) => BuildConfig(schema, path, "MixedCaseProduct", new Dictionary<string, string>
+        {
+            ["ShouldCast:Views"] = "true", ["ShouldCast:Functions"] = "true", ["ShouldCast:Procedures"] = "false",
+            ["ShouldCast:EnumTypes"] = "true"
+        });
+        string Template(string path) => Path.Join(path, "Templates", TemplateName);
+        Dictionary<string, string> Extracted(string path) => Directory.GetFiles(Template(path), "*.*", SearchOption.AllDirectories)
+            .Where(f => !f.Contains(".json-schemas") && Path.GetFileName(f) != "Template.json")
+            .ToDictionary(f => Path.GetRelativePath(Template(path), f), File.ReadAllText);
+        void Cast(IConfigurationRoot config)
+        {
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+            FactoryContainer.Register<IConfigurationRoot>(config);
+            FactoryContainer.Register(environment);
+            LogFactory.Register("ErrorLog", Substitute.For<ILog>());
+            LogFactory.Register("ProgressLog", progressLog);
+            new SchemaTongs(Platform.PostgreSQL).CastTemplate();
+        }
+        // Both built before anything runs: the settings are read from the test configuration, which a run replaces.
+        var config = Config(from, firstPath);
+        var fromTenant = Config(to, secondPath);
+        lock (FactoryContainer.SharedLockObject)
+        {
+            try
+            {
+                Cast(config);
+                var templateJsonPath = Path.Join(Template(firstPath), "Template.json");
+                var templateJson = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(templateJsonPath));
+                templateJson["SchemaIdentificationScript"] = $"SELECT '{to}'";
+                File.WriteAllText(templateJsonPath, templateJson.ToString());
+
+                config["SchemaPackagePath"] = firstPath;
+                Schema.Checkpointing.FileCheckpointManager.GetFromFactory().DeleteCheckpoints("MixedCaseProduct");
+                progressLog.ClearReceivedCalls();
+                SchemaQuench.Program.Main(["SkipKindlingForge"]);
+                progressLog.DidNotReceive().Error(Arg.Any<string>());
+                environment.DidNotReceive().Exit(2);
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(ScalarString($"SELECT count(*) FROM pg_proc WHERE proname = 'item_count' AND pronamespace = '\"{to}\"'::regnamespace"), Is.EqualTo("1"),
+                        "the function is created in the tenant");
+                    Assert.That(ScalarString($"SELECT count(*) FROM pg_class WHERE relname = 'gold_items' AND relnamespace = '\"{to}\"'::regnamespace"), Is.EqualTo("1"),
+                        "the view is created in the tenant");
+                    Assert.That(ScalarString($@"
+SELECT n.nspname FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid JOIN pg_namespace n ON n.oid = t.typnamespace
+ WHERE a.attrelid = '""{to}"".items'::regclass AND a.attname = 'tier'"), Is.EqualTo(to), "the column's type is the tenant's own");
+                });
+
+                // Deployed again, the deploy succeeds and nothing reads as changed: a quoted type name matches the catalog's.
+                progressLog.ClearReceivedCalls();
+                SchemaQuench.Program.Main(["SkipKindlingForge"]);
+                progressLog.DidNotReceive().Error(Arg.Any<string>());
+                environment.DidNotReceive().Exit(2);
+                var changes = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(Path.Join(ConfigHelper.ResolveLogPath(), "SchemaQuench - Summary.json")))
+                    .SelectTokens("objectChanges.details[*]").Where(d => (string)d["action"] is "created" or "modified" or "dropped" or "rebuilt" or "renamed")
+                    .Select(d => $"{d["objectType"]} {d["objectName"]} {d["action"]}").ToList();
+                Assert.That(changes, Is.Empty, "a second deploy of the same template changes nothing");
+
+                Cast(fromTenant);
+                var first = Extracted(firstPath);
+                var second = Extracted(secondPath);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(second.Keys, Is.EquivalentTo(first.Keys), "the same files come back");
+                    foreach (var (file, text) in first)
+                        Assert.That(second.GetValueOrDefault(file), Is.EqualTo(text), $"{file} reads the same extracted from the tenant");
+                });
+            }
+            finally
+            {
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+                foreach (var path in new[] { firstPath, secondPath })
+                    try { Directory.Delete(path, recursive: true); } catch (IOException) { /* temp cleanup */ }
+                Exec($@"
+DROP SCHEMA IF EXISTS ""{to}"" CASCADE;
+DROP SCHEMA IF EXISTS {from} CASCADE;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'SchemaSmith' AND table_name = 'ProductOwnership') THEN
+        DELETE FROM ""SchemaSmith"".""ProductOwnership"" WHERE ""ProductName"" = 'MixedCaseProduct';
+    END IF;
+END;
+$$;");
+            }
+        }
+    }
+
     private void Exec(string sql)
     {
         using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);

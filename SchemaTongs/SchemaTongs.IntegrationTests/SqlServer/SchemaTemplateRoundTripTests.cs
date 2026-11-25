@@ -139,8 +139,8 @@ public class SchemaTemplateRoundTripTests
                 Assert.That(File.Exists(mixedViewPath), Is.True,
                     "MixedRefView.sql must be emitted with no schema prefix in the filename.");
                 var mixedViewBody = File.ReadAllText(mixedViewPath);
-                Assert.That(mixedViewBody, Does.Contain("{{SchemaName}}.Customers")
-                    .Or.Contain("{{SchemaName}}.[Customers]"),
+                Assert.That(mixedViewBody, Does.Contain("[{{SchemaName}}].Customers")
+                    .Or.Contain("[{{SchemaName}}].[Customers]"),
                     "Mixed-bracket [tenant_seed].Customers must rewrite the schema half to {{SchemaName}} (#272).");
                 Assert.That(mixedViewBody, Does.Not.Contain($"[{SourceSchema}].Customers"),
                     "The bracketed-schema / bare-object source reference must not survive extraction (#272).");
@@ -255,7 +255,8 @@ SELECT m.definition
     [Test]
     public void ATemplateExtractedFromOneTenant_DeploysEveryReferenceIntoTheTenantItDeploysTo()
     {
-        const string from = "xt796_a", to = "xt796_b";
+        // The tenant's name needs brackets, so every reference the template writes to it must be bracketed.
+        const string from = "xt796_a", to = "xt796-b";
         var productPath = Path.Join(Path.GetTempPath(), $"SchemaTongsTenantRefs_{Guid.NewGuid():N}");
         Directory.CreateDirectory(productPath);
         var edges = Convert.ToInt32(ScalarString("SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))")) >= 15;
@@ -343,8 +344,11 @@ SELECT OBJECT_SCHEMA_NAME(cl.from_object_id) + '|' + OBJECT_SCHEMA_NAME(cl.to_ob
  WHERE ec.parent_object_id = OBJECT_ID('[{to}].[Knows]')"), Is.EqualTo($"{to}|{to}"), "the edge connects the tenant's own nodes");
                 });
 
-                // Deployed again, the tenant matches its template: nothing reads as changed.
+                // Deployed again, the tenant matches its template: the deploy succeeds and nothing reads as changed.
+                progressLog.ClearReceivedCalls();
                 SchemaQuench.Program.Main(["SkipKindlingForge"]);
+                progressLog.DidNotReceive().Error(Arg.Any<string>());
+                environment.DidNotReceive().Exit(2);
                 var changes = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(Path.Join(ConfigHelper.ResolveLogPath(), "SchemaQuench - Summary.json")))
                     .SelectTokens("objectChanges.details[*]").Where(d => (string)d["action"] is "created" or "modified" or "dropped" or "rebuilt" or "renamed")
                     .Select(d => $"{d["objectType"]} {d["objectName"]} {d["action"]}").ToList();

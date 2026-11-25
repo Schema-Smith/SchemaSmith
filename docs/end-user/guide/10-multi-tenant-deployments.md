@@ -383,7 +383,7 @@ Point SchemaTongs at one of your existing tenant schemas using `Source.Schema`:
 }
 ```
 
-SchemaTongs extracts the schema's tables and procedures, then replaces qualified references to `tenant_acme.` in SQL bodies with `{{SchemaName}}.`, and sets `RelatedTableSchema` on any FK that points to a shared schema like `dbo`. The resulting package is a schema template -- ready to deploy and govern every tenant's schema from one source.
+SchemaTongs extracts the schema's tables and procedures, then replaces qualified references to `tenant_acme.` in SQL bodies with `[{{SchemaName}}].` (`"{{SchemaName}}".` on PostgreSQL, quoted so a tenant named `TenantB` is found), and sets `RelatedTableSchema` on any FK that points to a shared schema like `dbo`. The resulting package is a schema template -- ready to deploy and govern every tenant's schema from one source.
 
 The full mechanics live in the SchemaTongs reference's new extraction section: [SchemaTongs -- Schema-Template Extraction](../reference/schematongs.md#schema-template-extraction).
 
