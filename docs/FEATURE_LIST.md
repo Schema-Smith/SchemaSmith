@@ -238,7 +238,7 @@ The deploy tool. It compares each declared object with the database and changes 
 | `[ALWAYS]` scripts | ✓ | ✓ | ✓ | ✓ | A file name ending `[ALWAYS]` runs on every deploy |
 | Multiple templates per product | ✓ | ✓ | ✓ | ✓ | `TemplateOrder`; each template finds its databases with `DatabaseIdentificationScript` |
 | Registry-driven target discovery | ✓ | ✓ | ✓ | ✓ | `IdentificationDatabase` runs the discovery query against a registry database |
-| Schema templates | ✓ | ✓ | n/a | n/a | One template deployed to many schemas in a database: `SchemaIdentificationScript`, `{{SchemaName}}`, `CreateSchemaIfMissing` |
+| Schema templates | ✓ | ✓ | n/a | n/a | One template deployed to many schemas in a database: `SchemaIdentificationScript`, `{{SchemaName}}`, `CreateSchemaIfMissing`. A foreign key or type that names one of the template's own tenants is warned of when the tenants are discovered |
 | Target filters | ✓ | ✓ | ✓ | ✓ | `Target:Templates`, `Target:Databases`; `Target:Schemas` on SQL Server and PostgreSQL |
 | Per-environment target lists | ✓ | ✓ | ✓ | ✓ | `Target:TemplateTargets` supplies a template's databases and schemas, with `CreateIfMissing` |
 | Parallel deployment | ✓ | ✓ | ✓ | ✓ | `MaxThreads` 1--20 across databases and schemas; `AllowParallel` per schema template |
@@ -316,8 +316,9 @@ Read-only runs that answer a question before, or instead of, a deploy. Reference
 |---|:---:|:---:|:---:|:---:|---|
 | `--Validate` | ✓ | ✓ | ✓ | ✓ | Checks a package from its files, with no connection |
 | Validate: package load | ✓ | ✓ | ✓ | ✓ | A file or template that cannot load is a finding, not a crash |
-| Validate: duplicates and cross-object coherence | ✓ | ✓ | ✓ | ✓ | Duplicate objects, foreign keys, indexes, partitioning, temporal and ledger columns, sequences, events and more, by engine |
-| Validate: tokens | ✓ | ✓ | ✓ | ✓ | Undefined, unclosed and unused tokens, and file tokens whose file is missing |
+| Validate: duplicates and cross-object coherence | ✓ | ✓ | ✓ | ✓ | Duplicate objects, foreign keys, indexes, partitioning, temporal and ledger columns, sequences, events and more, by engine; on PostgreSQL, two kinds of object that take one name (`SS-DUP-003`) |
+| Validate: tokens | ✓ | ✓ | ✓ | ✓ | Undefined, unclosed and unused tokens, and file tokens whose file is missing; a bare `{{SchemaName}}` that names an object in a schema template (`SS-TOK-005`) |
+| Validate: schema-template tenant references | ✓ | ✓ | n/a | n/a | A key or type that names one of the template's own tenants, when the `SchemaIdentificationScript` selects it as a string literal (`SS-TEN-001`) |
 | Validate: JSON schema and staleness | ✓ | ✓ | ✓ | ✓ | Every JSON file against its schema; a misnamed property is an error |
 | Validate: settings files | ✓ | ✓ | ✓ | ✓ | `ServerSettings.json` and `DatabaseSettings.json` |
 | Validate: file names and deprecated aliases | ✓ | ✓ | ✓ | ✓ | Warnings |
@@ -353,11 +354,12 @@ What a deploy leaves behind for people and pipelines. Reference: [Deployment Sum
 |---|:---:|:---:|:---:|:---:|---|
 | Deployment summary | ✓ | ✓ | ✓ | ✓ | `Summary.json` and `Summary.md` on every exit path; `--report` moves them |
 | Summary JSON schema | ✓ | ✓ | ✓ | ✓ | `--WriteSummarySchema` writes the schema of this version's `Summary.json` |
-| Object changes, timing and bottlenecks | ✓ | ✓ | ✓ | ✓ | What changed per target, slot timings, lock waits; `BottleneckThresholdMs` |
-| Downgrade list | ✓ | ✓ | ✓ | ✓ | Each feature a target could not take |
+| Object changes, timing and bottlenecks | ✓ | ✓ | ✓ | ✓ | What changed per target, each object counted once, scripts named by their path in the package; slot timings, lock waits; `BottleneckThresholdMs` |
+| Downgrade list | ✓ | ✓ | ✓ | ✓ | Each feature a target could not take, and the target it was downgraded on |
+| Engine per target | ✓ | ✓ | ✓ | ✓ | Each target's engine version, the number versions are compared with, its edition and, on SQL Server, the compatibility level; one `Engine:` line per distinct engine in `Summary.md` |
 | Destructive change list | ✓ | ✓ | ✓ | ✓ | Each dropped table or column, with its row count |
 | Run identity | ✓ | ✓ | ✓ | ✓ | Commit, branch, pipeline and actor, read from GitHub Actions, Azure DevOps, GitLab and Jenkins, or set with the `Run…` settings |
-| Deployment history record | ✓ | ✓ | ✓ | ✓ | A `DeploymentHistory` row per template per database, or per schema: when, from what release, by whom, and how it ended. `DeploymentHistory`, `DeploymentHistoryRetentionDays` |
+| Deployment history record | ✓ | ✓ | ✓ | ✓ | A `DeploymentHistory` row per template per database, or per schema: when, from what release, by whom, and how it ended, and the engine's version, edition and compatibility level. `DeploymentHistory`, `DeploymentHistoryRetentionDays` |
 | Failure roll-up | ✓ | ✓ | ✓ | ✓ | `SchemaQuench - Failures.log` groups failures by target; `FailureContextLines` |
 | Debug SQL files | ✓ | ✓ | ✓ | ✓ | `--WriteDebugSql` writes the resolved SQL of each step to `ArtifactPath` |
 | Script output in the log | ✓ | ✓ | n/a | n/a | `VerboseLogging` adds `PRINT` and `RAISE NOTICE` output from your scripts |
@@ -381,7 +383,7 @@ Reads a live database into a schema package with plain catalog queries. Referenc
 | Variant reconciliation | ✓ | ✓ | ✓ | ✓ | Conditional variants in the package are kept on re-extraction |
 | Column and object order | ✓ | ✓ | ✓ | ✓ | `Product:PreserveExistingOrder`, `Product:ObjectOrder` |
 | Check constraint style | ✓ | ✓ | n/a | n/a | `Product:CheckConstraintStyle` |
-| Schema-template extraction | ✓ | ✓ | n/a | n/a | `Source:Schema` extracts one schema as a template, with references rewritten to `{{SchemaName}}` |
+| Schema-template extraction | ✓ | ✓ | n/a | n/a | `Source:Schema` extracts one schema as a template, with references rewritten to the quoted token (`[{{SchemaName}}]`, `"{{SchemaName}}"`), so a tenant whose name needs quoting deploys |
 | Server and database settings capture | ✓ | ✓ | ✓ | ✓ | See Server and Database Settings |
 | Server objects capture | ✓ | n/a | n/a | n/a | `ShouldCast:ServerObjects` |
 | Prerequisite scripts | ✓ | n/a | n/a | n/a | Always Encrypted keys and partition functions and schemes are written to `Prerequisites/` |
