@@ -1029,7 +1029,8 @@ BEGIN
     -- SAME pg_get_constraintdef normalization (temp_existing_checks."Expression") as the table-level
     -- compare above, so an unchanged expression compares equal and is left untouched (idempotent).
     SELECT STRING_AGG('RAISE NOTICE ''  Column Check Constraint %.%.% modified'', ''' || REPLACE((ec."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."CheckName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."CheckName") || ' CASCADE;', CHR(10))
+                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."CheckName") || ' CASCADE;' || CHR(10) ||
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' || REPLACE((ec."TableSchema" || '.' || ec."TableName" || '.' || ec."CheckName")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
       INTO sql_script
       FROM temp_existing_checks ec
       JOIN temp_columns col ON col."TableSchema" = ec."TableSchema"
@@ -1043,11 +1044,12 @@ BEGIN
         AND NOT "SchemaSmith"."ExpressionMapUnchanged"(ec."TableSchema", ec."TableName", 'CHECK', ec."CheckName",
               'expression', col."CheckExpression", ec."Expression");
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
     -- No-drop protection tier (#270): record statistics objects that WOULD be dropped by absence —
     -- name gone from the product, per-table flag still honored — as 'dropSuppressed'. Mirrors the drop
     -- pass's removed-from-package branch. Statistics are schema-scoped, so the object name follows the
-    -- pass's own notice form (schema.statisticsName); the drop pass emits no 'dropped' audit row.
+    -- pass's own notice form (schema.statisticsName).
     IF p_CaptureWouldDrop THEN
       RAISE NOTICE 'Capture statistics suppressed by PreventDrop (would drop by absence)';
       INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
@@ -1071,7 +1073,9 @@ BEGIN
     END IF;
     RAISE NOTICE 'Drop Modified or Removed Statistics';
     SELECT STRING_AGG('RAISE NOTICE ''  Statistics %.% modified or no longer in product'', ''' || REPLACE((es."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((es."StatisticsName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                      'DROP STATISTICS IF EXISTS ' || "SchemaSmith"."QuoteName"(es."StatisticsSchema") || '.' || "SchemaSmith"."QuoteName"(es."StatisticsName") || ' CASCADE;', CHR(10))
+                      'DROP STATISTICS IF EXISTS ' || "SchemaSmith"."QuoteName"(es."StatisticsSchema") || '.' || "SchemaSmith"."QuoteName"(es."StatisticsName") || ' CASCADE;' || CHR(10) ||
+                      -- Named as the create pass names it, so a changed statistic previews as a drop and a create of one object.
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''statistic'', ''' || REPLACE((es."TableSchema" || '.' || es."TableName" || '.' || es."StatisticsName")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
       INTO sql_script
       FROM temp_existing_statistics es
       JOIN temp_tables tt ON tt."Schema" = es."TableSchema"
@@ -1093,11 +1097,12 @@ BEGIN
                          AND es."StatisticsName" = ts2."Name")
              OR (p_DropStatisticsRemovedFromProduct AND COALESCE(tt."DropStatisticsRemovedFromProduct", TRUE)));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
     -- No-drop protection tier (#270): record exclude constraints that WOULD be dropped by absence —
     -- name gone from the product, per-table flag still honored — as 'dropSuppressed'. Mirrors the drop
     -- pass's removed-from-package branch. Object name follows the pass's own notice form
-    -- (schema.table.excludeName); the drop pass emits no 'dropped' audit row, ObjectType 'constraint'.
+    -- (schema.table.excludeName), ObjectType 'constraint'.
     IF p_CaptureWouldDrop THEN
       RAISE NOTICE 'Capture exclude constraints suppressed by PreventDrop (would drop by absence)';
       INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
@@ -1126,7 +1131,8 @@ BEGIN
     END IF;
     RAISE NOTICE 'Drop Modified or Removed Exclude Constraints';
     SELECT STRING_AGG('RAISE NOTICE ''  Exclude Constraint %.%.% modified or no longer in product'', ''' || REPLACE((ec."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."ExcludeName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."ExcludeName") || ' CASCADE;', CHR(10))
+                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."ExcludeName") || ' CASCADE;' || CHR(10) ||
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' || REPLACE((ec."TableSchema" || '.' || ec."TableName" || '.' || ec."ExcludeName")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
       INTO sql_script
       FROM temp_existing_excludes ec
       JOIN temp_tables tt ON tt."Schema" = ec."TableSchema"
@@ -1153,6 +1159,7 @@ BEGIN
                          AND ec."ExcludeName" = c2."Name")
              OR (p_DropExcludeConstraintsRemovedFromProduct AND COALESCE(tt."DropExcludeConstraintsRemovedFromProduct", TRUE)));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
     RAISE NOTICE 'Handle Renamed Indexes And Unique Constraints';
     -- The rename pairs are materialised, not just rendered to SQL: the drop election below starts from the
@@ -1207,6 +1214,11 @@ BEGIN
       INTO sql_script
       FROM temp_index_renames rn;
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+      SELECT pg_backend_pid(), CASE WHEN rn."PrimaryKey" OR rn."UniqueConstraint" THEN 'constraint' ELSE 'index' END,
+             rn."TableSchema" || '.' || rn."TableName" || '.' || rn."NewName", CASE WHEN p_WhatIf THEN 'wouldRename' ELSE 'renamed' END,
+             rn."TableSchema" || '.' || rn."TableName" || '.' || rn."OldName"
+        FROM temp_index_renames rn;
     -- #781: a preview only prints the renames, so the later passes would find the index under its old name and plan an
     -- add. Under WhatIf the declaration takes the name the index has, as it has the declared one after a deploy.
     IF p_WhatIf THEN
@@ -1459,7 +1471,8 @@ BEGIN
 
     RAISE NOTICE 'Fixup Any Modified Index Fill Factors';
     SELECT STRING_AGG('RAISE NOTICE ''  Modify Fillfactor for %.%'', ''' || REPLACE((ti."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ti."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                      'ALTER INDEX ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."Name") || ' SET (fillfactor = ' || ti."FillFactor" || ');', CHR(10))
+                      'ALTER INDEX ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."Name") || ' SET (fillfactor = ' || ti."FillFactor" || ');' || CHR(10) ||
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''' || CASE WHEN ei."PrimaryKey" OR ei."UniqueConstraint" THEN 'constraint' ELSE 'index' END || ''', ''' || REPLACE((ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name")::TEXT, '''', '''''') || ''', ''modified'');', CHR(10))
       INTO sql_script
       FROM temp_indexes ti
       JOIN temp_existing_indexes ei ON ei."TableSchema" = ti."TableSchema"
@@ -1475,10 +1488,13 @@ BEGIN
         -- (skip the ALTER) instead of failing loud (PostgreSQL's "unrecognized parameter" error).
         AND COALESCE(ti."AccessMethod", 'btree') IN ('btree', 'gist', 'hash', 'spgist');
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
     RAISE NOTICE 'Drop Generated Columns Referencing Columns That Are Changing Data Type';
     SELECT STRING_AGG('RAISE NOTICE ''  Column %.%.% affected by type change'', ''' || REPLACE((ec."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."ColumnName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP COLUMN IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."ColumnName") || ' CASCADE;', CHR(10))
+                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP COLUMN IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."ColumnName") || ' CASCADE;' || CHR(10) ||
+                      -- The create pass adds it back and records that, so the drop is recorded to pair with it.
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''column'', ''' || REPLACE((ec."TableSchema" || '.' || ec."TableName" || '.' || ec."ColumnName")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
       INTO sql_script
       FROM temp_existing_columns ec
       WHERE ec."Generated" = 'ALWAYS'
@@ -1506,6 +1522,7 @@ BEGIN
                          AND ic.table_name = ec."TableName"
                          AND ic.column_name = ec."ColumnName");
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
     RAISE NOTICE 'Drop Columns Changing to Generated';
     SELECT STRING_AGG('RAISE NOTICE ''  Column %.%.% now generated'', ''' || REPLACE((ec."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."ColumnName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
@@ -2186,6 +2203,7 @@ BEGIN
                 LEFT JOIN pg_tablespace ts ON ts.oid = c.reltablespace) p
        WHERE COALESCE(p.declared, '') <> '' AND p.declared IS DISTINCT FROM p.live;
       CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+      IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
     END;
 
     RAISE NOTICE 'Fixup Table Attributes';
@@ -2206,7 +2224,8 @@ BEGIN
                                 ELSE '' END ||
                            CASE WHEN rls.relkind = 'r' AND t."UpdateFillFactor" AND t."FillFactor" != COALESCE((SELECT SPLIT_PART(opt, '=', 2) FROM UNNEST(rls.reloptions) AS opts(opt) WHERE opt LIKE 'fillfactor=%'), '100')::INT2
                                 THEN ' SET (FILLFACTOR = ' || t."FillFactor" || '),'
-                                ELSE '' END), ';' || CHR(10)) || ';'
+                                ELSE '' END) || ';' || CHR(10) ||
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''table'', ''' || REPLACE((t."Schema" || '.' || t."Name")::TEXT, '''', '''''') || ''', ''modified'');', CHR(10))
       INTO sql_script
       FROM temp_tables t
       JOIN pg_class rls ON rls.relname = t."Name"
@@ -2219,4 +2238,5 @@ BEGIN
          OR t."ForceRowLevelSecurity" != rls.relforcerowsecurity
          OR (rls.relkind = 'r' AND t."UpdateFillFactor" AND t."FillFactor" != COALESCE((SELECT SPLIT_PART(opt, '=', 2) FROM UNNEST(rls.reloptions) AS opts(opt) WHERE opt LIKE 'fillfactor=%'), '100')::INT2);
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 END $$;

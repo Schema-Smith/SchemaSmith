@@ -101,7 +101,11 @@ BEGIN
                                                  AND nsp.nspname = fk."TableSchema"
                                                  AND rel.relname = fk."TableName"
                             WHERE con.contype = 'f'
-                              AND con.conname = fk."Name");
+                              AND con.conname = fk."Name")
+           -- Under WhatIf a modified key was not really dropped, but the real run re-creates it.
+           OR EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                       WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'foreignKey'
+                         AND a."ObjectName" = fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name");
   END IF;
 
   -- The inbound keys a table rebuild set aside (RebuildTable). A key back on its table -- declared and added above, or

@@ -98,7 +98,11 @@ BEGIN
         JOIN temp_columns tc ON tc."TableSchema" = tt."Schema" AND tc."TableName" = tt."Name"
         WHERE EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name")
           AND tc."Generated" = 'ALWAYS' AND COALESCE(tc."GenerationExpression", '') <> ''
-          AND NOT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_class rc ON rc.oid = a.attrelid JOIN pg_namespace nn ON nn.oid = rc.relnamespace WHERE nn.nspname = tc."TableSchema" AND rc.relname = tc."TableName" AND a.attname = tc."Name" AND a.attnum > 0 AND NOT a.attisdropped)
+          AND (NOT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_class rc ON rc.oid = a.attrelid JOIN pg_namespace nn ON nn.oid = rc.relnamespace WHERE nn.nspname = tc."TableSchema" AND rc.relname = tc."TableName" AND a.attname = tc."Name" AND a.attnum > 0 AND NOT a.attisdropped)
+               -- Under WhatIf a column dropped to be re-added was not really dropped, but the real run adds it back.
+               OR EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" ca
+                           WHERE ca."SessionId" = pg_backend_pid() AND ca."ActionType" = 'wouldDrop' AND ca."ObjectType" = 'column'
+                             AND ca."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name"))
           AND NOT (tc."Virtual" AND "SchemaSmith"."ServerVersionNum"() < 18);
   END IF;
 
@@ -249,7 +253,13 @@ BEGIN
                       'ALTER TABLE ' || "SchemaSmith"."QuoteName"(t."Schema") || '.' || "SchemaSmith"."QuoteName"(t."Name") || ' ' ||
                       CASE WHEN new_clust."NewCluster" IS NOT NULL
                            THEN 'CLUSTER ON ' || "SchemaSmith"."QuoteName"(new_clust."NewCluster")
-                           ELSE 'SET WITHOUT CLUSTER' END || ';'), CHR(10))
+                           ELSE 'SET WITHOUT CLUSTER' END || ';') ||
+                    -- A table this run creates is recorded as created; clustering it is part of that, not a change of its own.
+                    CASE WHEN EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" ca
+                                       WHERE ca."SessionId" = pg_backend_pid() AND ca."ObjectType" = 'table' AND ca."ActionType" IN ('created', 'wouldCreate')
+                                         AND ca."ObjectName" = t."Schema" || '.' || t."Name")
+                         THEN ''
+                         ELSE CHR(10) || 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''table'', ''' || REPLACE((t."Schema" || '.' || t."Name")::TEXT, '''', '''''') || ''', ''modified'');' END, CHR(10))
     INTO sql_script
     FROM temp_tables t
     LEFT JOIN (SELECT ti."TableSchema", ti."TableName", ti."Name" AS "NewCluster"
@@ -262,6 +272,7 @@ BEGIN
                                                    AND old_clust."TableName" = t."Name"
     WHERE COALESCE("NewCluster", '') != COALESCE("OldCluster", '');
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
   -- Unsupported-feature policy: expression statistics (CREATE STATISTICS on an expression, detected by a
   -- parenthesised StatisticsColumns) require PostgreSQL 14 — below it PG rejects them (0A000 "only simple
@@ -315,13 +326,17 @@ BEGIN
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
       SELECT pg_backend_pid(), 'statistic', ts."TableSchema" || '.' || ts."TableName" || '.' || ts."Name", 'wouldCreate'
         FROM temp_statistics ts
-        WHERE NOT EXISTS (SELECT 1
-                            FROM pg_statistic_ext ste
-                            JOIN pg_class rel ON rel.oid = ste.stxrelid
-                            JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
-                                                 AND nsp.nspname = ts."TableSchema"
-                                                 AND rel.relname = ts."TableName"
-                            WHERE ste.stxname = ts."Name")
+        WHERE (NOT EXISTS (SELECT 1
+                             FROM pg_statistic_ext ste
+                             JOIN pg_class rel ON rel.oid = ste.stxrelid
+                             JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+                                                  AND nsp.nspname = ts."TableSchema"
+                                                  AND rel.relname = ts."TableName"
+                             WHERE ste.stxname = ts."Name")
+               -- Under WhatIf a modified statistic was not really dropped, but the real run re-creates it.
+               OR EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                           WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'statistic'
+                             AND a."ObjectName" = ts."TableSchema" || '.' || ts."TableName" || '.' || ts."Name"))
           AND NOT ("SchemaSmith"."ServerVersionNum"() < 14 AND ts."StatisticsColumns" LIKE '%(%');
   END IF;
 
@@ -368,7 +383,11 @@ BEGIN
                                                  AND nsp.nspname = tc."TableSchema"
                                                  AND rel.relname = tc."TableName"
                             WHERE con.contype = 'x'
-                              AND con.conname = tc."Name");
+                              AND con.conname = tc."Name")
+           -- Under WhatIf a modified exclude constraint was not really dropped, but the real run re-creates it.
+           OR EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                       WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
+                         AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name");
   END IF;
 
   -- Expression convergence (#242). A change to an existing policy's USING or WITH CHECK text is applied with
@@ -618,7 +637,11 @@ BEGIN
                                                  AND nsp.nspname = tc."TableSchema"
                                                  AND rel.relname = tc."TableName"
                             WHERE con.contype = 'c'
-                              AND con.conname = tc."Name");
+                              AND con.conname = tc."Name")
+           -- Under WhatIf a modified check was not really dropped, but the real run re-creates it.
+           OR EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                       WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
+                         AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name");
   END IF;
 
   -- Column-level checks get a deterministic name (CK_<table>_<column>) so create-idempotency
@@ -660,14 +683,18 @@ BEGIN
              "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, tc."TableSchema", tc."TableName", 'check')
         FROM temp_columns tc
         WHERE NULLIF(tc."CheckExpression", '') IS NOT NULL
-          AND NOT EXISTS (SELECT 1
-                            FROM pg_constraint con
-                            JOIN pg_class rel ON rel.oid = con.conrelid
-                            JOIN pg_namespace nsp ON nsp.oid = con.connamespace
-                                                 AND nsp.nspname = tc."TableSchema"
-                                                 AND rel.relname = tc."TableName"
-                            WHERE con.contype = 'c'
-                              AND con.conname = 'CK_' || tc."TableName" || '_' || tc."Name");
+          AND (NOT EXISTS (SELECT 1
+                             FROM pg_constraint con
+                             JOIN pg_class rel ON rel.oid = con.conrelid
+                             JOIN pg_namespace nsp ON nsp.oid = con.connamespace
+                                                  AND nsp.nspname = tc."TableSchema"
+                                                  AND rel.relname = tc."TableName"
+                             WHERE con.contype = 'c'
+                               AND con.conname = 'CK_' || tc."TableName" || '_' || tc."Name")
+               -- Under WhatIf a modified column check was not really dropped, but the real run re-creates it.
+               OR EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                           WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
+                             AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.CK_' || tc."TableName" || '_' || tc."Name"));
   END IF;
 
 END

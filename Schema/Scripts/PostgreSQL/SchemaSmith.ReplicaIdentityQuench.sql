@@ -63,7 +63,13 @@ BEGIN
                         CASE t."ReplicaIdentity"
                              WHEN 'INDEX' THEN 'USING INDEX ' || "SchemaSmith"."QuoteName"(t."ReplicaIdentityIndex")
                              ELSE t."ReplicaIdentity"
-                             END || ';'), CHR(10))
+                             END || ';') ||
+                      -- A table this run creates is recorded as created; its identity is part of that, not a change of its own.
+                      CASE WHEN EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" ca
+                                         WHERE ca."SessionId" = pg_backend_pid() AND ca."ObjectType" = 'table' AND ca."ActionType" IN ('created', 'wouldCreate')
+                                           AND ca."ObjectName" = t."Schema" || '.' || t."Name")
+                           THEN ''
+                           ELSE CHR(10) || 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''table'', ''' || REPLACE((t."Schema" || '.' || t."Name")::TEXT, '''', '''''') || ''', ''modified'');' END, CHR(10))
       INTO sql_script
       FROM temp_tables t
       JOIN pg_class c ON c.relname = t."Name"
@@ -82,4 +88,5 @@ BEGIN
                                WHERE ix.indrelid = c.oid
                                  AND ix.indisreplident), '') IS DISTINCT FROM t."ReplicaIdentityIndex"));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 END $$;
