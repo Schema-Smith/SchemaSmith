@@ -493,13 +493,23 @@ BEGIN TRY
                  -- comparison folds it: a declared SYSNAME is still created as one. hierarchyid, geometry and geography are
                  -- aliases of a system type with no name, so they keep their own.
                  + ISNULL(CASE WHEN st.is_user_defined = 0 AND st.user_type_id <> st.system_type_id THEN TYPE_NAME(st.system_type_id) END, st.[name])
-                 COLLATE DATABASE_DEFAULT AS USER_TYPE, st.user_type_id
+                 COLLATE DATABASE_DEFAULT AS USER_TYPE, st.user_type_id, st.is_user_defined
             FROM sys.types st) st ON st.user_type_id = sc.user_type_id
     LEFT JOIN sys.identity_columns ident ON ident.[Name] = COLUMN_NAME
                                                       AND ident.[object_id] = OBJECT_ID(QUOTENAME(TABLE_SCHEMA) + '.' + QUOTENAME(TABLE_NAME))
     LEFT JOIN sys.computed_columns cc ON c.ColumnName COLLATE DATABASE_DEFAULT = QUOTENAME(cc.[name])
                                                    AND cc.[object_id] = OBJECT_ID(c.[Schema] + '.' + c.[TableName])
     LEFT JOIN #ColMeta cm ON cm.[object_id] = sc.[object_id] AND cm.column_id = sc.column_id
+    -- A user-defined type is compared by what it is, not how it is spelled: a declared name that resolves to the live
+    -- column's type reads as the catalog's spelling ([sales-eu].[Code] and dbo.Code alike), and the options after it are
+    -- compared as written. Comparing the text with its brackets stripped made [a].[b.c] and [a.b].[c] the same type.
+    CROSS APPLY (SELECT MIN(v.p) AS [NameEnd]
+                   FROM (VALUES (NULLIF(PATINDEX('% IDENTITY%', UPPER(c.DataType)), 0)), (NULLIF(PATINDEX('% ROWGUIDCOL%', UPPER(c.DataType)), 0)),
+                                (NULLIF(PATINDEX('% NOT FOR REPLICATION%', UPPER(c.DataType)), 0)), (NULLIF(CHARINDEX('(', c.DataType), 0)),
+                                (LEN(c.DataType) + 1)) v(p)) dn
+    CROSS APPLY (SELECT [DeclaredType] = CASE WHEN st.is_user_defined = 1 AND TYPE_ID(RTRIM(LEFT(c.DataType, dn.[NameEnd] - 1))) = sc.user_type_id
+                                              THEN st.USER_TYPE + SUBSTRING(c.DataType, dn.[NameEnd], LEN(c.DataType))
+                                              ELSE c.DataType END) dt
     -- The definition test first, then the column options around it, so the WHERE can ask for either (#510): a row
     -- exists when the definition differs or an option does (ROWGUIDCOL, NOT FOR REPLICATION, a mask), and
     -- [DefinitionChanged] says which, and [TypeChanged] whether the type itself differs (the CDC change-table check asks).
@@ -507,13 +517,13 @@ BEGIN TRY
     -- see (#509): the option is compared on its own, and the type comparison ignores the two tokens that spell one.
     CROSS APPLY (SELECT [TypeChanged] = CAST(CASE WHEN RTRIM(ISNULL(c.[ComputedExpression], '')) = '' AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(UPPER(USER_TYPE) + SchemaSmith.fn_ColumnTypeArguments(USER_TYPE, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, ISNULL(NUMERIC_SCALE, sc.scale), DATETIME_PRECISION,
                                                      CASE WHEN sc.xml_collection_id <> 0
-                                                          THEN (SELECT CASE WHEN sc.is_xml_document = 1 THEN 'DOCUMENT ' ELSE '' END + SCHEMA_NAME(xc.[schema_id]) + '.' + xc.[name] FROM sys.xml_schema_collections xc WHERE xc.xml_collection_id = sc.xml_collection_id)
+                                                          THEN (SELECT CASE WHEN sc.is_xml_document = 1 THEN 'DOCUMENT ' ELSE '' END + QUOTENAME(SCHEMA_NAME(xc.[schema_id])) + '.' + QUOTENAME(xc.[name]) + '' FROM sys.xml_schema_collections xc WHERE xc.xml_collection_id = sc.xml_collection_id)
                                                           END,
                                                      sc.is_rowguidcol) +
                                                 CASE WHEN ident.column_id IS NOT NULL
                                                      THEN ' IDENTITY(' + CONVERT(NVARCHAR(20), ident.seed_value) + ', ' + CONVERT(NVARCHAR(20), ident.increment_value) + ')' +
                                                           CASE WHEN ident.is_not_for_replication = 1 THEN ' NOT FOR REPLICATION' ELSE '' END
-                                                     ELSE '' END), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '')  <> REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(CASE WHEN UPPER(LTRIM(RTRIM(c.DataType))) = 'SYSNAME' THEN 'NVARCHAR(128)' ELSE UPPER(REPLACE(REPLACE(c.DataType, '[', ''), ']', '')) END, '(CONTENT ', '('), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '') THEN 1 ELSE 0 END AS BIT)) d0
+                                                     ELSE '' END), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '')  <> REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(CASE WHEN UPPER(LTRIM(RTRIM(c.DataType))) = 'SYSNAME' THEN 'NVARCHAR(128)' ELSE UPPER(dt.[DeclaredType]) END, '(CONTENT ', '('), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '') THEN 1 ELSE 0 END AS BIT)) d0
     CROSS APPLY (SELECT [DefinitionChanged] = CAST(CASE WHEN (d0.[TypeChanged] = 1
                   -- A computed column's nullability belongs to the engine unless the package states one: it is derivable from
                   -- the expression, and only a PERSISTED column can be declared NOT NULL at all. Comparing an OMITTED value

@@ -123,7 +123,8 @@
                                                             WHERE ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT(SchemaSmith.fn_NormalizeDataType(c.[DataType]), CHARINDEX('(', SchemaSmith.fn_NormalizeDataType(c.[DataType]) + '(') - 1))), TYPE_ID(LOWER(RTRIM(LEFT(SchemaSmith.fn_NormalizeDataType(c.[DataType]), CHARINDEX('(', SchemaSmith.fn_NormalizeDataType(c.[DataType]) + '(') - 1)))))
                                                               AND TYPE_NAME(ty.system_type_id) IN ('char', 'varchar', 'binary', 'varbinary'))
                                               THEN 1 ELSE 0 END),
-         [Collation] = RTRIM(ISNULL(c.[Collation], '')), [DataMaskFunction] = RTRIM(ISNULL(c.[DataMaskFunction], '')),
+         -- See the JSON twin: an alias type carries its own collation, so its column never names one.
+         [Collation] = CASE WHEN EXISTS (SELECT 1 FROM sys.types ty WHERE ty.is_user_defined = 1 AND ty.is_table_type = 0 AND ty.is_assembly_type = 0 AND ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT(c.[DataType], CHARINDEX('(', c.[DataType] + '(') - 1))), TYPE_ID(LOWER(RTRIM(LEFT(c.[DataType], CHARINDEX('(', c.[DataType] + '(') - 1)))))) THEN 'IGNORE' ELSE RTRIM(ISNULL(c.[Collation], '')) END, [DataMaskFunction] = RTRIM(ISNULL(c.[DataMaskFunction], '')),
          [EncryptionType] = ISNULL(UPPER(c.[EncryptionType]), 'NONE'), [EncryptionKey] = RTRIM(ISNULL(c.[EncryptionKey], '')), [EncryptionAlgorithm] = RTRIM(ISNULL(c.[EncryptionAlgorithm], '')),
          [GeneratedAlways] = CAST(NULLIF(RTRIM(c.[GeneratedAlways]), '') AS NVARCHAR(20)), [Hidden] = c.[Hidden],
          [OldName] = SchemaSmith.fn_SafeBracketWrap(c.[OldName]),
@@ -143,7 +144,7 @@
               WHEN ISNULL([IsColumnSet], 0) = 1 THEN SchemaSmith.fn_NormalizeDataType(c.[DataType]) + ' COLUMN_SET FOR ALL_SPARSE_COLUMNS'
               ELSE SchemaSmith.fn_NormalizeDataType(c.[DataType]) +
                    CASE WHEN ISNULL([FileStream], 0) = 1 THEN ' FILESTREAM' ELSE '' END +
-                   CASE WHEN RTRIM(ISNULL([Collation], '')) NOT IN ('IGNORE', '') THEN ' COLLATE ' + [Collation] ELSE '' END +
+                   CASE WHEN RTRIM(ISNULL([Collation], '')) NOT IN ('IGNORE', '') AND NOT EXISTS (SELECT 1 FROM sys.types ty WHERE ty.is_user_defined = 1 AND ty.is_table_type = 0 AND ty.is_assembly_type = 0 AND ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT(c.[DataType], CHARINDEX('(', c.[DataType] + '(') - 1))), TYPE_ID(LOWER(RTRIM(LEFT(c.[DataType], CHARINDEX('(', c.[DataType] + '(') - 1)))))) THEN ' COLLATE ' + [Collation] ELSE '' END +
                    CASE WHEN ISNULL([Sparse], 0) = 1 THEN ' SPARSE' ELSE '' END +
                    -- MASKED WITH / ENCRYPTED WITH are 2016 (major 13). The column DDL is assembled here at parse
                    -- time, so this is the one place the create-path emit is suppressed below the floor;

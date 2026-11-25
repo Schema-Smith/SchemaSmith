@@ -711,6 +711,14 @@
         [Collation] = RTRIM(ISNULL([Collation], '')),
         [DataMaskFunction] = RTRIM(ISNULL([DataMaskFunction], ''))
 
+  -- An alias type carries its own collation and SQL Server refuses COLLATE on one (Msg 452), so a column of one never
+  -- names a collation and is never compared on it.
+  UPDATE #Columns
+    SET [Collation] = 'IGNORE'
+    WHERE EXISTS (SELECT 1 FROM sys.types ty
+                   WHERE ty.is_user_defined = 1 AND ty.is_table_type = 0 AND ty.is_assembly_type = 0
+                     AND ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(') - 1))), TYPE_ID(LOWER(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(') - 1))))))
+
   -- ColumnScript SECOND, because it is built FROM the values normalized above -- the wrapped name, the
   -- canonicalized type, the defaulted flags. It also reads fn_ServerMajorVersion(), which makes it a fact
   -- about the target server rather than about the model, and therefore something no client ingest path

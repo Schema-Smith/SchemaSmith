@@ -58,16 +58,36 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
 
-    // G2b: a column of a character alias type keeps its type's collation; SQL Server refuses COLLATE on an alias type.
-    [Test]
-    public void ANullabilityChangeOnAnAliasTypeColumn_IsApplied()
+    // G2b: a column of a character alias type keeps its type's collation; SQL Server refuses COLLATE on an alias type. A declared
+    // Collation is what extraction writes when the type's collation differs from the database's.
+    [TestCase(null, TestName = "ANullabilityChangeOnAnAliasTypeColumn_IsApplied")]
+    [TestCase("Latin1_General_BIN", TestName = "ANullabilityChangeOnAnAliasTypeColumnDeclaringACollation_IsApplied")]
+    public void ANullabilityChangeOnAnAliasTypeColumn_IsApplied(string collation)
     {
         const string t = "WPC_G2b";
-        string Json(bool nullable) => Table(t, Cols("[A]") + $$""", { "Name": "[Code]", "DataType": "[dbo].[WPC_Code]", "Nullable": {{(nullable ? "true" : "false")}} }""");
+        var declared = collation == null ? "" : $", \"Collation\": \"{collation}\"";
+        string Json(bool nullable) => Table(t, Cols("[A]") + $$""", { "Name": "[Code]", "DataType": "[dbo].[WPC_Code]", "Nullable": {{(nullable ? "true" : "false")}}{{declared}} }""");
         Scenario([t], Json(true), Json(false),
             ["column"], "[Code]", $"SELECT CAST(COLUMNPROPERTY(OBJECT_ID('dbo.{t}'), 'Code', 'AllowsNull') AS VARCHAR(5))",
             setup: cmd => Exec(cmd, "IF TYPE_ID('dbo.WPC_Code') IS NULL CREATE TYPE [dbo].[WPC_Code] FROM VARCHAR(10) NULL"),
             cleanup: cmd => Exec(cmd, "IF TYPE_ID('dbo.WPC_Code') IS NOT NULL DROP TYPE [dbo].[WPC_Code]"),
+            requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
+    }
+
+    // G2c: two user-defined types whose names differ only in where the dot sits are two types; a column moved from one to the
+    // other is a change.
+    [Test]
+    public void AColumnMovedBetweenTwoTypesSpelledAlike_IsAChange()
+    {
+        const string t = "WPC_G2c";
+        string Json(string type) => Table(t, Cols("[A]") + $$""", { "Name": "[Code]", "DataType": "{{type}}", "Nullable": true }""");
+        Scenario([t], Json("[wpc_a].[b.c]"), Json("[wpc_a.b].[c]"),
+            ["column"], "[Code]",
+            $"SELECT SCHEMA_NAME(ty.schema_id) + '|' + ty.[name] FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id WHERE c.[object_id] = OBJECT_ID('dbo.{t}') AND c.[name] = 'Code'",
+            setup: cmd => Exec(cmd, "IF SCHEMA_ID('wpc_a') IS NULL EXEC('CREATE SCHEMA [wpc_a]'); IF SCHEMA_ID('wpc_a.b') IS NULL EXEC('CREATE SCHEMA [wpc_a.b]');" +
+                                    "IF TYPE_ID('[wpc_a].[b.c]') IS NULL CREATE TYPE [wpc_a].[b.c] FROM INT NULL; IF TYPE_ID('[wpc_a.b].[c]') IS NULL CREATE TYPE [wpc_a.b].[c] FROM INT NULL;"),
+            cleanup: cmd => Exec(cmd, "IF TYPE_ID('[wpc_a].[b.c]') IS NOT NULL DROP TYPE [wpc_a].[b.c]; IF TYPE_ID('[wpc_a.b].[c]') IS NOT NULL DROP TYPE [wpc_a.b].[c];" +
+                                      "IF SCHEMA_ID('wpc_a') IS NOT NULL EXEC('DROP SCHEMA [wpc_a]'); IF SCHEMA_ID('wpc_a.b') IS NOT NULL EXEC('DROP SCHEMA [wpc_a.b]');"),
             requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
 
