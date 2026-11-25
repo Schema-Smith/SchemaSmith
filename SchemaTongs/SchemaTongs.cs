@@ -535,7 +535,11 @@ public class SchemaTongs
         foreach (var check in tableObj.CheckConstraints ?? Enumerable.Empty<CheckConstraint>())
             check.Expression = RewriteJsonExpression(check.Expression, relPath, $"CheckConstraint '{check.Name}'");
         foreach (var col in tableObj.Columns ?? Enumerable.Empty<Column>())
+        {
             col.Default = RewriteJsonExpression(col.Default, relPath, $"Column.Default '{col.Name}'");
+            // A user-defined type in the source schema ([acme].[Phone], acme.customer_tier) is each tenant's own type.
+            col.DataType = RewriteJsonExpression(col.DataType, relPath, $"Column.DataType '{col.Name}'");
+        }
 
         switch (tableObj)
         {
@@ -543,11 +547,17 @@ public class SchemaTongs
                 ss.Schema = null;
                 foreach (var fk in ss.ForeignKeys.OfType<SqlServerForeignKey>())
                 {
-                    if (string.Equals(
-                            Identifier.Unwrap(fk.RelatedTableSchema, _platform),
-                            Identifier.Unwrap(_sourceSchema, _platform),
-                            _schemaNameComparison))
+                    if (IsSourceSchema(fk.RelatedTableSchema))
                         fk.RelatedTableSchema = null;
+                }
+                // Left out, the history table and the ledger view take the table's schema, which is the tenant's.
+                if (IsSourceSchema(ss.HistoryTableSchema)) ss.HistoryTableSchema = null;
+                if (ss.LedgerView != null && IsSourceSchema(ss.LedgerView.Schema)) ss.LedgerView.Schema = null;
+                // An edge's node tables are extracted schema-qualified; unqualified, they are looked up in the edge's own schema.
+                foreach (var clause in (ss.EdgeConstraints ?? []).SelectMany(e => e.Clauses ?? []))
+                {
+                    clause.FromTable = WithoutSourceSchema(clause.FromTable);
+                    clause.ToTable = WithoutSourceSchema(clause.ToTable);
                 }
                 foreach (var col in ss.Columns.OfType<SqlServerColumn>())
                 {
@@ -563,20 +573,65 @@ public class SchemaTongs
                 pg.Schema = null;
                 foreach (var fk in pg.ForeignKeys.OfType<PostgreSqlForeignKey>())
                 {
-                    if (string.Equals(
-                            Identifier.Unwrap(fk.RelatedTableSchema, _platform),
-                            Identifier.Unwrap(_sourceSchema, _platform),
-                            _schemaNameComparison))
+                    if (IsSourceSchema(fk.RelatedTableSchema))
                         fk.RelatedTableSchema = null;
                 }
                 foreach (var col in pg.Columns.OfType<PostgreSqlColumn>())
+                {
                     col.GenerationExpression = RewriteJsonExpression(col.GenerationExpression, relPath, $"Column.GenerationExpression '{col.Name}'");
+                    col.CheckExpression = RewriteJsonExpression(col.CheckExpression, relPath, $"Column.CheckExpression '{col.Name}'");
+                }
                 foreach (var idx in pg.Indexes.OfType<PostgreSqlIndex>())
-                    idx.FilterExpression = RewriteJsonExpression(idx.FilterExpression, relPath, $"Index.FilterExpression '{idx.Name}'");
+                    RewritePostgreSqlIndex(idx, relPath);
                 foreach (var ex in pg.ExcludeConstraints ?? Enumerable.Empty<ExcludeConstraint>())
+                {
                     ex.FilterExpression = RewriteJsonExpression(ex.FilterExpression, relPath, $"ExcludeConstraint.FilterExpression '{ex.Name}'");
+                    foreach (var element in ex.ExcludeColumns ?? [])
+                        element.Column = RewriteJsonExpression(element.Column, relPath, $"ExcludeConstraint.ExcludeColumns '{ex.Name}'");
+                }
+                foreach (var stat in pg.Statistics ?? Enumerable.Empty<Schema.Domain.PostgreSQL.Statistic>())
+                    stat.StatisticsColumns = RewriteJsonExpression(stat.StatisticsColumns, relPath, $"Statistic.StatisticsColumns '{stat.Name}'");
+                foreach (var policy in pg.Policies ?? Enumerable.Empty<PostgreSqlPolicy>())
+                {
+                    policy.UsingExpression = RewriteJsonExpression(policy.UsingExpression, relPath, $"Policy.UsingExpression '{policy.Name}'");
+                    policy.WithCheckExpression = RewriteJsonExpression(policy.WithCheckExpression, relPath, $"Policy.WithCheckExpression '{policy.Name}'");
+                }
+                if (pg.Partitioning != null)
+                    pg.Partitioning.Expression = RewriteJsonExpression(pg.Partitioning.Expression, relPath, "Partitioning.Expression");
                 break;
         }
+    }
+
+    private bool IsSourceSchema(string schema) =>
+        string.Equals(Identifier.Unwrap(schema, _platform), Identifier.Unwrap(_sourceSchema, _platform), _schemaNameComparison);
+
+    // [acme].[Person] -> [Person] when acme is the source schema; anything else is kept as written.
+    private string WithoutSourceSchema(string qualifiedName)
+    {
+        var (prefix, _) = Identifier.SplitQualifiedName(qualifiedName, _platform);
+        if (prefix == null || !IsSourceSchema(prefix)) return qualifiedName;
+        // The name keeps its delimiters, so one with a dot in it still reads as one name.
+        var inBrackets = false;
+        for (var i = 0; i < qualifiedName.Length; i++)
+        {
+            var c = qualifiedName[i];
+            if (inBrackets)
+            {
+                if (c != ']') continue;
+                if (i + 1 < qualifiedName.Length && qualifiedName[i + 1] == ']') i++;
+                else inBrackets = false;
+            }
+            else if (c == '[') inBrackets = true;
+            else if (c == '.') return qualifiedName[(i + 1)..].TrimStart();
+        }
+        return qualifiedName;
+    }
+
+    // An index's columns can be expressions on PostgreSQL (lower(email), acme.normalize(code)).
+    private void RewritePostgreSqlIndex(PostgreSqlIndex idx, string relPath)
+    {
+        idx.FilterExpression = RewriteJsonExpression(idx.FilterExpression, relPath, $"Index.FilterExpression '{idx.Name}'");
+        idx.IndexColumns = RewriteJsonExpression(idx.IndexColumns, relPath, $"Index.IndexColumns '{idx.Name}'");
     }
 
     /// <summary>
@@ -1507,6 +1562,20 @@ SELECT s.name, s.schema_id
 
     // G3: a schema-scoped object's extended properties, in a batch after its create, so a deploy to a database that never
     // had them carries them.
+    // A schema named in a string literal of an extracted script. The body rewrite leaves literals alone, so in a schema
+    // template the source schema is written as the token here, and each tenant's script checks and describes its own object.
+    private string SchemaLiteral(string schema) =>
+        _isSchemaTemplate && IsSourceSchema(schema) ? SchemaDefaultResolver.SchemaNameToken : EscapeSql(schema);
+
+    // The guarded CREATE scripts PostgreSQL extraction writes (composite and range types, text search, operators) test
+    // nspname = 'schema' in a literal; in a schema template the source schema there is each tenant's own.
+    private string TokenizeNamespaceGuards(string script)
+    {
+        if (!_isSchemaTemplate || string.IsNullOrEmpty(script)) return script;
+        var literal = Regex.Escape("'" + _sourceSchema.Replace("'", "''") + "'");
+        return Regex.Replace(script, $@"(\bnspname\s*=\s*){literal}", m => m.Groups[1].Value + "'" + SchemaDefaultResolver.SchemaNameToken + "'");
+    }
+
     private string SqlServerExtendedPropertyTail(IDbCommand command, string schema, string level1Type, string name)
     {
         var properties = GetExtendedProperties(command, "SCHEMA", schema, level1Type, name);
@@ -1545,7 +1614,8 @@ SELECT name, CAST(value AS NVARCHAR(MAX)) AS value
 
         if (properties.Count == 0) return "";
 
-        var spLevel0 = $" , @level0type=N'{level0Type}',@level0name=N'{EscapeSql(level0Name)}'";
+        var level0Literal = level0Type == "SCHEMA" ? SchemaLiteral(level0Name) : EscapeSql(level0Name);
+        var spLevel0 = $" , @level0type=N'{level0Type}',@level0name=N'{level0Literal}'";
         var spLevel1 = level1Type != null ? $" , @level1type=N'{level1Type}',@level1name=N'{EscapeSql(level1Name)}'" : "";
         var spLevel2 = level2Type != null ? $" , @level2type=N'{level2Type}',@level2name=N'{EscapeSql(level2Name)}'" : "";
 
@@ -1554,7 +1624,7 @@ SELECT name, CAST(value AS NVARCHAR(MAX)) AS value
         {
             var escapedValue = propValue.Replace("'", "''");
             var escapedPropName = EscapeSql(propName);
-            var fnArgs = $"N'{escapedPropName}' , N'{level0Type}',N'{EscapeSql(level0Name)}', {fnLevel1Type},{fnLevel1Name}, {fnLevel2Type},{fnLevel2Name}";
+            var fnArgs = $"N'{escapedPropName}' , N'{level0Type}',N'{level0Literal}', {fnLevel1Type},{fnLevel1Name}, {fnLevel2Type},{fnLevel2Name}";
             var addArgs = $"@name=N'{escapedPropName}', @value=N'{escapedValue}'{spLevel0}{spLevel1}{spLevel2}";
             var updateArgs = $"@name=N'{escapedPropName}', @value=N'{escapedValue}'{spLevel0}{spLevel1}{spLevel2}";
 
@@ -1609,7 +1679,7 @@ SELECT s.name AS SchemaName, t.name AS TypeName,
         {
             var typeSpec = FormatBaseType(baseType, maxLength, precision, scale);
             var nullSpec = isNullable ? "NULL" : "NOT NULL";
-            var script = $"IF NOT EXISTS (SELECT * FROM sys.types st JOIN sys.schemas ss ON st.schema_id = ss.schema_id WHERE st.name = N'{EscapeSql(name)}' AND ss.name = N'{EscapeSql(schema)}')\r\n" +
+            var script = $"IF NOT EXISTS (SELECT * FROM sys.types st JOIN sys.schemas ss ON st.schema_id = ss.schema_id WHERE st.name = N'{EscapeSql(name)}' AND ss.name = N'{SchemaLiteral(schema)}')\r\n" +
                          $"CREATE TYPE [{Identifier.EscapeDelimited(schema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(name, Platform.SqlServer)}] FROM {typeSpec} {nullSpec}" +
                          SqlServerExtendedPropertyTail(command, schema, "TYPE", name);
 
@@ -1761,7 +1831,7 @@ SELECT cc.definition
             var createScript = $"CREATE TYPE [{Identifier.EscapeDelimited(schema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(name, Platform.SqlServer)}] AS TABLE(\r\n{body}\r\n)" +
                                (isMemoryOptimized ? "\r\nWITH (MEMORY_OPTIMIZED = ON)" : "");
 
-            var script = $"IF NOT EXISTS (SELECT * FROM sys.types st JOIN sys.schemas ss ON st.schema_id = ss.schema_id WHERE st.name = N'{EscapeSql(name)}' AND ss.name = N'{EscapeSql(schema)}')\r\n" +
+            var script = $"IF NOT EXISTS (SELECT * FROM sys.types st JOIN sys.schemas ss ON st.schema_id = ss.schema_id WHERE st.name = N'{EscapeSql(name)}' AND ss.name = N'{SchemaLiteral(schema)}')\r\n" +
                          createScript + SqlServerExtendedPropertyTail(command, schema, "TYPE", name);
 
             var fileName = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".sql"));
@@ -1983,7 +2053,7 @@ SELECT s.name AS SchemaName, sy.name AS SynonymName, sy.base_object_name
             // CREATE SYNONYM has no IF NOT EXISTS form and must be the first statement in its batch, so
             // (like Schemas above) the guarded create goes through EXEC sys.sp_executesql dynamic SQL
             // rather than a plain IF block.
-            var script = $"IF NOT EXISTS (SELECT * FROM sys.synonyms sy JOIN sys.schemas ss ON sy.schema_id = ss.schema_id WHERE sy.name = N'{EscapeSql(name)}' AND ss.name = N'{EscapeSql(schema)}')\r\n" +
+            var script = $"IF NOT EXISTS (SELECT * FROM sys.synonyms sy JOIN sys.schemas ss ON sy.schema_id = ss.schema_id WHERE sy.name = N'{EscapeSql(name)}' AND ss.name = N'{SchemaLiteral(schema)}')\r\n" +
                          $"EXEC sys.sp_executesql N'CREATE SYNONYM [{EscapeSql(Identifier.EscapeDelimited(schema, Platform.SqlServer))}].[{EscapeSql(Identifier.EscapeDelimited(name, Platform.SqlServer))}] FOR {EscapeSql(baseObjectName)}'\r\n" +
                          SqlServerExtendedPropertyTail(command, schema, "SYNONYM", name);
 
@@ -2797,8 +2867,10 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier
 
         definition = Regex.Replace(definition, @"(?<=\bAS[ \t]*\r\n)([ \t]*)(?=\S)", "$1\r\n");
 
+        // The guard and the stub sit in string literals, which the schema-template body rewrite leaves alone.
         if (_moduleSyntax == ModuleSyntax.Legacy)
-            definition = ConvertToLegacyModuleForm(definition, schemaName, objectName, level2ParentName);
+            definition = ConvertToLegacyModuleForm(definition,
+                _isSchemaTemplate && IsSourceSchema(schemaName) ? SchemaDefaultResolver.SchemaNameToken : schemaName, objectName, level2ParentName);
 
         var level1Name = level2Type != null ? level2ParentName : objectName;
         var extPropsLevel1Type = level2Type != null ? "TABLE" : level1Type;
@@ -3297,8 +3369,16 @@ SELECT n.nspname AS SchemaName, t.typname AS TypeName
             }
 
             var typeObj = JsonText.Deserialize<PostgreSqlDomainType>(typeJson);
-            if (_isSchemaTemplate) typeObj.Schema = null;
             var file = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".json"));
+            if (_isSchemaTemplate)
+            {
+                typeObj.Schema = null;
+                var relPath = ResolveAuditRelativePath(file);
+                typeObj.DataType = RewriteJsonExpression(typeObj.DataType, relPath, $"DomainType.DataType '{typeObj.Name}'");
+                typeObj.Default = RewriteJsonExpression(typeObj.Default, relPath, $"DomainType.Default '{typeObj.Name}'");
+                foreach (var check in typeObj.CheckConstraints ?? [])
+                    check.Expression = RewriteJsonExpression(check.Expression, relPath, $"DomainType.CheckConstraints '{check.Name}'");
+            }
             WritePackageObject(file, typeObj, "domaintypes");
             _stats.DomainTypes++;
         }
@@ -3962,7 +4042,7 @@ SELECT mv.schemaname, mv.matviewname
                 var relPath = ResolveAuditRelativePath(viewFile);
                 viewObj.Definition = RewriteJsonExpression(viewObj.Definition, relPath, $"MaterializedView.Definition '{viewObj.Name}'");
                 foreach (var idx in viewObj.Indexes ?? new List<PostgreSqlIndex>())
-                    idx.FilterExpression = RewriteJsonExpression(idx.FilterExpression, relPath, $"Index.FilterExpression '{idx.Name}'");
+                    RewritePostgreSqlIndex(idx, relPath);
             }
             _progressLog.Info($"    Casting {viewFile}");
             WritePackageObject(viewFile, viewObj, "materializedviews");
@@ -4022,7 +4102,7 @@ SELECT mv.schemaname, mv.matviewname
 
         foreach (var (_, _, fileName, script, folderName, _) in records)
         {
-            var body = RewriteSqlBodyForSchemaTemplate(script, fileName);
+            var body = RewriteSqlBodyForSchemaTemplate(TokenizeNamespaceGuards(script), fileName);
             _progressLog.Info($"  Casting {fileName}");
             FileWrapper.GetFromFactory().WriteAllText(fileName, body);
             var objectType = ScriptFolderTypeInference.InferFromFolderName(folderName);

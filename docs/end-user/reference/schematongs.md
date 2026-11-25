@@ -856,7 +856,10 @@ In schema-template mode, SchemaTongs rewrites extracted content so it is schema-
 | **JSON `Schema` field** | Set to source schema | Omitted -- engine fills `{{SchemaName}}` at template load |
 | **FK `RelatedTableSchema`** | Set to actual reference schema | Omitted when it matches the source schema; preserved as-is for cross-schema FKs |
 | **SQL bodies** | Object names emitted as `tenant_acme.Obj` | Source-schema-qualified refs rewritten to `{{SchemaName}}.Obj`; cross-schema refs (`dbo.Countries`, `public.LookupTable`) preserved literally |
-| **Expression fields in JSON** | Emitted as-is | `Default`, `CheckExpression`, `ComputedExpression`, `FilterExpression`, `GenerationExpression`, and similar expression-bearing properties are also rewritten through the same source-schema substitution |
+| **Expression fields in JSON** | Emitted as-is | `Default`, `CheckExpression`, `ComputedExpression`, `FilterExpression`, `GenerationExpression`, PostgreSQL index column expressions, exclude-constraint elements, statistics expressions, policy expressions and the partition key are rewritten through the same source-schema substitution |
+| **Column and domain `DataType`** | `tenant_acme.customer_tier`, `[tenant_acme].[Phone]` | `{{SchemaName}}.customer_tier`, `{{SchemaName}}.[Phone]`: a type in the source schema is each tenant's own; a type in another schema is kept |
+| **SQL Server history table, ledger view, edge nodes** | Named with the source schema | `HistoryTableSchema` and the ledger view's `Schema` omitted when they are the source schema (they default to the table's); an edge constraint's node tables written without it |
+| **Guards and descriptions in written scripts** | `N'tenant_acme'` in the existence check and the description commands | `N'{{SchemaName}}'`, so each tenant's script checks for and describes its own object |
 
 The rewriter handles three identifier forms for the source schema:
 
@@ -865,7 +868,7 @@ The rewriter handles three identifier forms for the source schema:
 
 All collapse to `{{SchemaName}}.<name>`, preserving the original quoting style on the object name. References to any other schema are left untouched.
 
-> **Note:** The rewriter masks single-quoted string literals before substitution, so a source-schema name embedded inside a `'...'` literal is preserved verbatim. PostgreSQL dollar-quoted blocks (`$tag$...$tag$`) are not recognized as literals -- content inside them is treated as ordinary SQL and is subject to rewriting. This is a known limitation; the unqualified-identifier audit (below) surfaces affected files for review.
+> **Note:** The rewriter masks single-quoted string literals before substitution, so a source-schema name embedded inside a `'...'` literal you wrote, such as dynamic SQL, is preserved verbatim; only the literals SchemaTongs itself writes into a guard or a description command are given `{{SchemaName}}`. PostgreSQL dollar-quoted blocks (`$tag$...$tag$`) are not recognized as literals -- content inside them is treated as ordinary SQL and is subject to rewriting. This is a known limitation; the unqualified-identifier audit (below) surfaces affected files for review.
 
 ### Unqualified ids
 

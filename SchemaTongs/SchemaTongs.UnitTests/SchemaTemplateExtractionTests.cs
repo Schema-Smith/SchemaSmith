@@ -1698,4 +1698,116 @@ public class SchemaTemplateExtractionTests
     }
 
     #endregion
+
+    #region #796 — every place a table names the source schema
+
+    private string CastSqlServerTableJson(string tableName, string tableJson)
+    {
+        var overrides = ShouldCastAllFalse(Platform.SqlServer);
+        overrides["ShouldCast:Tables"] = "true";
+        RegisterConfig(Platform.SqlServer, overrides);
+        _command.StubReaders(SingleSqlServerTableListReader(SourceSchema, tableName));
+        _commandJson.StubReaders(SingleColumnReader(tableJson));
+        string captured = null;
+        _fileWrapper.When(f => f.WriteAllText(Arg.Is<string>(s => s.EndsWith($"{tableName}.json")), Arg.Any<string>()))
+            .Do(ci => captured = ci.ArgAt<string>(1));
+        Assert.DoesNotThrow(() => new SchemaTongs(Platform.SqlServer).CastTemplate());
+        Assert.That(captured, Is.Not.Null, $"{tableName}.json should have been written");
+        return captured;
+    }
+
+    private string CastPostgreSqlTableJson(string tableName, string tableJson)
+    {
+        var overrides = ShouldCastAllFalse(Platform.PostgreSQL);
+        overrides["ShouldCast:Tables"] = "true";
+        RegisterConfig(Platform.PostgreSQL, overrides);
+        var listReader = Substitute.For<IDataReader>();
+        var calls = 0;
+        listReader.Read().Returns(_ => calls++ < 1, _ => false);
+        listReader["schemaname"].Returns(SourceSchema);
+        listReader["tablename"].Returns(tableName);
+        listReader["relkind"].Returns("r");
+        listReader["relispartition"].Returns(false);
+        _command.StubReaders(listReader);
+        _command.ExecuteScalar().Returns(_ =>
+            KindleGateTestHelpers.IsReadOnlyProbe(_command.CommandText) ? (object)0
+            : _command.CommandText?.Contains("pg_catalog.pg_class") == true ? (object)0L
+            : (object)tableJson);
+        string captured = null;
+        _fileWrapper.When(f => f.WriteAllText(Arg.Is<string>(s => s.EndsWith($"{tableName}.json")), Arg.Any<string>()))
+            .Do(ci => captured = ci.ArgAt<string>(1));
+        Assert.DoesNotThrow(() => new SchemaTongs(Platform.PostgreSQL).CastTemplate());
+        Assert.That(captured, Is.Not.Null, $"{tableName}.json should have been written");
+        return captured;
+    }
+
+    [Test]
+    public void SchemaTemplate_SqlServer_EveryReferenceToTheSourceSchema_IsTheTenantsOwn()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            var json = CastSqlServerTableJson("Visits",
+                "{\"Name\":\"Visits\",\"Schema\":\"[tenant_seed]\",\"OldName\":\"\",\"ForeignKeys\":[],\"GraphType\":\"Edge\"," +
+                "\"Columns\":[{\"Name\":\"Phone\",\"DataType\":\"[tenant_seed].[Phone]\"},{\"Name\":\"Code\",\"DataType\":\"[dbo].[Code]\"}]," +
+                "\"IsTemporal\":true,\"HistoryTableSchema\":\"[tenant_seed]\",\"HistoryTableName\":\"[VisitsHistory]\"," +
+                "\"Ledger\":\"Updatable\",\"LedgerView\":{\"Schema\":\"tenant_seed\",\"Name\":\"VisitsLedger\"}," +
+                "\"EdgeConstraints\":[{\"Name\":\"EC_Visits\",\"Clauses\":[{\"FromTable\":\"[tenant_seed].[Person]\",\"ToTable\":\"[dbo].[City]\"}]}]}");
+
+            var table = JObject.Parse(json);
+            Assert.Multiple(() =>
+            {
+                Assert.That(table["Columns"]![0]!["DataType"]?.ToString(), Is.EqualTo("{{SchemaName}}.[Phone]"), "a type in the source schema is each tenant's own");
+                Assert.That(table["Columns"]![1]!["DataType"]?.ToString(), Is.EqualTo("[dbo].[Code]"), "a type in a shared schema stays shared");
+                Assert.That(table["HistoryTableSchema"], Is.Null, "left out, the history table goes in the tenant's schema");
+                Assert.That(table["HistoryTableName"]?.ToString(), Is.EqualTo("[VisitsHistory]"));
+                Assert.That(table["LedgerView"]!["Schema"], Is.Null, "left out, the ledger view goes in the tenant's schema");
+                Assert.That(table["EdgeConstraints"]![0]!["Clauses"]![0]!["FromTable"]?.ToString(), Is.EqualTo("[Person]"));
+                Assert.That(table["EdgeConstraints"]![0]!["Clauses"]![0]!["ToTable"]?.ToString(), Is.EqualTo("[dbo].[City]"));
+                Assert.That(json, Does.Not.Contain("tenant_seed"), "no reference to the source schema is left");
+            });
+
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+        }
+    }
+
+    [Test]
+    public void SchemaTemplate_PostgreSQL_EveryReferenceToTheSourceSchema_IsTheTenantsOwn()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            var json = CastPostgreSqlTableJson("accounts",
+                "{\"Name\":\"accounts\",\"Schema\":\"tenant_seed\",\"OldName\":\"\",\"ForeignKeys\":[],\"CheckConstraints\":[]," +
+                "\"Columns\":[{\"Name\":\"tier\",\"DataType\":\"tenant_seed.tier\",\"CheckExpression\":\"(tier <> 'gold'::tenant_seed.tier)\"}," +
+                "{\"Name\":\"geo\",\"DataType\":\"public.geography\"},{\"Name\":\"labels\",\"DataType\":\"\\\"tenant_seed\\\".label[]\"}]," +
+                "\"Indexes\":[{\"Name\":\"ix_gold\",\"IndexColumns\":\"(tier = 'gold'::tenant_seed.tier)\"}]," +
+                "\"ExcludeConstraints\":[{\"Name\":\"ex_span\",\"AccessMethod\":\"gist\",\"ExcludeColumns\":[{\"Column\":\"tenant_seed.span(starts, ends)\",\"Operator\":\"&&\"}]}]," +
+                "\"Statistics\":[{\"Name\":\"st_norm\",\"StatisticsColumns\":\"tenant_seed.norm(code), tier\"}]," +
+                "\"Policies\":[{\"Name\":\"p_open\",\"UsingExpression\":\"(tier <> 'closed'::tenant_seed.tier)\",\"WithCheckExpression\":\"(tenant_seed.allowed(tier))\"}]," +
+                "\"Partitioning\":{\"Method\":\"RANGE\",\"Expression\":\"tenant_seed.bucket(created)\"}}");
+
+            var table = JObject.Parse(json);
+            Assert.Multiple(() =>
+            {
+                Assert.That(table["Columns"]![0]!["DataType"]?.ToString(), Is.EqualTo("{{SchemaName}}.tier"));
+                Assert.That(table["Columns"]![0]!["CheckExpression"]?.ToString(), Is.EqualTo("(tier <> 'gold'::{{SchemaName}}.tier)"));
+                Assert.That(table["Columns"]![1]!["DataType"]?.ToString(), Is.EqualTo("public.geography"), "a type in a shared schema stays shared");
+                Assert.That(table["Columns"]![2]!["DataType"]?.ToString(), Is.EqualTo("{{SchemaName}}.label[]"));
+                Assert.That(table["Indexes"]![0]!["IndexColumns"]?.ToString(), Is.EqualTo("(tier = 'gold'::{{SchemaName}}.tier)"));
+                Assert.That(table["ExcludeConstraints"]![0]!["ExcludeColumns"]![0]!["Column"]?.ToString(), Is.EqualTo("{{SchemaName}}.span(starts, ends)"));
+                Assert.That(table["Statistics"]![0]!["StatisticsColumns"]?.ToString(), Is.EqualTo("{{SchemaName}}.norm(code), tier"));
+                Assert.That(table["Policies"]![0]!["UsingExpression"]?.ToString(), Is.EqualTo("(tier <> 'closed'::{{SchemaName}}.tier)"));
+                Assert.That(table["Policies"]![0]!["WithCheckExpression"]?.ToString(), Is.EqualTo("({{SchemaName}}.allowed(tier))"));
+                Assert.That(table["Partitioning"]!["Expression"]?.ToString(), Is.EqualTo("{{SchemaName}}.bucket(created)"));
+                Assert.That(json, Does.Not.Contain("tenant_seed"), "no reference to the source schema is left");
+            });
+
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+        }
+    }
+
+    #endregion
 }

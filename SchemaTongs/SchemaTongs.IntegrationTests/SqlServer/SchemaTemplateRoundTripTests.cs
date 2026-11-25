@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.IO;
+using System.Linq;
 using log4net;
 using Microsoft.Extensions.Configuration;
 using NSubstitute;
@@ -247,6 +248,132 @@ SELECT m.definition
         }
     }
 
+    // #796: a template extracted from one tenant kept that tenant's schema in a column's type and in a temporal table's history
+    // table, so every tenant it deployed to used the first tenant's type and history table. Extracted from tenant_a and
+    // deployed to tenant_b, every reference has to land in tenant_b; tenant_a stays in place, so a reference to it would
+    // still deploy and is caught here.
+    [Test]
+    public void ATemplateExtractedFromOneTenant_DeploysEveryReferenceIntoTheTenantItDeploysTo()
+    {
+        const string from = "xt796_a", to = "xt796_b";
+        var productPath = Path.Join(Path.GetTempPath(), $"SchemaTongsTenantRefs_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(productPath);
+        var edges = Convert.ToInt32(ScalarString("SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))")) >= 15;
+        Exec($"EXEC('CREATE SCHEMA [{from}]'); EXEC('CREATE SCHEMA [{to}]'); EXEC('CREATE TYPE [{from}].[Phone] FROM VARCHAR(20) NULL');" +
+             $"EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'A phone number', @level0type = N'SCHEMA', @level0name = N'{from}', @level1type = N'TYPE', @level1name = N'Phone';");
+        Exec($@"
+CREATE TABLE [{from}].[Contacts] (
+    [ContactID] INT NOT NULL CONSTRAINT [PK_Contacts] PRIMARY KEY,
+    [Phone] [{from}].[Phone] NULL,
+    [ValidFrom] DATETIME2 GENERATED ALWAYS AS ROW START NOT NULL,
+    [ValidTo] DATETIME2 GENERATED ALWAYS AS ROW END NOT NULL,
+    PERIOD FOR SYSTEM_TIME ([ValidFrom], [ValidTo]))
+  WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = [{from}].[ContactsArchive]));");
+        Exec($"CREATE VIEW [{from}].[ContactPhones] AS SELECT [ContactID], [Phone] FROM [{from}].[Contacts];");
+        // Edge constraints arrived in SQL Server 2019.
+        if (edges)
+            Exec($@"
+CREATE TABLE [{from}].[Person] ([PersonID] INT NOT NULL CONSTRAINT [PK_Person] PRIMARY KEY) AS NODE;
+EXEC('CREATE TABLE [{from}].[Knows] ([Since] INT NULL, CONSTRAINT [EC_Knows] CONNECTION ([{from}].[Person] TO [{from}].[Person])) AS EDGE');");
+
+        var progressLog = Substitute.For<ILog>();
+        var environment = Substitute.For<IEnvironment>();
+        var config = BuildConfig(from, productPath, "TenantRefProduct", new Dictionary<string, string>
+        {
+            ["ShouldCast:Procedures"] = "false", ["ShouldCast:UserDefinedTypes"] = "true",
+            // The guarded-stub form, whose guard and stub are string literals.
+            ["ShouldCast:ModuleSyntax"] = "Legacy"
+        });
+        lock (FactoryContainer.SharedLockObject)
+        {
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+            FactoryContainer.Register<IConfigurationRoot>(config);
+            FactoryContainer.Register(environment);
+            LogFactory.Register("ErrorLog", Substitute.For<ILog>());
+            LogFactory.Register("ProgressLog", progressLog);
+            try
+            {
+                new SchemaTongs(Platform.SqlServer).CastTemplate();
+
+                var templatePath = Path.Join(productPath, "Templates", TemplateName);
+                // Template.json's discovery stub returns the source schema; it is replaced below.
+                var leftovers = Directory.GetFiles(templatePath, "*.*", SearchOption.AllDirectories)
+                    .Where(f => !f.Contains(".json-schemas") && Path.GetFileName(f) != "Template.json" && File.ReadAllText(f).Contains(from)).ToList();
+                Assert.That(leftovers, Is.Empty, $"no extracted file names {from}");
+
+                var templateJsonPath = Path.Join(templatePath, "Template.json");
+                var templateJson = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(templateJsonPath));
+                templateJson["SchemaIdentificationScript"] = $"SELECT '{to}'";
+                File.WriteAllText(templateJsonPath, templateJson.ToString());
+
+                config["SchemaPackagePath"] = productPath;
+                Schema.Checkpointing.FileCheckpointManager.GetFromFactory().DeleteCheckpoints("TenantRefProduct");
+                progressLog.ClearReceivedCalls();
+                SchemaQuench.Program.Main(["SkipKindlingForge"]);
+                progressLog.DidNotReceive().Error(Arg.Any<string>());
+                environment.DidNotReceive().Exit(2);
+                environment.DidNotReceive().Exit(3);
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(ScalarString($@"
+SELECT SCHEMA_NAME(ty.schema_id) FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+ WHERE c.[object_id] = OBJECT_ID('[{to}].[Contacts]') AND c.name = 'Phone'"), Is.EqualTo(to), "the column's type is the tenant's own");
+                    Assert.That(ScalarString($@"
+SELECT SCHEMA_NAME(h.schema_id) + '.' + h.name FROM sys.tables t JOIN sys.tables h ON h.[object_id] = t.history_table_id
+ WHERE t.[object_id] = OBJECT_ID('[{to}].[Contacts]')"), Is.EqualTo($"{to}.ContactsArchive"), "the history table is the tenant's own");
+                    Assert.That(ScalarString($@"
+SELECT CONVERT(NVARCHAR(100), value) FROM sys.fn_listextendedproperty(N'MS_Description', N'SCHEMA', N'{to}', N'TYPE', N'Phone', NULL, NULL)"),
+                        Is.EqualTo("A phone number"), "the type's description is on the tenant's own type");
+                    Assert.That(ScalarCount($"SELECT COUNT(*) FROM sys.views WHERE [object_id] = OBJECT_ID('[{to}].[ContactPhones]')"), Is.EqualTo(1),
+                        "the view's guarded stub is created in the tenant's own schema");
+                    if (edges)
+                        Assert.That(ScalarString($@"
+SELECT OBJECT_SCHEMA_NAME(cl.from_object_id) + '|' + OBJECT_SCHEMA_NAME(cl.to_object_id)
+  FROM sys.edge_constraints ec JOIN sys.edge_constraint_clauses cl ON cl.[object_id] = ec.[object_id]
+ WHERE ec.parent_object_id = OBJECT_ID('[{to}].[Knows]')"), Is.EqualTo($"{to}|{to}"), "the edge connects the tenant's own nodes");
+                });
+            }
+            finally
+            {
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+                try { Directory.Delete(productPath, recursive: true); } catch (IOException) { /* temp cleanup */ }
+                Exec($@"
+DECLARE @sql NVARCHAR(MAX) = N'';
+SELECT @sql = @sql + 'ALTER TABLE ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) + ' SET (SYSTEM_VERSIONING = OFF);'
+  FROM sys.tables WHERE temporal_type = 2 AND SCHEMA_NAME(schema_id) IN ('{from}', '{to}');
+EXEC sp_executesql @sql;
+SET @sql = N'';
+SELECT @sql = @sql + 'DROP VIEW ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) + ';'
+  FROM sys.views WHERE SCHEMA_NAME(schema_id) IN ('{from}', '{to}');
+EXEC sp_executesql @sql;
+SET @sql = N'';
+SELECT @sql = @sql + 'DROP TABLE ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) + ';'
+  FROM sys.tables WHERE SCHEMA_NAME(schema_id) IN ('{from}', '{to}') ORDER BY CASE WHEN is_edge = 1 THEN 0 ELSE 1 END;
+EXEC sp_executesql @sql;
+SET @sql = N'';
+SELECT @sql = @sql + 'DROP TYPE ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) + ';'
+  FROM sys.types WHERE is_user_defined = 1 AND SCHEMA_NAME(schema_id) IN ('{from}', '{to}');
+EXEC sp_executesql @sql;
+IF SCHEMA_ID('{from}') IS NOT NULL EXEC('DROP SCHEMA [{from}]');
+IF SCHEMA_ID('{to}') IS NOT NULL EXEC('DROP SCHEMA [{to}]');
+IF OBJECT_ID('SchemaSmith.ProductOwnership', 'U') IS NOT NULL DELETE FROM SchemaSmith.ProductOwnership WHERE ProductName = 'TenantRefProduct';");
+            }
+        }
+    }
+
+    private void Exec(string sql)
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_integrationDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
     // ----- Setup helpers ---------------------------------------------------------------------
 
     private void CreateSourceDatabase()
@@ -380,7 +507,8 @@ IF OBJECT_ID('SchemaSmith.ProductOwnership', 'U') IS NOT NULL
         conn.Close();
     }
 
-    private IConfigurationRoot BuildConfig()
+    private IConfigurationRoot BuildConfig(string sourceSchema = SourceSchema, string productPath = null, string productName = ProductName,
+        IReadOnlyDictionary<string, string> overrides = null)
     {
         var rootConfig = ConfigHelper.GetAppSettingsAndUserSecrets("test", null);
         var connProps = ConnectionString.ReadProperties(rootConfig, "SqlServer:ConnectionProperties");
@@ -400,10 +528,10 @@ IF OBJECT_ID('SchemaSmith.ProductOwnership', 'U') IS NOT NULL
             ["Target:User"] = rootConfig["SqlServer:User"],
             ["Target:Password"] = rootConfig["SqlServer:Password"],
             ["ScriptTokens:MainDB"] = _integrationDb,
-            ["Product:Path"] = _tempProductPath,
-            ["Product:Name"] = ProductName,
+            ["Product:Path"] = productPath ?? _tempProductPath,
+            ["Product:Name"] = productName,
             ["Template:Name"] = TemplateName,
-            ["Source:Schema"] = SourceSchema,
+            ["Source:Schema"] = sourceSchema,
             // Cast everything that the round-trip needs, suppress what's irrelevant.
             ["ShouldCast:Tables"] = "true",
             ["ShouldCast:Views"] = "true",
@@ -424,6 +552,8 @@ IF OBJECT_ID('SchemaSmith.ProductOwnership', 'U') IS NOT NULL
             values[$"Source:ConnectionProperties:{prop.Key}"] = prop.Value;
             values[$"Target:ConnectionProperties:{prop.Key}"] = prop.Value;
         }
+        foreach (var (key, value) in overrides ?? new Dictionary<string, string>())
+            values[key] = value;
 
         return new ConfigurationBuilder().AddInMemoryCollection(values).Build();
     }
