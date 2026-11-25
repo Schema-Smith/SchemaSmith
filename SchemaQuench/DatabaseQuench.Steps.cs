@@ -39,7 +39,7 @@ internal static class CheckpointNames
 
     public static readonly IReadOnlyList<string> All =
     [
-        ValidateBaseline, DomainTypeQuench, EnumTypeQuench, SequenceQuench, ModifiedTables, IndexesAndConstraints, TableFeatures,
+        ValidateBaseline, EnumTypeQuench, DomainTypeQuench, SequenceQuench, ModifiedTables, IndexesAndConstraints, TableFeatures,
         TableDataDelivery, ForeignKeys, MaterializedViewQuench, EventQuench, IndexedViewQuench, VersionStamp,
     ];
 }
@@ -153,12 +153,13 @@ public partial class DatabaseQuench
                 WhatIfLogScripts(_iteration.ObjectScripts.Where(NoTokens).ToList(), DatabaseScriptSlot.Object, objectsCmd);
             }),
 
-            // PostgreSQL domains, enums and sequences come before tables: a column can be OF a domain or enum, a default or
-            // check can name an enum value the package adds, and a default can call nextval() on a sequence.
-            new(CheckpointNames.DomainTypeQuench, CheckpointNames.DomainTypeQuench,
-                () => _product.Platform == Platform.PostgreSQL && _template.DomainTypes.Count > 0, () => QuenchDomainTypes(tableCmd), StepPreview.SameCall),
+            // PostgreSQL enums, domains and sequences come before tables: a column can be OF a domain or enum, a default or
+            // check can name an enum value the package adds, and a default can call nextval() on a sequence. Enums go first,
+            // since a domain can be over an enum, and its check can name one of the enum's values.
             new(CheckpointNames.EnumTypeQuench, CheckpointNames.EnumTypeQuench,
                 () => _product.Platform == Platform.PostgreSQL && _template.EnumTypes.Count > 0, () => QuenchEnumTypes(tableCmd), StepPreview.SameCall),
+            new(CheckpointNames.DomainTypeQuench, CheckpointNames.DomainTypeQuench,
+                () => _product.Platform == Platform.PostgreSQL && _template.DomainTypes.Count > 0, () => QuenchDomainTypes(tableCmd), StepPreview.SameCall),
             new(CheckpointNames.SequenceQuench, CheckpointNames.SequenceQuench,
                 () => (_product.Platform == Platform.PostgreSQL && _template.Sequences.Count > 0) || (_product.Platform == Platform.MariaDb && _template.MariaDbSequences.Count > 0)
                       || (_product.Platform == Platform.SqlServer && _template.SqlServerSequences.Count > 0),
