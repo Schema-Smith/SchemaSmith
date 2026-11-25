@@ -236,6 +236,26 @@ public class DeploymentSummaryAssemblerTests
         Assert.That(oc.Modified.Columns, Is.EqualTo(1), "one column, renamed and changed");
     }
 
+    [TestCase("created", "dropped", "renamed")]
+    [TestCase("wouldCreate", "wouldDrop", "wouldRename")]
+    public void Assemble_ObjectChanges_XmlAndFullTextIndexes_CountAsIndexes(string create, string drop, string rename)
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("index", "[dbo].[Orders].[IX_Orders]", create);
+        cap.Record("xmlIndex", "[dbo].[Orders].[XI_Doc]", drop);
+        cap.Record("xmlIndex", "[dbo].[Orders].[XI_Doc]", create);
+        cap.Record("fullTextIndex", "[dbo].[Orders]", drop);
+        cap.Record("fullTextIndex", "[dbo].[Orders]", create);
+        cap.Record("xmlIndex", "[dbo].[Orders].[XI_New]", rename, detail: "[dbo].[Orders].[XI_Old]");
+        cap.MarkInstrumented();
+
+        var oc = AssembleWith(changeAudit: cap, protectedModeEnabled: false).ObjectChanges;
+
+        Assert.That(oc.Created.Indexes, Is.EqualTo(3), "the index, the re-created XML index and the re-created full-text index");
+        Assert.That(oc.Dropped.Indexes, Is.EqualTo(2), "the XML index and the full-text index dropped to be re-created");
+        Assert.That(oc.Details.Count(d => d.Action == rename), Is.EqualTo(1), "an XML index rename is listed, not counted");
+    }
+
     [Test]
     public void Assemble_ObjectChanges_WhatIfWouldActions_MapIntoCreatedModifiedDroppedBuckets()
     {

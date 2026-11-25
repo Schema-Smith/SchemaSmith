@@ -382,9 +382,9 @@ Timing tells you where the run spent its seconds; `objectChanges` tells you what
 
 | Bucket | Object types counted |
 | --- | --- |
-| `created` | `tables`, `columns` (columns added to an already-existing table — a new table's own columns count under that table's creation, not here), `indexes`, `constraints`, `foreignKeys`, plus `procedures` / `views` / `functions` fields that stay `0` by design (object scripts don't count as created). |
+| `created` | `tables`, `columns` (columns added to an already-existing table — a new table's own columns count under that table's creation, not here), `indexes` (XML and full-text indexes included), `constraints`, `foreignKeys`, plus `procedures` / `views` / `functions` fields that stay `0` by design (object scripts don't count as created). |
 | `modified` | `tables`, `columns`. |
-| `dropped` | `tables`, `columns` (columns dropped from a table that stays — a dropped table's columns go with it, not here; schema version 1.3 added it), `indexes`, `constraints`, `foreignKeys`. |
+| `dropped` | `tables`, `columns` (columns dropped from a table that stays — a dropped table's columns go with it, not here; schema version 1.3 added it), `indexes` (XML and full-text indexes included), `constraints`, `foreignKeys`. |
 | `scriptsRan` | Total object scripts that ran this run. |
 | `scriptsUnchanged` | Total object scripts left alone because their text and the module the server renders are both as they were after the last apply. |
 
@@ -396,7 +396,7 @@ A `renamed` or `wouldRename` row is a table or column renamed through `OldName`,
 
 **objectName spelling.** A table, column, index, key or other object is named as a package names it, in every section of the summary and of the drift report: every part bracketed on SQL Server (`[sales].[Orders].[IX_Region]`), no part quoted on PostgreSQL (`sales.orders.ix_region`), and no part quoted and no database on MySQL and MariaDB (`Orders.IX_Region`), since the row's `database` names it. A column's unnamed check or default constraint is named after its column, with ` (check)` or ` (default)` after the name (`[sales].[Orders].[Qty] (check)`), and a temporal table's retention change after its table, with ` (retention)`. An object script is named by its file. The one exception is a destructive change, which is named as `AcceptDestructive` takes it (the database first on MySQL and MariaDB).
 
-`details[]` also carries object types that have no dedicated count bucket. The verified-change audit records more kinds of object than the count fields cover, and those surface here rather than being dropped. The five counted types (`table`, `column`, `index`, `constraint`, `foreignKey`) appear on every engine; the rest are listed here with the engines that write them.
+`details[]` also carries object types that have no dedicated count bucket. The verified-change audit records more kinds of object than the count fields cover, and those surface here rather than being dropped. The five counted types (`table`, `column`, `index`, `constraint`, `foreignKey`) appear on every engine; the rest are listed here with the engines that write them. `xmlIndex` and `fullTextIndex` keep their own type here and count under `indexes`.
 
 **On every engine**
 
@@ -410,8 +410,8 @@ A `renamed` or `wouldRename` row is a table or column renamed through `OldName`,
 **SQL Server**
 
 - **`statistic`** — a statistics object created or dropped. A changed one is dropped and created again, so it has a row for each.
-- **`xmlIndex`** — an XML index created, dropped or renamed. A changed one is dropped and created again, so it has a row for each.
-- **`fullTextIndex`** — a full-text index created or dropped.
+- **`xmlIndex`** — an XML index created, dropped or renamed, counted under `indexes` like any index. A changed one is dropped and created again, so it has a row for each.
+- **`fullTextIndex`** — a full-text index created or dropped, counted under `indexes`.
 - **`sequence`** — a declared sequence created or modified.
 - **`indexedView`** — an indexed view created, modified or dropped.
 - **`edgeConstraint`** — an edge constraint on an edge table created or dropped.
@@ -432,7 +432,7 @@ A `renamed` or `wouldRename` row is a table or column renamed through `OldName`,
 
 **MySQL and MariaDB**
 
-- **`fullTextIndex`** — a full-text index created or dropped.
+- **`fullTextIndex`** — a full-text index created or dropped, counted under `indexes`.
 - **`partition`** — a partition added to a partitioned table.
 - **`event`** — a declared scheduled event created or dropped. A changed event is dropped and created again, so it has a row for each; under `WhatIf` it is one `wouldModify`.
 - **`sequence`** — a sequence created or modified (MariaDB).

@@ -241,11 +241,14 @@ public static class DeploymentSummaryAssembler
         int Count2(string type, params string[] actions) =>
             rows.Where(r => r.ObjectType == type && actions.Contains(r.Action))
                 .Select(r => (r.Target, r.ObjectName)).Distinct().Count();
+        // XML and full-text indexes are recorded under their own types, but each is an index the deploy made or removed.
+        int Indexes(params string[] actions) =>
+            Count2("index", actions) + Count2("xmlIndex", actions) + Count2("fullTextIndex", actions);
 
         var created = new CreatedCounts(
             Tables: Count2("table", "created", "wouldCreate"),
             Columns: Count2("column", "created", "wouldCreate"),
-            Indexes: Count2("index", "created", "wouldCreate"),
+            Indexes: Indexes("created", "wouldCreate"),
             Constraints: Count2("constraint", "created", "wouldCreate"),
             ForeignKeys: Count2("foreignKey", "created", "wouldCreate"),
             Procedures: 0,
@@ -259,7 +262,7 @@ public static class DeploymentSummaryAssembler
         var dropped = new DroppedCounts(
             Tables: Count2("table", "dropped", "wouldDrop"),
             Columns: Count2("column", "dropped", "wouldDrop"),
-            Indexes: Count2("index", "dropped", "wouldDrop"),
+            Indexes: Indexes("dropped", "wouldDrop"),
             Constraints: Count2("constraint", "dropped", "wouldDrop"),
             ForeignKeys: Count2("foreignKey", "dropped", "wouldDrop"));
 

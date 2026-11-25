@@ -373,6 +373,41 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             indexOnly: true, xmlTier: xmlTier, exactDeploy: [$"index | [dbo].[{t}].[SX_{t}] | created"]);
     }
 
+    // IO11: a changed spatial index is dropped and re-created, and the preview lists both, as it does for an XML index.
+    [TestCase(false, false, TestName = "AChangedSpatialIndex_IsPreviewedAsADropAndACreate")]
+    [TestCase(true, false, TestName = "AChangedSpatialIndex_IsPreviewedAsADropAndACreateByTheIndexOnlyPreview")]
+    [TestCase(true, true, TestName = "AChangedSpatialIndex_IsPreviewedAsADropAndACreateByTheXmlIndexOnlyPreview")]
+    public void AChangedSpatialIndex_IsPreviewedAsADropAndACreate(bool indexOnly, bool xmlTier)
+    {
+        var t = indexOnly ? "WPC_IO11" : "WPC_G16";
+        string Json(int cells) => Table(t, """, { "Name": "[Geo]", "DataType": "GEOGRAPHY", "Nullable": true }""",
+            $$""", "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ], "SpatialIndexes": [ { "Name": "[SX_{{t}}]", "Column": "[Geo]", "CellsPerObject": {{cells}} } ]""");
+        Scenario([t], Json(16), Json(32), ["index"], $"SX_{t}",
+            $"SELECT CAST(tz.cells_per_object AS VARCHAR(5)) FROM sys.spatial_index_tessellations tz JOIN sys.indexes i ON i.[object_id] = tz.[object_id] AND i.index_id = tz.index_id WHERE i.[object_id] = OBJECT_ID('dbo.{t}') AND i.[name] = 'SX_{t}'",
+            requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], requireTwins: true,
+            indexOnly: indexOnly, xmlTier: xmlTier,
+            exactDeploy: [$"index | [dbo].[{t}].[SX_{t}] | dropped", $"index | [dbo].[{t}].[SX_{t}] | created"]);
+    }
+
+    // IO12: a regular index's XML compression is rebuilt in place, as the table quench does.
+    [TestCase(false, TestName = "AnIndexXmlCompressionChange_IsListedByTheIndexOnlyPreview")]
+    [TestCase(true, TestName = "AnIndexXmlCompressionChange_IsListedByTheXmlIndexOnlyPreview")]
+    public void AnIndexXmlCompressionChange_IsListedByTheIndexOnlyPreview(bool xmlTier)
+    {
+        const string t = "WPC_IO12";
+        using (var probe = Open())
+        {
+            probe.CommandText = "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'";
+            if (Convert.ToInt32(probe.ExecuteScalar()) == 0) Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
+        }
+        string Json(bool on) => Table(t, Cols("[A]", "[B]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
+            $$""", "Indexes": [ { "Name": "[IX_WPC_IO12]", "IndexColumns": "[B]", "XmlCompression": {{(on ? "true" : "false")}} } ]""");
+        Scenario([t], Json(false), Json(true), ["index"], "IX_WPC_IO12",
+            $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions p JOIN sys.indexes i ON i.[object_id] = p.[object_id] AND i.index_id = p.index_id WHERE i.[object_id] = OBJECT_ID(''dbo.{t}'') AND i.[name] = ''IX_WPC_IO12''')",
+            requiredActions: ["wouldModify"], deployedActions: ["modified"], requireTwins: true,
+            indexOnly: true, xmlTier: xmlTier, exactDeploy: [$"index | [dbo].[{t}].[IX_WPC_IO12] | modified"]);
+    }
+
     // IO9
     [TestCase(false, TestName = "AFullTextIndexColumnChange_IsListedByTheIndexOnlyPreview")]
     [TestCase(true, TestName = "AFullTextIndexColumnChange_IsListedByTheXmlIndexOnlyPreview")]

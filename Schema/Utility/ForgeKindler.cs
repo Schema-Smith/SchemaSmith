@@ -742,7 +742,11 @@ public static class ForgeKindler
         "  LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'jsonIndex' AND ol.[Schema] = j.[Schema] AND ol.[TableName] = j.[TableName]\n" +
         "                                         AND ol.[IndexName] = SchemaSmith.fn_StripBracketWrapping(j.[IndexName])\n" +
         "  WHERE OBJECT_ID(j.[Schema] + '.' + j.[TableName]) IS NOT NULL\n" +
-        "    AND INDEXPROPERTY(OBJECT_ID(j.[Schema] + '.' + j.[TableName]), SchemaSmith.fn_StripBracketWrapping(j.[IndexName]), 'IndexID') IS NULL\n" +
+        "    AND (INDEXPROPERTY(OBJECT_ID(j.[Schema] + '.' + j.[TableName]), SchemaSmith.fn_StripBracketWrapping(j.[IndexName]), 'IndexID') IS NULL\n" +
+        // Under WhatIf a changed JSON index was not really dropped, but the real run re-creates it.
+        "         OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a\n" +
+        "                                      WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'index'\n" +
+        "                                        AND a.ObjectName = j.[Schema] + '.' + j.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(j.[IndexName])))))\n" +
         "  ORDER BY j.[Schema], j.[TableName], j.[IndexName]\n" +
         "  FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')\n";
 
