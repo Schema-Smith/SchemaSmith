@@ -105,10 +105,14 @@ public class TokenCheckTests
     // string, a comment or a quoted name is not flagged; one that names an object bare is, once per file.
     [TestCase(Platform.PostgreSQL, "CREATE FUNCTION \"{{SchemaName}}\".f() RETURNS int LANGUAGE sql AS $$ SELECT count(*) FROM \"{{SchemaName}}\".t $$;", false)]
     [TestCase(Platform.PostgreSQL, "SELECT '{{SchemaName}}'; -- {{SchemaName}}.t\n/* {{SchemaName}}.u */ SELECT 1 FROM \"x_{{SchemaName}}\".t", false)]
+    [TestCase(Platform.PostgreSQL, "SELECT E'it\\'s', '{{SchemaName}}';", false)]
+    [TestCase(Platform.PostgreSQL, "DO $$ BEGIN RAISE NOTICE $m$ tenant {{SchemaName}}.t $m$; END $$;", false)]
+    [TestCase(Platform.PostgreSQL, "DO $$ BEGIN RAISE NOTICE $m$ hello $m$; DELETE FROM {{SchemaName}}.t; END $$;", true)]
     [TestCase(Platform.PostgreSQL, "SELECT 1;\nUPDATE {{SchemaName}}.t SET a = 1;", true)]
     [TestCase(Platform.PostgreSQL, "CREATE FUNCTION \"{{SchemaName}}\".f() RETURNS int LANGUAGE sql AS $$ SELECT count(*) FROM {{SchemaName}}.t $$;", true)]
     [TestCase(Platform.PostgreSQL, "CREATE TABLE {{SchemaName}}_audit (id int);", true)]
     [TestCase(Platform.SqlServer, "UPDATE [{{SchemaName}}].[t] SET a = 1; SELECT N'{{SchemaName}}';", false)]
+    [TestCase(Platform.SqlServer, "-- {{SchemaName}}.t\n/* {{SchemaName}}.u */ SELECT 1 FROM [x_{{SchemaName}}].[t] WHERE n = N'it''s {{SchemaName}}'", false)]
     [TestCase(Platform.SqlServer, "CREATE VIEW {{SchemaName}}.v AS SELECT 1 AS x", true)]
     [TestCase(Platform.MySQL, "UPDATE {{SchemaName}}.t SET a = 1;", false)]
     public void BareSchemaNameInAScript_IsAWarning(Platform platform, string script, bool expected)
@@ -127,6 +131,24 @@ public class TokenCheckTests
         if (!expected) return;
         Assert.That((findings[0].Severity, findings[0].Location), Is.EqualTo((Severity.Warning, file)));
         Assert.That(findings[0].Message, Does.Contain(platform == Platform.PostgreSQL ? "\"{{SchemaName}}\"" : "[{{SchemaName}}]").And.Contain("Line "));
+    }
+
+    [Test]
+    public void BareSchemaName_IsReportedOncePerFile_AtItsFirstLine()
+    {
+        var templateFile = Path.Join(PackagePath, "Templates", "Tenant", "Template.json");
+        var file = Path.Join(PackagePath, "Templates", "Tenant", "Procedures", "p.sql");
+        var productScript = Path.Join(PackagePath, "Before Product", "seed.sql");
+        SqlFiles(file, productScript);
+        FileContent(file, "-- header\nSELECT '{{SchemaName}}';\nUPDATE {{SchemaName}}.t SET a = 1;\nDELETE FROM {{SchemaName}}.u;");
+        FileContent(productScript, "UPDATE {{SchemaName}}.t SET a = 1;");
+        var template = new Template { Name = "Tenant", FilePath = templateFile, SchemaIdentificationScript = "SELECT 1" };
+
+        var findings = new TokenCheck().Run(new ValidationContext(new Product { Name = "Acme", Platform = Platform.PostgreSQL },
+            new List<Template> { template }, PackagePath)).Where(f => f.Code == "SS-TOK-005").ToList();
+
+        Assert.That(findings.Select(f => f.Location), Is.EqualTo(new[] { file }), "once for the template's file, not for a product-level script");
+        Assert.That(findings[0].Message, Does.StartWith("Line 3:"));
     }
 
     [Test]

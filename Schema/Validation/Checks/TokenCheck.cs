@@ -177,12 +177,12 @@ public sealed class TokenCheck : ISchemaCheck
         if (ctx.Product is { } product && product.Platform.GetBasePlatform() is Domain.Platform.SqlServer or Domain.Platform.PostgreSQL)
         {
             var postgres = product.Platform == Domain.Platform.PostgreSQL;
-            foreach (var sqlFile in sqlFiles.Where(f => OutsideASchemaTemplate(f, ctx) == null))
+            foreach (var sqlFile in sqlFiles.Where(f => TemplateHolding(f, ctx) is { IsSchemaTemplate: true }))
                 if (SafeReadText(file, sqlFile) is { } sql && FirstBareSchemaName(sql, product.Platform) is { } line)
                     findings.Add(new Finding(Severity.Warning, BareSchemaNameCode, Category, sqlFile,
                         $"Line {line}: '{{{{SchemaName}}}}' is not quoted where it names an object, so a tenant whose name needs quoting -- " +
                         (postgres ? "one with a capital letter, such as \"TenantB\" --" : "one with a space or a hyphen --") +
-                        $" is not found. Write it {(postgres ? "\"{{SchemaName}}\"" : "[{{SchemaName}}]")}."));
+                        $" is not found. Write it {(postgres ? "\"{{SchemaName}}\"" : "[{{SchemaName}}]")}, or quote the whole name it is part of."));
         }
 
         return findings;
@@ -193,13 +193,29 @@ public sealed class TokenCheck : ISchemaCheck
     private static readonly Regex SqlServerNonCode = new(
         @"--[^\r\n]*|/\*[\s\S]*?\*/|N?'(?:[^']|'')*'|""(?:[^""]|"""")*""|\[(?:[^\]]|\]\])*\]", RegexOptions.Compiled);
     private static readonly Regex PostgreSqlNonCode = new(
-        @"--[^\r\n]*|/\*[\s\S]*?\*/|[EeNn]?'(?:[^']|'')*'|""(?:[^""]|"""")*""", RegexOptions.Compiled);
+        @"--[^\r\n]*|/\*[\s\S]*?\*/|[Ee]'(?:[^'\\]|\\.|'')*'|[Nn]?'(?:[^']|'')*'|""(?:[^""]|"""")*""", RegexOptions.Compiled);
     private static readonly Regex SchemaNameReference = new(@"\{\{SchemaName\}\}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    // A PostgreSQL dollar-quoted string is a body when AS or DO opens it (CREATE FUNCTION ... AS $$ ... $$, DO $$ ... $$),
+    // which is code; anywhere else ($m$...$m$ in a RAISE, a format string) it is a string, inside a body as much as outside.
+    private static readonly Regex DollarQuoted = new(@"\$(?<tag>(?:[A-Za-z_]\w*)?)\$(?<body>[\s\S]*?)\$\k<tag>\$", RegexOptions.Compiled);
+    private static readonly Regex OpensABody = new(@"\b(?:AS|DO)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static string Blank(string text) => new(text.Select(c => c is '\r' or '\n' ? c : ' ').ToArray());
+
+    private static string BlankDollarStrings(string sql) =>
+        DollarQuoted.Replace(sql, m =>
+        {
+            if (!OpensABody.IsMatch(sql[..m.Index])) return Blank(m.Value);
+            var body = m.Groups["body"];
+            return m.Value[..(body.Index - m.Index)] + BlankDollarStrings(body.Value) + m.Value[(body.Index - m.Index + body.Length)..];
+        });
 
     internal static int? FirstBareSchemaName(string sql, Domain.Platform platform)
     {
+        if (platform == Domain.Platform.PostgreSQL) sql = BlankDollarStrings(sql);
         var nonCode = platform == Domain.Platform.PostgreSQL ? PostgreSqlNonCode : SqlServerNonCode;
-        var code = nonCode.Replace(sql, m => new string(m.Value.Select(c => c is '\r' or '\n' ? c : ' ').ToArray()));
+        var code = nonCode.Replace(sql, m => Blank(m.Value));
         var match = SchemaNameReference.Match(code);
         return match.Success ? code[..match.Index].Count(c => c == '\n') + 1 : null;
     }
@@ -208,7 +224,11 @@ public sealed class TokenCheck : ISchemaCheck
 
     // The name of the regular template whose folder holds the file, or null (a schema template's file, or one outside any
     // template folder, which keeps the safety valve).
-    private static string OutsideASchemaTemplate(string file, ValidationContext ctx)
+    private static string OutsideASchemaTemplate(string file, ValidationContext ctx) =>
+        TemplateHolding(file, ctx) is { IsSchemaTemplate: false } regular ? regular.Name : null;
+
+    // The template whose folder holds the file, the innermost when folders nest; null for a file outside every template.
+    private static Domain.Template TemplateHolding(string file, ValidationContext ctx)
     {
         static string Normal(string p) => (p ?? "").Replace('\\', '/').TrimEnd('/');
         var path = Normal(file);
@@ -218,7 +238,7 @@ public sealed class TokenCheck : ISchemaCheck
             .Where(x => x.Dir.Length > 0 && path.StartsWith(x.Dir + "/", StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(x => x.Dir.Length)
             .Select(x => x.Template)
-            .FirstOrDefault() is { IsSchemaTemplate: false } regular ? regular.Name : null;
+            .FirstOrDefault();
     }
 
     private static string SafeReadText(IFile file, string path)
