@@ -453,7 +453,7 @@ This list is the authoritative order. A step named for a procedure (`ModifiedTab
 5. **Validate baseline** -- Executes `Template.BaselineValidationScript` if configured; a falsy result or an error stops the deploy. Checkpointed as `ValidateBaseline`.
 6. **Setup scripts** -- Executes scripts from any folder in the `Setup` slot, before any object or table is touched. Sequential, run on every deploy, and the first error stops the deploy. See [The Setup slot](#the-setup-slot). Then, when the template folder holds a `DatabaseSettings.json`, applies the database settings it declares, still before the first object pass. Never checkpointed, so a resumed run applies them again. See [Server and Database Settings](../guide/13-server-settings.md).
 7. **Objects, first pass** -- Executes the `Objects`-slot scripts whose text holds no `{{…}}` token (a script that needs a query token is held back), using the dependency retry loop. If `RunScriptsTwice` is enabled, runs a complete second pass to verify idempotency.
-8. **Types and sequences** -- PostgreSQL deploys the template's declared domain types, enum types and sequences; SQL Server and MariaDB their sequences. Before the tables, because a column can be of a domain or enum type and a default can call `nextval()` or `NEXT VALUE FOR`. Checkpointed as `DomainTypeQuench`, `EnumTypeQuench` and `SequenceQuench`.
+8. **Types and sequences** -- PostgreSQL deploys the template's declared enum types, domain types and sequences, in that order, since a domain can be over an enum; SQL Server and MariaDB their sequences. Before the tables, because a column can be of a domain or enum type and a default can call `nextval()` or `NEXT VALUE FOR`. Checkpointed as `EnumTypeQuench`, `DomainTypeQuench` and `SequenceQuench`.
 9. **Add tables and columns** -- Parses `Tables/*.json` into session working tables for every later table step, then, in this order: refuses the deploy if another product owns a declared table (see [Table Ownership](#table-ownership)); on SQL Server neutralizes or refuses what the detected version cannot support (`DegradeUnsupportedFeatures`) and refuses a CDC change the capture-instance limit would block (`CdcPreflight`); checks each expression SchemaSmith has not recorded on a scratch copy (`ExpressionMapAdopt`, see [Expression change detection](#expression-change-detection)); and runs `MissingTableAndColumnQuench`, which renames tables and columns by `OldName`, creates missing tables and adds missing columns. Never checkpointed -- a resumed run repeats it to rebuild the session working tables. Skipped when `UpdateTables` is `false` or the template is index-only.
 10. **Objects, second pass** -- Retries the token-free `Objects`-slot scripts, now that missing tables exist, then resolves the template's query tokens into every slot's scripts.
 11. **Before scripts** -- Executes migration scripts from any folder in the `Before` slot. Sequential and tracked.
@@ -1044,7 +1044,7 @@ The table quench is broken into modular stored procedures, each handling a speci
 
 | Procedure | Responsibility |
 |---|---|
-| **DomainTypeQuench**, **EnumTypeQuench**, **SequenceQuench** | Declared domain types, enum types (value-list edits included) and sequences, deployed before the tables that use them. |
+| **EnumTypeQuench**, **DomainTypeQuench**, **SequenceQuench** | Declared enum types (value-list edits included), domain types and sequences, deployed before the tables that use them. |
 | **DescriptionQuench** | The declared `Description` of every table, column and index, as `COMMENT ON`, once the objects exist; `''` removes a comment and an omitted value leaves it alone. |
 | **ReplicaIdentityQuench** | `REPLICA IDENTITY`, after the index pass because the `USING INDEX` form names an index. |
 | **StatisticsTargetQuench** | The target of each declared extended-statistics object (PostgreSQL 13 and later). |
@@ -1714,8 +1714,8 @@ resumed run enters every template again and each database continues from its own
 | Step name | What it covers |
 |---|---|
 | `ValidateBaseline` | Baseline validation script. |
-| `DomainTypeQuench` | PostgreSQL domain type deployment. |
 | `EnumTypeQuench` | PostgreSQL enum type deployment. |
+| `DomainTypeQuench` | PostgreSQL domain type deployment. |
 | `SequenceQuench` | PostgreSQL, SQL Server and MariaDB sequence deployment. |
 | `ModifiedTables` | Altering existing columns, computed / generated columns, dropping tables. |
 | `IndexesAndConstraints` | Creating missing indexes, check constraints, defaults, statistics. |
