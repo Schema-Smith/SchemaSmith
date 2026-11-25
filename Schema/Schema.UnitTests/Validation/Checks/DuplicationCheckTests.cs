@@ -361,4 +361,117 @@ public class DuplicationCheckTests
         Assert.That(findings.Select(f => f.Message), Has.Exactly(1).Contains("Duplicate column name")
             .And.Exactly(1).Contains("Duplicate table name"));
     }
+
+    // ---- SS-DUP-003: PostgreSQL's shared type and relation names ----
+
+    private static Finding[] PgNameClashes(System.Action<Template> build, Platform platform = Platform.PostgreSQL)
+    {
+        var template = new Template { Name = "Main" };
+        build(template);
+        var product = new Product { Name = "Acme", Platform = platform, TemplateOrder = ["Main"] };
+        return new DuplicationCheck().Run(Context(product, template)).Where(f => f.Code == "SS-DUP-003").ToArray();
+    }
+
+    private static PostgreSqlTable PgTable(string name, params string[] indexes)
+    {
+        var table = new PostgreSqlTable { Name = name, Schema = "public" };
+        foreach (var index in indexes) table.Indexes.Add(new PostgreSqlIndex { Name = index, IndexColumns = "id" });
+        return table;
+    }
+
+    [Test]
+    public void OnPostgreSql_AnEnumNamedLikeATable_IsAnError()
+    {
+        var findings = PgNameClashes(t =>
+        {
+            t.Tables.Add(PgTable("contacts"));
+            Modeled("enum type").Add(t, "public", "contacts", null);
+        });
+
+        Assert.That(findings.Select(f => f.Severity), Is.EqualTo(new[] { Severity.Error }));
+        Assert.That(findings[0].Message, Does.Contain("enum type").And.Contain("table").And.Contain("'public.contacts'").And.Contain("42710"));
+    }
+
+    [Test]
+    public void OnPostgreSql_ADomainNamedLikeAMaterializedView_IsAnError()
+    {
+        var findings = PgNameClashes(t =>
+        {
+            t.MaterializedViews.Add(new PostgreSqlMaterializedView { Name = "totals", Schema = "public", Definition = "SELECT 1" });
+            Modeled("domain type").Add(t, "public", "totals", null);
+        });
+
+        Assert.That(findings.Select(f => (f.Severity, f.Message.Contains("42710"))), Is.EqualTo(new[] { (Severity.Error, true) }));
+    }
+
+    [Test]
+    public void OnPostgreSql_ASequenceOrAnIndexNamedLikeATable_IsAnError()
+    {
+        var findings = PgNameClashes(t =>
+        {
+            t.Tables.Add(PgTable("orders"));
+            t.Tables.Add(PgTable("lines", "orders"));
+            Modeled("sequence").Add(t, "public", "orders", null);
+        });
+
+        Assert.That(findings.Select(f => f.Severity), Is.EqualTo(new[] { Severity.Error }));
+        Assert.That(findings[0].Message, Does.Contain("the table").IgnoreCase.And.Contain("the index on 'lines'").And.Contain("the sequence").And.Contain("42P07"));
+    }
+
+    [Test]
+    public void OnPostgreSql_TwoTablesIndexesOfOneName_AreAnError()
+    {
+        var findings = PgNameClashes(t =>
+        {
+            t.Tables.Add(PgTable("orders", "ix_created"));
+            t.Tables.Add(PgTable("lines", "ix_created"));
+        });
+
+        Assert.That(findings.Select(f => f.Message), Has.Exactly(1).Contains("the index on 'orders', the index on 'lines'").IgnoreCase.And.Contains("42P07"));
+    }
+
+    [Test]
+    public void OnPostgreSql_ASequenceNamedLikeAnEnum_IsAWarning()
+    {
+        var findings = PgNameClashes(t =>
+        {
+            Modeled("enum type").Add(t, "public", "status", null);
+            Modeled("sequence").Add(t, "public", "status", null);
+        });
+
+        Assert.That(findings.Select(f => f.Severity), Is.EqualTo(new[] { Severity.Warning }));
+        Assert.That(findings[0].Message, Does.Contain("a sequence still has a row type"));
+    }
+
+    [Test]
+    public void OnPostgreSql_QuietWhenEveryOneIsAGatedVariant_OrTheNamesDiffer()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(PgNameClashes(t =>
+            {
+                var table = PgTable("contacts");
+                table.ShouldApplyExpression = "SELECT 1";
+                t.Tables.Add(table);
+                Modeled("enum type").Add(t, "public", "contacts", "SELECT 0");
+            }), Is.Empty);
+            Assert.That(PgNameClashes(t =>
+            {
+                t.Tables.Add(PgTable("contacts", "ix_contacts"));
+                Modeled("enum type").Add(t, "public", "contact_tier", null);
+                Modeled("domain type").Add(t, "public", "ix_contacts", null);
+            }), Is.Empty, "an index has no row type, so a domain may take its name");
+        });
+    }
+
+    [Test]
+    public void OnOtherEngines_TheRuleDoesNotApply()
+    {
+        // The same pair that clashes on PostgreSQL, in a package for another engine.
+        Assert.That(PgNameClashes(t =>
+        {
+            t.Tables.Add(PgTable("contacts"));
+            Modeled("enum type").Add(t, "public", "contacts", null);
+        }, Platform.MariaDb), Is.Empty);
+    }
 }
