@@ -45,4 +45,23 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
         var after = Deploy();
         Assert.That(after.Log, Has.Some.Contains("001_seed.sql"), "with the lock free, the deploy runs the script");
     }
+
+    // A script with "use" anywhere in it, a comment included, had PostgreSQL's deploy reopen its connection. The deploy finished
+    // on another session, the one holding the lock went back to the pool still holding it, and the next deploy was refused.
+    [Test]
+    public void AScriptThatSaysUse_LeavesTheTargetFree_ForTheNextDeploy()
+    {
+        WritePackage("""{ "FolderPath": "Before Scripts", "QuenchSlot": "Before" }""", "Before Scripts");
+        WriteFile("Before Scripts", "001_note.sql", "-- Use a plain select here.\nSELECT 1;");
+        Deploy();
+
+        using var next = DbConnectionFactory.ForPlatform(Platform)
+            .GetDbConnection(ConnectionString.RetargetDatabase(MainConnectionString, MainDb, Platform));
+        next.Open();
+        using var nextCommand = next.CreateCommand();
+        var key = DeployLock.Key(ProductName, "Main", null);
+        var free = DeployLock.TryAcquire(nextCommand, Platform, key);
+        if (free) DeployLock.Release(nextCommand, Platform, key);
+        Assert.That(free, Is.True, "the finished deploy released the target, so the next one can take it");
+    }
 }

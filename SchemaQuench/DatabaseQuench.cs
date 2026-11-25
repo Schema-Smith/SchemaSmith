@@ -3542,15 +3542,11 @@ SET NOCOUNT ON
     {
         try
         {
-            if (_product.Platform == Platform.PostgreSQL)
-            {
-                destCmd.Connection?.ChangeDatabase(_databaseName);
-            }
-            else
-            {
-                destCmd.CommandText = QuoteUseDatabase(_databaseName);
-                destCmd.ExecuteNonQuery();
-            }
+            // A PostgreSQL connection stays in its database, and Npgsql's ChangeDatabase reopens it on another session, which
+            // loses the deploy lock and the session settings the connection was opened with.
+            if (_product.Platform.GetBasePlatform() == Platform.PostgreSQL) return;
+            destCmd.CommandText = QuoteUseDatabase(_databaseName);
+            destCmd.ExecuteNonQuery();
         }
         catch
         {
