@@ -58,6 +58,19 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
 
+    // G2b: a column of a character alias type keeps its type's collation; SQL Server refuses COLLATE on an alias type.
+    [Test]
+    public void ANullabilityChangeOnAnAliasTypeColumn_IsApplied()
+    {
+        const string t = "WPC_G2b";
+        string Json(bool nullable) => Table(t, Cols("[A]") + $$""", { "Name": "[Code]", "DataType": "[dbo].[WPC_Code]", "Nullable": {{(nullable ? "true" : "false")}} }""");
+        Scenario([t], Json(true), Json(false),
+            ["column"], "[Code]", $"SELECT CAST(COLUMNPROPERTY(OBJECT_ID('dbo.{t}'), 'Code', 'AllowsNull') AS VARCHAR(5))",
+            setup: cmd => Exec(cmd, "IF TYPE_ID('dbo.WPC_Code') IS NULL CREATE TYPE [dbo].[WPC_Code] FROM VARCHAR(10) NULL"),
+            cleanup: cmd => Exec(cmd, "IF TYPE_ID('dbo.WPC_Code') IS NOT NULL DROP TYPE [dbo].[WPC_Code]"),
+            requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
+    }
+
     // G3
     [Test]
     public void ADefaultExpressionChange_IsListedByThePreview()
