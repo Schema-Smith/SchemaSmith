@@ -82,7 +82,10 @@ public static class SqlBodyRewriter
     /// spelled <c>[ACME].Orders</c> is the source schema <c>acme</c>'s as surely as the history and ledger references are.</param>
     /// <param name="replacement">What a source-schema qualifier becomes; SchemaTongs passes the token quoted for its engine
     /// (<c>[{{SchemaName}}]</c>, <c>"{{SchemaName}}"</c>), so a tenant whose name needs quoting is found.</param>
-    public static SqlBodyRewriterResult Rewrite(string body, string sourceSchema, bool ignoreCase = false, string replacement = SchemaToken)
+    /// <param name="foldUnquoted">True where an unquoted name folds to lowercase (PostgreSQL), so <c>ACME.orders</c> is the
+    /// source schema <c>acme</c>'s while a quoted <c>"ACME"</c> is another schema.</param>
+    public static SqlBodyRewriterResult Rewrite(string body, string sourceSchema, bool ignoreCase = false, string replacement = SchemaToken,
+        bool foldUnquoted = false)
     {
         if (string.IsNullOrEmpty(body) || string.IsNullOrEmpty(sourceSchema))
         {
@@ -111,9 +114,12 @@ public static class SqlBodyRewriter
         // patterns. The leading lookbehind blocks substring (`tenant_seed_audit`) and
         // alias.column (`c.tenant_seed`) false matches; the trailing lookahead requires a
         // following object token (word / quote / bracket).
+        // A name after @ or # is a T-SQL variable or temporary table (@sales.value(...)), never the schema. An unquoted match
+        // never starts right after [ or ": that is inside one delimited name ([acme.x]), which the bracket and quote forms own.
         var escaped = Regex.Escape(sourceSchema);
+        var bare = foldUnquoted ? $@"(?i:(?<![\[""])\b{escaped}\b)" : $@"(?<![\[""])\b{escaped}\b";
         var sourceQualified = new Regex(
-            $@"(?<![\w.])(?:\[{escaped}\]|""{escaped}""|\b{escaped}\b)\s*\.\s*(?=[\w""\[])",
+            $@"(?<![\w.@#])(?:\[{escaped}\]|""{escaped}""|{bare})\s*\.\s*(?=[\w""\[])",
             ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);
         masked = sourceQualified.Replace(masked, $"{replacement}.");
 

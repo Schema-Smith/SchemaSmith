@@ -3,37 +3,35 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace SchemaTongs.IntegrationTests;
 
 /// <summary>
 /// Token replacement doubles a quote in the value only where the token directly follows a quote ('{{SchemaName}}'), so a
-/// token anywhere else inside a string literal would break the script for a tenant whose name has a quote in it.
+/// token anywhere else inside a string literal would break the script for a tenant whose name has a quote in it. Read over
+/// the whole file, so a literal that runs across lines counts, and comments are left out.
 /// </summary>
 internal static class SchemaTemplateLiterals
 {
     private const string Token = "{{SchemaName}}";
+    private static readonly Regex CommentOrLiteral = new(@"(?<comment>--[^\r\n]*|/\*[\s\S]*?\*/)|N?(?<literal>'(?:[^']|'')*')");
 
     public static List<string> TokensNotEscapedWhenReplaced(string templatePath) =>
         Directory.GetFiles(templatePath, "*.sql", SearchOption.AllDirectories)
-            .SelectMany(file => File.ReadAllLines(file).Select((line, i) => (file, line, i)))
-            .Where(l => UnescapedInLiteral(l.line))
-            .Select(l => $"{Path.GetFileName(l.file)}:{l.i + 1}: {l.line.Trim()}")
+            .SelectMany(file => UnescapedInLiterals(File.ReadAllText(file)).Select(line => $"{Path.GetFileName(file)}:{line}"))
             .ToList();
 
-    private static bool UnescapedInLiteral(string line)
+    private static IEnumerable<int> UnescapedInLiterals(string sql)
     {
-        var inLiteral = false;
-        for (var i = 0; i < line.Length; i++)
+        foreach (Match m in CommentOrLiteral.Matches(sql))
         {
-            if (line[i] == '\'')
-            {
-                inLiteral = !inLiteral;
-                continue;
-            }
-            if (inLiteral && string.CompareOrdinal(line, i, Token, 0, Token.Length) == 0 && line[i - 1] != '\'')
-                return true;
+            if (!m.Groups["literal"].Success) continue;
+            var literal = m.Groups["literal"];
+            for (var at = sql.IndexOf(Token, literal.Index, literal.Length, System.StringComparison.Ordinal); at >= 0;
+                 at = sql.IndexOf(Token, at + Token.Length, literal.Index + literal.Length - at - Token.Length, System.StringComparison.Ordinal))
+                if (sql[at - 1] != '\'')
+                    yield return sql[..at].Count(c => c == '\n') + 1;
         }
-        return false;
     }
 }

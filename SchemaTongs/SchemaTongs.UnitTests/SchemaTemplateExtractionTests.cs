@@ -1701,10 +1701,11 @@ public class SchemaTemplateExtractionTests
 
     #region #796 — every place a table names the source schema
 
-    private string CastSqlServerTableJson(string tableName, string tableJson)
+    private string CastSqlServerTableJson(string tableName, string tableJson, string sourceSchemaSetting = null)
     {
         var overrides = ShouldCastAllFalse(Platform.SqlServer);
         overrides["ShouldCast:Tables"] = "true";
+        if (sourceSchemaSetting != null) overrides["Source:Schema"] = sourceSchemaSetting;
         RegisterConfig(Platform.SqlServer, overrides);
         _command.StubReaders(SingleSqlServerTableListReader(SourceSchema, tableName));
         _commandJson.StubReaders(SingleColumnReader(tableJson));
@@ -1714,6 +1715,21 @@ public class SchemaTemplateExtractionTests
         Assert.DoesNotThrow(() => new SchemaTongs(Platform.SqlServer).CastTemplate());
         Assert.That(captured, Is.Not.Null, $"{tableName}.json should have been written");
         return captured;
+    }
+
+    // #806: the setting may carry its delimiters; the schema it names is the same.
+    [Test]
+    public void SchemaTemplate_SqlServer_ABracketedSourceSchemaSetting_IsStillTheSourceSchema()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            var json = JObject.Parse(CastSqlServerTableJson("Orders",
+                "{\"Name\":\"Orders\",\"Schema\":\"[tenant_seed]\",\"OldName\":\"\",\"ForeignKeys\":[]," +
+                "\"Columns\":[{\"Name\":\"Code\",\"DataType\":\"INT\",\"Default\":\"([tenant_seed].[NextCode]())\"}]}", $"[{SourceSchema}]"));
+
+            Assert.That(json["Columns"]![0]!["Default"]?.ToString(), Is.EqualTo("([{{SchemaName}}].[NextCode]())"));
+        }
     }
 
     private string CastPostgreSqlTableJson(string tableName, string tableJson)

@@ -21,6 +21,33 @@ public class SqlBodyRewriterTests
 
     #region §7.3 — Source-schema-qualified reference rewriting
 
+    // PostgreSQL folds an unquoted name to lowercase, so ACME.orders is acme's; a quoted "ACME" is another schema.
+    [Test]
+    public void OnPostgreSql_AnUnquotedNameInAnotherCase_IsTheSourceSchema_AQuotedOneIsNot()
+    {
+        var body = SqlBodyRewriter.Rewrite("SELECT * FROM ACME.orders JOIN Acme.lines USING (id) JOIN \"ACME\".notes USING (id)", "acme",
+            replacement: "\"{{SchemaName}}\"", foldUnquoted: true).Body;
+
+        Assert.That(body, Is.EqualTo("SELECT * FROM \"{{SchemaName}}\".orders JOIN \"{{SchemaName}}\".lines USING (id) JOIN \"ACME\".notes USING (id)"));
+    }
+
+    // One delimited name that happens to contain the schema and a dot is a name, not a qualifier.
+    [TestCase("SELECT [acme.x] FROM [acme].[t]", "SELECT [acme.x] FROM [{{SchemaName}}].[t]")]
+    [TestCase("SELECT \"acme.x\" FROM \"acme\".t", "SELECT \"acme.x\" FROM [{{SchemaName}}].t")]
+    public void ADelimitedNameContainingTheSchema_IsLeftAlone(string body, string expected)
+    {
+        Assert.That(SqlBodyRewriter.Rewrite(body, "acme", ignoreCase: true, replacement: "[{{SchemaName}}]").Body, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void AVariableOrTempTableNamedLikeTheSchema_IsLeftAlone()
+    {
+        const string body = "SELECT @sales.value('/x', 'int'), #sales.id FROM sales.Orders";
+
+        Assert.That(SqlBodyRewriter.Rewrite(body, "sales", ignoreCase: true).Body,
+            Is.EqualTo("SELECT @sales.value('/x', 'int'), #sales.id FROM {{SchemaName}}.Orders"));
+    }
+
     [Test]
     public void AnotherCase_IsTheSourceSchema_OnlyWhenTheEngineIgnoresCase()
     {

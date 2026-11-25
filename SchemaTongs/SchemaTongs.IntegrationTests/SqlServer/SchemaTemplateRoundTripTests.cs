@@ -282,12 +282,17 @@ EXEC('CREATE TABLE [{from}].[Knows] ([Since] INT NULL, CONSTRAINT [EC_Knows] CON
 
         var progressLog = Substitute.For<ILog>();
         var environment = Substitute.For<IEnvironment>();
-        var config = BuildConfig(from, productPath, "TenantRefProduct", new Dictionary<string, string>
+        var castSettings = new Dictionary<string, string>
         {
             ["ShouldCast:Procedures"] = "false", ["ShouldCast:UserDefinedTypes"] = "true", ["ShouldCast:XMLSchemaCollections"] = "true",
             // The guarded-stub form, whose guard and stub are string literals.
             ["ShouldCast:ModuleSyntax"] = "Legacy"
-        });
+        };
+        var config = BuildConfig(from, productPath, "TenantRefProduct", castSettings);
+        // Built before anything runs: the settings are read from the test configuration, which a run replaces.
+        var fromTenantPath = Path.Join(Path.GetTempPath(), $"SchemaTongsTenantRefsBack_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(fromTenantPath);
+        var fromTenant = BuildConfig(to, fromTenantPath, "TenantRefProduct", castSettings);
         lock (FactoryContainer.SharedLockObject)
         {
             FactoryContainer.Clear();
@@ -320,9 +325,13 @@ EXEC('CREATE TABLE [{from}].[Knows] ([Since] INT NULL, CONSTRAINT [EC_Knows] CON
                 progressLog.DidNotReceive().Error(Arg.Any<string>());
                 environment.DidNotReceive().Exit(2);
                 environment.DidNotReceive().Exit(3);
+                var firstDeploy = DeployedChanges.Read();
 
                 Assert.Multiple(() =>
                 {
+                    Assert.That(firstDeploy.Instrumented, Is.True, "the first deploy read its change audit");
+                    Assert.That(firstDeploy.Changes, Has.Some.Contains("Contacts").And.Some.EndsWith(" created"),
+                        "the first deploy recorded what it created, so the second's empty list is a real reading");
                     Assert.That(ScalarString($@"
 SELECT SCHEMA_NAME(ty.schema_id) FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id
  WHERE c.[object_id] = OBJECT_ID('[{to}].[Contacts]') AND c.name = 'Phone'"), Is.EqualTo(to), "the column's type is the tenant's own");
@@ -349,16 +358,41 @@ SELECT OBJECT_SCHEMA_NAME(cl.from_object_id) + '|' + OBJECT_SCHEMA_NAME(cl.to_ob
                 SchemaQuench.Program.Main(["SkipKindlingForge"]);
                 progressLog.DidNotReceive().Error(Arg.Any<string>());
                 environment.DidNotReceive().Exit(2);
-                var changes = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(Path.Join(ConfigHelper.ResolveLogPath(), "SchemaQuench - Summary.json")))
-                    .SelectTokens("objectChanges.details[*]").Where(d => (string)d["action"] is "created" or "modified" or "dropped" or "rebuilt" or "renamed")
-                    .Select(d => $"{d["objectType"]} {d["objectName"]} {d["action"]}").ToList();
-                Assert.That(changes, Is.Empty, "a second deploy of the same template changes nothing");
+                var redeploy = DeployedChanges.Read();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(redeploy.RunId, Is.Not.Null.And.Not.EqualTo(firstDeploy.RunId), "the summary is the second deploy's");
+                    Assert.That(redeploy.Instrumented, Is.True, "the second deploy read its change audit");
+                    Assert.That(redeploy.Changes, Is.Empty, "a second deploy of the same template changes nothing");
+                });
+
+                // Extracted again from the tenant it deployed to, whose name needs brackets, the template reads the same.
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+                FactoryContainer.Register<IConfigurationRoot>(fromTenant);
+                FactoryContainer.Register(environment);
+                LogFactory.Register("ErrorLog", Substitute.For<ILog>());
+                LogFactory.Register("ProgressLog", progressLog);
+                new SchemaTongs(Platform.SqlServer).CastTemplate();
+                Dictionary<string, string> Extracted(string path) =>
+                    Directory.GetFiles(Path.Join(path, "Templates", TemplateName), "*.*", SearchOption.AllDirectories)
+                        .Where(f => !f.Contains(".json-schemas") && Path.GetFileName(f) != "Template.json")
+                        .ToDictionary(f => Path.GetRelativePath(Path.Join(path, "Templates", TemplateName), f), File.ReadAllText);
+                var first = Extracted(productPath);
+                var second = Extracted(fromTenantPath);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(second.Keys, Is.EquivalentTo(first.Keys), "the same files come back");
+                    foreach (var (file, text) in first)
+                        Assert.That(second.GetValueOrDefault(file), Is.EqualTo(text), $"{file} reads the same extracted from the tenant");
+                });
             }
             finally
             {
                 FactoryContainer.Clear();
                 LogFactory.Clear();
                 try { Directory.Delete(productPath, recursive: true); } catch (IOException) { /* temp cleanup */ }
+                try { Directory.Delete(fromTenantPath, recursive: true); } catch (IOException) { /* temp cleanup */ }
                 Exec($@"
 DECLARE @sql NVARCHAR(MAX) = N'';
 SELECT @sql = @sql + 'ALTER TABLE ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) + ' SET (SYSTEM_VERSIONING = OFF);'
@@ -427,13 +461,14 @@ CREATE TABLE [{from}].[Items] (
     [Code] [XT796_C].[Code] NULL,
     [Qty] INT NOT NULL,
     CONSTRAINT [CK_Items_Qty] CHECK ([XT796_c].[fn_Ok]([Qty]) = 1));");
+            Run($"EXEC('CREATE VIEW [{from}].[BigItems] AS SELECT [ItemID] FROM [XT796_C].[Items] WHERE [Qty] > 10');");
 
             var progressLog = Substitute.For<ILog>();
             var environment = Substitute.For<IEnvironment>();
             var config = BuildConfig("XT796_C", productPath, "TenantCaseProduct", new Dictionary<string, string>
             {
                 ["Source:Database"] = database, ["ScriptTokens:MainDB"] = database,
-                ["ShouldCast:Procedures"] = "false", ["ShouldCast:Views"] = "false",
+                ["ShouldCast:Procedures"] = "false", ["ShouldCast:Views"] = "true",
                 ["ShouldCast:Functions"] = "true", ["ShouldCast:UserDefinedTypes"] = "true"
             });
             lock (FactoryContainer.SharedLockObject)
@@ -475,6 +510,9 @@ SELECT SCHEMA_NAME(ty.schema_id) FROM sys.columns c JOIN sys.types ty ON ty.user
 SELECT DISTINCT OBJECT_SCHEMA_NAME(d.referenced_id) FROM sys.sql_expression_dependencies d
  JOIN sys.check_constraints k ON k.[object_id] = d.referencing_id WHERE k.parent_object_id = OBJECT_ID('[{to}].[Items]')"),
                             Is.EqualTo(to), "the check constraint calls the tenant's own function");
+                        Assert.That(Read($@"
+SELECT DISTINCT OBJECT_SCHEMA_NAME(d.referenced_id) FROM sys.sql_expression_dependencies d
+ WHERE d.referencing_id = OBJECT_ID('[{to}].[BigItems]')"), Is.EqualTo(to), "the view's body reads the tenant's own table");
                     });
                 }
                 finally

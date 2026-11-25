@@ -345,13 +345,15 @@ CREATE SCHEMA ""{to}"";
 CREATE TYPE {from}.tier AS ENUM ('basic', 'gold');
 CREATE TABLE {from}.items (item_id INT NOT NULL CONSTRAINT pk_items PRIMARY KEY, tier {from}.tier NOT NULL, qty INT NOT NULL);
 CREATE FUNCTION {from}.item_count() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM {from}.items';
-CREATE VIEW {from}.gold_items AS SELECT item_id FROM {from}.items WHERE tier = 'gold'::{from}.tier;");
+CREATE FUNCTION {from}.gold_count() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM XT796_LOW.items WHERE tier = ''gold''';
+CREATE VIEW {from}.gold_items AS SELECT item_id FROM {from}.items WHERE tier = 'gold'::{from}.tier;
+CREATE PROCEDURE {from}.add_item(p_id int) LANGUAGE sql AS $p$ INSERT INTO {from}.items VALUES (p_id, 'basic', 1) $p$;");
 
         var progressLog = Substitute.For<ILog>();
         var environment = Substitute.For<IEnvironment>();
         IConfigurationRoot Config(string schema, string path) => BuildConfig(schema, path, "MixedCaseProduct", new Dictionary<string, string>
         {
-            ["ShouldCast:Views"] = "true", ["ShouldCast:Functions"] = "true", ["ShouldCast:Procedures"] = "false",
+            ["ShouldCast:Views"] = "true", ["ShouldCast:Functions"] = "true", ["ShouldCast:Procedures"] = "true",
             ["ShouldCast:EnumTypes"] = "true"
         });
         string Template(string path) => Path.Join(path, "Templates", TemplateName);
@@ -376,6 +378,9 @@ CREATE VIEW {from}.gold_items AS SELECT item_id FROM {from}.items WHERE tier = '
             try
             {
                 Cast(config);
+                // An unquoted name folds to lowercase, so XT796_LOW.items is the source schema too and must be the tenant's.
+                Assert.That(Extracted(firstPath).Where(f => f.Value.Contains(from, StringComparison.OrdinalIgnoreCase)).Select(f => f.Key),
+                    Is.Empty, $"no extracted file names {from}, in any case");
                 var templateJsonPath = Path.Join(Template(firstPath), "Template.json");
                 var templateJson = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(templateJsonPath));
                 templateJson["SchemaIdentificationScript"] = $"SELECT '{to}'";
@@ -387,9 +392,15 @@ CREATE VIEW {from}.gold_items AS SELECT item_id FROM {from}.items WHERE tier = '
                 SchemaQuench.Program.Main(["SkipKindlingForge"]);
                 progressLog.DidNotReceive().Error(Arg.Any<string>());
                 environment.DidNotReceive().Exit(2);
+                var firstDeploy = DeployedChanges.Read();
 
                 Assert.Multiple(() =>
                 {
+                    Assert.That(firstDeploy.Instrumented, Is.True, "the first deploy read its change audit");
+                    Assert.That(firstDeploy.Changes, Has.Some.Contains("items").And.Some.EndsWith(" created"),
+                        "the first deploy recorded what it created, so the second's empty list is a real reading");
+                    Assert.That(ScalarString($"SELECT count(*) FROM pg_proc WHERE proname = 'add_item' AND pronamespace = '\"{to}\"'::regnamespace"), Is.EqualTo("1"),
+                        "the procedure is created in the tenant");
                     Assert.That(ScalarString($"SELECT count(*) FROM pg_proc WHERE proname = 'item_count' AND pronamespace = '\"{to}\"'::regnamespace"), Is.EqualTo("1"),
                         "the function is created in the tenant");
                     Assert.That(ScalarString($"SELECT count(*) FROM pg_class WHERE relname = 'gold_items' AND relnamespace = '\"{to}\"'::regnamespace"), Is.EqualTo("1"),
@@ -404,10 +415,13 @@ SELECT n.nspname FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid JOIN p
                 SchemaQuench.Program.Main(["SkipKindlingForge"]);
                 progressLog.DidNotReceive().Error(Arg.Any<string>());
                 environment.DidNotReceive().Exit(2);
-                var changes = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(Path.Join(ConfigHelper.ResolveLogPath(), "SchemaQuench - Summary.json")))
-                    .SelectTokens("objectChanges.details[*]").Where(d => (string)d["action"] is "created" or "modified" or "dropped" or "rebuilt" or "renamed")
-                    .Select(d => $"{d["objectType"]} {d["objectName"]} {d["action"]}").ToList();
-                Assert.That(changes, Is.Empty, "a second deploy of the same template changes nothing");
+                var redeploy = DeployedChanges.Read();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(redeploy.RunId, Is.Not.Null.And.Not.EqualTo(firstDeploy.RunId), "the summary is the second deploy's");
+                    Assert.That(redeploy.Instrumented, Is.True, "the second deploy read its change audit");
+                    Assert.That(redeploy.Changes, Is.Empty, "a second deploy of the same template changes nothing");
+                });
 
                 Cast(fromTenant);
                 var first = Extracted(firstPath);

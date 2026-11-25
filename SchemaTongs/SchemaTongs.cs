@@ -496,7 +496,7 @@ public class SchemaTongs
     private string RewriteSqlBodyForSchemaTemplate(string body, string fileName)
     {
         if (!_isSchemaTemplate) return body;
-        var result = SqlBodyRewriter.Rewrite(body, _sourceSchema, _schemaNameComparison == StringComparison.OrdinalIgnoreCase, QuotedSchemaToken);
+        var result = SqlBodyRewriter.Rewrite(body, Identifier.Unwrap(_sourceSchema, _platform), _schemaNameComparison == StringComparison.OrdinalIgnoreCase, QuotedSchemaToken, _platform.GetBasePlatform() == Platform.PostgreSQL);
         if (result.UnqualifiedReferenceLines.Count > 0)
         {
             var relativePath = fileName.StartsWith(_templatePath, StringComparison.OrdinalIgnoreCase)
@@ -650,7 +650,7 @@ public class SchemaTongs
     private string RewriteJsonExpression(string value, string relPath, string propertyContext)
     {
         if (string.IsNullOrEmpty(value)) return value;
-        var result = SqlBodyRewriter.Rewrite(value, _sourceSchema, _schemaNameComparison == StringComparison.OrdinalIgnoreCase, QuotedSchemaToken);
+        var result = SqlBodyRewriter.Rewrite(value, Identifier.Unwrap(_sourceSchema, _platform), _schemaNameComparison == StringComparison.OrdinalIgnoreCase, QuotedSchemaToken, _platform.GetBasePlatform() == Platform.PostgreSQL);
         if (result.UnqualifiedReferenceLines.Count > 0 && !string.IsNullOrEmpty(relPath))
             _unqualifiedPropertyAudit.Add((relPath, propertyContext));
         return result.Body;
