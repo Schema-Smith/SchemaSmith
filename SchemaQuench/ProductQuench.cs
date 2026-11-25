@@ -58,6 +58,8 @@ public class ProductQuench
     private readonly SessionTimeouts _timeouts = SessionTimeouts.Default;
     private int _warnedOverrideWithoutUserVariables;
     private readonly Dictionary<string, TargetVersionInfo> _detectedVersions = new(StringComparer.OrdinalIgnoreCase);
+    // Read once per server and handed to each of its units; units run in parallel.
+    private readonly ConcurrentDictionary<string, ServerEngineFacts> _serverEngineFacts = new(StringComparer.OrdinalIgnoreCase);
     private readonly ContentionLog _contention = new();
     private readonly DestructivePolicy _destructive = DestructivePolicy.Default;
     private bool _updateFailed;
@@ -454,6 +456,10 @@ public class ProductQuench
         EmitFailureRollup();
         throw new RunFailedException(message);
     }
+
+    // A failed read is not kept, so the server's next unit asks again.
+    internal ServerEngineFacts ServerFactsFor(string server, IDbCommand command) =>
+        _serverEngineFacts.GetOrAdd(server, _ => TargetVersionDetector.DetectServerFacts(command, _product.Platform));
 
     // The connection test reads each server's version on the connection it opens; a check run on its own opens one.
     private TargetVersionInfo DetectedVersion(string server)
@@ -2486,7 +2492,8 @@ public class ProductQuench
             // protection tier (PreventDrop) exactly like every other drop-by-absence pass -- the tier's
             // contract is that nothing is dropped for being absent from the product, events included.
             DropRemovedEvents = !_protectedMode && (ConfigBool(_config, SettingsKeys.DropEventsRemovedFromProduct) ?? false),
-            DeploymentRecord = _deploymentRecord
+            DeploymentRecord = _deploymentRecord,
+            ServerFacts = command => ServerFactsFor(unit.Server, command)
         };
         var workUnitStopwatch = Stopwatch.StartNew();
         // A tier-1 drift check's uncommitted kindle holds locks on the helpers every other unit of the database needs.
@@ -2506,7 +2513,7 @@ public class ProductQuench
             // Source disclosure rides the record that already has one row per work unit, so the report
             // carries the audit trail the progress log used to repeat per unit.
             unit.DatabaseSource, unit.SchemaSource, quench.ConnectedAs,
-            EngineVersion: quench.EngineVersion, EngineEdition: quench.EngineEdition, CompatibilityLevel: quench.CompatibilityLevel));
+            Engine: quench.Engine));
         if (!quench.QuenchSuccessful)
         {
             if (quench.LastFailure != null) _failureRecords.Add(quench.LastFailure);

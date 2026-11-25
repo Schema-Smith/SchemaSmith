@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
 using Schema.Reporting;
+using Schema.Utility;
 
 namespace SchemaQuench.Reporting;
 
@@ -96,11 +97,29 @@ public sealed record TargetSummary(
     // 1.4: the port the connection used when Target:Port set it apart from Server; null when Server carries it or none
     // was set. Two servers on one host differ only here.
     string Port = null,
-    // 1.4: the engine's version and edition and, on SQL Server, the database's compatibility level, as the target reported
-    // them; null where the engine has none (PostgreSQL has no edition) or it could not be read.
-    string EngineVersion = null,
-    string EngineEdition = null,
-    int? CompatibilityLevel = null);
+    // 1.4: the engine as the target reported it; null when the unit ended before the version was detected.
+    TargetEngine Engine = null);
+
+/// <summary>
+/// <see cref="VersionComparable"/> is the number the capability registry compares against, and so the key to join on;
+/// <see cref="Version"/> is for people. <see cref="Edition"/> is a token (<c>Enterprise</c>, <c>Developer</c>,
+/// <c>Evaluation</c>, <c>Standard</c>, <c>Web</c>, <c>Express</c>, <c>AzureSqlDatabase</c>, <c>ManagedInstance</c>,
+/// <c>Community</c>), null where the engine has no editions or names none; <see cref="EditionText"/> is the engine's own
+/// words. <see cref="PatchComparable"/> is the MySQL family's; <see cref="CompatibilityLevel"/> is SQL Server's.
+/// </summary>
+public sealed record TargetEngine(
+    string Version,
+    int VersionComparable,
+    long? PatchComparable,
+    string Edition,
+    string EditionText,
+    int? CompatibilityLevel)
+{
+    public static TargetEngine From(TargetVersionInfo info, ServerEngineFacts facts) => new(
+        TargetVersionDetector.VersionText(info, facts), info.ServerComparable,
+        VersionHelper.ParsePatchComparable(info.RawVersion, info.Platform), facts?.Edition, facts?.EditionText,
+        info.CompatibilityLevel);
+}
 
 /// <summary>Per-target slot timing — distinct from E1's aggregate <see cref="SlotTiming"/>.</summary>
 public sealed record TargetSlotTiming(string Slot, long DurationMs, int ScriptsRun);

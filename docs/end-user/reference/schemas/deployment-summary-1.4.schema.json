@@ -1400,6 +1400,53 @@
       ],
       "additionalProperties": false
     },
+    "TargetEngine": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "versionComparable": {
+          "type": "integer"
+        },
+        "patchComparable": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "edition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "editionText": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compatibilityLevel": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "versionComparable",
+        "patchComparable",
+        "edition",
+        "editionText",
+        "compatibilityLevel"
+      ],
+      "additionalProperties": false
+    },
     "TargetSlotTiming": {
       "type": "object",
       "properties": {
@@ -1501,22 +1548,14 @@
             "null"
           ]
         },
-        "engineVersion": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "engineEdition": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "compatibilityLevel": {
-          "type": [
-            "integer",
-            "null"
+        "engine": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TargetEngine"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -1532,9 +1571,7 @@
         "schemaSource",
         "connectedAs",
         "port",
-        "engineVersion",
-        "engineEdition",
-        "compatibilityLevel"
+        "engine"
       ],
       "additionalProperties": false
     },

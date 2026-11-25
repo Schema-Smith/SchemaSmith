@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using Schema.Domain;
+using SchemaQuench.Reporting;
 
 namespace SchemaQuench;
 
@@ -42,8 +43,7 @@ internal static class DeploymentHistory
     };
 
     internal static long Start(IDbCommand command, Platform platform, DeploymentRecordRun run, string template, string schema,
-        string deployedAs, Guid? resumedFromRunId, DateTime startedUtc, string engineVersion = null, string engineEdition = null,
-        int? compatibilityLevel = null)
+        string deployedAs, Guid? resumedFromRunId, DateTime startedUtc, TargetEngine engine = null)
     {
         var values = new (string Column, object Value)[]
         {
@@ -52,7 +52,8 @@ internal static class DeploymentHistory
             ("ToolVersion", run.ToolVersion ?? ""), ("PackageHash", run.PackageHash?.Invoke(false)), ("SourceCommit", run.SourceCommit),
             ("SourceBranch", run.SourceBranch), ("RunLabel", run.RunLabel), ("PipelineUrl", run.PipelineUrl), ("Actor", run.Actor),
             ("DeployedAs", deployedAs ?? ""), ("ResumedFromRunId", resumedFromRunId?.ToString()),
-            ("EngineVersion", engineVersion), ("EngineEdition", engineEdition), ("CompatibilityLevel", compatibilityLevel)
+            ("EngineVersion", Fit(engine?.Version)), ("EngineEdition", engine?.Edition ?? Fit(engine?.EditionText)),
+            ("CompatibilityLevel", engine?.CompatibilityLevel)
         };
         command.Parameters.Clear();
         // An untyped null is text, which PostgreSQL will not put in an integer column.
@@ -97,6 +98,11 @@ internal static class DeploymentHistory
     }
 
     private static object Unkinded(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+
+    // The engine columns are varchar(64); an engine's own words can run longer, and a cut value beats a failed insert.
+    internal const int EngineColumnLength = 64;
+
+    private static string Fit(string value) => value == null || value.Length <= EngineColumnLength ? value : value[..EngineColumnLength];
 
     /// <summary>The newest run of this product, template and schema still marked Started, as "run &lt;id&gt;, started &lt;utc&gt;
     /// UTC by &lt;actor&gt;", or null when there is none. Read to name the deploy that holds a target's deploy lock.</summary>

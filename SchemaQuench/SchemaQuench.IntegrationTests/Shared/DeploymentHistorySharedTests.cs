@@ -86,38 +86,50 @@ public abstract class DeploymentHistorySharedTests : ObjectScriptDeployFixture
         });
     }
 
-    // A fleet's versions, editions and compatibility levels, as each target reported them: the history row and the summary's
-    // target carry the same three, null where the engine has no such thing.
+    // A fleet inventory: each target's engine as the server itself answers, in the summary's targets[].engine and on the
+    // record row. The expected values are read from the server here, never from the settings or the tool's own detection.
     [Test]
-    public void ADeploy_RecordsTheTargetsEngineVersionEditionAndCompatibilityLevel()
+    public void ADeploy_RecordsTheTargetsEngine_AsTheServerReportsIt()
     {
         var runId = NewRun();
         var run = RunDrift(switches: "");
         Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
 
-        var (version, edition, compatibility) = Platform.GetBasePlatform() switch
+        var detected = Scalar(TargetVersionDetector.GetVersionQuery(Platform))?.ToString();
+        var (version, editionText, compatibility) = Platform.GetBasePlatform() switch
         {
             Schema.Domain.Platform.SqlServer => (Scalar("SELECT CONVERT(varchar(50), SERVERPROPERTY('ProductVersion'))")?.ToString(),
                 Scalar("SELECT CONVERT(nvarchar(128), SERVERPROPERTY('Edition'))")?.ToString(),
                 (int?)Convert.ToInt32(Scalar($"SELECT compatibility_level FROM sys.databases WHERE name = N'{MainDb}'"))),
-            Schema.Domain.Platform.PostgreSQL => (PostgreSqlVersion(Convert.ToInt32(Scalar("SELECT current_setting('server_version_num')"))), (string)null, (int?)null),
+            Schema.Domain.Platform.PostgreSQL => (Scalar("SELECT current_setting('server_version')")?.ToString()!.Split(' ')[0], (string)null, (int?)null),
             _ => (Scalar("SELECT VERSION()")?.ToString(), Scalar("SELECT @@version_comment")?.ToString(), (int?)null)
         };
-        var target = Newtonsoft.Json.Linq.JObject.Parse(run.SummaryJson!)["targets"]![0]!;
+        var engine = Newtonsoft.Json.Linq.JObject.Parse(run.SummaryJson!)["targets"]![0]!["engine"];
+        string Text(string key) => engine?[key]?.Type is null or Newtonsoft.Json.Linq.JTokenType.Null ? null : engine[key]!.ToString();
+        var edition = Text("edition");
+        var editionNamed = Platform == Schema.Domain.Platform.SqlServer || Platform == Schema.Domain.Platform.MySQL;
 
         Assert.Multiple(() =>
         {
             Assert.That(version, Is.Not.Empty, "setup: the engine reports a version");
-            Assert.That(Field(runId, "EngineVersion"), Is.EqualTo(version));
-            Assert.That(Field(runId, "EngineEdition"), Is.EqualTo((object)edition ?? DBNull.Value));
+            Assert.That(engine?.Type, Is.EqualTo(Newtonsoft.Json.Linq.JTokenType.Object), "targets[].engine is written");
+            Assert.That(Text("version"), Is.EqualTo(version));
+            Assert.That(engine?["versionComparable"]?.ToObject<int>(), Is.EqualTo(VersionHelper.ParseDetectedVersion(detected, Platform)),
+                "the number the capability registry compares against");
+            Assert.That(engine?["patchComparable"]?.ToObject<int?>(), Is.EqualTo(VersionHelper.ParsePatchComparable(detected, Platform)));
+            Assert.That(Text("editionText"), Is.EqualTo(editionText));
+            if (editionNamed)
+                Assert.That(editionText, Does.Contain(edition ?? "<no edition token>"), "the token is the edition the server names");
+            else
+                Assert.That(edition, Is.Null, "this engine has no editions");
+            Assert.That(engine?["compatibilityLevel"]?.ToObject<int?>(), Is.EqualTo(compatibility));
+
+            Assert.That(Field(runId, "EngineVersion"), Is.EqualTo(version), "the record row says the same");
+            Assert.That(Field(runId, "EngineEdition"), Is.EqualTo((object)edition ?? (object)editionText ?? DBNull.Value),
+                "the token, else the engine's own words");
             Assert.That(Field(runId, "CompatibilityLevel") is DBNull ? null : (int?)Convert.ToInt32(Field(runId, "CompatibilityLevel")), Is.EqualTo(compatibility));
-            Assert.That(target["engineVersion"]?.ToString(), Is.EqualTo(version), "the summary's target says the same");
-            Assert.That(target["engineEdition"]?.Type is null or Newtonsoft.Json.Linq.JTokenType.Null ? null : target["engineEdition"]!.ToString(), Is.EqualTo(edition));
-            Assert.That(target["compatibilityLevel"]?.Type is null or Newtonsoft.Json.Linq.JTokenType.Null ? null : (int?)target["compatibilityLevel"]!.ToObject<int>(), Is.EqualTo(compatibility));
         });
     }
-
-    private static string PostgreSqlVersion(int versionNum) => $"{versionNum / 10000}.{versionNum % 10000}";
 
     [Test]
     public void AFailingScript_LeavesAFinishedFailedRow()

@@ -91,9 +91,14 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
       "databaseSource": "DatabaseIdentificationScript",
       "schemaSource": "TemplateTargets:Tenant:Schemas",
       "connectedAs": "deploy_user",  // the login the engine saw
-      "engineVersion": "16.0.4135.4",
-      "engineEdition": "Enterprise Edition (64-bit)",
-      "compatibilityLevel": 160,
+      "engine": {                   // null when the target ended before its version was read
+        "version": "16.0.4135.4",
+        "versionComparable": 16,
+        "patchComparable": null,
+        "edition": "Enterprise",
+        "editionText": "Enterprise Edition: Core-based Licensing (64-bit)",
+        "compatibilityLevel": 160
+      },
       "slots": [
         { "slot": "ModifiedTables", "durationMs": 9120, "scriptsRun": 3 },
         { "slot": "ObjectScripts",  "durationMs": 4110, "scriptsRun": 12 }
@@ -249,10 +254,23 @@ Octopus Deploy does not put its variables in the environment, so pass them as se
 | `slots[]` | Per-slot timing for this target: `slot`, `durationMs`, `scriptsRun`. |
 | `connectedAs` | The login the engine reported for this target's session: `ORIGINAL_LOGIN()` on SQL Server, `session_user` on PostgreSQL, `USER()` without its host on MySQL and MariaDB. Asked of the engine, not read from the settings file, so it names the real identity under Windows authentication or a cloud identity too. A name, never a credential. `null` when it could not be read. Schema version 1.4 added it. |
 | `port` | The port the connection used when `Target:Port` supplied it, apart from `server`; `null` when no port was set, or when a SQL Server `server` names its own (`db01,1434`). Two servers on one host differ only here. Schema version 1.4 added it. |
-| `engineVersion` | The engine version the target reported: `SERVERPROPERTY('ProductVersion')` on SQL Server (`16.0.4135.4`), `VERSION()` on MySQL and MariaDB (`8.0.46`, `11.4.13-MariaDB`), and major.minor on PostgreSQL (`16.4`). Schema version 1.4 added it. |
-| `engineEdition` | The edition the target reported: `SERVERPROPERTY('Edition')` on SQL Server (`Enterprise Edition (64-bit)`, `SQL Azure`), `@@version_comment` on MySQL and MariaDB (`MySQL Community Server - GPL`). `null` on PostgreSQL, which has no editions, or when it could not be read. Schema version 1.4 added it. |
-| `compatibilityLevel` | The SQL Server database's compatibility level (`160`). `null` on the other engines. Schema version 1.4 added it. |
+| `engine` | The engine as the target reported it, in the table below. Always written; `null` when the target ended before its version was read (a connection failure, or a missing database or schema it skipped). Schema version 1.4 added it. |
 | `databaseSource` / `schemaSource` | Where each axis of this target came from — the discovery script, or a `TemplateTargets` override naming the template and key. This is the run's source-disclosure audit trail: it answers "was this tenant selected by the script, or overridden in config?" per target. A regular template has no schema axis, so its targets carry `schemaSource: "(regular template)"` -- which is every target on MySQL and MariaDB, where schema templates do not apply. Empty on a run with no source information recorded. |
+
+#### `targets[].engine`
+
+Every key is always written, `null` where the engine has no such thing or did not say.
+
+| Key | Meaning |
+| --- | --- |
+| `version` | The engine's own version text: `SERVERPROPERTY('ProductVersion')` on SQL Server (`16.0.4135.4`), `VERSION()` on MySQL and MariaDB (`8.0.46`, `11.4.13-MariaDB`), and the first word of `server_version` on PostgreSQL (`16.4`). For people. |
+| `versionComparable` | The number SchemaSmith compares versions with, and the one to join on: the major on SQL Server and PostgreSQL (`16`), `major*100+minor` on MySQL and MariaDB (`800`, `1104`). It is what a feature's minimum version on the [Engine Version Compatibility](engine-compatibility.md) page is compared against. |
+| `patchComparable` | `major*10000+minor*100+patch` on MySQL and MariaDB (`80046`), for the features that turn on a patch release. `null` on SQL Server and PostgreSQL. |
+| `edition` | The edition as one word. SQL Server: `Enterprise`, `Developer`, `Evaluation`, `Standard`, `Web`, `Express`, `AzureSqlDatabase` or `ManagedInstance`, from `SERVERPROPERTY('EngineEdition')` and `SERVERPROPERTY('Edition')`. MySQL: `Community` or `Enterprise`, from `@@version_comment`, and `null` when it names neither (a cloud or vendor build). `null` on PostgreSQL and MariaDB, which have no editions to name. |
+| `editionText` | The engine's own words: `SERVERPROPERTY('Edition')` on SQL Server (`Developer Edition (64-bit)`, `SQL Azure`), `@@version_comment` on MySQL and MariaDB (`MySQL Community Server - GPL`). `null` on PostgreSQL. |
+| `compatibilityLevel` | The SQL Server database's compatibility level (`160`). `null` on the other engines. |
+
+The edition is read once per server, not once per target. Under **Targets** in `Summary.md`, one `Engine:` line per distinct engine counts the targets on it: `Engine: SQL Server 16.0.4135.4 Standard, compatibility 150: 48 targets`.
 
 ### `migrationScripts[]`
 
@@ -516,7 +534,7 @@ These downgrades are recorded **separately** from `objectChanges` — they are n
 | `downgrades[].server`, `downgrades[].database` | The target the object was degraded on. |
 | `downgrades[].schema` | The schema template's tenant the object was degraded in; omitted for a regular template. |
 
-The whole field is `null` when nothing was degraded. In `Summary.md` the same information renders under an **Unsupported Feature Downgrades** heading, one bullet per feature and target — the human-readable receipt a reviewer reads after a mixed-version release.
+The whole field is `null` when nothing was degraded. In `Summary.md` the same information renders under an **Unsupported Feature Downgrades** heading, grouped under a heading per target as the Changes list is, targets whose downgrades match sharing one — the human-readable receipt a reviewer reads after a mixed-version release.
 
 ## Cross-platform
 

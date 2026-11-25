@@ -95,12 +95,12 @@
     },
     {
       "Name": "EngineVersion",
-      "DataType": "VARCHAR(128)",
+      "DataType": "VARCHAR(64)",
       "Nullable": true
     },
     {
       "Name": "EngineEdition",
-      "DataType": "VARCHAR(256)",
+      "DataType": "VARCHAR(64)",
       "Nullable": true
     },
     {

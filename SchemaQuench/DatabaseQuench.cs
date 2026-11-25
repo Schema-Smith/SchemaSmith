@@ -500,17 +500,18 @@ public partial class DatabaseQuench
     /// <summary>The login the engine reported for this target's session; null when it could not be read.</summary>
     public string ConnectedAs { get; private set; }
 
-    // The target's version, edition and compatibility level as it reported them, for the summary and the deployment record.
-    public string EngineVersion { get; private set; }
-    public string EngineEdition { get; private set; }
-    public int? CompatibilityLevel { get; private set; }
+    /// <summary>The engine as the target reported it, for the summary and the deployment record; null until detection.</summary>
+    public Reporting.TargetEngine Engine { get; private set; }
 
-    // A report detail, so an edition the engine will not give is left out rather than failing the deploy.
-    private string ReadEngineEdition(IDbCommand command)
+    /// <summary>The server's edition and version text, read once per server by the caller; read here when it gives none.</summary>
+    internal Func<IDbCommand, ServerEngineFacts> ServerFacts { get; set; }
+
+    // A report detail, so facts the engine will not give are left out rather than failing the deploy.
+    private ServerEngineFacts ReadServerFacts(IDbCommand command)
     {
         try
         {
-            return TargetVersionDetector.DetectEdition(command, _product.Platform);
+            return ServerFacts?.Invoke(command) ?? TargetVersionDetector.DetectServerFacts(command, _product.Platform);
         }
         catch (DbException) { return null; }
         catch (SqlServerErrorException) { return null; }
@@ -545,7 +546,7 @@ public partial class DatabaseQuench
         try
         {
             _deploymentRecordId = DeploymentHistory.Start(command, _product.Platform, DeploymentRecord, _template?.Name, _schemaName, ConnectedAs,
-                ResumedRunIdForThisTarget(), DateTime.UtcNow, EngineVersion, EngineEdition, CompatibilityLevel);
+                ResumedRunIdForThisTarget(), DateTime.UtcNow, Engine);
         }
         catch (DbException e) { RecordWarning("started", e); }
         catch (RunFailedException e) { RecordWarning("started", e); }
@@ -762,9 +763,7 @@ public partial class DatabaseQuench
                     // MySQL < 8.0 data-delivery gate. Resolved up front so both the deliver and WhatIf contexts
                     // below see them regardless of the per-engine switch.
                     _sqlServerCompatibilityLevel = versionInfo.CompatibilityLevel ?? 0;
-                    EngineVersion = TargetVersionDetector.EngineVersion(versionInfo);
-                    CompatibilityLevel = versionInfo.CompatibilityLevel;
-                    EngineEdition = ReadEngineEdition(versionCmd);
+                    Engine = Reporting.TargetEngine.From(versionInfo, ReadServerFacts(versionCmd));
                     _unsupportedFeaturePolicy = ProductQuench.ResolveUnsupportedFeaturePolicy(FactoryContainer.ResolveOrCreate<IConfigurationRoot>());
                     _skipUnchangedObjects = !string.Equals(FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.SkipUnchangedObjects], "false", StringComparison.OrdinalIgnoreCase);
                     switch (_product.Platform.GetBasePlatform())

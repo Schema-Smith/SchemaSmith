@@ -44,33 +44,80 @@ namespace Schema.UnitTests.Utility
             Assert.That(info.ServerComparable, Is.EqualTo(expected));
         }
 
-        [TestCase(Platform.PostgreSQL, "160004", "16.4")]
-        [TestCase(Platform.PostgreSQL, "120022", "12.22")]
         [TestCase(Platform.SqlServer, "16.0.4135.4", "16.0.4135.4")]
         [TestCase(Platform.MariaDb, "11.4.13-MariaDB-ubu2404", "11.4.13-MariaDB-ubu2404")]
-        public void EngineVersion_IsTheVersionAsAPersonReadsIt(Platform platform, string raw, string expected)
+        [TestCase(Platform.MySQL, " 8.0.46 ", "8.0.46")]
+        public void VersionText_IsTheEnginesOwnString(Platform platform, string raw, string expected)
         {
-            Assert.That(TargetVersionDetector.EngineVersion(new TargetVersionInfo(platform, raw, 0)), Is.EqualTo(expected));
-        }
-
-        [TestCase(Platform.SqlServer, "SERVERPROPERTY('Edition')")]
-        [TestCase(Platform.MySQL, "@@version_comment")]
-        [TestCase(Platform.MariaDb, "@@version_comment")]
-        public void DetectEdition_AsksTheEngine(Platform platform, string asked)
-        {
-            var cmd = CommandReturning("  Developer Edition (64-bit) ");
-
-            Assert.That(TargetVersionDetector.DetectEdition(cmd, platform), Is.EqualTo("Developer Edition (64-bit)"));
-            Assert.That(cmd.CommandText, Does.Contain(asked));
+            Assert.That(TargetVersionDetector.VersionText(new TargetVersionInfo(platform, raw, 0), null), Is.EqualTo(expected));
         }
 
         [Test]
-        public void DetectEdition_PostgreSql_HasNone_AndAsksNothing()
+        public void VersionText_PostgreSql_IsTheFirstWordOfServerVersion()
         {
-            var cmd = CommandReturning("anything");
+            var facts = TargetVersionDetector.ParseServerFacts(Platform.PostgreSQL, "16.4 (Debian 16.4-1.pgdg120+2)");
 
-            Assert.That(TargetVersionDetector.DetectEdition(cmd, Platform.PostgreSQL), Is.Null);
-            cmd.DidNotReceive().ExecuteScalar();
+            Assert.That(TargetVersionDetector.VersionText(new TargetVersionInfo(Platform.PostgreSQL, "160004", 16), facts), Is.EqualTo("16.4"));
+        }
+
+        [TestCase("160004", "16.4")]
+        [TestCase("120022", "12.22")]
+        public void VersionText_PostgreSql_WithoutTheServersWords_IsMajorMinorOfTheNumber(string raw, string expected)
+        {
+            Assert.That(TargetVersionDetector.VersionText(new TargetVersionInfo(Platform.PostgreSQL, raw, 0), null), Is.EqualTo(expected));
+        }
+
+        [TestCase(Platform.SqlServer, "SERVERPROPERTY('EngineEdition')")]
+        [TestCase(Platform.SqlServer, "SERVERPROPERTY('Edition')")]
+        [TestCase(Platform.PostgreSQL, "current_setting('server_version')")]
+        [TestCase(Platform.MySQL, "@@version_comment")]
+        [TestCase(Platform.MariaDb, "@@version_comment")]
+        public void DetectServerFacts_AsksTheEngine(Platform platform, string asked)
+        {
+            var cmd = CommandReturning(null);
+
+            TargetVersionDetector.DetectServerFacts(cmd, platform);
+
+            Assert.That(cmd.CommandText, Does.Contain(asked));
+        }
+
+        [TestCase("3 Developer Edition (64-bit)", "Developer", "Developer Edition (64-bit)")]
+        [TestCase("3 Enterprise Developer Edition (64-bit)", "Developer", "Enterprise Developer Edition (64-bit)")]
+        [TestCase("2 Standard Developer Edition (64-bit)", "Developer", "Standard Developer Edition (64-bit)")]
+        [TestCase("3 Enterprise Evaluation Edition (64-bit)", "Evaluation", "Enterprise Evaluation Edition (64-bit)")]
+        [TestCase("3 Enterprise Edition: Core-based Licensing (64-bit)", "Enterprise", "Enterprise Edition: Core-based Licensing (64-bit)")]
+        [TestCase("2 Standard Edition (64-bit)", "Standard", "Standard Edition (64-bit)")]
+        [TestCase("2 Web Edition (64-bit)", "Web", "Web Edition (64-bit)")]
+        [TestCase("4 Express Edition with Advanced Services (64-bit)", "Express", "Express Edition with Advanced Services (64-bit)")]
+        [TestCase("5 SQL Azure", "AzureSqlDatabase", "SQL Azure")]
+        [TestCase("8 SQL Azure", "ManagedInstance", "SQL Azure")]
+        [TestCase("3 Some Future Name", "Enterprise", "Some Future Name")]
+        [TestCase("9 Azure SQL Edge", null, "Azure SQL Edge")]
+        public void ParseServerFacts_SqlServer_GivesTheEditionTokenAndTheEnginesWords(string raw, string token, string text)
+        {
+            var facts = TargetVersionDetector.ParseServerFacts(Platform.SqlServer, raw);
+
+            Assert.That(facts, Is.EqualTo(new ServerEngineFacts(null, token, text)));
+        }
+
+        [TestCase(Platform.MySQL, "MySQL Community Server - GPL", "Community")]
+        [TestCase(Platform.MySQL, "MySQL Enterprise Server - Commercial", "Enterprise")]
+        [TestCase(Platform.MySQL, "Source distribution", null)]
+        [TestCase(Platform.MariaDb, "mariadb.org binary distribution", null)]
+        [TestCase(Platform.MariaDb, "MariaDB Enterprise Server", null)]
+        public void ParseServerFacts_MySqlFamily_NamesAnEditionOnlyOnMySql(Platform platform, string comment, string token)
+        {
+            var facts = TargetVersionDetector.ParseServerFacts(platform, comment);
+
+            Assert.That(facts, Is.EqualTo(new ServerEngineFacts(null, token, comment)));
+        }
+
+        [TestCase(Platform.SqlServer)]
+        [TestCase(Platform.PostgreSQL)]
+        [TestCase(Platform.MySQL)]
+        public void ParseServerFacts_NothingRead_IsAllNull(Platform platform)
+        {
+            Assert.That(TargetVersionDetector.ParseServerFacts(platform, "  "), Is.EqualTo(new ServerEngineFacts(null, null, null)));
         }
 
         [Test]

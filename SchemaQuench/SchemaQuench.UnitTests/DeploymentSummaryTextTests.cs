@@ -319,18 +319,54 @@ public class DeploymentSummaryTextTests
         Assert.That(result, Does.Contain("NULLS NOT DISTINCT (PG15): public.t.uq_t"));
     }
 
+    // A fleet that downgrades the same features on several targets reads like the Changes list: one heading per target,
+    // shared by targets whose downgrades match, so the one target that differs stands out.
     [Test]
-    public void Render_UnsupportedDowngrade_NamesTheTarget()
+    public void Render_UnsupportedDowngrade_GroupsUnderAHeadingPerTarget()
     {
         var summary = BuildFullyPopulatedSummary() with
         {
             UnsupportedDowngrade = new UnsupportedDowngradeSummary(new[]
             {
-                new UnsupportedDowngradeEntry("NULLS NOT DISTINCT (PG15)", "t.uq_t", "pg14", "Tenants", "acme")
+                new UnsupportedDowngradeEntry("NULLS NOT DISTINCT (PG15)", "t.uq_t", "pg14", "Tenants", "beta"),
+                new UnsupportedDowngradeEntry("NULLS NOT DISTINCT (PG15)", "t.uq_t", "pg14", "Tenants", "acme"),
+                new UnsupportedDowngradeEntry("MERGE (PG15)", "t.m", "pg13", "Tenants", "acme"),
+                new UnsupportedDowngradeEntry("NULLS NOT DISTINCT (PG15)", "t.uq_t", "pg13", "Tenants", "acme")
             })
         };
 
-        Assert.That(DeploymentSummaryText.Render(summary), Does.Contain("NULLS NOT DISTINCT (PG15): t.uq_t — pg14 / Tenants [acme]"));
+        var lines = DeploymentSummaryText.Render(summary).Split('\n');
+        var section = lines.SkipWhile(l => l != "## Unsupported Feature Downgrades").Skip(2).TakeWhile(l => l.Length > 0).ToArray();
+
+        Assert.That(section, Is.EqualTo(new[]
+        {
+            "### pg13 / Tenants [acme]",
+            "- MERGE (PG15): t.m",
+            "- NULLS NOT DISTINCT (PG15): t.uq_t",
+            "### pg14 / Tenants [acme], Tenants [beta]",
+            "- NULLS NOT DISTINCT (PG15): t.uq_t"
+        }));
+    }
+
+    [Test]
+    public void Render_Targets_SaysOnceForEachDistinctEngine()
+    {
+        TargetSummary On(string database, TargetEngine engine) =>
+            new("sql1", database, null, "Main", TargetOutcome.Success, 10, new List<TargetSlotTiming>(), Engine: engine);
+        var at150 = new TargetEngine("16.0.4135.4", 16, null, "Standard", "Standard Edition (64-bit)", 150);
+        var summary = BuildFullyPopulatedSummary() with
+        {
+            Run = BuildFullyPopulatedSummary().Run with { Platform = "SqlServer" },
+            Targets = [On("A", at150), On("B", at150 with { CompatibilityLevel = 160 }), On("C", at150), On("D", null)]
+        };
+
+        var engineLines = DeploymentSummaryText.Render(summary).Split('\n').Where(l => l.StartsWith("- Engine:")).ToArray();
+
+        Assert.That(engineLines, Is.EqualTo(new[]
+        {
+            "- Engine: SQL Server 16.0.4135.4 Standard, compatibility 150: 2 targets",
+            "- Engine: SQL Server 16.0.4135.4 Standard, compatibility 160: 1 target"
+        }));
     }
 
     [Test]

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Globalization;
+using Schema.Domain;
 
 namespace SchemaQuench.Reporting;
 
@@ -97,11 +98,27 @@ public static class DeploymentSummaryText
         }
         else
         {
+            foreach (var engine in EngineLines(summary.Run.Platform, targets))
+                lines.Add($"- Engine: {engine}");
             foreach (var target in targets)
                 lines.Add($"- {FormatScope(target.Server, target.Database, target.Schema)} — {target.Template} — {target.Outcome} — {target.DurationMs}ms");
         }
         lines.Add("");
     }
+
+    // A fleet of hundreds runs on a handful of engines, so it is one line per distinct engine, not one per target.
+    private static IEnumerable<string> EngineLines(string platform, IReadOnlyList<TargetSummary> targets)
+    {
+        var name = Enum.TryParse<Platform>(platform, out var known) ? known.ToDisplayName() : platform;
+        return targets.Where(t => t.Engine != null)
+            .GroupBy(t => DescribeEngine(name, t.Engine))
+            .OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal)
+            .Select(g => $"{g.Key}: {g.Count()} target{(g.Count() == 1 ? "" : "s")}");
+    }
+
+    private static string DescribeEngine(string name, TargetEngine engine) =>
+        $"{name} {engine.Version}{(engine.Edition == null ? "" : $" {engine.Edition}")}"
+        + (engine.CompatibilityLevel == null ? "" : $", compatibility {engine.CompatibilityLevel}");
 
     private static void RenderMigrationScripts(DeploymentSummary summary, List<string> lines)
     {
@@ -238,15 +255,8 @@ public static class DeploymentSummaryText
         lines.Add($"## Changes ({changes.Count})");
         // A fleet run makes the same changes on many targets: targets whose lists match share one heading. Targets finish in
         // any order, so they are sorted, and the summary reads the same from one run to the next.
-        var groups = changes
-            .GroupBy(d => new Target(d.Server ?? "", d.Database ?? "", d.Schema ?? ""))
-            .Select(g => (Target: g.Key, Items: g.OrderBy(d => ChangeRank(d.Action)).Select(DescribeChange).ToList()))
-            .GroupBy(g => (g.Target.IsNone, string.Join("\n", g.Items)))
-            .Select(same => (Targets: same.Select(g => g.Target).OrderBy(t => t.Server, StringComparer.Ordinal)
-                .ThenBy(t => t.Database, StringComparer.Ordinal).ThenBy(t => t.Schema, StringComparer.Ordinal).ToList(), same.First().Items))
-            .OrderBy(g => g.Targets[0].IsNone ? 0 : 1)
-            .ThenBy(g => FormatScope(g.Targets[0].Server, g.Targets[0].Database, g.Targets[0].Schema), StringComparer.Ordinal)
-            .ToList();
+        var groups = GroupByTarget(changes, d => new Target(d.Server ?? "", d.Database ?? "", d.Schema ?? ""),
+            items => items.OrderBy(d => ChangeRank(d.Action)).Select(DescribeChange));
         var listed = 0;
         var shown = 0;
         foreach (var (targets, items) in groups.TakeWhile(_ => listed < ChangeListCap))
@@ -267,6 +277,19 @@ public static class DeploymentSummaryText
     {
         public bool IsNone => Server.Length == 0 && Database.Length == 0 && Schema.Length == 0;
     }
+
+    // Targets whose lists match share one heading, and the headings are sorted, so a summary reads the same from one run
+    // to the next though targets finish in any order. Items with no target come first, under no heading.
+    private static List<(List<Target> Targets, List<string> Items)> GroupByTarget<T>(IEnumerable<T> rows, Func<T, Target> targetOf,
+        Func<IEnumerable<T>, IEnumerable<string>> describe) =>
+        rows.GroupBy(targetOf)
+            .Select(g => (Target: g.Key, Items: describe(g).ToList()))
+            .GroupBy(g => (g.Target.IsNone, string.Join("\n", g.Items)))
+            .Select(same => (Targets: same.Select(g => g.Target).OrderBy(t => t.Server, StringComparer.Ordinal)
+                .ThenBy(t => t.Database, StringComparer.Ordinal).ThenBy(t => t.Schema, StringComparer.Ordinal).ToList(), same.First().Items))
+            .OrderBy(g => g.Targets[0].IsNone ? 0 : 1)
+            .ThenBy(g => FormatScope(g.Targets[0].Server, g.Targets[0].Database, g.Targets[0].Schema), StringComparer.Ordinal)
+            .ToList();
 
     // A server every target shares is named once, before the first.
     private static string TargetList(List<Target> targets)
@@ -355,11 +378,14 @@ public static class DeploymentSummaryText
 
         lines.Add("");
         lines.Add("## Unsupported Feature Downgrades");
-        lines.Add($"- {downgrade.Downgrades.Count} feature(s) declared but unsupported at the target version — emitted without the unsupported aspect:");
-        foreach (var entry in downgrade.Downgrades)
+        lines.Add($"{downgrade.Downgrades.Count} feature(s) declared but unsupported at the target version — emitted without the unsupported aspect:");
+        var groups = GroupByTarget(downgrade.Downgrades, e => new Target(e.Server ?? "", e.Database ?? "", e.Schema ?? ""),
+            entries => entries.Select(e => $"{e.Feature}: {e.ObjectName}").OrderBy(s => s, StringComparer.Ordinal));
+        foreach (var (targets, items) in groups)
         {
-            var scope = FormatScope(entry.Server, entry.Database, entry.Schema);
-            lines.Add($"  - {entry.Feature}: {entry.ObjectName}{(string.IsNullOrEmpty(scope) ? "" : $" — {scope}")}");
+            if (!targets[0].IsNone) lines.Add($"### {TargetList(targets)}");
+            foreach (var item in items)
+                lines.Add($"- {item}");
         }
     }
 
