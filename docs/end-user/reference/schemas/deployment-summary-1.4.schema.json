@@ -1500,6 +1500,24 @@
             "string",
             "null"
           ]
+        },
+        "engineVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "engineEdition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compatibilityLevel": {
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1513,7 +1531,10 @@
         "databaseSource",
         "schemaSource",
         "connectedAs",
-        "port"
+        "port",
+        "engineVersion",
+        "engineEdition",
+        "compatibilityLevel"
       ],
       "additionalProperties": false
     },

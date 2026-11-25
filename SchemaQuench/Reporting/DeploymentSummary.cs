@@ -95,7 +95,12 @@ public sealed record TargetSummary(
     string ConnectedAs = null,
     // 1.4: the port the connection used when Target:Port set it apart from Server; null when Server carries it or none
     // was set. Two servers on one host differ only here.
-    string Port = null);
+    string Port = null,
+    // 1.4: the engine's version and edition and, on SQL Server, the database's compatibility level, as the target reported
+    // them; null where the engine has none (PostgreSQL has no edition) or it could not be read.
+    string EngineVersion = null,
+    string EngineEdition = null,
+    int? CompatibilityLevel = null);
 
 /// <summary>Per-target slot timing — distinct from E1's aggregate <see cref="SlotTiming"/>.</summary>
 public sealed record TargetSlotTiming(string Slot, long DurationMs, int ScriptsRun);

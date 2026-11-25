@@ -91,6 +91,21 @@
       "Name": "[ResumedFromRunId]",
       "DataType": "VARCHAR(36)",
       "Nullable": true
+    },
+    {
+      "Name": "[EngineVersion]",
+      "DataType": "NVARCHAR(128)",
+      "Nullable": true
+    },
+    {
+      "Name": "[EngineEdition]",
+      "DataType": "NVARCHAR(256)",
+      "Nullable": true
+    },
+    {
+      "Name": "[CompatibilityLevel]",
+      "DataType": "INT",
+      "Nullable": true
     }
   ],
   "Indexes": [

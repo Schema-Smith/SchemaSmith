@@ -500,6 +500,23 @@ public partial class DatabaseQuench
     /// <summary>The login the engine reported for this target's session; null when it could not be read.</summary>
     public string ConnectedAs { get; private set; }
 
+    // The target's version, edition and compatibility level as it reported them, for the summary and the deployment record.
+    public string EngineVersion { get; private set; }
+    public string EngineEdition { get; private set; }
+    public int? CompatibilityLevel { get; private set; }
+
+    // A report detail, so an edition the engine will not give is left out rather than failing the deploy.
+    private string ReadEngineEdition(IDbCommand command)
+    {
+        try
+        {
+            return TargetVersionDetector.DetectEdition(command, _product.Platform);
+        }
+        catch (DbException) { return null; }
+        catch (SqlServerErrorException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
     /// <summary>The run's fields for this target's deployment record; null when no record is written (off, or a read-only mode).</summary>
     internal DeploymentRecordRun DeploymentRecord { get; set; }
 
@@ -528,7 +545,7 @@ public partial class DatabaseQuench
         try
         {
             _deploymentRecordId = DeploymentHistory.Start(command, _product.Platform, DeploymentRecord, _template?.Name, _schemaName, ConnectedAs,
-                ResumedRunIdForThisTarget(), DateTime.UtcNow);
+                ResumedRunIdForThisTarget(), DateTime.UtcNow, EngineVersion, EngineEdition, CompatibilityLevel);
         }
         catch (DbException e) { RecordWarning("started", e); }
         catch (RunFailedException e) { RecordWarning("started", e); }
@@ -745,6 +762,9 @@ public partial class DatabaseQuench
                     // MySQL < 8.0 data-delivery gate. Resolved up front so both the deliver and WhatIf contexts
                     // below see them regardless of the per-engine switch.
                     _sqlServerCompatibilityLevel = versionInfo.CompatibilityLevel ?? 0;
+                    EngineVersion = TargetVersionDetector.EngineVersion(versionInfo);
+                    CompatibilityLevel = versionInfo.CompatibilityLevel;
+                    EngineEdition = ReadEngineEdition(versionCmd);
                     _unsupportedFeaturePolicy = ProductQuench.ResolveUnsupportedFeaturePolicy(FactoryContainer.ResolveOrCreate<IConfigurationRoot>());
                     _skipUnchangedObjects = !string.Equals(FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.SkipUnchangedObjects], "false", StringComparison.OrdinalIgnoreCase);
                     switch (_product.Platform.GetBasePlatform())

@@ -77,7 +77,10 @@ public static class DeploymentSummaryAssembler
                 DatabaseSource: tr.DatabaseSource,
                 SchemaSource: tr.SchemaSource,
                 ConnectedAs: tr.ConnectedAs,
-                Port: tr.Port))
+                Port: tr.Port,
+                EngineVersion: tr.EngineVersion,
+                EngineEdition: tr.EngineEdition,
+                CompatibilityLevel: tr.CompatibilityLevel))
             .ToList();
 
         var mappedMigrationScripts = migrationScripts

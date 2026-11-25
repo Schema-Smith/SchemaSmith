@@ -21,7 +21,11 @@ public sealed record TargetResult(
     string DatabaseSource = "",
     string SchemaSource = "",
     string ConnectedAs = null,
-    string Port = null)
+    string Port = null,
+    // As the target reported them; null where it could not be read or the engine has no such thing.
+    string EngineVersion = null,
+    string EngineEdition = null,
+    int? CompatibilityLevel = null)
 {
     /// <summary>
     /// Derives a work unit's <see cref="TargetOutcome"/> from <c>DatabaseQuench.QuenchSuccessful</c>

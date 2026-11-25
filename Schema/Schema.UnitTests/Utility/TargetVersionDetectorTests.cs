@@ -44,6 +44,35 @@ namespace Schema.UnitTests.Utility
             Assert.That(info.ServerComparable, Is.EqualTo(expected));
         }
 
+        [TestCase(Platform.PostgreSQL, "160004", "16.4")]
+        [TestCase(Platform.PostgreSQL, "120022", "12.22")]
+        [TestCase(Platform.SqlServer, "16.0.4135.4", "16.0.4135.4")]
+        [TestCase(Platform.MariaDb, "11.4.13-MariaDB-ubu2404", "11.4.13-MariaDB-ubu2404")]
+        public void EngineVersion_IsTheVersionAsAPersonReadsIt(Platform platform, string raw, string expected)
+        {
+            Assert.That(TargetVersionDetector.EngineVersion(new TargetVersionInfo(platform, raw, 0)), Is.EqualTo(expected));
+        }
+
+        [TestCase(Platform.SqlServer, "SERVERPROPERTY('Edition')")]
+        [TestCase(Platform.MySQL, "@@version_comment")]
+        [TestCase(Platform.MariaDb, "@@version_comment")]
+        public void DetectEdition_AsksTheEngine(Platform platform, string asked)
+        {
+            var cmd = CommandReturning("  Developer Edition (64-bit) ");
+
+            Assert.That(TargetVersionDetector.DetectEdition(cmd, platform), Is.EqualTo("Developer Edition (64-bit)"));
+            Assert.That(cmd.CommandText, Does.Contain(asked));
+        }
+
+        [Test]
+        public void DetectEdition_PostgreSql_HasNone_AndAsksNothing()
+        {
+            var cmd = CommandReturning("anything");
+
+            Assert.That(TargetVersionDetector.DetectEdition(cmd, Platform.PostgreSQL), Is.Null);
+            cmd.DidNotReceive().ExecuteScalar();
+        }
+
         [Test]
         public void Detect_MariaDbPlatform_NonMariaDbServer_Throws()
         {

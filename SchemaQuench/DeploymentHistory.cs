@@ -42,7 +42,8 @@ internal static class DeploymentHistory
     };
 
     internal static long Start(IDbCommand command, Platform platform, DeploymentRecordRun run, string template, string schema,
-        string deployedAs, Guid? resumedFromRunId, DateTime startedUtc)
+        string deployedAs, Guid? resumedFromRunId, DateTime startedUtc, string engineVersion = null, string engineEdition = null,
+        int? compatibilityLevel = null)
     {
         var values = new (string Column, object Value)[]
         {
@@ -50,10 +51,12 @@ internal static class DeploymentHistory
             ("SchemaName", string.IsNullOrEmpty(schema) ? null : schema), ("StartedUtc", Unkinded(startedUtc)), ("Outcome", "Started"),
             ("ToolVersion", run.ToolVersion ?? ""), ("PackageHash", run.PackageHash?.Invoke(false)), ("SourceCommit", run.SourceCommit),
             ("SourceBranch", run.SourceBranch), ("RunLabel", run.RunLabel), ("PipelineUrl", run.PipelineUrl), ("Actor", run.Actor),
-            ("DeployedAs", deployedAs ?? ""), ("ResumedFromRunId", resumedFromRunId?.ToString())
+            ("DeployedAs", deployedAs ?? ""), ("ResumedFromRunId", resumedFromRunId?.ToString()),
+            ("EngineVersion", engineVersion), ("EngineEdition", engineEdition), ("CompatibilityLevel", compatibilityLevel)
         };
         command.Parameters.Clear();
-        foreach (var (column, value) in values) Add(command, column, value);
+        // An untyped null is text, which PostgreSQL will not put in an integer column.
+        foreach (var (column, value) in values) Add(command, column, value, column == "CompatibilityLevel" ? DbType.Int32 : DbType.String);
         var columns = string.Join(", ", values.Select(v => Column(platform, v.Column)));
         var parameters = string.Join(", ", values.Select(v => "@" + v.Column));
         command.CommandText = platform.GetBasePlatform() switch

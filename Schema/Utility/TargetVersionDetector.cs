@@ -77,6 +77,33 @@ namespace Schema.Utility
             return new TargetVersionInfo(platform, raw, comparable.Value, compatibilityLevel);
         }
 
+        /// <summary>
+        /// The version as a person reads it: the engine's own string on SQL Server, MySQL and MariaDB, and major.minor for
+        /// PostgreSQL, whose detection reads the numeric server_version_num.
+        /// </summary>
+        public static string EngineVersion(TargetVersionInfo info) =>
+            info.Platform.GetBasePlatform() == Platform.PostgreSQL && int.TryParse(info.RawVersion, out var num)
+                ? $"{num / 10000}.{num % 10000}"
+                : info.RawVersion?.Trim();
+
+        /// <summary>
+        /// The edition the server reports: SERVERPROPERTY('Edition') on SQL Server, @@version_comment on MySQL and MariaDB.
+        /// PostgreSQL has none, so null without a query.
+        /// </summary>
+        public static string DetectEdition(IDbCommand command, Platform platform)
+        {
+            var query = platform.GetBasePlatform() switch
+            {
+                Platform.SqlServer => "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('Edition'))",
+                Platform.MySQL => "SELECT @@version_comment",
+                _ => null
+            };
+            if (query == null) return null;
+            command.CommandText = query;
+            var edition = command.ExecuteScalar()?.ToString();
+            return string.IsNullOrWhiteSpace(edition) ? null : edition.Trim();
+        }
+
         // The target database's compatibility_level selects the model-ingest encoding independently of
         // the server major version — a modern server can still host a database left at compat 100, which
         // takes the XML ingest/compare path (OPENJSON's JSON-path parse-errors below compat 130). The

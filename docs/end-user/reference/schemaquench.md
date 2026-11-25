@@ -894,6 +894,7 @@ A row is written as `Started` before the first change, on its own connection, so
 | `SourceCommit`, `SourceBranch`, `RunLabel`, `PipelineUrl` | The [run identity](deployment-summary-report.md#run-identity) |
 | `Actor`, `DeployedAs` | Who ran it (the CI actor, or the operating-system user) and the login the database saw, asked of the engine. Names, never credentials |
 | `ResumedFromRunId` | On a `--ResumeQuench` run, the run whose checkpoint it took up; that run's own row stays `Started` |
+| `EngineVersion`, `EngineEdition`, `CompatibilityLevel` | The target's engine version, its edition (`NULL` on PostgreSQL) and, on SQL Server, the database's compatibility level, as the target reported them; the same values as the summary's [target](deployment-summary-report.md#targets) entry |
 
 | Setting | Default | Effect |
 |---|---|---|

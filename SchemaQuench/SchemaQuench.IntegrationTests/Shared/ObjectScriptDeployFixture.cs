@@ -176,7 +176,7 @@ public abstract class ObjectScriptDeployFixture
         }
     }
 
-    protected sealed record DriftRun(int ExitCode, DriftReport Report, List<string> Log, string Refusal = null, int? DriftTier = null)
+    protected sealed record DriftRun(int ExitCode, DriftReport Report, List<string> Log, string Refusal = null, int? DriftTier = null, string SummaryJson = null)
     {
         public string Describe() => $"exit {ExitCode}; {Refusal}; changes: "
                                     + string.Join(", ", Report?.Targets.SelectMany(t => t.Changes).Select(c => $"{c.ObjectType} {c.ObjectName} {c.Action}") ?? [])
@@ -187,6 +187,8 @@ public abstract class ObjectScriptDeployFixture
     /// Runs the whole product through ProductQuench with <paramref name="switches"/> on the command line (--Drift by default),
     /// as SchemaQuench.exe would, and returns the exit code it would end with and the drift verdict.
     /// </summary>
+    private static string SummaryText(string reportBase) => File.Exists(reportBase + ".json") ? File.ReadAllText(reportBase + ".json") : null;
+
     protected DriftRun RunDrift(string switches = "--Drift", IReadOnlyDictionary<string, string> settings = null)
     {
         var reportBase = Path.Join(Path.GetTempPath(), $"DriftReport_{Guid.NewGuid():N}");
@@ -249,10 +251,10 @@ public abstract class ObjectScriptDeployFixture
                 catch (RunFailedException e)
                 {
                     SummaryConformance.AssertConforms(reportBase + ".json");
-                    return new DriftRun(2, product.DriftReport, log, e.Message, product.DriftTier);
+                    return new DriftRun(2, product.DriftReport, log, e.Message, product.DriftTier, SummaryText(reportBase));
                 }
                 SummaryConformance.AssertConforms(reportBase + ".json");
-                return new DriftRun(exited ?? product.ExitCode, product.DriftReport, log, null, product.DriftTier);
+                return new DriftRun(exited ?? product.ExitCode, product.DriftReport, log, null, product.DriftTier, SummaryText(reportBase));
             }
             finally
             {
