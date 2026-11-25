@@ -304,6 +304,8 @@ EXEC('CREATE TABLE [{from}].[Knows] ([Since] INT NULL, CONSTRAINT [EC_Knows] CON
                 var leftovers = Directory.GetFiles(templatePath, "*.*", SearchOption.AllDirectories)
                     .Where(f => !f.Contains(".json-schemas") && Path.GetFileName(f) != "Template.json" && File.ReadAllText(f).Contains(from)).ToList();
                 Assert.That(leftovers, Is.Empty, $"no extracted file names {from}");
+                Assert.That(SchemaTemplateLiterals.TokensNotEscapedWhenReplaced(templatePath), Is.Empty,
+                    "a {{SchemaName}} inside a string literal follows its opening quote, so a tenant name with a quote in it is escaped");
 
                 var templateJsonPath = Path.Join(templatePath, "Template.json");
                 var templateJson = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(templateJsonPath));
@@ -378,6 +380,110 @@ IF SCHEMA_ID('{from}') IS NOT NULL EXEC('DROP SCHEMA [{from}]');
 IF SCHEMA_ID('{to}') IS NOT NULL EXEC('DROP SCHEMA [{to}]');
 IF OBJECT_ID('SchemaSmith.ProductOwnership', 'U') IS NOT NULL DELETE FROM SchemaSmith.ProductOwnership WHERE ProductName = 'TenantRefProduct';");
             }
+        }
+    }
+
+    // SQL Server matches a schema name without case in a case-insensitive database, so settings that spell the source
+    // schema one way, a catalog that spells it another and an expression that spells it a third all name one schema;
+    // every reference is the tenant's. The fixture database is case-sensitive, so this one gets its own.
+    [Test]
+    public void ASourceSchemaSpelledInAnotherCase_IsStillRewrittenToTheTenant()
+    {
+        const string from = "Xt796_c", to = "xt796_d";
+        var database = $"TongsCaseInsensitive_{Guid.NewGuid():N}"[..40];
+        var productPath = Path.Join(Path.GetTempPath(), $"SchemaTongsTenantCase_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(productPath);
+        void Run(string sql, bool inDatabase = true)
+        {
+            using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+            conn.Open();
+            if (inDatabase) conn.ChangeDatabase(database);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = 300;
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
+        string Read(string sql)
+        {
+            using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+            conn.Open();
+            conn.ChangeDatabase(database);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            return cmd.ExecuteScalar()?.ToString();
+        }
+        Run($"CREATE DATABASE [{database}] COLLATE SQL_Latin1_General_CP1_CI_AS", inDatabase: false);
+        try
+        {
+            Run($"EXEC('CREATE SCHEMA [{from}]'); EXEC('CREATE SCHEMA [{to}]'); EXEC('CREATE TYPE [{from}].[Code] FROM VARCHAR(10) NULL');");
+            Run($"EXEC('CREATE FUNCTION [{from}].[fn_Ok] (@v INT) RETURNS BIT WITH SCHEMABINDING AS BEGIN RETURN CASE WHEN @v > 0 THEN 1 ELSE 0 END END');");
+            Run($@"
+CREATE TABLE [{from}].[Items] (
+    [ItemID] INT NOT NULL CONSTRAINT [PK_Items] PRIMARY KEY,
+    [Code] [XT796_C].[Code] NULL,
+    [Qty] INT NOT NULL,
+    CONSTRAINT [CK_Items_Qty] CHECK ([XT796_c].[fn_Ok]([Qty]) = 1));");
+
+            var progressLog = Substitute.For<ILog>();
+            var environment = Substitute.For<IEnvironment>();
+            var config = BuildConfig("XT796_C", productPath, "TenantCaseProduct", new Dictionary<string, string>
+            {
+                ["Source:Database"] = database, ["ScriptTokens:MainDB"] = database,
+                ["ShouldCast:Procedures"] = "false", ["ShouldCast:Views"] = "false",
+                ["ShouldCast:Functions"] = "true", ["ShouldCast:UserDefinedTypes"] = "true"
+            });
+            lock (FactoryContainer.SharedLockObject)
+            {
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+                FactoryContainer.Register<IConfigurationRoot>(config);
+                FactoryContainer.Register(environment);
+                LogFactory.Register("ErrorLog", Substitute.For<ILog>());
+                LogFactory.Register("ProgressLog", progressLog);
+                try
+                {
+                    new SchemaTongs(Platform.SqlServer).CastTemplate();
+
+                    var templatePath = Path.Join(productPath, "Templates", TemplateName);
+                    var leftovers = Directory.GetFiles(templatePath, "*.*", SearchOption.AllDirectories)
+                        .Where(f => !f.Contains(".json-schemas") && Path.GetFileName(f) != "Template.json"
+                                    && File.ReadAllText(f).Contains(from, StringComparison.OrdinalIgnoreCase)).ToList();
+                    Assert.That(leftovers, Is.Empty, $"no extracted file names {from}, in any case");
+
+                    var templateJsonPath = Path.Join(templatePath, "Template.json");
+                    var templateJson = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(templateJsonPath));
+                    templateJson["SchemaIdentificationScript"] = $"SELECT '{to}'";
+                    File.WriteAllText(templateJsonPath, templateJson.ToString());
+
+                    config["SchemaPackagePath"] = productPath;
+                    Schema.Checkpointing.FileCheckpointManager.GetFromFactory().DeleteCheckpoints("TenantCaseProduct");
+                    progressLog.ClearReceivedCalls();
+                    SchemaQuench.Program.Main(["SkipKindlingForge"]);
+                    progressLog.DidNotReceive().Error(Arg.Any<string>());
+                    environment.DidNotReceive().Exit(2);
+
+                    Assert.Multiple(() =>
+                    {
+                        Assert.That(Read($@"
+SELECT SCHEMA_NAME(ty.schema_id) FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+ WHERE c.[object_id] = OBJECT_ID('[{to}].[Items]') AND c.name = 'Code'"), Is.EqualTo(to), "the column's type is the tenant's own");
+                        Assert.That(Read($@"
+SELECT DISTINCT OBJECT_SCHEMA_NAME(d.referenced_id) FROM sys.sql_expression_dependencies d
+ JOIN sys.check_constraints k ON k.[object_id] = d.referencing_id WHERE k.parent_object_id = OBJECT_ID('[{to}].[Items]')"),
+                            Is.EqualTo(to), "the check constraint calls the tenant's own function");
+                    });
+                }
+                finally
+                {
+                    FactoryContainer.Clear();
+                    LogFactory.Clear();
+                    try { Directory.Delete(productPath, recursive: true); } catch (IOException) { /* temp cleanup */ }
+                }
+            }
+        }
+        finally
+        {
+            Run($"IF DB_ID('{database}') IS NOT NULL BEGIN ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{database}]; END", inDatabase: false);
         }
     }
 

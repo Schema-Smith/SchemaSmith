@@ -78,7 +78,9 @@ public static class SqlBodyRewriter
         @"(?<keep>\[(?:[^\]]|\]\])*\]|""(?:[^""]|"""")*"")|--[^\r\n]*|/\*.*?\*/|N?'(?:[^']|'')*'",
         RegexOptions.Compiled | RegexOptions.Singleline);
 
-    public static SqlBodyRewriterResult Rewrite(string body, string sourceSchema)
+    /// <param name="ignoreCase">True where the engine matches schema names without case (SQL Server), so a reference
+    /// spelled <c>[ACME].Orders</c> is the source schema <c>acme</c>'s as surely as the history and ledger references are.</param>
+    public static SqlBodyRewriterResult Rewrite(string body, string sourceSchema, bool ignoreCase = false)
     {
         if (string.IsNullOrEmpty(body) || string.IsNullOrEmpty(sourceSchema))
         {
@@ -110,7 +112,7 @@ public static class SqlBodyRewriter
         var escaped = Regex.Escape(sourceSchema);
         var sourceQualified = new Regex(
             $@"(?<![\w.])(?:\[{escaped}\]|""{escaped}""|\b{escaped}\b)\s*\.\s*(?=[\w""\[])",
-            RegexOptions.Compiled);
+            ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);
         masked = sourceQualified.Replace(masked, $"{SchemaToken}.");
 
         // Step 3: walk the masked body line-by-line for unqualified table-like references.

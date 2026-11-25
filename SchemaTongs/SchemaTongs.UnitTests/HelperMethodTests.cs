@@ -389,6 +389,22 @@ public class HelperMethodTests
         Assert.That(result, Does.StartWith("IF OBJECT_ID(N'[dbo].[O''Brien]') IS NULL EXEC('CREATE VIEW [dbo].[O''Brien] AS SELECT 1 AS x')"));
     }
 
+    // In a schema template the guard and stub name the tenant; a tenant named with a quote still deploys.
+    [Test]
+    public void ConvertToLegacyModuleForm_InASchemaTemplate_TakesATenantNamedWithAQuote()
+    {
+        var template = SchemaTongs.ConvertToLegacyModuleForm("CREATE VIEW [{{SchemaName}}].[V] AS SELECT 1 AS x", "{{SchemaName}}", "V");
+        var deployed = Schema.Domain.SqlScript.TokenReplace(template, [new("SchemaName", "o'brien")]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(deployed, Does.StartWith(
+                "IF OBJECT_ID(N'' + QUOTENAME(N'o''brien') + N'.[V]') IS NULL\r\n" +
+                "BEGIN DECLARE @stub NVARCHAR(MAX) = N'CREATE VIEW ' + QUOTENAME(N'o''brien') + N'.[V] AS SELECT 1 AS x'; EXEC(@stub) END\r\nGO"));
+            Assert.That(deployed, Does.EndWith("ALTER VIEW [o'brien].[V] AS SELECT 1 AS x"), "the ALTER names the tenant outside any literal");
+        });
+    }
+
     [Test]
     public void ConvertToLegacyModuleForm_NoModuleHeader_IsUnchanged()
     {

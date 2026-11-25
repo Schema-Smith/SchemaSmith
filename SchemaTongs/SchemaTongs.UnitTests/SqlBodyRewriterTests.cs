@@ -22,6 +22,20 @@ public class SqlBodyRewriterTests
     #region §7.3 — Source-schema-qualified reference rewriting
 
     [Test]
+    public void AnotherCase_IsTheSourceSchema_OnlyWhenTheEngineIgnoresCase()
+    {
+        const string body = "CHECK ([TENANT_SEED].[fn_Ok]([Qty]) = 1 AND Tenant_Seed.fn_Two() = 1)";
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(SqlBodyRewriter.Rewrite(body, "tenant_seed", ignoreCase: true).Body,
+                Is.EqualTo("CHECK ({{SchemaName}}.[fn_Ok]([Qty]) = 1 AND {{SchemaName}}.fn_Two() = 1)"));
+            Assert.That(SqlBodyRewriter.Rewrite(body, "tenant_seed").Body, Is.EqualTo(body),
+                "where case matters (a quoted PostgreSQL name), another spelling is another schema");
+        });
+    }
+
+    [Test]
     public void Bracketed_SourceSchemaQualified_Rewritten()
     {
         var result = Rewrite("SELECT * FROM [tenant_seed].[Customers]");

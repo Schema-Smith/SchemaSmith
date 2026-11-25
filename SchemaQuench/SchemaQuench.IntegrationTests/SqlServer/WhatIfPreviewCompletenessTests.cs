@@ -150,6 +150,24 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
 
+    // G9b: a table's XmlCompression rebuilds the table, which takes its clustered index with it; the preview lists what the
+    // deploy changes and nothing it does not.
+    [Test]
+    public void ATableXmlCompressionChange_IsListedByThePreview()
+    {
+        const string t = "WPC_G9b";
+        using (var probe = Open())
+        {
+            probe.CommandText = "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'";
+            if (Convert.ToInt32(probe.ExecuteScalar()) == 0) Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
+        }
+        string Json(bool on) => Table(t, Cols("[A]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
+            $$""", "XmlCompression": {{(on ? "true" : "false")}}, "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]""");
+        Scenario([t], Json(false), Json(true), ["table"], t,
+            $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions p WHERE p.[object_id] = OBJECT_ID(''dbo.{t}'') AND p.index_id IN (0, 1)')",
+            tableFragment: "", requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
+    }
+
     // G10
     [Test]
     public void AClusteredIndexDisplacedByTheDeclaredOne_IsListedByThePreview()

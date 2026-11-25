@@ -496,7 +496,7 @@ public class SchemaTongs
     private string RewriteSqlBodyForSchemaTemplate(string body, string fileName)
     {
         if (!_isSchemaTemplate) return body;
-        var result = SqlBodyRewriter.Rewrite(body, _sourceSchema);
+        var result = SqlBodyRewriter.Rewrite(body, _sourceSchema, _schemaNameComparison == StringComparison.OrdinalIgnoreCase);
         if (result.UnqualifiedReferenceLines.Count > 0)
         {
             var relativePath = fileName.StartsWith(_templatePath, StringComparison.OrdinalIgnoreCase)
@@ -656,7 +656,7 @@ public class SchemaTongs
     private string RewriteJsonExpression(string value, string relPath, string propertyContext)
     {
         if (string.IsNullOrEmpty(value)) return value;
-        var result = SqlBodyRewriter.Rewrite(value, _sourceSchema);
+        var result = SqlBodyRewriter.Rewrite(value, _sourceSchema, _schemaNameComparison == StringComparison.OrdinalIgnoreCase);
         if (result.UnqualifiedReferenceLines.Count > 0 && !string.IsNullOrEmpty(relPath))
             _unqualifiedPropertyAudit.Add((relPath, propertyContext));
         return result.Body;
@@ -2690,11 +2690,13 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
             command.CommandText = $"SELECT CAST(XML_SCHEMA_NAMESPACE(N'{EscapeSql(schema)}', N'{EscapeSql(name)}') AS NVARCHAR(MAX))";
             var xmlContent = (string)command.ExecuteScalar();
 
-            var guardSchema = _isSchemaTemplate && IsSourceSchema(schema)
-                ? SchemaDefaultResolver.SchemaNameToken
-                : EscapeSql(Identifier.EscapeDelimited(schema, Platform.SqlServer));
+            // In a schema template the schema is each tenant's: the token follows its quote, so a tenant name with a quote
+            // in it is escaped when the token is replaced.
+            var guard = _isSchemaTemplate && IsSourceSchema(schema)
+                ? $"s.name = N'{SchemaDefaultResolver.SchemaNameToken}' AND c.name = N'{EscapeSql(name)}'"
+                : $"(quotename(s.name) + '.' + quotename(c.name)) = N'[{EscapeSql(Identifier.EscapeDelimited(schema, Platform.SqlServer))}].[{EscapeSql(Identifier.EscapeDelimited(name, Platform.SqlServer))}]'";
             var script =
-                $"IF NOT EXISTS (SELECT * FROM sys.xml_schema_collections c, sys.schemas s WHERE c.schema_id = s.schema_id AND (quotename(s.name) + '.' + quotename(c.name)) = N'[{guardSchema}].[{EscapeSql(Identifier.EscapeDelimited(name, Platform.SqlServer))}]')\r\n" +
+                $"IF NOT EXISTS (SELECT * FROM sys.xml_schema_collections c, sys.schemas s WHERE c.schema_id = s.schema_id AND {guard})\r\n" +
                 $"CREATE XML SCHEMA COLLECTION [{Identifier.EscapeDelimited(schema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(name, Platform.SqlServer)}] AS N'{xmlContent}'";
             script = FormatXmlInScript(script);
 
@@ -2832,7 +2834,22 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
         }
 
         var altered = definition[..header.Index] + "ALTER " + header.Groups["kind"].Value + definition[(header.Index + header.Length)..];
-        return $"{guard} EXEC('{EscapeSql(stub)}')\r\nGO\r\n\r\n{altered}";
+        if (schemaName != SchemaDefaultResolver.SchemaNameToken)
+            return $"{guard} EXEC('{EscapeSql(stub)}')\r\nGO\r\n\r\n{altered}";
+
+        // In a schema template the schema is the token. Inside a literal it is escaped only where it follows the quote, so
+        // the name is assembled with QUOTENAME(N'{{SchemaName}}'), and the stub through a variable (EXEC takes no function).
+        if (guard.StartsWith("IF OBJECT_ID(", StringComparison.Ordinal))
+            guard = $"IF OBJECT_ID({TenantLiteral(qualified)}) IS NULL";
+        return $"{guard}\r\nBEGIN DECLARE @stub NVARCHAR(MAX) = {TenantLiteral(stub)}; EXEC(@stub) END\r\nGO\r\n\r\n{altered}";
+    }
+
+    // N'...' for text naming [{{SchemaName}}], with the schema spliced in as QUOTENAME(N'{{SchemaName}}').
+    private static string TenantLiteral(string text)
+    {
+        var bracketed = $"[{SchemaDefaultResolver.SchemaNameToken}]";
+        var parts = text.Split(bracketed).Select(p => $"N'{EscapeSql(p)}'");
+        return string.Join($" + QUOTENAME(N'{SchemaDefaultResolver.SchemaNameToken}') + ", parts);
     }
 
     internal string ScriptSqlServerProgrammableObject(IDbCommand command, string schemaName, string objectName,

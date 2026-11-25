@@ -1653,6 +1653,9 @@ BEGIN TRY
                              WHERE EXISTS (SELECT 1 FROM sys.partitions p
                                             WHERE p.[object_id] = si.[object_id] AND p.index_id = si.index_id
                                               AND COALESCE(CONVERT(TINYINT, {{XmlCompressionRead}}), 0) <> w.[XmlCompression])
+                               -- The table pass above compares the clustered index's partitions against the same setting and,
+                               -- on a real run, rebuilds them; a preview has not, so it would list the clustered index twice.
+                               AND NOT (@WhatIf = 1 AND si.[index_id] = 1 AND t.NewTable = 0)
                              FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
     IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   END
