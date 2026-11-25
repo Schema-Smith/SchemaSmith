@@ -6,30 +6,23 @@ using MySqlConnector;
 using NUnit.Framework;
 using Schema.DataAccess;
 using Schema.Domain;
+using Schema.Domain.MySQL;
 
 namespace Schema.IntegrationTests.MySQL;
 
 /// <summary>
-/// At-rest table encryption (F2a) on MySQL: <c>ENCRYPTION='Y'</c>, applied on CREATE
-/// (<c>SchemaSmith_MissingTableAndColumnQuench</c>) and converged on an existing table
-/// (<c>SchemaSmith_ModifiedTableQuench</c> STEP 6.5).
-/// <para><b>Why this is [Explicit] and does not run in CI or a normal local run.</b> MySQL's
-/// <c>component_keyring_file</c> plugin will not initialize inside the stock Oracle <c>mysql:8.0</c>
-/// image's entrypoint (Component_status stays <c>Disabled</c>; MySQL bug #108197 family), so
-/// <c>ENCRYPTION='Y'</c> fails with "Can't find master key from keyring" against every MySQL container
-/// this repo currently builds -- the demo containers, the CI matrix, and
-/// <c>scripts/run-encryption-sweep.sh</c> (which is MariaDB-only for exactly this reason; see
-/// <c>Schema.IntegrationTests.MariaDb.EncryptionQuenchTests</c> and
-/// <c>scripts/test-infra/encryption/README.md</c>). Until a custom-entrypoint workaround or a pre-baked
-/// keyring image lands there, this test cannot be automated -- it is left here, [Explicit] and
-/// self-documenting, as the place a future keyring-capable MySQL run would slot in.</para>
-/// <para>The emit/parse/converge CODE is engine-symmetric with the MariaDB path (same three touchpoints,
-/// same <c>SchemaSmith_CreateOption</c> reader over <c>CREATE_OPTIONS</c>) and is covered by the MariaDB
-/// integration tests plus review meanwhile.</para>
+/// At-rest table encryption on MySQL: <c>Encryption: "Y"</c> becomes <c>ENCRYPTION='Y'</c>, applied on CREATE
+/// (<c>SchemaSmith_MissingTableAndColumnQuench</c>), converged on an existing table in both directions
+/// (<c>SchemaSmith_ModifiedTableQuench</c>), read back by extraction, and left alone by a redeploy. The MariaDB
+/// twin is <c>Schema.IntegrationTests.MariaDb.EncryptionQuenchTests</c>.
+/// <para><b>Why this is [Explicit].</b> ENCRYPTION='Y' needs a keyring, which no container CI or the demo setup
+/// starts. A MySQL 8.0 server started with <c>--early-plugin-load=keyring_file.so
+/// --keyring_file_data=/var/lib/mysql-keyring/keyring</c> has one (from Git Bash, set MSYS_NO_PATHCONV=1, or the
+/// path reaches Docker rewritten to a Windows one and the keyring silently fails to load). Point the MySQL
+/// settings at such a server and run this fixture by name.</para>
 /// </summary>
-[Explicit("MySQL at-rest encryption needs component_keyring_file, which does not initialize inside the "
-           + "stock Oracle mysql:8.0 image (bug #108197 family) -- see scripts/test-infra/encryption/README.md. "
-           + "Run manually against a MySQL instance with a working keyring.")]
+[Explicit("MySQL at-rest encryption needs a keyring, which no CI or demo container has. "
+           + "Run by name against MySQL 8.0 started with --early-plugin-load=keyring_file.so and --keyring_file_data.")]
 [TestFixture]
 public class EncryptionQuenchTests
 {
@@ -45,10 +38,7 @@ public class EncryptionQuenchTests
         _connection = DbConnectionFactory.ForPlatform(Platform.MySQL).GetDbConnection(FixtureSetup.GetMainDbConnectionString());
         _connection.Open();
 
-        // Probe rather than assume: attempt the plain DDL this feature relies on, and Ignore (not Fail)
-        // when the target has no working keyring -- an explicit run against the wrong target should say
-        // why, not look broken. See the class doc for why this fails against every container in this repo
-        // today.
+        // Probe rather than assume: an explicit run against a server without a keyring should say why, not look broken.
         Exec($"DROP TABLE IF EXISTS `{_testDb}`.`{TableName}`");
         try
         {
@@ -56,21 +46,25 @@ public class EncryptionQuenchTests
         }
         catch (MySqlException ex)
         {
-            // Narrow deliberately: a keyring-less server rejects this DDL with a MySqlException, and that
-            // is the only case worth turning into an Ignore. Catching Exception here would also swallow a
-            // broken connection or a bad fixture and report it as "encryption unavailable" -- a green run
-            // hiding a real failure, which is the whole reason to avoid a bare catch.
+            // Narrow on purpose: a keyring-less server rejects this DDL with a MySqlException, and that is the only
+            // case worth turning into an Ignore. A broken connection or fixture must still fail.
             Assert.Ignore("MySQL encryption is unavailable on this target (no working keyring): " + ex.Message);
         }
+        Exec($"DROP TABLE IF EXISTS `{_testDb}`.`{TableName}`");
     }
 
     [OneTimeTearDown]
     public void OneTimeTearDown()
     {
-        Exec($"DROP TABLE IF EXISTS `{_testDb}`.`{TableName}`");
         _connection?.Close();
         _connection?.Dispose();
     }
+
+    [SetUp]
+    public void DropTestTable() => Exec($"DROP TABLE IF EXISTS `{_testDb}`.`{TableName}`");
+
+    [TearDown]
+    public void TearDown() => Exec($"DROP TABLE IF EXISTS `{_testDb}`.`{TableName}`");
 
     private void Exec(string sql)
     {
@@ -89,15 +83,105 @@ public class EncryptionQuenchTests
         return r == null || r == DBNull.Value ? null : r.ToString();
     }
 
+    // The table's encryption as the server reports it: 'Y' or 'N'. Read through the same helper the deploy uses, since
+    // CREATE_OPTIONS spells the value ENCRYPTION='Y' on MySQL 8.0 and an absent option means not encrypted.
+    private string ServerEncryption() => ScalarStr(
+        "SELECT UPPER(COALESCE(SchemaSmith_CreateOption(CREATE_OPTIONS, 'ENCRYPTION'), 'N')) FROM INFORMATION_SCHEMA.TABLES "
+        + $"WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{TableName}'");
+
     private string CreateOptions() => ScalarStr(
-        $"SELECT COALESCE(CREATE_OPTIONS, '') FROM INFORMATION_SCHEMA.TABLES "
-        + $"WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{TableName}'") ?? "";
+        $"SELECT COALESCE(CREATE_OPTIONS, '') FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{TableName}'") ?? "";
+
+    private void Deploy(string extraProps)
+    {
+        var json = "[{ \"Name\": \"`" + TableName + "`\", \"Engine\": \"InnoDB\"" + extraProps
+                   + ", \"Columns\": [ { \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false } ],"
+                   + " \"Indexes\": [ { \"Name\": \"`PRIMARY`\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" } ] }]";
+        Exec($"CALL SchemaSmith_TableQuench('EncryptionQuenchProduct', '{_testDb}', '{json.Replace("'", "''")}', 0, 0, 0)");
+    }
+
+    private string ExtractedJson()
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.CommandText = $"CALL SchemaSmith_GenerateTableJSON('{_testDb}', '{TableName}')";
+        var r = cmd.ExecuteScalar();
+        return r == null || r == DBNull.Value ? "" : r.ToString();
+    }
 
     [Test]
-    public void Encryption_IsAppliedAndVisibleInCreateOptions()
+    public void Encryption_IsAppliedOnCreate_AndRoundTrips()
     {
-        // OneTimeSetUp already proved the target has a working keyring (or this test never runs), so
-        // CREATE_OPTIONS for the table it created there must show what was declared.
-        Assert.That(CreateOptions().ToUpperInvariant(), Does.Contain("ENCRYPTION=\"Y\""), CreateOptions());
+        Deploy(", \"Encryption\": \"Y\"");
+
+        Assert.That(ServerEncryption(), Is.EqualTo("Y"), CreateOptions());
+        var extracted = ExtractedJson();
+        if (PlatformDeserializer.DeserializeTable(extracted, Platform.MySQL) is not MySqlTable table)
+        {
+            Assert.Fail("Extraction must deserialize to a MySqlTable.");
+            return;
+        }
+        Assert.That(table.Encryption?.ToUpperInvariant(), Is.EqualTo("Y"), extracted);
+    }
+
+    [Test]
+    public void ATableDeclaringNoEncryption_ExtractsWithoutIt()
+    {
+        Deploy("");
+
+        var extracted = ExtractedJson();
+        Assert.Multiple(() =>
+        {
+            Assert.That(ServerEncryption(), Is.EqualTo("N"), CreateOptions());
+            Assert.That(PlatformDeserializer.DeserializeTable(extracted, Platform.MySQL) is MySqlTable { Encryption: null or "N" or "n" },
+                Is.True, extracted);
+        });
+    }
+
+    [Test]
+    public void Converge_PlainTableRedeployedEncrypted_BecomesEncrypted()
+    {
+        Deploy("");
+        Assert.That(ServerEncryption(), Is.EqualTo("N"), "precondition: the table deploys unencrypted first");
+        Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
+
+        Deploy(", \"Encryption\": \"Y\"");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ServerEncryption(), Is.EqualTo("Y"), "an existing table declared encrypted is altered to encrypted");
+            Assert.That(ScalarStr($"SELECT GROUP_CONCAT(ActionType) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'table' AND ObjectName = '{TableName}'"),
+                Is.EqualTo("modified"), "and the change is recorded");
+        });
+    }
+
+    [Test]
+    public void Converge_EncryptedTableRedeployedWithN_BecomesUnencrypted()
+    {
+        Deploy(", \"Encryption\": \"Y\"");
+        Assert.That(ServerEncryption(), Is.EqualTo("Y"), "precondition: the table deploys encrypted first");
+
+        Deploy(", \"Encryption\": \"N\"");
+
+        Assert.That(ServerEncryption(), Is.EqualTo("N"), "an encrypted table declared 'N' is altered back to unencrypted");
+    }
+
+    [Test]
+    public void RedeployingEncrypted_LeavesTheTableAsItIs()
+    {
+        const string props = ", \"Encryption\": \"Y\"";
+        Deploy(props);
+        var first = CreateOptions();
+
+        Assert.DoesNotThrow(() => Deploy(props), "a second identical deploy of an encrypted table must not fail");
+        Assert.That(CreateOptions(), Is.EqualTo(first), "and must not change the table's options");
+    }
+
+    [Test]
+    public void MariaDbsEncryptedProperty_IsNeverEmittedOnMySql()
+    {
+        // ENCRYPTED=YES is MariaDB's grammar and a syntax error on MySQL; a hand-written package may still name it.
+        Assert.DoesNotThrow(() => Deploy(", \"Encrypted\": true"));
+
+        Assert.That(ServerEncryption(), Is.EqualTo("N"), CreateOptions());
     }
 }
