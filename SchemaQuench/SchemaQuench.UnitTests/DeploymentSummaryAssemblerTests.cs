@@ -219,6 +219,23 @@ public class DeploymentSummaryAssemblerTests
         Assert.That(oc.Details, Has.Count.EqualTo(4), "the detail keeps every row, so each option change stays visible");
     }
 
+    [TestCase("renamed", "modified")]
+    [TestCase("wouldRename", "wouldModify")]
+    public void Assemble_ObjectChanges_ARenamedAndModifiedObject_CountsOnce(string rename, string modify)
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("table", "dbo.Orders", rename, detail: "dbo.OrdersOld");
+        cap.Record("table", "dbo.Orders", modify);
+        cap.Record("column", "dbo.Orders.Total", rename, detail: "dbo.Orders.Amount");
+        cap.Record("column", "dbo.Orders.Total", modify);
+        cap.MarkInstrumented();
+
+        var oc = AssembleWith(changeAudit: cap, protectedModeEnabled: false).ObjectChanges;
+
+        Assert.That(oc.Modified.Tables, Is.EqualTo(1), "one table, renamed and changed");
+        Assert.That(oc.Modified.Columns, Is.EqualTo(1), "one column, renamed and changed");
+    }
+
     [Test]
     public void Assemble_ObjectChanges_WhatIfWouldActions_MapIntoCreatedModifiedDroppedBuckets()
     {

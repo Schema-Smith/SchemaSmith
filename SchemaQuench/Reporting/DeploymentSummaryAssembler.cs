@@ -238,8 +238,8 @@ public static class DeploymentSummaryAssembler
         // wouldCreate -> created, wouldModify -> modified, wouldDrop -> dropped. The run's mode field
         // tells a reader whether these are previews or executed changes.
         // Objects, not rows: a table can carry one row per option that changed.
-        int Count2(string type, string executed, string previewed) =>
-            rows.Where(r => r.ObjectType == type && (r.Action == executed || r.Action == previewed))
+        int Count2(string type, params string[] actions) =>
+            rows.Where(r => r.ObjectType == type && actions.Contains(r.Action))
                 .Select(r => (r.Target, r.ObjectName)).Distinct().Count();
 
         var created = new CreatedCounts(
@@ -253,8 +253,8 @@ public static class DeploymentSummaryAssembler
             Functions: 0);
 
         var modified = new ModifiedCounts(
-            Tables: Count2("table", "modified", "wouldModify") + Count2("table", "renamed", "wouldRename"),
-            Columns: Count2("column", "modified", "wouldModify") + Count2("column", "renamed", "wouldRename"));
+            Tables: Count2("table", "modified", "wouldModify", "renamed", "wouldRename"),
+            Columns: Count2("column", "modified", "wouldModify", "renamed", "wouldRename"));
 
         var dropped = new DroppedCounts(
             Tables: Count2("table", "dropped", "wouldDrop"),

@@ -370,7 +370,7 @@ In `Summary.md` the same block renders under a **PreventDrop (no-drop protection
 
 Timing tells you where the run spent its seconds; `objectChanges` tells you what it *did to your schema*. This is the section a DBA reads after a release: how many tables were created, which columns were modified, what got dropped. But it draws a hard, honest line between changes SchemaSmith *verified* and scripts it merely *ran* — and understanding that line is the whole point of the section.
 
-**Verified counts.** As SchemaSmith's quench procedures run DDL, they record each real change to a session-scoped audit that SchemaSmith drains back in-process. Those captured rows are the `created`, `modified`, and `dropped` counts — genuine, observed structural changes to tables, columns, indexes, constraints, and foreign keys. If the count says one table created and three columns modified, that is what happened, read back from the engine.
+**Verified counts.** As SchemaSmith's quench procedures run DDL, they record each real change to a session-scoped audit that SchemaSmith drains back in-process. Those captured rows are the `created`, `modified`, and `dropped` counts — genuine, observed structural changes to tables, columns, indexes, constraints, and foreign keys. If the count says one table created and three columns modified, that is what happened, read back from the engine. Each count is of objects, per target: a table whose engine and comment both changed counts once under `modified`, and `details[]` keeps a row for each change. Before schema version 1.4 the counts were of rows.
 
 **Under WhatIf.** A `WhatIf` run records what it *would* change with the parallel actions `wouldCreate` / `wouldModify` / `wouldDrop`, which roll into the same `created` / `modified` / `dropped` buckets — so a dry run's `objectChanges` previews the structural changes it would make rather than reporting an empty section. The counts read the same as a real run; the report's `mode` field (`WhatIf` vs `Quench`) is how you tell a preview from an applied change.
 
@@ -392,7 +392,7 @@ Timing tells you where the run spent its seconds; `objectChanges` tells you what
 
 Where the counts are the summary, `details[]` is the itemized list — one row per recorded change or run, each with `objectType`, `objectName`, and `action`. The actions you'll see are `created`, `modified`, `dropped`, `renamed`, `ran` and `unchanged` on a real quench — plus `rebuilt` on a `table` that [`RebuildPolicy`](configuration.md#rebuildpolicy) replaced wholesale, `reapplied` on an object whose permissions were put back after it was dropped and re-created (a rebuilt table, an indexed or materialized view, a re-created module; see [Preserved Permissions](schemaquench.md#preserved-permissions)), and `resigned` on a SQL Server module signed again after its script ran ([Signed Modules](schemaquench.md#signed-modules)) — and their `wouldCreate` / `wouldModify` / `wouldDrop` / `wouldRename` / `wouldRebuild` / `wouldReapply` / `wouldResign` previews on a `WhatIf` run (an `unchanged` script is `unchanged` under `WhatIf` too, since the probe is read-only).
 
-A `renamed` or `wouldRename` row is a table or column renamed through `OldName`: `objectName` is the new name and `from` the old one, spelled the same way, and the counts include it under `modified`. A `WhatIf` run plans the rest of the deploy as it would run after the rename: a change to the renamed table or column, or to an index or key on it, is listed under the new name, and the old name is not listed as dropped.
+A `renamed` or `wouldRename` row is a table or column renamed through `OldName`, or an index or key that SchemaSmith renamed in place rather than dropping and creating it again: `objectName` is the new name and `from` the old one, spelled the same way. A table or column rename counts under `modified`; an index or key rename is listed in `details[]` only. A `WhatIf` run plans the rest of the deploy as it would run after the rename: a change to the renamed object, or to an index or key on a renamed table or column, is listed under the new name, and the old name is not listed as dropped.
 
 **objectName spelling.** A table, column, index, key or other object is named as a package names it, in every section of the summary and of the drift report: every part bracketed on SQL Server (`[sales].[Orders].[IX_Region]`), no part quoted on PostgreSQL (`sales.orders.ix_region`), and no part quoted and no database on MySQL and MariaDB (`Orders.IX_Region`), since the row's `database` names it. A column's unnamed check or default constraint is named after its column, with ` (check)` or ` (default)` after the name (`[sales].[Orders].[Qty] (check)`), and a temporal table's retention change after its table, with ` (retention)`. An object script is named by its file. The one exception is a destructive change, which is named as `AcceptDestructive` takes it (the database first on MySQL and MariaDB).
 
@@ -409,8 +409,8 @@ A `renamed` or `wouldRename` row is a table or column renamed through `OldName`:
 
 **SQL Server**
 
-- **`statistic`** — a statistics object created.
-- **`xmlIndex`** — an XML index created.
+- **`statistic`** — a statistics object created or dropped. A changed one is dropped and created again, so it has a row for each.
+- **`xmlIndex`** — an XML index created or renamed. An XML index dropped to be changed is recorded as `index`.
 - **`fullTextIndex`** — a full-text index created or dropped.
 - **`sequence`** — a declared sequence created or modified.
 - **`indexedView`** — an indexed view created, modified or dropped.
@@ -421,7 +421,7 @@ A `renamed` or `wouldRename` row is a table or column renamed through `OldName`:
 
 **PostgreSQL**
 
-- **`statistic`** — an extended statistics object created or modified.
+- **`statistic`** — an extended statistics object created or dropped, or `modified` when its description or statistics target changed. A changed definition is dropped and created again, so it has a row for each.
 - **`sequence`** — a sequence created or modified.
 - **`policy`** — a row-level security policy created, modified or dropped.
 - **`partition`** — a declared partition created.
