@@ -791,6 +791,27 @@ A small set of platform-built-in schemas can't be used as iteration targets. If 
 
 Shared content (lookup tables, audit logs, dimension data) belongs in a regular template that runs once per database, not in a schema-template iteration. The reserved-name guard is the engine's way of catching a discovery query that accidentally returns `public` or `dbo` instead of a real tenant schema.
 
+### Cross-tenant references
+
+A schema template deploys every declaration once per tenant, so a schema it names outright is the same schema for every tenant. That is what a reference into shared content needs, and the wrong thing for a reference that should stay inside the tenant.
+
+The objects a schema template declares -- tables, indexed views, materialized views, enum types, domain types, sequences -- always live in `{{SchemaName}}`. A `Schema` set to anything else is refused when the template loads, before the product's scripts run, so no object can be pinned to one schema. Two declarations can still name a schema outright:
+
+| Declaration | Names a schema outright when |
+|---|---|
+| A foreign key's `RelatedTableSchema` | It is set to a schema rather than left out (left out, it is `{{SchemaName}}`). |
+| A `DataType` on a column, domain type or sequence | The type is schema-qualified: `acme.customer_tier`, `[acme].[Phone]`. Only the qualifier is read. |
+
+When SchemaQuench discovers a schema template's tenants in a database, before it deploys to them, it compares each schema named outright with that template's tenants in that database and writes a warning to the deploy log for each match. The check reads only the tenant list discovery already returned, so it runs no query of its own, and it runs the same way on a real deployment, under `--WhatIf` and under `--Drift`:
+
+- **Another tenant.** A foreign key or type that names another tenant of the same template makes every other tenant's copy reach into that tenant. The deployment goes ahead; the warning names the template, the table's file, the declaration and the tenant, and gives both fixes: leave `RelatedTableSchema` out (or qualify the type with `{{SchemaName}}`) so each tenant uses its own, or exclude that schema from the `SchemaIdentificationScript`.
+- **The only tenant.** A reference to the template's only tenant in that database deploys as intended today and reaches across tenants once a second one is added, so it is warned too. A run whose `TemplateTargets` narrows the schemas to the one that is named is this case.
+- **Not a tenant.** A reference to a schema the template does not deploy to in that database -- `dbo`, `public`, a `common` schema -- is the shared-content pattern and is not reported. Neither is another template's tenant, a template that discovered no tenants, or anything inside a script body.
+
+Names compare as the engine stores them: ignoring case on SQL Server, exactly on PostgreSQL. An unquoted qualifier in a PostgreSQL `DataType` is folded to lowercase first, as PostgreSQL folds it. The warnings are ordinary warnings, so `--ExitNonZeroOnWarning` turns them into exit code `1`. `--Validate` reports the same references as `SS-TEN-001` when the `SchemaIdentificationScript` selects the tenant they name as a string literal (see [--Validate](validate.md#schema-templates)); a tenant read from a table is known only at deploy time.
+
+> **Note:** The hub layout -- a discovery query that returns a `main` schema along with the tenants, with shared tables pinned to `main` -- does not deploy: the pinned table is refused at load. Keep `main` out of the discovery query, deploy its tables from a regular template that runs earlier in `TemplateOrder`, and point the tenants' foreign keys at them with `RelatedTableSchema`. Those keys then name a schema that is not a tenant, and are quiet.
+
 ### Auto-create schemas
 
 | Property | Type | Default | Description |

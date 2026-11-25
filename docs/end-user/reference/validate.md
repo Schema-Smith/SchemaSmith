@@ -184,6 +184,14 @@ Related-table resolution honors the same schema defaulting a real deployment use
 
 This check is deliberately structural only -- it confirms columns exist, not that their types agree, and it doesn't validate `DeleteAction`/`UpdateAction` values. See [Data types](#data-types) below for why type agreement is left to deployment.
 
+### Schema templates
+
+A schema template deploys every declaration into each tenant schema its `SchemaIdentificationScript` returns, so a schema a declaration names outright is shared by every tenant's copy. Without a connection the tenants are known only where the script selects them as string literals (`SELECT N'main' UNION ALL SELECT [Name] FROM dbo.Tenants`, or a `VALUES` list), so that is what this check compares with; the deploy checks every tenant it discovers. A literal the script filters with is not a tenant: `WHERE [Name] NOT IN (N'dbo', N'main')` is how a discovery query keeps a shared schema out, and a reference to `main` is then quiet. See [Schema Templates -- Cross-tenant references](schema-packages.md#cross-tenant-references).
+
+| Code | Severity | Meaning |
+|------|----------|---------|
+| `SS-TEN-001` | Warning | SQL Server, PostgreSQL — a schema template's foreign key `RelatedTableSchema`, or the schema a column's, domain type's or sequence's `DataType` is qualified with (`[main].[Phone]`), is a schema the template's `SchemaIdentificationScript` selects as a string literal. Every other tenant's copy would reach into that tenant. Leave `RelatedTableSchema` out, or qualify the type with `{{SchemaName}}`, so each tenant uses its own (keep what is shared in a schema that is not a tenant); or exclude that schema from the `SchemaIdentificationScript`. Names compare ignoring case on SQL Server and exactly on PostgreSQL, where an unquoted `DataType` qualifier is folded to lowercase first. |
+
 ### Server and database settings
 
 `ServerSettings.json` and `DatabaseSettings.json` are checked for the declarations a deploy would refuse, and for values no supported version of the engine takes. Setting names are not checked: which names a server has depends on its version, and `--Validate` runs without one.

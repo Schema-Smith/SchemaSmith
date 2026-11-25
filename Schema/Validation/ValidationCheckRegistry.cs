@@ -28,6 +28,7 @@ public static class ValidationCheckRegistry
         new ConstraintAttributeCheck(),
         new SettingsCheck(),
         new DataDeliveryContentCheck(),
+        new CrossTenantSchemaCheck(),
         new JsonSchemaCheck()
     };
 }

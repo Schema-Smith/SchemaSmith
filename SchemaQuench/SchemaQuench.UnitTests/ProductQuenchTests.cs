@@ -1395,6 +1395,84 @@ public class ProductQuenchTests
 
     #endregion
 
+    #region References into another tenant
+
+    // A schema template whose foreign key names a tenant outright: the deploy warns once per database, from the tenant
+    // list the enumeration already holds, without running anything to find it.
+    private static Template TenantTemplateWithForeignKeyInto(Product product, string relatedSchema)
+    {
+        var template = new Template
+        {
+            Name = "TenantBody",
+            Product = product,
+            DatabaseIdentificationScript = "SELECT name FROM sys.databases",
+            SchemaIdentificationScript = "SELECT schema_name FROM sys.schemas"
+        };
+        template.Tables.Add(new Schema.Domain.SqlServer.SqlServerTable
+        {
+            Name = "Orders",
+            Schema = "{{SchemaName}}",
+            ForeignKeys = { new Schema.Domain.SqlServer.SqlServerForeignKey { Name = "FK_Orders_Customers", Columns = "CustomerId", RelatedTable = "Customers", RelatedColumns = "Id", RelatedTableSchema = relatedSchema } }
+        });
+        return template;
+    }
+
+    [Test]
+    public void QuenchTemplate_ForeignKeyIntoAnotherTenant_WarnsPerDatabase_WithoutAnotherQuery()
+    {
+        WithMinimalSqlServerProductQuench(quench =>
+        {
+            quench.IdentifiedDatabases["primary"] = new[] { "AppA", "AppB" };
+            quench.SchemaDiscoveryResults[("primary", "AppA")] = new List<string> { "acme", "beta" };
+            quench.SchemaDiscoveryResults[("primary", "AppB")] = new List<string> { "globex", "initech" };
+
+            quench.InvokeQuenchTemplate(TenantTemplateWithForeignKeyInto(quench.LoadedProduct, "acme"));
+
+            var warnings = quench.ProgressLogLines.Where(l => l.StartsWith("WARN:")).ToList();
+            Assert.Multiple(() =>
+            {
+                Assert.That(warnings, Has.Count.EqualTo(1), string.Join("\n", quench.ProgressLogLines));
+                Assert.That(warnings[0], Does.Contain("[primary].[AppA]").And.Contain("FK_Orders_Customers").And.Contain("'acme'"));
+                Assert.That(quench.UpdateFailed, Is.False, "a warning does not fail the template");
+                Assert.That(quench.DispatchedWorkUnits, Has.Count.EqualTo(4), "every tenant still deploys");
+                Assert.That(quench.DiscoverSchemasCallCount, Is.EqualTo(2), "one discovery per database, as before");
+                Assert.That(quench.GetCommandCallCount, Is.EqualTo(1), "one database identification, as before");
+            });
+        });
+    }
+
+    [Test]
+    public void QuenchTemplate_TemplateTargetsNarrowedToTheOneTenantNamed_WarnsAsTheOnlyTenant()
+    {
+        WithMinimalSqlServerProductQuench(quench =>
+        {
+            quench.IdentifiedDatabases["primary"] = new[] { "AppA" };
+
+            quench.InvokeQuenchTemplate(TenantTemplateWithForeignKeyInto(quench.LoadedProduct, "acme"));
+
+            var warnings = quench.ProgressLogLines.Where(l => l.StartsWith("WARN:")).ToList();
+            Assert.That(warnings, Has.Count.EqualTo(1), string.Join("\n", quench.ProgressLogLines));
+            Assert.That(warnings[0], Does.Contain("the only tenant this template deploys to"));
+            Assert.That(quench.UpdateFailed, Is.False);
+        }, extraConfig: new Dictionary<string, string> { ["Target:TemplateTargets:TenantBody:Schemas:0"] = "acme" });
+    }
+
+    [Test]
+    public void QuenchTemplate_ForeignKeyIntoASharedSchema_IsQuiet()
+    {
+        WithMinimalSqlServerProductQuench(quench =>
+        {
+            quench.IdentifiedDatabases["primary"] = new[] { "AppA" };
+            quench.SchemaDiscoveryResults[("primary", "AppA")] = new List<string> { "acme", "beta" };
+
+            quench.InvokeQuenchTemplate(TenantTemplateWithForeignKeyInto(quench.LoadedProduct, "dbo"));
+
+            Assert.That(quench.ProgressLogLines.Where(l => l.StartsWith("WARN:")), Is.Empty);
+        });
+    }
+
+    #endregion
+
     #region TemplateTargets Enumeration Override (Slice 2 — Issue #257)
 
     [Test]

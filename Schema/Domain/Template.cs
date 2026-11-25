@@ -229,6 +229,13 @@ namespace Schema.Domain
 
         private readonly List<(Table Table, string File)> _tableFiles = [];
 
+        /// <summary>The file <paramref name="table"/> was loaded from, relative to the package; null for a table not loaded from disk.</summary>
+        internal string TableFileRelativeToPackage(Table table)
+        {
+            var file = _tableFiles.FirstOrDefault(t => ReferenceEquals(t.Table, table)).File;
+            return file == null ? null : CrossTenantReferences.RelativeToPackage(this, file);
+        }
+
         /// <summary>
         /// Component files (tables / materialized views / indexed views) that
         /// <see cref="InstanceLoad"/> skipped because they could not be parsed as JSON at all —

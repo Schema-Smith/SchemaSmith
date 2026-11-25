@@ -1,0 +1,7 @@
+{
+  "$schema": "../../.json-schemas/templates.postgresql.schema",
+  "Name": "TenantBody",
+  "DatabaseIdentificationScript": "SELECT 'app'",
+  "SchemaIdentificationScript": "SELECT 'main' UNION ALL SELECT name FROM public.tenants",
+  "ScriptFolders": []
+}

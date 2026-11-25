@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../.json-schemas/tables.sqlserver.schema",
+  "Name": "[Customers]",
+  "Columns": [
+    { "Name": "[Id]", "DataType": "INT" }
+  ],
+  "Indexes": [
+    { "Name": "[PK_Customers]", "PrimaryKey": true, "Unique": true, "IndexColumns": "[Id]" }
+  ],
+  "ForeignKeys": [],
+  "CheckConstraints": []
+}

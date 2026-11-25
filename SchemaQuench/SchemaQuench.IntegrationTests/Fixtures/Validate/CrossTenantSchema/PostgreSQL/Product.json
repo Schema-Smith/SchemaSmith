@@ -1,0 +1,11 @@
+{
+  "$schema": ".json-schemas/products.postgresql.schema",
+  "Name": "CrossTenantProduct",
+  "ValidationScript": "SELECT 1",
+  "TemplateOrder": [
+    "TenantBody"
+  ],
+  "ScriptTokens": {},
+  "ScriptFolders": [],
+  "Platform": "PostgreSQL"
+}

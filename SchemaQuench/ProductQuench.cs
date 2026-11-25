@@ -1560,6 +1560,7 @@ public class ProductQuench
         // dispatch to a single MaxThreads-bounded pool. SQL Server's per-server ServerToQuench
         // selection is applied at enumeration; PostgreSQL/MySQL run against the primary server only.
         var workUnits = EnumerateWorkUnitsForTemplate(template);
+        WarnOfReferencesIntoOtherTenants(template, workUnits);
 
         // Slice-5 selective execution (§9.3, §9.4): apply Target.Databases / Target.Schemas to
         // the per-template enumerated set, validating filter values against this template's
@@ -1621,6 +1622,16 @@ public class ProductQuench
         EmitFailureRollup();
         WriteDeploymentSummary(RunOutcome.Aborted, 2);
         LogBackup.BackupLogsAndExit("SchemaQuench", 2);
+    }
+
+    // Read from the tenants the enumeration already discovered (or TemplateTargets supplied), before any Target filter, so
+    // it costs no query. A unit with no schema is a database not created yet, whose tenants are unknown.
+    private void WarnOfReferencesIntoOtherTenants(Template template, List<WorkUnit> workUnits)
+    {
+        if (!template.IsSchemaTemplate) return;
+        foreach (var database in workUnits.Where(u => !string.IsNullOrEmpty(u.SchemaName)).GroupBy(u => (u.Server, u.DatabaseName)))
+            foreach (var warning in CrossTenantReferences.Warnings(template, database.Select(u => u.SchemaName).ToList()))
+                _progressLog.Warn($"[{database.Key.Server}].[{database.Key.DatabaseName}] {warning}");
     }
 
     /// <summary>

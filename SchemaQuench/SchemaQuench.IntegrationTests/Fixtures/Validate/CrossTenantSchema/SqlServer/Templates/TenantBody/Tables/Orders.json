@@ -1,0 +1,18 @@
+{
+  "$schema": "../../../.json-schemas/tables.sqlserver.schema",
+  "Name": "[Orders]",
+  "Columns": [
+    { "Name": "[Id]", "DataType": "INT" },
+    { "Name": "[CustomerId]", "DataType": "INT", "Nullable": true },
+    { "Name": "[PlanId]", "DataType": "INT", "Nullable": true },
+    { "Name": "[Phone]", "DataType": "[main].[Phone]", "Nullable": true }
+  ],
+  "Indexes": [
+    { "Name": "[PK_Orders]", "PrimaryKey": true, "Unique": true, "IndexColumns": "[Id]" }
+  ],
+  "ForeignKeys": [
+    { "Name": "[FK_Orders_Customers]", "Columns": "[CustomerId]", "RelatedTableSchema": "[main]", "RelatedTable": "[Customers]", "RelatedColumns": "[Id]" },
+    { "Name": "[FK_Orders_Plans]", "Columns": "[PlanId]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[Plans]", "RelatedColumns": "[Id]" }
+  ],
+  "CheckConstraints": []
+}
