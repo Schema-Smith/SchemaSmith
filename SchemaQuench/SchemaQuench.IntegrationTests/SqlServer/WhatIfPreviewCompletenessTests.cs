@@ -389,6 +389,27 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             exactDeploy: [$"index | [dbo].[{t}].[SX_{t}] | dropped", $"index | [dbo].[{t}].[SX_{t}] | created"]);
     }
 
+    // A changed JSON index is dropped and re-created like a spatial one, and the preview lists both. SQL Server 2025.
+    [TestCase(false, false, TestName = "AChangedJsonIndex_IsPreviewedAsADropAndACreate")]
+    [TestCase(true, false, TestName = "AChangedJsonIndex_IsPreviewedAsADropAndACreateByTheIndexOnlyPreview")]
+    [TestCase(true, true, TestName = "AChangedJsonIndex_IsPreviewedAsADropAndACreateByTheXmlIndexOnlyPreview")]
+    public void AChangedJsonIndex_IsPreviewedAsADropAndACreate(bool indexOnly, bool xmlTier)
+    {
+        using (var probe = Open())
+        {
+            probe.CommandText = "SELECT CASE WHEN OBJECT_ID('sys.json_indexes') IS NULL THEN 0 ELSE 1 END";
+            if (Convert.ToInt32(probe.ExecuteScalar()) == 0) Assert.Ignore("JSON indexes need SQL Server 2025.");
+        }
+        var t = indexOnly ? "WPC_IOJ" : "WPC_GJ";
+        string Json(string paths) => Table(t, """, { "Name": "[Doc]", "DataType": "JSON", "Nullable": true }""",
+            $$""", "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ], "JsonIndexes": [ { "Name": "[JX_{{t}}]", "Column": "[Doc]", "Paths": [ {{paths}} ] } ]""");
+        Scenario([t], Json("\"$.a\""), Json("\"$.a\", \"$.b\""), ["index"], $"JX_{t}",
+            $"SELECT CAST(COUNT(*) AS VARCHAR(5)) FROM sys.json_index_paths WHERE [object_id] = OBJECT_ID('dbo.{t}')",
+            requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], requireTwins: true,
+            indexOnly: indexOnly, xmlTier: xmlTier,
+            exactDeploy: [$"index | [dbo].[{t}].[JX_{t}] | dropped", $"index | [dbo].[{t}].[JX_{t}] | created"]);
+    }
+
     // IO12: a regular index's XML compression is rebuilt in place, as the table quench does.
     [TestCase(false, TestName = "AnIndexXmlCompressionChange_IsListedByTheIndexOnlyPreview")]
     [TestCase(true, TestName = "AnIndexXmlCompressionChange_IsListedByTheXmlIndexOnlyPreview")]
