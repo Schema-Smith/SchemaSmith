@@ -64,6 +64,8 @@ BEGIN
     CREATE TEMPORARY TABLE _SchemaSmith_ModifiedFKs (
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        -- The package's table.key spelling, the name the create row below records.
+        AuditName VARCHAR(300) COLLATE utf8mb4_bin NOT NULL,
         PRIMARY KEY (TableName, ConstraintName)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -135,10 +137,11 @@ BEGIN
     -- snapshots. The column join stays a LEFT JOIN so a constraint with no KEY_COLUMN_USAGE rows
     -- yields NULL and the comparison stays NULL (not flagged) -- the correlated-subquery behaviour.
     -- ConstraintName is the server's spelling: it is what the drop names, and it can differ from the package's.
-    INSERT INTO _SchemaSmith_ModifiedFKs (TableName, ConstraintName)
+    INSERT INTO _SchemaSmith_ModifiedFKs (TableName, ConstraintName, AuditName)
     SELECT
         SchemaSmith_StripBacktickWrapping(f.TableName) AS TableName,
-        e.ConstraintName AS ConstraintName
+        e.ConstraintName AS ConstraintName,
+        CONCAT(SchemaSmith_StripBacktickWrapping(f.TableName), '.', SchemaSmith_StripBacktickWrapping(f.KeyName)) AS AuditName
     FROM _SchemaSmith_ForeignKeys f
     JOIN _SchemaSmith_ExistingFKs e
         ON e.TableKey = f.TableKey
@@ -167,7 +170,13 @@ BEGIN
         OR CAST(LOWER(c.RefColumns) AS BINARY) != CAST(LOWER(SchemaSmith_NormalizeIndexColumns(f.RelatedColumns)) AS BINARY)
     );
 
-    -- Drop modified FKs
+    -- Drop modified FKs. A key ModifiedTableQuench already previewed as dropped is not counted twice.
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+    SELECT CONNECTION_ID(), 'foreignKey', m.AuditName, IF(p_WhatIf = 1, 'wouldDrop', 'dropped')
+    FROM _SchemaSmith_ModifiedFKs m
+    WHERE NOT EXISTS (SELECT 1 FROM SchemaSmith_ChangeAudit a
+                       WHERE a.SessionId = CONNECTION_ID() AND a.ObjectType = 'foreignKey' AND a.ActionType = 'wouldDrop'
+                         AND CONVERT(a.ObjectName USING utf8mb4) COLLATE utf8mb4_bin = m.AuditName);
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Drop and recreate modified foreign keys');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -251,6 +260,16 @@ BEGIN
       FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
      WHERE tc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey
        AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY';
+
+    -- Under WhatIf a key previewed as dropped was not really dropped, but the real run re-creates it, so it counts as missing.
+    IF p_WhatIf = 1 THEN
+        DELETE fe FROM _SchemaSmith_FkExist fe
+          JOIN _SchemaSmith_ForeignKeys f ON f.TableKey = fe.TableKey AND f.KeyNameKey = fe.ConstraintKey
+          JOIN SchemaSmith_ChangeAudit a
+            ON a.SessionId = CONNECTION_ID() AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'foreignKey'
+           AND CONVERT(a.ObjectName USING utf8mb4) COLLATE utf8mb4_bin
+               = CONVERT(CONCAT(SchemaSmith_StripBacktickWrapping(f.TableName), '.', SchemaSmith_StripBacktickWrapping(f.KeyName)) USING utf8mb4) COLLATE utf8mb4_bin;
+    END IF;
 
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Create missing foreign keys');
