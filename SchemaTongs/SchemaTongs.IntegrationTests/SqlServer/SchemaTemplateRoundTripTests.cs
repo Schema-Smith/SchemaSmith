@@ -266,6 +266,8 @@ SELECT m.definition
         // schema extraction leaves out.
         Exec($"EXEC('CREATE TYPE [{from}].[My Code] FROM INT NULL'); EXEC('CREATE TYPE [{from}].[Code (eu)] FROM INT NULL');" +
              $"EXEC('CREATE TYPE [{from}].[a.b] FROM INT NULL'); EXEC('CREATE TYPE [{from}].[Order] FROM INT NULL');" +
+             // A name holding a column option's word, which the comparison must not read as the option.
+             $"EXEC('CREATE TYPE [{from}].[Row Identity] FROM INT NULL');" +
              "IF TYPE_ID('dbo.[xt808 Plain]') IS NULL EXEC('CREATE TYPE dbo.[xt808 Plain] FROM INT NULL');");
         Exec($@"
 CREATE TABLE [{from}].[Contacts] (
@@ -275,6 +277,7 @@ CREATE TABLE [{from}].[Contacts] (
     [Paren] [{from}].[Code (eu)] NULL,
     [Dotted] [{from}].[a.b] NULL,
     [Keyword] [{from}].[Order] NULL,
+    [RowIdent] [{from}].[Row Identity] NULL,
     [Plain] dbo.[xt808 Plain] NULL,
     [ValidFrom] DATETIME2 GENERATED ALWAYS AS ROW START NOT NULL,
     [ValidTo] DATETIME2 GENERATED ALWAYS AS ROW END NOT NULL,
@@ -330,6 +333,7 @@ EXEC('CREATE TABLE [{from}].[Knows] ([Since] INT NULL, CONSTRAINT [EC_Knows] CON
                     .And.ContainKey("[Paren]").WithValue("[{{SchemaName}}].[Code (eu)]")
                     .And.ContainKey("[Dotted]").WithValue("[{{SchemaName}}].[a.b]")
                     .And.ContainKey("[Keyword]").WithValue("[{{SchemaName}}].[Order]")
+                    .And.ContainKey("[RowIdent]").WithValue("[{{SchemaName}}].[Row Identity]")
                     .And.ContainKey("[Plain]").WithValue("[xt808 Plain]"));
 
                 var templateJsonPath = Path.Join(templatePath, "Template.json");
@@ -355,7 +359,7 @@ EXEC('CREATE TABLE [{from}].[Knows] ([Since] INT NULL, CONSTRAINT [EC_Knows] CON
 SELECT SCHEMA_NAME(ty.schema_id) FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id
  WHERE c.[object_id] = OBJECT_ID('[{to}].[Contacts]') AND c.name = 'Phone'"), Is.EqualTo(to), "the column's type is the tenant's own");
                     foreach (var (column, type) in new[] { ("Spaced", $"{to}.My Code"), ("Paren", $"{to}.Code (eu)"), ("Dotted", $"{to}.a.b"),
-                                                           ("Keyword", $"{to}.Order"), ("Plain", "dbo.xt808 Plain") })
+                                                           ("Keyword", $"{to}.Order"), ("RowIdent", $"{to}.Row Identity"), ("Plain", "dbo.xt808 Plain") })
                         Assert.That(ScalarString($@"
 SELECT SCHEMA_NAME(ty.schema_id) + '.' + ty.name FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id
  WHERE c.[object_id] = OBJECT_ID('[{to}].[Contacts]') AND c.name = '{column}'"), Is.EqualTo(type),

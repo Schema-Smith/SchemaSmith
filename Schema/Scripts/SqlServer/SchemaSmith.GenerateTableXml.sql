@@ -390,9 +390,9 @@ SELECT QUOTENAME(TABLE_SCHEMA) AS [Schema],
                   -- USER_TYPE_NAME: as in GenerateTableJson, each part bracketed only when DDL needs it.
                   JOIN (SELECT CASE WHEN SCHEMA_NAME(typ.[schema_id]) IN ('sys', 'dbo')
                                     THEN '' ELSE SCHEMA_NAME(typ.[schema_id]) + '.' END + typ.[name] AS USER_TYPE,
-                               CASE WHEN SCHEMA_NAME(typ.[schema_id]) IN ('sys', 'dbo')
-                                    THEN '' ELSE SchemaSmith.fn_QuoteNameIfNeeded(SCHEMA_NAME(typ.[schema_id])) + '.' END
-                                 + SchemaSmith.fn_QuoteNameIfNeeded(typ.[name]) AS USER_TYPE_NAME, typ.user_type_id, typ.is_user_defined
+                               CASE WHEN typ.is_user_defined = 0 THEN NULL
+                                    WHEN SCHEMA_NAME(typ.[schema_id]) = 'dbo' THEN SchemaSmith.fn_QuoteNameIfNeeded(typ.[name])
+                                    ELSE SchemaSmith.fn_QuoteNameIfNeeded(SCHEMA_NAME(typ.[schema_id])) + '.' + SchemaSmith.fn_QuoteNameIfNeeded(typ.[name]) END AS USER_TYPE_NAME, typ.user_type_id, typ.is_user_defined
                           FROM sys.types typ) ut ON ut.user_type_id = sc.user_type_id
                   LEFT JOIN sys.computed_columns cc ON cc.[object_id] = st.[object_id]
                                                                  AND cc.[name] = c.COLUMN_NAME

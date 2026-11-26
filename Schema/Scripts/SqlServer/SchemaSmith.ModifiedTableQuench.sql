@@ -503,10 +503,13 @@ BEGIN TRY
     -- A user-defined type is compared by what it is, not how it is spelled: a declared name that resolves to the live
     -- column's type reads as the catalog's spelling ([sales-eu].[Code] and dbo.Code alike), and the options after it are
     -- compared as written. Comparing the text with its brackets stripped made [a].[b.c] and [a.b].[c] the same type.
+    -- Every option is looked for after the name's last ], so a bracketed name holding one ([Row Identity]) is not cut short.
+    CROSS APPLY (SELECT [AfterName] = CASE WHEN CHARINDEX(']', c.DataType) = 0 THEN 1 ELSE LEN(c.DataType) - CHARINDEX(']', REVERSE(c.DataType)) + 1 END) an
     CROSS APPLY (SELECT MIN(v.p) AS [NameEnd]
-                   FROM (VALUES (NULLIF(PATINDEX('% IDENTITY%', UPPER(c.DataType)), 0)), (NULLIF(PATINDEX('% ROWGUIDCOL%', UPPER(c.DataType)), 0)),
-                                (NULLIF(PATINDEX('% NOT FOR REPLICATION%', UPPER(c.DataType)), 0)),
-                                (NULLIF(CHARINDEX('(', c.DataType, CASE WHEN CHARINDEX(']', c.DataType) = 0 THEN 1 ELSE LEN(c.DataType) - CHARINDEX(']', REVERSE(c.DataType)) + 1 END), 0)),
+                   FROM (VALUES (NULLIF(CHARINDEX(' IDENTITY', UPPER(c.DataType), an.[AfterName]), 0)),
+                                (NULLIF(CHARINDEX(' ROWGUIDCOL', UPPER(c.DataType), an.[AfterName]), 0)),
+                                (NULLIF(CHARINDEX(' NOT FOR REPLICATION', UPPER(c.DataType), an.[AfterName]), 0)),
+                                (NULLIF(CHARINDEX('(', c.DataType, an.[AfterName]), 0)),
                                 (LEN(c.DataType) + 1)) v(p)) dn
     -- A typed XML column is compared by the collection it names, written the way the catalog side reads it, so
     -- XML(dbo.Notes) and XML([dbo].[Notes]) are one declaration. A name with no schema is the deploying user's default

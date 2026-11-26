@@ -8,14 +8,15 @@ GO
 -- a dot, a parenthesis), a first character it cannot start with, or a reserved keyword. Extraction writes an alias type's
 -- name with it, so an ordinary name reads as it always has and one like [My Code] or [Order] can be created from the file.
 -- The ranges are compared in a binary collation, where [A-Z] means only those letters; a letter outside them is bracketed,
--- which is never wrong.
+-- which is never wrong. The keywords are compared in a fixed case-insensitive one: under a Turkish collation UPPER('index')
+-- is INDEX with a dotted I, which no keyword matches.
 CREATE FUNCTION [SchemaSmith].[fn_QuoteNameIfNeeded](@p_Name NVARCHAR(128))
   RETURNS NVARCHAR(258)
 AS
 BEGIN
   IF @p_Name COLLATE Latin1_General_BIN2 LIKE N'%[^A-Za-z0-9_@$#]%'
      OR LEFT(@p_Name, 1) COLLATE Latin1_General_BIN2 NOT LIKE N'[A-Za-z_]'
-     OR UPPER(@p_Name) IN (
+     OR @p_Name COLLATE Latin1_General_CI_AS IN (
        N'ADD', N'ALL', N'ALTER', N'AND', N'ANY', N'AS', N'ASC', N'AUTHORIZATION', N'BACKUP', N'BEGIN', N'BETWEEN', N'BREAK',
        N'BROWSE', N'BULK', N'BY', N'CASCADE', N'CASE', N'CHECK', N'CHECKPOINT', N'CLOSE', N'CLUSTERED', N'COALESCE', N'COLLATE',
        N'COLUMN', N'COMMIT', N'COMPUTE', N'CONSTRAINT', N'CONTAINS', N'CONTAINSTABLE', N'CONTINUE', N'CONVERT', N'CREATE',
