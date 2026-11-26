@@ -115,10 +115,13 @@ BEGIN
   END
 
   -- System type names are keywords and match in any case, but an alias type or an XML schema collection is an object,
-  -- which a case-sensitive database finds only as it was created. So only system types are upper-cased.
+  -- which a case-sensitive database finds only as it was created. So only system types are upper-cased. The name ends at
+  -- the first ( or space after its last ], since a bracketed name may hold either ([dbo].[Code (eu)]).
+  DECLARE @from INT = CASE WHEN CHARINDEX(']', @r) = 0 THEN 1 ELSE LEN(@r) - CHARINDEX(']', REVERSE(@r)) + 2 END
+  DECLARE @typeName NVARCHAR(MAX) = LEFT(@r, @from - 1 + PATINDEX('%[( ]%', SUBSTRING(@r, @from, LEN(@r)) + ' ') - 1)
   RETURN CASE WHEN UPPER(@name) = 'XML' THEN 'XML' + SUBSTRING(@r, 4, LEN(@r))
               WHEN EXISTS (SELECT 1 FROM sys.types
-                            WHERE is_user_defined = 1 AND user_type_id = TYPE_ID(LEFT(@r, PATINDEX('%[( ]%', @r + ' ') - 1)))
+                            WHERE is_user_defined = 1 AND user_type_id = TYPE_ID(@typeName))
                    THEN @r
               ELSE UPPER(@r) END
 END

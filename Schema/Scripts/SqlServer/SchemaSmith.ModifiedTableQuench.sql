@@ -427,7 +427,7 @@ BEGIN TRY
                    -- database default for an empty declaration, or the live one under IGNORE.
                    CASE WHEN [Collation] NOT IN ('IGNORE', '') THEN ' COLLATE ' + [Collation]
                         WHEN NOT EXISTS (SELECT 1 FROM sys.types ty
-                                          WHERE ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(') - 1))), TYPE_ID(LOWER(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(') - 1)))))
+                                          WHERE ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1))), TYPE_ID(LOWER(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1)))))
                                             AND ty.collation_name IS NOT NULL AND ty.is_user_defined = 0) THEN ''
                         WHEN [Collation] = 'IGNORE' THEN ' COLLATE ' + ISNULL(ic.COLLATION_NAME, @v_DatabaseCollation)
                         ELSE ' COLLATE ' + @v_DatabaseCollation END +
@@ -505,10 +505,28 @@ BEGIN TRY
     -- compared as written. Comparing the text with its brackets stripped made [a].[b.c] and [a.b].[c] the same type.
     CROSS APPLY (SELECT MIN(v.p) AS [NameEnd]
                    FROM (VALUES (NULLIF(PATINDEX('% IDENTITY%', UPPER(c.DataType)), 0)), (NULLIF(PATINDEX('% ROWGUIDCOL%', UPPER(c.DataType)), 0)),
-                                (NULLIF(PATINDEX('% NOT FOR REPLICATION%', UPPER(c.DataType)), 0)), (NULLIF(CHARINDEX('(', c.DataType), 0)),
+                                (NULLIF(PATINDEX('% NOT FOR REPLICATION%', UPPER(c.DataType)), 0)),
+                                (NULLIF(CHARINDEX('(', c.DataType, CASE WHEN CHARINDEX(']', c.DataType) = 0 THEN 1 ELSE LEN(c.DataType) - CHARINDEX(']', REVERSE(c.DataType)) + 1 END), 0)),
                                 (LEN(c.DataType) + 1)) v(p)) dn
+    -- A typed XML column is compared by the collection it names, written the way the catalog side reads it, so
+    -- XML(dbo.Notes) and XML([dbo].[Notes]) are one declaration.
+    CROSS APPLY (SELECT [XmlInner] = CASE WHEN sc.xml_collection_id <> 0 AND UPPER(LTRIM(c.DataType)) LIKE 'XML%(%)%'
+                                          THEN LTRIM(RTRIM(SUBSTRING(c.DataType, CHARINDEX('(', c.DataType) + 1,
+                                                                     LEN(c.DataType) - CHARINDEX(')', REVERSE(c.DataType)) - CHARINDEX('(', c.DataType)))) END) xi
+    CROSS APPLY (SELECT [XmlDocument] = CASE WHEN UPPER(xi.[XmlInner]) LIKE 'DOCUMENT %' THEN 1 ELSE 0 END,
+                        [XmlName] = LTRIM(CASE WHEN UPPER(xi.[XmlInner]) LIKE 'DOCUMENT %' THEN SUBSTRING(xi.[XmlInner], 10, 4000)
+                                               WHEN UPPER(xi.[XmlInner]) LIKE 'CONTENT %' THEN SUBSTRING(xi.[XmlInner], 9, 4000)
+                                               ELSE xi.[XmlInner] END)) xn
     CROSS APPLY (SELECT [DeclaredType] = CASE WHEN st.is_user_defined = 1 AND TYPE_ID(RTRIM(LEFT(c.DataType, dn.[NameEnd] - 1))) = sc.user_type_id
                                               THEN st.USER_TYPE + SUBSTRING(c.DataType, dn.[NameEnd], LEN(c.DataType))
+                                              WHEN xn.[XmlName] IS NOT NULL AND xn.[XmlDocument] = sc.is_xml_document
+                                                   AND EXISTS (SELECT 1 FROM sys.xml_schema_collections xc
+                                                                WHERE xc.xml_collection_id = sc.xml_collection_id
+                                                                  AND xc.[name] = PARSENAME(xn.[XmlName], 1)
+                                                                  AND xc.[schema_id] = ISNULL(SCHEMA_ID(PARSENAME(xn.[XmlName], 2)), SCHEMA_ID('dbo')))
+                                              THEN (SELECT 'XML(' + CASE WHEN sc.is_xml_document = 1 THEN 'DOCUMENT ' ELSE '' END
+                                                           + QUOTENAME(SCHEMA_NAME(xc.[schema_id])) + '.' + QUOTENAME(xc.[name]) + ')'
+                                                      FROM sys.xml_schema_collections xc WHERE xc.xml_collection_id = sc.xml_collection_id)
                                               ELSE c.DataType END) dt
     -- The definition test first, then the column options around it, so the WHERE can ask for either (#510): a row
     -- exists when the definition differs or an option does (ROWGUIDCOL, NOT FOR REPLICATION, a mask), and

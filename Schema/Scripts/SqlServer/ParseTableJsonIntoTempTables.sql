@@ -717,7 +717,7 @@
     SET [Collation] = 'IGNORE'
     WHERE EXISTS (SELECT 1 FROM sys.types ty
                    WHERE ty.is_user_defined = 1 AND ty.is_table_type = 0 AND ty.is_assembly_type = 0
-                     AND ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(') - 1))), TYPE_ID(LOWER(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(') - 1))))))
+                     AND ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1))), TYPE_ID(LOWER(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1))))))
 
   -- ColumnScript SECOND, because it is built FROM the values normalized above -- the wrapped name, the
   -- canonicalized type, the defaulted flags. It also reads fn_ServerMajorVersion(), which makes it a fact
@@ -771,7 +771,7 @@
                                  AND NOT EXISTS (SELECT 1 FROM #Tables lt WITH (NOLOCK)
                                                   WHERE lt.[Schema] = #Columns.[Schema] AND lt.[Name] = #Columns.[TableName] AND ISNULL(lt.[Ledger], 'Off') <> 'Off')
                                  AND EXISTS (SELECT 1 FROM sys.types ty
-                                              WHERE ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT(SchemaSmith.fn_NormalizeDataType([DataType]), CHARINDEX('(', SchemaSmith.fn_NormalizeDataType([DataType]) + '(') - 1))), TYPE_ID(LOWER(RTRIM(LEFT(SchemaSmith.fn_NormalizeDataType([DataType]), CHARINDEX('(', SchemaSmith.fn_NormalizeDataType([DataType]) + '(') - 1)))))
+                                              WHERE ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT(SchemaSmith.fn_NormalizeDataType([DataType]), CHARINDEX('(', SchemaSmith.fn_NormalizeDataType([DataType]) + '(', CASE WHEN CHARINDEX(']', SchemaSmith.fn_NormalizeDataType([DataType])) = 0 THEN 1 ELSE LEN(SchemaSmith.fn_NormalizeDataType([DataType])) - CHARINDEX(']', REVERSE(SchemaSmith.fn_NormalizeDataType([DataType]))) + 1 END) - 1))), TYPE_ID(LOWER(RTRIM(LEFT(SchemaSmith.fn_NormalizeDataType([DataType]), CHARINDEX('(', SchemaSmith.fn_NormalizeDataType([DataType]) + '(', CASE WHEN CHARINDEX(']', SchemaSmith.fn_NormalizeDataType([DataType])) = 0 THEN 1 ELSE LEN(SchemaSmith.fn_NormalizeDataType([DataType])) - CHARINDEX(']', REVERSE(SchemaSmith.fn_NormalizeDataType([DataType]))) + 1 END) - 1)))))
                                                 AND TYPE_NAME(ty.system_type_id) IN ('char', 'varchar', 'binary', 'varbinary'))
                                 THEN 1 ELSE 0 END
 

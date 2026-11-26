@@ -98,6 +98,11 @@ public class DataTypeSynonymChurnTests : BaseTableQuenchTests
     // declaration spelling CONTENT out did the same.
     [TestCase("XML(DOCUMENT [dbo].[ChurnXsc])", TestName = "TypedXml_DOCUMENT_DoesNotChurn")]
     [TestCase("XML(CONTENT [dbo].[ChurnXsc])", TestName = "TypedXml_CONTENT_DoesNotChurn")]
+    // Written by hand, the collection is often unbracketed; the catalog side brackets it, so it was altered on every deploy.
+    [TestCase("XML(dbo.ChurnXsc)", TestName = "TypedXml_Unbracketed_DoesNotChurn")]
+    [TestCase("XML(DOCUMENT dbo.ChurnXsc)", TestName = "TypedXml_DOCUMENT_Unbracketed_DoesNotChurn")]
+    [TestCase("xml( content dbo.[ChurnXsc] )", TestName = "TypedXml_CONTENT_Spaced_DoesNotChurn")]
+    [TestCase("XML(ChurnXsc)", TestName = "TypedXml_NoSchema_DoesNotChurn")]
     public void TypedXmlColumn_IsNotRewrittenOnRedeploy(string dataType)
     {
         var uid = Guid.NewGuid().ToString("N")[..8];
@@ -163,6 +168,45 @@ public class DataTypeSynonymChurnTests : BaseTableQuenchTests
         {
             DropTable(cmd, table);
             cmd.CommandText = $"DROP TYPE dbo.{alias}";
+            cmd.ExecuteNonQuery();
+        }
+        conn.Close();
+    }
+
+    // A bracketed name may hold a parenthesis or a space; the type's name ends at the first one after its last bracket.
+    // Cut at the first one in the text, the type was not found, so it was upper-cased (on a case-sensitive database, a
+    // type that does not exist) and compared as changed on every deploy.
+    [TestCase("Code(eu)", TestName = "AliasTypeNameWithAParenthesis_DeploysAndDoesNotChurn")]
+    [TestCase("My Code", TestName = "AliasTypeNameWithASpace_DeploysAndDoesNotChurn")]
+    public void ColumnDeclaredWithAnAliasTypeWhoseBracketedNameHoldsAParenthesisOrSpace_IsNotRewrittenOnRedeploy(string prefix)
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var product = $"ParenProduct_{uid}";
+        var table = $"ParenTable_{uid}";
+        var alias = $"{prefix}{uid}";
+        var defs = TableWithColumnType(table, $"[dbo].[{alias}]");
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mainDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        cmd.CommandText = $"CREATE TYPE [dbo].[{alias}] FROM varchar(10)";
+        cmd.ExecuteNonQuery();
+
+        try
+        {
+            RunTableQuenchProc(cmd, defs, productName: product);
+            ClearChangeAudit(cmd);
+            RunTableQuenchProc(cmd, defs, productName: product);
+
+            Assert.That(ColumnChangesRecorded(cmd, table), Is.EqualTo(0),
+                $"a column declared with the alias type [dbo].[{alias}] was altered on a redeploy of an unchanged declaration");
+        }
+        finally
+        {
+            DropTable(cmd, table);
+            cmd.CommandText = $"DROP TYPE [dbo].[{alias}]";
             cmd.ExecuteNonQuery();
         }
         conn.Close();
