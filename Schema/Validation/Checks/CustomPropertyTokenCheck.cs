@@ -106,16 +106,8 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
         {
             if (path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains(".json-schemas")) continue;
             if (Parse(file, path) is not { } root) continue;
-            var type = JsonSchemaCheck.MapFileToType(ctx.PackagePath, path);
-            packageFiles.Add((path, root, type is "products" or "templates"));
-            var objectPrefix = type switch
-            {
-                "tables" => "Table.",
-                "indexedviews" => "IndexedView.",
-                "materializedviews" => "MaterializedView.",
-                _ => null
-            };
-            if (objectPrefix != null) objectFiles.Add((path, root, objectPrefix));
+            packageFiles.Add((path, root, HoldsScriptTokens(ctx.PackagePath, path)));
+            if (ObjectPrefixFor(ctx.PackagePath, path) is { } objectPrefix) objectFiles.Add((path, root, objectPrefix));
         }
 
         var definedSomewhere = DefinedNames(packageFiles);
@@ -140,13 +132,17 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
     {
         ArgumentNullException.ThrowIfNull(json);
         ArgumentNullException.ThrowIfNull(context);
+        if (context.ScriptTokens == null || context.QueryTokens == null || context.DefinedElsewhere == null)
+            throw new ArgumentException("ScriptTokens, QueryTokens and DefinedElsewhere must all be set (empty is fine).", nameof(context));
         if (!ObjectPrefixes.Contains(prefix)) throw new ArgumentException($"'{prefix}' is not one of {string.Join(", ", ObjectPrefixes)}.", nameof(prefix));
         var path = location ?? "";
         var root = json;
         var scriptTokens = context.ScriptTokens.ToList();
         var queryTokens = context.QueryTokens.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var definedSomewhere = context.DefinedElsewhere as Dictionary<string, string>
-                               ?? new Dictionary<string, string>(context.DefinedElsewhere, StringComparer.OrdinalIgnoreCase);
+        // Names are matched without case; a dictionary that matches with case is copied, the first spelling of a name kept.
+        var definedSomewhere = context.DefinedElsewhere is Dictionary<string, string> d && d.Comparer.Equals(StringComparer.OrdinalIgnoreCase)
+            ? d
+            : CaseInsensitive(context.DefinedElsewhere);
         var findings = new List<Finding>();
         var fields = SubstitutedFields(context.Platform, prefix);
         var objectName = Get(root, "Name") is JValue { Value: string name } ? name : Path.GetFileNameWithoutExtension(path);
@@ -188,7 +184,7 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
     // (TokenHelper.GetTokensFromString), so a name holding a newline or }}, ending in }, or that long, is never read whole.
     /// <summary>Whether a custom property of this name (in the form it is read) can be reached by a token.</summary>
     public static bool Reachable(string tokenName) =>
-        tokenName.Length < 100 && !tokenName.Contains('\n') && !tokenName.Contains("}}") && !tokenName.EndsWith('}');
+        tokenName != null && tokenName.Length < 100 && !tokenName.Contains('\n') && !tokenName.Contains("}}") && !tokenName.EndsWith('}');
 
     private static Finding Unreachable(string path, string owner, string display, string form, string note) =>
         new(Severity.Warning, UnreachableCode, Category, path,
@@ -288,12 +284,7 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
         var folder = Path.GetDirectoryName(objectFile) ?? packagePath;
         if (cache.TryGetValue(folder, out var cached)) return cached;
 
-        string templateFile = null;
-        for (var f = folder; f != null && f.Length >= packagePath.Length; f = Path.GetDirectoryName(f))
-        {
-            var candidate = Path.Join(f, "Template.json");
-            if (file.Exists(candidate)) { templateFile = candidate; break; }
-        }
+        var templateFile = TemplateFileFor(packagePath, objectFile, file.Exists);
         var productFile = Path.Join(packagePath, "Product.json");
         var result = ScriptTokensFor(templateFile != null ? Parse(file, templateFile) : null, file.Exists(productFile) ? Parse(file, productFile) : null);
         cache[folder] = result;
@@ -330,24 +321,66 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
     }
 
     /// <summary>
-    /// Every name SS-TOK-001 counts as defined, with the location of the first document that defines it: each Extensions
-    /// name anywhere in a document, in every form (bare and with each object prefix), and each ScriptTokens key of a
-    /// Product.json or Template.json (<c>HoldsScriptTokens</c>), query tokens included.
+    /// Every name SS-TOK-001 counts as defined, with the location of the first document, in the order given, that defines it:
+    /// each Extensions name anywhere in a document, in every form (bare and with each object prefix), and, where
+    /// <c>HoldsScriptTokens</c> is set, each ScriptTokens key, query tokens included. Run passes every package JSON file
+    /// outside .json-schemas in directory-listing order, with <c>HoldsScriptTokens</c> set where <see cref="HoldsScriptTokens"/>
+    /// says so; a name two documents define reports whichever comes first. Matched without case.
     /// </summary>
     public static IReadOnlyDictionary<string, string> DefinedNames(IEnumerable<(string Location, JObject Json, bool HoldsScriptTokens)> documents)
     {
+        ArgumentNullException.ThrowIfNull(documents);
         var defined = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (location, json, holdsScriptTokens) in documents)
         {
             if (json == null) continue;
             foreach (var name in TokenCheck.FindExtensionsTokenNames(json))
             foreach (var prefix in TokenCheck.ExtensionsPrefixes)
-                defined.TryAdd(prefix + name, location);
+                defined.TryAdd(prefix + name, location ?? "");
             if (holdsScriptTokens && Get(json, "ScriptTokens") is JObject tokens)
                 foreach (var token in tokens.Properties())
-                    defined.TryAdd(token.Name, location);
+                    defined.TryAdd(token.Name, location ?? "");
         }
         return defined;
+    }
+
+    /// <summary>
+    /// The prefix a package file's object takes ("Table.", "IndexedView.", "MaterializedView."), or null when the file is
+    /// not a table or view: decided by its nearest folder of a known kind (Tables, Indexed Views, Materialized Views), as Run decides it.
+    /// </summary>
+    public static string ObjectPrefixFor(string packagePath, string jsonFilePath) =>
+        JsonSchemaCheck.MapFileToType(packagePath, jsonFilePath) switch
+        {
+            "tables" => "Table.",
+            "indexedviews" => "IndexedView.",
+            "materializedviews" => "MaterializedView.",
+            _ => null
+        };
+
+    /// <summary>Whether a package file's ScriptTokens count (a Product.json or Template.json outside a component folder), as Run decides it.</summary>
+    public static bool HoldsScriptTokens(string packagePath, string jsonFilePath) =>
+        JsonSchemaCheck.MapFileToType(packagePath, jsonFilePath) is "products" or "templates";
+
+    /// <summary>
+    /// The Template.json an object file belongs to, as Run finds it: the nearest one in the file's folder or above, no higher
+    /// than the package root; null when there is none. <paramref name="fileExists"/> answers for a path.
+    /// </summary>
+    public static string TemplateFileFor(string packagePath, string objectFile, Func<string, bool> fileExists)
+    {
+        ArgumentNullException.ThrowIfNull(fileExists);
+        for (var f = Path.GetDirectoryName(objectFile); f != null && f.Length >= packagePath.Length; f = Path.GetDirectoryName(f))
+        {
+            var candidate = Path.Join(f, "Template.json");
+            if (fileExists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    private static Dictionary<string, string> CaseInsensitive(IReadOnlyDictionary<string, string> source)
+    {
+        var copy = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, where) in source) copy.TryAdd(name, where);
+        return copy;
     }
 
     private static JObject Parse(IFile file, string path)

@@ -66,31 +66,43 @@ public class CustomPropertyTokenCheckTests
             [Path.Join(Tables, "hot.json")] = """{ "Name": "hot", "Extensions": { "Tier": "Hot", "a.b": "1", "a": { "b": "2" }, "n\nl": "x" } }""",
             [Path.Join(Tables, "cold.json")] = """
                 { "Name": "cold", "ShouldApplyExpression": "'{{Region}}' = 'eu'",
-                  "Columns": [ { "Name": "c", "Extensions": { "Table.Tier": "x" }, "Default": "'{{Table.a.b}}'" } ] }
+                  "Columns": [ { "Name": "c", "Extensions": { "Table.Tier": "x" }, "Default": "'{{Table.a.b}}'" },
+                               { "Name": "d", "ShouldApplyExpression": "'{{table.TIER}}' = 'x'" } ] }
+                """,
+            [Path.Join(Tables, "self.json")] = """
+                { "Name": "self", "Extensions": { "Own": "y" }, "Columns": [ { "Name": "e", "ShouldApplyExpression": "'{{Own}}' = 'y'" } ] }
                 """,
             [view] = """{ "Name": "v", "Extensions": { "Audience": "R" }, "ShouldApplyExpression": "'{{Audience}}' <> ''" }"""
         };
         foreach (var (path, json) in documents) Write(path, json);
-        _jsonFiles.Remove(product);
-        _jsonFiles.Remove(template);
-        _jsonFiles.Add(product);
-        _jsonFiles.Add(template);
 
         var fromRun = Run();
 
-        var parsed = documents.ToDictionary(d => d.Key, d => JObject.Parse(d.Value));
-        var defined = CustomPropertyTokenCheck.DefinedNames(parsed.Select(d => (d.Key, d.Value, d.Key == product || d.Key == template)));
-        var (inScope, query) = CustomPropertyTokenCheck.ScriptTokensFor(parsed[template], parsed[product]);
-        var context = new CustomPropertyTokenCheck.ObjectTokenContext(Platform.SqlServer, inScope, query, defined);
-        var fromObjects = parsed.Where(d => d.Key != product && d.Key != template)
-            .SelectMany(d => CustomPropertyTokenCheck.CheckObject(d.Value, d.Key == view ? "IndexedView." : "Table.", d.Key, context))
-            .ToList();
+        // A caller reproduces Run from the public surface alone: the same files in the same order, the same rules.
+        var exists = new System.Func<string, bool>(documents.ContainsKey);
+        var parsed = _jsonFiles.Select(f => (Path: f, Json: JObject.Parse(documents[f]))).ToList();
+        var defined = CustomPropertyTokenCheck.DefinedNames(parsed.Select(d => (d.Path, d.Json, CustomPropertyTokenCheck.HoldsScriptTokens(PackagePath, d.Path))));
+        var caseSensitive = defined.ToDictionary(kv => kv.Key, kv => kv.Value);
+        List<Finding> FromObjects(IReadOnlyDictionary<string, string> definedNames) => parsed
+            .Where(d => CustomPropertyTokenCheck.ObjectPrefixFor(PackagePath, d.Path) != null)
+            .SelectMany(d =>
+            {
+                var templateFile = CustomPropertyTokenCheck.TemplateFileFor(PackagePath, d.Path, exists);
+                var (inScope, query) = CustomPropertyTokenCheck.ScriptTokensFor(
+                    templateFile == null ? null : JObject.Parse(documents[templateFile]), JObject.Parse(documents[product]));
+                return CustomPropertyTokenCheck.CheckObject(d.Json, CustomPropertyTokenCheck.ObjectPrefixFor(PackagePath, d.Path), d.Path,
+                    new CustomPropertyTokenCheck.ObjectTokenContext(Platform.SqlServer, inScope, query, definedNames));
+            }).ToList();
+        string Key(Finding f) => $"{f.Severity}|{f.Code}|{f.Location}|{f.Message}";
 
         Assert.Multiple(() =>
         {
             Assert.That(fromRun.Select(f => f.Code).Distinct(), Is.SupersetOf(new[] { "SS-TOK-006", "SS-TOK-007", "SS-TOK-008" }), "the package exercises every code");
-            Assert.That(fromObjects.Select(f => $"{f.Severity}|{f.Code}|{f.Location}|{f.Message}"),
-                Is.EquivalentTo(fromRun.Select(f => $"{f.Severity}|{f.Code}|{f.Location}|{f.Message}")));
+            Assert.That(fromRun.Select(f => f.Message), Has.Some.Contains("{{table.TIER}}").And.Some.Contains("self Columns[0] 'e'"),
+                "a case-mismatched token and a component reading its table's property bare are both reported");
+            Assert.That(FromObjects(defined).Select(Key), Is.EquivalentTo(fromRun.Select(Key)));
+            Assert.That(FromObjects(caseSensitive).Select(Key), Is.EquivalentTo(fromRun.Select(Key)),
+                "a case-sensitive dictionary passed in is matched without case, as Run matches");
         });
     }
 
