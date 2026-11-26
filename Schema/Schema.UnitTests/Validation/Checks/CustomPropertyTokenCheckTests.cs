@@ -254,11 +254,13 @@ public class CustomPropertyTokenCheckTests
         Assert.That(Code(Run(), "SS-TOK-006").Single().Message, Does.Contain("{{Env}}").And.Contain("is a query token"));
     }
 
-    // Only SQL Server substitutes a column's CheckExpression and ComputedExpression; PostgreSQL, MySQL and MariaDB substitute
-    // its GenerationExpression. A field the deploy never fills is not read.
+    // A column's CheckExpression is substituted on SQL Server, PostgreSQL and MariaDB (a MySQL column has none); its
+    // ComputedExpression only on SQL Server; its GenerationExpression on PostgreSQL, MySQL and MariaDB. A field the deploy
+    // never fills is not read.
     [TestCase(Platform.SqlServer, "CheckExpression", 1)]
-    [TestCase(Platform.PostgreSQL, "CheckExpression", 0)]
-    [TestCase(Platform.MariaDb, "CheckExpression", 0)]
+    [TestCase(Platform.PostgreSQL, "CheckExpression", 1)]
+    [TestCase(Platform.MariaDb, "CheckExpression", 1)]
+    [TestCase(Platform.MySQL, "CheckExpression", 0)]
     [TestCase(Platform.PostgreSQL, "GenerationExpression", 1)]
     [TestCase(Platform.MySQL, "GenerationExpression", 1)]
     [TestCase(Platform.SqlServer, "GenerationExpression", 0)]

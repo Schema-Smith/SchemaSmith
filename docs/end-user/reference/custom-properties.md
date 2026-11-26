@@ -92,7 +92,7 @@ In earlier versions of SchemaSmith, custom properties were sprinkled directly in
 | JsonIndex | `JsonIndexes` array | Yes |
 | Statistic | `Statistics` array | Yes |
 | FullTextIndex | `FullTextIndex` object, or each variant in its array | Yes |
-| EdgeConstraint | `EdgeConstraints` array | Metadata only |
+| EdgeConstraint | `EdgeConstraints` array | Yes (its gate) |
 | EdgeConstraint clause | `Clauses` array inside an edge constraint | Metadata only |
 | IndexedView | Top-level indexed view definition file | Yes |
 | IndexedView Index | `Indexes` array inside an indexed view definition | Yes |
@@ -121,7 +121,7 @@ MariaDB tables carry every MySQL object below, plus the two marked MariaDB.
 
 | Object | Lives In | Tokens |
 |---|---|---|
-| FullTextIndex | `FullTextIndexes` array | Metadata only |
+| FullTextIndex | `FullTextIndexes` array | Yes (its gate) |
 | Event | Top-level file in `Events/` | Metadata only |
 | Partitioning | `Partitioning` object | Metadata only |
 | Subpartitioning | `Subpartitioning` object inside `Partitioning` | Metadata only |
@@ -165,15 +165,22 @@ Custom property tokens are narrower than script tokens. They are substituted whi
 
 | Field | Where |
 |---|---|
-| `ShouldApplyExpression` | The table itself; every column, index, foreign key and check constraint; SQL Server XML, spatial and JSON indexes, statistics and full-text index variants; PostgreSQL statistics, exclude constraints and policies; an indexed or materialized view and its indexes |
+| `ShouldApplyExpression` | The table itself; every column, index, foreign key and check constraint; SQL Server XML, spatial and JSON indexes, statistics, full-text index variants and edge constraints; PostgreSQL statistics, exclude constraints and policies; MySQL and MariaDB full-text indexes; an indexed or materialized view and its indexes |
 | `Default` | Every column |
 | `Expression` | Table-level check constraints |
-| `CheckExpression`, `ComputedExpression` | SQL Server columns |
+| `CheckExpression` | SQL Server, PostgreSQL and MariaDB columns (a MySQL column has none) |
+| `ComputedExpression` | SQL Server columns |
 | `GenerationExpression` | PostgreSQL, MySQL and MariaDB columns |
 | `FilterExpression` | SQL Server indexes and statistics; PostgreSQL indexes, exclude constraints and materialized-view indexes |
 | `UsingExpression`, `WithCheckExpression` | PostgreSQL policies |
 
-They do **not** reach `.sql` script files, the `Product.json` and `Template.json` script properties, a `DataDelivery` gate, a MySQL or MariaDB `FullTextIndexes` entry, `Partitioning`, or the declared-object files (events, enum types, domain types, sequences) -- in those places `Extensions` is metadata only. To hand a custom property to a script, read it out of the [`{{TableSchema}}`](script-tokens.md#automatic-tokens) payload, which carries every component's `Extensions` as written.
+Every expression and gate a table or view file declares is in this table, except the few below, where custom properties are metadata only by design (a test holds the package model to this list):
+
+- **`.sql` scripts and the `Product.json` and `Template.json` script properties** -- they belong to no one table. To hand a custom property to a script, read it out of the [`{{TableSchema}}`](script-tokens.md#automatic-tokens) payload, which carries every component's `Extensions` as written.
+- **A `DataDelivery` gate** -- it is evaluated by the data delivery step with the folder gate's tokens (`{{SchemaName}}`, `{{ServerMajorVersion}}`, `{{CompatibilityLevel}}`), not a table's custom properties.
+- **`Partitioning`**, and its subpartitioning and partitions -- the partition key is the table's structure, not a gate or a value.
+- **The declared-object files** (events, enum types, domain types and their constraints, sequences) -- each is its own file, outside any table or view, so there is no table property for a token to read.
+- **An indexed view's index `FilterExpression`** -- SQL Server allows no filtered index on a view.
 
 ### Example — a table property combined with the environment
 

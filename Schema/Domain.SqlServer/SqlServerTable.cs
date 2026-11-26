@@ -57,6 +57,11 @@ namespace Schema.Domain.SqlServer
                 var scriptTokens = tableTokens.Concat(GetCustomTokens(fullTextIndex.Extensions)).ToList();
                 fullTextIndex.ShouldApplyExpression = TableTokenReplace(fullTextIndex.ShouldApplyExpression, scriptTokens);
             }
+            foreach (var edge in EdgeConstraints)
+            {
+                var scriptTokens = tableTokens.Concat(GetCustomTokens(edge.Extensions)).ToList();
+                edge.ShouldApplyExpression = TableTokenReplace(edge.ShouldApplyExpression, scriptTokens);
+            }
         }
 
         // Default resolution moved to SchemaDefaultResolver (called from Template.Load) so schema

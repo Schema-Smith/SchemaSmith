@@ -574,6 +574,111 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
         }
     }
 
+    // A column's CheckExpression takes a custom-property token on every engine that has one (MySQL columns have none): the
+    // deployed constraint holds the value, not the token, which PostgreSQL and MariaDB used to send as written.
+    [Test]
+    public void AColumnCheckExpression_TakesACustomPropertyToken()
+    {
+        if (Platform == Schema.Domain.Platform.MySQL) Assert.Ignore("A MySQL column declares no CheckExpression.");
+        var (json, query) = Platform switch
+        {
+            Schema.Domain.Platform.SqlServer => ("""
+                { "Schema": "[dbo]", "Name": "[tok_chk]", "Extensions": { "Limit": "9" },
+                  "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false }, { "Name": "[amount]", "DataType": "INT", "Nullable": true, "CheckExpression": "[amount] < {{Table.Limit}}" } ],
+                  "Indexes": [ { "Name": "[PK_tok_chk]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ] }
+                """, "SELECT MAX(definition) FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID('dbo.tok_chk')"),
+            Schema.Domain.Platform.PostgreSQL => ("""
+                { "Schema": "public", "Name": "tok_chk", "Extensions": { "Limit": "9" },
+                  "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false }, { "Name": "amount", "DataType": "integer", "Nullable": true, "CheckExpression": "amount < {{Table.Limit}}" } ],
+                  "Indexes": [ { "Name": "pk_tok_chk", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ] }
+                """, "SELECT string_agg(pg_get_constraintdef(oid), ' ') FROM pg_constraint WHERE conrelid = 'public.tok_chk'::regclass AND contype = 'c'"),
+            _ => ("""
+                { "Name": "tok_chk", "Extensions": { "Limit": "9" },
+                  "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "amount", "DataType": "INT", "Nullable": true, "CheckExpression": "amount < {{Table.Limit}}" } ],
+                  "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "IndexColumns": "id" } ] }
+                """, "SELECT GROUP_CONCAT(CHECK_CLAUSE) FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'tok_chk'")
+        };
+        Exec(DropTable("tok_chk"));
+        try
+        {
+            WriteFile("Tables", TableFileName("tok_chk"), json);
+            Deploy();
+            Assert.That(Scalar(query)?.ToString(), Does.Contain("9").And.Not.Contain("{{"), "the constraint holds the property's value");
+        }
+        finally
+        {
+            Exec(DropTable("tok_chk"));
+        }
+    }
+
+    // A MySQL or MariaDB full-text index's gate takes a custom-property token: true keeps the index, false leaves it undeclared
+    // and drops it. Before, the token stayed as written, so the gate was always false.
+    [Test]
+    public void AFullTextIndexGate_TakesACustomPropertyToken()
+    {
+        if (KindlesInATransaction) Assert.Ignore("A full-text index gate of this shape is MySQL and MariaDB.");
+        string Json(string keep) => """
+            { "Name": "tok_ft", "Extensions": { "Keep": "KEEP" },
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "body", "DataType": "TEXT", "Nullable": true } ],
+              "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "IndexColumns": "id" } ],
+              "FullTextIndexes": [ { "Name": "ft_tok", "Columns": "body", "ShouldApplyExpression": "'{{Table.Keep}}' = 'yes'" } ] }
+            """.Replace("KEEP", keep);
+        long Indexes() => Count("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tok_ft' AND INDEX_NAME = 'ft_tok'");
+        Exec(DropTable("tok_ft"));
+        try
+        {
+            WriteFile("Tables", TableFileName("tok_ft"), Json("yes"));
+            Deploy();
+            var kept = Indexes();
+            WriteFile("Tables", TableFileName("tok_ft"), Json("no"));
+            Deploy();
+            Assert.Multiple(() =>
+            {
+                Assert.That(kept, Is.GreaterThan(0), "the gate read the table's Keep = yes");
+                Assert.That(Indexes(), Is.Zero, "Keep = no: the gate is false and the index is no longer declared");
+            });
+        }
+        finally
+        {
+            Exec(DropTable("tok_ft"));
+        }
+    }
+
+    // A SQL Server edge constraint's gate takes a custom-property token, as every other gate does.
+    [Test]
+    public void AnEdgeConstraintGate_TakesACustomPropertyToken()
+    {
+        if (Platform != Schema.Domain.Platform.SqlServer) Assert.Ignore("Edge constraints are SQL Server.");
+        if (Convert.ToInt32(Scalar("SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))")) < 15) Assert.Ignore("Edge constraints are SQL Server 2019.");
+        string Json(string keep) => """
+            { "Schema": "[dbo]", "Name": "[tok_edge]", "GraphType": "Edge", "Extensions": { "Keep": "KEEP" },
+              "Columns": [ { "Name": "[Since]", "DataType": "DATE", "Nullable": true } ],
+              "EdgeConstraints": [ { "Name": "[EC_tok]", "Clauses": [ { "FromTable": "[dbo].[tok_person]", "ToTable": "[dbo].[tok_city]" } ],
+                                     "ShouldApplyExpression": "'{{Table.Keep}}' = 'yes'" } ] }
+            """.Replace("KEEP", keep);
+        long Constraints() => Count("SELECT COUNT(*) FROM sys.edge_constraints WHERE parent_object_id = OBJECT_ID('dbo.tok_edge')");
+        const string drop = "DROP TABLE IF EXISTS dbo.tok_edge; DROP TABLE IF EXISTS dbo.tok_person; DROP TABLE IF EXISTS dbo.tok_city;";
+        Exec(drop);
+        Exec("CREATE TABLE dbo.tok_person ([Id] INT NOT NULL) AS NODE; CREATE TABLE dbo.tok_city ([Id] INT NOT NULL) AS NODE;");
+        try
+        {
+            WriteFile("Tables", TableFileName("tok_edge"), Json("yes"));
+            Deploy();
+            var kept = Constraints();
+            WriteFile("Tables", TableFileName("tok_edge"), Json("no"));
+            Deploy();
+            Assert.Multiple(() =>
+            {
+                Assert.That(kept, Is.EqualTo(1), "the gate read the table's Keep = yes");
+                Assert.That(Constraints(), Is.Zero, "Keep = no: the gate is false and the constraint is no longer declared");
+            });
+        }
+        finally
+        {
+            Exec(drop);
+        }
+    }
+
     // A typo must never read as a clean check of the whole template.
     [Test]
     public void ATableScopeNamingNoTable_IsRefused_NamingTheEntry()

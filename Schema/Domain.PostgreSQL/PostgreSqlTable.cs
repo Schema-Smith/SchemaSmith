@@ -24,6 +24,7 @@ namespace Schema.Domain.PostgreSQL
             {
                 var scriptTokens = tableTokens.Concat(GetCustomTokens(column.Extensions)).ToList();
                 column.GenerationExpression = TableTokenReplace(column.GenerationExpression, scriptTokens);
+                column.CheckExpression = TableTokenReplace(column.CheckExpression, scriptTokens);
             }
             foreach (var index in Indexes.OfType<PostgreSqlIndex>())
             {

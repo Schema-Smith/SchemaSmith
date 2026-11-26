@@ -26,6 +26,13 @@ namespace Schema.Domain.MySQL
             {
                 var scriptTokens = tableTokens.Concat(GetCustomTokens(column.Extensions)).ToList();
                 column.GenerationExpression = TableTokenReplace(column.GenerationExpression, scriptTokens);
+                if (column is Schema.Domain.MariaDb.MariaDbColumn mariaDbColumn)
+                    mariaDbColumn.CheckExpression = TableTokenReplace(mariaDbColumn.CheckExpression, scriptTokens);
+            }
+            foreach (var fullTextIndex in FullTextIndexes)
+            {
+                var scriptTokens = tableTokens.Concat(GetCustomTokens(fullTextIndex.Extensions)).ToList();
+                fullTextIndex.ShouldApplyExpression = TableTokenReplace(fullTextIndex.ShouldApplyExpression, scriptTokens);
             }
         }
 

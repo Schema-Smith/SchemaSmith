@@ -684,28 +684,8 @@ namespace Schema.Domain
             UnwrapQuotedPostgreSqlNames();
             MakePrimaryKeyColumnsNotNull();
 
-            MaterializedViews.ForEach(mv =>
-            {
-                var viewTokens = tokens.Concat(Table.GetCustomTokens(mv.Extensions, "MaterializedView.")).ToList();
-                mv.ShouldApplyExpression = Table.TableTokenReplace(mv.ShouldApplyExpression, viewTokens);
-                foreach (var index in mv.Indexes)
-                {
-                    var indexTokens = viewTokens.Concat(Table.GetCustomTokens(index.Extensions)).ToList();
-                    index.ShouldApplyExpression = Table.TableTokenReplace(index.ShouldApplyExpression, indexTokens);
-                    index.FilterExpression = Table.TableTokenReplace(index.FilterExpression, indexTokens);
-                }
-            });
-
-            IndexedViews.ForEach(iv =>
-            {
-                var viewTokens = tokens.Concat(Table.GetCustomTokens(iv.Extensions, "IndexedView.")).ToList();
-                iv.ShouldApplyExpression = Table.TableTokenReplace(iv.ShouldApplyExpression, viewTokens);
-                foreach (var index in iv.Indexes)
-                {
-                    var indexTokens = viewTokens.Concat(Table.GetCustomTokens(index.Extensions)).ToList();
-                    index.ShouldApplyExpression = Table.TableTokenReplace(index.ShouldApplyExpression, indexTokens);
-                }
-            });
+            MaterializedViews.ForEach(mv => ResolveViewTokens(mv, tokens));
+            IndexedViews.ForEach(iv => ResolveViewTokens(iv, tokens));
 
             // The schema tokens are stored RAW, like the template-named {{TableSchema_<Template>}} tokens (#301):
             // every consumer -- the script folders and the identification scripts -- goes through SqlScript.TokenReplace,
@@ -1347,6 +1327,31 @@ namespace Schema.Domain
                 LoadNotices.Add(new LoadNotice("SS-COL-008", $"Template '{Name}' / Table '{table.Name}' / Column '{column.Name}'",
                     $"Column '{column.Name}' of table '{table.Name}' is declared Nullable but is in primary key '{key.Name}', so it is deployed NOT NULL. " +
                     "If the column already exists and holds NULLs, that change fails; remove \"Nullable\": true so the declaration says what deploys."));
+            }
+        }
+
+        // A view's own custom properties are read only with its prefix; an index inside reads them so, and its own bare.
+        internal static void ResolveViewTokens(Domain.PostgreSQL.PostgreSqlMaterializedView mv, List<KeyValuePair<string, string>> tokens)
+        {
+            var viewTokens = tokens.Concat(Table.GetCustomTokens(mv.Extensions, "MaterializedView.")).ToList();
+            mv.ShouldApplyExpression = Table.TableTokenReplace(mv.ShouldApplyExpression, viewTokens);
+            foreach (var index in mv.Indexes)
+            {
+                var indexTokens = viewTokens.Concat(Table.GetCustomTokens(index.Extensions)).ToList();
+                index.ShouldApplyExpression = Table.TableTokenReplace(index.ShouldApplyExpression, indexTokens);
+                index.FilterExpression = Table.TableTokenReplace(index.FilterExpression, indexTokens);
+            }
+        }
+
+        // SQL Server allows no filtered index on a view, so an indexed view's index has only its gate to resolve.
+        internal static void ResolveViewTokens(Domain.SqlServer.SqlServerIndexedView iv, List<KeyValuePair<string, string>> tokens)
+        {
+            var viewTokens = tokens.Concat(Table.GetCustomTokens(iv.Extensions, "IndexedView.")).ToList();
+            iv.ShouldApplyExpression = Table.TableTokenReplace(iv.ShouldApplyExpression, viewTokens);
+            foreach (var index in iv.Indexes)
+            {
+                var indexTokens = viewTokens.Concat(Table.GetCustomTokens(index.Extensions)).ToList();
+                index.ShouldApplyExpression = Table.TableTokenReplace(index.ShouldApplyExpression, indexTokens);
             }
         }
 

@@ -61,17 +61,20 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
                 map["JsonIndexes"] = [Gate];
                 map["Statistics"] = [Gate, "FilterExpression"];
                 map["FullTextIndex"] = [Gate];
+                map["EdgeConstraints"] = [Gate];
                 break;
             case Platform.PostgreSQL:
-                map["Columns"] = [Gate, "Default", "GenerationExpression"];
+                map["Columns"] = [Gate, "Default", "GenerationExpression", "CheckExpression"];
                 map["Indexes"] = [Gate, "FilterExpression"];
                 map["Statistics"] = [Gate];
                 map["ExcludeConstraints"] = [Gate, "FilterExpression"];
                 map["Policies"] = [Gate, "UsingExpression", "WithCheckExpression"];
                 break;
             default:
-                map["Columns"] = [Gate, "Default", "GenerationExpression"];
+                // A MariaDB column also declares a CheckExpression; a MySQL column has none.
+                map["Columns"] = platform == Platform.MariaDb ? [Gate, "Default", "GenerationExpression", "CheckExpression"] : [Gate, "Default", "GenerationExpression"];
                 map["Indexes"] = [Gate];
+                map["FullTextIndexes"] = [Gate];
                 break;
         }
         return map;
