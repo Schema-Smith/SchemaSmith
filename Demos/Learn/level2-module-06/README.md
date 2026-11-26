@@ -12,8 +12,10 @@ check constraint). They're consumed two ways:
 - **As tokens** in that component's expression fields — `{{PropName}}` from the component's own
   `Extensions`, `{{Table.PropName}}` from the parent table — usable on every engine in
   `ShouldApplyExpression`, a column's `Default` and a check constraint's `Expression`, and in the
-  engine-specific fields: `FilterExpression` (SQL Server, PostgreSQL), a SQL Server column's
-  `CheckExpression` and `ComputedExpression`, and `GenerationExpression` (PostgreSQL, MySQL, MariaDB).
+  engine-specific fields: `FilterExpression` (SQL Server, PostgreSQL), a column's `CheckExpression`
+  (SQL Server, PostgreSQL, MariaDB), a SQL Server column's `ComputedExpression`, `GenerationExpression`
+  (PostgreSQL, MySQL, MariaDB), and the `ShouldApplyExpression` of a SQL Server edge constraint or a
+  MySQL/MariaDB full-text index.
   An indexed view's properties resolve as `{{IndexedView.PropName}}` and a materialized view's as
   `{{MaterializedView.PropName}}`.
 - **Via `{{TableSchema}}`** (Module 4) — the system token serializes the entire model *including*
