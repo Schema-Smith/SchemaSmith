@@ -64,6 +64,7 @@
       "Target:SecondaryServers",
       "Target:Server",
       "Target:SkipUnchangedObjects",
+      "Target:Tables",
       "Target:Templates",
       "Target:TemplateTargets",
       "Target:UnsupportedFeaturePolicy",
@@ -211,6 +212,7 @@
     "Target:Databases",
     "Target:Schemas",
     "Target:SecondaryServers",
+    "Target:Tables",
     "Target:Templates"
   ]
 }

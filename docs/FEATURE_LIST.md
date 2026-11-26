@@ -326,6 +326,7 @@ Read-only runs that answer a question before, or instead of, a deploy. Reference
 | `--PreviewTargets` | ✓ | ✓ | ✓ | ✓ | Lists the databases and schemas each template would deploy to |
 | `--WhatIf` | ✓ | ✓ | ✓ | ✓ | Reports what a deploy would change and changes nothing of yours; `--WhatIfDetail` sets console detail |
 | `--Drift` | ✓ | ✓ | ✓ | ✓ | Reports whether a deploy would change anything; exit code `5` on drift. On MySQL and MariaDB with kindling on it needs `Target:DriftHelperDatabase` |
+| `--Tables` / `Target:Tables` | ✓ | ✓ | ✓ | ✓ | `--Drift` or `--WhatIf` checks only the named tables; the summary records the scope (`run.tableScope`) |
 | `--DriftFailOn:<list>` | ✓ | ✓ | ✓ | ✓ | With `--Drift`, narrows which actions and object types count as drift |
 | Drift grouped by plan | ✓ | ✓ | ✓ | ✓ | Targets that need the same change are reported once |
 

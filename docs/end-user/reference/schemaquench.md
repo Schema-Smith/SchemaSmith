@@ -24,6 +24,7 @@ SchemaQuench --LogPath:path/to/logs
 SchemaQuench --TestConnection     # validate connections + MinimumVersion, then exit
 SchemaQuench --PreviewTargets     # validate connections + MinimumVersion + show target report, then exit
 SchemaQuench --WhatIf             # dry run: log the SQL a deployment would run, change none of your objects
+SchemaQuench --Drift --Tables:dbo.Orders,dbo.OrderLines   # does each target still match, for these tables only
 
 # The JSON Schema of this version's deployment summary (Summary.json); needs no settings file
 SchemaQuench --WriteSummarySchema:deployment-summary.schema.json
@@ -65,6 +66,7 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 | `Target:Templates` | string array | `[]` | Run only these templates. Empty array means no filter -- all templates run. See [Target](#target). |
 | `Target:Databases` | string array | `[]` | Run only against these databases. Empty array means no filter -- all discovered databases run. See [Target](#target). |
 | `Target:Schemas` | string array | `[]` | **SQL Server and PostgreSQL**, where schema templates apply. Run only against these schema names. Empty array means no filter -- all discovered schemas run. Applies only to schema-template iterations. See [Target](#target). |
+| `Target:Tables` | string array | `[]` | **`--Drift` and `--WhatIf` only.** Check only these tables, named as the package declares them: `Name` or `Schema.Name`, bare or in the engine's quotes. Empty array means every table. A deploy that carries it is refused. Also `--Tables:<list>` on the command line. See [Checking some tables](#checking-some-tables). |
 | `Target:TemplateTargets` | object | `{}` | Per-template target override, keyed by template name: supplies that template's databases (and schemas) for this environment in place of its `DatabaseIdentificationScript` / `SchemaIdentificationScript`. See [TemplateTargets](#templatetargets). |
 
 ### Behavior Settings
@@ -157,6 +159,7 @@ Every setting SchemaQuench reads. Apart from `Server`, `ConnectionProperties` an
     "Templates": [],
     "Databases": [],
     "Schemas": [],
+    "Tables": [],
     "TemplateTargets": {},
     "SkipUnchangedObjects": true,
     "UnsupportedFeaturePolicy": "warn",
@@ -632,6 +635,38 @@ A table the package dropped, under `DropTablesRemovedFromProduct: false`, is not
 when its action and its type are both listed; each side defaults to all, except `migrations`, which counts only when
 named. The default is `create,modify,drop,modules`. `--DriftFailOn:drop` gates on removals only;
 `--DriftFailOn:migrations` fails a target whose release is not deployed yet. An unknown word stops the run, exit `2`.
+
+### Checking some tables
+
+A whole-template check reads every table and runs every script's comparison. When the question is about a few tables,
+name them, and `--Drift` or `--WhatIf` checks those and nothing else:
+
+```bash
+SchemaQuench --Drift --Tables:dbo.Orders,dbo.OrderLines
+```
+
+The same list goes in the settings as `"Tables": ["dbo.Orders", "dbo.OrderLines"]` in the `Target` section, or
+`SmithySettings_Target__Tables__0`; the command line replaces the setting.
+
+- **Naming a table.** As the package declares it: `Name`, or `Schema.Name` (`{{SchemaName}}.Name` for a schema
+  template's table, never a tenant's schema; narrow the tenants with [`Target:Schemas`](#target), which applies
+  alongside). A name alone matches that table in every schema and template. Write a name that holds a dot, comma or
+  space in the engine's own quotes: `[odd.name]` on SQL Server, `"odd.name"` on PostgreSQL, `` `odd.name` `` on MySQL
+  and MariaDB, whose tables have no schema to name. A comma inside quotes does not split the command-line list. An
+  exact spelling wins; with none, case is ignored.
+- **What is checked.** The named tables: their columns, indexes, constraints, keys and table features (CDC, change
+  tracking, temporal). Nothing else runs: no Setup, Before, After or object script, no run-once migration, data
+  delivery, server or database setting, view, sequence or type, and no other table. The tables left out are neither
+  reported nor counted, and are never read as dropped from the package.
+- **Something a named table depends on.** A table whose column is of a type a script makes, or that sits in a
+  partition scheme or filegroup, is compared as declared against what the target holds. Whether that type or scheme
+  matches the package is not checked: run without `--Tables` for that.
+- **Reading the result.** The exit codes are those above, counted over the named tables. The
+  [deployment summary](deployment-summary-report.md#run)'s `run.tableScope` lists the tables checked, and `Summary.md`
+  and the console say `Scoped to N table(s)`, so a scoped run is never read as the whole template matching. A template
+  with no table in the list is not run.
+- **Refused, exit `2`, before any target is read:** an entry that names no table in the templates in scope, which the
+  message names, and a deploy carrying the setting. A deploy always applies the whole template.
 
 ### How it reads the targets
 

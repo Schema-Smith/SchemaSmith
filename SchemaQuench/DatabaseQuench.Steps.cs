@@ -321,11 +321,24 @@ public partial class DatabaseQuench
         "SetupScripts", CheckpointNames.TableDataDelivery, "TableDataScripts", CheckpointNames.VersionStamp,
     };
 
+    /// <summary>
+    /// The only steps a preview limited to some tables runs: reading the target, and the table passes over the tables in
+    /// scope. Named here rather than excluded, so a step added later stays out of a scoped preview until someone decides
+    /// it says something about a table.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> TableScopeSteps = new HashSet<string>
+    {
+        "KindleForge", "DeploymentRecord", "DriftCopyState", "VerifyForge", CheckpointNames.ValidateBaseline, "ResolveQueryTokens",
+        "MissingTablesAndColumns", "StageDeclaredModules", CheckpointNames.ModifiedTables, "RequeueDroppedModules",
+        "RebuildChangedVectorIndexes", CheckpointNames.IndexesAndConstraints, CheckpointNames.TableFeatures, "RecordExpressionMap",
+        CheckpointNames.ForeignKeys,
+    };
+
     private void RunQuenchSteps(QuenchLanes lanes)
     {
         foreach (var step in QuenchSteps(lanes))
         {
-            if (!step.Applies() || (IsDrift && DriftExcludedSteps.Contains(step.Name))) continue;
+            if (!step.Applies() || (IsDrift && DriftExcludedSteps.Contains(step.Name)) || (_tableScoped && !TableScopeSteps.Contains(step.Name))) continue;
             _currentStep = step.Name;
             var sw = Stopwatch.StartNew();
             if (IsWhatIf)

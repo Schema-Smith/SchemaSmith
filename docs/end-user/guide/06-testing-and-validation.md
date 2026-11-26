@@ -132,6 +132,8 @@ The deployment summary has the verdict for each target and every change that cou
 
 **Narrowing the gate.** `--DriftFailOn` limits what counts. `--DriftFailOn:drop` fails only on removals; `--DriftFailOn:migrations` also fails a target whose run-once migrations have not run yet, which is a way to ask "is this release deployed everywhere?"
 
+**Asking about a few tables.** `--Tables:dbo.Orders,dbo.OrderLines` checks those tables and nothing else -- no scripts, views, types, data or other tables -- and works the same way with `--WhatIf`. The summary records which tables were checked, so a clean scoped run is never mistaken for the whole template matching. See [Checking some tables](../reference/schemaquench.md#checking-some-tables).
+
 > **MySQL and MariaDB:** these engines commit DDL as it runs, so the check cannot install SchemaSmith's helpers into the target and roll them back. Either run it with `KindleTheForge: false` against targets a deploy has already reached, or name a separate database for the helpers with `Target:DriftHelperDatabase`. Without one of the two, `--Drift` is refused and says so.
 
 `--Drift` cannot be combined with `--WhatIf`: they ask different questions. What counts and what is only reported, how each engine is read without being touched, the rights the check needs and its limits are in [Drift Checks](../reference/schemaquench.md#drift-checks). The pipeline shape is in [CI/CD Integration -- Drift check](07-cicd-integration.md#drift-check).

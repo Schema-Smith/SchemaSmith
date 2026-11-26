@@ -234,6 +234,7 @@ public partial class DatabaseQuench
     private readonly bool _drift;
     private readonly bool _driftInTransaction;
     private DriftTransaction _driftTransaction;
+    private readonly bool _tableScoped;
     private readonly string _driftHelperDatabase;
     // Tier 2: the connection to the helper database, which kindling runs on.
     private IDbConnection _driftHelperConnection;
@@ -447,6 +448,7 @@ public partial class DatabaseQuench
         _suppressKindling = options.SuppressKindling;
         _whatIfOnly = options.WhatIf || options.Drift;
         _drift = options.Drift;
+        _tableScoped = _whatIfOnly && options.TableScoped;
         _driftInTransaction = options.Drift && options.DriftInTransaction;
         _driftHelperDatabase = options.Drift && !string.IsNullOrWhiteSpace(options.DriftHelperDatabase) ? options.DriftHelperDatabase.Trim() : null;
         _runScriptsTwice = options.RunScriptsTwice;

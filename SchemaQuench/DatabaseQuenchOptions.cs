@@ -35,6 +35,8 @@ public sealed record DatabaseQuenchOptions
     public bool DriftInTransaction { get; init; }
     /// <summary>Tier 2 of a drift check (MySQL, MariaDB): the database the helpers are kindled into instead of the target.</summary>
     public string DriftHelperDatabase { get; init; }
+    /// <summary>A preview limited to some tables (Target:Tables): only the table steps run, over the tables in scope.</summary>
+    public bool TableScoped { get; init; }
     public bool SuppressKindling { get; init; }
     public bool ForceReKindle { get; init; }
     public bool RunScriptsTwice { get; init; }

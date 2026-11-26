@@ -33,4 +33,8 @@ public class DriftTests : DriftSharedTests
     protected override string ViewScript(string view, int value) => $"CREATE OR REPLACE VIEW public.{view} AS SELECT {value} AS x";
     protected override string DropView(string view) => $"DROP VIEW IF EXISTS public.{view}";
     protected override string StampTable => "\"SchemaSmith\".\"KindleStamp\"";
+    protected override (string Script1, string Script2, string DataType, string Drop)? ScriptedType => (
+        "DO $$ BEGIN CREATE DOMAIN public.drift_money AS numeric(10, 2); EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE DOMAIN public.drift_money AS numeric(12, 2); EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "public.drift_money", "DROP DOMAIN IF EXISTS public.drift_money CASCADE");
 }

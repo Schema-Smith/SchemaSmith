@@ -91,6 +91,9 @@ public class ProductQuench
     // H1: a drift check -- a preview whose answer is whether the deploy would change anything.
     private readonly bool _drift;
     private readonly DriftFailOn _driftFailOn;
+    private readonly TableScope _tableScope;
+    // By template name: the tables a table scope left out, still declared, so no template's deploy reads them as removed.
+    internal Dictionary<string, List<Table>> TablesLeftOut { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     private readonly DriftCapture _driftCapture = new();
     private readonly int _driftTier = -1;
     internal bool IsDrift => _drift;
@@ -173,6 +176,12 @@ public class ProductQuench
             _driftFailOn = DriftFailOn.Parse(CommandLineParser.ValueOfSwitch("DriftFailOn"));
             _whatIfOnly = true;
         }
+        _tableScope = new TableScope(CommandLineParser.ContainsSwitch("Tables")
+            ? TableScope.SplitList(CommandLineParser.ValueOfSwitch("Tables"), _product.Platform)
+            : ReadFilterArray(SettingsKeys.Target.Tables), _product.Platform);
+        if (_tableScope.IsScoped && !IsWhatIfOnly)
+            throw new RunFailedException("Target:Tables (--Tables) limits a preview to some tables, so it is read only with --Drift or --WhatIf. "
+                                         + "A deploy always applies the whole template; remove the setting to deploy.");
         _runScriptsTwice = _config[SettingsKeys.RunScriptsTwice]?.ToLower() == "true";
         _primaryServer = PrimaryServer(_config);
         _skipKindling = _config[SettingsKeys.KindleTheForge]?.ToLower() == "false";
@@ -1019,11 +1028,17 @@ public class ProductQuench
             // for Target.Templates runs against the loaded template list — typos surface here.
             if (!TryFilterTemplatesByTarget(templates, out var templatesInScope))
                 return;
+            if (!TryApplyTableScope(templatesInScope, out templatesInScope))
+                return;
 
             if (RefuseFoldedTableNameCollisions(templatesInScope)) return;
 
-            QuenchServerSettings();
-            QuenchProductScripts(_product.BeforeFolders, "Before Product", true);
+            // A preview limited to some tables reads nothing but those tables.
+            if (!_tableScope.IsScoped)
+            {
+                QuenchServerSettings();
+                QuenchProductScripts(_product.BeforeFolders, "Before Product", true);
+            }
             MapTemplateDatabases(templates);
 
             var first = true;
@@ -1054,7 +1069,7 @@ public class ProductQuench
                 if (!_drift)
                     _progressLog.Error("Skipped the After Product scripts and the product version stamp: one or more templates failed.");
             }
-            else
+            else if (!_tableScope.IsScoped)
             {
                 QuenchProductScripts(_product.AfterFolders, "After Product", false);
 
@@ -1121,7 +1136,7 @@ public class ProductQuench
                 _whatIf.Snapshot(), _failureRecords.ToArray(), BottleneckThresholdMs(), _changeAudit,
                 protectedModeEnabled: _protectedMode, lockWaits: _contention.Snapshot(), settings: _timeouts,
                 destructivePolicy: _destructive.Policy, drift: DriftReport, driftTier: _drift ? _driftTier : null,
-                identity: BuildRunIdentity());
+                identity: BuildRunIdentity(), tableScope: TableScopeMatched);
             var (jsonPath, mdPath) = ResolveReportPaths(CommandLineParser.ValueOfSwitch("report", null), ConfigHelper.ResolveLogPath(), "SchemaQuench");
             EnsureReportDirectory(jsonPath);
             var file = FileWrapper.GetFromFactory();
@@ -1701,6 +1716,43 @@ public class ProductQuench
     }
 
     /// <summary>
+    /// Limits a preview to the tables <c>Target:Tables</c> names. An entry that names no table stops the run before anything
+    /// connects, as an unknown <c>Target:Templates</c> value does, so a typo never reads as a clean check of the whole template.
+    /// A template left with no table is not run.
+    /// </summary>
+    private bool TryApplyTableScope(List<Template> templates, out List<Template> inScope)
+    {
+        inScope = templates;
+        if (!_tableScope.IsScoped) return true;
+
+        _progressLog.Info($"[Target] Tables:    {WorkUnitFilter.FormatList(_tableScope.Entries)}");
+        var unmatched = _tableScope.Apply(templates, out var leftOut);
+        TablesLeftOut = leftOut;
+        if (unmatched.Count > 0)
+        {
+            var message = $"Target:Tables value(s) that name no table in the template(s) in scope: [{string.Join(",", unmatched)}]. "
+                          + "Name a table as the package declares it, Name or Schema.Name ({{SchemaName}}.Name in a schema template).";
+            _progressLog.Error(message);
+            _errorLog.Error(message);
+            _anyFailure = true;
+            EmitFailureRollup();
+            WriteDeploymentSummary(RunOutcome.Aborted, 2);
+            LogBackup.BackupLogsAndExit("SchemaQuench", 2);
+            return false;
+        }
+
+        inScope = templates.Where(t => t.Tables.Count > 0).ToList();
+        foreach (var skipped in templates.Where(t => t.Tables.Count == 0))
+            _progressLog.Info($"[Target] Template {skipped.Name} has no table in scope; not run.");
+        _progressLog.Info($"[Target] Scoped to {_tableScope.Matched.Count} table(s): {string.Join(", ", _tableScope.Matched)}. "
+                          + "Only these tables are checked; scripts, data, views, types and the other tables are not.");
+        return true;
+    }
+
+    internal IReadOnlyList<string> TableScopeMatched =>
+        !_tableScope.IsScoped ? null : _tableScope.Matched.Count > 0 ? _tableScope.Matched : _tableScope.Entries;
+
+    /// <summary>
     /// Per design §3.6: surfaces template-shape configuration through the startup log so a reader
     /// can confirm at-a-glance how the engine will treat this template. Schema templates echo their
     /// fan-out config (<c>SchemaIdentificationScript</c>, <c>CreateSchemaIfMissing</c>,
@@ -1816,9 +1868,9 @@ public class ProductQuench
         var declared = new List<(string Schema, string Name)>();
         void Add(Template sibling, string iterationSchema, bool skipIterationTables)
         {
-            foreach (var table in sibling.Tables)
+            foreach (var table in sibling.Tables.Concat(TablesLeftOut.GetValueOrDefault(sibling.Name) ?? []))
             {
-                var schema = table switch { SqlServerTable s => s.Schema, PostgreSqlTable p => p.Schema, _ => "" } ?? "";
+                var schema = TableScope.SchemaOf(table);
                 var perSchema = schema.Contains(SchemaDefaultResolver.SchemaNameToken);
                 if (perSchema && (skipIterationTables || string.IsNullOrEmpty(iterationSchema))) continue;
                 declared.Add((schema.Replace(SchemaDefaultResolver.SchemaNameToken, iterationSchema), table.Name));
@@ -1833,6 +1885,9 @@ public class ProductQuench
             _keptForUnmapped.Add(name);
             Add(_templatesByName[name], "", skipIterationTables: true);
         }
+        // A table scope's left-out tables are this template's too: the deploy must neither change nor drop them.
+        foreach (var table in TablesLeftOut.GetValueOrDefault(template.Name) ?? [])
+            declared.Add((TableScope.SchemaOf(table).Replace(SchemaDefaultResolver.SchemaNameToken, unit.SchemaName ?? ""), table.Name));
         return declared.Distinct().ToList();
     }
 
@@ -2453,6 +2508,7 @@ public class ProductQuench
             SuppressKindling = suppressKindling,
             WhatIf = IsWhatIfOnly,
             Drift = _drift,
+            TableScoped = _tableScope.IsScoped,
             DriftInTransaction = _drift && _driftTier == 1,
             DriftHelperDatabase = _drift && _driftTier == 2 ? _config[SettingsKeys.DriftHelperDatabase] : null,
             RunScriptsTwice = _runScriptsTwice,

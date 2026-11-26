@@ -71,7 +71,10 @@ public sealed record RunInfo(
     PackageIdentity Package = null,
     RunSource Source = null,
     CiInfo Ci = null,
-    RunHost Host = null);
+    RunHost Host = null,
+    // 1.4: the tables a preview was limited to (Target:Tables), as the package declares them; null when it checked every table.
+    // A scoped run checks only these tables, so it never says the whole template matches.
+    IReadOnlyList<string> TableScope = null);
 
 public sealed record RunSettings(int CommandTimeoutSeconds, int? LockTimeoutSeconds, int ContentionRetryAttempts);
 

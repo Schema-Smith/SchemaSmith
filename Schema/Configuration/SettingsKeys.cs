@@ -29,6 +29,7 @@ public static class SettingsKeys
         public const string Templates = "Target:Templates";
         public const string Databases = "Target:Databases";
         public const string Schemas = "Target:Schemas";
+        public const string Tables = "Target:Tables";
         public const string TemplateTargets = "Target:TemplateTargets";
     }
 

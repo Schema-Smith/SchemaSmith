@@ -65,6 +65,8 @@ public static class DeploymentSummaryText
         lines.Add($"- Product: {run.Product}");
         lines.Add($"- Platform: {run.Platform}");
         lines.Add($"- Mode: {run.Mode}");
+        if (run.TableScope is { Count: > 0 } scope)
+            lines.Add($"- Scoped to {scope.Count} table(s): {string.Join(", ", scope)} (no other table, script, view, type or data was checked)");
         lines.Add($"- Outcome: {run.Outcome}");
         lines.Add($"- Exit code: {run.ExitCode}");
         lines.Add($"- Duration: {run.DurationMs}ms");

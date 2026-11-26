@@ -1232,6 +1232,18 @@
               "type": "null"
             }
           ]
+        },
+        "tableScope": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         }
       },
       "required": [
@@ -1252,7 +1264,8 @@
         "package",
         "source",
         "ci",
-        "host"
+        "host",
+        "tableScope"
       ],
       "additionalProperties": false
     },

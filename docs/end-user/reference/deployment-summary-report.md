@@ -68,6 +68,7 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
     "resumedFromCheckpoint": false,
 
     "driftTier": null,              // 0, 1 or 2 on a Drift run; null otherwise
+    "tableScope": null,             // a preview limited by Target:Tables: the tables it checked
     "settings": { "commandTimeoutSeconds": 0, "lockTimeoutSeconds": 10, "contentionRetryAttempts": 20 },
     "id": "5d2c1a0e-7f3b-4a55-9a0c-1c2f6f0e8b11",   // this run; the progress log's "Run <id>" line too
     "label": "2026.11.3",           // RunLabel, when the pipeline supplies one
@@ -215,6 +216,7 @@ Pick the file by the summary's `schemaVersion`.
 | `exitCode` | The process exit code the run returned. |
 | `resumedFromCheckpoint` | `true` when the run resumed a prior interrupted deployment. |
 | `driftTier` | On a `Drift` run, how it read the targets: `0` against the helpers already there, `1` in a rolled-back transaction, `2` through a helper database. `null` otherwise. Schema version 1.3 added it. |
+| `tableScope` | On a `WhatIf` or `Drift` run limited by [`Target:Tables`](schemaquench.md#checking-some-tables), the tables it checked, as `Schema.Name` the way the package declares them (`{{SchemaName}}.Name` for a schema template's table). Such a run checks those tables only, and no script, view, type, data or other table, so a clean result says nothing about the rest of the template. `null` on a run that checked every table. `Summary.md` says `Scoped to N table(s)`. |
 | `settings` | The limits the run used: `commandTimeoutSeconds` (`0` = none), `lockTimeoutSeconds` (`null` = the engine's own wait) and `contentionRetryAttempts`. See [Timeouts and contention](configuration.md#timeouts-and-contention). Schema version 1.3 added it. |
 | `id` | A new id for every run. The progress log says `Run <id>` just after `Begin Quench`, every checkpoint the run saves carries it, and so does each row the run writes in a target's [deployment record](schemaquench.md#deployment-record). Schema version 1.4 added it, with the rest of the run identity below. |
 | `label` | Free text the pipeline supplied as `RunLabel`: a release number, a ticket. `null` when none was. |

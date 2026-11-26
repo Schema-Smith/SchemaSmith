@@ -43,7 +43,8 @@ public static class DeploymentSummaryAssembler
         string destructivePolicy = null,
         DriftReport drift = null,
         int? driftTier = null,
-        RunIdentity identity = null)
+        RunIdentity identity = null,
+        IReadOnlyList<string> tableScope = null)
     {
         var run = new RunInfo(
             Product: product,
@@ -63,7 +64,8 @@ public static class DeploymentSummaryAssembler
             Package: identity?.Package,
             Source: identity?.Source,
             Ci: identity?.Ci,
-            Host: identity?.Host);
+            Host: identity?.Host,
+            TableScope: tableScope is { Count: > 0 } ? tableScope : null);
 
         var mappedTargets = targets
             .Select(tr => new TargetSummary(

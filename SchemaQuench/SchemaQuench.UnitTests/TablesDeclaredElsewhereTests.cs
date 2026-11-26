@@ -101,6 +101,32 @@ public class TablesDeclaredElsewhereTests
         });
     }
 
+    // Target:Tables: a table the scope left out is still declared, its own template's and a sibling's alike, so no deploy in
+    // the scoped preview reads it as removed from the package.
+    [Test]
+    public void TablesATableScopeLeftOut_AreListedForTheirOwnTemplate_AndForASibling()
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[dbo]", "[p_a]"), ("[dbo]", "[p_c]"));
+            var tenant = Template("Tenant", ("{{SchemaName}}", "[orders]"), ("{{SchemaName}}", "[lines]"));
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Units["Tenant"] = [Unit("Tenant", "D", "[acme]")];
+            probe.MapTemplateDatabases([main, tenant]);
+            var unmatched = new TableScope(["p_a", "orders"], Platform.SqlServer).Apply([main, tenant], out var leftOut);
+            probe.TablesLeftOut = leftOut;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(unmatched, Is.Empty);
+                Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")),
+                    Is.EquivalentTo(new[] { ("[dbo]", "[p_c]"), ("[acme]", "[orders]"), ("[acme]", "[lines]") }));
+                Assert.That(probe.TablesDeclaredElsewhere(tenant, Unit("Tenant", "D", "[acme]")),
+                    Is.EquivalentTo(new[] { ("[dbo]", "[p_a]"), ("[dbo]", "[p_c]"), ("[acme]", "[lines]") }));
+            });
+        });
+    }
+
     [Test]
     public void ATemplateWhoseDatabasesCannotBeListed_HasItsTablesKeptEverywhere_ExceptPerSchemaOnes()
     {
