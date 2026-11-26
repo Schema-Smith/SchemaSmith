@@ -71,7 +71,16 @@ public static class SchemaGenerator
         {
             // Preserve the authored fragment at this level (only where the current model still has the slot).
             if (genProps["Extensions"] != null && exProps["Extensions"] is { } exExtensions)
+            {
                 genProps["Extensions"] = exExtensions.DeepClone();
+                // A fragment that requires keys requires the bag that holds them: JSON Schema reads properties.Extensions only
+                // when an object has Extensions, so without this an object with none passed every required key.
+                if (exExtensions is JObject { } fragment && fragment["required"] is JArray { Count: > 0 })
+                {
+                    if (genObj["required"] is not JArray required) genObj["required"] = required = new JArray();
+                    if (!required.Any(r => (string)r == "Extensions")) required.Add("Extensions");
+                }
+            }
 
             // Recurse into every sibling property the two trees share.
             foreach (var genProp in genProps.Properties())

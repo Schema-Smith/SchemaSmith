@@ -267,6 +267,12 @@ public sealed class JsonSchemaCheck : ISchemaCheck
         }
     }
 
+    // The keys an authored Extensions fragment requires, read from the object schema that reported Extensions missing.
+    private static string[] KeysRequiredInExtensions(ValidationError error) =>
+        error.Schema?.ActualSchema?.Properties is { } properties && properties.TryGetValue("Extensions", out var extensions)
+            ? extensions.ActualSchema.RequiredProperties.ToArray()
+            : null;
+
     private static string[] RequiredUnless(ValidationError error) =>
         error.Schema?.ExtensionData != null && error.Schema.ExtensionData.TryGetValue(RequiredUnlessMarker, out var names)
             ? (names as IEnumerable<object>)?.Select(n => n?.ToString()).ToArray()
@@ -276,6 +282,9 @@ public sealed class JsonSchemaCheck : ISchemaCheck
     {
         if (RequiredUnless(error) is [var property, var unless])
             return $"missing required property '{property}' at {error.Path} (required unless {unless} is true)";
+
+        if (error.Kind == ValidationErrorKind.PropertyRequired && error.Property == "Extensions" && KeysRequiredInExtensions(error) is { Length: > 0 } keys)
+            return $"missing required property 'Extensions' at {error.Path}: the package's schema requires {string.Join(", ", keys)} in it";
 
         return error.Kind switch
         {

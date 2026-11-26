@@ -532,8 +532,15 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
             Deploy();
             Assert.That(ColumnBExists(), Is.True, "deployed as declared first");
 
-            WriteFile("Tables", TableFileName(Table), System.Text.RegularExpressions.Regex.Replace(TableJson(Table, "a", "b"),
-                @"(""Name"": ""\[?b\]?"",)", m => m.Value + @" ""ShouldApplyExpression"": ""'{{Table.Tier}}' = 'Hot'"","));
+            var gated = System.Text.RegularExpressions.Regex.Replace(TableJson(Table, "a", "b"),
+                @"(""Name"": ""\[?b\]?"",)", m => m.Value + @" ""ShouldApplyExpression"": ""'{{Table.Tier}}' = 'Hot'"",");
+            // The control: with Tier on the table itself, the same gate is true and the column stays.
+            WriteFile("Tables", TableFileName(Table), System.Text.RegularExpressions.Regex.Replace(gated,
+                @"(""Name"": ""[\[`]?" + Table + @"[\]`]?"",)", m => m.Value + @" ""Extensions"": { ""Tier"": ""Hot"" },"));
+            Deploy();
+            Assert.That(ColumnBExists(), Is.True, "the gate reads its own table's Tier");
+
+            WriteFile("Tables", TableFileName(Table), gated);
             IReadOnlyList<Schema.Validation.Finding> findings;
             lock (Schema.Isolators.FactoryContainer.SharedLockObject)
             {

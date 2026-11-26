@@ -530,6 +530,31 @@ public class SchemaGeneratorTests
         Assert.That(ext["properties"]?[marker], Is.Not.Null);
     }
 
+    // A fragment that requires keys requires the bag that holds them, at the level it was authored, so an editor and
+    // --Validate both refuse an object with no Extensions. A second merge changes nothing, and a fragment without a
+    // required list adds nothing.
+    [Test]
+    public void MergeExtensions_AFragmentRequiringKeys_RequiresExtensionsAtItsLevel_AndIsStable()
+    {
+        var generated = SchemaGenerator.GenerateSchema(typeof(SqlServerTable), FullSsResolver);
+        var existing = (JObject)generated.DeepClone();
+        InjectAtItems(existing, "Columns", Frag("Classification"));
+        ((JObject)existing["properties"]!)["Extensions"] = Frag("OwningTeam");
+        InjectAtItems(existing, "Indexes", new JObject { ["type"] = "object" });
+
+        var merged = SchemaGenerator.MergeExtensionsDefinition(generated, existing);
+        var again = SchemaGenerator.MergeExtensionsDefinition(SchemaGenerator.GenerateSchema(typeof(SqlServerTable), FullSsResolver), (JObject)merged.DeepClone());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(merged["required"]!.Select(r => (string)r), Does.Contain("Extensions"), "table level");
+            Assert.That(merged["properties"]!["Columns"]!["items"]!["required"]!.Select(r => (string)r), Does.Contain("Extensions"), "column level");
+            Assert.That(merged["properties"]!["Indexes"]!["items"]!["required"]?.Select(r => (string)r) ?? [], Does.Not.Contain("Extensions"),
+                "an index fragment that requires nothing does not require the bag");
+            Assert.That(JToken.DeepEquals(again, merged), Is.True, "merging the written file again changes nothing");
+        });
+    }
+
     [Test]
     public void MergeExtensions_PreservesColumnLevelFragment()
     {

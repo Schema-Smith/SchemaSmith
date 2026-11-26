@@ -342,7 +342,7 @@ Drop that into `.json-schemas/tables.<platform>.schema` (e.g. `tables.sqlserver.
 
 **What this enforces at PR time:**
 
-- **Require keys** -- `"required": ["DataClassification"]` fails any table that omits the field.
+- **Require keys** -- `"required": ["DataClassification"]` fails any table that omits the field, including one with no `Extensions` at all: `--WriteSchemasOnly` adds `Extensions` to that object's own `required` list wherever its fragment requires a key, and `--Validate` applies the same rule to a file written before it (reporting that file as stale once).
 - **Constrain values** -- `"enum": [...]` fails any table that uses a classification or team name not in the list.
 - **No database needed** -- the same `GrantBirki/json-yaml-validate` action that checks standard structure now checks your governance rules in the same step.
 

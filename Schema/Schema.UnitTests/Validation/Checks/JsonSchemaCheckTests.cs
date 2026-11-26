@@ -190,6 +190,59 @@ public class JsonSchemaCheckTests
         Assert.That(findings[0].Message, Does.Contain("DataClassification"));
     }
 
+    // A fragment that requires a key requires it of every object of that type, as the docs promise: an object with no
+    // Extensions bag at all used to pass, since JSON Schema reads properties.Extensions only when Extensions is present.
+    private static JObject RequiresKeys(params string[] keys) =>
+        new() { ["type"] = "object", ["required"] = new JArray(keys.Cast<object>().ToArray()) };
+
+    private static JObject LevelOf(JObject schema, string level) => level switch
+    {
+        "table" => schema,
+        "column" => (JObject)schema["properties"]!["Columns"]!["items"]!,
+        _ => (JObject)schema["properties"]!["Indexes"]!["items"]!
+    };
+
+    [TestCase("table", @"{ ""Name"": ""Customer"", ""Columns"": [ { ""Name"": ""Id"", ""DataType"": ""int"", ""Extensions"": { ""Owner"": ""x"" } } ], ""Indexes"": [ { ""Name"": ""IX"", ""IndexColumns"": ""Id"", ""Extensions"": { ""Owner"": ""x"" } } ] }", "#")]
+    [TestCase("column", @"{ ""Name"": ""Customer"", ""Extensions"": { ""Owner"": ""x"" }, ""Columns"": [ { ""Name"": ""Id"", ""DataType"": ""int"" } ], ""Indexes"": [ { ""Name"": ""IX"", ""IndexColumns"": ""Id"", ""Extensions"": { ""Owner"": ""x"" } } ] }", "Columns[0]")]
+    [TestCase("index", @"{ ""Name"": ""Customer"", ""Extensions"": { ""Owner"": ""x"" }, ""Columns"": [ { ""Name"": ""Id"", ""DataType"": ""int"", ""Extensions"": { ""Owner"": ""x"" } } ], ""Indexes"": [ { ""Name"": ""IX"", ""IndexColumns"": ""Id"" } ] }", "Indexes[0]")]
+    public void ARequiredCustomProperty_IsRequiredOfAnObjectWithNoExtensions_AtEveryLevel(string level, string tableJson, string path)
+    {
+        var authored = FreshTablesSchema();
+        foreach (var l in new[] { "table", "column", "index" })
+            ((JObject)LevelOf(authored, l)["properties"]!)["Extensions"] = RequiresKeys("Owner");
+        // As --WriteSchemasOnly writes it: the merge carries the fragments forward.
+        CommitTablesSchema(SchemaGenerator.MergeExtensionsDefinition(FreshTablesSchema(), authored));
+        var tableFile = TableFilePath();
+        JsonFiles(tableFile);
+        FileContent(tableFile, tableJson);
+
+        var findings = new JsonSchemaCheck().Run(Context()).ToList();
+
+        Assert.That(findings, Has.Exactly(1).Items, string.Join("\n", findings.Select(f => $"{f.Code} {f.Message}")));
+        Assert.That(findings[0].Code, Is.EqualTo("SS-JSON-001"));
+        Assert.That(findings[0].Message, Does.Contain("missing required property 'Extensions'").And.Contain("requires Owner in it").And.Contain(path));
+    }
+
+    // A schema file written before the rule reads as stale once, and the rule is still enforced against it.
+    [Test]
+    public void ACommittedFragmentWrittenBeforeTheRule_ReadsAsStale_AndIsStillEnforced()
+    {
+        var old = FreshTablesSchema();
+        ColumnItemsProperties(old)["Extensions"] = RequiresKeys("DataClassification");
+        CommitTablesSchema(old);
+        var tableFile = TableFilePath();
+        JsonFiles(tableFile);
+        FileContent(tableFile, @"{ ""Name"": ""Customer"", ""Columns"": [ { ""Name"": ""Id"", ""DataType"": ""int"" } ] }");
+
+        var findings = new JsonSchemaCheck().Run(Context()).ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(findings.Select(f => f.Code), Does.Contain("SS-STALE-001"));
+            Assert.That(findings.Where(f => f.Code == "SS-JSON-001").Select(f => f.Message), Has.Some.Contains("requires DataClassification"));
+        });
+    }
+
     [Test]
     public void ValidFileAgainstFreshSchema_NoFindings()
     {

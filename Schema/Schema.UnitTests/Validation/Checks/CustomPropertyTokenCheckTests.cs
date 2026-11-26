@@ -124,8 +124,8 @@ public class CustomPropertyTokenCheckTests
             Assert.That(findings, Has.Count.EqualTo(2), string.Join("\n", findings.Select(f => f.Message)));
             Assert.That(findings.Select(f => f.Severity), Is.All.EqualTo(Severity.Warning));
             Assert.That(findings[0].Message, Does.Contain("cold Columns[0] 'b'").And.Contain("{{Table.Tier}}").And.Contain("Columns[0] 'b'.ShouldApplyExpression")
-                .And.Contain($"declared in {hot}").And.Contain("a gate reads as false"));
-            Assert.That(findings[1].Message, Does.Contain("{{Tier}}").And.Contain("FilterExpression"));
+                .And.Contain($"is given in {hot}").And.Contain("the gate reads as false"));
+            Assert.That(findings[1].Message, Does.Contain("{{Tier}}").And.Contain("FilterExpression").And.Contain("reaches the server"));
         });
     }
 
@@ -196,6 +196,82 @@ public class CustomPropertyTokenCheckTests
     {
         var name = new string('a', 95);
         Write(Path.Join(Tables, "t.json"), $$"""{ "Name": "t", "Extensions": { "{{name}}": "x" } }""");
-        Assert.That(Code(Run(), "SS-TOK-008").Single().Message, Does.Contain("{{Table." + name + "}}"));
+        Assert.That(Code(Run(), "SS-TOK-008").Single().Message, Does.Contain("{{Table." + name + "}}").And.Contain("own gate can still read it bare"));
+    }
+
+    // ---- From the cold review: what SS-TOK-001 counts as defined, SS-TOK-006 must see too ----
+
+    [Test]
+    public void ANameAComponentOfAnotherTableDeclares_IsReported()
+    {
+        Write(Path.Join(Tables, "a.json"), """{ "Name": "a", "Columns": [ { "Name": "x", "Extensions": { "Tier": "Hot" } } ] }""");
+        Write(Path.Join(Tables, "b.json"), """{ "Name": "b", "Columns": [ { "Name": "y", "ShouldApplyExpression": "'{{Table.Tier}}' = 'Hot'" } ] }""");
+        Assert.That(Code(Run(), "SS-TOK-006").Single().Message, Does.Contain("b Columns[0] 'y'").And.Contain("{{Table.Tier}}"));
+    }
+
+    [Test]
+    public void AViewPrefixedNameOnlyATableDeclares_IsReported()
+    {
+        Write(Path.Join(Tables, "t.json"), """{ "Name": "t", "Extensions": { "Tier": "Hot" } }""");
+        Write(Path.Join(PackagePath, "Templates", "Main", "Indexed Views", "v.json"),
+            """{ "Name": "v", "ShouldApplyExpression": "'{{IndexedView.Tier}}' = 'Hot'" }""");
+        Assert.That(Code(Run(), "SS-TOK-006").Single().Message, Does.Contain("{{IndexedView.Tier}}"));
+    }
+
+    [Test]
+    public void AScriptTokenOnlyAnotherTemplateDeclares_IsReported()
+    {
+        var other = Path.Join(PackagePath, "Templates", "Other", "Template.json");
+        Write(other, """{ "Name": "Other", "ScriptTokens": { "Env": "prod" } }""");
+        Write(Path.Join(Tables, "t.json"), """{ "Name": "t", "ShouldApplyExpression": "'{{Env}}' = 'prod'" }""");
+        Assert.That(Code(Run(), "SS-TOK-006").Single().Message, Does.Contain("{{Env}}").And.Contain($"is given in {other}"));
+    }
+
+    // Query tokens are set aside before tables resolve: a custom property of the same name is the only entry, and a table
+    // expression cannot read a query token at all.
+    [Test]
+    public void AQueryToken_NeitherWinsOverACustomProperty_NorResolvesInATable()
+    {
+        Write(Path.Join(PackagePath, "Product.json"), """{ "Name": "P", "ScriptTokens": { "Region": "<*Query*>SELECT 'eu'" } }""");
+        Write(Path.Join(Tables, "a.json"), """{ "Name": "a", "Extensions": { "Region": "eu" } }""");
+        Write(Path.Join(Tables, "b.json"), """{ "Name": "b", "ShouldApplyExpression": "'{{Region}}' = 'eu'" }""");
+        var findings = Run();
+        Assert.Multiple(() =>
+        {
+            Assert.That(Code(findings, "SS-TOK-007"), Is.Empty);
+            Assert.That(Code(findings, "SS-TOK-006").Single().Message, Does.Contain("b: '{{Region}}'"));
+        });
+    }
+
+    [Test]
+    public void APropertyOfThisFileReadAtTheWrongLevel_IsReported_SayingSo()
+    {
+        Write(Path.Join(Tables, "t.json"), """{ "Name": "t", "Extensions": { "Tier": "Hot" }, "Columns": [ { "Name": "c", "ShouldApplyExpression": "'{{Tier}}' = 'Hot'" } ] }""");
+        Assert.That(Code(Run(), "SS-TOK-006").Single().Message, Does.Contain("at another level").And.Contain("Correct the prefix"));
+    }
+
+    [Test]
+    public void FieldsTheDeployDoesNotSubstitute_AreNotRead()
+    {
+        Write(Path.Join(Tables, "t.json"), """{ "Name": "t", "Extensions": { "Tier": "Hot" } }""");
+        Write(Path.Join(PackagePath, "Templates", "Main", "Indexed Views", "v.json"), """
+            { "Name": "v", "Definition": "SELECT '{{Table.Tier}}' AS x", "Indexes": [ { "Name": "ix", "FilterExpression": "{{Table.Tier}} > 0" } ] }
+            """);
+        Assert.That(Code(Run(), "SS-TOK-006"), Is.Empty, "a view's definition and an indexed-view index's filter are not substituted");
+    }
+
+    [Test]
+    public void ATableFieldTheDeployDoesNotSubstitute_IsNotRead()
+    {
+        Write(Path.Join(Tables, "hot.json"), """{ "Name": "hot", "Extensions": { "Tier": "Hot" } }""");
+        Write(Path.Join(Tables, "cold.json"), """{ "Name": "cold", "Description": "{{Tier}}", "Columns": [ { "Name": "b", "Description": "{{Table.Tier}}" } ] }""");
+        Assert.That(Code(Run(), "SS-TOK-006"), Is.Empty, "a description is never substituted, so it says nothing about resolution");
+    }
+
+    [Test]
+    public void AMalformedName_DoesNotStopTheCheck()
+    {
+        Write(Path.Join(Tables, "t.json"), """{ "Name": { "oops": 1 }, "Extensions": { "Tier": "Hot", "tier": "Cold" } }""");
+        Assert.That(Code(Run(), "SS-TOK-007").Single().Message, Does.StartWith("t:"));
     }
 }

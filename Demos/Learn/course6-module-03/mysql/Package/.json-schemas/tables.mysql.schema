@@ -95,7 +95,8 @@
         "additionalProperties": false,
         "required": [
           "Name",
-          "DataType"
+          "DataType",
+          "Extensions"
         ]
       }
     },
@@ -593,6 +594,7 @@
   },
   "additionalProperties": false,
   "required": [
-    "Name"
+    "Name",
+    "Extensions"
   ]
 }

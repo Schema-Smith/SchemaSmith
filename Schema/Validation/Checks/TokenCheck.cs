@@ -74,7 +74,7 @@ public sealed class TokenCheck : ISchemaCheck
     // child column/check/fk/index scripts), "MaterializedView.", or "IndexedView." depending on
     // which object owns the block — a raw-text scan can't always tell which, so every prefix is
     // accepted for every Extensions-derived name (safety valve).
-    private static readonly string[] ExtensionsPrefixes = { "", "Table.", "MaterializedView.", "IndexedView." };
+    internal static readonly string[] ExtensionsPrefixes = { "", "Table.", "MaterializedView.", "IndexedView." };
 
     // A well-formed "{{...}}" whose contents aren't a valid token identifier isn't a token
     // reference at all — e.g. Postgres's 2-D text-array literal syntax
@@ -300,7 +300,7 @@ public sealed class TokenCheck : ISchemaCheck
     // (table-level, column-level, index-level, etc.) and collects the leaf names it would produce
     // as tokens — mirrors Table.GetCustomTokens/ProcessJObject's own recursive dotted-name
     // construction, but only needs the resulting KEY names, not resolved values.
-    private static IEnumerable<string> FindExtensionsTokenNames(JToken node)
+    internal static IEnumerable<string> FindExtensionsTokenNames(JToken node)
     {
         switch (node)
         {
