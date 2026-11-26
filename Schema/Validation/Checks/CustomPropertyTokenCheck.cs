@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
+using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
 
@@ -36,13 +37,45 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
         "SchemaName", "ServerMajorVersion", "CompatibilityLevel"
     };
 
-    // The fields the deploy substitutes custom-property tokens into (custom-properties.md, "Where tokens are substituted").
-    // An indexed view and its indexes substitute only their gates.
-    private static readonly HashSet<string> ExpressionFields = new(StringComparer.OrdinalIgnoreCase)
+    private const string Gate = "ShouldApplyExpression";
+    private const string RootKey = "";
+
+    // Where the deploy substitutes custom-property tokens, by component (the root's own key is ""), exactly as the
+    // TableTokenReplace calls in Table, SqlServerTable, PostgreSqlTable, MySqlTable and Template.Load do. A component or
+    // field not listed is never substituted, so it is not read.
+    private static Dictionary<string, string[]> SubstitutedFields(Platform platform, string prefix)
     {
-        "ShouldApplyExpression", "Default", "Expression", "CheckExpression", "ComputedExpression", "GenerationExpression",
-        "FilterExpression", "UsingExpression", "WithCheckExpression"
-    };
+        var map = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase) { [RootKey] = [Gate] };
+        if (prefix == "IndexedView.") { map["Indexes"] = [Gate]; return map; }
+        if (prefix == "MaterializedView.") { map["Indexes"] = [Gate, "FilterExpression"]; return map; }
+
+        map["CheckConstraints"] = [Gate, "Expression"];
+        map["ForeignKeys"] = [Gate];
+        switch (platform.GetBasePlatform())
+        {
+            case Platform.SqlServer:
+                map["Columns"] = [Gate, "Default", "CheckExpression", "ComputedExpression"];
+                map["Indexes"] = [Gate, "FilterExpression"];
+                map["XmlIndexes"] = [Gate];
+                map["SpatialIndexes"] = [Gate];
+                map["JsonIndexes"] = [Gate];
+                map["Statistics"] = [Gate, "FilterExpression"];
+                map["FullTextIndex"] = [Gate];
+                break;
+            case Platform.PostgreSQL:
+                map["Columns"] = [Gate, "Default", "GenerationExpression"];
+                map["Indexes"] = [Gate, "FilterExpression"];
+                map["Statistics"] = [Gate];
+                map["ExcludeConstraints"] = [Gate, "FilterExpression"];
+                map["Policies"] = [Gate, "UsingExpression", "WithCheckExpression"];
+                break;
+            default:
+                map["Columns"] = [Gate, "Default", "GenerationExpression"];
+                map["Indexes"] = [Gate];
+                break;
+        }
+        return map;
+    }
 
     private sealed record Entry(string Name, string Source);
 
@@ -77,12 +110,13 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
             if (objectPrefix != null) objectFiles.Add((path, root, objectPrefix));
         }
 
-        var scriptTokenCache = new Dictionary<string, List<Entry>>(StringComparer.OrdinalIgnoreCase);
+        var scriptTokenCache = new Dictionary<string, (List<Entry> InScope, HashSet<string> Query)>(StringComparer.OrdinalIgnoreCase);
+        var platform = ctx.Product?.Platform ?? ctx.Platform;
         var findings = new List<Finding>();
         foreach (var (path, root, prefix) in objectFiles)
         {
-            var scriptTokens = ScriptTokens(ctx.PackagePath, path, file, scriptTokenCache);
-            var gatesOnly = prefix == "IndexedView.";
+            var (scriptTokens, queryTokens) = ScriptTokens(ctx.PackagePath, path, file, scriptTokenCache);
+            var fields = SubstitutedFields(platform, prefix);
             var objectName = Get(root, "Name") is JValue { Value: string name } ? name : Path.GetFileNameWithoutExtension(path);
             var rootNames = Paths(Get(root, "Extensions")).ToList();
 
@@ -100,10 +134,10 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
                 .Concat(rootNames.Select(n => new Entry(prefix == "Table." ? n.Token : prefix + n.Token, $"{objectName} Extensions '{n.Display}'")))
                 .ToList();
             findings.AddRange(Collisions(path, objectName, rootScope, 0));
-            findings.AddRange(Unresolved(path, objectName, "", root, rootScope, definedSomewhere, gatesOnly));
+            findings.AddRange(Unresolved(path, objectName, "", root, fields[RootKey], rootScope, definedSomewhere, queryTokens));
 
             var inherited = rootNames.Select(n => new Entry(prefix + n.Token, $"{objectName} Extensions '{n.Display}'")).ToList();
-            foreach (var (location, component) in Components(root))
+            foreach (var (key, location, component) in Components(root, fields))
             {
                 var ownNames = Paths(Get(component, "Extensions")).ToList();
                 var componentName = $"{objectName} {location}";
@@ -113,7 +147,7 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
                     .Concat(ownNames.Select(n => new Entry(n.Token, $"{componentName} Extensions '{n.Display}'"))).ToList();
                 // The script tokens and the object's own names were compared once, above.
                 findings.AddRange(Collisions(path, componentName, scope, scriptTokens.Count + inherited.Count));
-                findings.AddRange(Unresolved(path, componentName, location, component, scope, definedSomewhere, gatesOnly));
+                findings.AddRange(Unresolved(path, componentName, location, component, fields[key], scope, definedSomewhere, queryTokens));
             }
         }
         return findings;
@@ -147,16 +181,15 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
         }
     }
 
-    private static IEnumerable<Finding> Unresolved(string path, string owner, string location, JObject obj, List<Entry> scope,
-        Dictionary<string, string> definedSomewhere, bool gatesOnly)
+    private static IEnumerable<Finding> Unresolved(string path, string owner, string location, JObject obj, string[] fields, List<Entry> scope,
+        Dictionary<string, string> definedSomewhere, HashSet<string> queryTokens)
     {
         var resolves = new HashSet<string>(scope.Select(e => e.Name).Concat(LaterTokens), StringComparer.OrdinalIgnoreCase);
         var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var prop in obj.Properties())
         {
-            if (prop.Value.Type != JTokenType.String || !ExpressionFields.Contains(prop.Name)) continue;
-            var gate = prop.Name.Equals("ShouldApplyExpression", StringComparison.OrdinalIgnoreCase);
-            if (gatesOnly && !gate) continue;
+            if (prop.Value.Type != JTokenType.String || !fields.Contains(prop.Name, StringComparer.OrdinalIgnoreCase)) continue;
+            var gate = prop.Name.Equals(Gate, StringComparison.OrdinalIgnoreCase);
             foreach (var token in TokenHelper.GetTokensFromString((string)prop.Value))
             {
                 if (resolves.Contains(token) || !definedSomewhere.TryGetValue(token, out var where) || !reported.Add(token)) continue;
@@ -164,7 +197,10 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
                 var consequence = gate
                     ? "The deploy leaves the text as written, so the gate reads as false and what it gates is not declared."
                     : "The deploy leaves the text as written, and the expression reaches the server that way.";
-                var advice = string.Equals(where, path, StringComparison.OrdinalIgnoreCase)
+                var advice = queryTokens.Contains(token)
+                    ? $"'{token}' is a query token, and query tokens reach scripts, never a table's or view's expressions. Use a plain " +
+                      "script token or a custom property instead."
+                    : string.Equals(where, path, StringComparison.OrdinalIgnoreCase)
                     ? "It is a property of this file at another level: a table's or view's own property is read with its prefix " +
                       "(Table., IndexedView., MaterializedView.) from a component, and bare only in a table's own gate; a component's own " +
                       "property is read bare, in that component only. Correct the prefix or move the property."
@@ -175,21 +211,18 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
         }
     }
 
-    // Where a component's Extensions are metadata only (custom-properties.md, Supported Objects), they give no tokens.
-    private static readonly HashSet<string> MetadataOnlyArrays = new(StringComparer.OrdinalIgnoreCase) { "FullTextIndexes", "EdgeConstraints" };
-
-    // The objects inside the file whose fields read their own Extensions bare: every object in an array below the root, and
-    // a SQL Server full-text index declared as one object.
-    private static IEnumerable<(string Location, JObject Component)> Components(JObject root)
+    // The components whose fields the deploy substitutes, each reading its own Extensions bare: every object in a listed array
+    // below the root, and a listed object (a SQL Server full-text index declared as one object, or each variant in its array).
+    private static IEnumerable<(string Key, string Location, JObject Component)> Components(JObject root, Dictionary<string, string[]> fields)
     {
-        foreach (var prop in root.Properties())
+        foreach (var prop in root.Properties().Where(p => p.Name.Length > 0 && fields.ContainsKey(p.Name)))
         {
-            if (prop.Value is JArray array && !MetadataOnlyArrays.Contains(prop.Name))
+            if (prop.Value is JArray array)
                 for (var i = 0; i < array.Count; i++)
                     if (array[i] is JObject item)
-                        yield return ($"{prop.Name}[{i}] {Label(item)}".TrimEnd(), item);
-            if (prop.Value is JObject child && prop.Name.Equals("FullTextIndex", StringComparison.OrdinalIgnoreCase))
-                yield return (prop.Name, child);
+                        yield return (prop.Name, $"{prop.Name}[{i}] {Label(item)}".TrimEnd(), item);
+            if (prop.Value is JObject child)
+                yield return (prop.Name, prop.Name, child);
         }
     }
 
@@ -215,14 +248,17 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
         }
     }
 
-    // As Template.Load builds the list a table resolves against: the template's script tokens and the product's (ProductName
-    // among them), query tokens set aside (they reach scripts, never the table payload), then TemplateName.
-    private static List<Entry> ScriptTokens(string packagePath, string objectFile, IFile file, Dictionary<string, List<Entry>> cache)
+    // As Template.Load builds the list a table resolves against: the template's script tokens over the product's (ProductName
+    // among them; a name both give is the template's), then TemplateName. Query tokens are set aside after that merge -- they
+    // reach scripts, never the table payload -- so a template's query token hides the product's plain token of that name too.
+    private static (List<Entry> InScope, HashSet<string> Query) ScriptTokens(string packagePath, string objectFile, IFile file,
+        Dictionary<string, (List<Entry>, HashSet<string>)> cache)
     {
         var folder = Path.GetDirectoryName(objectFile) ?? packagePath;
         if (cache.TryGetValue(folder, out var cached)) return cached;
 
-        var entries = new List<Entry>();
+        var merged = new List<(Entry Entry, bool Query)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string templateFile = null;
         for (var f = folder; f != null && f.Length >= packagePath.Length; f = Path.GetDirectoryName(f))
         {
@@ -232,21 +268,22 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
         void Add(string jsonFile, string label)
         {
             if (jsonFile == null || !file.Exists(jsonFile) || Parse(file, jsonFile) is not { } json || Get(json, "ScriptTokens") is not JObject tokens) return;
-            foreach (var p in tokens.Properties())
+            foreach (var p in tokens.Properties().Where(p => seen.Add(p.Name)))
             {
                 var value = p.Value.Type == JTokenType.String ? (string)p.Value : "";
-                if (value.StartsWith("<*Query*>", StringComparison.OrdinalIgnoreCase) || value.StartsWith("<*QueryFile*>", StringComparison.OrdinalIgnoreCase)) continue;
-                entries.Add(new Entry(p.Name, $"the script token '{p.Name}' in {label}"));
+                var query = value.StartsWith("<*Query*>", StringComparison.OrdinalIgnoreCase) || value.StartsWith("<*QueryFile*>", StringComparison.OrdinalIgnoreCase);
+                merged.Add((new Entry(p.Name, $"the script token '{p.Name}' in {label}"), query));
             }
         }
         Add(templateFile, "Template.json");
         Add(Path.Join(packagePath, "Product.json"), "Product.json");
-        entries.Add(new Entry("ProductName", "the built-in ProductName"));
-        entries.Add(new Entry("TemplateName", "the built-in TemplateName"));
-        // Product.json and Template.json both declaring a name is a script-token question, not a custom property's.
-        var list = entries.GroupBy(e => e.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
-        cache[folder] = list;
-        return list;
+        foreach (var builtIn in new[] { "ProductName", "TemplateName" }.Where(seen.Add))
+            merged.Add((new Entry(builtIn, $"the built-in {builtIn}"), false));
+
+        var result = (merged.Where(m => !m.Query).Select(m => m.Entry).ToList(),
+            merged.Where(m => m.Query).Select(m => m.Entry.Name).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        cache[folder] = result;
+        return result;
     }
 
     private static JObject Parse(IFile file, string path)

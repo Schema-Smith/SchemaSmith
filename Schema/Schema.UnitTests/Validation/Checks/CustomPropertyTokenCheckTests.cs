@@ -46,8 +46,8 @@ public class CustomPropertyTokenCheckTests
         _file.ReadAllText(path).Returns(json);
     }
 
-    private List<Finding> Run() =>
-        new CustomPropertyTokenCheck().Run(new ValidationContext(new Product { Name = "P", Platform = Platform.SqlServer }, new List<Template>(), PackagePath)).ToList();
+    private List<Finding> Run(Platform platform = Platform.SqlServer) =>
+        new CustomPropertyTokenCheck().Run(new ValidationContext(new Product { Name = "P", Platform = platform }, new List<Template>(), PackagePath)).ToList();
 
     private static List<Finding> Code(IEnumerable<Finding> findings, string code) => findings.Where(f => f.Code == code).ToList();
 
@@ -239,8 +239,37 @@ public class CustomPropertyTokenCheckTests
         Assert.Multiple(() =>
         {
             Assert.That(Code(findings, "SS-TOK-007"), Is.Empty);
-            Assert.That(Code(findings, "SS-TOK-006").Single().Message, Does.Contain("b: '{{Region}}'"));
+            Assert.That(Code(findings, "SS-TOK-006").Single().Message, Does.Contain("b: '{{Region}}'").And.Contain("is a query token"));
         });
+    }
+
+    // Template.Load merges the template's script tokens over the product's, then sets the query tokens aside: a template's
+    // query token takes the product's plain token of the same name with it.
+    [Test]
+    public void ATemplatesQueryToken_HidesTheProductsPlainTokenOfThatName()
+    {
+        Write(Path.Join(PackagePath, "Product.json"), """{ "Name": "P", "ScriptTokens": { "Env": "prod" } }""");
+        Write(Path.Join(PackagePath, "Templates", "Main", "Template.json"), """{ "Name": "Main", "ScriptTokens": { "Env": "<*Query*>SELECT 'x'" } }""");
+        Write(Path.Join(Tables, "t.json"), """{ "Name": "t", "ShouldApplyExpression": "'{{Env}}' = 'prod'" }""");
+        Assert.That(Code(Run(), "SS-TOK-006").Single().Message, Does.Contain("{{Env}}").And.Contain("is a query token"));
+    }
+
+    // Only SQL Server substitutes a column's CheckExpression and ComputedExpression; PostgreSQL, MySQL and MariaDB substitute
+    // its GenerationExpression. A field the deploy never fills is not read.
+    [TestCase(Platform.SqlServer, "CheckExpression", 1)]
+    [TestCase(Platform.PostgreSQL, "CheckExpression", 0)]
+    [TestCase(Platform.MariaDb, "CheckExpression", 0)]
+    [TestCase(Platform.PostgreSQL, "GenerationExpression", 1)]
+    [TestCase(Platform.MySQL, "GenerationExpression", 1)]
+    [TestCase(Platform.SqlServer, "GenerationExpression", 0)]
+    [TestCase(Platform.MySQL, "FilterExpression", 0)]
+    public void TheFieldsRead_AreTheOnesThePlatformSubstitutes(Platform platform, string field, int expected)
+    {
+        Write(Path.Join(Tables, "hot.json"), """{ "Name": "hot", "Extensions": { "Limit": "9" } }""");
+        Write(Path.Join(Tables, "cold.json"), $$$"""
+            { "Name": "cold", "Columns": [ { "Name": "b", "{{{field}}}": "b < {{Table.Limit}}" } ], "Indexes": [ { "Name": "ix", "{{{field}}}": "b < {{Table.Limit}}" } ] }
+            """);
+        Assert.That(Code(Run(platform), "SS-TOK-006"), Has.Count.EqualTo(expected), $"{platform} {field}");
     }
 
     [Test]
