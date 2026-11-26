@@ -174,6 +174,8 @@ Custom property tokens are narrower than script tokens. They are substituted whi
 | `FilterExpression` | SQL Server indexes and statistics; PostgreSQL indexes, exclude constraints and materialized-view indexes |
 | `UsingExpression`, `WithCheckExpression` | PostgreSQL policies |
 
+A value is inserted exactly as written, with no quoting added, as script tokens are: a value meant for a string literal (`'{{Table.Owner}}'`) must carry its own doubled quotes, so `O''Brien`, not `O'Brien`, which breaks the statement.
+
 Every gate, and every field named `…Expression` or `Default`, of a table or view is in this table, except the few below, where custom properties are metadata only by design (a test holds the table and view model to this list). Fields that hold SQL under other names take no custom-property tokens either: a view's `Definition`, index and statistics column lists (an expression index's expressions included), exclude-constraint elements, partition bounds, and a data delivery's `MergeFilter` (which takes `{{SchemaName}}` only).
 
 - **`.sql` scripts and the `Product.json` and `Template.json` script properties** -- they belong to no one table. To hand a custom property to a script, read it out of the [`{{TableSchema}}`](script-tokens.md#automatic-tokens) payload, which carries every component's `Extensions` as written.
