@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Microsoft.Extensions.Configuration;
 using NUnit.Framework;
 
 namespace SchemaQuench.IntegrationTests.Shared;
@@ -509,6 +510,55 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
                 Assert.That(scoped.ExitCode, Is.EqualTo(0), scoped.Describe());
                 Assert.That(scoped.Report?.Targets.SelectMany(t => t.Changes).Select(c => Unquoted(c.ObjectName)), Has.None.Contains(Other), scoped.Describe());
                 Assert.That(scoped.Log, Has.Some.Contains("Audit has no table in scope"), "the emptied template is not run");
+            });
+        }
+        finally
+        {
+            Exec(DropTable(Other));
+        }
+    }
+
+    // A gate naming a custom property that only ANOTHER table declares: the token stays as written, the gate reads as
+    // false, and the deploy drops the column it gates. --Validate cannot catch it package-wide (SS-TOK-001 sees the name
+    // declared somewhere); SS-TOK-006 resolves it per object and warns.
+    [Test]
+    public void AGateNamingAPropertyOfAnotherTable_DropsTheColumn_AndValidateWarns()
+    {
+        try
+        {
+            Exec(DropTable(Other));
+            WriteFile("Tables", TableFileName(Other), System.Text.RegularExpressions.Regex.Replace(TableJson(Other, "a"),
+                @"(""Name"": ""[\[`]?" + Other + @"[\]`]?"",)", m => m.Value + @" ""Extensions"": { ""Tier"": ""Hot"" },"));
+            Deploy();
+            Assert.That(ColumnBExists(), Is.True, "deployed as declared first");
+
+            WriteFile("Tables", TableFileName(Table), System.Text.RegularExpressions.Regex.Replace(TableJson(Table, "a", "b"),
+                @"(""Name"": ""\[?b\]?"",)", m => m.Value + @" ""ShouldApplyExpression"": ""'{{Table.Tier}}' = 'Hot'"","));
+            IReadOnlyList<Schema.Validation.Finding> findings;
+            lock (Schema.Isolators.FactoryContainer.SharedLockObject)
+            {
+                var saved = Schema.Isolators.FactoryContainer.Resolve<Microsoft.Extensions.Configuration.IConfigurationRoot>();
+                Schema.Isolators.FactoryContainer.Register<Microsoft.Extensions.Configuration.IConfigurationRoot>(
+                    new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+                        .AddInMemoryCollection(new Dictionary<string, string> { ["SchemaPackagePath"] = PackageDir }!).Build());
+                try
+                {
+                    findings = new Schema.Validation.SchemaPackageValidator(Schema.Validation.PackageLoader.LoadPackage,
+                        Schema.Validation.ValidationCheckRegistry.Default()).Validate(PackageDir).Findings.ToList();
+                }
+                finally
+                {
+                    Schema.Isolators.FactoryContainer.Register(saved);
+                }
+            }
+            Deploy();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(ColumnBExists(), Is.False, "the gate read as false, so the column is no longer declared and is dropped");
+                Assert.That(findings.Where(f => f.Code == "SS-TOK-001"), Is.Empty, "the name is declared somewhere, so the package-wide check passes it");
+                Assert.That(findings.Where(f => f.Code == "SS-TOK-006").Select(f => f.Message),
+                    Has.Some.Contains("{{Table.Tier}}").And.Some.Contains("ShouldApplyExpression"), string.Join("\n", findings.Select(f => $"{f.Code} {f.Message}")));
             });
         }
         finally

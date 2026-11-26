@@ -145,6 +145,7 @@ Here's where custom properties stop being passive metadata and start driving beh
 - **Table-level `Extensions`** are also available in every *child* component's expression fields using the **`Table.` prefix** (`{{Table.Workload}}`).
 - **Component-level `Extensions`** are available in that component's own expression fields using bare names (`{{MaskInNonProd}}`).
 - Within a component's expression, the script tokens, the parent table's `Table.`-prefixed tokens and the component's own bare-name tokens are all available. The prefix keeps table and component names apart, so those two never collide.
+- **A token reads only its own object's properties.** A column's `{{Table.Tier}}` is its own table's `Tier`; another table declaring `Tier` does not give it a value. A token with no value is left as written, so a gate that reads it is false and the object it gates is not declared. To make a property optional, declare it on every object that reads it, with an empty value (`"Tier": ""`). `--Validate` warns about a token only another object gives (`SS-TOK-006`).
 - **First definition wins.** The token list is built in the order *script tokens* (`Product.json` and `Template.json` `ScriptTokens`, plus the automatic `ProductName` and `TemplateName`), then the table's `Table.`-prefixed values, then the component's bare values -- and a name is replaced by the first entry that matches it. So a bare custom property that happens to share a name with a `ScriptTokens` entry resolves to the **script token**, not the custom property; the same holds for a table's own bare names in its own `ShouldApplyExpression`. Pick names that do not shadow your script tokens.
 
 - **Views use their own prefix.** In an indexed view file, the view's `Extensions` are `{{IndexedView.Name}}`; in a materialized view file, `{{MaterializedView.Name}}`. The prefix is required everywhere in the file, including the view's own `ShouldApplyExpression` -- a view has no bare-name form, and `Table.` does not apply to it. An index inside the view reads the view's values through the same prefix and its own `Extensions` by bare name. The order is the same as for a table: script tokens, then the view's prefixed values, then the index's bare values.
@@ -155,6 +156,8 @@ Here's where custom properties stop being passive metadata and start driving beh
 - **Nested objects** flatten with dot notation: `Extensions.Retention.Policy` becomes `{{Retention.Policy}}` at table scope or `{{Table.Retention.Policy}}` from child components.
 - **Arrays** become comma-joined strings: `["Billing", "Compliance"]` becomes `Billing,Compliance`.
 - Token names are matched case-insensitively.
+- **One name, one value.** A flat `"Retention.Policy"` and a nested `"Retention": { "Policy" }` on the same object both become `{{Retention.Policy}}`, as do `Tier` and `tier`; the first in the file wins. `--Validate` warns (`SS-TOK-007`). Keep each name to one spelling.
+- **A name a token can reach.** A reference is the text between `{{` and the next `}}`, on one line and under 100 characters, so a name holding a newline or `}}`, ending with `}`, or that long, cannot be used (`SS-TOK-008`).
 
 ### Where tokens are substituted
 

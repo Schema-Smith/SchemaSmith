@@ -17,6 +17,7 @@ public static class ValidationCheckRegistry
         new DuplicationCheck(),
         new CoherenceCheck(),
         new TokenCheck(),
+        new CustomPropertyTokenCheck(),
         new TableFileNameCheck(),
         new DeprecationCheck(),
         new SequenceScriptCheck(),
