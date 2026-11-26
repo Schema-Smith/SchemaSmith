@@ -250,6 +250,33 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
         }
     }
 
+    // An empty stamp says nothing about which release's helpers are there (a schema-only copy of an older one's database
+    // brings them with it), so tier 0 refuses rather than answer from them -- the whole template and a table scope alike.
+    [Test]
+    public void Tier0_UnreadableStamp_FailsTheTargetRatherThanAnswer()
+    {
+        Exec($"DELETE FROM {StampTable}");
+        try
+        {
+            var whole = RunDrift(settings: NoKindle);
+            var scoped = RunDrift(settings: Scoped(Table));
+            Assert.Multiple(() =>
+            {
+                foreach (var (label, run) in new[] { ("whole template", whole), ("table scope", scoped) })
+                {
+                    Assert.That(run.ExitCode, Is.EqualTo(2), $"{label}: {run.Describe()}");
+                    Assert.That(run.Report?.Targets.Single().Status, Is.EqualTo("failed"), $"{label}: {run.Describe()}");
+                    Assert.That(run.Log, Has.Some.Contains("kindle stamp is empty"), $"{label}: {run.Describe()}");
+                }
+                Assert.That(whole.SummaryJson, Does.Contain("kindle stamp is empty"), "the summary carries the reason");
+            });
+        }
+        finally
+        {
+            Deploy();
+        }
+    }
+
     [Test]
     public void AViewChangedOutOfBand_IsDrift()
     {

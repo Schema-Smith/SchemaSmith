@@ -31,7 +31,7 @@ public static class DriftTiers
 
     public static string Explain(int tier) => tier switch
     {
-        0 => "Drift check, tier 0: KindleTheForge is false, so the helpers already on each target answer, after a check that they are this build's.",
+        0 => "Drift check, tier 0: KindleTheForge is false, so the helpers already on each target answer once their stamp shows they are this build's; missing, out of date or unreadable fails the target.",
         1 => "Drift check, tier 1: the helpers are kindled inside a transaction on one connection per target, and everything is rolled back.",
         _ => "Drift check, tier 2: the helpers are kindled into Target:DriftHelperDatabase and read each target from there.",
     };

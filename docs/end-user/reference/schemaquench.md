@@ -682,7 +682,7 @@ The first line of the run says which tier ran and why.
 
 | Tier | When | Engines | What the target sees |
 |---|---|---|---|
-| 0 | `KindleTheForge: false` | All four | Nothing that stays: the run's own audit rows, and what a [WhatIf](#whatif-mode) run writes and puts back. The helpers already there answer, after a check that they are this build's: missing or out of date fails the target, exit `2`. |
+| 0 | `KindleTheForge: false` | All four | Nothing that stays: the run's own audit rows, and what a [WhatIf](#whatif-mode) run writes and puts back. The helpers already there answer, after a check that they are this build's: missing, out of date or unreadable fails the target, exit `2`. Unreadable is a kindle stamp table with no stamp in it, which a schema-only copy of a database leaves; it could hold an older release's helpers, so it is not trusted. |
 | 1 | Kindling on | SQL Server, PostgreSQL | Nothing. Everything -- the kindle included -- runs on one connection in one transaction that is always rolled back. |
 | 2 | Kindling on, `Target:DriftHelperDatabase` set | MySQL, MariaDB | Nothing. The helpers are kindled into that database, the target's ownership, stamps, run migrations and expression map are copied into it, and the target is read from there. |
 

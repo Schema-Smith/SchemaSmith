@@ -146,7 +146,7 @@ public static class ForgeKindler
     /// <summary>
     /// H1 drift without kindling: the helpers already on the target answer the question, so they must be the ones this build
     /// would kindle. Missing or out of date stops the target -- the C# passes parameters older procedures may not declare, and
-    /// a drift answer from mismatched helpers is worse than none. Present but unverifiable is a warning.
+    /// a drift answer from mismatched helpers is worse than none. Present but unverifiable stops it too, for the same reason.
     /// </summary>
     public static void VerifyForDrift(IDbCommand command, Platform platform, IngestEncoding encoding = IngestEncoding.Json,
         int serverMajorVersion = 0, string policy = "warn")
@@ -156,12 +156,10 @@ public static class ForgeKindler
         var exists = KindleStampStoreExists(command, platform);
         var current = exists ? ReadStamp(command, platform) : null;
         var state = ClassifyReadOnlyKindle(exists, () => current, expected);
-        var line = DriftKindleCheck(state, current, expected);
-        if (state == ReadOnlyKindleState.Unverifiable) Log.Warn(line);
-        else Log.Info(line);
+        Log.Info(DriftKindleCheck(state, current, expected));
     }
 
-    /// <summary>The line a drift check logs for the helpers' state; throws for missing or out of date.</summary>
+    /// <summary>The line a drift check logs for current helpers; throws for missing, out of date or unreadable.</summary>
     internal static string DriftKindleCheck(ReadOnlyKindleState state, string currentStamp, string expectedStamp) => state switch
     {
         ReadOnlyKindleState.NotKindled => throw new RunFailedException(
@@ -171,8 +169,11 @@ public static class ForgeKindler
             $"Drift with KindleTheForge false needs the SchemaSmith helpers this build kindles, and the ones here are out of date "
             + $"(found {Abbreviate(currentStamp)}, this build expects {Abbreviate(expectedStamp)}): an answer from them could be wrong. "
             + "Deploy with this version to bring them up to date, then check again."),
-        ReadOnlyKindleState.Unverifiable => "  Drift: the SchemaSmith helpers are present but their version cannot be read; the answer "
-                                            + "assumes they are the ones this build kindles.",
+        // Older helpers under an empty stamp (a schema-only copy of an older release's database) answer wrongly with exit 0.
+        ReadOnlyKindleState.Unverifiable => throw new RunFailedException(
+            "Drift with KindleTheForge false needs to confirm the SchemaSmith helpers are the ones this build kindles, and their "
+            + "version cannot be read here (the kindle stamp is empty): an answer from them could be wrong. Deploy with this "
+            + "version, or check with kindling on, then check again."),
         _ => $"  Drift: SchemaSmith helpers are current ({Abbreviate(expectedStamp)})",
     };
 

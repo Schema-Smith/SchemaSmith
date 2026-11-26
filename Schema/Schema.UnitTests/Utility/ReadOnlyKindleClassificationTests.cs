@@ -79,7 +79,7 @@ public class ReadOnlyKindleClassificationTests
     }
 
     // H1: unlike a read-only extraction, a drift check refuses helpers that are missing or out of date -- an answer from
-    // mismatched helpers is worse than none -- and only warns when their version cannot be read.
+    // mismatched helpers is worse than none -- and refuses them too when their version cannot be read.
     [Test]
     public void ForDrift_MissingHelpers_StopTheTargetSayingHowToGetThem()
     {
@@ -94,13 +94,17 @@ public class ReadOnlyKindleClassificationTests
         Assert.That(ex!.Message, Does.Contain("out of date").And.Contain("0123456789ab").And.Contain(Expected[..12]));
     }
 
+    // Helpers whose version cannot be read could be an older release's under an empty stamp; their answer could be wrong.
     [Test]
-    public void ForDrift_CurrentOrUnverifiableHelpers_GoAhead()
+    public void ForDrift_UnreadableHelpers_StopTheTargetSayingWhy()
     {
-        Assert.Multiple(() =>
-        {
-            Assert.That(ForgeKindler.DriftKindleCheck(ForgeKindler.ReadOnlyKindleState.Current, Expected, Expected), Does.Contain("current"));
-            Assert.That(ForgeKindler.DriftKindleCheck(ForgeKindler.ReadOnlyKindleState.Unverifiable, null, Expected), Does.Contain("cannot be read"));
-        });
+        var ex = Assert.Throws<RunFailedException>(() => ForgeKindler.DriftKindleCheck(ForgeKindler.ReadOnlyKindleState.Unverifiable, null, Expected));
+        Assert.That(ex!.Message, Does.Contain("cannot be read").And.Contain("kindle stamp is empty").And.Contain("could be wrong"));
+    }
+
+    [Test]
+    public void ForDrift_CurrentHelpers_GoAhead()
+    {
+        Assert.That(ForgeKindler.DriftKindleCheck(ForgeKindler.ReadOnlyKindleState.Current, Expected, Expected), Does.Contain("current"));
     }
 }
