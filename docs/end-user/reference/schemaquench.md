@@ -645,19 +645,23 @@ name them, and `--Drift` or `--WhatIf` checks those and nothing else:
 SchemaQuench --Drift --Tables:dbo.Orders,dbo.OrderLines
 ```
 
-The same list goes in the settings as `"Tables": ["dbo.Orders", "dbo.OrderLines"]` in the `Target` section, or
-`SmithySettings_Target__Tables__0`; the command line replaces the setting.
+The same list goes in the settings as `"Tables": ["dbo.Orders", "dbo.OrderLines"]` in the `Target` section, or as one
+comma list in `SmithySettings_Target__Tables`; the command line replaces the setting.
 
 - **Naming a table.** As the package declares it: `Name`, or `Schema.Name` (`{{SchemaName}}.Name` for a schema
   template's table, never a tenant's schema; narrow the tenants with [`Target:Schemas`](#target), which applies
   alongside). A name alone matches that table in every schema and template. Write a name that holds a dot, comma or
   space in the engine's own quotes: `[odd.name]` on SQL Server, `"odd.name"` on PostgreSQL, `` `odd.name` `` on MySQL
-  and MariaDB, whose tables have no schema to name. A comma inside quotes does not split the command-line list. An
-  exact spelling wins; with none, case is ignored.
+  and MariaDB, whose tables have no schema to name. A comma inside quotes does not split the command-line list; on
+  PostgreSQL, quote each name, never the whole list. An exact spelling wins; with none, case is ignored, so `orders`
+  names both `Orders` and `ORDERS` when the package has no `orders`.
 - **What is checked.** The named tables: their columns, indexes, constraints, keys and table features (CDC, change
-  tracking, temporal). Nothing else runs: no Setup, Before, After or object script, no run-once migration, data
-  delivery, server or database setting, view, sequence or type, and no other table. The tables left out are neither
-  reported nor counted, and are never read as dropped from the package.
+  tracking, temporal). The checks that guard every run still run first -- the product's `ValidationScript` and
+  baseline check, query tokens, and each template's `BaselineValidationScript` -- and nothing else: no Setup, Before,
+  After or object script, no run-once migration, data delivery, server or database setting, view, sequence or type,
+  and no other table. The tables left out are neither reported nor counted, and are never read as dropped from the
+  package, whichever template declares them. One exception: a foreign key an interrupted rebuild set aside and never
+  put back is reported whichever table it is on, since the target is missing it whatever was asked.
 - **Something a named table depends on.** A table whose column is of a type a script makes, or that sits in a
   partition scheme or filegroup, is compared as declared against what the target holds. Whether that type or scheme
   matches the package is not checked: run without `--Tables` for that.
@@ -665,8 +669,9 @@ The same list goes in the settings as `"Tables": ["dbo.Orders", "dbo.OrderLines"
   [deployment summary](deployment-summary-report.md#run)'s `run.tableScope` lists the tables checked, and `Summary.md`
   and the console say `Scoped to N table(s)`, so a scoped run is never read as the whole template matching. A template
   with no table in the list is not run.
-- **Refused, exit `2`, before any target is read:** an entry that names no table in the templates in scope, which the
-  message names, and a deploy carrying the setting. A deploy always applies the whole template.
+- **Refused, exit `2`:** a deploy carrying the setting, before anything connects (a deploy always applies the whole
+  template); and an entry that names no table in the templates in scope, before any database is compared, naming the
+  entry. A refused run's `run.tableScope` holds the entries as given.
 
 ### How it reads the targets
 

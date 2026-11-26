@@ -326,6 +326,28 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
         return scope.ValueKind == System.Text.Json.JsonValueKind.Null ? null : scope.EnumerateArray().Select(e => e.GetString()).ToArray();
     }
 
+    // Everything the summary says but the run block, which names the table scope itself.
+    private static string WhatIfSection(string summaryJson)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(summaryJson);
+        return string.Concat(doc.RootElement.EnumerateObject().Where(p => p.Name != "run").Select(p => p.Value.ToString()));
+    }
+
+    private string QuotedEntry(string name) => Platform switch
+    {
+        Schema.Domain.Platform.SqlServer => $"[{name}]",
+        Schema.Domain.Platform.PostgreSQL => $"\"{name}\"",
+        _ => $"`{name}`"
+    };
+
+    // The table as an out-of-band statement names it.
+    private string Qualified(string table) => Platform switch
+    {
+        Schema.Domain.Platform.SqlServer => $"dbo.{table}",
+        Schema.Domain.Platform.PostgreSQL => $"public.{table}",
+        _ => table
+    };
+
     private void TwoTablesDeployed_TheFirstDriftedOutOfBand()
     {
         Exec(DropTable(Other));
@@ -351,6 +373,7 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
                 Assert.That(other.Report?.Targets.SelectMany(t => t.Changes).Select(c => Unquoted(c.ObjectName)), Has.None.Contains(Table),
                     "the left-out table is neither changed nor dropped: " + other.Describe());
                 Assert.That(TableScopeOf(other.SummaryJson), Has.Length.EqualTo(1).And.Some.EndsWith(Other), "the summary says the run was scoped, and to what");
+                Assert.That(other.Log, Has.Some.Contains("Scoped to 1 table(s)"), "and so does the console");
                 Assert.That(drifted.ExitCode, Is.EqualTo(5), "scoped to the drifted table: " + drifted.Describe());
                 Assert.That(whole.ExitCode, Is.EqualTo(5), whole.Describe());
                 Assert.That(TableScopeOf(whole.SummaryJson), Is.Null, "a whole run is not marked scoped");
@@ -370,16 +393,118 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
         {
             TwoTablesDeployed_TheFirstDriftedOutOfBand();
 
-            var other = RunDrift($"--WhatIf --Tables:{Other}", NoKindle);
-            var drifted = RunDrift($"--WhatIf --Tables:{Other},{Table}", NoKindle);
+            // Each entry in the engine's own quotes, first and last in the list, through the command-line parser.
+            var other = RunDrift($"--WhatIf --Tables:{QuotedEntry(Other)}", NoKindle);
+            var both = RunDrift($"--WhatIf --Tables:{QuotedEntry(Other)},{QuotedEntry(Table)}", NoKindle);
+            var whole = RunDrift("--WhatIf", NoKindle);
 
             Assert.Multiple(() =>
             {
                 Assert.That(other.ExitCode, Is.EqualTo(0), other.Describe());
+                Assert.That(both.ExitCode, Is.EqualTo(0), both.Describe());
                 Assert.That(TableScopeOf(other.SummaryJson), Has.Length.EqualTo(1).And.Some.EndsWith(Other), other.SummaryJson);
-                Assert.That(other.SummaryJson, Does.Not.Contain(Table), "the left-out table is not listed: " + other.SummaryJson);
-                Assert.That(drifted.SummaryJson, Does.Contain(Table), "both tables in scope: the drifted table's change is listed");
+                Assert.That(TableScopeOf(both.SummaryJson), Has.Length.EqualTo(2).And.Some.EndsWith(Other).And.Some.EndsWith(Table), both.SummaryJson);
+                Assert.That(WhatIfSection(whole.SummaryJson), Does.Contain(Table), "unscoped, the preview lists the drifted table's change");
+                Assert.That(WhatIfSection(both.SummaryJson), Does.Contain(Table), "with it in scope, so does the scoped preview");
+                Assert.That(WhatIfSection(other.SummaryJson), Does.Not.Contain(Table), "left out, it is not listed");
                 Assert.That(ColumnBExists(), Is.False, "a preview changes nothing");
+            });
+        }
+        finally
+        {
+            Exec(DropTable(Other));
+        }
+    }
+
+    // A scoped run checks the named table's indexes and keys, not only its columns. A key added out of band from the named
+    // table to a left-out one is the named table's drift; scoped to the left-out table, it is not looked at.
+    [Test]
+    public void ATableScope_ChecksTheNamedTablesIndexesAndKeys_IncludingAKeyToALeftOutTable()
+    {
+        try
+        {
+            Exec(DropTable(Other));
+            WriteFile("Tables", TableFileName(Other), TableJson(Other, "a"));
+            Deploy();
+            var settings = new Dictionary<string, string>(Scoped(Table)) { ["DropUnknownIndexes"] = "true" };
+
+            Exec(Platform == Schema.Domain.Platform.SqlServer || Platform == Schema.Domain.Platform.PostgreSQL
+                ? $"CREATE INDEX ix_drift_hand ON {Qualified(Table)} (a)" : $"CREATE INDEX ix_drift_hand ON {Table} (a)");
+            var index = RunDrift(settings: settings);
+            Exec(Platform == Schema.Domain.Platform.SqlServer ? $"DROP INDEX ix_drift_hand ON dbo.{Table}"
+                : Platform == Schema.Domain.Platform.PostgreSQL ? "DROP INDEX public.ix_drift_hand" : $"DROP INDEX ix_drift_hand ON {Table}");
+
+            Exec($"ALTER TABLE {Qualified(Table)} ADD CONSTRAINT fk_drift_hand FOREIGN KEY (a) REFERENCES {Qualified(Other)} (id)");
+            var key = RunDrift(settings: Scoped(Table));
+            var keyFromTheOtherSide = RunDrift(settings: Scoped(Other));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(index.ExitCode, Is.EqualTo(5), "an index added out of band: " + index.Describe());
+                Assert.That(index.Report?.Targets.SelectMany(t => t.Changes).Select(c => c.ObjectName), Has.Some.Contains("ix_drift_hand"), index.Describe());
+                Assert.That(key.ExitCode, Is.EqualTo(5), "a key added out of band: " + key.Describe());
+                Assert.That(key.Report?.Targets.SelectMany(t => t.Changes).Select(c => c.ObjectName), Has.Some.Contains("fk_drift_hand"), key.Describe());
+                Assert.That(keyFromTheOtherSide.ExitCode, Is.EqualTo(0), "the key belongs to the left-out table: " + keyFromTheOtherSide.Describe());
+            });
+        }
+        finally
+        {
+            Exec(DropTable(Table));
+            Exec(DropTable(Other));
+        }
+    }
+
+    // One string, as SmithySettings_Target__Tables gives it, is a comma list: never ignored into a check of every table.
+    [Test]
+    public void ATableScopeGivenAsOneString_IsReadAsAList()
+    {
+        var run = RunDrift(settings: new Dictionary<string, string>(NoKindle) { ["Target:Tables"] = $" {Table} " });
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
+            Assert.That(TableScopeOf(run.SummaryJson), Has.Length.EqualTo(1).And.Some.EndsWith(Table), run.SummaryJson);
+        });
+    }
+
+    // The WhatIfONLY setting is the same preview as the switch, so it takes a table scope; a deploy is refused only without it.
+    [Test]
+    public void ATableScope_WithTheWhatIfOnlySetting_IsAPreview()
+    {
+        var run = RunDrift("", new Dictionary<string, string>(Scoped(Table)) { ["WhatIfONLY"] = "true" });
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
+            Assert.That(run.Refusal, Is.Null, run.Describe());
+            Assert.That(TableScopeOf(run.SummaryJson), Has.Length.EqualTo(1).And.Some.EndsWith(Table), run.SummaryJson);
+        });
+    }
+
+    // Two templates in one database, and the scope names only the first one's table: the second is not run, and its table,
+    // which the product owns, must not read as dropped from the package in the first one's deploy.
+    [Test]
+    public void ATableScope_LeavingASiblingTemplateWithNoTable_NeitherReportsNorDropsItsTables()
+    {
+        try
+        {
+            Exec(DropTable(Other));
+            File.WriteAllText(Path.Join(PackageDir, "Product.json"), $$"""
+                { "Name": "{{ProductName}}", "Platform": "{{Platform}}", "TemplateOrder": [ "Main", "Audit" ] }
+                """);
+            var audit = Path.Join(PackageDir, "Templates", "Audit");
+            Directory.CreateDirectory(Path.Join(audit, "Tables"));
+            File.WriteAllText(Path.Join(audit, "Template.json"), $$"""
+                { "Name": "Audit", "DatabaseIdentificationScript": "SELECT '{{MainDb}}'", "ScriptFolders": [] }
+                """);
+            File.WriteAllText(Path.Join(audit, "Tables", TableFileName(Other)), TableJson(Other, "a"));
+            var deployed = RunDrift("", NoKindle);
+            Assert.That(deployed.ExitCode, Is.EqualTo(0), "the two-template deploy: " + deployed.Describe());
+
+            var scoped = RunDrift(settings: Scoped(Table));
+            Assert.Multiple(() =>
+            {
+                Assert.That(scoped.ExitCode, Is.EqualTo(0), scoped.Describe());
+                Assert.That(scoped.Report?.Targets.SelectMany(t => t.Changes).Select(c => Unquoted(c.ObjectName)), Has.None.Contains(Other), scoped.Describe());
+                Assert.That(scoped.Log, Has.Some.Contains("Audit has no table in scope"), "the emptied template is not run");
             });
         }
         finally
@@ -398,6 +523,8 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
             Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
             Assert.That(run.Log, Has.Some.Contains("no_such_table").And.Some.Contains("Target:Tables"), run.Describe());
             Assert.That(run.Report?.Drifted ?? false, Is.False, run.Describe());
+            Assert.That(TableScopeOf(run.SummaryJson), Is.EqualTo(new[] { Table, "no_such_table" }),
+                "a refused run is still marked scoped, with the entries as given");
         });
     }
 
@@ -463,6 +590,8 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
         {
             Assert.That(wholeDrift.ExitCode, Is.EqualTo(5), "unscoped, the server setting is drift: " + wholeDrift.Describe());
             Assert.That(scopedDrift.ExitCode, Is.EqualTo(0), "scoped, it is not read: " + scopedDrift.Describe());
+            Assert.That(scopedWhatIf.ExitCode, Is.EqualTo(0), scopedWhatIf.Describe());
+            Assert.That(wholeWhatIf.ExitCode, Is.EqualTo(0), wholeWhatIf.Describe());
             Assert.That(wholeWhatIf.Log, Has.Some.Contains("Before Product"), "unscoped, the product's Before scripts are previewed");
             Assert.That(scopedWhatIf.Log, Has.None.Contains("Before Product"), "scoped, they are not");
         });
@@ -475,7 +604,7 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
     protected virtual (string Script1, string Script2, string DataType, string Drop)? ScriptedType => null;
 
     // A named table whose column is of a type a script makes. The scoped run skips the script, which has changed since the
-    // deploy: the table must still compare clean, neither a false difference nor a failure, while the whole run sees the script.
+    // deploy: the table must still compare clean, neither a false difference nor a failure.
     [Test]
     public void ATableScope_OverATypeAScriptMakes_ComparesTheTableClean()
     {

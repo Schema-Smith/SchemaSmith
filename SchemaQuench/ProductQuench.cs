@@ -176,9 +176,7 @@ public class ProductQuench
             _driftFailOn = DriftFailOn.Parse(CommandLineParser.ValueOfSwitch("DriftFailOn"));
             _whatIfOnly = true;
         }
-        _tableScope = new TableScope(CommandLineParser.ContainsSwitch("Tables")
-            ? TableScope.SplitList(CommandLineParser.ValueOfSwitch("Tables"), _product.Platform)
-            : ReadFilterArray(SettingsKeys.Target.Tables), _product.Platform);
+        _tableScope = new TableScope(ReadTableScope(), _product.Platform);
         if (_tableScope.IsScoped && !IsWhatIfOnly)
             throw new RunFailedException("Target:Tables (--Tables) limits a preview to some tables, so it is read only with --Drift or --WhatIf. "
                                          + "A deploy always applies the whole template; remove the setting to deploy.");
@@ -1028,10 +1026,11 @@ public class ProductQuench
             // for Target.Templates runs against the loaded template list — typos surface here.
             if (!TryFilterTemplatesByTarget(templates, out var templatesInScope))
                 return;
+            // Before the table scope: a collision a deploy would refuse is refused in a scoped preview too.
+            if (RefuseFoldedTableNameCollisions(templatesInScope)) return;
+
             if (!TryApplyTableScope(templatesInScope, out templatesInScope))
                 return;
-
-            if (RefuseFoldedTableNameCollisions(templatesInScope)) return;
 
             // A preview limited to some tables reads nothing but those tables.
             if (!_tableScope.IsScoped)
@@ -1716,8 +1715,8 @@ public class ProductQuench
     }
 
     /// <summary>
-    /// Limits a preview to the tables <c>Target:Tables</c> names. An entry that names no table stops the run before anything
-    /// connects, as an unknown <c>Target:Templates</c> value does, so a typo never reads as a clean check of the whole template.
+    /// Limits a preview to the tables <c>Target:Tables</c> names. An entry that names no table stops the run before any
+    /// database is compared, as an unknown <c>Target:Templates</c> value does, so a typo never reads as a clean check of the whole template.
     /// A template left with no table is not run.
     /// </summary>
     private bool TryApplyTableScope(List<Template> templates, out List<Template> inScope)
@@ -1747,6 +1746,19 @@ public class ProductQuench
         _progressLog.Info($"[Target] Scoped to {_tableScope.Matched.Count} table(s): {string.Join(", ", _tableScope.Matched)}. "
                           + "Only these tables are checked; scripts, data, views, types and the other tables are not.");
         return true;
+    }
+
+    // --Tables replaces the setting. On PostgreSQL a double quote delimits a name, so the switch's raw value is read: the
+    // usual reading trims quotes from both ends, which broke a list that starts or ends with a quoted name. The setting is an
+    // array, or one string holding a comma list (as an environment variable gives it), never silently ignored.
+    private IReadOnlyList<string> ReadTableScope()
+    {
+        if (CommandLineParser.ContainsSwitch("Tables"))
+            return TableScope.SplitList(_product.Platform.GetBasePlatform() == Platform.PostgreSQL
+                ? CommandLineParser.SwitchesAndValues["Tables"]?.Trim()
+                : CommandLineParser.ValueOfSwitch("Tables"), _product.Platform);
+        var scalar = _config[SettingsKeys.Target.Tables];
+        return string.IsNullOrWhiteSpace(scalar) ? ReadFilterArray(SettingsKeys.Target.Tables) : TableScope.SplitList(scalar, _product.Platform);
     }
 
     internal IReadOnlyList<string> TableScopeMatched =>
@@ -1811,7 +1823,9 @@ public class ProductQuench
         _templatesByName.Clear();
         _unmappedTemplates.Clear();
         _keptForUnmapped.Clear();
-        var withTables = templates.Where(t => t.Tables.Count > 0 && !string.IsNullOrWhiteSpace(t.DatabaseIdentificationScript)).ToList();
+        // A template a table scope left with no table still declares the ones it left out.
+        var withTables = templates.Where(t => (t.Tables.Count > 0 || TablesLeftOut.GetValueOrDefault(t.Name) is { Count: > 0 })
+                                              && !string.IsNullOrWhiteSpace(t.DatabaseIdentificationScript)).ToList();
         if (withTables.Count < 2) return;
 
         foreach (var template in withTables)

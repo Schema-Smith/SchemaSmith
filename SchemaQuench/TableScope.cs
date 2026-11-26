@@ -108,10 +108,20 @@ public sealed class TableScope
         string.Equals(Identifier.Unwrap(table.Name, _platform), name, comparison)
         && (schema == null || string.Equals(Identifier.Unwrap(SchemaOf(table), _platform), schema, comparison));
 
+    // Bare where that reads one way; a part holding a dot, comma, space or quote keeps the engine's quotes, so "dbo.odd.name"
+    // never stands for [dbo].[odd.name], and the result can be given back as an entry.
     private string Display(Table table)
     {
-        var name = Identifier.Unwrap(table.Name, _platform);
-        return Identifier.Unwrap(SchemaOf(table), _platform) is { Length: > 0 } schema ? $"{schema}.{name}" : name;
+        var name = Quoted(Identifier.Unwrap(table.Name, _platform));
+        return Identifier.Unwrap(SchemaOf(table), _platform) is { Length: > 0 } schema ? $"{Quoted(schema)}.{name}" : name;
+    }
+
+    private string Quoted(string part)
+    {
+        var (open, close) = Delimiters(_platform);
+        if (open == '\0' || part == SchemaDefaultResolver.SchemaNameToken || !part.Any(c => c is '.' or ',' or '"' or '[' or ']' or '`' || char.IsWhiteSpace(c)))
+            return part;
+        return $"{open}{part.Replace(close.ToString(), $"{close}{close}")}{close}";
     }
 
     private static (char Open, char Close) Delimiters(Platform platform) => platform.GetBasePlatform() switch

@@ -45,7 +45,7 @@ public class TableScopeTests
             Assert.That(scope.Apply([template], out var leftOut), Is.Empty);
             Assert.That(template.Tables.Select(t => $"{((SqlServerTable)t).Schema}.{t.Name}"), Is.EquivalentTo(new[] { "[sales].[Orders]", "[dbo].[odd.name]" }));
             Assert.That(leftOut["Main"].Select(t => $"{((SqlServerTable)t).Schema}.{t.Name}"), Is.EquivalentTo(new[] { "[dbo].[Orders]", "[dbo].[Lines]" }));
-            Assert.That(scope.Matched, Is.EquivalentTo(new[] { "sales.Orders", "dbo.odd.name" }));
+            Assert.That(scope.Matched, Is.EquivalentTo(new[] { "sales.Orders", "dbo.[odd.name]" }), "a dotted name keeps its quotes, so it reads one way");
             Assert.That(template.TableSchema, Does.Contain("odd.name").And.Not.Contain("Lines"), "the table JSON the deploy reads holds only the tables in scope");
         });
     }

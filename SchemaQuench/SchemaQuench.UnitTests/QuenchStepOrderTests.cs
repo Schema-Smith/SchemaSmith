@@ -342,6 +342,24 @@ public class QuenchStepOrderTests
         return quench.QuenchSteps(new QuenchLanes(cmd, cmd, cmd, cmd));
     }
 
+    // Target:Tables runs only the steps it names, so a misspelt or renamed step would drop its check from a scoped preview
+    // without a word: every name is a real step on some engine, and every step that compares a table is named.
+    [Test]
+    public void ATableScopedPreview_NamesOnlyRealSteps_AndEveryTableComparingStep()
+    {
+        var names = new[] { Platform.SqlServer, Platform.PostgreSQL, Platform.MySQL, Platform.MariaDb }
+            .SelectMany(p => Steps(p)).Select(s => s.Name).ToHashSet();
+        Assert.Multiple(() =>
+        {
+            Assert.That(DatabaseQuench.TableScopeSteps.Where(n => !names.Contains(n)), Is.Empty, "names no step");
+            Assert.That(DatabaseQuench.TableScopeSteps, Is.SupersetOf(new[]
+            {
+                "MissingTablesAndColumns", CheckpointNames.ModifiedTables, CheckpointNames.IndexesAndConstraints,
+                CheckpointNames.TableFeatures, CheckpointNames.ForeignKeys, "RebuildChangedVectorIndexes", "RecordExpressionMap",
+            }));
+        });
+    }
+
     [Test]
     public void TheStepTableCheckpointsExactlyTheNamesEarlierVersionsWrote()
     {

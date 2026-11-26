@@ -56,6 +56,21 @@ public class DeploymentSummaryTextTests
             Is.EqualTo("- Run: 5d2c1a0e · 4f2a9c1 · resumes aaaabbbb"));
     }
 
+    // A preview limited by Target:Tables says so, so a clean scoped result is never pasted as the whole template matching.
+    [Test]
+    public void Render_AScopedRun_SaysWhichTablesItChecked_AndAWholeRunSaysNothing()
+    {
+        var summary = BuildFullyPopulatedSummary();
+        var scoped = DeploymentSummaryText.Render(summary with { Run = summary.Run with { TableScope = ["dbo.Orders", "dbo.Lines"] } });
+        var whole = DeploymentSummaryText.Render(summary);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(scoped, Does.Contain("- Scoped to 2 table(s): dbo.Orders, dbo.Lines"));
+            Assert.That(whole, Does.Not.Contain("Scoped to"));
+        });
+    }
+
     // Summary.md is what gets pasted into pull requests and tickets.
     [Test]
     public void Render_NeverPrintsTheHost()
