@@ -80,7 +80,19 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
         return map;
     }
 
-    private sealed record Entry(string Name, string Source);
+    /// <summary>A script token in the list an object resolves against, and where it is given ("the script token 'X' in Product.json").</summary>
+    public sealed record ScriptToken(string Name, string Source);
+
+    /// <summary>
+    /// What one object's tokens are resolved against: the platform, the script tokens in the order the deploy builds them
+    /// (query tokens set aside, see <see cref="ScriptTokensFor"/>), the query-token names, and every name defined somewhere
+    /// in the package with where (see <see cref="DefinedNames"/>).
+    /// </summary>
+    public sealed record ObjectTokenContext(Platform Platform, IReadOnlyList<ScriptToken> ScriptTokens, IReadOnlyCollection<string> QueryTokens,
+        IReadOnlyDictionary<string, string> DefinedElsewhere);
+
+    /// <summary>The prefix a table, indexed-view or materialized-view object's own names take: "Table.", "IndexedView." or "MaterializedView.".</summary>
+    public static readonly IReadOnlyList<string> ObjectPrefixes = ["Table.", "IndexedView.", "MaterializedView."];
 
     public IEnumerable<Finding> Run(ValidationContext ctx)
     {
@@ -89,20 +101,13 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
         if (!dir.Exists(ctx.PackagePath)) return [];
 
         var objectFiles = new List<(string Path, JObject Root, string Prefix)>();
-        // What SS-TOK-001 counts as defined, and the first file that defines it: every Extensions name in every form, and
-        // every script token, query tokens included.
-        var definedSomewhere = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var packageFiles = new List<(string Location, JObject Json, bool HoldsScriptTokens)>();
         foreach (var path in dir.GetFiles(ctx.PackagePath, "*.json", SearchOption.AllDirectories))
         {
             if (path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains(".json-schemas")) continue;
             if (Parse(file, path) is not { } root) continue;
-            foreach (var name in TokenCheck.FindExtensionsTokenNames(root))
-            foreach (var prefix in TokenCheck.ExtensionsPrefixes)
-                definedSomewhere.TryAdd(prefix + name, path);
             var type = JsonSchemaCheck.MapFileToType(ctx.PackagePath, path);
-            if (type is "products" or "templates" && Get(root, "ScriptTokens") is JObject tokens)
-                foreach (var token in tokens.Properties())
-                    definedSomewhere.TryAdd(token.Name, path);
+            packageFiles.Add((path, root, type is "products" or "templates"));
             var objectPrefix = type switch
             {
                 "tables" => "Table.",
@@ -113,52 +118,76 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
             if (objectPrefix != null) objectFiles.Add((path, root, objectPrefix));
         }
 
-        var scriptTokenCache = new Dictionary<string, (List<Entry> InScope, HashSet<string> Query)>(StringComparer.OrdinalIgnoreCase);
+        var definedSomewhere = DefinedNames(packageFiles);
+        var scriptTokenCache = new Dictionary<string, (IReadOnlyList<ScriptToken> InScope, IReadOnlyCollection<string> Query)>(StringComparer.OrdinalIgnoreCase);
         var platform = ctx.Product?.Platform ?? ctx.Platform;
         var findings = new List<Finding>();
         foreach (var (path, root, prefix) in objectFiles)
         {
-            var (scriptTokens, queryTokens) = ScriptTokens(ctx.PackagePath, path, file, scriptTokenCache);
-            var fields = SubstitutedFields(platform, prefix);
-            var objectName = Get(root, "Name") is JValue { Value: string name } ? name : Path.GetFileNameWithoutExtension(path);
-            var rootNames = Paths(Get(root, "Extensions")).ToList();
+            var (scriptTokens, queryTokens) = ScriptTokensOf(ctx.PackagePath, path, file, scriptTokenCache);
+            findings.AddRange(CheckObject(root, prefix, path, new ObjectTokenContext(platform, scriptTokens, queryTokens, definedSomewhere)));
+        }
+        return findings;
+    }
 
-            foreach (var (token, display) in rootNames)
-            {
-                if (!Reachable(token))
-                    findings.Add(Unreachable(path, objectName, display, token, ""));
-                else if (!Reachable(prefix + token))
-                    findings.Add(Unreachable(path, objectName, display, prefix + token,
-                        prefix == "Table." ? " The table's own gate can still read it bare; no component can." : ""));
-            }
+    /// <summary>
+    /// SS-TOK-006, -007 and -008 for one table, indexed-view or materialized-view object, exactly as <see cref="Run"/> reports
+    /// them for that object's file. Needs no file system. <paramref name="prefix"/> is one of <see cref="ObjectPrefixes"/>;
+    /// <paramref name="location"/> is what each finding's Location carries (the file path in Run). A name defined in the same
+    /// file is recognised by <paramref name="location"/> matching the location <see cref="DefinedNames"/> recorded for it.
+    /// </summary>
+    public static IReadOnlyList<Finding> CheckObject(JObject json, string prefix, string location, ObjectTokenContext context)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        ArgumentNullException.ThrowIfNull(context);
+        if (!ObjectPrefixes.Contains(prefix)) throw new ArgumentException($"'{prefix}' is not one of {string.Join(", ", ObjectPrefixes)}.", nameof(prefix));
+        var path = location ?? "";
+        var root = json;
+        var scriptTokens = context.ScriptTokens.ToList();
+        var queryTokens = context.QueryTokens.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var definedSomewhere = context.DefinedElsewhere as Dictionary<string, string>
+                               ?? new Dictionary<string, string>(context.DefinedElsewhere, StringComparer.OrdinalIgnoreCase);
+        var findings = new List<Finding>();
+        var fields = SubstitutedFields(context.Platform, prefix);
+        var objectName = Get(root, "Name") is JValue { Value: string name } ? name : Path.GetFileNameWithoutExtension(path);
+        var rootNames = Paths(Get(root, "Extensions")).ToList();
 
-            // A table's own gate reads its names bare; a view's reads them only with its prefix.
-            var rootScope = scriptTokens
-                .Concat(rootNames.Select(n => new Entry(prefix == "Table." ? n.Token : prefix + n.Token, $"{objectName} Extensions '{n.Display}'")))
-                .ToList();
-            findings.AddRange(Collisions(path, objectName, rootScope, 0));
-            findings.AddRange(Unresolved(path, objectName, "", root, fields[RootKey], rootScope, definedSomewhere, queryTokens));
+        foreach (var (token, display) in rootNames)
+        {
+            if (!Reachable(token))
+                findings.Add(Unreachable(path, objectName, display, token, ""));
+            else if (!Reachable(prefix + token))
+                findings.Add(Unreachable(path, objectName, display, prefix + token,
+                    prefix == "Table." ? " The table's own gate can still read it bare; no component can." : ""));
+        }
 
-            var inherited = rootNames.Select(n => new Entry(prefix + n.Token, $"{objectName} Extensions '{n.Display}'")).ToList();
-            foreach (var (key, location, component) in Components(root, fields))
-            {
-                var ownNames = Paths(Get(component, "Extensions")).ToList();
-                var componentName = $"{objectName} {location}";
-                foreach (var (token, display) in ownNames.Where(n => !Reachable(n.Token)))
-                    findings.Add(Unreachable(path, componentName, display, token, ""));
-                var scope = scriptTokens.Concat(inherited)
-                    .Concat(ownNames.Select(n => new Entry(n.Token, $"{componentName} Extensions '{n.Display}'"))).ToList();
-                // The script tokens and the object's own names were compared once, above.
-                findings.AddRange(Collisions(path, componentName, scope, scriptTokens.Count + inherited.Count));
-                findings.AddRange(Unresolved(path, componentName, location, component, fields[key], scope, definedSomewhere, queryTokens));
-            }
+        // A table's own gate reads its names bare; a view's reads them only with its prefix.
+        var rootScope = scriptTokens
+            .Concat(rootNames.Select(n => new ScriptToken(prefix == "Table." ? n.Token : prefix + n.Token, $"{objectName} Extensions '{n.Display}'")))
+            .ToList();
+        findings.AddRange(Collisions(path, objectName, rootScope, 0));
+        findings.AddRange(Unresolved(path, objectName, "", root, fields[RootKey], rootScope, definedSomewhere, queryTokens));
+
+        var inherited = rootNames.Select(n => new ScriptToken(prefix + n.Token, $"{objectName} Extensions '{n.Display}'")).ToList();
+        foreach (var (key, componentLocation, component) in Components(root, fields))
+        {
+            var ownNames = Paths(Get(component, "Extensions")).ToList();
+            var componentName = $"{objectName} {componentLocation}";
+            foreach (var (token, display) in ownNames.Where(n => !Reachable(n.Token)))
+                findings.Add(Unreachable(path, componentName, display, token, ""));
+            var scope = scriptTokens.Concat(inherited)
+                .Concat(ownNames.Select(n => new ScriptToken(n.Token, $"{componentName} Extensions '{n.Display}'"))).ToList();
+            // The script tokens and the object's own names were compared once, above.
+            findings.AddRange(Collisions(path, componentName, scope, scriptTokens.Count + inherited.Count));
+            findings.AddRange(Unresolved(path, componentName, componentLocation, component, fields[key], scope, definedSomewhere, queryTokens));
         }
         return findings;
     }
 
     // A reference is the text between {{ and the next }}, kept when it is under 100 characters and on one line
     // (TokenHelper.GetTokensFromString), so a name holding a newline or }}, ending in }, or that long, is never read whole.
-    internal static bool Reachable(string tokenName) =>
+    /// <summary>Whether a custom property of this name (in the form it is read) can be reached by a token.</summary>
+    public static bool Reachable(string tokenName) =>
         tokenName.Length < 100 && !tokenName.Contains('\n') && !tokenName.Contains("}}") && !tokenName.EndsWith('}');
 
     private static Finding Unreachable(string path, string owner, string display, string form, string note) =>
@@ -167,9 +196,9 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
             $"(a token is under 100 characters, on one line, and holds no '}}}}' and no closing '}}').{note} Rename it.");
 
     // Entries from index `from` on are compared with everything before them; the first entry of a name is the one a deploy uses.
-    private static IEnumerable<Finding> Collisions(string path, string owner, List<Entry> scope, int from)
+    private static IEnumerable<Finding> Collisions(string path, string owner, List<ScriptToken> scope, int from)
     {
-        var first = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+        var first = new Dictionary<string, ScriptToken>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < scope.Count; i++)
         {
             if (first.TryGetValue(scope[i].Name, out var winner))
@@ -184,7 +213,7 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
         }
     }
 
-    private static IEnumerable<Finding> Unresolved(string path, string owner, string location, JObject obj, string[] fields, List<Entry> scope,
+    private static IEnumerable<Finding> Unresolved(string path, string owner, string location, JObject obj, string[] fields, List<ScriptToken> scope,
         Dictionary<string, string> definedSomewhere, HashSet<string> queryTokens)
     {
         var resolves = new HashSet<string>(scope.Select(e => e.Name).Concat(LaterTokens), StringComparer.OrdinalIgnoreCase);
@@ -235,7 +264,8 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
     private static JToken Get(JObject obj, string key) => obj.GetValue(key, StringComparison.OrdinalIgnoreCase);
 
     // The names an Extensions block gives, flattened as Table.GetCustomTokens flattens them, in file order.
-    internal static IEnumerable<string> Names(JToken extensions) => Paths(extensions).Select(p => p.Token);
+    /// <summary>The token names an Extensions block gives, flattened as the deploy flattens them, in file order.</summary>
+    public static IReadOnlyList<string> Names(JToken extensions) => Paths(extensions).Select(p => p.Token).ToList();
 
     // Each name with the path it was written at: a nested one reads "a > b", so it is told from a flat "a.b".
     private static IEnumerable<(string Token, string Display)> Paths(JToken extensions, string baseName = "", string baseDisplay = "")
@@ -251,42 +281,73 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
         }
     }
 
-    // As Template.Load builds the list a table resolves against: the template's script tokens over the product's (ProductName
-    // among them; a name both give is the template's), then TemplateName. Query tokens are set aside after that merge -- they
-    // reach scripts, never the table payload -- so a template's query token hides the product's plain token of that name too.
-    private static (List<Entry> InScope, HashSet<string> Query) ScriptTokens(string packagePath, string objectFile, IFile file,
-        Dictionary<string, (List<Entry>, HashSet<string>)> cache)
+    // The script tokens an object file resolves against: its template's (the nearest Template.json above it) and the product's.
+    private static (IReadOnlyList<ScriptToken> InScope, IReadOnlyCollection<string> Query) ScriptTokensOf(string packagePath, string objectFile, IFile file,
+        Dictionary<string, (IReadOnlyList<ScriptToken>, IReadOnlyCollection<string>)> cache)
     {
         var folder = Path.GetDirectoryName(objectFile) ?? packagePath;
         if (cache.TryGetValue(folder, out var cached)) return cached;
 
-        var merged = new List<(Entry Entry, bool Query)>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string templateFile = null;
         for (var f = folder; f != null && f.Length >= packagePath.Length; f = Path.GetDirectoryName(f))
         {
             var candidate = Path.Join(f, "Template.json");
             if (file.Exists(candidate)) { templateFile = candidate; break; }
         }
-        void Add(string jsonFile, string label)
+        var productFile = Path.Join(packagePath, "Product.json");
+        var result = ScriptTokensFor(templateFile != null ? Parse(file, templateFile) : null, file.Exists(productFile) ? Parse(file, productFile) : null);
+        cache[folder] = result;
+        return result;
+    }
+
+    /// <summary>
+    /// The script tokens an object resolves against, as Template.Load builds the list: the template's over the product's
+    /// (ProductName among them; a name both give is the template's), then TemplateName. Query tokens are set aside after that
+    /// merge -- they reach scripts, never a table's or view's expressions -- so a template's query token hides the product's
+    /// plain token of that name too; their names come back as Query. Either document may be null.
+    /// </summary>
+    public static (IReadOnlyList<ScriptToken> InScope, IReadOnlyCollection<string> Query) ScriptTokensFor(JObject template, JObject product)
+    {
+        var merged = new List<(ScriptToken Token, bool Query)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(JObject json, string label)
         {
-            if (jsonFile == null || !file.Exists(jsonFile) || Parse(file, jsonFile) is not { } json || Get(json, "ScriptTokens") is not JObject tokens) return;
+            if (json == null || Get(json, "ScriptTokens") is not JObject tokens) return;
             foreach (var p in tokens.Properties().Where(p => seen.Add(p.Name)))
             {
                 var value = p.Value.Type == JTokenType.String ? (string)p.Value : "";
                 var query = value.StartsWith("<*Query*>", StringComparison.OrdinalIgnoreCase) || value.StartsWith("<*QueryFile*>", StringComparison.OrdinalIgnoreCase);
-                merged.Add((new Entry(p.Name, $"the script token '{p.Name}' in {label}"), query));
+                merged.Add((new ScriptToken(p.Name, $"the script token '{p.Name}' in {label}"), query));
             }
         }
-        Add(templateFile, "Template.json");
-        Add(Path.Join(packagePath, "Product.json"), "Product.json");
+        Add(template, "Template.json");
+        Add(product, "Product.json");
         foreach (var builtIn in new[] { "ProductName", "TemplateName" }.Where(seen.Add))
-            merged.Add((new Entry(builtIn, $"the built-in {builtIn}"), false));
+            merged.Add((new ScriptToken(builtIn, $"the built-in {builtIn}"), false));
 
-        var result = (merged.Where(m => !m.Query).Select(m => m.Entry).ToList(),
-            merged.Where(m => m.Query).Select(m => m.Entry.Name).ToHashSet(StringComparer.OrdinalIgnoreCase));
-        cache[folder] = result;
-        return result;
+        return (merged.Where(m => !m.Query).Select(m => m.Token).ToList(),
+            merged.Where(m => m.Query).Select(m => m.Token.Name).ToHashSet(StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Every name SS-TOK-001 counts as defined, with the location of the first document that defines it: each Extensions
+    /// name anywhere in a document, in every form (bare and with each object prefix), and each ScriptTokens key of a
+    /// Product.json or Template.json (<c>HoldsScriptTokens</c>), query tokens included.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> DefinedNames(IEnumerable<(string Location, JObject Json, bool HoldsScriptTokens)> documents)
+    {
+        var defined = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (location, json, holdsScriptTokens) in documents)
+        {
+            if (json == null) continue;
+            foreach (var name in TokenCheck.FindExtensionsTokenNames(json))
+            foreach (var prefix in TokenCheck.ExtensionsPrefixes)
+                defined.TryAdd(prefix + name, location);
+            if (holdsScriptTokens && Get(json, "ScriptTokens") is JObject tokens)
+                foreach (var token in tokens.Properties())
+                    defined.TryAdd(token.Name, location);
+        }
+        return defined;
     }
 
     private static JObject Parse(IFile file, string path)

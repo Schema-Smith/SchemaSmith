@@ -51,6 +51,56 @@ public class CustomPropertyTokenCheckTests
 
     private static List<Finding> Code(IEnumerable<Finding> findings, string code) => findings.Where(f => f.Code == code).ToList();
 
+    // ---- One implementation: the per-object entry the editors call gives what Run gives ----
+
+    [Test]
+    public void ThePerObjectEntry_GivesExactlyWhatRunGives_ForEachObject()
+    {
+        var product = Path.Join(PackagePath, "Product.json");
+        var template = Path.Join(PackagePath, "Templates", "Main", "Template.json");
+        var view = Path.Join(PackagePath, "Templates", "Main", "Indexed Views", "v.json");
+        var documents = new Dictionary<string, string>
+        {
+            [product] = """{ "Name": "P", "ScriptTokens": { "Env": "prod", "Region": "<*Query*>SELECT 'eu'" } }""",
+            [template] = """{ "Name": "Main", "ScriptTokens": { "Tier": "t" } }""",
+            [Path.Join(Tables, "hot.json")] = """{ "Name": "hot", "Extensions": { "Tier": "Hot", "a.b": "1", "a": { "b": "2" }, "n\nl": "x" } }""",
+            [Path.Join(Tables, "cold.json")] = """
+                { "Name": "cold", "ShouldApplyExpression": "'{{Region}}' = 'eu'",
+                  "Columns": [ { "Name": "c", "Extensions": { "Table.Tier": "x" }, "Default": "'{{Table.a.b}}'" } ] }
+                """,
+            [view] = """{ "Name": "v", "Extensions": { "Audience": "R" }, "ShouldApplyExpression": "'{{Audience}}' <> ''" }"""
+        };
+        foreach (var (path, json) in documents) Write(path, json);
+        _jsonFiles.Remove(product);
+        _jsonFiles.Remove(template);
+        _jsonFiles.Add(product);
+        _jsonFiles.Add(template);
+
+        var fromRun = Run();
+
+        var parsed = documents.ToDictionary(d => d.Key, d => JObject.Parse(d.Value));
+        var defined = CustomPropertyTokenCheck.DefinedNames(parsed.Select(d => (d.Key, d.Value, d.Key == product || d.Key == template)));
+        var (inScope, query) = CustomPropertyTokenCheck.ScriptTokensFor(parsed[template], parsed[product]);
+        var context = new CustomPropertyTokenCheck.ObjectTokenContext(Platform.SqlServer, inScope, query, defined);
+        var fromObjects = parsed.Where(d => d.Key != product && d.Key != template)
+            .SelectMany(d => CustomPropertyTokenCheck.CheckObject(d.Value, d.Key == view ? "IndexedView." : "Table.", d.Key, context))
+            .ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(fromRun.Select(f => f.Code).Distinct(), Is.SupersetOf(new[] { "SS-TOK-006", "SS-TOK-007", "SS-TOK-008" }), "the package exercises every code");
+            Assert.That(fromObjects.Select(f => $"{f.Severity}|{f.Code}|{f.Location}|{f.Message}"),
+                Is.EquivalentTo(fromRun.Select(f => $"{f.Severity}|{f.Code}|{f.Location}|{f.Message}")));
+        });
+    }
+
+    [Test]
+    public void ThePerObjectEntry_RefusesAPrefixThatIsNotAnObjects()
+    {
+        var context = new CustomPropertyTokenCheck.ObjectTokenContext(Platform.SqlServer, [], [], new Dictionary<string, string>());
+        Assert.Throws<System.ArgumentException>(() => CustomPropertyTokenCheck.CheckObject(new JObject(), "Column.", "x", context));
+    }
+
     // ---- SS-TOK-007: two names for one token ----
 
     [Test]
