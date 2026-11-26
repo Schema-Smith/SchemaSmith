@@ -49,6 +49,8 @@ See [Schema Packages -- Product.json](schema-packages.md#productjson) for the ac
 
 If a target's version cannot be determined, that is a hard error -- SchemaQuench never deploys blind against an unknown version. An unparseable `MinimumVersion` value fails at startup before any connections open.
 
+**On SQL Server it is the server's version, not the database's compatibility level.** A database at level `100` on a SQL Server 2022 server passes a `MinimumVersion` of `2016`, and the features SchemaSmith gates on the server's version (dynamic data masking, for one) deploy there. To require a compatibility level, check it in the template's `BaselineValidationScript`, which stops that database's deployment before any change -- for example `SELECT CAST(CASE WHEN compatibility_level >= 130 THEN 1 ELSE 0 END AS BIT) FROM sys.databases WHERE name = DB_NAME()` -- or gate a folder or object on `{{CompatibilityLevel}}` (see [Gating on the target version](schemaquench.md#gating-on-the-target-version)).
+
 ### The detected version is reported in each engine's own form
 
 Pre-flight logs the version it detected for every server, and -- **with one exception** -- that string is whatever the engine itself publishes; SchemaSmith does not reshape the four into a common format. They look quite different, and that is deliberate rather than an inconsistency to work around:
