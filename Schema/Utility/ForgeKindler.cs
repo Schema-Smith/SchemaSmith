@@ -172,8 +172,9 @@ public static class ForgeKindler
         // Older helpers under an empty stamp (a schema-only copy of an older release's database) answer wrongly with exit 0.
         ReadOnlyKindleState.Unverifiable => throw new RunFailedException(
             "Drift with KindleTheForge false needs to confirm the SchemaSmith helpers are the ones this build kindles, and their "
-            + "version cannot be read here (the kindle stamp is empty): an answer from them could be wrong. Deploy with this "
-            + "version, or check with kindling on, then check again."),
+            + "version cannot be read here (the kindle stamp is empty -- a schema-only copy of the database leaves it so, and so "
+            + "does a kindle still running): an answer from them could be wrong. Deploy with this version, or check with kindling "
+            + "on (on MySQL and MariaDB, with Target:DriftHelperDatabase), then check again."),
         _ => $"  Drift: SchemaSmith helpers are current ({Abbreviate(expectedStamp)})",
     };
 
@@ -1220,7 +1221,7 @@ public static class ForgeKindler
 
     /// <summary>
     /// Does the kindle-stamp store exist at all? Distinguishes "never kindled here" (a hard error on a
-    /// read-only target) from "kindled, but currency unknown" (a warning). ReadStamp collapses both to
+    /// read-only target) from "kindled, but currency unknown" (a warning there; a refusal for drift). ReadStamp collapses both to
     /// null, which is right for its own callers and wrong for this one.
     /// </summary>
     internal static bool KindleStampStoreExists(IDbCommand command, Platform platform)
@@ -1247,7 +1248,7 @@ public static class ForgeKindler
     {
         /// <summary>Never kindled here. Nothing to extract with — a hard error.</summary>
         NotKindled,
-        /// <summary>Kindled, but the stamp cannot be read. Usable, currency unknown — warn and say so.</summary>
+        /// <summary>Kindled, but the stamp cannot be read. Currency unknown — a read-only extraction warns and goes on; a drift check refuses.</summary>
         Unverifiable,
         /// <summary>Kindled at a different version than this build. Usable but possibly incomplete — warn.</summary>
         Stale,

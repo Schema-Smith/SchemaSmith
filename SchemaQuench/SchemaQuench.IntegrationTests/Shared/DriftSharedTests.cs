@@ -267,8 +267,8 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
                     Assert.That(run.ExitCode, Is.EqualTo(2), $"{label}: {run.Describe()}");
                     Assert.That(run.Report?.Targets.Single().Status, Is.EqualTo("failed"), $"{label}: {run.Describe()}");
                     Assert.That(run.Log, Has.Some.Contains("kindle stamp is empty"), $"{label}: {run.Describe()}");
+                    Assert.That(run.SummaryJson, Does.Contain("kindle stamp is empty"), $"{label}: the summary carries the reason");
                 }
-                Assert.That(whole.SummaryJson, Does.Contain("kindle stamp is empty"), "the summary carries the reason");
             });
         }
         finally
