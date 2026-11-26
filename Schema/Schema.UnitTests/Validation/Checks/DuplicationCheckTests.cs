@@ -427,7 +427,28 @@ public class DuplicationCheckTests
             t.Tables.Add(PgTable("lines", "ix_created"));
         });
 
-        Assert.That(findings.Select(f => f.Message), Has.Exactly(1).Contains("the index on 'orders', the index on 'lines'").IgnoreCase.And.Contains("42P07"));
+        Assert.That(findings.Select(f => f.Message), Has.Exactly(1).StartsWith("The index on 'orders' and the index on 'lines' at ")
+            .And.Contains(" are both named 'public.ix_created'").And.Contains("42P07"));
+    }
+
+    // Two names read "A and B are both named"; three or more "A, B and C are all named".
+    [Test]
+    public void OnPostgreSql_TheMessageNamesTwoOrMoreObjectsInOneSentence()
+    {
+        var two = PgNameClashes(t =>
+        {
+            t.Tables.Add(PgTable("contacts"));
+            Modeled("enum type").Add(t, "public", "contacts", null);
+        });
+        var three = PgNameClashes(t =>
+        {
+            t.Tables.Add(PgTable("orders"));
+            t.Tables.Add(PgTable("lines", "orders"));
+            Modeled("sequence").Add(t, "public", "orders", null);
+        });
+
+        Assert.That(two.Single().Message, Does.Match(@"^The \S+( \S+)? and the \S+( \S+)? at .* are both named 'public\.contacts', "));
+        Assert.That(three.Single().Message, Does.Match(@"^The [^,]+, the [^,]+ and the [^,]+ at .* are all named 'public\.orders', "));
     }
 
     [Test]

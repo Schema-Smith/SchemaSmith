@@ -161,9 +161,11 @@ public sealed class DuplicationCheck : ISchemaCheck
                 if (kinds.Count < 2 && indexOwners < 2) continue;
                 if (mustInclude != null && !kinds.Contains(mustInclude)) continue;
                 if (members.All(o => !string.IsNullOrWhiteSpace(o.Gate))) continue;
-                var what = string.Join(", ", members.Select(o => o.Owner == null ? $"the {o.Kind}" : $"the {o.Kind} on '{o.Owner}'"));
+                var named = members.Select(o => o.Owner == null ? $"the {o.Kind}" : $"the {o.Kind} on '{o.Owner}'").ToList();
+                var what = string.Join(", ", named[..^1]) + " and " + named[^1];
+                var quantity = named.Count == 2 ? "both" : "all";
                 yield return new Finding(severity, TypeNameCode, Category, location,
-                    $"{char.ToUpperInvariant(what[0])}{what[1..]} at {location} are all named '{group.Key}', and PostgreSQL holds that " +
+                    $"{char.ToUpperInvariant(what[0])}{what[1..]} at {location} are {quantity} named '{group.Key}', and PostgreSQL holds that " +
                     $"name once per schema as a {space}: the second to be created fails with {error}. Rename one.");
             }
         }
