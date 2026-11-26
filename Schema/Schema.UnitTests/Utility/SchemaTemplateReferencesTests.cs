@@ -79,6 +79,7 @@ public class SchemaTemplateReferencesTests
             Assert.That(found[0].Path, Is.EqualTo("Columns[Total].ComputedExpression"));
             Assert.That(found[0].Label, Is.EqualTo("Column.ComputedExpression 'Total'"));
             Assert.That(found[0].Lines, Is.EqualTo(new[] { "FROM Orders)" }));
+            Assert.That(found[0].Lines, Is.Not.InstanceOf<System.Collections.Generic.List<string>>(), "the report cannot be changed through a cast");
             Assert.That(((SqlServerColumn)table.Columns[0]).ComputedExpression, Is.EqualTo("(SELECT 1\r\nFROM Orders)"),
                 "a name with no schema is left as written, never qualified with the token");
         });
@@ -184,6 +185,38 @@ public class SchemaTemplateReferencesTests
 
         Assert.That(table.CheckConstraints[0].Expression, Is.EqualTo("\"{{SchemaName}}\".ok(a) AND TenantA.ok(a) AND tenanta.ok(a)"),
             "unquoted, TenantA folds to tenanta, which is another schema");
+    }
+
+    // PostgreSQL prints an IN list of strings as = ANY (ARRAY['a'::text, ...]); [ there opens an array, not a name.
+    [Test]
+    public void OnPostgreSql_AStringInsideAnArray_IsNeverChanged()
+    {
+        const string expression = "(domain = ANY (ARRAY['acme.com'::text, 'ops@acme.com'::text, E'it\\'s acme.x'::text])) AND acme.ok(domain)";
+
+        var result = SchemaTemplateReferences.Tokenize(expression, Platform.PostgreSQL, "acme");
+
+        Assert.That(result.Body, Is.EqualTo(
+            "(domain = ANY (ARRAY['acme.com'::text, 'ops@acme.com'::text, E'it\\'s acme.x'::text])) AND \"{{SchemaName}}\".ok(domain)"));
+    }
+
+    // PostgreSQL lowercases only A-Z in an unquoted name, so Élan is reached unquoted as ÉLAN and never as élan.
+    [TestCase("Élan", "ÉLAN.f(a) + élan.g(a)", "\"{{SchemaName}}\".f(a) + élan.g(a)")]
+    [TestCase("élan", "Élan.f(a) + élan.g(a)", "Élan.f(a) + \"{{SchemaName}}\".g(a)")]
+    public void OnPostgreSql_OnlyAsciiLettersFold(string source, string expression, string expected)
+    {
+        Assert.That(SchemaTemplateReferences.Tokenize(expression, Platform.PostgreSQL, source).Body, Is.EqualTo(expected));
+    }
+
+    [TestCase("")]
+    [TestCase("   ")]
+    [TestCase(null)]
+    public void ABlankSourceSchema_ChangesNothing(string source)
+    {
+        var table = Table(Platform.SqlServer, SqlServerTenantTable);
+        var before = Json(table);
+
+        Assert.That(SchemaTemplateReferences.Tokenize(table, Platform.SqlServer, source), Is.Empty);
+        Assert.That(Json(table), Is.EqualTo(before));
     }
 
     [TestCase(Platform.MySQL)]

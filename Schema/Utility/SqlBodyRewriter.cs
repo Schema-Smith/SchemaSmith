@@ -77,6 +77,12 @@ public static class SqlBodyRewriter
         @"(?<keep>\[(?:[^\]]|\]\])*\]|""(?:[^""]|"""")*"")|--[^\r\n]*|/\*.*?\*/|N?'(?:[^']|'')*'",
         RegexOptions.Compiled | RegexOptions.Singleline);
 
+    // PostgreSQL has no bracketed names: [ opens an array (ARRAY['acme.com']), whose strings are masked like any other.
+    // An E'' string escapes a quote with a backslash.
+    private static readonly Regex PostgreSqlStringLiteralPattern = new(
+        @"(?<keep>""(?:[^""]|"""")*"")|--[^\r\n]*|/\*.*?\*/|\b[Ee]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'",
+        RegexOptions.Compiled | RegexOptions.Singleline);
+
     /// <param name="ignoreCase">True where the engine matches schema names without case (SQL Server), so a reference
     /// spelled <c>[ACME].Orders</c> is the source schema <c>acme</c>'s as surely as the history and ledger references are.</param>
     /// <param name="replacement">What a source-schema qualifier becomes; SchemaTemplateReferences passes the token quoted for its engine
@@ -98,7 +104,7 @@ public static class SqlBodyRewriter
         // Step 1: mask single-quoted string literals so their content is invisible to the
         // subsequent regex passes. We restore them at the end.
         var literals = new List<string>();
-        var masked = StringLiteralPattern.Replace(body, m =>
+        var masked = (foldUnquoted ? PostgreSqlStringLiteralPattern : StringLiteralPattern).Replace(body, m =>
         {
             if (m.Groups["keep"].Success) return m.Value;
             literals.Add(m.Value);
@@ -116,13 +122,13 @@ public static class SqlBodyRewriter
         // An unquoted match never starts right after ": that is inside one quoted name ("acme.x"), which the quoted form owns.
         // In T-SQL the same holds for [ ([acme.x]), and a name after @ or # is a variable or temporary table (@sales.value(...)).
         // On PostgreSQL neither holds: [ opens an array or a subscript (ARRAY[acme.next_id()]) and @ and # are operators.
-        // There an unquoted name folds to lowercase, so it is the source schema in any case when the source is lowercase,
-        // and never when it is not: "TenantA" is reached only quoted.
+        // There an unquoted name has A-Z folded to lowercase and nothing else, so it is the source schema with any case of
+        // A-Z when the source has no A-Z capital, and never when it has one: "TenantA" is reached only quoted.
         var escaped = Regex.Escape(sourceSchema);
         var before = foldUnquoted ? @"(?<![\w.""])" : @"(?<![\w.@#\[""])";
         var bare = !foldUnquoted ? $@"\b{escaped}\b"
-            : sourceSchema == sourceSchema.ToLowerInvariant() ? $@"(?i:\b{escaped}\b)"
-            : "(?!)";
+            : sourceSchema.Any(c => c is >= 'A' and <= 'Z') ? "(?!)"
+            : $@"\b{string.Concat(sourceSchema.Select(c => c is >= 'a' and <= 'z' ? $"[{c}{char.ToUpperInvariant(c)}]" : Regex.Escape(c.ToString())))}\b";
         var sourceQualified = new Regex(
             $@"(?<![\w.])(?:\[{escaped}\]|""{escaped}""|{before}{bare})\s*\.\s*(?=[\w""\[])",
             ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);

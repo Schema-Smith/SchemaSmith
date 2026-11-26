@@ -56,12 +56,13 @@ public sealed class SchemaTemplateReferences
     private readonly string _sourceSchema;
     private readonly bool _applies;
 
-    /// <param name="sourceSchema">The schema the object was read from, with or without its delimiters.</param>
+    /// <param name="sourceSchema">The schema the object was read from, bare or in the engine's own delimiters: brackets on
+    /// SQL Server, double quotes on PostgreSQL. Blank or whitespace means no schema template, and nothing is rewritten.</param>
     public SchemaTemplateReferences(Platform platform, string sourceSchema)
     {
         _platform = platform;
         _sourceSchema = Identifier.Unwrap(sourceSchema ?? "", platform) ?? "";
-        _applies = _sourceSchema.Length > 0 && platform.GetBasePlatform() is Platform.SqlServer or Platform.PostgreSQL;
+        _applies = !string.IsNullOrWhiteSpace(_sourceSchema) && platform.GetBasePlatform() is Platform.SqlServer or Platform.PostgreSQL;
     }
 
     /// <summary>Rewrites <paramref name="table"/> in place for a schema template read from <paramref name="sourceSchema"/>.</summary>
@@ -235,7 +236,7 @@ public sealed class SchemaTemplateReferences
         {
             var lines = value.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
             found.Add(new UnqualifiedSchemaReference(label, path,
-                result.UnqualifiedReferenceLines.Select(n => n >= 1 && n <= lines.Length ? lines[n - 1].Trim() : "").ToList()));
+                result.UnqualifiedReferenceLines.Select(n => n >= 1 && n <= lines.Length ? lines[n - 1].Trim() : "").ToList().AsReadOnly()));
         }
         return result.Body;
     }

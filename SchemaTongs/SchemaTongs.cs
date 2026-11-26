@@ -54,6 +54,7 @@ public class SchemaTongs
     // Schema-template extraction mode (design §7). Activated by Source.Schema non-empty.
     private bool _isSchemaTemplate;
     private string _sourceSchema;
+    private string _sourceSchemaName;
     private SchemaTemplateReferences _templateReferences = new(Platform.SqlServer, "");
     private string _schemaIdentificationScript;
 
@@ -756,13 +757,15 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         _includeViews = config[SettingsKeys.ShouldCast.Views]?.ToLower() != "false";
 
         // Schema-template extraction mode (design §7.1). MySQL excluded — no schema-inside-database concept (design §2).
-        // Read once without its delimiters ([acme], "acme"), so the discovery stub, the guards and the rewrite all name one schema.
-        _sourceSchema = _platform.GetBasePlatform() != Platform.MySQL ? (Identifier.Unwrap(config[SettingsKeys.Source.Schema] ?? "", _platform) ?? "") : "";
+        // Kept as written ([acme], "acme"): each consumer removes the delimiters once, so a name that is itself delimited
+        // ([[x]]] for the schema [x]) keeps its own.
+        _sourceSchema = _platform.GetBasePlatform() != Platform.MySQL ? config[SettingsKeys.Source.Schema] ?? "" : "";
+        _sourceSchemaName = Identifier.Unwrap(_sourceSchema, _platform) ?? "";
         var rawSourceSchema = config[SettingsKeys.Source.Schema];
         if (_platform.GetBasePlatform() == Platform.MySQL && !string.IsNullOrWhiteSpace(rawSourceSchema))
             _progressLog.Warn($"MySQL: Source.Schema='{rawSourceSchema}' is set but ignored as schema-template activator — running in regular mode.");
         _schemaIdentificationScript = config[SettingsKeys.TemplateKeys.SchemaIdentificationScript] ?? "";
-        _isSchemaTemplate = !string.IsNullOrWhiteSpace(_sourceSchema);
+        _isSchemaTemplate = !string.IsNullOrWhiteSpace(_sourceSchemaName);
         _templateReferences = new SchemaTemplateReferences(_platform, _sourceSchema);
 
         switch (_platform.GetBasePlatform())
@@ -1455,7 +1458,7 @@ SELECT s.name, s.schema_id
     internal string TokenizeNamespaceGuards(string script)
     {
         if (!_isSchemaTemplate || string.IsNullOrEmpty(script)) return script;
-        var literal = Regex.Escape("'" + _sourceSchema.Replace("'", "''") + "'");
+        var literal = Regex.Escape("'" + _sourceSchemaName.Replace("'", "''") + "'");
         return Regex.Replace(script, $@"(\bnspname\s*=\s*){literal}", m => m.Groups[1].Value + "'" + SchemaDefaultResolver.SchemaNameToken + "'");
     }
 

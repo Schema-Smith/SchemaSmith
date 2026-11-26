@@ -1751,23 +1751,47 @@ public class SchemaTemplateExtractionTests
         }
     }
 
-    // A guarded CREATE tests nspname = 'tenant_seed'; a setting written "tenant_seed" names the same schema.
-    [Test]
-    public void SchemaTemplate_PostgreSQL_AQuotedSourceSchemaSetting_TokenizesTheNamespaceGuards()
+    // A guarded CREATE tests nspname = 'tenant_seed'; a setting written "tenant_seed" names the same schema, and one
+    // written """odd""" names the schema "odd", quotes and all, which loses them only once.
+    [TestCase("\"tenant_seed\"", "tenant_seed")]
+    [TestCase("\"\"\"odd\"\"\"", "\"odd\"")]
+    public void SchemaTemplate_PostgreSQL_AQuotedSourceSchemaSetting_TokenizesTheNamespaceGuards(string setting, string schema)
     {
         lock (FactoryContainer.SharedLockObject)
         {
             SetUpMocks();
             var overrides = ShouldCastAllFalse(Platform.PostgreSQL);
-            overrides["Source:Schema"] = $"\"{SourceSchema}\"";
+            overrides["Source:Schema"] = setting;
             RegisterConfig(Platform.PostgreSQL, overrides);
             _command.StubReaders(Substitute.For<IDataReader>());
             var tongs = new SchemaTongs(Platform.PostgreSQL);
             Assert.DoesNotThrow(() => tongs.CastTemplate());
 
-            var guarded = tongs.TokenizeNamespaceGuards($"IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '{SourceSchema}') THEN");
+            var guarded = tongs.TokenizeNamespaceGuards($"IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '{schema}') THEN");
 
             Assert.That(guarded, Is.EqualTo("IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '{{SchemaName}}') THEN"));
+        }
+    }
+
+    // [[x]]] is the schema named [x]; its delimiters come off once, so the stub returns [x], not x.
+    [Test]
+    public void SchemaTemplate_SqlServer_ASchemaWhoseNameIsBracketed_KeepsItsOwnBrackets()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            var overrides = ShouldCastAllFalse(Platform.SqlServer);
+            overrides["Source:Schema"] = "[[x]]]";
+            RegisterConfig(Platform.SqlServer, overrides);
+            _command.StubReaders(Substitute.For<IDataReader>());
+            string template = null;
+            _fileWrapper.When(f => f.WriteAllText(Arg.Is<string>(s => s.EndsWith("Template.json")), Arg.Any<string>()))
+                .Do(ci => template = ci.ArgAt<string>(1));
+
+            Assert.DoesNotThrow(() => new SchemaTongs(Platform.SqlServer).CastTemplate());
+
+            Assert.That(template, Is.Not.Null, "Template.json should have been written");
+            Assert.That(JObject.Parse(template)["SchemaIdentificationScript"]?.ToString(), Does.EndWith("SELECT '[x]' AS SchemaName"));
         }
     }
 
