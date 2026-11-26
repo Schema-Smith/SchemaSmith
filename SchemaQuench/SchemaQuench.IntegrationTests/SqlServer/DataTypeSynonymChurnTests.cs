@@ -136,6 +136,55 @@ public class DataTypeSynonymChurnTests : BaseTableQuenchTests
         conn.Close();
     }
 
+    // The other direction: a declaration naming another collection must still move the column. A trailing space once cut
+    // the last letter off the name (dbo.ChurnXscX read as dbo.ChurnXsc), and a schema that does not exist fell back to dbo.
+    [Test]
+    public void TypedXmlColumn_DeclaredWithAnotherCollection_IsMoved()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var product = $"XmlMove_{uid}";
+        var table = $"XmlMove_{uid}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mainDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        foreach (var name in new[] { "ChurnXsc", "ChurnXscX" })
+        {
+            cmd.CommandText = $"IF NOT EXISTS (SELECT 1 FROM sys.xml_schema_collections WHERE [name] = '{name}') "
+                              + $"EXEC('CREATE XML SCHEMA COLLECTION dbo.{name} AS N''<xsd:schema xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">"
+                              + "<xsd:element name=\"r\" type=\"xsd:string\"/></xsd:schema>''')";
+            cmd.ExecuteNonQuery();
+        }
+
+        try
+        {
+            RunTableQuenchProc(cmd, TableWithColumnType(table, "XML([dbo].[ChurnXsc])"), productName: product);
+
+            RunTableQuenchProc(cmd, TableWithColumnType(table, "XML(dbo.ChurnXscX) "), productName: product);
+            Assert.That(XmlCollectionOf(cmd, table), Is.EqualTo("dbo.ChurnXscX"),
+                "a column declared XML(dbo.ChurnXscX) with a trailing space was left on dbo.ChurnXsc");
+
+            Assert.That(() => RunTableQuenchProc(cmd, TableWithColumnType(table, $"XML(NoSchema{uid}.ChurnXscX)"), productName: product),
+                Throws.Exception, "a collection in a schema that does not exist was read as dbo's and the column left as it was");
+        }
+        finally
+        {
+            DropTable(cmd, table);
+        }
+        conn.Close();
+    }
+
+    private static string XmlCollectionOf(IDbCommand cmd, string table)
+    {
+        cmd.CommandText = $@"
+SELECT ISNULL((SELECT SCHEMA_NAME(xc.schema_id) + '.' + xc.name FROM sys.columns c
+                 JOIN sys.xml_schema_collections xc ON xc.xml_collection_id = c.xml_collection_id
+                WHERE c.object_id = OBJECT_ID('[dbo].[{table}]') AND c.name = 'Val'), '')";
+        return cmd.ExecuteScalar() as string ?? "";
+    }
+
     // An alias type whose name ends in CHAR was rendered with its base type's width (SHORTCHAR(10)), so it never
     // compared equal to its declaration -- and extracted that way, it could not be deployed at all.
     [Test]

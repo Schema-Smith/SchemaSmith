@@ -509,10 +509,12 @@ BEGIN TRY
                                 (NULLIF(CHARINDEX('(', c.DataType, CASE WHEN CHARINDEX(']', c.DataType) = 0 THEN 1 ELSE LEN(c.DataType) - CHARINDEX(']', REVERSE(c.DataType)) + 1 END), 0)),
                                 (LEN(c.DataType) + 1)) v(p)) dn
     -- A typed XML column is compared by the collection it names, written the way the catalog side reads it, so
-    -- XML(dbo.Notes) and XML([dbo].[Notes]) are one declaration.
-    CROSS APPLY (SELECT [XmlInner] = CASE WHEN sc.xml_collection_id <> 0 AND UPPER(LTRIM(c.DataType)) LIKE 'XML%(%)%'
-                                          THEN LTRIM(RTRIM(SUBSTRING(c.DataType, CHARINDEX('(', c.DataType) + 1,
-                                                                     LEN(c.DataType) - CHARINDEX(')', REVERSE(c.DataType)) - CHARINDEX('(', c.DataType)))) END) xi
+    -- XML(dbo.Notes) and XML([dbo].[Notes]) are one declaration. A name with no schema is the deploying user's default
+    -- schema's, as the engine resolves it, and a schema that does not exist matches nothing.
+    CROSS APPLY (SELECT [XmlType] = RTRIM(c.DataType)) xt
+    CROSS APPLY (SELECT [XmlInner] = CASE WHEN sc.xml_collection_id <> 0 AND UPPER(LTRIM(xt.[XmlType])) LIKE 'XML%(%)%'
+                                          THEN LTRIM(RTRIM(SUBSTRING(xt.[XmlType], CHARINDEX('(', xt.[XmlType]) + 1,
+                                                                     LEN(xt.[XmlType]) - CHARINDEX(')', REVERSE(xt.[XmlType])) - CHARINDEX('(', xt.[XmlType])))) END) xi
     CROSS APPLY (SELECT [XmlDocument] = CASE WHEN UPPER(xi.[XmlInner]) LIKE 'DOCUMENT %' THEN 1 ELSE 0 END,
                         [XmlName] = LTRIM(CASE WHEN UPPER(xi.[XmlInner]) LIKE 'DOCUMENT %' THEN SUBSTRING(xi.[XmlInner], 10, 4000)
                                                WHEN UPPER(xi.[XmlInner]) LIKE 'CONTENT %' THEN SUBSTRING(xi.[XmlInner], 9, 4000)
@@ -523,7 +525,8 @@ BEGIN TRY
                                                    AND EXISTS (SELECT 1 FROM sys.xml_schema_collections xc
                                                                 WHERE xc.xml_collection_id = sc.xml_collection_id
                                                                   AND xc.[name] = PARSENAME(xn.[XmlName], 1)
-                                                                  AND xc.[schema_id] = ISNULL(SCHEMA_ID(PARSENAME(xn.[XmlName], 2)), SCHEMA_ID('dbo')))
+                                                                  AND xc.[schema_id] = CASE WHEN PARSENAME(xn.[XmlName], 2) IS NULL THEN SCHEMA_ID()
+                                                                                            ELSE SCHEMA_ID(PARSENAME(xn.[XmlName], 2)) END)
                                               THEN (SELECT 'XML(' + CASE WHEN sc.is_xml_document = 1 THEN 'DOCUMENT ' ELSE '' END
                                                            + QUOTENAME(SCHEMA_NAME(xc.[schema_id])) + '.' + QUOTENAME(xc.[name]) + ')'
                                                       FROM sys.xml_schema_collections xc WHERE xc.xml_collection_id = sc.xml_collection_id)
