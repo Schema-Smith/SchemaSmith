@@ -432,6 +432,10 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
             Exec(Platform == Schema.Domain.Platform.SqlServer || Platform == Schema.Domain.Platform.PostgreSQL
                 ? $"CREATE INDEX ix_drift_hand ON {Qualified(Table)} (a)" : $"CREATE INDEX ix_drift_hand ON {Table} (a)");
             var index = RunDrift(settings: settings);
+            // With DropUnknownIndexes off (the default) a deploy leaves a database-only index alone, so neither a scoped nor a
+            // whole-template drift reports it.
+            var indexLeftAloneScoped = RunDrift(settings: Scoped(Table));
+            var indexLeftAloneWhole = RunDrift(settings: NoKindle);
             Exec(Platform == Schema.Domain.Platform.SqlServer ? $"DROP INDEX ix_drift_hand ON dbo.{Table}"
                 : Platform == Schema.Domain.Platform.PostgreSQL ? "DROP INDEX public.ix_drift_hand" : $"DROP INDEX ix_drift_hand ON {Table}");
 
@@ -443,6 +447,8 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
             {
                 Assert.That(index.ExitCode, Is.EqualTo(5), "an index added out of band: " + index.Describe());
                 Assert.That(index.Report?.Targets.SelectMany(t => t.Changes).Select(c => c.ObjectName), Has.Some.Contains("ix_drift_hand"), index.Describe());
+                Assert.That(indexLeftAloneScoped.ExitCode, Is.EqualTo(0), "DropUnknownIndexes off, scoped: " + indexLeftAloneScoped.Describe());
+                Assert.That(indexLeftAloneWhole.ExitCode, Is.EqualTo(0), "DropUnknownIndexes off, whole template: " + indexLeftAloneWhole.Describe());
                 Assert.That(key.ExitCode, Is.EqualTo(5), "a key added out of band: " + key.Describe());
                 Assert.That(key.Report?.Targets.SelectMany(t => t.Changes).Select(c => c.ObjectName), Has.Some.Contains("fk_drift_hand"), key.Describe());
                 Assert.That(keyFromTheOtherSide.ExitCode, Is.EqualTo(0), "the key belongs to the left-out table: " + keyFromTheOtherSide.Describe());
