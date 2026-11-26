@@ -580,6 +580,10 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
     public void AColumnCheckExpression_TakesACustomPropertyToken()
     {
         if (Platform == Schema.Domain.Platform.MySQL) Assert.Ignore("A MySQL column declares no CheckExpression.");
+        if (Platform == Schema.Domain.Platform.MariaDb
+            && System.Text.RegularExpressions.Regex.Match(Scalar("SELECT VERSION()")?.ToString() ?? "", @"^(\d+)\.(\d+)\.(\d+)") is { Success: true } v
+            && int.Parse(v.Groups[1].Value) * 10000 + int.Parse(v.Groups[2].Value) * 100 + int.Parse(v.Groups[3].Value) < 100222)
+            Assert.Ignore("MariaDB keeps CHECK constraints, and lists them in information_schema.CHECK_CONSTRAINTS, from 10.2.22.");
         var (json, query) = Platform switch
         {
             Schema.Domain.Platform.SqlServer => ("""
@@ -603,7 +607,7 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
         {
             WriteFile("Tables", TableFileName("tok_chk"), json);
             Deploy();
-            Assert.That(Scalar(query)?.ToString(), Does.Contain("9").And.Not.Contain("{{"), "the constraint holds the property's value");
+            Assert.That(Scalar(query)?.ToString(), Does.Match(@"<\s*\(?9\b").And.Not.Contain("{{"), "the constraint holds the property's value");
         }
         finally
         {

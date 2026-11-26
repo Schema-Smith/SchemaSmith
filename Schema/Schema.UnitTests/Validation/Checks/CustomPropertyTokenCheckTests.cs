@@ -267,6 +267,25 @@ public class CustomPropertyTokenCheckTests
     [TestCase(Platform.MySQL, "FilterExpression", 0)]
     public void TheFieldsRead_AreTheOnesThePlatformSubstitutes(Platform platform, string field, int expected)
     {
+        TheFieldsRead(platform, field, expected);
+    }
+
+    // The gates of a SQL Server edge constraint and a MySQL or MariaDB full-text index take tokens, so they are read.
+    [TestCase(Platform.SqlServer, "EdgeConstraints", 1)]
+    [TestCase(Platform.MySQL, "FullTextIndexes", 1)]
+    [TestCase(Platform.MariaDb, "FullTextIndexes", 1)]
+    [TestCase(Platform.PostgreSQL, "EdgeConstraints", 0)]
+    public void AComponentGateThePlatformSubstitutes_IsRead(Platform platform, string array, int expected)
+    {
+        Write(Path.Join(Tables, "hot.json"), """{ "Name": "hot", "Extensions": { "Keep": "yes" } }""");
+        Write(Path.Join(Tables, "cold.json"), $$$"""
+            { "Name": "cold", "{{{array}}}": [ { "Name": "x", "ShouldApplyExpression": "'{{Table.Keep}}' = 'yes'" } ] }
+            """);
+        Assert.That(Code(Run(platform), "SS-TOK-006"), Has.Count.EqualTo(expected), $"{platform} {array}");
+    }
+
+    private void TheFieldsRead(Platform platform, string field, int expected)
+    {
         Write(Path.Join(Tables, "hot.json"), """{ "Name": "hot", "Extensions": { "Limit": "9" } }""");
         Write(Path.Join(Tables, "cold.json"), $$$"""
             { "Name": "cold", "Columns": [ { "Name": "b", "{{{field}}}": "b < {{Table.Limit}}" } ], "Indexes": [ { "Name": "ix", "{{{field}}}": "b < {{Table.Limit}}" } ] }
