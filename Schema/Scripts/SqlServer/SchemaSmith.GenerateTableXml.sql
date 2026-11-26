@@ -338,7 +338,7 @@ SELECT QUOTENAME(TABLE_SCHEMA) AS [Schema],
        (SELECT CONVERT(NVARCHAR(MAX), [value]) FROM fn_listextendedproperty(N'MS_Description', N'Schema', @p_Schema, N'Table', @p_Table, default, default)) AS [Description],
        (SELECT 'true' AS [@json:Array],
                        QUOTENAME(c.COLUMN_NAME) AS [Name],
-                       CASE WHEN ut.is_user_defined = 1 THEN USER_TYPE ELSE UPPER(USER_TYPE) END + SchemaSmith.fn_ColumnTypeArguments(USER_TYPE, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, ISNULL(NUMERIC_SCALE, sc.scale), DATETIME_PRECISION,
+                       CASE WHEN ut.is_user_defined = 1 THEN USER_TYPE_NAME ELSE UPPER(USER_TYPE) END + SchemaSmith.fn_ColumnTypeArguments(USER_TYPE, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, ISNULL(NUMERIC_SCALE, sc.scale), DATETIME_PRECISION,
                                                CASE WHEN sc.xml_collection_id <> 0
                                                     THEN (SELECT CASE WHEN sc.is_xml_document = 1 THEN 'DOCUMENT ' ELSE '' END + QUOTENAME(SCHEMA_NAME(xc.[schema_id])) + '.' + QUOTENAME(xc.[name]) FROM sys.xml_schema_collections xc WHERE xc.xml_collection_id = sc.xml_collection_id)
                                                     END,
@@ -387,8 +387,12 @@ SELECT QUOTENAME(TABLE_SCHEMA) AS [Schema],
                           FOR XML PATH('p'), ROOT('ExtendedProperties'), TYPE) AS [Extensions]
                   FROM INFORMATION_SCHEMA.COLUMNS c
                   JOIN sys.columns sc ON sc.[object_id] = st.[object_id] AND sc.[name] = c.COLUMN_NAME
+                  -- USER_TYPE_NAME: as in GenerateTableJson, each part bracketed only when DDL needs it.
                   JOIN (SELECT CASE WHEN SCHEMA_NAME(typ.[schema_id]) IN ('sys', 'dbo')
-                                    THEN '' ELSE SCHEMA_NAME(typ.[schema_id]) + '.' END + typ.[name] AS USER_TYPE, typ.user_type_id, typ.is_user_defined
+                                    THEN '' ELSE SCHEMA_NAME(typ.[schema_id]) + '.' END + typ.[name] AS USER_TYPE,
+                               CASE WHEN SCHEMA_NAME(typ.[schema_id]) IN ('sys', 'dbo')
+                                    THEN '' ELSE SchemaSmith.fn_QuoteNameIfNeeded(SCHEMA_NAME(typ.[schema_id])) + '.' END
+                                 + SchemaSmith.fn_QuoteNameIfNeeded(typ.[name]) AS USER_TYPE_NAME, typ.user_type_id, typ.is_user_defined
                           FROM sys.types typ) ut ON ut.user_type_id = sc.user_type_id
                   LEFT JOIN sys.computed_columns cc ON cc.[object_id] = st.[object_id]
                                                                  AND cc.[name] = c.COLUMN_NAME

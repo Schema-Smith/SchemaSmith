@@ -262,10 +262,20 @@ SELECT m.definition
         var edges = Convert.ToInt32(ScalarString("SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))")) >= 15;
         Exec($"EXEC('CREATE SCHEMA [{from}]'); EXEC('CREATE SCHEMA [{to}]'); EXEC('CREATE TYPE [{from}].[Phone] FROM VARCHAR(20) NULL');" +
              $"EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'A phone number', @level0type = N'SCHEMA', @level0name = N'{from}', @level1type = N'TYPE', @level1name = N'Phone';");
+        // Alias types whose names DDL takes only bracketed: a space, a parenthesis, a dot, a keyword, and a dbo type, whose
+        // schema extraction leaves out.
+        Exec($"EXEC('CREATE TYPE [{from}].[My Code] FROM INT NULL'); EXEC('CREATE TYPE [{from}].[Code (eu)] FROM INT NULL');" +
+             $"EXEC('CREATE TYPE [{from}].[a.b] FROM INT NULL'); EXEC('CREATE TYPE [{from}].[Order] FROM INT NULL');" +
+             "IF TYPE_ID('dbo.[xt808 Plain]') IS NULL EXEC('CREATE TYPE dbo.[xt808 Plain] FROM INT NULL');");
         Exec($@"
 CREATE TABLE [{from}].[Contacts] (
     [ContactID] INT NOT NULL CONSTRAINT [PK_Contacts] PRIMARY KEY,
     [Phone] [{from}].[Phone] NULL,
+    [Spaced] [{from}].[My Code] NULL,
+    [Paren] [{from}].[Code (eu)] NULL,
+    [Dotted] [{from}].[a.b] NULL,
+    [Keyword] [{from}].[Order] NULL,
+    [Plain] dbo.[xt808 Plain] NULL,
     [ValidFrom] DATETIME2 GENERATED ALWAYS AS ROW START NOT NULL,
     [ValidTo] DATETIME2 GENERATED ALWAYS AS ROW END NOT NULL,
     PERIOD FOR SYSTEM_TIME ([ValidFrom], [ValidTo]))
@@ -312,6 +322,15 @@ EXEC('CREATE TABLE [{from}].[Knows] ([Since] INT NULL, CONSTRAINT [EC_Knows] CON
                 Assert.That(leftovers, Is.Empty, $"no extracted file names {from}");
                 Assert.That(SchemaTemplateLiterals.TokensNotEscapedWhenReplaced(templatePath), Is.Empty,
                     "a {{SchemaName}} inside a string literal follows its opening quote, so a tenant name with a quote in it is escaped");
+                // Each part bracketed only where DDL needs it: an ordinary name reads as it always has.
+                var columnTypes = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(Directory.GetFiles(Path.Join(templatePath, "Tables"), "*Contacts.json").Single()))
+                    ["Columns"]!.ToDictionary(c => (string)c["Name"], c => (string)c["DataType"]);
+                Assert.That(columnTypes, Does.ContainKey("[Phone]").WithValue("[{{SchemaName}}].Phone")
+                    .And.ContainKey("[Spaced]").WithValue("[{{SchemaName}}].[My Code]")
+                    .And.ContainKey("[Paren]").WithValue("[{{SchemaName}}].[Code (eu)]")
+                    .And.ContainKey("[Dotted]").WithValue("[{{SchemaName}}].[a.b]")
+                    .And.ContainKey("[Keyword]").WithValue("[{{SchemaName}}].[Order]")
+                    .And.ContainKey("[Plain]").WithValue("[xt808 Plain]"));
 
                 var templateJsonPath = Path.Join(templatePath, "Template.json");
                 var templateJson = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(templateJsonPath));
@@ -335,6 +354,12 @@ EXEC('CREATE TABLE [{from}].[Knows] ([Since] INT NULL, CONSTRAINT [EC_Knows] CON
                     Assert.That(ScalarString($@"
 SELECT SCHEMA_NAME(ty.schema_id) FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id
  WHERE c.[object_id] = OBJECT_ID('[{to}].[Contacts]') AND c.name = 'Phone'"), Is.EqualTo(to), "the column's type is the tenant's own");
+                    foreach (var (column, type) in new[] { ("Spaced", $"{to}.My Code"), ("Paren", $"{to}.Code (eu)"), ("Dotted", $"{to}.a.b"),
+                                                           ("Keyword", $"{to}.Order"), ("Plain", "dbo.xt808 Plain") })
+                        Assert.That(ScalarString($@"
+SELECT SCHEMA_NAME(ty.schema_id) + '.' + ty.name FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+ WHERE c.[object_id] = OBJECT_ID('[{to}].[Contacts]') AND c.name = '{column}'"), Is.EqualTo(type),
+                            $"{column} is created from the extracted file, of its own type");
                     Assert.That(ScalarString($@"
 SELECT SCHEMA_NAME(h.schema_id) + '.' + h.name FROM sys.tables t JOIN sys.tables h ON h.[object_id] = t.history_table_id
  WHERE t.[object_id] = OBJECT_ID('[{to}].[Contacts]')"), Is.EqualTo($"{to}.ContactsArchive"), "the history table is the tenant's own");
@@ -414,6 +439,7 @@ SET @sql = N'';
 SELECT @sql = @sql + 'DROP TYPE ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) + ';'
   FROM sys.types WHERE is_user_defined = 1 AND SCHEMA_NAME(schema_id) IN ('{from}', '{to}');
 EXEC sp_executesql @sql;
+IF TYPE_ID('dbo.[xt808 Plain]') IS NOT NULL EXEC('DROP TYPE dbo.[xt808 Plain]');
 IF SCHEMA_ID('{from}') IS NOT NULL EXEC('DROP SCHEMA [{from}]');
 IF SCHEMA_ID('{to}') IS NOT NULL EXEC('DROP SCHEMA [{to}]');
 IF OBJECT_ID('SchemaSmith.ProductOwnership', 'U') IS NOT NULL DELETE FROM SchemaSmith.ProductOwnership WHERE ProductName = 'TenantRefProduct';");
