@@ -1732,6 +1732,45 @@ public class SchemaTemplateExtractionTests
         }
     }
 
+    // The discovery stub a new template gets returns the schema's name; with the delimiters kept, the deploy read
+    // [tenant_seed] as the tenant and every [{{SchemaName}}] became [[tenant_seed]], which does not parse.
+    [Test]
+    public void SchemaTemplate_SqlServer_ABracketedSourceSchemaSetting_WritesTheBareNameInTheDiscoveryStub()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            string template = null;
+            _fileWrapper.When(f => f.WriteAllText(Arg.Is<string>(s => s.EndsWith("Template.json")), Arg.Any<string>()))
+                .Do(ci => template = ci.ArgAt<string>(1));
+            CastSqlServerTableJson("Orders", "{\"Name\":\"Orders\",\"Schema\":\"[tenant_seed]\",\"OldName\":\"\",\"ForeignKeys\":[],\"Columns\":[]}",
+                $"[{SourceSchema}]");
+
+            Assert.That(template, Is.Not.Null, "Template.json should have been written");
+            Assert.That(JObject.Parse(template)["SchemaIdentificationScript"]?.ToString(), Does.EndWith($"SELECT '{SourceSchema}' AS SchemaName"));
+        }
+    }
+
+    // A guarded CREATE tests nspname = 'tenant_seed'; a setting written "tenant_seed" names the same schema.
+    [Test]
+    public void SchemaTemplate_PostgreSQL_AQuotedSourceSchemaSetting_TokenizesTheNamespaceGuards()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            var overrides = ShouldCastAllFalse(Platform.PostgreSQL);
+            overrides["Source:Schema"] = $"\"{SourceSchema}\"";
+            RegisterConfig(Platform.PostgreSQL, overrides);
+            _command.StubReaders(Substitute.For<IDataReader>());
+            var tongs = new SchemaTongs(Platform.PostgreSQL);
+            Assert.DoesNotThrow(() => tongs.CastTemplate());
+
+            var guarded = tongs.TokenizeNamespaceGuards($"IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '{SourceSchema}') THEN");
+
+            Assert.That(guarded, Is.EqualTo("IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '{{SchemaName}}') THEN"));
+        }
+    }
+
     private string CastPostgreSqlTableJson(string tableName, string tableJson)
     {
         var overrides = ShouldCastAllFalse(Platform.PostgreSQL);

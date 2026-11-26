@@ -188,34 +188,39 @@ public sealed class TokenCheck : ISchemaCheck
         return findings;
     }
 
-    // Comments, string literals and quoted identifiers are blanked; a token left over names an object unquoted. A
-    // PostgreSQL dollar-quoted body is code and is read. Brackets quote only on SQL Server (PostgreSQL arrays use them).
+    // Comments, string literals and quoted identifiers are blanked; a token left over names an object unquoted. Brackets
+    // quote only on SQL Server (PostgreSQL arrays use them).
     private static readonly Regex SqlServerNonCode = new(
         @"--[^\r\n]*|/\*[\s\S]*?\*/|N?'(?:[^']|'')*'|""(?:[^""]|"""")*""|\[(?:[^\]]|\]\])*\]", RegexOptions.Compiled);
-    private static readonly Regex PostgreSqlNonCode = new(
-        @"--[^\r\n]*|/\*[\s\S]*?\*/|[Ee]'(?:[^'\\]|\\.|'')*'|[Nn]?'(?:[^']|'')*'|""(?:[^""]|"""")*""", RegexOptions.Compiled);
     private static readonly Regex SchemaNameReference = new(@"\{\{SchemaName\}\}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    // A PostgreSQL dollar-quoted string is a body when AS or DO opens it (CREATE FUNCTION ... AS $$ ... $$, DO $$ ... $$),
-    // which is code; anywhere else ($m$...$m$ in a RAISE, a format string) it is a string, inside a body as much as outside.
-    private static readonly Regex DollarQuoted = new(@"\$(?<tag>(?:[A-Za-z_]\w*)?)\$(?<body>[\s\S]*?)\$\k<tag>\$", RegexOptions.Compiled);
-    private static readonly Regex OpensABody = new(@"\b(?:AS|DO)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    // PostgreSQL, read left to right so a $ inside a string or a comment opens nothing: a comment, an E'' string (backslash
+    // escapes), a string, a quoted name, or a dollar-quoted string. A dollar-quoted string is a body when AS or DO opens it,
+    // comments between them allowed (CREATE FUNCTION ... AS $$ ... $$, DO $$ ... $$), and is read as code; any other
+    // ($m$...$m$ in a RAISE, a format string) is a string, inside a body as much as outside.
+    private static readonly Regex PostgreSqlNonCode = new(
+        @"(?<skip>--[^\r\n]*|/\*[\s\S]*?\*/|\b[Ee]'(?:[^'\\]|\\.|'')*'|(?:\b[Nn])?'(?:[^']|'')*'|""(?:[^""]|"""")*"")" +
+        @"|(?<dollar>\$(?<tag>(?:[A-Za-z_]\w*)?)\$(?<body>[\s\S]*?)\$\k<tag>\$)", RegexOptions.Compiled);
+    private static readonly Regex OpensABody = new(@"\b(?:AS|DO)(?:\s+|--[^\n]*\n|/\*[\s\S]*?\*/)*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static string Blank(string text) => new(text.Select(c => c is '\r' or '\n' ? c : ' ').ToArray());
 
-    private static string BlankDollarStrings(string sql) =>
-        DollarQuoted.Replace(sql, m =>
+    private static string PostgreSqlCode(string sql) =>
+        PostgreSqlNonCode.Replace(sql, m =>
         {
-            if (!OpensABody.IsMatch(sql[..m.Index])) return Blank(m.Value);
+            if (m.Groups["skip"].Success || !OpensABody.IsMatch(sql[..m.Index])) return Blank(m.Value);
             var body = m.Groups["body"];
-            return m.Value[..(body.Index - m.Index)] + BlankDollarStrings(body.Value) + m.Value[(body.Index - m.Index + body.Length)..];
+            return m.Value[..(body.Index - m.Index)] + PostgreSqlCode(body.Value) + m.Value[(body.Index - m.Index + body.Length)..];
         });
 
-    internal static int? FirstBareSchemaName(string sql, Domain.Platform platform)
+    /// <summary>
+    /// The 1-based line of the first <c>{{SchemaName}}</c> in <paramref name="sql"/> that names an object unquoted -- outside
+    /// comments, strings and quoted names -- or null when there is none. Text only: no package, connection or settings.
+    /// </summary>
+    public static int? FirstBareSchemaName(string sql, Domain.Platform platform)
     {
-        if (platform == Domain.Platform.PostgreSQL) sql = BlankDollarStrings(sql);
-        var nonCode = platform == Domain.Platform.PostgreSQL ? PostgreSqlNonCode : SqlServerNonCode;
-        var code = nonCode.Replace(sql, m => Blank(m.Value));
+        if (string.IsNullOrEmpty(sql)) return null;
+        var code = platform.GetBasePlatform() == Domain.Platform.PostgreSQL ? PostgreSqlCode(sql) : SqlServerNonCode.Replace(sql, m => Blank(m.Value));
         var match = SchemaNameReference.Match(code);
         return match.Success ? code[..match.Index].Count(c => c == '\n') + 1 : null;
     }

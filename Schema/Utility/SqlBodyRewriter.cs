@@ -21,8 +21,7 @@
 //     delimited, double-quoted, or bare, independently of how the OBJECT half is
 //     quoted (issue #272 mixed forms). The object token is preserved verbatim.
 //
-// The rewriter is invoked by SchemaTongs when in schema-template mode (i.e. when
-// Source.Schema is non-empty in SchemaTongs.settings.json). The
+// SchemaTemplateReferences calls the rewriter with the rules for its engine. The
 // SqlBodyRewriterResult struct carries the rewritten body plus a list of 1-based
 // line numbers where unqualified table-like references were detected; the caller
 // aggregates these into the per-file warning emission.
@@ -33,7 +32,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using Schema.Domain;
 
-namespace SchemaTongs;
+namespace Schema.Utility;
 
 /// <summary>
 /// Result of rewriting one SQL body against a source schema (design §7.3 / §7.4).
@@ -80,7 +79,7 @@ public static class SqlBodyRewriter
 
     /// <param name="ignoreCase">True where the engine matches schema names without case (SQL Server), so a reference
     /// spelled <c>[ACME].Orders</c> is the source schema <c>acme</c>'s as surely as the history and ledger references are.</param>
-    /// <param name="replacement">What a source-schema qualifier becomes; SchemaTongs passes the token quoted for its engine
+    /// <param name="replacement">What a source-schema qualifier becomes; SchemaTemplateReferences passes the token quoted for its engine
     /// (<c>[{{SchemaName}}]</c>, <c>"{{SchemaName}}"</c>), so a tenant whose name needs quoting is found.</param>
     /// <param name="foldUnquoted">True where an unquoted name folds to lowercase (PostgreSQL), so <c>ACME.orders</c> is the
     /// source schema <c>acme</c>'s while a quoted <c>"ACME"</c> is another schema.</param>
@@ -114,12 +113,18 @@ public static class SqlBodyRewriter
         // patterns. The leading lookbehind blocks substring (`tenant_seed_audit`) and
         // alias.column (`c.tenant_seed`) false matches; the trailing lookahead requires a
         // following object token (word / quote / bracket).
-        // A name after @ or # is a T-SQL variable or temporary table (@sales.value(...)), never the schema. An unquoted match
-        // never starts right after [ or ": that is inside one delimited name ([acme.x]), which the bracket and quote forms own.
+        // An unquoted match never starts right after ": that is inside one quoted name ("acme.x"), which the quoted form owns.
+        // In T-SQL the same holds for [ ([acme.x]), and a name after @ or # is a variable or temporary table (@sales.value(...)).
+        // On PostgreSQL neither holds: [ opens an array or a subscript (ARRAY[acme.next_id()]) and @ and # are operators.
+        // There an unquoted name folds to lowercase, so it is the source schema in any case when the source is lowercase,
+        // and never when it is not: "TenantA" is reached only quoted.
         var escaped = Regex.Escape(sourceSchema);
-        var bare = foldUnquoted ? $@"(?i:(?<![\[""])\b{escaped}\b)" : $@"(?<![\[""])\b{escaped}\b";
+        var before = foldUnquoted ? @"(?<![\w.""])" : @"(?<![\w.@#\[""])";
+        var bare = !foldUnquoted ? $@"\b{escaped}\b"
+            : sourceSchema == sourceSchema.ToLowerInvariant() ? $@"(?i:\b{escaped}\b)"
+            : "(?!)";
         var sourceQualified = new Regex(
-            $@"(?<![\w.@#])(?:\[{escaped}\]|""{escaped}""|{bare})\s*\.\s*(?=[\w""\[])",
+            $@"(?<![\w.])(?:\[{escaped}\]|""{escaped}""|{before}{bare})\s*\.\s*(?=[\w""\[])",
             ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);
         masked = sourceQualified.Replace(masked, $"{replacement}.");
 

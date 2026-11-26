@@ -54,6 +54,7 @@ public class SchemaTongs
     // Schema-template extraction mode (design §7). Activated by Source.Schema non-empty.
     private bool _isSchemaTemplate;
     private string _sourceSchema;
+    private SchemaTemplateReferences _templateReferences = new(Platform.SqlServer, "");
     private string _schemaIdentificationScript;
 
     // Aggregated unqualified-identifier audit (design §7.4). Populated as each .sql body is
@@ -475,7 +476,7 @@ public class SchemaTongs
 
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("The following extracted files contain unqualified object references. " +
-                      $"Review them and add `{QuotedSchemaToken}.` qualification where the reference " +
+                      $"Review them and add `{_templateReferences.Token}.` qualification where the reference " +
                       "targets the iteration schema. Unqualified references that target a shared " +
                       "schema (built-in functions, shared lookup tables) can stay as-is — make that " +
                       "decision deliberately, because the deployed engine does not set a default " +
@@ -496,7 +497,7 @@ public class SchemaTongs
     private string RewriteSqlBodyForSchemaTemplate(string body, string fileName)
     {
         if (!_isSchemaTemplate) return body;
-        var result = SqlBodyRewriter.Rewrite(body, Identifier.Unwrap(_sourceSchema, _platform), _schemaNameComparison == StringComparison.OrdinalIgnoreCase, QuotedSchemaToken, _platform.GetBasePlatform() == Platform.PostgreSQL);
+        var result = _templateReferences.RewriteBody(body);
         if (result.UnqualifiedReferenceLines.Count > 0)
         {
             var relativePath = fileName.StartsWith(_templatePath, StringComparison.OrdinalIgnoreCase)
@@ -508,152 +509,21 @@ public class SchemaTongs
     }
 
     /// <summary>
-    /// In schema-template mode, scrub schema-bearing properties on a deserialized table so the
-    /// downstream <c>JsonHelper.Write</c> emits an unqualified package:
-    /// <list type="bullet">
-    /// <item>The platform-specific <c>Schema</c> property is nulled (engine fills with
-    /// <c>{{SchemaName}}</c> at template load via <see cref="SchemaDefaultResolver"/>).</item>
-    /// <item>FK <c>RelatedTableSchema</c> values matching the source schema are nulled
-    /// (same-iteration FK); cross-schema literals are preserved as-is per design §7.2.</item>
-    /// <item>SQL expression strings carried as JSON properties (table-level check constraints,
-    /// column defaults / computed / check / generation expressions, filtered-index expressions,
-    /// exclude-constraint filter expressions) are rewritten through <see cref="SqlBodyRewriter"/>
-    /// so source-schema-qualified references collapse to <c>{{SchemaName}}</c> (design §7.3).
-    /// Unqualified references inside those bodies are captured for the §7.4 audit, attributed
-    /// by property context (e.g. <c>CheckConstraint 'CK_Email_Format'</c>) rather than line
-    /// number — line numbers within a JSON property body don't align to the JSON file's lines.</item>
-    /// </list>
-    /// No-op outside schema-template mode.
+    /// In schema-template mode, rewrites a deserialized table into the template's form through
+    /// <see cref="SchemaTemplateReferences"/>, and records each unqualified reference for the §7.4 audit, attributed by
+    /// property rather than line number. No-op outside schema-template mode.
     /// </summary>
     private void ScrubSchemaForTemplate(Table tableObj, string fileName = null)
     {
         if (!_isSchemaTemplate || tableObj == null) return;
-        var relPath = ResolveAuditRelativePath(fileName);
-
-        // Common expression rewrites (Table-level CheckConstraints, Column.Default,
-        // base Index — none of those properties are platform-specific).
-        foreach (var check in tableObj.CheckConstraints ?? Enumerable.Empty<CheckConstraint>())
-            check.Expression = RewriteJsonExpression(check.Expression, relPath, $"CheckConstraint '{check.Name}'");
-        foreach (var col in tableObj.Columns ?? Enumerable.Empty<Column>())
-        {
-            col.Default = RewriteJsonExpression(col.Default, relPath, $"Column.Default '{col.Name}'");
-            // A user-defined type in the source schema ([acme].[Phone], acme.customer_tier) is each tenant's own type.
-            col.DataType = RewriteJsonExpression(col.DataType, relPath, $"Column.DataType '{col.Name}'");
-        }
-
-        switch (tableObj)
-        {
-            case SqlServerTable ss:
-                ss.Schema = null;
-                foreach (var fk in ss.ForeignKeys.OfType<SqlServerForeignKey>())
-                {
-                    if (IsSourceSchema(fk.RelatedTableSchema))
-                        fk.RelatedTableSchema = null;
-                }
-                // Left out, the history table and the ledger view take the table's schema, which is the tenant's.
-                if (IsSourceSchema(ss.HistoryTableSchema)) ss.HistoryTableSchema = null;
-                if (ss.LedgerView != null && IsSourceSchema(ss.LedgerView.Schema)) ss.LedgerView.Schema = null;
-                // An edge's node tables are extracted schema-qualified; unqualified, they are looked up in the edge's own schema.
-                foreach (var clause in (ss.EdgeConstraints ?? []).SelectMany(e => e.Clauses ?? []))
-                {
-                    clause.FromTable = WithoutSourceSchema(clause.FromTable);
-                    clause.ToTable = WithoutSourceSchema(clause.ToTable);
-                }
-                foreach (var col in ss.Columns.OfType<SqlServerColumn>())
-                {
-                    col.CheckExpression = RewriteJsonExpression(col.CheckExpression, relPath, $"Column.CheckExpression '{col.Name}'");
-                    col.ComputedExpression = RewriteJsonExpression(col.ComputedExpression, relPath, $"Column.ComputedExpression '{col.Name}'");
-                }
-                foreach (var idx in ss.Indexes.OfType<SqlServerIndex>())
-                    idx.FilterExpression = RewriteJsonExpression(idx.FilterExpression, relPath, $"Index.FilterExpression '{idx.Name}'");
-                foreach (var stat in ss.Statistics ?? Enumerable.Empty<Schema.Domain.SqlServer.Statistic>())
-                    stat.FilterExpression = RewriteJsonExpression(stat.FilterExpression, relPath, $"Statistic.FilterExpression '{stat.Name}'");
-                break;
-            case PostgreSqlTable pg:
-                pg.Schema = null;
-                foreach (var fk in pg.ForeignKeys.OfType<PostgreSqlForeignKey>())
-                {
-                    if (IsSourceSchema(fk.RelatedTableSchema))
-                        fk.RelatedTableSchema = null;
-                }
-                foreach (var col in pg.Columns.OfType<PostgreSqlColumn>())
-                {
-                    col.GenerationExpression = RewriteJsonExpression(col.GenerationExpression, relPath, $"Column.GenerationExpression '{col.Name}'");
-                    col.CheckExpression = RewriteJsonExpression(col.CheckExpression, relPath, $"Column.CheckExpression '{col.Name}'");
-                }
-                foreach (var idx in pg.Indexes.OfType<PostgreSqlIndex>())
-                    RewritePostgreSqlIndex(idx, relPath);
-                foreach (var ex in pg.ExcludeConstraints ?? Enumerable.Empty<ExcludeConstraint>())
-                {
-                    ex.FilterExpression = RewriteJsonExpression(ex.FilterExpression, relPath, $"ExcludeConstraint.FilterExpression '{ex.Name}'");
-                    foreach (var element in ex.ExcludeColumns ?? [])
-                        element.Column = RewriteJsonExpression(element.Column, relPath, $"ExcludeConstraint.ExcludeColumns '{ex.Name}'");
-                }
-                foreach (var stat in pg.Statistics ?? Enumerable.Empty<Schema.Domain.PostgreSQL.Statistic>())
-                    stat.StatisticsColumns = RewriteJsonExpression(stat.StatisticsColumns, relPath, $"Statistic.StatisticsColumns '{stat.Name}'");
-                foreach (var policy in pg.Policies ?? Enumerable.Empty<PostgreSqlPolicy>())
-                {
-                    policy.UsingExpression = RewriteJsonExpression(policy.UsingExpression, relPath, $"Policy.UsingExpression '{policy.Name}'");
-                    policy.WithCheckExpression = RewriteJsonExpression(policy.WithCheckExpression, relPath, $"Policy.WithCheckExpression '{policy.Name}'");
-                }
-                if (pg.Partitioning != null)
-                    pg.Partitioning.Expression = RewriteJsonExpression(pg.Partitioning.Expression, relPath, "Partitioning.Expression");
-                break;
-        }
+        AuditUnqualified(ResolveAuditRelativePath(fileName), _templateReferences.Rewrite(tableObj));
     }
 
-    // The token quoted as the engine quotes a name, so a tenant whose name needs quoting is found: a capital letter on
-    // PostgreSQL, a space or a hyphen on SQL Server. SQL Server also reads a typed XML column back as
-    // XML([tenant].[Collection]), which the bracketed form matches on the next deploy.
-    private string QuotedSchemaToken => _platform == Platform.SqlServer
-        ? $"[{SchemaDefaultResolver.SchemaNameToken}]"
-        : $"\"{SchemaDefaultResolver.SchemaNameToken}\"";
-
-    private bool IsSourceSchema(string schema) =>
-        string.Equals(Identifier.Unwrap(schema, _platform), Identifier.Unwrap(_sourceSchema, _platform), _schemaNameComparison);
-
-    // [acme].[Person] -> [Person] when acme is the source schema; anything else is kept as written.
-    private string WithoutSourceSchema(string qualifiedName)
+    private void AuditUnqualified(string relPath, IReadOnlyList<UnqualifiedSchemaReference> references)
     {
-        var (prefix, _) = Identifier.SplitQualifiedName(qualifiedName, _platform);
-        if (prefix == null || !IsSourceSchema(prefix)) return qualifiedName;
-        // The name keeps its delimiters, so one with a dot in it still reads as one name.
-        var inBrackets = false;
-        for (var i = 0; i < qualifiedName.Length; i++)
-        {
-            var c = qualifiedName[i];
-            if (inBrackets)
-            {
-                if (c != ']') continue;
-                if (i + 1 < qualifiedName.Length && qualifiedName[i + 1] == ']') i++;
-                else inBrackets = false;
-            }
-            else if (c == '[') inBrackets = true;
-            else if (c == '.') return qualifiedName[(i + 1)..].TrimStart();
-        }
-        return qualifiedName;
-    }
-
-    // An index's columns can be expressions on PostgreSQL (lower(email), acme.normalize(code)).
-    private void RewritePostgreSqlIndex(PostgreSqlIndex idx, string relPath)
-    {
-        idx.FilterExpression = RewriteJsonExpression(idx.FilterExpression, relPath, $"Index.FilterExpression '{idx.Name}'");
-        idx.IndexColumns = RewriteJsonExpression(idx.IndexColumns, relPath, $"Index.IndexColumns '{idx.Name}'");
-    }
-
-    /// <summary>
-    /// Rewrites one expression-bearing JSON property value in schema-template mode. Returns the
-    /// rewritten body and, when the property contained an unqualified table-position identifier,
-    /// records a §7.4 audit entry attributed by <paramref name="propertyContext"/>. Returns the
-    /// input verbatim for null/empty values or outside schema-template mode.
-    /// </summary>
-    private string RewriteJsonExpression(string value, string relPath, string propertyContext)
-    {
-        if (string.IsNullOrEmpty(value)) return value;
-        var result = SqlBodyRewriter.Rewrite(value, Identifier.Unwrap(_sourceSchema, _platform), _schemaNameComparison == StringComparison.OrdinalIgnoreCase, QuotedSchemaToken, _platform.GetBasePlatform() == Platform.PostgreSQL);
-        if (result.UnqualifiedReferenceLines.Count > 0 && !string.IsNullOrEmpty(relPath))
-            _unqualifiedPropertyAudit.Add((relPath, propertyContext));
-        return result.Body;
+        if (string.IsNullOrEmpty(relPath)) return;
+        foreach (var reference in references)
+            _unqualifiedPropertyAudit.Add((relPath, reference.Label));
     }
 
     /// <summary>
@@ -886,12 +756,14 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         _includeViews = config[SettingsKeys.ShouldCast.Views]?.ToLower() != "false";
 
         // Schema-template extraction mode (design §7.1). MySQL excluded — no schema-inside-database concept (design §2).
-        _sourceSchema = _platform.GetBasePlatform() != Platform.MySQL ? (config[SettingsKeys.Source.Schema] ?? "") : "";
+        // Read once without its delimiters ([acme], "acme"), so the discovery stub, the guards and the rewrite all name one schema.
+        _sourceSchema = _platform.GetBasePlatform() != Platform.MySQL ? (Identifier.Unwrap(config[SettingsKeys.Source.Schema] ?? "", _platform) ?? "") : "";
         var rawSourceSchema = config[SettingsKeys.Source.Schema];
         if (_platform.GetBasePlatform() == Platform.MySQL && !string.IsNullOrWhiteSpace(rawSourceSchema))
             _progressLog.Warn($"MySQL: Source.Schema='{rawSourceSchema}' is set but ignored as schema-template activator — running in regular mode.");
         _schemaIdentificationScript = config[SettingsKeys.TemplateKeys.SchemaIdentificationScript] ?? "";
         _isSchemaTemplate = !string.IsNullOrWhiteSpace(_sourceSchema);
+        _templateReferences = new SchemaTemplateReferences(_platform, _sourceSchema);
 
         switch (_platform.GetBasePlatform())
         {
@@ -1576,11 +1448,11 @@ SELECT s.name, s.schema_id
     // A schema named in a string literal of an extracted script. The body rewrite leaves literals alone, so in a schema
     // template the source schema is written as the token here, and each tenant's script checks and describes its own object.
     private string SchemaLiteral(string schema) =>
-        _isSchemaTemplate && IsSourceSchema(schema) ? SchemaDefaultResolver.SchemaNameToken : EscapeSql(schema);
+        _isSchemaTemplate && _templateReferences.IsSourceSchema(schema) ? SchemaDefaultResolver.SchemaNameToken : EscapeSql(schema);
 
     // The guarded CREATE scripts PostgreSQL extraction writes (composite and range types, text search, operators) test
     // nspname = 'schema' in a literal; in a schema template the source schema there is each tenant's own.
-    private string TokenizeNamespaceGuards(string script)
+    internal string TokenizeNamespaceGuards(string script)
     {
         if (!_isSchemaTemplate || string.IsNullOrEmpty(script)) return script;
         var literal = Regex.Escape("'" + _sourceSchema.Replace("'", "''") + "'");
@@ -2690,7 +2562,7 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
 
             // In a schema template the schema is each tenant's: the token follows its quote, so a tenant name with a quote
             // in it is escaped when the token is replaced.
-            var guard = _isSchemaTemplate && IsSourceSchema(schema)
+            var guard = _isSchemaTemplate && _templateReferences.IsSourceSchema(schema)
                 ? $"s.name = N'{SchemaDefaultResolver.SchemaNameToken}' AND c.name = N'{EscapeSql(name)}'"
                 : $"(quotename(s.name) + '.' + quotename(c.name)) = N'[{EscapeSql(Identifier.EscapeDelimited(schema, Platform.SqlServer))}].[{EscapeSql(Identifier.EscapeDelimited(name, Platform.SqlServer))}]'";
             var script =
@@ -2901,7 +2773,7 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier
         // The guard and the stub sit in string literals, which the schema-template body rewrite leaves alone.
         if (_moduleSyntax == ModuleSyntax.Legacy)
             definition = ConvertToLegacyModuleForm(definition,
-                _isSchemaTemplate && IsSourceSchema(schemaName) ? SchemaDefaultResolver.SchemaNameToken : schemaName, objectName, level2ParentName);
+                _isSchemaTemplate && _templateReferences.IsSourceSchema(schemaName) ? SchemaDefaultResolver.SchemaNameToken : schemaName, objectName, level2ParentName);
 
         var level1Name = level2Type != null ? level2ParentName : objectName;
         var extPropsLevel1Type = level2Type != null ? "TABLE" : level1Type;
@@ -3011,13 +2883,7 @@ SELECT s.name AS SchemaName, v.name AS ViewName
             // view's Definition body AND any contained filtered-index FilterExpression so source-
             // schema references collapse to {{SchemaName}}. Capture unqualified-ref audit hits.
             if (_isSchemaTemplate)
-            {
-                viewObj.Schema = null;
-                var relPath = ResolveAuditRelativePath(viewFile);
-                viewObj.Definition = RewriteJsonExpression(viewObj.Definition, relPath, $"IndexedView.Definition '{viewObj.Name}'");
-                foreach (var idx in viewObj.Indexes ?? new List<SqlServerIndex>())
-                    idx.FilterExpression = RewriteJsonExpression(idx.FilterExpression, relPath, $"Index.FilterExpression '{idx.Name}'");
-            }
+                AuditUnqualified(ResolveAuditRelativePath(viewFile), _templateReferences.Rewrite(viewObj));
             _progressLog.Info($"    Casting {viewFile}");
             WritePackageObject(viewFile, viewObj, "indexedviews");
             _stats.IndexedViews++;
@@ -3402,14 +3268,7 @@ SELECT n.nspname AS SchemaName, t.typname AS TypeName
             var typeObj = JsonText.Deserialize<PostgreSqlDomainType>(typeJson);
             var file = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".json"));
             if (_isSchemaTemplate)
-            {
-                typeObj.Schema = null;
-                var relPath = ResolveAuditRelativePath(file);
-                typeObj.DataType = RewriteJsonExpression(typeObj.DataType, relPath, $"DomainType.DataType '{typeObj.Name}'");
-                typeObj.Default = RewriteJsonExpression(typeObj.Default, relPath, $"DomainType.Default '{typeObj.Name}'");
-                foreach (var check in typeObj.CheckConstraints ?? [])
-                    check.Expression = RewriteJsonExpression(check.Expression, relPath, $"DomainType.CheckConstraints '{check.Name}'");
-            }
+                AuditUnqualified(ResolveAuditRelativePath(file), _templateReferences.Rewrite(typeObj));
             WritePackageObject(file, typeObj, "domaintypes");
             _stats.DomainTypes++;
         }
@@ -4068,13 +3927,7 @@ SELECT mv.schemaname, mv.matviewname
             // materialized view's Definition body AND any contained filtered-index FilterExpression
             // so source-schema references collapse to {{SchemaName}}. Capture audit hits.
             if (_isSchemaTemplate)
-            {
-                viewObj.Schema = null;
-                var relPath = ResolveAuditRelativePath(viewFile);
-                viewObj.Definition = RewriteJsonExpression(viewObj.Definition, relPath, $"MaterializedView.Definition '{viewObj.Name}'");
-                foreach (var idx in viewObj.Indexes ?? new List<PostgreSqlIndex>())
-                    RewritePostgreSqlIndex(idx, relPath);
-            }
+                AuditUnqualified(ResolveAuditRelativePath(viewFile), _templateReferences.Rewrite(viewObj));
             _progressLog.Info($"    Casting {viewFile}");
             WritePackageObject(viewFile, viewObj, "materializedviews");
             _stats.MaterializedViews++;

@@ -210,6 +210,16 @@ public class RepositoryHelperTests
             "PG stub must quote SchemaName to keep the casing — bare schemaname folds and drifts from the SQL Server stub.");
     }
 
+    // The row is the schema's name: with its delimiters kept, the deploy quoted it again ([[acme]]) and could not parse it.
+    [TestCase(Platform.SqlServer, "[tenant_seed]", "SELECT 'tenant_seed' AS SchemaName")]
+    [TestCase(Platform.SqlServer, "[o'brien]", "SELECT 'o''brien' AS SchemaName")]
+    [TestCase(Platform.PostgreSQL, "\"TenantSeed\"", "SELECT 'TenantSeed' AS \"SchemaName\"")]
+    public void GetSchemaIdentificationStub_ReturnsTheBareName(Platform platform, string setting, string lastLine)
+    {
+        var script = RepositoryHelper.GetSchemaIdentificationStub(setting, platform);
+        Assert.That(script.Split('\n').Last(), Is.EqualTo(lastLine));
+    }
+
     // --- On-the-fly schema generation tests ---
 
     [Test]

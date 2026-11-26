@@ -329,19 +329,24 @@ public static class RepositoryHelper
     /// schema template (design §7.5). The stub returns the source schema as a single row
     /// so the package quench-tests immediately without user editing.
     /// </summary>
-    internal static string GetSchemaIdentificationStub(string sourceSchema, Platform platform) => platform.GetBasePlatform() switch
+    internal static string GetSchemaIdentificationStub(string sourceSchema, Platform platform)
     {
-        Platform.SqlServer =>
-            "-- TODO: replace with a query returning the active iteration schemas.\n" +
-            "-- Placeholder uses the seed schema as a single-row example.\n" +
-            $"SELECT '{sourceSchema}' AS SchemaName",
-        Platform.PostgreSQL =>
-            "-- TODO: replace with a query returning the active iteration schemas.\n" +
-            "-- Placeholder uses the seed schema as a single-row example.\n" +
-            $"SELECT '{sourceSchema}' AS \"SchemaName\"",
-        _ => throw new ArgumentOutOfRangeException(nameof(platform), platform,
-            $"Schema-template extraction is not supported on {platform}.")
-    };
+        // The deploy reads the row as the schema's name, so it carries no delimiters ([acme]) and a quote in it is doubled.
+        var literal = Identifier.Unwrap(sourceSchema ?? "", platform)?.Replace("'", "''");
+        return platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer =>
+                "-- TODO: replace with a query returning the active iteration schemas.\n" +
+                "-- Placeholder uses the seed schema as a single-row example.\n" +
+                $"SELECT '{literal}' AS SchemaName",
+            Platform.PostgreSQL =>
+                "-- TODO: replace with a query returning the active iteration schemas.\n" +
+                "-- Placeholder uses the seed schema as a single-row example.\n" +
+                $"SELECT '{literal}' AS \"SchemaName\"",
+            _ => throw new ArgumentOutOfRangeException(nameof(platform), platform,
+                $"Schema-template extraction is not supported on {platform}.")
+        };
+    }
 
     private static SchemaFileResult WriteSchemaFileWithResult(string schemaPath, string fileName, Platform platform)
     {

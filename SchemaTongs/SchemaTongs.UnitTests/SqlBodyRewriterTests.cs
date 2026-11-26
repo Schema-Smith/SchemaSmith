@@ -39,6 +39,25 @@ public class SqlBodyRewriterTests
         Assert.That(SqlBodyRewriter.Rewrite(body, "acme", ignoreCase: true, replacement: "[{{SchemaName}}]").Body, Is.EqualTo(expected));
     }
 
+    // On PostgreSQL [ opens an array or a subscript, not a name, so a reference inside one is still the schema's.
+    [Test]
+    public void OnPostgreSql_AReferenceInsideAnArray_IsRewritten()
+    {
+        var body = SqlBodyRewriter.Rewrite("SELECT ARRAY[acme.next_id()], a[acme.idx(1)]", "acme", replacement: "\"{{SchemaName}}\"", foldUnquoted: true).Body;
+
+        Assert.That(body, Is.EqualTo("SELECT ARRAY[\"{{SchemaName}}\".next_id()], a[\"{{SchemaName}}\".idx(1)]"));
+    }
+
+    // An unquoted name folds to lowercase, so it can never be a source schema spelled with a capital letter.
+    [Test]
+    public void OnPostgreSql_AMixedCaseSource_IsReachedOnlyQuoted()
+    {
+        var body = SqlBodyRewriter.Rewrite("SELECT * FROM \"TenantA\".t JOIN TenantA.u USING (id) JOIN tenanta.v USING (id)", "TenantA",
+            replacement: "\"{{SchemaName}}\"", foldUnquoted: true).Body;
+
+        Assert.That(body, Is.EqualTo("SELECT * FROM \"{{SchemaName}}\".t JOIN TenantA.u USING (id) JOIN tenanta.v USING (id)"));
+    }
+
     [Test]
     public void AVariableOrTempTableNamedLikeTheSchema_IsLeftAlone()
     {
