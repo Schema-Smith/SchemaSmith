@@ -35,6 +35,22 @@ public sealed class TableScope
     public IReadOnlyList<string> Matched { get; private set; } = [];
 
     /// <summary>
+    /// The <c>--Tables</c> list as given, or null without the switch. On PostgreSQL a double quote delimits a name, so the
+    /// raw value is read (the usual reading trims quotes from both ends). On Linux and macOS .NET rebuilds the command line
+    /// from the arguments and writes a quote inside one as <c>\"</c>, which is undone here.
+    /// </summary>
+    public static IReadOnlyList<string> FromCommandLine(Platform platform)
+    {
+        if (!CommandLineParser.ContainsSwitch("Tables")) return null;
+        var value = platform.GetBasePlatform() == Platform.PostgreSQL
+            ? CommandLineParser.SwitchesAndValues["Tables"]?.Trim()
+            : CommandLineParser.ValueOfSwitch("Tables");
+        // The argument's own closing quote is trimmed with the escaped one before it, leaving a lone backslash at the end.
+        if (value?.EndsWith('\\') == true) value = value[..^1] + "\"";
+        return SplitList(value?.Replace("\\\"", "\""), platform);
+    }
+
+    /// <summary>
     /// Splits a command-line list at its commas, except a comma inside a quoted name (<c>[a,b]</c> on SQL Server,
     /// <c>"a,b"</c> on PostgreSQL, <c>`a,b`</c> on MySQL and MariaDB).
     /// </summary>

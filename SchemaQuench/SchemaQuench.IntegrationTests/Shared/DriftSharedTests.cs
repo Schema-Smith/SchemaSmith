@@ -459,10 +459,14 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
     public void ATableScopeGivenAsOneString_IsReadAsAList()
     {
         var run = RunDrift(settings: new Dictionary<string, string>(NoKindle) { ["Target:Tables"] = $" {Table} " });
+        // Given both ways (a settings file and an environment variable), the array wins over the string.
+        var both = RunDrift(settings: new Dictionary<string, string>(NoKindle) { ["Target:Tables"] = "no_such_table", ["Target:Tables:0"] = Table });
         Assert.Multiple(() =>
         {
             Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
             Assert.That(TableScopeOf(run.SummaryJson), Has.Length.EqualTo(1).And.Some.EndsWith(Table), run.SummaryJson);
+            Assert.That(both.ExitCode, Is.EqualTo(0), both.Describe());
+            Assert.That(TableScopeOf(both.SummaryJson), Has.Length.EqualTo(1).And.Some.EndsWith(Table), both.SummaryJson);
         });
     }
 

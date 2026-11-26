@@ -2,6 +2,7 @@
 
 using System.Collections.Generic;
 using System.Linq;
+using NSubstitute;
 using Schema.Domain;
 using Schema.Domain.MySQL;
 using Schema.Domain.PostgreSQL;
@@ -32,6 +33,36 @@ public class TableScopeTests
     public void ACommandLineList_SplitsAtCommasOutsideTheEnginesQuotes(string value, Platform platform, string expected)
     {
         Assert.That(string.Join("|", TableScope.SplitList(value, platform)), Is.EqualTo(expected));
+    }
+
+    // Through the real command-line parser. On Windows the line arrives as typed; on Linux and macOS .NET rebuilds it from
+    // the arguments, wrapping one that holds a quote and escaping that quote as \". Both give the same entries. A value wrapped
+    // whole in quotes is, on PostgreSQL, one quoted name, as it is in SQL.
+    [TestCase("SchemaQuench --Drift --Tables:\"a,b\",c", Platform.PostgreSQL, "\"a,b\"|c")]
+    [TestCase("SchemaQuench --Drift \"--Tables:\\\"a,b\\\",c\"", Platform.PostgreSQL, "\"a,b\"|c")]
+    [TestCase("SchemaQuench --Drift --Tables:c,\"a,b\"", Platform.PostgreSQL, "c|\"a,b\"")]
+    [TestCase("SchemaQuench --Drift \"--Tables:c,\\\"a,b\\\"\"", Platform.PostgreSQL, "c|\"a,b\"")]
+    [TestCase("SchemaQuench --Drift --Tables:\"public.orders\"", Platform.PostgreSQL, "\"public.orders\"")]
+    [TestCase("SchemaQuench --Drift --Tables:\"dbo.Orders,dbo.Lines\"", Platform.SqlServer, "dbo.Orders|dbo.Lines")]
+    [TestCase("SchemaQuench --Drift --Tables:[a,b],c", Platform.SqlServer, "[a,b]|c")]
+    [TestCase("SchemaQuench --Drift", Platform.SqlServer, null)]
+    public void TheTablesSwitch_ReadsTheSameEntries_AsWindowsAndUnixPassThem(string commandLine, Platform platform, string expected)
+    {
+        lock (Schema.Isolators.FactoryContainer.SharedLockObject)
+        {
+            var environment = NSubstitute.Substitute.For<Schema.Isolators.IEnvironment>();
+            environment.CommandLine.Returns(commandLine);
+            Schema.Isolators.FactoryContainer.Register(environment);
+            try
+            {
+                var entries = TableScope.FromCommandLine(platform);
+                Assert.That(entries == null ? null : string.Join("|", entries), Is.EqualTo(expected));
+            }
+            finally
+            {
+                Schema.Isolators.FactoryContainer.Unregister<Schema.Isolators.IEnvironment>();
+            }
+        }
     }
 
     [Test]
@@ -69,6 +100,48 @@ public class TableScopeTests
             Assert.That(Kept(template), Is.EqualTo(new[] { "[Orders]" }));
             Assert.That(scope.Matched, Is.EqualTo(new[] { "{{SchemaName}}.Orders" }));
         });
+    }
+
+    // Since #805 extraction writes the token quoted where a name goes, so an entry built from a declared name arrives
+    // quoted. Every spelling names the same table, whichever way the package wrote it, and is reported one way.
+    [TestCase("[{{SchemaName}}].[Orders]")]
+    [TestCase("{{SchemaName}}.[Orders]")]
+    [TestCase("[{{SchemaName}}].Orders")]
+    [TestCase("{{SchemaName}}.Orders")]
+    public void OnSqlServer_TheSchemaNameToken_QuotedOrBare_NamesTheTemplatesTable(string entry)
+    {
+        foreach (var declared in new[] { "[{{SchemaName}}]", "{{SchemaName}}" })
+        {
+            var template = SqlServer("Tenant", (declared, "[Orders]"), (declared, "[Lines]"));
+            var scope = new TableScope([entry], Platform.SqlServer);
+            Assert.Multiple(() =>
+            {
+                Assert.That(scope.Apply([template], out _), Is.Empty, $"{entry} against {declared}");
+                Assert.That(Kept(template), Is.EqualTo(new[] { "[Orders]" }));
+                Assert.That(scope.Matched, Is.EqualTo(new[] { "{{SchemaName}}.Orders" }));
+            });
+        }
+    }
+
+    [TestCase("\"{{SchemaName}}\".\"orders\"")]
+    [TestCase("{{SchemaName}}.\"orders\"")]
+    [TestCase("\"{{SchemaName}}\".orders")]
+    [TestCase("{{SchemaName}}.orders")]
+    public void OnPostgreSql_TheSchemaNameToken_QuotedOrBare_NamesTheTemplatesTable(string entry)
+    {
+        foreach (var declared in new[] { "\"{{SchemaName}}\"", "{{SchemaName}}" })
+        {
+            var template = new PostgreSqlTemplate { Name = "Tenant" };
+            template.Tables.Add(new PostgreSqlTable { Schema = declared, Name = "orders" });
+            template.Tables.Add(new PostgreSqlTable { Schema = declared, Name = "lines" });
+            var scope = new TableScope([entry], Platform.PostgreSQL);
+            Assert.Multiple(() =>
+            {
+                Assert.That(scope.Apply([template], out _), Is.Empty, $"{entry} against {declared}");
+                Assert.That(Kept(template), Is.EqualTo(new[] { "orders" }));
+                Assert.That(scope.Matched, Is.EqualTo(new[] { "{{SchemaName}}.orders" }));
+            });
+        }
     }
 
     // PostgreSQL can hold "Orders" and orders side by side: the exact spelling names one, and case is ignored only when

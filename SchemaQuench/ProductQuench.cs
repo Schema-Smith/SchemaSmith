@@ -1748,17 +1748,14 @@ public class ProductQuench
         return true;
     }
 
-    // --Tables replaces the setting. On PostgreSQL a double quote delimits a name, so the switch's raw value is read: the
-    // usual reading trims quotes from both ends, which broke a list that starts or ends with a quoted name. The setting is an
-    // array, or one string holding a comma list (as an environment variable gives it), never silently ignored.
+    // --Tables replaces the setting. The setting is an array, or one string holding a comma list (as an environment variable
+    // gives it), never silently ignored; an array, from any source, wins over a string.
     private IReadOnlyList<string> ReadTableScope()
     {
-        if (CommandLineParser.ContainsSwitch("Tables"))
-            return TableScope.SplitList(_product.Platform.GetBasePlatform() == Platform.PostgreSQL
-                ? CommandLineParser.SwitchesAndValues["Tables"]?.Trim()
-                : CommandLineParser.ValueOfSwitch("Tables"), _product.Platform);
+        if (TableScope.FromCommandLine(_product.Platform) is { } given) return given;
+        var array = ReadFilterArray(SettingsKeys.Target.Tables);
         var scalar = _config[SettingsKeys.Target.Tables];
-        return string.IsNullOrWhiteSpace(scalar) ? ReadFilterArray(SettingsKeys.Target.Tables) : TableScope.SplitList(scalar, _product.Platform);
+        return array.Count > 0 || string.IsNullOrWhiteSpace(scalar) ? array : TableScope.SplitList(scalar, _product.Platform);
     }
 
     internal IReadOnlyList<string> TableScopeMatched =>

@@ -652,9 +652,12 @@ comma list in `SmithySettings_Target__Tables`; the command line replaces the set
   template's table, never a tenant's schema; narrow the tenants with [`Target:Schemas`](#target), which applies
   alongside). A name alone matches that table in every schema and template. Write a name that holds a dot, comma or
   space in the engine's own quotes: `[odd.name]` on SQL Server, `"odd.name"` on PostgreSQL, `` `odd.name` `` on MySQL
-  and MariaDB, whose tables have no schema to name. A comma inside quotes does not split the command-line list; on
-  PostgreSQL, quote each name, never the whole list. An exact spelling wins; with none, case is ignored, so `orders`
-  names both `Orders` and `ORDERS` when the package has no `orders`.
+  and MariaDB, whose tables have no schema to name. A comma inside quotes does not split the command-line list. On
+  PostgreSQL quote each name, never the whole list: a value wrapped whole in double quotes is one quoted name, as in
+  SQL. Where the shell makes quoting awkward, use the setting, whose entries are read exactly as written. A schema
+  template's table may be written `{{SchemaName}}.t` or with either part quoted; all name the same table. An exact
+  spelling wins; with none, case is ignored, so `orders` names both `Orders` and `ORDERS` when the package has no
+  `orders`.
 - **What is checked.** The named tables: their columns, indexes, constraints, keys and table features (CDC, change
   tracking, temporal). The checks that guard every run still run first -- the product's `ValidationScript` and
   baseline check, query tokens, and each template's `BaselineValidationScript` -- and nothing else: no Setup, Before,
