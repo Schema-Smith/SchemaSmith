@@ -105,6 +105,16 @@ public partial class DatabaseQuench
                     inTransaction: _driftInTransaction && _driftHelperDatabase == null));
             }, StepPreview.SameCall),
 
+            // Without kindling the run uses the helpers already there, so they must be this build's: checked before anything is
+            // written, the deployment record's Started row included. Drift (H1, tier 0) words it as a check, a deploy as a refusal.
+            new("VerifyForge", null, () => VerifiesHelpersWithoutKindling, () =>
+            {
+                var policy = ProductQuench.ResolveUnsupportedFeaturePolicy(FactoryContainer.ResolveOrCreate<Microsoft.Extensions.Configuration.IConfigurationRoot>());
+                var run = IsDrift ? ForgeKindler.NoKindleRun.Drift : IsWhatIf ? ForgeKindler.NoKindleRun.WhatIf : ForgeKindler.NoKindleRun.Deploy;
+                FactoryContainer.ResolveOrCreate<IHelperVerifier, HelperVerifier>()
+                    .Verify(silentCmd, _product.Platform, run, _databaseName, _ingestEncoding, _sqlServerMajorVersion, policy);
+            }, StepPreview.SameCall),
+
             // The deployment record's Started row: after the helpers (its table is one of them), before the first change. ProductQuench
             // gives a unit no record in a read-only mode.
             new("DeploymentRecord", null, () => DeploymentRecord != null, () => StartDeploymentRecord(silentCmd), StepPreview.Skip),
@@ -114,13 +124,6 @@ public partial class DatabaseQuench
             {
                 SafeProgressLog($"  Drift: reading this database's SchemaSmith state into {_driftHelperDatabase}");
                 DriftHelperDatabase.CopyState(_driftKindleCommand, _databaseName, _driftHelperDatabase);
-            }, StepPreview.SameCall),
-
-            // H1, tier 0: a drift check without kindling reads the helpers already there, so they must be this build's.
-            new("VerifyForge", null, () => _suppressKindling && IsDrift, () =>
-            {
-                var policy = ProductQuench.ResolveUnsupportedFeaturePolicy(FactoryContainer.ResolveOrCreate<Microsoft.Extensions.Configuration.IConfigurationRoot>());
-                ForgeKindler.VerifyForDrift(silentCmd, _product.Platform, _ingestEncoding, _sqlServerMajorVersion, policy);
             }, StepPreview.SameCall),
 
             // Resolved against per-iteration tokens: the script may reference {{SchemaName}} on a schema template.
@@ -333,6 +336,12 @@ public partial class DatabaseQuench
         "RebuildChangedVectorIndexes", CheckpointNames.IndexesAndConstraints, CheckpointNames.TableFeatures, "RecordExpressionMap",
         CheckpointNames.ForeignKeys,
     };
+
+    // Which runs without kindling check the helpers first: the ones that use them. A drift check reads through them, and a run
+    // that updates tables calls the table helpers, which on another version's can fail partway after earlier steps committed,
+    // or preview wrongly. A datafix (UpdateTables off) calls almost none of them, and its least-privilege account cannot read
+    // the stamp, so it is left as it was.
+    internal bool VerifiesHelpersWithoutKindling => _suppressKindling && (IsDrift || _updateTables);
 
     private void RunQuenchSteps(QuenchLanes lanes)
     {

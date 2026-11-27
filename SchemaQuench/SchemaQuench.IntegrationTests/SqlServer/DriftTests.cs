@@ -33,6 +33,7 @@ public class DriftTests : DriftSharedTests
     protected override string ViewScript(string view, int value) => $"CREATE OR ALTER VIEW dbo.{view} AS SELECT {value} AS x";
     protected override string DropView(string view) => $"DROP VIEW IF EXISTS dbo.{view}";
     protected override string StampTable => "[SchemaSmith].[KindleStamp]";
+    protected override string DropAHelper => "DROP PROCEDURE [SchemaSmith].[ModifiedTableQuench]";
     protected override (string Script1, string Script2, string DataType, string Drop)? ScriptedType => (
         "IF TYPE_ID('dbo.drift_money') IS NULL EXEC('CREATE TYPE dbo.drift_money FROM decimal(10, 2) NULL')",
         "IF TYPE_ID('dbo.drift_money') IS NULL EXEC('CREATE TYPE dbo.drift_money FROM decimal(12, 2) NULL')",

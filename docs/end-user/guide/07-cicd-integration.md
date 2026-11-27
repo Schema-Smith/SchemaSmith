@@ -453,9 +453,14 @@ SchemaQuench --Drift
 ```
 
 `--DriftFailOn:drop` narrows the gate to removals, and `--DriftFailOn:migrations` fails a target whose release is not
-deployed yet. On MySQL and MariaDB, either set `KindleTheForge: false` against targets that have been deployed, or point
-`Target:DriftHelperDatabase` at a database of its own so the target is not touched. See
+deployed yet. On MySQL and MariaDB, either set `KindleTheForge: false` against targets deployed with this version, or
+point `Target:DriftHelperDatabase` at a database of its own so the target is not touched. See
 [Drift Checks](../reference/schemaquench.md#drift-checks).
+
+A job that turns kindling off -- a drift check, or a preview or deploy that updates tables -- first checks that the helpers
+in each database are the ones its SchemaQuench version installs, and stops that target with exit code `2`, changing
+nothing, when they are not. So when you upgrade the tools, let one deploy with kindling on reach each database before the
+jobs that turn it off. See [KindleTheForge](../reference/schemaquench.md#kindletheforge).
 
 ### Idempotency CI check
 

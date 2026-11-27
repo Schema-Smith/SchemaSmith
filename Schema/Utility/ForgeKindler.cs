@@ -78,9 +78,10 @@ public static class ForgeKindler
             var current = ReadStamp(command, platform);
             if (!forceReKindle && string.Equals(current, expected, StringComparison.Ordinal))
             {
-                // A MySQL-family dump made without --routines (the default) restores the stamp table and no routine, so a
-                // current stamp alone left every later deploy failing on a missing helper until --ForceReKindle.
-                var missing = platform.GetBasePlatform() == Platform.MySQL ? MissingMySqlHelperCount(command, platform, encoding) : 0;
+                // A copy that took the tables without the routines (a MySQL-family dump without --routines, the default; a
+                // tables-only copy on any engine) restores the stamp and no routine, so a current stamp alone left every later
+                // deploy failing on a missing helper until --ForceReKindle.
+                var missing = MissingHelperCount(command, platform, encoding);
                 if (missing <= 0)
                 {
                     Log.Info($"  Kindle stamp current ({expected[..12]}…) — skipping kindle");
@@ -143,25 +144,72 @@ public static class ForgeKindler
             xmlCompressionReadable, checkConstraintsReadable);
     }
 
+    /// <summary>What a run without kindling is, for the wording of its helper check.</summary>
+    public enum NoKindleRun { Drift, WhatIf, Deploy }
+
     /// <summary>
-    /// H1 drift without kindling: the helpers already on the target answer the question, so they must be the ones this build
-    /// would kindle. Missing or out of date stops the target -- the C# passes parameters older procedures may not declare, and
-    /// a drift answer from mismatched helpers is worse than none. Present but unverifiable stops it too, for the same reason.
+    /// A run without kindling uses the helpers already on the target, so they must be the ones this build would kindle.
+    /// Missing, out of date or unreadable stops the target before it changes anything -- the C# passes parameters older
+    /// procedures may not declare, so a run on them can fail partway after earlier steps committed, or answer wrongly.
     /// </summary>
-    public static void VerifyForDrift(IDbCommand command, Platform platform, IngestEncoding encoding = IngestEncoding.Json,
-        int serverMajorVersion = 0, string policy = "warn")
+    public static void VerifyWithoutKindling(IDbCommand command, Platform platform, NoKindleRun run, string databaseName,
+        IngestEncoding encoding = IngestEncoding.Json, int serverMajorVersion = 0, string policy = "warn")
     {
         using var sqlMode = platform.GetBasePlatform() == Platform.MySQL ? MySqlSessionSettings.UseParseNeutralSqlMode(command) : null;
         var (expected, _, _) = ExpectedStamp(command, platform, encoding, ref serverMajorVersion, policy, sqlMode?.Mode);
         var exists = KindleStampStoreExists(command, platform);
         var current = exists ? ReadStamp(command, platform) : null;
         var state = ClassifyReadOnlyKindle(exists, () => current, expected);
-        Log.Info(DriftKindleCheck(state, current, expected));
+        var missingHelpers = state == ReadOnlyKindleState.Current ? MissingHelperCount(command, platform, encoding) : 0;
+        Log.Info(run == NoKindleRun.Drift
+            ? DriftKindleCheck(state, current, expected, missingHelpers)
+            : NoKindleCheck(run, databaseName, state, current, expected, missingHelpers));
     }
 
-    /// <summary>The line a drift check logs for current helpers; throws for missing, out of date or unreadable.</summary>
-    internal static string DriftKindleCheck(ReadOnlyKindleState state, string currentStamp, string expectedStamp) => state switch
+    /// <summary>
+    /// The line a preview or deploy without kindling logs for current helpers; throws, saying nothing was changed and how to
+    /// put the helpers right, for missing, out of date or unreadable helpers and for a current stamp over missing routines.
+    /// </summary>
+    internal static string NoKindleCheck(NoKindleRun run, string databaseName, ReadOnlyKindleState state, string currentStamp,
+        string expectedStamp, int missingHelpers = 0)
     {
+        var (subject, effect) = run == NoKindleRun.WhatIf ? ("A preview (WhatIf)", "preview") : ("A deploy", "change");
+        const string remedy = "Deploy once with KindleTheForge on (or with --ForceReKindle) using this version, then run again.";
+        return state switch
+        {
+            ReadOnlyKindleState.Current when missingHelpers > 0 => throw new RunFailedException(
+                $"KindleTheForge is false, but {missingHelpers} of the routines this version kindles are missing from {databaseName} "
+                + "although its kindle stamp is current (a copy that took the tables without the routines leaves this, such as a "
+                + $"mysqldump or mariadb-dump made without --routines). {subject} runs on them, so nothing in {databaseName} was "
+                + $"changed. {remedy}"),
+            ReadOnlyKindleState.NotKindled => throw new RunFailedException(
+                $"KindleTheForge is false, but {databaseName} has never been kindled (there is no SchemaSmith kindle stamp this "
+                + $"account can see). {subject} runs on SchemaSmith's helpers, and kindling is what installs them, so nothing in "
+                + $"{databaseName} was changed. {remedy}"),
+            ReadOnlyKindleState.Stale => throw new RunFailedException(
+                $"KindleTheForge is false, but the SchemaSmith helpers in {databaseName} are not the ones this version kindles "
+                + $"(found {Abbreviate(currentStamp)}, this version expects {Abbreviate(expectedStamp)}). {subject} on them could fail "
+                + $"partway or {effect} the wrong thing, so nothing in {databaseName} was changed. {remedy}"),
+            ReadOnlyKindleState.Unverifiable => throw new RunFailedException(
+                $"KindleTheForge is false, but the version of the SchemaSmith helpers in {databaseName} cannot be read (the kindle "
+                + "stamp is empty -- a schema-only copy of the database leaves it so, and so does a kindle still running). "
+                + $"{subject} on them could fail partway or {effect} the wrong thing, so nothing in {databaseName} was changed. {remedy}"),
+            _ => $"  SchemaSmith helpers are current ({Abbreviate(expectedStamp)})",
+        };
+    }
+
+    /// <summary>
+    /// The line a drift check logs for current helpers; throws for missing, out of date or unreadable, and for a current
+    /// stamp over routines that are not all there.
+    /// </summary>
+    internal static string DriftKindleCheck(ReadOnlyKindleState state, string currentStamp, string expectedStamp, int missingHelpers = 0) => state switch
+    {
+        // A copy that took the tables and not the routines carries the stamp row over none of them.
+        ReadOnlyKindleState.Current when missingHelpers > 0 => throw new RunFailedException(
+            $"Drift with KindleTheForge false reads the SchemaSmith helpers already on the target, and {missingHelpers} of the "
+            + "routines this build kindles are missing although the kindle stamp is current (a copy that took the tables without "
+            + "the routines leaves this, such as a mysqldump or mariadb-dump made without --routines). Deploy with this version "
+            + "(it puts them back), then check again."),
         ReadOnlyKindleState.NotKindled => throw new RunFailedException(
             "Drift with KindleTheForge false reads the SchemaSmith helpers already on the target, and there are none here. Deploy "
             + "once (or run a drift check with kindling on, on SQL Server and PostgreSQL) so the helpers are in place."),
@@ -187,23 +235,40 @@ public static class ForgeKindler
                 serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, existingRoutines);
     }
 
-    // One scalar on the skip path: how many of the routines this build kindles the database lacks.
-    internal static int MissingMySqlHelperCount(IDbCommand command, Platform platform, IngestEncoding encoding)
+    // One scalar: how many of the routines this build kindles the database lacks. A copy that took the tables without the
+    // routines (mysqldump without --routines, a tables-only copy on any engine) carries a current stamp over none of them.
+    internal static int MissingHelperCount(IDbCommand command, Platform platform, IngestEncoding encoding)
     {
-        var expected = KindledMySqlRoutines(platform, encoding);
-        command.CommandText = "SELECT COUNT(DISTINCT ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME IN ("
-                              + string.Join(", ", expected.Select(r => "'" + r + "'")) + ")";
+        var expected = KindledRoutines(platform, encoding);
+        var names = string.Join(", ", expected.Select(r => "'" + r + "'"));
+        command.CommandText = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => "SELECT COUNT(DISTINCT o.name) FROM sys.objects o WHERE o.schema_id = SCHEMA_ID('SchemaSmith') "
+                                  + $"AND o.type IN ('P', 'PC', 'FN', 'IF', 'TF', 'FS', 'FT') AND o.name IN ({names})",
+            Platform.PostgreSQL => "SELECT COUNT(DISTINCT p.proname) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+                                   + $"WHERE n.nspname = 'SchemaSmith' AND p.proname IN ({names})",
+            Platform.MySQL => $"SELECT COUNT(DISTINCT ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME IN ({names})",
+            _ => throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform))
+        };
         return expected.Length - Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
     private static readonly ConcurrentDictionary<(Platform, IngestEncoding), string[]> KindledRoutineNames = new();
 
-    /// <summary>The routines a MySQL-family kindle creates, read from the scripts it runs.</summary>
-    internal static string[] KindledMySqlRoutines(Platform platform, IngestEncoding encoding) =>
-        KindledRoutineNames.GetOrAdd((platform, encoding), key => GetKindlingScripts(key.Item1, key.Item2)
-            .SelectMany(s => MySqlCreateRoutine.Matches(ResourceLoader.Load(s.FileName, key.Item1)).Select(m => m.Groups["name"].Value))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray());
+    /// <summary>The routines a kindle creates, read from the top-level CREATE statements of the scripts it runs.</summary>
+    internal static string[] KindledRoutines(Platform platform, IngestEncoding encoding) =>
+        platform == Platform.PostgreSQL ? KindledPostgreSqlRoutines(encoding) : KindledRoutineNames.GetOrAdd((platform, encoding), key =>
+        {
+            var create = key.Item1.GetBasePlatform() == Platform.SqlServer ? SqlServerCreateRoutine : MySqlCreateRoutine;
+            return GetKindlingScripts(key.Item1, key.Item2)
+                .SelectMany(s => create.Matches(ResourceLoader.Load(s.FileName, key.Item1)).Select(m => m.Groups["name"].Value))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        });
+
+    private static readonly Regex SqlServerCreateRoutine = new(
+        @"^\s*CREATE\s+(?:OR\s+ALTER\s+)?(?:PROCEDURE|PROC|FUNCTION)\s+\[?SchemaSmith\]?\.\[?(?<name>[A-Za-z0-9_]+)\]?",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
 
     // Every MySQL-family routine script drops before it creates. On a fresh database none of them exists, and those
     // drops were a round trip each, a third of the kindle; a drop is skipped only for a routine the database lacks.

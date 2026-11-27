@@ -264,7 +264,7 @@ The deploy tool. It compares each declared object with the database and changes 
 | Table ownership | ✓ | ✓ | ✓ | ✓ | Each product marks its tables; a table owned by another product is refused |
 | Checkpoint and resume | ✓ | ✓ | ✓ | ✓ | `--ResumeQuench`, `--CheckpointDirectory` |
 | ZIP packages | ✓ | ✓ | ✓ | ✓ | `SchemaPackagePath` may name a `.zip` |
-| Helper objects in the target | ✓ | ✓ | ✓ | ✓ | `KindleTheForge` installs readable procedures and tracking tables: a `SchemaSmith` schema on SQL Server and PostgreSQL, a `SchemaSmith_` prefix on MySQL and MariaDB. `ForceReKindle`, `--SkipKindlingForge` |
+| Helper objects in the target | ✓ | ✓ | ✓ | ✓ | `KindleTheForge` installs readable procedures and tracking tables: a `SchemaSmith` schema on SQL Server and PostgreSQL, a `SchemaSmith_` prefix on MySQL and MariaDB. `ForceReKindle`, `--SkipKindlingForge`; with kindling off, a run that uses the helpers refuses ones another version installed, before changing anything |
 | Quench procedures callable from scripts | ✓ | ✓ | ✓ | ✓ | A migration script can call `TableQuench` and the other procedures directly |
 | Legacy model encoding | ✓ | n/a | n/a | n/a | Below compatibility level 130 the model is passed as XML instead of JSON, automatically; `Target:CompatEncoding` overrides |
 

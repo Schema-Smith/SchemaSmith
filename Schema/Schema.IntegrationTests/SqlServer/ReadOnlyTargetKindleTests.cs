@@ -54,7 +54,7 @@ public class ReadOnlyTargetKindleTests
     }
 
     /// <summary>Creates a database, optionally kindles it, optionally corrupts its stamp, then makes it read-only.</summary>
-    private string MakeDatabase(bool kindle, bool staleStamp = false)
+    private string MakeDatabase(bool kindle, bool staleStamp = false, bool emptyStamp = false)
     {
         var db = $"SchemaRo_{Guid.NewGuid():N}"[..38];
         using (var master = OpenMaster())
@@ -70,6 +70,8 @@ public class ReadOnlyTargetKindleTests
             ForgeKindler.KindleTheForge(cmd, Platform.SqlServer);
             if (staleStamp)
                 Exec(c, "UPDATE SchemaSmith.KindleStamp SET Stamp = 'stale-on-purpose'");
+            if (emptyStamp)
+                Exec(c, "DELETE FROM SchemaSmith.KindleStamp");
         }
 
         using (var master = OpenMaster())
@@ -170,6 +172,23 @@ public class ReadOnlyTargetKindleTests
                 "the stale stamp must survive untouched. If verification ever tried to correct it, the "
                 + "write would fail on a read-only target -- and on a writable one it would paper over "
                 + "the very staleness the warning exists to report.");
+        }
+        finally { DropDatabase(db); }
+    }
+
+    // A drift check refuses an empty stamp; a read-only extraction must not -- the two share the classification, not the answer.
+    [Test]
+    public void AReadOnlyTarget_WithAnUnreadableStamp_WarnsAndProceeds()
+    {
+        var db = MakeDatabase(kindle: true, emptyStamp: true);
+        try
+        {
+            OnTheDatabase(db, cmd =>
+                Assert.DoesNotThrow(
+                    () => ForgeKindler.KindleTheForge(cmd, Platform.SqlServer, allowReadOnlyTarget: true),
+                    "an extraction from a secondary whose stamp cannot be read warns and goes on, as for stale helpers"));
+
+            Assert.That(StampOn(db), Is.Empty, "verification reads, it never writes");
         }
         finally { DropDatabase(db); }
     }

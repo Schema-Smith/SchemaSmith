@@ -31,6 +31,7 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
     protected abstract string ViewScript(string view, int value);
     protected abstract string DropView(string view);
     protected abstract string StampTable { get; }
+    protected abstract string DropAHelper { get; }
     /// <summary>SQL Server and PostgreSQL kindle inside a rolled-back transaction; MySQL and MariaDB cannot.</summary>
     protected virtual bool KindlesInATransaction => true;
 
@@ -83,7 +84,9 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
         });
     }
 
-    private bool ColumnBExists()
+    private bool ColumnBExists() => ColumnExists("b");
+
+    private bool ColumnExists(string column)
     {
         var schema = Platform switch
         {
@@ -91,7 +94,19 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
             Schema.Domain.Platform.PostgreSQL => "'public'",
             _ => "DATABASE()"
         };
-        return Convert.ToInt32(Scalar($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = '{Table}' AND COLUMN_NAME = 'b'")) > 0;
+        return Convert.ToInt32(Scalar($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = '{Table}' AND COLUMN_NAME = '{column}'")) > 0;
+    }
+
+    // The shapes in which the helpers on a target are not the ones this build kindles.
+    private void MakeTheHelpers(string shape)
+    {
+        switch (shape)
+        {
+            case "out of date": MakeTheHelpersLookStale(); break;
+            case "unreadable": Exec($"DELETE FROM {StampTable}"); break;
+            case "a routine gone": Exec(DropAHelper); break;
+            default: throw new ArgumentException(shape);
+        }
     }
 
     // Every section names an object the one way a package does, so a row can be matched to the package entry it is about.
@@ -275,6 +290,101 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
         {
             Deploy();
         }
+    }
+
+    // A copy that took the tables without the routines (mysqldump without --routines; a tables-only copy on any engine)
+    // carries a current stamp over missing helpers: tier 0 refuses with the reason, and the deploy it names puts them back.
+    [Test]
+    public void Tier0_StampCurrentButAHelperGone_FailsTheTarget_AndADeployPutsItBack()
+    {
+        Exec(DropAHelper);
+        try
+        {
+            var refused = RunDrift(settings: NoKindle);
+            Deploy();
+            var afterDeploy = RunDrift(settings: NoKindle);
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused.ExitCode, Is.EqualTo(2), refused.Describe());
+                Assert.That(refused.Report?.Targets.Single().Status, Is.EqualTo("failed"), refused.Describe());
+                Assert.That(refused.Log, Has.Some.Contains("missing although the kindle stamp is current"), refused.Describe());
+                AssertClean(afterDeploy);
+            });
+        }
+        finally
+        {
+            Deploy();
+        }
+    }
+
+    // Without kindling a preview or a deploy runs on the helpers already there. On another version's it could fail partway
+    // after an earlier step committed (an added column stayed while the next step failed) or preview the wrong thing, so it
+    // refuses before changing anything.
+    [TestCase("out of date")]
+    [TestCase("unreadable")]
+    [TestCase("a routine gone")]
+    public void WithoutKindling_HelpersNotThisBuilds_PreviewAndDeployRefuse_ChangingNothing(string shape)
+    {
+        MakeTheHelpers(shape);
+        WriteFile("Tables", TableFileName(Table), TableJson(Table, "a", "b", "c"));
+        try
+        {
+            var preview = RunDrift("", new Dictionary<string, string>(NoKindle) { ["WhatIfONLY"] = "true" });
+            var deploy = RunDrift("", NoKindle);
+            Assert.Multiple(() =>
+            {
+                foreach (var (label, run) in new[] { ("preview", preview), ("deploy", deploy) })
+                {
+                    Assert.That(run.ExitCode, Is.EqualTo(2), $"{label}: {run.Describe()}");
+                    Assert.That(run.Log, Has.Some.Contains("KindleTheForge is false").And.Some.Contains("was changed"), $"{label}: {run.Describe()}");
+                    Assert.That(run.SummaryJson, Does.Contain("KindleTheForge is false"), $"{label}: the summary carries the reason");
+                }
+                Assert.That(preview.Log, Has.Some.Contains("A preview (WhatIf)"), preview.Describe());
+                Assert.That(deploy.Log, Has.Some.Contains("A deploy"), deploy.Describe());
+                Assert.That(ColumnExists("c"), Is.False, "nothing was changed: the column the package adds was not added");
+            });
+        }
+        finally
+        {
+            WriteFile("Tables", TableFileName(Table), TableJson(Table, "a", "b"));
+            Deploy();
+        }
+    }
+
+    // A datafix (UpdateTables off) calls almost none of the helpers and its least-privilege account cannot read the stamp, so
+    // the check is not made: it runs as it always has, its scripts and nothing else.
+    [Test]
+    public void WithoutKindling_ADatafixWithUpdateTablesOff_IsNotChecked()
+    {
+        MakeTheHelpers("out of date");
+        WritePackage("""{ "FolderPath": "Fix", "QuenchSlot": "After" }""", "Fix");
+        WriteFile("Tables", TableFileName(Table), TableJson(Table, "a", "b"));
+        WriteFile("Fix", "fix.sql", "SELECT 1");
+        try
+        {
+            var datafix = RunDrift("", new Dictionary<string, string>(NoKindle) { ["UpdateTables"] = "false" });
+            Assert.Multiple(() =>
+            {
+                Assert.That(datafix.ExitCode, Is.EqualTo(0), datafix.Describe());
+                Assert.That(datafix.Log, Has.None.Contains("KindleTheForge is false"), datafix.Describe());
+            });
+        }
+        finally
+        {
+            Deploy();
+        }
+    }
+
+    [Test]
+    public void WithoutKindling_CurrentHelpers_TheDeployGoesAhead()
+    {
+        WriteFile("Tables", TableFileName(Table), TableJson(Table, "a", "b", "c"));
+        var deploy = RunDrift("", NoKindle);
+        Assert.Multiple(() =>
+        {
+            Assert.That(deploy.ExitCode, Is.EqualTo(0), deploy.Describe());
+            Assert.That(ColumnExists("c"), Is.True, deploy.Describe());
+        });
     }
 
     [Test]

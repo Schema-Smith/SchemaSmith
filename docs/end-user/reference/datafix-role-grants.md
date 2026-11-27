@@ -7,7 +7,8 @@ The grant sets below are the recommended starting point for a `datafix_user` acc
 > **Provisional:** Treat these as the minimal baseline a datafix deploy role needs across all four engines (the Course 6 lab exercises SQL Server, PostgreSQL, and MySQL; MariaDB uses the same grant set as MySQL). Certify them against your own fix and environment — any grant a specific datafix doesn't actually exercise should be removed.
 
 **What the account touches of SchemaSmith's.** With `KindleTheForge` and `UpdateTables` off, nothing in the run reads
-or writes SchemaSmith's ownership or expression-map tables, and the kindle stamp is never checked. What
+or writes SchemaSmith's ownership or expression-map tables, and the kindle stamp is never checked (SchemaQuench checks it
+only for a drift check or a run that updates tables, so the account needs no read on it). What
 is left depends on what the package carries:
 
 - **The run-once record** (`SchemaSmith.CompletedMigrationScripts` on SQL Server, `"SchemaSmith"."CompletedMigrationScripts"`

@@ -31,4 +31,5 @@ public class DriftTests : DriftSharedTests
     protected override string ViewScript(string view, int value) => $"CREATE OR REPLACE VIEW `{MainDb}`.{view} AS SELECT {value} AS x";
     protected override string DropView(string view) => $"DROP VIEW IF EXISTS `{MainDb}`.{view}";
     protected override string StampTable => $"`{MainDb}`.SchemaSmith_KindleStamp";
+    protected override string DropAHelper => $"DROP PROCEDURE `{MainDb}`.SchemaSmith_ModifiedTableQuench";
 }

@@ -30,6 +30,10 @@ namespace SchemaQuench.UnitTests;
 [NonParallelizable]
 public class QuenchStepOrderTests
 {
+    // The helper check reads the target; these tests mock the target and are about other steps.
+    [SetUp]
+    public void NoHelperCheck() => FactoryContainer.Register<IHelperVerifier>(NSubstitute.Substitute.For<IHelperVerifier>());
+
     [TearDown]
     public void TearDown() => FactoryContainer.Clear();
 

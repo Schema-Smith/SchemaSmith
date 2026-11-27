@@ -76,7 +76,7 @@ Each tool adds its own switches on top of the common set. They are listed here s
 | `--CheckpointDirectory:<path>` | Directory for checkpoint files. Also the `CheckpointDirectory` setting. |
 | `--ForceReKindle` | Re-deploy SchemaSmith's helper procedures this run even when the in-database kindle stamp is current. Also the `ForceReKindle` setting. See [ForceReKindle](schemaquench.md#forcerekindle). |
 | `--WriteDebugSql` | Write the resolved SQL of each step to `ArtifactPath`. Also the `WriteDebugSql` setting. See [Debug SQL files](#debug-sql-files). |
-| `--SkipKindlingForge` | Skip kindling for this run: the same as `KindleTheForge: false`. Also accepted as a bare word (`SkipKindlingForge`, no dashes). See [KindleTheForge](schemaquench.md#kindletheforge). |
+| `--SkipKindlingForge` | Skip kindling for this run: the same as `KindleTheForge: false`, so a drift check, or a preview or deploy that updates tables, first checks the helpers already there are this version's and stops the target (exit `2`, nothing changed) when they are not. Also accepted as a bare word (`SkipKindlingForge`, no dashes). See [KindleTheForge](schemaquench.md#kindletheforge). |
 | `--verbose` | Log more of what the run does: the same as `VerboseLogging: true`. |
 | `--ExitZeroOnDowngrade` | Exit `0` instead of `1` when the run finished but downgraded a feature the target lacks; the summary still says `Incomplete` and lists each one. `--ExitZeroOnDowngrade:false` turns it off, and the switch wins over the setting. Also the `ExitZeroOnDowngrade` setting. See [Exit codes](#exit-codes). |
 

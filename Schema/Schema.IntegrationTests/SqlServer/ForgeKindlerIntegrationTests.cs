@@ -46,7 +46,7 @@ public class ForgeKindlerIntegrationTests
         using (var reader = command.ExecuteReader())
             while (reader.Read()) columns.Add(reader.GetString(0));
 
-        Assert.That(columns, Is.EqualTo(new[] { "Id", "RunId", "Product", "Template", "SchemaName", "StartedUtc", "FinishedUtc", "Outcome", "ChangesApplied", "ToolVersion", "PackageHash", "SourceCommit", "SourceBranch", "RunLabel", "PipelineUrl", "Actor", "DeployedAs", "ResumedFromRunId" }));
+        Assert.That(columns, Is.EqualTo(new[] { "Id", "RunId", "Product", "Template", "SchemaName", "StartedUtc", "FinishedUtc", "Outcome", "ChangesApplied", "ToolVersion", "PackageHash", "SourceCommit", "SourceBranch", "RunLabel", "PipelineUrl", "Actor", "DeployedAs", "ResumedFromRunId", "EngineVersion", "EngineEdition", "CompatibilityLevel" }));
     }
 
     [Test]

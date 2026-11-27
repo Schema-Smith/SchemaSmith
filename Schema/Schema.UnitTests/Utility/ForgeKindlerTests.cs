@@ -1201,7 +1201,10 @@ public class ForgeKindlerTests
         var mockCmd = Substitute.For<IDbCommand>();
         var executed = new System.Collections.Generic.List<string>();
         mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => executed.Add(mockCmd.CommandText));
-        mockCmd.ExecuteScalar().Returns(ForgeKindler.ComputeKindleStamp(Platform.SqlServer));
+        // A current stamp, and every routine the kindle creates already there.
+        var stamp = ForgeKindler.ComputeKindleStamp(Platform.SqlServer);
+        var routines = ForgeKindler.KindledRoutines(Platform.SqlServer, IngestEncoding.Json).Length;
+        mockCmd.ExecuteScalar().Returns(_ => mockCmd.CommandText?.Contains("COUNT(DISTINCT") == true ? routines : stamp);
 
         ForgeKindler.KindleTheForge(mockCmd, Platform.SqlServer);
 
