@@ -39,6 +39,8 @@ public abstract class ModuleCaptureSharedTests : ObjectScriptDeployFixture
     protected abstract string Definition();
     /// <summary>Statements that replace the permission capture with one that raises, keeping its name and parameters.</summary>
     protected abstract IEnumerable<string> BreakCapturePermissions { get; }
+    /// <summary>Statements that replace the permission re-apply with one that raises, keeping its name and parameters.</summary>
+    protected abstract IEnumerable<string> BreakReapplyPermissions { get; }
     /// <summary>Statements that replace the expression map record with one that raises, keeping its name and parameters.</summary>
     protected abstract IEnumerable<string> BreakExpressionMapRecord { get; }
 
@@ -92,13 +94,33 @@ public abstract class ModuleCaptureSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // A script that ran but whose grants could not be put back fails, once, and the error lists the grants, which this run
+    // alone had read: the next run finds the module without them.
+    [Test]
+    public void AFailedPutBack_FailsTheScript_AndListsTheGrants()
+    {
+        Break(BreakReapplyPermissions);
+        WriteFile("Procedures", $"{Procedure}.sql", DroppingScript(505));
+
+        var run = RunDrift("", NoKindle);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
+            Assert.That(run.SummaryJson, Does.Contain("could not be put back").And.Contain("Put them back by hand"), run.Describe());
+            Assert.That(run.SummaryJson, Does.Contain("GRANT").IgnoreCase, "the lost grant is listed");
+            Assert.That(Definition(), Does.Contain("505"), "the script ran, once");
+        });
+    }
+
     // The preview refuses what the deploy would, as a failed script: the target fails, and the rest of the slot is still shown.
     [Test]
     public void APermissionReadThatFails_FailsThePreviewToo()
     {
         Break(BreakCapturePermissions);
         WriteFile("Procedures", $"{Procedure}.sql", DroppingScript(404));
-        WriteFile("Procedures", "zz_after.sql", DroppingScript(0).Replace(Procedure, "zz_after"));
+        WriteFile("Procedures", "zz_after.sql", "SELECT 1;");
+        WriteFile("Tables", TableFileName(Table), TableJson(Table));
 
         var run = RunDrift("--WhatIf", NoKindle);
 
@@ -106,7 +128,9 @@ public abstract class ModuleCaptureSharedTests : ObjectScriptDeployFixture
         {
             Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
             Assert.That(run.Log, Has.Some.Contains("Could not read the grants on"), run.Describe());
-            Assert.That(run.Log, Has.Some.Contains("zz_after"), "the rest of the slot is still previewed");
+            Assert.That(run.Log.Where(l => l != null && l.Contains("APPLY") && l.Contains("zz_after")), Is.Not.Empty, "the rest of the slot is still previewed: " + run.Describe());
+            Assert.That(run.Log.Where(l => l != null && l.Contains("APPLY") && l.Contains(Procedure + ".sql")), Is.Empty, "the refused script is not shown as applied");
+            Assert.That(run.Log, Has.Some.Contains(Table), "the table changes are previewed before the target fails, as the deploy makes them before it does");
             Assert.That(Definition(), Does.Contain("101"), "a preview changes nothing");
         });
     }

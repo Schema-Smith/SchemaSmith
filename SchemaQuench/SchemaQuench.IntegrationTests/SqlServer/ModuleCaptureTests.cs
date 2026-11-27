@@ -38,6 +38,8 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
     protected override string Definition() => Scalar($"SELECT OBJECT_DEFINITION(OBJECT_ID('[dbo].[{Procedure}]'))")?.ToString() ?? "";
     protected override IEnumerable<string> BreakCapturePermissions =>
         ["ALTER PROCEDURE SchemaSmith.CapturePermissions @Schema NVARCHAR(128), @Name NVARCHAR(128), @Script NVARCHAR(MAX) OUTPUT AS RAISERROR(N'capture broken on purpose', 16, 1)"];
+    protected override IEnumerable<string> BreakReapplyPermissions =>
+        ["ALTER PROCEDURE SchemaSmith.ReapplyPermissions @Script NVARCHAR(MAX), @ObjectType NVARCHAR(64), @ObjectName NVARCHAR(512), @WhatIf BIT = 0 AS RAISERROR(N'reapply broken on purpose', 16, 1)"];
     protected override IEnumerable<string> BreakExpressionMapRecord =>
         ["ALTER PROCEDURE SchemaSmith.ExpressionMapRecord @WhatIf BIT = 0 AS RAISERROR(N'expression map broken on purpose', 16, 1)"];
 

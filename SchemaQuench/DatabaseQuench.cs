@@ -2793,7 +2793,7 @@ SET NOCOUNT ON
                 }
                 if (captured != null && script.HasBeenQuenched && script.Error == null && script.Outcome == ScriptOutcome.Applied)
                     ReapplyModulePermissions(destCmd, script, captured);
-                if (signatures != null && script.HasBeenQuenched && script.Error == null && script.Outcome == ScriptOutcome.Applied)
+                if (signatures != null && script.HasBeenQuenched && script.Error is null or ReapplyFailedException && script.Outcome == ScriptOutcome.Applied)
                     ReapplyModuleSignatures(destCmd, script, signatures);
                 // Not recorded as done (checkpoint, stamp) when what it took away could not be put back: a resume or the next run runs it again.
                 if (script.HasBeenQuenched && script.Error is not ReapplyFailedException)
@@ -2864,7 +2864,7 @@ SET NOCOUNT ON
                 }
                 if (captured != null && script.HasBeenQuenched && script.Error == null && script.Outcome == ScriptOutcome.Applied)
                     ReapplyModulePermissions(destCmd, script, captured);
-                if (signatures != null && script.HasBeenQuenched && script.Error == null && script.Outcome == ScriptOutcome.Applied)
+                if (signatures != null && script.HasBeenQuenched && script.Error is null or ReapplyFailedException && script.Outcome == ScriptOutcome.Applied)
                     ReapplyModuleSignatures(destCmd, script, signatures);
             }
         }
@@ -3408,7 +3408,9 @@ SET NOCOUNT ON
         catch (System.Data.Common.DbException ex)
         {
             // Left done, so no later pass runs it again (and reads the module it already recreated); reported by its error type.
-            script.Error = new ReapplyFailedException($"The script applied, but {objectName} could not be signed again: {ex.Message}", ex);
+            // After a failed grants put-back too, so both are said; the signatures are listed, since nothing else records them.
+            var earlier = script.Error is ReapplyFailedException grants ? grants.Message + " " : "";
+            script.Error = new ReapplyFailedException($"{earlier}The script applied, but {objectName} could not be signed again: {ex.Message}. Sign it by hand:{Environment.NewLine}{signatures.Script}", ex);
         }
     }
 
@@ -3478,7 +3480,8 @@ SET NOCOUNT ON
         catch (System.Data.Common.DbException ex)
         {
             // Left done, so no later pass runs it again (and drops the module a second time); reported by its error type.
-            script.Error = new ReapplyFailedException($"The script applied, but the grants its DROP took off {objectName} could not be put back: {ex.Message}", ex);
+            // The grants are listed: they were read only into this run's memory, and the next run finds the module without them.
+            script.Error = new ReapplyFailedException($"The script applied, but the grants its DROP took off {objectName} could not be put back: {ex.Message}. Put them back by hand:{Environment.NewLine}{captured}", ex);
         }
     }
 
@@ -4146,7 +4149,7 @@ SET NOCOUNT ON
     // scope (mirroring the real path's two QuenchDatabaseObjectsWithCheckpoint passes), so this
     // gates on HasBeenQuenched exactly as the real path does — a script already logged here in an
     // earlier call is skipped, and each script is flagged once it's logged.
-    internal void WhatIfLogScripts(List<SqlScript> scripts, DatabaseScriptSlot slot, IDbCommand destCmd = null)
+    internal void WhatIfLogScripts(List<SqlScript> scripts, DatabaseScriptSlot slot, IDbCommand destCmd = null, bool finalPass = false)
     {
         var entries = new List<WhatIfConsoleEntry>();
         var refused = new List<SqlScript>();
@@ -4163,14 +4166,14 @@ SET NOCOUNT ON
                 ChangeAudit?.Record(ObjectScriptClassifier.Classify(script.LogPath), GetPackageScriptPath(script.LogPath), "unchanged", target: AuditTarget);
                 continue;
             }
-            entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
-            WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, GetPackageScriptPath(script.LogPath), RunReason(script, slot, probe));
             if (script.Error is CaptureUnreadableException) script.Error = null;
             var capturedGrants = CaptureModulePermissions(destCmd, script);
             var capturedSignatures = CaptureModuleSignatures(destCmd, script);
-            // The deploy would refuse this script; so does its preview.
-            // Reported as a failed script, so the target fails as a deploy's would (per target, as ContinueOnDatabaseFailure says).
+            // The deploy would refuse this script, so it is not shown as applied; left not done, it is read again by each later
+            // preview step and, as in the deploy, fails the target at the final pass, after the table changes are shown.
             if (script.Error is CaptureUnreadableException) { refused.Add(script); continue; }
+            entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
+            WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, GetPackageScriptPath(script.LogPath), RunReason(script, slot, probe));
             if (capturedGrants != null)
             {
                 var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
@@ -4203,8 +4206,7 @@ SET NOCOUNT ON
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))
             SafeProgressLog(line);
-        // After the preview is written: the rest of the slot is still shown, and the target then fails as a deploy's would.
-        if (refused.Count > 0) LogScriptErrors(refused);
+        if (finalPass && refused.Count > 0) LogScriptErrors(refused);
     }
 
     private void RecordDataDelivery(string label)

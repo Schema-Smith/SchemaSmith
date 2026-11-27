@@ -30,5 +30,6 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
     protected override long GrantCount() => Count(ModuleCaptureMySqlFamily.GrantCount(MainDb, Procedure));
     protected override string Definition() => Scalar(ModuleCaptureMySqlFamily.Definition(MainDb, Procedure))?.ToString() ?? "";
     protected override IEnumerable<string> BreakCapturePermissions => ModuleCaptureMySqlFamily.BreakCapturePermissions(MainDb);
+    protected override IEnumerable<string> BreakReapplyPermissions => ModuleCaptureMySqlFamily.BreakReapplyPermissions(MainDb);
     protected override IEnumerable<string> BreakExpressionMapRecord => ModuleCaptureMySqlFamily.BreakExpressionMapRecord(MainDb);
 }

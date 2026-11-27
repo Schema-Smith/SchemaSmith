@@ -45,6 +45,8 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
         Scalar($"SELECT p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = '{Procedure}'")?.ToString() ?? "";
     protected override IEnumerable<string> BreakCapturePermissions =>
         ["CREATE OR REPLACE FUNCTION \"SchemaSmith\".\"CapturePermissions\"(p_Schema TEXT, p_Name TEXT, p_Kind TEXT) RETURNS TEXT LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'capture broken on purpose'; END $$"];
+    protected override IEnumerable<string> BreakReapplyPermissions =>
+        ["CREATE OR REPLACE PROCEDURE \"SchemaSmith\".\"ReapplyPermissions\"(p_Script TEXT, p_ObjectType TEXT, p_ObjectName TEXT, p_WhatIf BOOLEAN) LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'reapply broken on purpose'; END $$"];
     protected override IEnumerable<string> BreakExpressionMapRecord =>
         ["CREATE OR REPLACE PROCEDURE \"SchemaSmith\".\"ExpressionMapRecord\"(p_WhatIf BOOLEAN DEFAULT FALSE) LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'expression map broken on purpose'; END $$"];
 
@@ -81,7 +83,7 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
                 Assert.That(Count("SELECT COUNT(*) FROM public.cap_runs"), Is.EqualTo(1), "the dropping script ran once: " + run.Describe());
                 Assert.That(Count("SELECT COUNT(*) FROM pg_proc WHERE proname = 'aa_dep'"), Is.EqualTo(1), "the second pass happened: aa_dep went through once zz_q existed");
                 Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
-                Assert.That(run.Log.Count(l => l != null && l.Contains("could not be put back")), Is.GreaterThanOrEqualTo(1), run.Describe());
+                Assert.That(run.Log.Count(l => l != null && l.StartsWith("ERROR") && l.Contains("Unable to quench") && l.Contains("could not be put back")), Is.EqualTo(1), "reported once: " + run.Describe());
             });
         }
         finally

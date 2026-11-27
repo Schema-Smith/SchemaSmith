@@ -29,6 +29,7 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
     protected override long GrantCount() => Count(ModuleCaptureMySqlFamily.GrantCount(MainDb, Procedure));
     protected override string Definition() => Scalar(ModuleCaptureMySqlFamily.Definition(MainDb, Procedure))?.ToString() ?? "";
     protected override IEnumerable<string> BreakCapturePermissions => ModuleCaptureMySqlFamily.BreakCapturePermissions(MainDb);
+    protected override IEnumerable<string> BreakReapplyPermissions => ModuleCaptureMySqlFamily.BreakReapplyPermissions(MainDb);
     protected override IEnumerable<string> BreakExpressionMapRecord => ModuleCaptureMySqlFamily.BreakExpressionMapRecord(MainDb);
 }
 
@@ -56,6 +57,12 @@ internal static class ModuleCaptureMySqlFamily
     [
         $"DROP PROCEDURE IF EXISTS `{db}`.SchemaSmith_CapturePermissions",
         $"CREATE PROCEDURE `{db}`.SchemaSmith_CapturePermissions(IN p_Db VARCHAR(64), IN p_Name VARCHAR(64), IN p_Kind VARCHAR(16)) SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'capture broken on purpose'"
+    ];
+
+    internal static IEnumerable<string> BreakReapplyPermissions(string db) =>
+    [
+        $"DROP PROCEDURE IF EXISTS `{db}`.SchemaSmith_ReapplyPermissions",
+        $"CREATE PROCEDURE `{db}`.SchemaSmith_ReapplyPermissions(IN p_Script TEXT, IN p_ObjectType VARCHAR(64), IN p_ObjectName VARCHAR(512), IN p_WhatIf TINYINT) SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'reapply broken on purpose'"
     ];
 
     internal static IEnumerable<string> BreakExpressionMapRecord(string db) =>

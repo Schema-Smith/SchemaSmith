@@ -275,7 +275,7 @@ public partial class DatabaseQuench
             }, StepPreview.Log, () =>
             {
                 SafeProgressLog("  [WhatIf] Object scripts (final pass):");
-                WhatIfLogScripts(_iteration.AfterTablesObjectScripts.ToList(), DatabaseScriptSlot.AfterTablesObject, objectsCmd);
+                WhatIfLogScripts(_iteration.AfterTablesObjectScripts.ToList(), DatabaseScriptSlot.AfterTablesObject, objectsCmd, finalPass: true);
             }),
 
             new(CheckpointNames.TableDataDelivery, CheckpointNames.TableDataDelivery, () => _deliverData, () => DeliverTableData(lanes), StepPreview.Log, () =>
