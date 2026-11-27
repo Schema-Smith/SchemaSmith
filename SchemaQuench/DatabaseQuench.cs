@@ -601,6 +601,8 @@ public partial class DatabaseQuench
             // The row is finished by now: a prune that fails (no DELETE on the table) says that, not that the row stays Started.
             try { DeploymentHistory.Prune(command, _product.Platform, DeploymentRecord.Product, DeploymentRecord.RetentionDays, now); }
             catch (DbException e) { RecordWarning("pruned", e); }
+            catch (InvalidOperationException e) { RecordWarning("pruned", e); }
+            catch (TimeoutException e) { RecordWarning("pruned", e); }
         }
         catch (DbException e) { RecordWarning("finished", e); }
         catch (RunFailedException e) { RecordWarning("finished", e); }
@@ -2657,10 +2659,6 @@ SET NOCOUNT ON
             }
             // Contention arrives as the provider's error, or on SQL Server as an error message on the connection.
             catch (DbException ex) when (DeadlockClassifier.IsRetryableContention(ex))
-            {
-                if (!WaitBeforeRetry(attempt, waited)) throw;
-            }
-            catch (SqlServerErrorException ex) when (DeadlockClassifier.IsRetryableContention(ex))
             {
                 if (!WaitBeforeRetry(attempt, waited)) throw;
             }

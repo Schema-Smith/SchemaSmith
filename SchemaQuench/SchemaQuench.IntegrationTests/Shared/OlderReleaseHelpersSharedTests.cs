@@ -53,7 +53,21 @@ public abstract class OlderReleaseHelpersSharedTests : ObjectScriptDeployFixture
     private const string WarningsFail = "--ExitNonZeroOnWarning";
     private static readonly Dictionary<string, string> NoKindle = new() { ["KindleTheForge"] = "false" };
 
-    protected override void BeforeConnecting() => CreateReleasedDatabase(_database);
+    /// <summary>
+    /// The server the fixture was captured on, or newer. 2.8.0's kindle adapts its routines to the server's version, so an
+    /// older server would have been given different helpers, and the captured ones may not even create there (collations,
+    /// session settings and syntax the floor versions lack).
+    /// </summary>
+    protected abstract bool ServerTakesTheCapture(IDbConnection admin, out string serverVersion);
+    protected abstract string CapturedOn { get; }
+
+    protected override void BeforeConnecting()
+    {
+        using (var admin = Open(ServerDatabase))
+            if (!ServerTakesTheCapture(admin, out var version))
+                Assert.Ignore($"The 2.8.0 helpers were captured on {CapturedOn}; this server is {version}, which 2.8.0 would have kindled differently.");
+        CreateReleasedDatabase(_database);
+    }
 
     [OneTimeSetUp]
     public void TheReleasedHelpers()
@@ -89,10 +103,13 @@ public abstract class OlderReleaseHelpersSharedTests : ObjectScriptDeployFixture
         Npgsql.NpgsqlConnection.ClearAllPools();
         MySqlConnector.MySqlConnection.ClearAllPools();
         using var admin = Open(ServerDatabase);
+        // WITH (FORCE) arrived in PostgreSQL 13; ending the sessions first works on 12 too. DROP DATABASE cannot share a batch.
+        if (Platform == Platform.PostgreSQL)
+            Run(admin, $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{database}' AND pid <> pg_backend_pid()");
         Run(admin, Platform switch
         {
             Platform.SqlServer => $"IF DB_ID('{database}') IS NOT NULL BEGIN ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{database}] END",
-            Platform.PostgreSQL => $"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)",
+            Platform.PostgreSQL => $"DROP DATABASE IF EXISTS \"{database}\"",
             _ => $"DROP DATABASE IF EXISTS `{database}`"
         });
     }

@@ -20,6 +20,14 @@ public class OlderReleaseHelpersTests : OlderReleaseHelpersSharedTests
     protected override string ConfigPrefix => "SqlServer";
     protected override string ServerDatabase => "master";
     protected override string FixtureFile => "SqlServer.sql";
+    protected override string CapturedOn => "SQL Server 2022";
+    protected override bool ServerTakesTheCapture(System.Data.IDbConnection admin, out string serverVersion)
+    {
+        using var cmd = admin.CreateCommand();
+        cmd.CommandText = "SELECT CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(50))";
+        serverVersion = cmd.ExecuteScalar()?.ToString() ?? "";
+        return int.TryParse(serverVersion.Split('.')[0], out var major) && major >= 16;
+    }
     protected override string ViewScript(string view, int value) => $"CREATE OR ALTER VIEW dbo.{view} AS SELECT {value} AS x";
 
     protected override string TableJson(string table, params string[] columns) => $$"""

@@ -18,6 +18,14 @@ public class OlderReleaseHelpersTests : OlderReleaseHelpersSharedTests
     protected override string ConfigPrefix => "PostgreSQL";
     protected override string ServerDatabase => "postgres";
     protected override string FixtureFile => "PostgreSQL.sql";
+    protected override string CapturedOn => "PostgreSQL 17";
+    protected override bool ServerTakesTheCapture(System.Data.IDbConnection admin, out string serverVersion)
+    {
+        using var cmd = admin.CreateCommand();
+        cmd.CommandText = "SHOW server_version_num";
+        serverVersion = cmd.ExecuteScalar()?.ToString() ?? "";
+        return int.TryParse(serverVersion, out var number) && number >= 170000;
+    }
     protected override string ViewScript(string view, int value) => $"CREATE OR REPLACE VIEW public.{view} AS SELECT {value} AS x";
 
     protected override string TableJson(string table, params string[] columns) => $$"""

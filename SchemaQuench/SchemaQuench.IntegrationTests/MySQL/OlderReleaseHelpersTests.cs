@@ -19,6 +19,9 @@ public class OlderReleaseHelpersTests : OlderReleaseHelpersSharedTests
     protected override string ConfigPrefix => "MySQL";
     protected override string ServerDatabase => "information_schema";
     protected override string FixtureFile => "MySQL.sql";
+    protected override string CapturedOn => "MySQL 8.0";
+    protected override bool ServerTakesTheCapture(System.Data.IDbConnection admin, out string serverVersion) =>
+        OlderReleaseMySqlFamily.ServerAtLeast(admin, 8, 0, out serverVersion);
     protected override string ViewScript(string view, int value) => $"CREATE OR REPLACE VIEW `{Database}`.{view} AS SELECT {value} AS x";
 
     protected override string TableJson(string table, params string[] columns) => DestructiveChangeMySqlFamily.TableJson(table, columns);
@@ -33,6 +36,15 @@ public class OlderReleaseHelpersTests : OlderReleaseHelpersSharedTests
 /// <summary>What the MySQL and MariaDB fixtures share: the dump's statement splitting and the documented account.</summary>
 internal static class OlderReleaseMySqlFamily
 {
+    internal static bool ServerAtLeast(System.Data.IDbConnection admin, int major, int minor, out string serverVersion)
+    {
+        using var cmd = admin.CreateCommand();
+        cmd.CommandText = "SELECT VERSION()";
+        serverVersion = cmd.ExecuteScalar()?.ToString() ?? "";
+        var parts = serverVersion.Split('-')[0].Split('.');
+        return parts.Length >= 2 && int.TryParse(parts[0], out var a) && int.TryParse(parts[1], out var b) && (a > major || (a == major && b >= minor));
+    }
+
     internal static string TableCountSql(string database, string table) =>
         $"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{database}' AND TABLE_NAME = '{table}'";
 

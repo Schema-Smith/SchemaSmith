@@ -18,6 +18,9 @@ public class OlderReleaseHelpersTests : OlderReleaseHelpersSharedTests
     protected override string ConfigPrefix => "MariaDB";
     protected override string ServerDatabase => "information_schema";
     protected override string FixtureFile => "MariaDb.sql";
+    protected override string CapturedOn => "MariaDB 11.4";
+    protected override bool ServerTakesTheCapture(System.Data.IDbConnection admin, out string serverVersion) =>
+        OlderReleaseMySqlFamily.ServerAtLeast(admin, 11, 4, out serverVersion);
     protected override string ViewScript(string view, int value) => $"CREATE OR REPLACE VIEW `{Database}`.{view} AS SELECT {value} AS x";
 
     protected override string TableJson(string table, params string[] columns) => DestructiveChangeMySqlFamily.TableJson(table, columns);
