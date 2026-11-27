@@ -218,7 +218,7 @@ public static class ForgeKindler
         ReadOnlyKindleState.Stale => throw new RunFailedException(
             $"Drift with KindleTheForge false needs the SchemaSmith helpers this build kindles, and the ones here are out of date "
             + $"or were kindled with other settings (found {Abbreviate(currentStamp)}, this build expects {Abbreviate(expectedStamp)}): an answer from them could be wrong. "
-            + "Deploy with this version to bring them up to date, then check again."),
+            + "Deploy with this version and these settings to bring them up to date, then check again."),
         // Older helpers under an empty stamp (a schema-only copy of an older release's database) answer wrongly with exit 0.
         ReadOnlyKindleState.Unverifiable => throw new RunFailedException(
             "Drift with KindleTheForge false needs to confirm the SchemaSmith helpers are the ones this build kindles, and their "
