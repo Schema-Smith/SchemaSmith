@@ -56,8 +56,8 @@ public abstract class ModuleCaptureSharedTests : ObjectScriptDeployFixture
     public void TheHelpersBackAndTheProcedureGone()
     {
         // A current stamp skips the kindle, so the broken helper is put back by force.
-        RunDrift("--ForceReKindle", new Dictionary<string, string>());
-        CleanUp();
+        try { RunDrift("--ForceReKindle", new Dictionary<string, string>()); }
+        finally { CleanUp(); }
     }
 
     private void CleanUp()
@@ -89,6 +89,25 @@ public abstract class ModuleCaptureSharedTests : ObjectScriptDeployFixture
             Assert.That(run.SummaryJson, Does.Contain("Could not read the grants on"), "the summary carries the reason");
             Assert.That(Definition(), Does.Contain("101").And.Not.Contain("202"), "the script did not run: the procedure is the one deployed before");
             Assert.That(GrantCount(), Is.EqualTo(1), "and its grant is still there");
+        });
+    }
+
+    // The preview refuses what the deploy would, as a failed script: the target fails, and the rest of the slot is still shown.
+    [Test]
+    public void APermissionReadThatFails_FailsThePreviewToo()
+    {
+        Break(BreakCapturePermissions);
+        WriteFile("Procedures", $"{Procedure}.sql", DroppingScript(404));
+        WriteFile("Procedures", "zz_after.sql", DroppingScript(0).Replace(Procedure, "zz_after"));
+
+        var run = RunDrift("--WhatIf", NoKindle);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
+            Assert.That(run.Log, Has.Some.Contains("Could not read the grants on"), run.Describe());
+            Assert.That(run.Log, Has.Some.Contains("zz_after"), "the rest of the slot is still previewed");
+            Assert.That(Definition(), Does.Contain("101"), "a preview changes nothing");
         });
     }
 

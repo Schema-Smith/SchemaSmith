@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
 using SchemaQuench.IntegrationTests.Shared;
@@ -46,6 +47,50 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
         ["CREATE OR REPLACE FUNCTION \"SchemaSmith\".\"CapturePermissions\"(p_Schema TEXT, p_Name TEXT, p_Kind TEXT) RETURNS TEXT LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'capture broken on purpose'; END $$"];
     protected override IEnumerable<string> BreakExpressionMapRecord =>
         ["CREATE OR REPLACE PROCEDURE \"SchemaSmith\".\"ExpressionMapRecord\"(p_WhatIf BOOLEAN DEFAULT FALSE) LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'expression map broken on purpose'; END $$"];
+
+    // A script whose grants could not be put back has already run. A later pass of the slot (made because another script
+    // that waited on a dependency went through) must not run it again: it would drop the module a second time, with nothing
+    // left to put back. It is reported once and the target fails. aa_dep waits on zz_q, which comes after cap_p.
+    [Test]
+    public void AFailedReapply_IsNotRunAgainByALaterPass()
+    {
+        var owner = "cap_owner_" + Guid.NewGuid().ToString("N")[..8];
+        var password = "Cp" + Guid.NewGuid().ToString("N")[..20];
+        try
+        {
+            Exec($"""
+                CREATE TABLE public.cap_runs (n INTEGER);
+                CREATE ROLE {owner} LOGIN PASSWORD '{password}' NOSUPERUSER;
+                GRANT CONNECT ON DATABASE "{MainDb}" TO {owner};
+                GRANT USAGE, CREATE ON SCHEMA public TO {owner};
+                GRANT USAGE ON SCHEMA "SchemaSmith" TO {owner};
+                GRANT INSERT ON public.cap_runs TO {owner};
+                ALTER PROCEDURE public.{Procedure}() OWNER TO {owner};
+                """);
+            WriteFile("Procedures", "aa_dep.sql", "CREATE OR REPLACE PROCEDURE public.aa_dep() LANGUAGE sql AS $$ CALL public.zz_q() $$;");
+            WriteFile("Procedures", $"{Procedure}.sql", DroppingScript(808) + "\nINSERT INTO public.cap_runs VALUES (1);");
+            WriteFile("Procedures", "zz_q.sql", "CREATE OR REPLACE PROCEDURE public.zz_q() LANGUAGE sql AS $$ SELECT 1 $$;");
+
+            var run = RunDrift("", new Dictionary<string, string>(NoKindle)
+            {
+                ["UpdateTables"] = "false", ["TrackRunOnceMigrations"] = "false", ["Target:SkipUnchangedObjects"] = "false", ["Target:User"] = owner, ["Target:Password"] = password
+            });
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Count("SELECT COUNT(*) FROM public.cap_runs"), Is.EqualTo(1), "the dropping script ran once: " + run.Describe());
+                Assert.That(Count("SELECT COUNT(*) FROM pg_proc WHERE proname = 'aa_dep'"), Is.EqualTo(1), "the second pass happened: aa_dep went through once zz_q existed");
+                Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
+                Assert.That(run.Log.Count(l => l != null && l.Contains("could not be put back")), Is.GreaterThanOrEqualTo(1), run.Describe());
+            });
+        }
+        finally
+        {
+            Npgsql.NpgsqlConnection.ClearAllPools();
+            Exec("DROP PROCEDURE IF EXISTS public.aa_dep(); DROP PROCEDURE IF EXISTS public.zz_q(); DROP TABLE IF EXISTS public.cap_runs");
+            Exec($"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{owner}') THEN EXECUTE 'REASSIGN OWNED BY {owner} TO CURRENT_USER'; EXECUTE 'DROP OWNED BY {owner}'; EXECUTE 'DROP ROLE {owner}'; END IF; END $$");
+        }
+    }
 
     // PostgreSQL lets only a module's owner drop or replace it, and any login reads the catalog's ACLs, so a deploy login
     // that can run a dropping script can always read the grants it would take away: there is no silent case. Proven as a

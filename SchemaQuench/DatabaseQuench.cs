@@ -2778,6 +2778,8 @@ SET NOCOUNT ON
                     continue;
                 }
 
+                // A refusal from an earlier pass is read again: a read that failed for a passing reason may work now.
+                if (script.Error is CaptureUnreadableException) script.Error = null;
                 var captured = CaptureModulePermissions(destCmd, script);
                 var signatures = CaptureModuleSignatures(destCmd, script);
                 // A capture that could not read what the script would take away keeps the script from running at all.
@@ -2793,7 +2795,8 @@ SET NOCOUNT ON
                     ReapplyModulePermissions(destCmd, script, captured);
                 if (signatures != null && script.HasBeenQuenched && script.Error == null && script.Outcome == ScriptOutcome.Applied)
                     ReapplyModuleSignatures(destCmd, script, signatures);
-                if (script.HasBeenQuenched)
+                // Not recorded as done (checkpoint, stamp) when what it took away could not be put back: a resume or the next run runs it again.
+                if (script.HasBeenQuenched && script.Error is not ReapplyFailedException)
                 {
                     _checkpointing.MarkScriptCompleted(DbScope, slot.ToString(), script.LogPath);
                     if (slot is DatabaseScriptSlot.Object or DatabaseScriptSlot.AfterTablesObject)
@@ -2846,6 +2849,8 @@ SET NOCOUNT ON
             lastQuenchCount = templateObjects.Count(s => !s.HasBeenQuenched);
             foreach (var script in templateObjects.Where(s => !s.HasBeenQuenched))
             {
+                // A refusal from an earlier pass is read again: a read that failed for a passing reason may work now.
+                if (script.Error is CaptureUnreadableException) script.Error = null;
                 var captured = CaptureModulePermissions(destCmd, script);
                 var signatures = CaptureModuleSignatures(destCmd, script);
                 // A capture that could not read what the script would take away keeps the script from running at all.
@@ -3353,7 +3358,7 @@ SET NOCOUNT ON
         }
         catch (System.Data.Common.DbException ex)
         {
-            CaptureFailed(script, ModuleAuditName(identity), "signatures", "before its script changed it", "would come back unsigned", ex);
+            CaptureFailed(script, ModuleAuditName(identity), "signatures", "before its script changed it", "would come back unsigned", ex, inPlaceAvoidsIt: false);
             return null;
         }
     }
@@ -3364,7 +3369,9 @@ SET NOCOUNT ON
 
     private sealed class CaptureUnreadableException(string message, Exception inner) : Exception(message, inner);
 
-    private void CaptureFailed(SqlScript script, string objectName, string what, string when, string consequence, Exception ex)
+    private sealed class ReapplyFailedException(string message, Exception inner) : Exception(message, inner);
+
+    private void CaptureFailed(SqlScript script, string objectName, string what, string when, string consequence, Exception ex, bool inPlaceAvoidsIt)
     {
         var remedy = MissingHelper(ex) != null
             ? $"SchemaSmith's helpers are not in {_databaseName}: deploy once with KindleTheForge on."
@@ -3374,8 +3381,9 @@ SET NOCOUNT ON
                 Platform.PostgreSQL => "Grant the deploy login USAGE on the \"SchemaSmith\" schema.",
                 _ => $"Grant the deploy login EXECUTE on {_databaseName}."
             };
-        var message = $"Could not read the {what} on {objectName} {when} ({ex.Message.Trim()}), so the script was not run: {objectName} {consequence}. {remedy} "
-                      + $"Or change the script so it alters {objectName} in place instead of dropping it.";
+        // Only the grants are taken by a DROP; an in-place change still strips a SQL Server module's signatures.
+        var message = $"Could not read the {what} on {objectName} {when} ({ex.Message.Trim()}), so the script was not run: {objectName} {consequence}. {remedy}"
+                      + (inPlaceAvoidsIt ? $" Or change the script so it alters {objectName} in place instead of dropping it." : "");
         if (RefuseScriptWhenCaptureFails)
         {
             script.HasBeenQuenched = false;
@@ -3399,9 +3407,8 @@ SET NOCOUNT ON
         }
         catch (System.Data.Common.DbException ex)
         {
-            // Not done: a script left marked done with an error is reported nowhere, and the run would succeed.
-            script.HasBeenQuenched = false;
-            script.Error = new Exception($"The script applied, but {objectName} could not be signed again: {ex.Message}", ex);
+            // Left done, so no later pass runs it again (and reads the module it already recreated); reported by its error type.
+            script.Error = new ReapplyFailedException($"The script applied, but {objectName} could not be signed again: {ex.Message}", ex);
         }
     }
 
@@ -3445,7 +3452,7 @@ SET NOCOUNT ON
         }
         catch (System.Data.Common.DbException ex)
         {
-            CaptureFailed(script, ModuleAuditName(identity), "grants", "before its script dropped it", "would come back without them", ex);
+            CaptureFailed(script, ModuleAuditName(identity), "grants", "before its script dropped it", "would come back without them", ex, inPlaceAvoidsIt: true);
             return null;
         }
     }
@@ -3470,9 +3477,8 @@ SET NOCOUNT ON
         }
         catch (System.Data.Common.DbException ex)
         {
-            // Not done: a script left marked done with an error is reported nowhere, and the run would succeed.
-            script.HasBeenQuenched = false;
-            script.Error = new Exception($"The script applied, but the grants its DROP took off {objectName} could not be put back: {ex.Message}", ex);
+            // Left done, so no later pass runs it again (and drops the module a second time); reported by its error type.
+            script.Error = new ReapplyFailedException($"The script applied, but the grants its DROP took off {objectName} could not be put back: {ex.Message}", ex);
         }
     }
 
@@ -3861,11 +3867,12 @@ SET NOCOUNT ON
 
     private void LogScriptErrors(List<SqlScript> scripts)
     {
-        if (scripts.All(x => x.HasBeenQuenched)) return;
+        // A script that applied but whose grants or signatures could not be put back is done, yet failed.
+        if (scripts.All(x => x.HasBeenQuenched && x.Error is not ReapplyFailedException)) return;
 
         var directory = ResolveArtifactDirectory();
         var failures = new List<ScriptFailure>();
-        foreach (var sqlScript in scripts.Where(s => !s.HasBeenQuenched))
+        foreach (var sqlScript in scripts.Where(s => !s.HasBeenQuenched || s.Error is ReapplyFailedException))
         {
             sqlScript.Outcome = ScriptOutcome.Failed;
 
@@ -4142,6 +4149,7 @@ SET NOCOUNT ON
     internal void WhatIfLogScripts(List<SqlScript> scripts, DatabaseScriptSlot slot, IDbCommand destCmd = null)
     {
         var entries = new List<WhatIfConsoleEntry>();
+        var refused = new List<SqlScript>();
         foreach (var script in scripts.Where(s => !s.HasBeenQuenched))
         {
             script.HasBeenQuenched = true;
@@ -4157,10 +4165,12 @@ SET NOCOUNT ON
             }
             entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
             WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, GetPackageScriptPath(script.LogPath), RunReason(script, slot, probe));
+            if (script.Error is CaptureUnreadableException) script.Error = null;
             var capturedGrants = CaptureModulePermissions(destCmd, script);
             var capturedSignatures = CaptureModuleSignatures(destCmd, script);
             // The deploy would refuse this script; so does its preview.
-            if (script.Error is CaptureUnreadableException refused) throw new RunFailedException(refused.Message);
+            // Reported as a failed script, so the target fails as a deploy's would (per target, as ContinueOnDatabaseFailure says).
+            if (script.Error is CaptureUnreadableException) { refused.Add(script); continue; }
             if (capturedGrants != null)
             {
                 var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
@@ -4193,6 +4203,8 @@ SET NOCOUNT ON
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))
             SafeProgressLog(line);
+        // After the preview is written: the rest of the slot is still shown, and the target then fails as a deploy's would.
+        if (refused.Count > 0) LogScriptErrors(refused);
     }
 
     private void RecordDataDelivery(string label)

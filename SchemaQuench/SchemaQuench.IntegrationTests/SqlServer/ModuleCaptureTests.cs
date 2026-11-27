@@ -54,11 +54,8 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
         {
             Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
             Assert.That(run.Log, Has.Some.Contains("Could not read the signatures on").And.Some.Contains("would come back unsigned"), run.Describe());
-            Assert.That(Run(run).Where(l => l.StartsWith("ERROR") && l.Contains("capture broken on purpose") && !l.Contains("Could not read")), Is.Empty,
-                "the server's error arrives once, inside the refusal, not as a line of its own");
+            Assert.That(run.Log, Has.None.Contains("alters [dbo].[cap_p] in place"), "an in-place change still strips signatures, so it is not offered as the way round");
             Assert.That(Definition(), Does.Contain("101"), "the script did not run");
         });
     }
-
-    private static IEnumerable<string> Run(DriftRun run) => run.Log.Where(l => l != null);
 }

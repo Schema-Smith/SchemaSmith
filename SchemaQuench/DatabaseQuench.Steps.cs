@@ -266,8 +266,9 @@ public partial class DatabaseQuench
                 WhatIfLogTemplateScripts(command, "After Table", _iteration.AfterTableScripts, DatabaseScriptSlot.AfterTable);
             }),
 
-            // The final pass picks up an object script that failed earlier on a dependency created since. A preview lists them all.
-            new("ObjectScriptsFinalPass", null, () => IsWhatIf || _iteration.ObjectScripts.Union(_iteration.AfterTablesObjectScripts).Any(s => !s.HasBeenQuenched), () =>
+            // The final pass picks up an object script that failed earlier on a dependency created since, and reports one that
+            // ran but could not have its grants or signatures put back. A preview lists them all.
+            new("ObjectScriptsFinalPass", null, () => IsWhatIf || _iteration.ObjectScripts.Union(_iteration.AfterTablesObjectScripts).Any(s => !s.HasBeenQuenched || s.Error is ReapplyFailedException), () =>
             {
                 SafeProgressLog("  Quenching object scripts");
                 QuenchDatabaseObjectsWithCheckpoint(objectsCmd, _iteration.AfterTablesObjectScripts.ToList(), true, DatabaseScriptSlot.AfterTablesObject);
