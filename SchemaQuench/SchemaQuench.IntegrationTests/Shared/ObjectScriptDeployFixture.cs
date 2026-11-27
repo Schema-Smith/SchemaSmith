@@ -50,9 +50,13 @@ public abstract class ObjectScriptDeployFixture
             ConnectionString.ReadProperties(config, $"{ConfigPrefix}:ConnectionProperties"));
     }
 
+    /// <summary>Runs before the fixture connects to <see cref="MainDb"/>: a fixture with a database of its own creates it here.</summary>
+    protected virtual void BeforeConnecting() { }
+
     [OneTimeSetUp]
     public void OpenConnectionAndPackageFolder()
     {
+        BeforeConnecting();
         Connection = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
         Connection.Open();
         if (Platform.GetBasePlatform() != Platform.MySQL) Connection.ChangeDatabase(MainDb);

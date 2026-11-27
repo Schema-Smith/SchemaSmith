@@ -36,7 +36,7 @@ Confirm the defect is present in the canary tenant — each line prints `10` (10
 schemaquench --ConfigFile:quench.settings.kindle.json
 ```
 
-Each tenant logs `Kindling the forge` and then `Successfully Quenched`; nothing else runs. Among what the kindle creates is SchemaSmith's **run-once record** — `SchemaSmith.CompletedMigrationScripts` (`SchemaSmith_CompletedMigrationScripts` on MySQL and MariaDB) — where a deploy notes each migration script it has run. The datafix account needs that one table, so the admin grants it in each tenant with [`<engine>/grant_run_once.sql`](sqlserver/grant_run_once.sql), the run-once row of the [datafix-role grants reference](../../../docs/end-user/reference/datafix-role-grants.md):
+Each tenant logs `Kindling the forge` and then `Successfully Quenched`; nothing else runs. Among what the kindle creates is SchemaSmith's **run-once record** — `SchemaSmith.CompletedMigrationScripts` (`SchemaSmith_CompletedMigrationScripts` on MySQL and MariaDB) — where a deploy notes each migration script it has run — and its **deployment record**, `SchemaSmith.DeploymentHistory` (`SchemaSmith_DeploymentHistory`), a row for every deployment. The datafix account needs those two tables, so the admin grants them in each tenant with [`<engine>/grant_run_once.sql`](sqlserver/grant_run_once.sql), the run-once and deployment-record rows of the [datafix-role grants reference](../../../docs/end-user/reference/datafix-role-grants.md):
 
 ```bash
 # from course6-module-01
@@ -159,6 +159,7 @@ The SQL Server line fails with `Msg 3701: ... you do not have permission` and th
 | Backup table | `datafix.OrderItem_PriceFix_Backup` | `datafix.orderitem_pricefix_backup` | `OrderItem_PriceFix_Backup` (in the db) |
 | Why the account can't drop | no `ALTER ON SCHEMA::dbo` (owns `datafix` instead) | not the owner of `public` tables; no `CREATE` on `public` | no `DROP` privilege granted |
 | Run-once record grant | `SELECT, INSERT, DELETE` on `SchemaSmith.CompletedMigrationScripts` | `USAGE` on `"SchemaSmith"`, plus `SELECT, INSERT, DELETE` on its `"CompletedMigrationScripts"` | `DELETE` on `SchemaSmith_CompletedMigrationScripts` |
+| Deployment record grant | `SELECT, INSERT, UPDATE, DELETE` on `SchemaSmith.DeploymentHistory` | `SELECT, INSERT, UPDATE, DELETE` on `"SchemaSmith"."DeploymentHistory"` | `DELETE` on `SchemaSmith_DeploymentHistory` |
 | Connection | `localhost,11433` | `localhost:15432` | `localhost:13306` |
 
 > *MariaDB is a fourth platform in the MySQL family — its own `Platform: MariaDb` selection and native package, not the MySQL package retargeted. Its dialect matches MySQL except for a few DDL specifics (invisible indexes, check-constraint drops, column-default reporting) that SchemaSmith handles for you.*

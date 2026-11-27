@@ -111,8 +111,16 @@ public partial class DatabaseQuench
             {
                 var policy = ProductQuench.ResolveUnsupportedFeaturePolicy(FactoryContainer.ResolveOrCreate<Microsoft.Extensions.Configuration.IConfigurationRoot>());
                 var run = IsDrift ? ForgeKindler.NoKindleRun.Drift : IsWhatIf ? ForgeKindler.NoKindleRun.WhatIf : ForgeKindler.NoKindleRun.Deploy;
-                FactoryContainer.ResolveOrCreate<IHelperVerifier, HelperVerifier>()
-                    .Verify(silentCmd, _product.Platform, run, _databaseName, _ingestEncoding, _sqlServerMajorVersion, policy);
+                try
+                {
+                    FactoryContainer.ResolveOrCreate<IHelperVerifier, HelperVerifier>()
+                        .Verify(silentCmd, _product.Platform, run, _databaseName, _ingestEncoding, _sqlServerMajorVersion, policy);
+                }
+                catch (RunFailedException)
+                {
+                    _helpersRefused = true;
+                    throw;
+                }
             }, StepPreview.SameCall),
 
             // The deployment record's Started row: after the helpers (its table is one of them), before the first change. ProductQuench
@@ -343,6 +351,10 @@ public partial class DatabaseQuench
     // the stamp, so it is left as it was.
     internal bool VerifiesHelpersWithoutKindling => _suppressKindling && (IsDrift || _updateTables);
 
+    // Set when the helper check refused the target: nothing ran that writes audit rows, and the tables there are another
+    // release's, so the end-of-unit drain is skipped and the refusal stays the target's error.
+    private bool _helpersRefused;
+
     private void RunQuenchSteps(QuenchLanes lanes)
     {
         foreach (var step in QuenchSteps(lanes))
@@ -425,7 +437,6 @@ public partial class DatabaseQuench
             work();
         }
         catch (System.Data.Common.DbException ex) { WriteValidationFailureArtifact(command, label, ex); throw; }
-        catch (SqlServerErrorException ex) { WriteValidationFailureArtifact(command, label, ex); throw; }
         catch (InvalidOperationException ex) { WriteValidationFailureArtifact(command, label, ex); throw; }
         catch (InvalidCastException ex) { WriteValidationFailureArtifact(command, label, ex); throw; }
         catch (FormatException ex) { WriteValidationFailureArtifact(command, label, ex); throw; }

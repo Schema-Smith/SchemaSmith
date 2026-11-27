@@ -125,11 +125,6 @@ public sealed class SettingsStep(Func<string, ISettingDescriptor> descriptorFor,
         {
             return Failed(p, scope, e);
         }
-        // SQL Server reports an error through InfoMessage on SchemaQuench's connections, not by throwing.
-        catch (SqlServerErrorException e)
-        {
-            return Failed(p, scope, e);
-        }
     }
 
     // Graded from what the server now reports, never from the absence of an error.
@@ -174,10 +169,6 @@ public sealed class SettingsStep(Func<string, ISettingDescriptor> descriptorFor,
             return descriptor.Read(cmd, name, database);
         }
         catch (DbException e)
-        {
-            return SettingReading.Missing(e.Message);
-        }
-        catch (SqlServerErrorException e)
         {
             return SettingReading.Missing(e.Message);
         }

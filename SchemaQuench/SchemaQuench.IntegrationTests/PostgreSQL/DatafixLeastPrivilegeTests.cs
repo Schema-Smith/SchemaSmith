@@ -124,5 +124,49 @@ public class DatafixLeastPrivilegeTests : ObjectScriptDeployFixture
         });
     }
 
+    // Through the product, as SchemaQuench runs it, so the deployment record is written: Deploy() above writes none, which
+    // hid that the documented role could not write it.
+    private DriftRun RunTheDatafix() => RunDrift("--ExitNonZeroOnWarning", new System.Collections.Generic.Dictionary<string, string>
+    {
+        ["KindleTheForge"] = "false", ["UpdateTables"] = "false", ["TrackRunOnceMigrations"] = "true",
+        ["Target:User"] = Role, ["Target:Password"] = _password
+    });
+
+    [Test]
+    public void ADatafixRun_AsTheDocumentedAccount_KeepsADeploymentRecord()
+    {
+        ArrangeTheDatafix(withTrackingGrants: true);
+        Exec($"GRANT SELECT, INSERT, UPDATE, DELETE ON \"SchemaSmith\".\"DeploymentHistory\" TO {Role}");
+        Exec("DELETE FROM \"SchemaSmith\".\"DeploymentHistory\" WHERE \"Product\" = 'DatafixLeastPrivilege'");
+
+        var run = RunTheDatafix();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
+            Assert.That(run.Log, Has.None.Contains("deployment record could not be").And.None.Contains("could not be removed"), run.Describe());
+            Assert.That(Count("SELECT COUNT(*) FROM \"SchemaSmith\".\"DeploymentHistory\" WHERE \"Product\" = 'DatafixLeastPrivilege' AND \"Outcome\" = 'Success'"),
+                Is.EqualTo(1), "the record was kept");
+        });
+    }
+
+    // Without the record's grant the fix still runs; the record it could not write is said at Info, so warnings failing the
+    // run do not fail a data fix for bookkeeping.
+    [Test]
+    public void ADatafixRun_WithoutTheRecordGrant_SaysSoAtInfo_AndExitsZero()
+    {
+        ArrangeTheDatafix(withTrackingGrants: true);
+
+        var run = RunTheDatafix();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(0), "--ExitNonZeroOnWarning: " + run.Describe());
+            Assert.That(run.Log, Has.Some.Contains("The deployment record could not be started"), run.Describe());
+            Assert.That(run.Log.Where(l => l != null && (l.StartsWith("WARN") || l.StartsWith("ERROR"))), Is.Empty, run.Describe());
+            Assert.That(Count("SELECT price FROM public.df_price WHERE id = 1"), Is.EqualTo(11), "the fix applied");
+        });
+    }
+
     private static bool IsBookkeepingError(string l) => l != null && (l.Contains("Could not record") || l.Contains("42501") || l.Contains("permission denied"));
 }

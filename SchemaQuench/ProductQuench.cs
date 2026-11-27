@@ -2524,6 +2524,7 @@ public class ProductQuench
             DriftHelperDatabase = _drift && _driftTier == 2 ? _config[SettingsKeys.DriftHelperDatabase] : null,
             RunScriptsTwice = _runScriptsTwice,
             UpdateTables = _updateTables && template.Tables.Count > 0,
+            DataFix = suppressKindling && !_updateTables,
             DeliverData = _deliverData,
             TrackRunOnceMigrations = _trackRunOnceMigrations,
             // A patch carries only some of the product's migrations, so pruning by absence would erase the rest's history.

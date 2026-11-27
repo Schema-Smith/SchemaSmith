@@ -1031,6 +1031,7 @@ public class DeployPathTableFeatureTests
             cmd.CommandTimeout = 300;
             var savedPath = config["SchemaPackagePath"];
             var savedEncoding = config["Target:CompatEncoding"];
+            var savedPolicy = config["Target:UnsupportedFeaturePolicy"];
             var shared = !freshDatabase && !contained && _sharedDatabases.ContainsKey(key);
             var containmentWas = 1;
             var db = shared ? _sharedDatabases[key] : prefix + "_" + Guid.NewGuid().ToString("N")[..12];
@@ -1063,6 +1064,9 @@ public class DeployPathTableFeatureTests
                 // Objects a scenario needs that say nothing about the database itself; ResetProbe removes them again.
                 if (setupObjects != null) ExecuteWithDeadlockRetry(cmd, setupObjects);
                 config["SchemaPackagePath"] = tempDir;
+                // The deploy runs without kindling on the helpers kindled above, so it runs with the policy they were kindled
+                // under: a different one is refused (the helpers' stamp covers it).
+                config["Target:UnsupportedFeaturePolicy"] = policy;
                 // The encoding is chosen during version detection, which SkipKindlingForge also skips.
                 if (xmlIngest) config["Target:CompatEncoding"] = "legacy";
 
@@ -1092,6 +1096,7 @@ public class DeployPathTableFeatureTests
             {
                 config["SchemaPackagePath"] = savedPath;
                 config["Target:CompatEncoding"] = savedEncoding;
+                config["Target:UnsupportedFeaturePolicy"] = savedPolicy;
                 if (freshDatabase || contained) DropDatabase(cmd, db);
                 // Left on: fixtures in other shard processes create contained databases too, and switching it off under them fails both.
                 conn.Close();

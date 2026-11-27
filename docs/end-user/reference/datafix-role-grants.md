@@ -32,6 +32,15 @@ is left depends on what the package carries:
   schema, routines being executable by default; MySQL and MariaDB: the `EXECUTE ON db.*` below covers them); without that,
   the recreated module comes back with no grants. The change audit is read, best-effort, only after such a re-apply -- a
   denied read leaves the report `instrumented: false` and nothing else.
+- **The deployment record** (`SchemaSmith.DeploymentHistory`, `"SchemaSmith"."DeploymentHistory"`,
+  `SchemaSmith_DeploymentHistory`) — written by default for every run, a data fix included: a row when the run starts,
+  finished when it ends, and this product's rows older than
+  [`DeploymentHistoryRetentionDays`](schemaquench.md#deployment-record) removed. The account needs `SELECT`, `INSERT`,
+  `UPDATE` and `DELETE` on it (MySQL and MariaDB: `DELETE` on the table; the tenant-wide grant covers the rest). Without
+  them the fix still runs and the record is not kept, which a data fix (`KindleTheForge` and `UpdateTables` off) says in
+  one Info line (`The deployment record could not be started …`), never a warning, so `--ExitNonZeroOnWarning` does not
+  fail it. The same happens on a database whose helpers an earlier release kindled, which has no such table until a deploy
+  with kindling on creates it. Any other run warns.
 - **MySQL and MariaDB progress** — the status-message poller reads `SchemaSmith_StatusMessages` through the tenant-wide
   `SELECT` below; nothing more is needed.
 
@@ -67,6 +76,8 @@ GRANT CREATE TABLE TO datafix_user;
 GRANT EXECUTE ON SCHEMA::dbo TO datafix_user;
 -- SchemaSmith's run-once record, so a fix is marked as run and not run again
 GRANT SELECT, INSERT, DELETE ON SchemaSmith.CompletedMigrationScripts TO datafix_user;
+-- SchemaSmith's deployment record, so the fix is recorded like any deployment
+GRANT SELECT, INSERT, UPDATE, DELETE ON SchemaSmith.DeploymentHistory TO datafix_user;
 GO
 ```
 
@@ -109,6 +120,8 @@ GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA public TO datafix_user;
 -- SchemaSmith's run-once record, so a fix is marked as run and not run again
 GRANT USAGE ON SCHEMA "SchemaSmith" TO datafix_user;
 GRANT SELECT, INSERT, DELETE ON "SchemaSmith"."CompletedMigrationScripts" TO datafix_user;
+-- SchemaSmith's deployment record, so the fix is recorded like any deployment
+GRANT SELECT, INSERT, UPDATE, DELETE ON "SchemaSmith"."DeploymentHistory" TO datafix_user;
 ```
 
 ---
@@ -133,6 +146,8 @@ GRANT EXECUTE ON `shop_tenant_a`.* TO 'datafix_user'@'%';
 -- Ancillary stored procedures and functions the fix may call
 GRANT DELETE ON `shop_tenant_a`.`SchemaSmith_CompletedMigrationScripts` TO 'datafix_user'@'%';
 -- SchemaSmith's run-once record: SELECT and INSERT come with the grant above
+GRANT DELETE ON `shop_tenant_a`.`SchemaSmith_DeploymentHistory` TO 'datafix_user'@'%';
+-- SchemaSmith's deployment record: SELECT, INSERT and UPDATE come with the grant above
 
 FLUSH PRIVILEGES;
 ```
@@ -141,7 +156,7 @@ FLUSH PRIVILEGES;
 
 ## Privilege summary across engines
 
-The same five capabilities, side by side, so you can hand a DBA one row per engine and verify what came back against it.
+The same capabilities, side by side, so you can hand a DBA one row per engine and verify what came back against it.
 
 | Capability | SQL Server | PostgreSQL | MySQL | MariaDB |
 |---|---|---|---|---|
@@ -150,4 +165,5 @@ The same five capabilities, side by side, so you can hand a DBA one row per engi
 | Temp space | Implicit for authenticated logins | `GRANT TEMPORARY ON DATABASE` | `GRANT CREATE TEMPORARY TABLES ON db.*` | `GRANT CREATE TEMPORARY TABLES ON db.*` |
 | Execute ancillary routines | `GRANT EXECUTE ON SCHEMA::dbo` | `GRANT EXECUTE ON ALL FUNCTIONS/PROCEDURES IN SCHEMA public` | `GRANT EXECUTE ON db.*` | `GRANT EXECUTE ON db.*` |
 | Run-once record (`TrackRunOnceMigrations: true`) | `GRANT SELECT, INSERT, DELETE ON SchemaSmith.CompletedMigrationScripts` | `GRANT USAGE ON SCHEMA "SchemaSmith"` + `GRANT SELECT, INSERT, DELETE ON "SchemaSmith"."CompletedMigrationScripts"` | `GRANT DELETE ON db.SchemaSmith_CompletedMigrationScripts` (with the reader/writer grant) | as MySQL |
+| Deployment record | `GRANT SELECT, INSERT, UPDATE, DELETE ON SchemaSmith.DeploymentHistory` | `GRANT SELECT, INSERT, UPDATE, DELETE ON "SchemaSmith"."DeploymentHistory"` (with the schema `USAGE` above) | `GRANT DELETE ON db.SchemaSmith_DeploymentHistory` (with the reader/writer grant) | as MySQL |
 | Unchanged-object stamp (object scripts only) | `GRANT SELECT, INSERT, DELETE ON SchemaSmith.ScriptStamp` | `GRANT USAGE ON SCHEMA "SchemaSmith"` + `GRANT SELECT, INSERT, DELETE ON "SchemaSmith"."ScriptStamp"` | `GRANT DELETE ON db.SchemaSmith_ScriptStamp` (with the reader/writer grant) | as MySQL |

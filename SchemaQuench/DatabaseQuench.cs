@@ -252,6 +252,7 @@ public partial class DatabaseQuench
     private readonly bool _dropRemovedStatistics;
     private readonly bool _dropRemovedIndexes;
     private readonly bool _updateTables;
+    private readonly bool _dataFix;
 
     /// <summary>
     /// Whether this unit reads back and records what the database reported changing. Set from the UpdateTables setting
@@ -446,6 +447,7 @@ public partial class DatabaseQuench
         _databaseName = options.DatabaseName;
         _schemaName = options.SchemaName ?? "";
         _suppressKindling = options.SuppressKindling;
+        _dataFix = options.DataFix;
         _whatIfOnly = options.WhatIf || options.Drift;
         _drift = options.Drift;
         _tableScoped = _whatIfOnly && options.TableScoped;
@@ -516,7 +518,6 @@ public partial class DatabaseQuench
             return ServerFacts?.Invoke(command) ?? TargetVersionDetector.DetectServerFacts(command, _product.Platform);
         }
         catch (DbException) { return null; }
-        catch (SqlServerErrorException) { return null; }
         catch (InvalidOperationException) { return null; }
     }
 
@@ -563,10 +564,22 @@ public partial class DatabaseQuench
 
     // A connect failure reaches the record wrapped as RunFailedException; a pool that cannot hand out a connection throws
     // InvalidOperationException. None of them is a reason to fail the deploy.
-    private void RecordWarning(string what, Exception e) =>
-        SafeProgressLogWarn(what == "started"
-            ? $"The deployment record could not be started ({e.Message}); the deploy goes on without it."
-            : $"The deployment record could not be finished ({e.Message}); its row stays Started.");
+    private void RecordWarning(string what, Exception e)
+    {
+        var line = what switch
+        {
+            "started" => $"The deployment record could not be started ({e.Message}); the deploy goes on without it.",
+            "pruned" => $"The deployment record's rows older than the retention could not be removed ({e.Message}); this deployment's row is kept.",
+            _ => $"The deployment record could not be finished ({e.Message}); its row stays Started."
+        };
+        // A data fix (kindling and table updates off) runs on the helpers and grants the last full release left: an earlier
+        // release's have no record table, and the least-privilege account may have no rights on it. Not worth a warning
+        // that --ExitNonZeroOnWarning would turn into a failed fix; any other run still warns.
+        if (IsDataFix) SafeProgressLog(line);
+        else SafeProgressLogWarn(line);
+    }
+
+    private bool IsDataFix => _dataFix;
 
     // Only a target that took up its own checkpoint continues the earlier run; one that started fresh in a resumed run does not.
     private Guid? ResumedRunIdForThisTarget() => _resumedFromCheckpoint ? DeploymentRecord.ResumedFromRunId?.Invoke() : null;
@@ -585,7 +598,9 @@ public partial class DatabaseQuench
             var now = DateTime.UtcNow;
             DeploymentHistory.Finish(command, _product.Platform, id, outcome, audit?.Count(r => DeploymentHistory.ExecutedActions.Contains(r.Action)),
                 now, DeploymentRecord.PackageHash?.Invoke(true), ResumedRunIdForThisTarget());
-            DeploymentHistory.Prune(command, _product.Platform, DeploymentRecord.Product, DeploymentRecord.RetentionDays, now);
+            // The row is finished by now: a prune that fails (no DELETE on the table) says that, not that the row stays Started.
+            try { DeploymentHistory.Prune(command, _product.Platform, DeploymentRecord.Product, DeploymentRecord.RetentionDays, now); }
+            catch (DbException e) { RecordWarning("pruned", e); }
         }
         catch (DbException e) { RecordWarning("finished", e); }
         catch (RunFailedException e) { RecordWarning("finished", e); }
@@ -603,7 +618,6 @@ public partial class DatabaseQuench
             return DeploymentHistory.RunningHolder(command, _product.Platform, _product.Name, _template.Name, _schemaName);
         }
         catch (DbException) { return null; }
-        catch (SqlServerErrorException) { return null; }
         catch (InvalidOperationException) { return null; }
     }
 
@@ -618,7 +632,6 @@ public partial class DatabaseQuench
         // A failed release must not replace the error that ended the unit (an aborted PostgreSQL transaction refuses every
         // statement); the lock ends with the session in any case, so it is reported and left.
         catch (DbException e) { WarnLockNotReleased(command, e); }
-        catch (SqlServerErrorException e) { WarnLockNotReleased(command, e); }
         catch (InvalidOperationException e) { WarnLockNotReleased(command, e); }
     }
 
@@ -817,7 +830,7 @@ public partial class DatabaseQuench
             {
                 _statusMonitor?.Dispose();
                 _statusMonitor = null;
-                if (AuditIsRead) DrainChangeAudit(tableCommand ?? command);
+                if (AuditIsRead && !_helpersRefused) DrainChangeAudit(tableCommand ?? command);
                 // After the audit is read: its rows are in the transaction too.
                 if (_driftTransaction != null) RollBackDrift();
                 // MySQL parses the table JSON into session-scoped temp tables that every table step
@@ -3741,7 +3754,7 @@ SET NOCOUNT ON
 
     private static bool IsMissingTable(DbException ex) => ex switch
     {
-        SqlException { Number: 208 } => true,
+        SqlException { Number: 208 } or SqlServerErrorException { Number: 208 } => true,
         Npgsql.PostgresException { SqlState: "42P01" or "3F000" } => true,
         MySqlConnector.MySqlException { Number: 1146 } => true,
         _ => false
@@ -3764,7 +3777,7 @@ SET NOCOUNT ON
 
     private static bool IsDuplicateKey(DbException ex) => ex switch
     {
-        SqlException { Number: 2627 or 2601 } => true,
+        SqlException { Number: 2627 or 2601 } or SqlServerErrorException { Number: 2627 or 2601 } => true,
         Npgsql.PostgresException { SqlState: "23505" } => true,
         MySqlConnector.MySqlException { Number: 1062 } => true,
         _ => false

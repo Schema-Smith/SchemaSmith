@@ -41,6 +41,8 @@ public sealed record DatabaseQuenchOptions
     public bool ForceReKindle { get; init; }
     public bool RunScriptsTwice { get; init; }
     public bool UpdateTables { get; init; } = true;
+    /// <summary>The run's settings are a data fix's: KindleTheForge and UpdateTables both off (not a template that merely has no tables).</summary>
+    public bool DataFix { get; init; }
     public bool DeliverData { get; init; } = true;
     public bool TrackRunOnceMigrations { get; init; } = true;
     public bool PruneObsoleteMigrationTracking { get; init; } = true;

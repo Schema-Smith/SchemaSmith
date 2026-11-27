@@ -1,6 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
-using System;
+using System.Data.Common;
 
 namespace SchemaQuench;
 
@@ -13,9 +13,12 @@ namespace SchemaQuench;
 /// survives. Preserving the number lets deadlock detection key on 1205 regardless of server
 /// message language.
 /// </summary>
-internal sealed class SqlServerErrorException : Exception
+/// <para>A <see cref="DbException"/>, so every handler written for a failed statement sees it as one: as a plain
+/// exception it passed every <c>catch (DbException)</c>, and a best-effort step (the change-audit drain, the expression map,
+/// recording a run-once script) failed the deploy on SQL Server where it logged and went on elsewhere.</para>
+internal sealed class SqlServerErrorException : DbException
 {
     public int Number { get; }
 
-    public SqlServerErrorException(int number, string message) : base(message) => Number = number;
+    public SqlServerErrorException(int number, string message) : base(message, number) => Number = number;
 }
