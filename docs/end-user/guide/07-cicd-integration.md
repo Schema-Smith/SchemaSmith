@@ -458,9 +458,9 @@ point `Target:DriftHelperDatabase` at a database of its own so the target is not
 [Drift Checks](../reference/schemaquench.md#drift-checks).
 
 A job that turns kindling off -- a drift check, or a preview or deploy that updates tables -- first checks that the helpers
-in each database are the ones its SchemaQuench version installs, and stops that target with exit code `2`, changing
-nothing, when they are not. So when you upgrade the tools, let one deploy with kindling on reach each database before the
-jobs that turn it off. See [KindleTheForge](../reference/schemaquench.md#kindletheforge).
+in each database are the ones its SchemaQuench version installs with the job's settings, and stops that target with exit
+code `2`, changing no object, when they are not. So when you upgrade the tools, let one deploy with kindling on, using the
+settings those jobs use, reach each database before the jobs that turn it off. See [KindleTheForge](../reference/schemaquench.md#kindletheforge).
 
 ### Idempotency CI check
 

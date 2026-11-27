@@ -174,26 +174,28 @@ public static class ForgeKindler
         string expectedStamp, int missingHelpers = 0)
     {
         var (subject, effect) = run == NoKindleRun.WhatIf ? ("A preview (WhatIf)", "preview") : ("A deploy", "change");
-        const string remedy = "Deploy once with KindleTheForge on (or with --ForceReKindle) using this version, then run again.";
+        const string remedy = "Deploy once with KindleTheForge on (or with --ForceReKindle) using this version and these settings, then run again.";
         return state switch
         {
             ReadOnlyKindleState.Current when missingHelpers > 0 => throw new RunFailedException(
                 $"KindleTheForge is false, but {missingHelpers} of the routines this version kindles are missing from {databaseName} "
                 + "although its kindle stamp is current (a copy that took the tables without the routines leaves this, such as a "
-                + $"mysqldump or mariadb-dump made without --routines). {subject} runs on them, so nothing in {databaseName} was "
+                + $"mysqldump or mariadb-dump made without --routines). {subject} runs on them, so no object in {databaseName} was "
                 + $"changed. {remedy}"),
             ReadOnlyKindleState.NotKindled => throw new RunFailedException(
                 $"KindleTheForge is false, but {databaseName} has never been kindled (there is no SchemaSmith kindle stamp this "
-                + $"account can see). {subject} runs on SchemaSmith's helpers, and kindling is what installs them, so nothing in "
+                + $"account can see). {subject} runs on SchemaSmith's helpers, and kindling is what installs them, so no object in "
                 + $"{databaseName} was changed. {remedy}"),
+            // The stamp folds in the settings the helpers were kindled under (the unsupported-feature policy, MySQL's sql_mode),
+            // so a different version or different settings both land here, and the same remedy clears both.
             ReadOnlyKindleState.Stale => throw new RunFailedException(
-                $"KindleTheForge is false, but the SchemaSmith helpers in {databaseName} are not the ones this version kindles "
-                + $"(found {Abbreviate(currentStamp)}, this version expects {Abbreviate(expectedStamp)}). {subject} on them could fail "
-                + $"partway or {effect} the wrong thing, so nothing in {databaseName} was changed. {remedy}"),
+                $"KindleTheForge is false, but the SchemaSmith helpers in {databaseName} are not the ones this version kindles with "
+                + $"these settings (found {Abbreviate(currentStamp)}, this version expects {Abbreviate(expectedStamp)}). {subject} on "
+                + $"them could fail partway or {effect} the wrong thing, so no object in {databaseName} was changed. {remedy}"),
             ReadOnlyKindleState.Unverifiable => throw new RunFailedException(
                 $"KindleTheForge is false, but the version of the SchemaSmith helpers in {databaseName} cannot be read (the kindle "
                 + "stamp is empty -- a schema-only copy of the database leaves it so, and so does a kindle still running). "
-                + $"{subject} on them could fail partway or {effect} the wrong thing, so nothing in {databaseName} was changed. {remedy}"),
+                + $"{subject} on them could fail partway or {effect} the wrong thing, so no object in {databaseName} was changed. {remedy}"),
             _ => $"  SchemaSmith helpers are current ({Abbreviate(expectedStamp)})",
         };
     }
@@ -215,7 +217,7 @@ public static class ForgeKindler
             + "once (or run a drift check with kindling on, on SQL Server and PostgreSQL) so the helpers are in place."),
         ReadOnlyKindleState.Stale => throw new RunFailedException(
             $"Drift with KindleTheForge false needs the SchemaSmith helpers this build kindles, and the ones here are out of date "
-            + $"(found {Abbreviate(currentStamp)}, this build expects {Abbreviate(expectedStamp)}): an answer from them could be wrong. "
+            + $"or were kindled with other settings (found {Abbreviate(currentStamp)}, this build expects {Abbreviate(expectedStamp)}): an answer from them could be wrong. "
             + "Deploy with this version to bring them up to date, then check again."),
         // Older helpers under an empty stamp (a schema-only copy of an older release's database) answer wrongly with exit 0.
         ReadOnlyKindleState.Unverifiable => throw new RunFailedException(

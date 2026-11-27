@@ -779,8 +779,9 @@ public partial class DatabaseQuench
                         case Platform.MySQL:
                             _mySqlServerVersionNum = versionInfo.ServerComparable;
                             break;
-                        // A drift check without kindling still needs the version and encoding: they decide which helpers it expects.
-                        case Platform.SqlServer when !_suppressKindling || IsDrift:
+                        // A run without kindling that checks the helpers still needs the version and encoding: they decide which
+                        // helpers it expects, and which payload the table helpers it calls are given.
+                        case Platform.SqlServer when !_suppressKindling || VerifiesHelpersWithoutKindling:
                             SafeProgressLog($"  [{_databaseName}] detected SQL Server version {VersionHelper.DisplayVersion(versionInfo)}" +
                                             (versionInfo.CompatibilityLevel is { } lvl ? $" (compatibility level {lvl})" : ""));
                             PreFlightVersionGuard.CheckOrThrow(versionInfo, _server, _databaseName);

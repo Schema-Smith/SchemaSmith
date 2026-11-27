@@ -138,7 +138,7 @@ public class ReadOnlyKindleClassificationTests
     {
         var ex = Assert.Throws<RunFailedException>(() => ForgeKindler.NoKindleCheck(run, "Shop", state, "0123456789abcdef", Expected, missing));
         Assert.That(ex!.Message, Does.Contain("KindleTheForge is false").And.Contain(subject).And.Contain(why)
-            .And.Contain("nothing in Shop was changed").And.Contain("Deploy once with KindleTheForge on (or with --ForceReKindle)"));
+            .And.Contain("no object in Shop was changed").And.Contain("Deploy once with KindleTheForge on (or with --ForceReKindle) using this version and these settings"));
     }
 
     [Test]

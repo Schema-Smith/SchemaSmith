@@ -70,4 +70,28 @@ public class DriftTests : DriftSharedTests
             Exec(DropTable(table));
         }
     }
+
+    // A database kindled with the legacy (XML) helper set: a run without kindling that checks the helpers has to detect the
+    // encoding, or it expects the JSON set's stamp and refuses the target on every run, and hands the XML helpers JSON.
+    [Test]
+    public void WithoutKindling_OnALegacyEncodingDatabase_TheDeployGoesAhead()
+    {
+        var legacy = new System.Collections.Generic.Dictionary<string, string> { ["Target:CompatEncoding"] = "legacy" };
+        try
+        {
+            Deploy(settings: legacy);
+            WriteFile("Tables", TableFileName(Table), TableJson(Table, "a", "b", "c"));
+            var deploy = RunDrift("", new System.Collections.Generic.Dictionary<string, string>(legacy) { ["KindleTheForge"] = "false" });
+            Assert.Multiple(() =>
+            {
+                Assert.That(deploy.ExitCode, Is.EqualTo(0), deploy.Describe());
+                Assert.That(Scalar($"SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.{Table}') AND name = 'c'"), Is.EqualTo(1), deploy.Describe());
+            });
+        }
+        finally
+        {
+            WriteFile("Tables", TableFileName(Table), TableJson(Table, "a", "b"));
+            Deploy();
+        }
+    }
 }
