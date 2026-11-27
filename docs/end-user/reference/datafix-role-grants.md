@@ -40,7 +40,7 @@ is left depends on what the package carries:
   them the fix still runs and the record is not kept, which a data fix (`KindleTheForge` and `UpdateTables` off) says in
   one Info line (`The deployment record could not be started …`), never a warning, so `--ExitNonZeroOnWarning` does not
   fail it. The same happens on a database whose helpers an earlier release kindled, which has no such table until a deploy
-  with kindling on creates it (so the grant itself fails there with "object does not exist" until then). Any other run warns.
+  with kindling on creates it (so until then the grant itself fails, the engine saying the table does not exist). Any other run warns.
 - **MySQL and MariaDB progress** — the status-message poller reads `SchemaSmith_StatusMessages` through the tenant-wide
   `SELECT` below; nothing more is needed.
 

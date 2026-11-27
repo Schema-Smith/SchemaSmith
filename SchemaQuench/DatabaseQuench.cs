@@ -1813,7 +1813,7 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
                 : _product.Platform == Platform.PostgreSQL
                 ? $"CALL \"SchemaSmith\".\"ExpressionMapRecord\"(p_WhatIf := {SqlFlag(_whatIfOnly)})"
                 : $"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].SchemaSmith.ExpressionMapRecord @WhatIf = {SqlFlag(_whatIfOnly)}";
-            tableCommand.ExecuteNonQuery();
+            Quietly(() => tableCommand.ExecuteNonQuery());
         }
         catch (DbException e)
         {
@@ -2780,6 +2780,8 @@ SET NOCOUNT ON
 
                 var captured = CaptureModulePermissions(destCmd, script);
                 var signatures = CaptureModuleSignatures(destCmd, script);
+                // A capture that could not read what the script would take away keeps the script from running at all.
+                if (script.Error is CaptureUnreadableException) continue;
                 QuenchOneScript(destCmd, script, _runScriptsTwice, showErrors);
                 if (script.Error != null && TryClearSchemaBoundDependents(destCmd, script, out var droppedModuleScripts, out var policyGuard))
                 {
@@ -2846,6 +2848,8 @@ SET NOCOUNT ON
             {
                 var captured = CaptureModulePermissions(destCmd, script);
                 var signatures = CaptureModuleSignatures(destCmd, script);
+                // A capture that could not read what the script would take away keeps the script from running at all.
+                if (script.Error is CaptureUnreadableException) continue;
                 QuenchOneScript(destCmd, script, _runScriptsTwice, showErrors);
                 if (script.Error != null && TryClearSchemaBoundDependents(destCmd, script, out var droppedModuleScripts, out var policyGuard))
                 {
@@ -3335,18 +3339,50 @@ SET NOCOUNT ON
         if (identity == null) return null;
         try
         {
-            destCmd.CommandText = $"DECLARE @s NVARCHAR(MAX), @u NVARCHAR(MAX); EXEC SchemaSmith.CaptureSignatures @Schema = N'{EscapeSqlLiteral(identity.Schema)}', @Name = N'{EscapeSqlLiteral(identity.Name)}', @Script = @s OUTPUT, @Unsignable = @u OUTPUT; SELECT @s, @u;";
-            using var reader = destCmd.ExecuteReader();
-            if (!reader.Read()) return null;
-            var captured = reader.IsDBNull(0) ? null : reader.GetString(0);
-            var unsignable = reader.IsDBNull(1) ? null : reader.GetString(1);
-            return captured == null && unsignable == null ? null : new ModuleSignatures(captured, unsignable);
+            ModuleSignatures result = null;
+            Quietly(() =>
+            {
+                destCmd.CommandText = $"DECLARE @s NVARCHAR(MAX), @u NVARCHAR(MAX); EXEC SchemaSmith.CaptureSignatures @Schema = N'{EscapeSqlLiteral(identity.Schema)}', @Name = N'{EscapeSqlLiteral(identity.Name)}', @Script = @s OUTPUT, @Unsignable = @u OUTPUT; SELECT @s, @u;";
+                using var reader = destCmd.ExecuteReader();
+                if (!reader.Read()) return;
+                var captured = reader.IsDBNull(0) ? null : reader.GetString(0);
+                var unsignable = reader.IsDBNull(1) ? null : reader.GetString(1);
+                result = captured == null && unsignable == null ? null : new ModuleSignatures(captured, unsignable);
+            });
+            return result;
         }
-        catch (System.Data.Common.DbException)
+        catch (System.Data.Common.DbException ex)
         {
-            // No capture procedure (kindling suppressed on a database that never had one): the script runs as before.
+            CaptureFailed(script, ModuleAuditName(identity), "signatures", "before its script changed it", "would come back unsigned", ex);
             return null;
         }
+    }
+
+    // One place for what a capture that could not read is: refusing the script (the default: running it would take away what
+    // could not be read) or warning and running it.
+    private static readonly bool RefuseScriptWhenCaptureFails = true;
+
+    private sealed class CaptureUnreadableException(string message, Exception inner) : Exception(message, inner);
+
+    private void CaptureFailed(SqlScript script, string objectName, string what, string when, string consequence, Exception ex)
+    {
+        var remedy = MissingHelper(ex) != null
+            ? $"SchemaSmith's helpers are not in {_databaseName}: deploy once with KindleTheForge on."
+            : _product.Platform.GetBasePlatform() switch
+            {
+                Platform.SqlServer => $"Grant the deploy login EXECUTE on SchemaSmith's routines and VIEW DEFINITION on {objectName}.",
+                Platform.PostgreSQL => "Grant the deploy login USAGE on the \"SchemaSmith\" schema.",
+                _ => $"Grant the deploy login EXECUTE on {_databaseName}."
+            };
+        var message = $"Could not read the {what} on {objectName} {when} ({ex.Message.Trim()}), so the script was not run: {objectName} {consequence}. {remedy} "
+                      + $"Or change the script so it alters {objectName} in place instead of dropping it.";
+        if (RefuseScriptWhenCaptureFails)
+        {
+            script.HasBeenQuenched = false;
+            script.Error = new CaptureUnreadableException(message, ex);
+        }
+        else
+            SafeProgressLogWarn(message.Replace(", so the script was not run:", ";", StringComparison.Ordinal));
     }
 
     private void ReapplyModuleSignatures(IDbCommand destCmd, SqlScript script, ModuleSignatures signatures)
@@ -3363,6 +3399,8 @@ SET NOCOUNT ON
         }
         catch (System.Data.Common.DbException ex)
         {
+            // Not done: a script left marked done with an error is reported nowhere, and the run would succeed.
+            script.HasBeenQuenched = false;
             script.Error = new Exception($"The script applied, but {objectName} could not be signed again: {ex.Message}", ex);
         }
     }
@@ -3390,20 +3428,24 @@ SET NOCOUNT ON
         if (basePlatform == Platform.MySQL && identity.Kind == ModuleKind.View) return null;
         try
         {
-            destCmd.CommandText = basePlatform switch
+            object value = null;
+            Quietly(() =>
             {
-                Platform.SqlServer => $"DECLARE @s NVARCHAR(MAX); EXEC SchemaSmith.CapturePermissions @Schema = N'{EscapeSqlLiteral(identity.Schema)}', @Name = N'{EscapeSqlLiteral(identity.Name)}', @Script = @s OUTPUT; SELECT @s;",
-                Platform.PostgreSQL => $"SELECT \"SchemaSmith\".\"CapturePermissions\"('{EscapeSqlLiteral(identity.Schema)}', '{EscapeSqlLiteral(identity.Name)}', '{ModuleKindWord(identity.Kind)}')",
-                _ => $"CALL SchemaSmith_CapturePermissions('{EscapeMySqlLiteral(_databaseName)}', '{EscapeMySqlLiteral(identity.Name)}', '{ModuleKindWord(identity.Kind)}')"
-            };
-            var value = destCmd.ExecuteScalar();
+                destCmd.CommandText = basePlatform switch
+                {
+                    Platform.SqlServer => $"DECLARE @s NVARCHAR(MAX); EXEC SchemaSmith.CapturePermissions @Schema = N'{EscapeSqlLiteral(identity.Schema)}', @Name = N'{EscapeSqlLiteral(identity.Name)}', @Script = @s OUTPUT; SELECT @s;",
+                    Platform.PostgreSQL => $"SELECT \"SchemaSmith\".\"CapturePermissions\"('{EscapeSqlLiteral(identity.Schema)}', '{EscapeSqlLiteral(identity.Name)}', '{ModuleKindWord(identity.Kind)}')",
+                    _ => $"CALL SchemaSmith_CapturePermissions('{EscapeMySqlLiteral(_databaseName)}', '{EscapeMySqlLiteral(identity.Name)}', '{ModuleKindWord(identity.Kind)}')"
+                };
+                value = destCmd.ExecuteScalar();
+            });
             var captured = value == null || value is DBNull ? null : value.ToString();
             if (captured != null) _capturedModulePermissions[script] = captured;
             return captured;
         }
-        catch (System.Data.Common.DbException)
+        catch (System.Data.Common.DbException ex)
         {
-            // No capture procedure (kindling suppressed on a database that never had one): the script runs as before.
+            CaptureFailed(script, ModuleAuditName(identity), "grants", "before its script dropped it", "would come back without them", ex);
             return null;
         }
     }
@@ -3428,6 +3470,8 @@ SET NOCOUNT ON
         }
         catch (System.Data.Common.DbException ex)
         {
+            // Not done: a script left marked done with an error is reported nowhere, and the run would succeed.
+            script.HasBeenQuenched = false;
             script.Error = new Exception($"The script applied, but the grants its DROP took off {objectName} could not be put back: {ex.Message}", ex);
         }
     }
@@ -4002,6 +4046,9 @@ SET NOCOUNT ON
                 // Likewise a lock timeout while a contention retry is running: the retry loop logs the wait, and the
                 // timeout that ends the step is logged by the failure handling.
                 if (_retryingContention && DeadlockClassifier.IsLockTimeout(_infoMessageException)) continue;
+                // A best-effort step reports its own failure, once, at the level the run treats it; the error is still
+                // captured above, so the command still throws it to that step.
+                if (_quietServerErrors) continue;
 
                 SafeProgressLogError(err.Message);
                 if (!string.IsNullOrWhiteSpace(_debugFileLocation))
@@ -4021,6 +4068,18 @@ SET NOCOUNT ON
                     LogServerMessage($"      {err.Message}");
             }
         }
+    }
+
+    private bool _quietServerErrors;
+
+    // Runs a best-effort step with SQL Server's error lines left to the step: unlike muting, the error is still captured,
+    // so the step's own handler sees it and says what it means for the run.
+    private void Quietly(Action step)
+    {
+        var was = _quietServerErrors;
+        _quietServerErrors = true;
+        try { step(); }
+        finally { _quietServerErrors = was; }
     }
 
     private void OnPostgreSqlNotice(object sender, NpgsqlNoticeEventArgs e)
@@ -4098,14 +4157,18 @@ SET NOCOUNT ON
             }
             entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
             WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, GetPackageScriptPath(script.LogPath), RunReason(script, slot, probe));
-            if (CaptureModulePermissions(destCmd, script) != null)
+            var capturedGrants = CaptureModulePermissions(destCmd, script);
+            var capturedSignatures = CaptureModuleSignatures(destCmd, script);
+            // The deploy would refuse this script; so does its preview.
+            if (script.Error is CaptureUnreadableException refused) throw new RunFailedException(refused.Message);
+            if (capturedGrants != null)
             {
                 var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
                 var name = ModuleAuditName(identity);
                 SafeProgressLog($"    Would re-apply the grants on {name} after {script.LogPath}");
                 ChangeAudit?.Record(identity.Kind.ToString().ToLowerInvariant(), name, "wouldReapply", target: AuditTarget);
             }
-            if (CaptureModuleSignatures(destCmd, script) is { } signatures)
+            if (capturedSignatures is { } signatures)
             {
                 var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
                 var name = ModuleAuditName(identity);

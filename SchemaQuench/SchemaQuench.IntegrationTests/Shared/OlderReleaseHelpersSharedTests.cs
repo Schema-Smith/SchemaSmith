@@ -92,9 +92,18 @@ public abstract class OlderReleaseHelpersSharedTests : ObjectScriptDeployFixture
         using (var admin = Open(ServerDatabase))
             Run(admin, $"CREATE DATABASE {Quote(database)}");
         var script = File.ReadAllText(Path.Join(TestContext.CurrentContext.TestDirectory, "Fixtures", "OlderRelease", "2.8.0", FixtureFile), Encoding.UTF8);
-        using var db = Open(database);
-        foreach (var statement in Statements(script))
-            Run(db, statement);
+        try
+        {
+            using var db = Open(database);
+            foreach (var statement in Statements(script))
+                Run(db, statement);
+        }
+        catch (System.Data.Common.DbException)
+        {
+            // A setup that fails partway does not reach the teardown that drops the database.
+            DropDatabase(database);
+            throw;
+        }
     }
 
     private void DropDatabase(string database)
