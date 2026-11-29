@@ -3118,7 +3118,7 @@ public class DatabaseQuenchTests
     // A grants read that fails refuses its dropping script for that pass only. When a later pass runs (another script went
     // through, or the next preview step comes) and the read now works, the script goes on: the earlier refusal is not left
     // standing to fail the run. Covered on both paths the product runs: the deploy's object loop and the preview.
-    private static (DatabaseQuench Quench, SqlScript Dropping, SqlScript Other, IDbCommand Cmd, Func<int> Reads) AReadThatFailsOnce()
+    private static (DatabaseQuench Quench, SqlScript Dropping, SqlScript Other, IDbCommand Cmd, Func<int> Reads) AGrantsReadThatFails(int failures = 1)
     {
         RegisterMockConfig();
         var product = new Product { Name = "P", Platform = Platform.PostgreSQL };
@@ -3129,16 +3129,16 @@ public class DatabaseQuenchTests
         other.Batches.Add("CREATE OR REPLACE VIEW public.v AS SELECT 1 AS x;");
         var cmd = CreateMockCommand();
         var reads = 0;
-        // Only the grants read fails, and only the first time; anything else the loop reads returns nothing.
-        cmd.ExecuteScalar().Returns(_ => cmd.CommandText != null && cmd.CommandText.Contains("CapturePermissions") && ++reads == 1
-            ? throw new PassingDbException("lock timeout") : null);
+        // Only the grants read fails, and only the first `failures` times; anything else the loop reads returns nothing.
+        cmd.ExecuteScalar().Returns(_ => cmd.CommandText != null && cmd.CommandText.Contains("CapturePermissions") && ++reads <= failures
+            ? throw new PassingDbException("permission denied for schema SchemaSmith") : null);
         return (quench, dropping, other, cmd, () => reads);
     }
 
     [Test]
     public void ACaptureRefusal_DoesNotOutliveARead_ThatWorksOnALaterPass_OfTheDeploy()
     {
-        var (quench, dropping, other, cmd, reads) = AReadThatFailsOnce();
+        var (quench, dropping, other, cmd, reads) = AGrantsReadThatFails();
 
         Assert.DoesNotThrow(() => quench.QuenchDatabaseObjectsWithCheckpoint(cmd, [dropping, other], true, DatabaseScriptSlot.Object));
         Assert.Multiple(() =>
@@ -3152,7 +3152,7 @@ public class DatabaseQuenchTests
     [Test]
     public void ACaptureRefusal_DoesNotOutliveARead_ThatWorksAtALaterPreviewStep()
     {
-        var (quench, dropping, _, cmd, reads) = AReadThatFailsOnce();
+        var (quench, dropping, _, cmd, reads) = AGrantsReadThatFails();
 
         quench.WhatIfLogScripts([dropping], DatabaseScriptSlot.Object, cmd);
         Assert.That(dropping.Error, Is.Not.Null, "setup: the first preview step refused the script");
@@ -3164,6 +3164,78 @@ public class DatabaseQuenchTests
             Assert.That(reads(), Is.EqualTo(2));
             Assert.That(dropping.Error, Is.Null);
         });
+    }
+
+    // A refused script is reported with the final object pass's failures; a target that fails at an earlier step (a Before
+    // slot it cannot read the run-once record for) never gets there, so a refusal still standing when it fails is said then.
+    private static (DatabaseQuench Quench, SqlScript Dropping, SqlScript Other, IDbCommand Cmd, List<string> Errors, Func<int> Reads) ARefusalWithItsLog(int failures)
+    {
+        Schema.Utility.LogFactory.Clear();
+        var errors = new List<string>();
+        var progressLog = Substitute.For<log4net.ILog>();
+        progressLog.When(l => l.Error(Arg.Any<object>())).Do(ci => errors.Add(ci.Arg<object>().ToString()));
+        Schema.Utility.LogFactory.Register("ProgressLog", progressLog);
+        Schema.Utility.LogFactory.Register("ErrorLog", Substitute.For<log4net.ILog>());
+        var (quench, dropping, other, cmd, reads) = AGrantsReadThatFails(failures);
+        return (quench, dropping, other, cmd, errors, reads);
+    }
+
+    private static int Refusals(List<string> errors) =>
+        errors.Count(e => e.Contains("Unable to quench '") && e.Contains("p.sql':") && e.Contains("Could not read the grants on") && e.Contains("so the script was not run"));
+
+    [Test]
+    public void ARefusalStillStanding_WhenTheTargetFailsEarly_IsReportedOnce()
+    {
+        try
+        {
+            var (quench, dropping, other, cmd, errors, reads) = ARefusalWithItsLog(int.MaxValue);
+            quench.QuenchDatabaseObjectsWithCheckpoint(cmd, [dropping, other], false, DatabaseScriptSlot.Object);
+            quench.WhatIfLogScripts([dropping], DatabaseScriptSlot.Object, cmd);
+            Assert.That(Refusals(errors), Is.Zero, "setup: nothing is reported while the run goes on");
+
+            quench.ReportOutstandingRefusals();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(reads(), Is.GreaterThanOrEqualTo(3), "setup: refused on every pass and step");
+                Assert.That(Refusals(errors), Is.EqualTo(1), string.Join("\n", errors));
+            });
+        }
+        finally { Schema.Utility.LogFactory.Clear(); }
+    }
+
+    // A read that failed for a passing reason and worked on a later pass leaves no failure behind.
+    [Test]
+    public void ARefusalThatALaterReadCleared_IsNotReported()
+    {
+        try
+        {
+            var (quench, dropping, other, cmd, errors, _) = ARefusalWithItsLog(1);
+            quench.QuenchDatabaseObjectsWithCheckpoint(cmd, [dropping, other], false, DatabaseScriptSlot.Object);
+            Assert.That(dropping.HasBeenQuenched, Is.True, "setup: the second pass ran it");
+
+            quench.ReportOutstandingRefusals();
+
+            Assert.That(Refusals(errors), Is.Zero, string.Join("\n", errors));
+        }
+        finally { Schema.Utility.LogFactory.Clear(); }
+    }
+
+    // A target that reached the final object pass has reported the refusal there; it is not said twice.
+    [Test]
+    public void ARefusalTheFinalPassReported_IsNotReportedAgain()
+    {
+        try
+        {
+            var (quench, dropping, other, cmd, errors, _) = ARefusalWithItsLog(int.MaxValue);
+            Assert.Throws<ScriptQuenchException>(() => quench.QuenchDatabaseObjectsWithCheckpoint(cmd, [dropping, other], true, DatabaseScriptSlot.Object));
+            Assert.That(Refusals(errors), Is.EqualTo(1), "setup: the final pass reported it");
+
+            quench.ReportOutstandingRefusals();
+
+            Assert.That(Refusals(errors), Is.EqualTo(1), string.Join("\n", errors));
+        }
+        finally { Schema.Utility.LogFactory.Clear(); }
     }
     private static IDbCommand CreateMockCommand()
     {

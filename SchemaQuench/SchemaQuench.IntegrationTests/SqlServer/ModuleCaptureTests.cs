@@ -124,11 +124,35 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
         });
     }
 
+    // A dropping script needs both reads; when both fail, the refusal gives both reasons, not just the last.
+    [Test]
+    public void BothReadsThatFail_AreBothNamedInTheRefusal()
+    {
+        Break(BreakCapturePermissions);
+        Break([CaptureSignaturesRaises]);
+        WriteFile("Procedures", $"{Procedure}.sql", DroppingScript(505));
+
+        var run = RunDrift("", NoKindle);
+
+        var reported = run.Log.FirstOrDefault(l => l != null && l.StartsWith("ERROR") && l.Contains("Unable to quench '") && l.Contains(Procedure + ".sql")) ?? "";
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
+            Assert.That(reported, Does.Contain("Could not read the grants on").And.Contain("Could not read the signatures on"), run.Describe());
+            Assert.That(reported.Split("Grant the deploy login EXECUTE on SchemaSmith's routines").Length - 1, Is.EqualTo(1), "the remedy they share, once: " + reported);
+            Assert.That(reported, Does.Not.Contain("in place"), "an in-place change does not avoid the signatures read, so it is not offered: " + reported);
+            Assert.That(Definition(), Does.Contain("101"), "the script did not run");
+        });
+    }
+
+    private const string CaptureSignaturesRaises =
+        "ALTER PROCEDURE SchemaSmith.CaptureSignatures @Schema NVARCHAR(128), @Name NVARCHAR(128), @Script NVARCHAR(MAX) OUTPUT, @Unsignable NVARCHAR(MAX) OUTPUT AS RAISERROR(N'capture broken on purpose', 16, 1)";
+
     // ALTER strips a module's signatures, so they are read before any module script, dropping or not.
     [Test]
     public void ASignatureReadThatFails_RefusesTheScript_AndChangesNothing()
     {
-        Break(["ALTER PROCEDURE SchemaSmith.CaptureSignatures @Schema NVARCHAR(128), @Name NVARCHAR(128), @Script NVARCHAR(MAX) OUTPUT, @Unsignable NVARCHAR(MAX) OUTPUT AS RAISERROR(N'capture broken on purpose', 16, 1)"]);
+        Break([CaptureSignaturesRaises]);
         WriteFile("Procedures", $"{Procedure}.sql", AlteringScript(404));
 
         var run = RunDrift("", NoKindle);

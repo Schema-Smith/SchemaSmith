@@ -884,7 +884,7 @@ public partial class DatabaseQuench
                 _errorLog.Error(refusal, e);
                 SafeProgressLogError(refusal);
                 LastFailure = FailureCtx.ToRecord(refusal, null, "destructive");
-                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                LogTargetFailed();
                 return;
             }
             // A user script's error arrives wrapped, one per script; the first failure is the one the run reports.
@@ -899,7 +899,7 @@ public partial class DatabaseQuench
                 // The record names the script by its path in the package, as the summary's other records do.
                 LastFailure = FailureCtx.ToRecord($"Unable to quench '{GetPackageScriptPath(script.LogPath)}': {UnretriedTimeoutMessage(scriptTimeoutKind, "the script")}{extra}",
                     string.IsNullOrWhiteSpace(script.ArtifactPath) ? null : script.ArtifactPath, scriptTimeoutKind);
-                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                LogTargetFailed();
                 return;
             }
             // Data delivery is not retried either; its aggregate carries the first failed table's own error.
@@ -911,7 +911,7 @@ public partial class DatabaseQuench
                 // The engine's own text is already on the "Error delivering" line above it.
                 SafeProgressLogError(reason);
                 LastFailure = FailureCtx.ToRecord(reason, _dataDeliveryArtifact, deliveryTimeoutKind);
-                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                LogTargetFailed();
                 return;
             }
             var timeoutKind = TimeoutKind(e);
@@ -923,7 +923,7 @@ public partial class DatabaseQuench
                 SafeProgressLogError(reason);
                 SafeProgressLogError($"  {e.Message}");
                 LastFailure = FailureCtx.ToRecord(stopped, string.IsNullOrWhiteSpace(_debugFileLocation) ? null : _debugFileLocation, timeoutKind);
-                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                LogTargetFailed();
                 return;
             }
 
@@ -934,7 +934,7 @@ public partial class DatabaseQuench
                 _errorLog.Error($"Lost connection during {phase ?? "deployment"}", e);
                 SafeProgressLogError(lost);
                 LastFailure = FailureCtx.ToRecord(lost, null);
-                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                LogTargetFailed();
                 return;
             }
 
@@ -943,7 +943,7 @@ public partial class DatabaseQuench
                 _errorLog.Error($"{LogPrefix} {locked.Message}");
                 SafeProgressLogError(locked.Message);
                 LastFailure = FailureCtx.ToRecord(locked.Message, null, "deployLocked");
-                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                LogTargetFailed();
                 return;
             }
 
@@ -955,7 +955,7 @@ public partial class DatabaseQuench
                 _errorLog.Error($"{LogPrefix} {reason}", e);
                 SafeProgressLogError(reason);
                 LastFailure = FailureCtx.ToRecord(reason, null);
-                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                LogTargetFailed();
                 return;
             }
 
@@ -983,8 +983,15 @@ public partial class DatabaseQuench
             // Terse greppable scope marker; the error text is on the inline "FAILED to quench" line
             // above and in the end-of-run roll-up, so it is not restated here (avoids duplicating
             // error content into the progress stream, which exact-count log assertions rely on).
-            SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+            LogTargetFailed();
         }
+    }
+
+    // After the line that says why the target failed, so the first ERROR is still its cause.
+    private void LogTargetFailed()
+    {
+        ReportOutstandingRefusals();
+        SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
     }
 
     // H3: PostgreSQL's ModifiedTableQuench is one transaction, so a destructive-change refusal rolls back the audit rows it
@@ -3335,7 +3342,11 @@ SET NOCOUNT ON
     // could not be read) or warning and running it.
     private static readonly bool RefuseScriptWhenCaptureFails = true;
 
-    private sealed class CaptureUnreadableException(string message, Exception inner) : Exception(message, inner);
+    private sealed class CaptureUnreadableException(string message, Exception inner, string reason, string remedy) : Exception(message, inner)
+    {
+        public string Reason => reason;
+        public string Remedy => remedy;
+    }
 
     private sealed class ReapplyFailedException(string message, Exception inner) : Exception(message, inner);
 
@@ -3349,13 +3360,23 @@ SET NOCOUNT ON
                 Platform.PostgreSQL => "Grant the deploy login USAGE on the \"SchemaSmith\" schema.",
                 _ => $"Grant the deploy login EXECUTE on {_databaseName}."
             };
+        var reason = $"Could not read the {what} on {objectName} {when} ({ex.Message.Trim()}), so the script was not run: {objectName} {consequence}.";
         // Only the grants are taken by a DROP; an in-place change still strips a SQL Server module's signatures.
-        var message = $"Could not read the {what} on {objectName} {when} ({ex.Message.Trim()}), so the script was not run: {objectName} {consequence}. {remedy}"
-                      + (inPlaceAvoidsIt ? $" Or change the script so it alters {objectName} in place instead of dropping it." : "");
+        var message = $"{reason} {remedy}" + (inPlaceAvoidsIt ? $" Or change the script so it alters {objectName} in place instead of dropping it." : "");
         if (RefuseScriptWhenCaptureFails)
         {
             script.HasBeenQuenched = false;
-            script.Error = new CaptureUnreadableException(message, ex);
+            // On SQL Server both reads run. When both fail, both reasons are said, a remedy they share once, and not the
+            // in-place way round, which does not avoid the signatures read.
+            if (script.Error is CaptureUnreadableException grants)
+            {
+                var reasons = $"{grants.Reason} {reason}";
+                var remedies = grants.Remedy == remedy ? remedy : $"{grants.Remedy} {remedy}";
+                script.Error = new CaptureUnreadableException($"{reasons} {remedies}", new AggregateException(grants.InnerException, ex), reasons, remedies);
+            }
+            else
+                script.Error = new CaptureUnreadableException(message, ex, reason, remedy);
+            _refused.Add(script);
         }
         else
             SafeProgressLogWarn(message.Replace(", so the script was not run:", ";", StringComparison.Ordinal));
@@ -3870,6 +3891,7 @@ SET NOCOUNT ON
             }
 
             SafeProgressLogError($"Unable to quench '{sqlScript.LogPath}': {sqlScript.Error?.Message}");
+            _reportedFailed.Add(sqlScript);
             failures.Add(new ScriptFailure(sqlScript.LogPath, sqlScript.Error?.Message, artifactPath, sqlScript.Error));
         }
 
@@ -4202,6 +4224,16 @@ SET NOCOUNT ON
     }
 
     private readonly HashSet<SqlScript> _driftRecorded = [];
+    private readonly HashSet<SqlScript> _refused = [];
+    private readonly HashSet<SqlScript> _reportedFailed = [];
+
+    // A refused script is reported with the final object pass's failures, which a target that fails at an earlier step never
+    // reaches; a refusal still standing then is said here. One that a later read cleared leaves nothing behind.
+    internal void ReportOutstandingRefusals()
+    {
+        foreach (var script in _refused.Where(s => !s.HasBeenQuenched && s.Error is CaptureUnreadableException && !_reportedFailed.Contains(s)))
+            SafeProgressLogError($"Unable to quench '{script.LogPath}': {script.Error.Message}");
+    }
 
     /// <summary>
     /// H1: whether a module script is drift. Its stamp answers when there is one; with none, a module the server does not have
