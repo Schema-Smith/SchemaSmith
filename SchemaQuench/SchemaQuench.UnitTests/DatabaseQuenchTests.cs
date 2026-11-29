@@ -1191,10 +1191,10 @@ public class DatabaseQuenchTests
 
     #endregion
 
-    #region QuenchDatabaseObjects Tests
+    #region Object loop Tests
 
     [Test]
-    public void QuenchDatabaseObjects_AllSucceed_AllMarkedQuenched()
+    public void ObjectLoop_AllSucceed_AllMarkedQuenched()
     {
         var product = new Product { Name = "Test", Platform = Platform.SqlServer };
         var template = new Template { Name = "T" };
@@ -1210,13 +1210,13 @@ public class DatabaseQuenchTests
 
         var mockCmd = CreateMockCommand();
 
-        quench.QuenchDatabaseObjects(mockCmd, scripts, false);
+        quench.QuenchDatabaseObjectsWithCheckpoint(mockCmd, scripts, false, DatabaseScriptSlot.Object);
 
         Assert.That(scripts.All(s => s.HasBeenQuenched), Is.True);
     }
 
     [Test]
-    public void QuenchDatabaseObjects_DependencyLoop_RetriesUntilResolved()
+    public void ObjectLoop_DependencyLoop_RetriesUntilResolved()
     {
         var product = new Product { Name = "Test", Platform = Platform.SqlServer };
         var template = new Template { Name = "T" };
@@ -1238,7 +1238,7 @@ public class DatabaseQuenchTests
         });
 
         var scripts = new List<SqlScript> { script1, script2 };
-        quench.QuenchDatabaseObjects(mockCmd, scripts, false);
+        quench.QuenchDatabaseObjectsWithCheckpoint(mockCmd, scripts, false, DatabaseScriptSlot.Object);
 
         Assert.That(scripts.All(s => s.HasBeenQuenched), Is.True);
     }
@@ -2341,11 +2341,11 @@ public class DatabaseQuenchTests
 
             var scripts = new List<SqlScript> { script };
 
-            // Act — drive through QuenchDatabaseObjects(showErrors: true). The mock command
+            // Act — drive through the deploy's object loop with showErrors. The mock command
             // throws so the script stays unquenched, then LogScriptErrors fires and throws.
             var mockCmd = CreateMockCommand();
             mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => throw new Exception("SQL error"));
-            var ex = Assert.Throws<ScriptQuenchException>(() => quench.QuenchDatabaseObjects(mockCmd, scripts, showErrors: true));
+            var ex = Assert.Throws<ScriptQuenchException>(() => quench.QuenchDatabaseObjectsWithCheckpoint(mockCmd, scripts, true, DatabaseScriptSlot.Object));
             Assert.That(ex!.Message, Does.Contain("Unable to quench all scripts"));
 
             // Assert: artifact file received the raw SQL batch body.
@@ -2411,7 +2411,7 @@ public class DatabaseQuenchTests
             var mockCmd = CreateMockCommand();
             mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => throw new Exception("SQL error"));
             Assert.Throws<ScriptQuenchException>(() =>
-                quench.QuenchDatabaseObjects(mockCmd, new List<SqlScript> { script }, showErrors: true));
+                quench.QuenchDatabaseObjectsWithCheckpoint(mockCmd, new List<SqlScript> { script }, true, DatabaseScriptSlot.Object));
 
             // #576: scrubbing left runnable SQL that wrote the placeholder; the deprecated setting does nothing now.
             Assert.That(capturedContent, Is.Not.Null, "Expected WriteAllText to be called");

@@ -2841,38 +2841,6 @@ SET NOCOUNT ON
         ChangeAudit.MarkInstrumented();
     }
 
-    internal void QuenchDatabaseObjects(IDbCommand destCmd, List<SqlScript> templateObjects, bool showErrors = true)
-    {
-        var lastQuenchCount = 0;
-        while (lastQuenchCount != templateObjects.Count(s => !s.HasBeenQuenched) && templateObjects.Any(s => !s.HasBeenQuenched))
-        {
-            lastQuenchCount = templateObjects.Count(s => !s.HasBeenQuenched);
-            foreach (var script in templateObjects.Where(s => !s.HasBeenQuenched))
-            {
-                // A refusal from an earlier pass is read again: a read that failed for a passing reason may work now.
-                if (script.Error is CaptureUnreadableException) script.Error = null;
-                var captured = CaptureModulePermissions(destCmd, script);
-                var signatures = CaptureModuleSignatures(destCmd, script);
-                // A capture that could not read what the script would take away keeps the script from running at all.
-                if (script.Error is CaptureUnreadableException) continue;
-                QuenchOneScript(destCmd, script, _runScriptsTwice, showErrors);
-                if (script.Error != null && TryClearSchemaBoundDependents(destCmd, script, out var droppedModuleScripts, out var policyGuard))
-                {
-                    QuenchOneScript(destCmd, script, _runScriptsTwice, showErrors);
-                    if (script.Error == null) RecreateDroppedModules(destCmd, droppedModuleScripts, showErrors);
-                    if (policyGuard != null) EndPolicyGuard(destCmd, script, droppedModuleScripts, policyGuard);
-                }
-                if (captured != null && script.HasBeenQuenched && script.Error == null && script.Outcome == ScriptOutcome.Applied)
-                    ReapplyModulePermissions(destCmd, script, captured);
-                if (signatures != null && script.HasBeenQuenched && script.Error is null or ReapplyFailedException && script.Outcome == ScriptOutcome.Applied)
-                    ReapplyModuleSignatures(destCmd, script, signatures);
-            }
-        }
-
-        _debugFileLocation = "";
-        if (showErrors) LogScriptErrors(templateObjects);
-    }
-
     internal void QuenchOneScript(IDbCommand destCmd, SqlScript script, bool runTwice, bool showErrors = true)
     {
         // The script's own file is not resolved SQL: its artifact, when one is written, is reported with the failure.
