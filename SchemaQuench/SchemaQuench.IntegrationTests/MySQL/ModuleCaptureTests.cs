@@ -24,6 +24,7 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
     protected override string TableFileName(string table) => $"{table}.json";
     protected override string DropProcedure => $"DROP PROCEDURE IF EXISTS `{MainDb}`.{Procedure}";
     protected override string DropTable => $"DROP TABLE IF EXISTS `{MainDb}`.{Table}";
+    protected override string Grantee => "cap_user";
     protected override void GrantExecute() { foreach (var s in ModuleCaptureMySqlFamily.GrantExecute(MainDb, Procedure)) Exec(s); }
     protected override void DropGrantee() => Exec(ModuleCaptureMySqlFamily.DropGrantee);
     protected override long GrantCount() => Count(ModuleCaptureMySqlFamily.GrantCount(MainDb, Procedure));

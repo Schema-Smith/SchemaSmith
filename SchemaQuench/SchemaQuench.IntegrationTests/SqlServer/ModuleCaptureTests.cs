@@ -32,6 +32,7 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
     protected override string DropTable => $"DROP TABLE IF EXISTS [dbo].[{Table}]";
     protected override void GrantExecute() =>
         Exec($"IF USER_ID('cap_user') IS NULL CREATE USER cap_user WITHOUT LOGIN; GRANT EXECUTE ON [dbo].[{Procedure}] TO cap_user");
+    protected override string Grantee => "cap_user";
     protected override void DropGrantee() => Exec("IF USER_ID('cap_user') IS NOT NULL DROP USER cap_user");
     protected override long GrantCount() =>
         Count($"SELECT COUNT(*) FROM sys.database_permissions WHERE class = 1 AND major_id = OBJECT_ID('[dbo].[{Procedure}]') AND grantee_principal_id = USER_ID('cap_user') AND permission_name = 'EXECUTE' AND state = 'G'");
@@ -42,6 +43,86 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
         ["ALTER PROCEDURE SchemaSmith.ReapplyPermissions @Script NVARCHAR(MAX), @ObjectType NVARCHAR(64), @ObjectName NVARCHAR(512), @WhatIf BIT = 0 AS RAISERROR(N'reapply broken on purpose', 16, 1)"];
     protected override IEnumerable<string> BreakExpressionMapRecord =>
         ["ALTER PROCEDURE SchemaSmith.ExpressionMapRecord @WhatIf BIT = 0 AS RAISERROR(N'expression map broken on purpose', 16, 1)"];
+
+    private const string Cert = "cap_sign_cert";
+    private string SignatureCount => $"SELECT COUNT(*) FROM sys.crypt_properties WHERE class = 1 AND major_id = OBJECT_ID('[dbo].[{Procedure}]')";
+
+    // A certificate whose private key the database master key protects, which the deploy can sign with again.
+    private void SignTheProcedure()
+    {
+        Exec("IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##') CREATE MASTER KEY ENCRYPTION BY PASSWORD = 'Cap-master-key-1!'");
+        Exec($"IF NOT EXISTS (SELECT 1 FROM sys.certificates WHERE name = '{Cert}') CREATE CERTIFICATE {Cert} WITH SUBJECT = 'SchemaSmith capture test'");
+        Exec($"ADD SIGNATURE TO OBJECT::[dbo].[{Procedure}] BY CERTIFICATE {Cert}");
+        Assert.That(Count(SignatureCount), Is.EqualTo(1), "setup: the procedure is signed");
+    }
+
+    [TearDown]
+    public void DropTheCertificate()
+    {
+        Exec(DropProcedure);
+        Exec($"IF EXISTS (SELECT 1 FROM sys.certificates WHERE name = '{Cert}') DROP CERTIFICATE {Cert}");
+    }
+
+    private static int ReportedFailures(DriftRun run) => run.Log.Count(l => l != null && l.StartsWith("ERROR") && l.Contains("Unable to quench '") && l.Contains(Procedure + ".sql"));
+
+    // A dropping script takes the module's signature and its grant; both are put back.
+    [Test]
+    public void ADroppingScript_KeepsTheModulesSignatureAndGrant()
+    {
+        SignTheProcedure();
+        WriteFile("Procedures", $"{Procedure}.sql", DroppingScript(111));
+
+        var run = RunDrift("", NoKindle);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
+            Assert.That(Definition(), Does.Contain("111"), "the script ran");
+            Assert.That(Count(SignatureCount), Is.EqualTo(1), "the signature its DROP took is put back");
+            Assert.That(GrantCount(), Is.EqualTo(1), "and the grant");
+        });
+    }
+
+    // A grants put-back that fails does not leave the module unsigned as well: the signature, read before the script, is put
+    // back regardless, and the one failure names the grants that were lost.
+    [Test]
+    public void AFailedGrantsPutBack_StillSignsTheModuleAgain()
+    {
+        SignTheProcedure();
+        Break(BreakReapplyPermissions);
+        WriteFile("Procedures", $"{Procedure}.sql", DroppingScript(222));
+
+        var run = RunDrift("", NoKindle);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
+            Assert.That(Count(SignatureCount), Is.EqualTo(1), "the module is signed again: " + run.Describe());
+            Assert.That(ReportedFailures(run), Is.EqualTo(1), "the script is reported failed once: " + run.Describe());
+            Assert.That(run.SummaryJson, Does.Contain("Put them back by hand").And.Contain("GRANT EXECUTE"), "the lost grant is listed: " + run.SummaryJson);
+            Assert.That(run.SummaryJson, Does.Not.Contain("could not be signed again"), "only the grants failed");
+        });
+    }
+
+    // When both fail, the one failure says both and lists both.
+    [Test]
+    public void AFailedGrantsAndSignaturesPutBack_NamesBoth()
+    {
+        SignTheProcedure();
+        Break(BreakReapplyPermissions);
+        Break(["ALTER PROCEDURE SchemaSmith.ReapplySignatures @Script NVARCHAR(MAX), @ObjectType NVARCHAR(64), @ObjectName NVARCHAR(512), @WhatIf BIT = 0 AS RAISERROR(N'resign broken on purpose', 16, 1)"]);
+        WriteFile("Procedures", $"{Procedure}.sql", DroppingScript(333));
+
+        var run = RunDrift("", NoKindle);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
+            Assert.That(ReportedFailures(run), Is.EqualTo(1), "reported once: " + run.Describe());
+            Assert.That(run.SummaryJson, Does.Contain("could not be put back").And.Contain("GRANT EXECUTE"), run.SummaryJson);
+            Assert.That(run.SummaryJson, Does.Contain("could not be signed again").And.Contain($"BY CERTIFICATE [{Cert}]"), run.SummaryJson);
+        });
+    }
 
     // ALTER strips a module's signatures, so they are read before any module script, dropping or not.
     [Test]

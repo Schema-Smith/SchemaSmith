@@ -3410,7 +3410,7 @@ SET NOCOUNT ON
             // Left done, so no later pass runs it again (and reads the module it already recreated); reported by its error type.
             // After a failed grants put-back too, so both are said; the signatures are listed, since nothing else records them.
             var earlier = script.Error is ReapplyFailedException grants ? grants.Message + " " : "";
-            script.Error = new ReapplyFailedException($"{earlier}The script applied, but {objectName} could not be signed again: {ex.Message}. Sign it by hand:{Environment.NewLine}{signatures.Script}", ex);
+            script.Error = new ReapplyFailedException($"{earlier}The script applied, but {objectName} could not be signed again: {ex.Message.Trim().TrimEnd('.')}. Sign it by hand:{Environment.NewLine}{signatures.Script}", ex);
         }
     }
 
@@ -3481,7 +3481,7 @@ SET NOCOUNT ON
         {
             // Left done, so no later pass runs it again (and drops the module a second time); reported by its error type.
             // The grants are listed: they were read only into this run's memory, and the next run finds the module without them.
-            script.Error = new ReapplyFailedException($"The script applied, but the grants its DROP took off {objectName} could not be put back: {ex.Message}. Put them back by hand:{Environment.NewLine}{captured}", ex);
+            script.Error = new ReapplyFailedException($"The script applied, but the grants its DROP took off {objectName} could not be put back: {ex.Message.Trim().TrimEnd('.')}. Put them back by hand:{Environment.NewLine}{captured}", ex);
         }
     }
 
@@ -4157,7 +4157,8 @@ SET NOCOUNT ON
         {
             script.HasBeenQuenched = true;
             var probe = ProbeScriptStamp(destCmd, script, slot);
-            if (IsDrift) RecordDriftModule(destCmd, script, slot, probe);
+            // Once per script: a refused script stays not done and comes through each later preview step again.
+            if (IsDrift && _driftRecorded.Add(script)) RecordDriftModule(destCmd, script, slot, probe);
             if (probe is { Unchanged: true })
             {
                 script.Outcome = ScriptOutcome.Unchanged;
@@ -4237,6 +4238,8 @@ SET NOCOUNT ON
     /// is missing, and one it has cannot be compared -- it always "would apply" -- so it is unverifiable, never counted. A
     /// script no deploy can stamp runs every deploy, and is left out as those are.
     /// </summary>
+    private readonly HashSet<SqlScript> _driftRecorded = [];
+
     private void RecordDriftModule(IDbCommand destCmd, SqlScript script, DatabaseScriptSlot slot, ScriptStampProbe probe)
     {
         if (DriftCapture == null || probe is { Unchanged: true }) return;

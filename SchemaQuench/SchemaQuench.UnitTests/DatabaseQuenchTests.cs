@@ -3113,6 +3113,35 @@ public class DatabaseQuenchTests
         return commandText.Substring(open + 1, close - open - 1).Split(',').Select(a => a.Trim()).ToArray();
     }
 
+    private sealed class PassingDbException(string message) : System.Data.Common.DbException(message);
+
+    // A grants read that fails refuses its dropping script for that pass only. When a later pass runs (another script went
+    // through) and the read now works, the script runs: the earlier refusal is not left standing to fail the run.
+    [Test]
+    public void ACaptureRefusal_DoesNotOutliveARead_ThatWorksOnALaterPass()
+    {
+        RegisterMockConfig();
+        var product = new Product { Name = "P", Platform = Platform.PostgreSQL };
+        var quench = new DatabaseQuench(product, new Template { Name = "T" }, new DatabaseQuenchOptions { Server = "s", DatabaseName = "d", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, null);
+
+        var dropping = new SqlScript { Name = "p.sql", FilePath = "Procedures/p.sql" };
+        dropping.Batches.Add("DROP PROCEDURE IF EXISTS public.p();\nCREATE PROCEDURE public.p() LANGUAGE sql AS $$ SELECT 1 $$;");
+        var other = new SqlScript { Name = "v.sql", FilePath = "Views/v.sql" };
+        other.Batches.Add("CREATE OR REPLACE VIEW public.v AS SELECT 1 AS x;");
+
+        var mockCmd = CreateMockCommand();
+        var reads = 0;
+        mockCmd.ExecuteScalar().Returns(_ => ++reads == 1 ? throw new PassingDbException("lock timeout") : null);
+
+        Assert.DoesNotThrow(() => quench.QuenchDatabaseObjects(mockCmd, [dropping, other], showErrors: true));
+        Assert.Multiple(() =>
+        {
+            Assert.That(reads, Is.GreaterThanOrEqualTo(2), "the read was tried again on the second pass");
+            Assert.That(dropping.HasBeenQuenched, Is.True, "the script ran once its read worked");
+            Assert.That(dropping.Error, Is.Null, "and no refusal from the first pass is left on it");
+        });
+    }
+
     private static IDbCommand CreateMockCommand()
     {
         var mockCmd = Substitute.For<IDbCommand>();

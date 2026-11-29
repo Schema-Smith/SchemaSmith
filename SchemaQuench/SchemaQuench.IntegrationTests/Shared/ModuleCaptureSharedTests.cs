@@ -35,6 +35,8 @@ public abstract class ModuleCaptureSharedTests : ObjectScriptDeployFixture
     protected abstract void GrantExecute();
     protected abstract void DropGrantee();
     protected abstract long GrantCount();
+    /// <summary>The name the grant is made to, as the captured grant statement spells it.</summary>
+    protected abstract string Grantee { get; }
     /// <summary>The procedure's stored definition, to tell which version is deployed.</summary>
     protected abstract string Definition();
     /// <summary>Statements that replace the permission capture with one that raises, keeping its name and parameters.</summary>
@@ -108,7 +110,8 @@ public abstract class ModuleCaptureSharedTests : ObjectScriptDeployFixture
         {
             Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
             Assert.That(run.SummaryJson, Does.Contain("could not be put back").And.Contain("Put them back by hand"), run.Describe());
-            Assert.That(run.SummaryJson, Does.Contain("GRANT").IgnoreCase, "the lost grant is listed");
+            var listed = run.SummaryJson.IndexOf("Put them back by hand", StringComparison.Ordinal);
+            Assert.That(listed >= 0 ? run.SummaryJson[listed..] : "", Does.Contain(Grantee), "the lost grant, to its grantee, is listed after the remedy: " + run.SummaryJson);
             Assert.That(Definition(), Does.Contain("505"), "the script ran, once");
         });
     }

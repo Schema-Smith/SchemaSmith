@@ -19,7 +19,7 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
     protected override string MainConnectionString => TestConnection("postgres");
     protected override string ConfigPrefix => "PostgreSQL";
 
-    private const string Grantee = "cap_role";
+    protected override string Grantee => "cap_role";
     private string ProcedureAcl => $"SELECT (aclexplode(p.proacl)).* FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = '{Procedure}'";
 
     protected override string DroppingScript(int value) =>
