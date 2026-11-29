@@ -102,8 +102,12 @@ public class DatafixLeastPrivilegeTests : ObjectScriptDeployFixture
         Assert.Multiple(() =>
         {
             Assert.That(Count("SELECT price FROM public.df_price WHERE id = 1"), Is.EqualTo(10), "the fix did not run, so it cannot run twice");
-            Assert.That(result.Log.Any(l => l != null && l.Split('\n').Any(line => line.Contains("Cannot read which") && line.Contains("would run again") && line.Contains("Grant the deploy login"))), Is.True,
-                "the stop and the grant arrive as one line, not split by the engine error; log: " + string.Join(" | ", result.Log.Where(l => l != null && l.StartsWith("ERROR"))));
+            Assert.That(result.Log.Any(l => l != null && l.Split('\n').Any(line =>
+                    line.Contains("Cannot read which Before scripts have already run from \"SchemaSmith\".\"CompletedMigrationScripts\". Nothing in the slot was run")
+                    && line.Contains("would run again")
+                    && line.Contains("Grant the deploy login SELECT, INSERT and DELETE on \"SchemaSmith\".\"CompletedMigrationScripts\" (and USAGE on the schema)."))), Is.True,
+                "the stop names the table alone as where the record is, and the grant (with USAGE) arrives on the same line, not split by the engine error; log: "
+                + string.Join(" | ", result.Log.Where(l => l != null && l.StartsWith("ERROR"))));
         });
     }
 

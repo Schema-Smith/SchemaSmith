@@ -3751,7 +3751,7 @@ SET NOCOUNT ON
         }
         catch (DbException ex)
         {
-            throw new RunFailedException(RunOnceReadFailure(slot, TrackingTableName(), ex.Message));
+            throw new RunFailedException(RunOnceReadFailure(slot, TrackingTableName(), TrackingTableGrants(), ex.Message));
         }
 
         return entries;
@@ -3759,9 +3759,9 @@ SET NOCOUNT ON
 
     // The engine's own text follows the sentence rather than sitting inside it: PostgreSQL's carries a blank line and a
     // POSITION detail, which split the instruction across three log lines.
-    internal static string RunOnceReadFailure(string slot, string trackingTable, string engineError) =>
+    internal static string RunOnceReadFailure(string slot, string trackingTable, string grantsNeeded, string engineError) =>
         $"Cannot read which {slot} scripts have already run from {trackingTable}. Nothing in the slot was run, because a run-once "
-        + $"script would run again. Grant the deploy login SELECT, INSERT and DELETE on {trackingTable}.{Environment.NewLine}"
+        + $"script would run again. Grant the deploy login SELECT, INSERT and DELETE on {grantsNeeded}.{Environment.NewLine}"
         + $"  {engineError.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0)}";
 
     private void MarkScriptCompleted(IDbCommand destCmd, SqlScript script, string slot)
@@ -3781,16 +3781,20 @@ SET NOCOUNT ON
         {
             script.HasBeenQuenched = false;
             script.Error = new Exception($"The script applied, but could not be recorded as run, so the next deploy would run it again: {ex.Message}. "
-                                         + $"Grant the deploy login SELECT, INSERT and DELETE on {TrackingTableName()}.", ex);
+                                         + $"Grant the deploy login SELECT, INSERT and DELETE on {TrackingTableGrants()}.", ex);
         }
     }
 
     private string TrackingTableName() => _product.Platform.GetBasePlatform() switch
     {
         Platform.SqlServer => "SchemaSmith.CompletedMigrationScripts",
-        Platform.PostgreSQL => "\"SchemaSmith\".\"CompletedMigrationScripts\" (and USAGE on the schema)",
+        Platform.PostgreSQL => "\"SchemaSmith\".\"CompletedMigrationScripts\"",
         _ => "SchemaSmith_CompletedMigrationScripts"
     };
+
+    private string TrackingTableGrants() => _product.Platform.GetBasePlatform() == Platform.PostgreSQL
+        ? $"{TrackingTableName()} (and USAGE on the schema)"
+        : TrackingTableName();
 
     private static bool IsMissingTable(DbException ex) => ex switch
     {

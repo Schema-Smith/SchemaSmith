@@ -3292,12 +3292,12 @@ public class DatabaseQuenchTests
     public void RunOnceReadFailure_StatesTheStopAndTheGrantInOneLine_ThenTheEngineError()
     {
         var lines = DatabaseQuench.RunOnceReadFailure("Before", "\"SchemaSmith\".\"CompletedMigrationScripts\"",
-            "42501: permission denied for schema SchemaSmith\n\nPOSITION: 26").Split(Environment.NewLine);
+            "\"SchemaSmith\".\"CompletedMigrationScripts\" (and USAGE on the schema)", "42501: permission denied for schema SchemaSmith\n\nPOSITION: 26").Split(Environment.NewLine);
 
         Assert.That(lines, Is.EqualTo(new[]
         {
             "Cannot read which Before scripts have already run from \"SchemaSmith\".\"CompletedMigrationScripts\". Nothing in the slot was " +
-            "run, because a run-once script would run again. Grant the deploy login SELECT, INSERT and DELETE on \"SchemaSmith\".\"CompletedMigrationScripts\".",
+            "run, because a run-once script would run again. Grant the deploy login SELECT, INSERT and DELETE on \"SchemaSmith\".\"CompletedMigrationScripts\" (and USAGE on the schema).",
             "  42501: permission denied for schema SchemaSmith"
         }));
     }
