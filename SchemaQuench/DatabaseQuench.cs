@@ -2751,7 +2751,7 @@ SET NOCOUNT ON
 
     #region Script Quenching
 
-    private void QuenchDatabaseObjectsWithCheckpoint(IDbCommand destCmd, List<SqlScript> templateObjects, bool showErrors, DatabaseScriptSlot slot)
+    internal void QuenchDatabaseObjectsWithCheckpoint(IDbCommand destCmd, List<SqlScript> templateObjects, bool showErrors, DatabaseScriptSlot slot)
     {
         var lastQuenchCount = 0;
         while (lastQuenchCount != templateObjects.Count(s => !s.HasBeenQuenched) && templateObjects.Any(s => !s.HasBeenQuenched))
@@ -4233,13 +4233,13 @@ SET NOCOUNT ON
             SafeProgressLog(line);
     }
 
+    private readonly HashSet<SqlScript> _driftRecorded = [];
+
     /// <summary>
     /// H1: whether a module script is drift. Its stamp answers when there is one; with none, a module the server does not have
     /// is missing, and one it has cannot be compared -- it always "would apply" -- so it is unverifiable, never counted. A
     /// script no deploy can stamp runs every deploy, and is left out as those are.
     /// </summary>
-    private readonly HashSet<SqlScript> _driftRecorded = [];
-
     private void RecordDriftModule(IDbCommand destCmd, SqlScript script, DatabaseScriptSlot slot, ScriptStampProbe probe)
     {
         if (DriftCapture == null || probe is { Unchanged: true }) return;

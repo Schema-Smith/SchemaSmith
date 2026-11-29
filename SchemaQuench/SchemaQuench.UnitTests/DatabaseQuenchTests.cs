@@ -3116,32 +3116,55 @@ public class DatabaseQuenchTests
     private sealed class PassingDbException(string message) : System.Data.Common.DbException(message);
 
     // A grants read that fails refuses its dropping script for that pass only. When a later pass runs (another script went
-    // through) and the read now works, the script runs: the earlier refusal is not left standing to fail the run.
-    [Test]
-    public void ACaptureRefusal_DoesNotOutliveARead_ThatWorksOnALaterPass()
+    // through, or the next preview step comes) and the read now works, the script goes on: the earlier refusal is not left
+    // standing to fail the run. Covered on both paths the product runs: the deploy's object loop and the preview.
+    private static (DatabaseQuench Quench, SqlScript Dropping, SqlScript Other, IDbCommand Cmd, Func<int> Reads) AReadThatFailsOnce()
     {
         RegisterMockConfig();
         var product = new Product { Name = "P", Platform = Platform.PostgreSQL };
         var quench = new DatabaseQuench(product, new Template { Name = "T" }, new DatabaseQuenchOptions { Server = "s", DatabaseName = "d", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, null);
-
         var dropping = new SqlScript { Name = "p.sql", FilePath = "Procedures/p.sql" };
         dropping.Batches.Add("DROP PROCEDURE IF EXISTS public.p();\nCREATE PROCEDURE public.p() LANGUAGE sql AS $$ SELECT 1 $$;");
         var other = new SqlScript { Name = "v.sql", FilePath = "Views/v.sql" };
         other.Batches.Add("CREATE OR REPLACE VIEW public.v AS SELECT 1 AS x;");
-
-        var mockCmd = CreateMockCommand();
+        var cmd = CreateMockCommand();
         var reads = 0;
-        mockCmd.ExecuteScalar().Returns(_ => ++reads == 1 ? throw new PassingDbException("lock timeout") : null);
+        // Only the grants read fails, and only the first time; anything else the loop reads returns nothing.
+        cmd.ExecuteScalar().Returns(_ => cmd.CommandText != null && cmd.CommandText.Contains("CapturePermissions") && ++reads == 1
+            ? throw new PassingDbException("lock timeout") : null);
+        return (quench, dropping, other, cmd, () => reads);
+    }
 
-        Assert.DoesNotThrow(() => quench.QuenchDatabaseObjects(mockCmd, [dropping, other], showErrors: true));
+    [Test]
+    public void ACaptureRefusal_DoesNotOutliveARead_ThatWorksOnALaterPass_OfTheDeploy()
+    {
+        var (quench, dropping, other, cmd, reads) = AReadThatFailsOnce();
+
+        Assert.DoesNotThrow(() => quench.QuenchDatabaseObjectsWithCheckpoint(cmd, [dropping, other], true, DatabaseScriptSlot.Object));
         Assert.Multiple(() =>
         {
-            Assert.That(reads, Is.GreaterThanOrEqualTo(2), "the read was tried again on the second pass");
+            Assert.That(reads(), Is.GreaterThanOrEqualTo(2), "the read was tried again on the second pass");
             Assert.That(dropping.HasBeenQuenched, Is.True, "the script ran once its read worked");
             Assert.That(dropping.Error, Is.Null, "and no refusal from the first pass is left on it");
         });
     }
 
+    [Test]
+    public void ACaptureRefusal_DoesNotOutliveARead_ThatWorksAtALaterPreviewStep()
+    {
+        var (quench, dropping, _, cmd, reads) = AReadThatFailsOnce();
+
+        quench.WhatIfLogScripts([dropping], DatabaseScriptSlot.Object, cmd);
+        Assert.That(dropping.Error, Is.Not.Null, "setup: the first preview step refused the script");
+
+        Assert.DoesNotThrow(() => quench.WhatIfLogScripts([dropping], DatabaseScriptSlot.AfterTablesObject, cmd, finalPass: true),
+            "the final pass reads again, succeeds, and does not fail the target over the first step's refusal");
+        Assert.Multiple(() =>
+        {
+            Assert.That(reads(), Is.EqualTo(2));
+            Assert.That(dropping.Error, Is.Null);
+        });
+    }
     private static IDbCommand CreateMockCommand()
     {
         var mockCmd = Substitute.For<IDbCommand>();

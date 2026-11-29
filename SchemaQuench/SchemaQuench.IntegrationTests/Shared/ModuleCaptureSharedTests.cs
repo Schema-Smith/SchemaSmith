@@ -116,6 +116,25 @@ public abstract class ModuleCaptureSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // A refused script stays not done and comes through every later preview step; a drift check records it once, so the
+    // target's count is the scripts that differ, not the steps they passed.
+    [Test]
+    public void ARefusedScript_IsOneModuleInTheDriftReport()
+    {
+        Break(BreakCapturePermissions);
+        WriteFile("Procedures", $"{Procedure}.sql", DroppingScript(606));
+
+        var run = RunDrift("--Drift", NoKindle);
+
+        var listed = run.SummaryJson == null ? [] : Newtonsoft.Json.Linq.JObject.Parse(run.SummaryJson).SelectTokens("$.drift..objectName")
+            .Select(t => (string)t).Where(n => n != null && n.EndsWith(Procedure + ".sql", StringComparison.Ordinal)).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
+            Assert.That(listed, Has.Count.EqualTo(1), "the refused script, once: " + run.SummaryJson);
+        });
+    }
+
     // The preview refuses what the deploy would, as a failed script: the target fails, and the rest of the slot is still shown.
     [Test]
     public void APermissionReadThatFails_FailsThePreviewToo()
