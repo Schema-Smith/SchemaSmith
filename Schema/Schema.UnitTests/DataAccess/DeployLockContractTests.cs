@@ -41,8 +41,8 @@ public class DeployLockContractTests
 
     [TestCase(Platform.SqlServer, "DECLARE @r INT; EXEC @r = sp_getapplock @Resource = N'" + Name + "', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; SELECT @r;", 0)]
     [TestCase(Platform.PostgreSQL, "SELECT pg_try_advisory_lock(hashtext(current_database() || ':" + Name + "'))", true)]
-    [TestCase(Platform.MySQL, "SELECT GET_LOCK(CONCAT('SSD_', MD5(CONCAT(DATABASE(), ':', '" + Name + "'))), 0)", 1L)]
-    [TestCase(Platform.MariaDb, "SELECT GET_LOCK(CONCAT('SSD_', MD5(CONCAT(DATABASE(), ':', '" + Name + "'))), 0)", 1L)]
+    [TestCase(Platform.MySQL, "SELECT GET_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '" + Name + "'), 256), 32)), 0)", 1L)]
+    [TestCase(Platform.MariaDb, "SELECT GET_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '" + Name + "'), 256), 32)), 0)", 1L)]
     public void TheAcquireStatement_FoldsInTheDatabaseTheSameWayOnEverySide(Platform platform, string expected, object free)
     {
         var command = Substitute.For<IDbCommand>();
@@ -59,7 +59,7 @@ public class DeployLockContractTests
 
     [TestCase(Platform.SqlServer, "EXEC sp_releaseapplock @Resource = N'" + Name + "', @LockOwner = 'Session';")]
     [TestCase(Platform.PostgreSQL, "SELECT pg_advisory_unlock(hashtext(current_database() || ':" + Name + "'))")]
-    [TestCase(Platform.MySQL, "SELECT RELEASE_LOCK(CONCAT('SSD_', MD5(CONCAT(DATABASE(), ':', '" + Name + "'))))")]
+    [TestCase(Platform.MySQL, "SELECT RELEASE_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '" + Name + "'), 256), 32)))")]
     public void TheReleaseStatement_NamesTheSameLock(Platform platform, string expected)
     {
         var command = Substitute.For<IDbCommand>();

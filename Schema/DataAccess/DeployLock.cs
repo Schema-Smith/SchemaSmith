@@ -49,8 +49,8 @@ public static class DeployLock
                 return Convert.ToBoolean(command.ExecuteScalar());
             default:
                 // A named lock is server-wide on MySQL and MariaDB, and its name is limited to 64 characters, so the database is
-                // folded into a hash.
-                command.CommandText = $"SELECT GET_LOCK(CONCAT('SSD_', MD5(CONCAT(DATABASE(), ':', '{LockName(key)}'))), 0)";
+                // folded into a hash. SHA2, because MySQL 9.6 removed MD5.
+                command.CommandText = $"SELECT GET_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32)), 0)";
                 return Convert.ToInt64(command.ExecuteScalar() ?? 0L) == 1;
         }
     }
@@ -62,7 +62,7 @@ public static class DeployLock
         {
             Platform.SqlServer => $"EXEC sp_releaseapplock @Resource = N'{LockName(key)}', @LockOwner = 'Session';",
             Platform.PostgreSQL => $"SELECT pg_advisory_unlock(hashtext(current_database() || ':{LockName(key)}'))",
-            _ => $"SELECT RELEASE_LOCK(CONCAT('SSD_', MD5(CONCAT(DATABASE(), ':', '{LockName(key)}'))))"
+            _ => $"SELECT RELEASE_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32)))"
         };
         command.ExecuteNonQuery();
     }
