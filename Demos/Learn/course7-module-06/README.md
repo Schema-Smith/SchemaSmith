@@ -95,7 +95,7 @@ The view isn't in `details[]`: a preview can't know what a script will do, so th
 ```json
 "whatIf": {
   "wouldApply": [
-    { "scope": "[localhost,11433].[fleet_tenant_001]", "script": ".\\after\\Templates\\Main\\Views\\vw_ActiveProducts.sql", "reason": "missing" },
+    { "scope": "[localhost,11433].[fleet_tenant_001]", "script": "Templates/Main/Views/vw_ActiveProducts.sql", "reason": "missing" },
     ...
   ],
   "wouldSkip": [], "wouldDeliver": []
