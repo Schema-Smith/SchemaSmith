@@ -203,10 +203,11 @@ for f in "${FLOORS[@]}"; do
 
   # MySQL 8.0 and later outgrow 2 GB over the whole SchemaQuench suite: 8.0 latest is OOM-killed partway through the
   # next project, which then fails every test on a lost connection, and 8.0.22 stalls at the cap until kindling times
-  # out. PostgreSQL at every version loses a backend to the same cap during SchemaQuench (16 peaks near 3.1 GB, page
-  # cache included), and the server's recovery fails whatever is connected at the time.
+  # out. PostgreSQL at every version loses a backend to the same cap during SchemaQuench, and the server's recovery
+  # fails whatever is connected at the time. Measured under an 8 GB cap, SchemaQuench now peaks at 4.2 to 4.9 GB on PostgreSQL
+  # 12 to 14 and 4.5 to 4.6 GB on MySQL 8.4 and 9.7 (page cache included; MySQL holds 3.3 GB resident), then levels off.
   MEM=2g
-  case "$image:$tag" in mysql:8*|mysql:9*|mysql:2[0-9]*|postgres:*) MEM=3g ;; esac
+  case "$image:$tag" in mysql:8*|mysql:9*|mysql:2[0-9]*|postgres:*) MEM=6g ;; esac
 
   if [ "$image" = "postgres" ]; then
     docker run -d --name "$name" --memory $MEM --memory-swap $MEM \
