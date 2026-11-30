@@ -1515,7 +1515,9 @@ BEGIN
                           OR (c."Name" != ec."ColumnName" AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec2."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') OR COALESCE(ec2."Collation", '') != COALESCE(c."Collation", '')) AND EXISTS (SELECT 1  -- the generated column reads c, by the catalog's own record; a substring matched any name inside another
                                          FROM pg_attrdef ad
                                          JOIN pg_attribute ga ON ga.attrelid = ad.adrelid AND ga.attnum = ad.adnum
-                                         JOIN pg_depend dp ON dp.classid = 'pg_attrdef'::regclass AND dp.objid = ad.oid
+                                         -- PostgreSQL 15 records the expression's dependency against the default; 12 to 14 against the generated column itself.
+                                         JOIN pg_depend dp ON ((dp.classid = 'pg_attrdef'::regclass AND dp.objid = ad.oid)
+                                                               OR (dp.classid = 'pg_class'::regclass AND dp.objid = ad.adrelid AND dp.objsubid = ad.adnum))
                                                           AND dp.refclassid = 'pg_class'::regclass AND dp.refobjid = ad.adrelid
                                          JOIN pg_attribute ra ON ra.attrelid = dp.refobjid AND ra.attnum = dp.refobjsubid
                                         WHERE ad.adrelid = to_regclass(QUOTE_IDENT(ec."TableSchema") || '.' || QUOTE_IDENT(ec."TableName"))
