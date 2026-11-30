@@ -297,7 +297,8 @@ public abstract class WhatIfPreviewCompletenessSharedTests : BaseTableQuenchTest
             "foreignKey", $"FK_{p}", DropAndCreatePreview, DropAndCreateDeployed,
             cmd => Assert.That(Scalar(cmd, "SELECT REFERENCED_COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE"
                                           + $" WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{p}_child' AND CONSTRAINT_NAME = 'FK_{p}'"),
-                Is.EqualTo("Code"), "the real deploy must have re-pointed the key at Code"));
+                // MySQL 8.0.0 to 8.0.13 store the referenced column's name in lower case.
+                Is.EqualTo("Code").IgnoreCase, "the real deploy must have re-pointed the key at Code"));
     }
 
     // M4
