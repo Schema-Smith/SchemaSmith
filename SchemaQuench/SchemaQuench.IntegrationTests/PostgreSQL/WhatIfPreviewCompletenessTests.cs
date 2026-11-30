@@ -297,20 +297,11 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     }
 
     // P10b: the generation expression itself changes; the preview lists what the deploy does to g, once. PostgreSQL 17 sets
-    // a new expression in place; below it the column is dropped and added again.
+    // a new expression in place and older versions drop and add the column again, and both record it as one column change.
     [Test]
     public void AGenerationExpressionChange_IsListedByThePreview()
     {
-        int version;
-        using (var conn = Open(_mainDb))
-        using (var cmd = conn.CreateCommand())
-        {
-            cmd.CommandText = "SELECT current_setting('server_version_num')::int";
-            version = Convert.ToInt32(cmd.ExecuteScalar());
-        }
-        var expected = version >= 170000
-            ? new Expect("column", "wpc_p10b.g", ["wouldModify"], ["modified"])
-            : new Expect("column", "wpc_p10b.g", DropAndCreatePreview, DropAndCreateDeployed);
+        var expected = new Expect("column", "wpc_p10b.g", ["wouldModify"], ["modified"]);
         static string Json(string expression) => $$"""
             [{ "Schema": "public", "Name": "wpc_p10b",
                "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true },
