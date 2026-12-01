@@ -96,6 +96,52 @@ public abstract class TableQuenchSessionSharedTests
         Assert.That(ColumnBExists(), Is.False, "allow, set for this call, let the drop through");
     }
 
+    // A deploy changes database with USE on the connection it holds, then hands the connection back to the pool. The
+    // policy set for a call must hold across the USE, and must not reach whoever opens that pooled connection next.
+    [Test]
+    public void ThePolicySetForACall_HoldsAfterAUse_AndDoesNotReachTheNextPooledOpen()
+    {
+        Quench(new MySqlQuenchSession(), withB: true);
+        Exec($"INSERT INTO `{MainDb}`.`{Table}` (id, a, b) VALUES (1, 1, 1)");
+        var pooled = new MySqlConnector.MySqlConnectionStringBuilder(MainConnectionString) { Pooling = true }.ConnectionString;
+
+        object firstSession;
+        using (var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(pooled))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = 300;
+            new MySqlQuenchSession { Destructive = DestructivePolicy.From("fail", null) }.Apply(cmd);
+            cmd.CommandText = "USE information_schema";
+            cmd.ExecuteNonQuery();
+            cmd.CommandText = $"USE `{MainDb}`";
+            cmd.ExecuteNonQuery();
+            cmd.CommandText = $"CALL SchemaSmith_TableQuench('{Product}', '{MainDb}', '{Json(false).Replace("'", "''")}', 0, 0, 0)";
+            Exception refused = null;
+            try { cmd.ExecuteNonQuery(); }
+            // prepush-allow: generic-catch -- the refusal is whatever the driver raises; its message is asserted below
+            catch (Exception e) { refused = e; }
+            Assert.That(refused, Is.Not.Null, "the fail policy set before the USE did not hold: the drop ran");
+            Assert.That(refused.Message, Does.Contain("Destructive change refused"));
+            Assert.That(ColumnBExists(), Is.True, "the refused drop left the column");
+            cmd.CommandText = "SELECT CONNECTION_ID()";
+            firstSession = cmd.ExecuteScalar();
+            cmd.CommandText = "USE information_schema";
+            cmd.ExecuteNonQuery();
+        }
+
+        using (var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(pooled))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT CONNECTION_ID()";
+            Assert.That(cmd.ExecuteScalar(), Is.EqualTo(firstSession), "Precondition: the pool handed back the same server session");
+            cmd.CommandText = "SELECT @schemasmith_destructive_policy";
+            Assert.That(cmd.ExecuteScalar(), Is.EqualTo(DBNull.Value), "a pooled connection carried the previous caller's destructive policy");
+        }
+        MySqlConnector.MySqlConnection.ClearPool(new MySqlConnector.MySqlConnection(pooled));
+    }
+
     [Test]
     public void TheWrapperKeepsEverySettingTheCallerSet()
     {
