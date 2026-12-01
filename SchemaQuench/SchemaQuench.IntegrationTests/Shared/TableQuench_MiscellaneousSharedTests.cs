@@ -711,6 +711,221 @@ INSERT INTO `{_mainDb}`.`{tableName}` (id, price) VALUES (1, 100.00);
         conn.Close();
     }
 
+    // A package keeps OldName after the table rename has deployed, and a later release renames the index.
+    // The later deploy must still find the index it owns under the renamed table.
+    [Test]
+    public void ShouldRenameIndexOnALaterDeployThatStillDeclaresTheTablesOldName()
+    {
+        var productName = Guid.NewGuid().ToString();
+        var uniqueId = Guid.NewGuid().ToString("N")[..8];
+        var oldTableName = $"kr_old_{uniqueId}";
+        var newTableName = $"kr_new_{uniqueId}";
+        var oldIndexName = $"kr_idx_a_{uniqueId}";
+        var newIndexName = $"kr_idx_b_{uniqueId}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        DropTables(cmd, oldTableName, newTableName);
+        try
+        {
+            DeployTables(cmd, productName, TableJson(oldTableName, null, oldIndexName));
+            DeployTables(cmd, productName, TableJson(newTableName, oldTableName, oldIndexName));
+            Assert.That(NonPrimaryIndexNames(cmd, newTableName), Is.EqualTo(oldIndexName), "Precondition: the table was renamed with its index");
+            DeployTables(cmd, productName, TableJson(newTableName, oldTableName, newIndexName));
+
+            Assert.That(NonPrimaryIndexNames(cmd, newTableName), Is.EqualTo(newIndexName),
+                "The index should have been renamed, leaving one unique index on code under its new name");
+        }
+        finally
+        {
+            CleanUp(cmd, productName, oldTableName, newTableName);
+        }
+    }
+
+    // Two renames in one deploy: one table was renamed by an earlier deploy that the package still declares OldName
+    // for, and one is renamed now. Clearing what is left under the fresh rename's new name must not touch the rows the
+    // earlier rename already moved.
+    [Test]
+    public void ShouldKeepAnEarlierRenamesOwnershipWhenAnotherTableIsRenamedInTheSameDeploy()
+    {
+        var productName = Guid.NewGuid().ToString();
+        var uniqueId = Guid.NewGuid().ToString("N")[..8];
+        var (aOld, aNew, aIdx, aIdxNew) = ($"kpa_old_{uniqueId}", $"kpa_new_{uniqueId}", $"kpa_idx_a_{uniqueId}", $"kpa_idx_b_{uniqueId}");
+        var (bOld, bNew, bIdx) = ($"kpb_old_{uniqueId}", $"kpb_new_{uniqueId}", $"kpb_idx_{uniqueId}");
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        DropTables(cmd, aOld, aNew, bOld, bNew);
+        try
+        {
+            DeployTables(cmd, productName, TableJson(aOld, null, aIdx), TableJson(bOld, null, bIdx));
+            DeployTables(cmd, productName, TableJson(aNew, aOld, aIdx), TableJson(bOld, null, bIdx));
+            Assert.That(NonPrimaryIndexNames(cmd, aNew), Is.EqualTo(aIdx), "Precondition: the first table was renamed with its index");
+            DeployTables(cmd, productName, TableJson(aNew, aOld, aIdxNew), TableJson(bNew, bOld, bIdx));
+
+            Assert.That(NonPrimaryIndexNames(cmd, aNew), Is.EqualTo(aIdxNew),
+                "The earlier-renamed table's index should have been renamed, leaving one unique index on code");
+            Assert.That(NonPrimaryIndexNames(cmd, bNew), Is.EqualTo(bIdx), "The table renamed in this deploy should keep its index");
+        }
+        finally
+        {
+            CleanUp(cmd, productName, aOld, aNew, bOld, bNew);
+        }
+    }
+
+    // The same package shape, and a later release removes the index from the package: the deploy must drop the
+    // index it owns rather than lose track of it.
+    [Test]
+    public void ShouldDropAnIndexRemovedOnALaterDeployThatStillDeclaresTheTablesOldName()
+    {
+        var productName = Guid.NewGuid().ToString();
+        var uniqueId = Guid.NewGuid().ToString("N")[..8];
+        var oldTableName = $"kd_old_{uniqueId}";
+        var newTableName = $"kd_new_{uniqueId}";
+        var indexName = $"kd_idx_{uniqueId}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        DropTables(cmd, oldTableName, newTableName);
+        try
+        {
+            DeployTables(cmd, productName, TableJson(oldTableName, null, indexName));
+            DeployTables(cmd, productName, TableJson(newTableName, oldTableName, indexName));
+            Assert.That(NonPrimaryIndexNames(cmd, newTableName), Is.EqualTo(indexName), "Precondition: the table was renamed with its index");
+            DeployTables(cmd, productName, TableJson(newTableName, oldTableName, null));
+
+            Assert.That(TableExists(cmd, newTableName), Is.True, "The renamed table should still exist");
+            Assert.That(NonPrimaryIndexNames(cmd, newTableName), Is.Empty,
+                "The index removed from the package should have been dropped from the renamed table");
+        }
+        finally
+        {
+            CleanUp(cmd, productName, oldTableName, newTableName);
+        }
+    }
+
+    // As above for a foreign key and a check constraint: removed from the package after the table rename has deployed,
+    // with OldName still declared, both are dropped.
+    [Test]
+    public void ShouldDropAForeignKeyAndCheckRemovedOnALaterDeployThatStillDeclaresTheTablesOldName()
+    {
+        var productName = Guid.NewGuid().ToString();
+        var uniqueId = Guid.NewGuid().ToString("N")[..8];
+        var parent = $"kf_par_{uniqueId}";
+        var oldTableName = $"kf_old_{uniqueId}";
+        var newTableName = $"kf_new_{uniqueId}";
+        var fkName = $"kf_fk_{uniqueId}";
+        var checkName = $"kf_ck_{uniqueId}";
+
+        string Parent() => $$"""
+        { "Name": "{{parent}}",
+          "Columns": [ {"Name": "id", "DataType": "INT", "Nullable": false} ],
+          "Indexes": [ {"Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id"} ] }
+        """;
+        string Child(string tableName, string oldName, bool withConstraints)
+        {
+            var oldNameProperty = oldName == null ? "" : $"\"OldName\": \"{oldName}\",";
+            var constraints = withConstraints
+                ? $",\n\"ForeignKeys\": [ {{\"Name\": \"{fkName}\", \"Columns\": \"par_id\", \"RelatedTable\": \"{parent}\", \"RelatedColumns\": \"id\"}} ],\n\"CheckConstraints\": [ {{\"Name\": \"{checkName}\", \"Expression\": \"`code` > 0\"}} ]"
+                : "";
+            return $$"""
+            { "Name": "{{tableName}}", {{oldNameProperty}}
+              "Columns": [ {"Name": "id", "DataType": "INT", "Nullable": false},
+                           {"Name": "par_id", "DataType": "INT", "Nullable": true},
+                           {"Name": "code", "DataType": "INT", "Nullable": false} ],
+              "Indexes": [ {"Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id"},
+                           {"Name": "ix_par_{{uniqueId}}", "IndexColumns": "par_id"} ]{{constraints}} }
+            """;
+        }
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        DropTables(cmd, oldTableName, newTableName, parent);
+        try
+        {
+            DeployTables(cmd, productName, Parent(), Child(oldTableName, null, true));
+            DeployTables(cmd, productName, Parent(), Child(newTableName, oldTableName, true));
+            var expected = TargetSupportsCheckConstraints() ? $"{checkName},{fkName}" : fkName;
+            Assert.That(ConstraintNames(cmd, newTableName), Is.EqualTo(expected), "Precondition: the table was renamed with its foreign key and check");
+            DeployTables(cmd, productName, Parent(), Child(newTableName, oldTableName, false));
+
+            Assert.That(TableExists(cmd, newTableName), Is.True, "The renamed table should still exist");
+            Assert.That(ConstraintNames(cmd, newTableName), Is.Empty,
+                "The foreign key and check removed from the package should have been dropped from the renamed table");
+        }
+        finally
+        {
+            CleanUp(cmd, productName, oldTableName, newTableName, parent);
+        }
+    }
+
+    private string ConstraintNames(System.Data.IDbCommand cmd, string tableName)
+    {
+        cmd.CommandText = $"SELECT COALESCE(GROUP_CONCAT(CONSTRAINT_NAME ORDER BY CONSTRAINT_NAME), '') FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = '{_mainDb}' AND TABLE_NAME = '{tableName}' AND CONSTRAINT_TYPE IN ('FOREIGN KEY', 'CHECK')";
+        return cmd.ExecuteScalar()?.ToString();
+    }
+
+    private static string TableJson(string tableName, string oldName, string indexName)
+    {
+        var oldNameProperty = oldName == null ? "" : $"\"OldName\": \"{oldName}\",";
+        var indexEntry = indexName == null ? "" : $",\n{{\"Name\": \"{indexName}\", \"Unique\": true, \"IndexColumns\": \"code\"}}";
+        return $$"""
+        {
+            "Name": "{{tableName}}", {{oldNameProperty}}
+            "Columns": [
+                {"Name": "id", "DataType": "INT", "Nullable": false, "AutoIncrement": true},
+                {"Name": "code", "DataType": "INT", "Nullable": false}
+            ],
+            "Indexes": [
+                {"Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id"}{{indexEntry}}
+            ]
+        }
+        """;
+    }
+
+    private void DeployTables(System.Data.IDbCommand cmd, string productName, params string[] tables)
+    {
+        var json = "[" + string.Join(",", tables) + "]";
+        cmd.CommandText = $"CALL SchemaSmith_TableQuench('{productName}', '{_mainDb}', '{json.Replace("'", "''")}', 0, 0, 1)";
+        TransientRetry.Run(() => cmd.ExecuteNonQuery());
+    }
+
+    private string NonPrimaryIndexNames(System.Data.IDbCommand cmd, string tableName)
+    {
+        cmd.CommandText = $"SELECT COALESCE(GROUP_CONCAT(DISTINCT INDEX_NAME ORDER BY INDEX_NAME), '') FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME = '{tableName}' AND INDEX_NAME <> 'PRIMARY'";
+        return cmd.ExecuteScalar()?.ToString();
+    }
+
+    private bool TableExists(System.Data.IDbCommand cmd, string tableName)
+    {
+        cmd.CommandText = $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME = '{tableName}'";
+        return Convert.ToInt64(cmd.ExecuteScalar()) == 1;
+    }
+
+    private void CleanUp(System.Data.IDbCommand cmd, string productName, params string[] tableNames)
+    {
+        DropTables(cmd, tableNames);
+        cmd.CommandText = $"DELETE FROM `{_mainDb}`.SchemaSmith_ProductOwnership WHERE ProductName = '{productName}'";
+        cmd.ExecuteNonQuery();
+    }
+
+    private void DropTables(System.Data.IDbCommand cmd, params string[] tableNames)
+    {
+        foreach (var tableName in tableNames)
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS `{_mainDb}`.`{tableName}`";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     // A single deploy that BOTH renames the table (via OldName) AND adds a brand-new column. The
     // rename must run before the add-columns pass, or the ADD COLUMN targets a table that does not
     // exist yet (error 1146). This is the case the rename-first restructure specifically enables.

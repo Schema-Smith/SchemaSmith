@@ -735,6 +735,7 @@ BEGIN
         CREATE TEMPORARY TABLE _SchemaSmith_TableRenames (
             OldTableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
             NewTableName VARCHAR(128) NOT NULL,
+            RowsToMove TINYINT NOT NULL DEFAULT 0,
             PRIMARY KEY (OldTableName)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -759,13 +760,28 @@ BEGIN
 
         -- A rename runs only where no table has the new name, so a row already under it describes a table that is gone
         -- (one dropped by hand); it is replaced by the renamed table's rows below rather than colliding with them.
+        -- Only while this pair's rows are still under the old name: once moved, by an earlier deploy that kept OldName
+        -- in the package or by an interrupted one, the rows under the new name are the renamed table's own.
+        UPDATE _SchemaSmith_TableRenames r
+        SET r.RowsToMove = 1
+        WHERE EXISTS (
+            SELECT 1 FROM SchemaSmith_ProductOwnership old
+            WHERE old.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
+              AND SchemaSmith_IdentifierKey(old.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+              AND ((old.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'TABLE' COLLATE utf8mb4_unicode_ci
+                    AND SchemaSmith_IdentifierKey(old.ObjectName) = SchemaSmith_IdentifierKey(r.OldTableName))
+                   OR (old.ObjectType COLLATE utf8mb4_unicode_ci IN ('INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT')
+                       AND SUBSTRING(old.ObjectName, CHAR_LENGTH(r.OldTableName) + 1, 1) = '.'
+                       AND SchemaSmith_IdentifierKey(LEFT(old.ObjectName, CHAR_LENGTH(r.OldTableName))) = SchemaSmith_IdentifierKey(r.OldTableName))));
+
         DELETE po FROM SchemaSmith_ProductOwnership po
         INNER JOIN _SchemaSmith_TableRenames r
-            ON (po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'TABLE' COLLATE utf8mb4_unicode_ci
-                AND SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(r.NewTableName))
-            OR (po.ObjectType COLLATE utf8mb4_unicode_ci IN ('INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT')
-                AND SUBSTRING(po.ObjectName, CHAR_LENGTH(r.NewTableName) + 1, 1) = '.'
-                AND SchemaSmith_IdentifierKey(LEFT(po.ObjectName, CHAR_LENGTH(r.NewTableName))) = SchemaSmith_IdentifierKey(r.NewTableName))
+            ON r.RowsToMove = 1
+           AND ((po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'TABLE' COLLATE utf8mb4_unicode_ci
+                 AND SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(r.NewTableName))
+                OR (po.ObjectType COLLATE utf8mb4_unicode_ci IN ('INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT')
+                    AND SUBSTRING(po.ObjectName, CHAR_LENGTH(r.NewTableName) + 1, 1) = '.'
+                    AND SchemaSmith_IdentifierKey(LEFT(po.ObjectName, CHAR_LENGTH(r.NewTableName))) = SchemaSmith_IdentifierKey(r.NewTableName)))
         WHERE SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName);
 
         -- Update ProductOwnership for the renamed tables (set-based join, one UPDATE for all pairs).
