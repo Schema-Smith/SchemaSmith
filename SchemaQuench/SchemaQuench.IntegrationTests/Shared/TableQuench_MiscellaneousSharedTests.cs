@@ -867,6 +867,79 @@ INSERT INTO `{_mainDb}`.`{tableName}` (id, price) VALUES (1, 100.00);
         }
     }
 
+    // A table the product owned is dropped by hand, and a table the product never owned is then renamed onto its name
+    // through OldName. The ownership rows the dropped table left under that name describe objects that no longer exist;
+    // they must not make the deploy drop the renamed table's own index, which the package does not declare. (Foreign keys
+    // and checks are not part of this: a deploy drops any the package does not declare on its tables, owned or not.)
+    [Test]
+    public void ShouldKeepAnUndeclaredIndexOnANeverOwnedTableRenamedOntoAHandDroppedOwnedTablesName()
+    {
+        var productName = Guid.NewGuid().ToString();
+        var uniqueId = Guid.NewGuid().ToString("N")[..8];
+        var oldTableName = $"kn_old_{uniqueId}";
+        var newTableName = $"kn_new_{uniqueId}";
+        var indexName = $"kn_ix_{uniqueId}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        DropTables(cmd, oldTableName, newTableName);
+        try
+        {
+            DeployTables(cmd, productName, TableJson(newTableName, null, indexName));
+            DropTables(cmd, newTableName);
+            cmd.CommandText = $"CREATE TABLE `{_mainDb}`.`{oldTableName}` (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, code INT NOT NULL, UNIQUE KEY `{indexName}` (code))";
+            cmd.ExecuteNonQuery();
+
+            DeployTables(cmd, productName, TableJson(newTableName, oldTableName, null));
+
+            Assert.That(TableExists(cmd, newTableName), Is.True, "The never-owned table should have been renamed");
+            Assert.That(NonPrimaryIndexNames(cmd, newTableName), Is.EqualTo(indexName),
+                "The renamed table's own index, which the package never declared, was dropped");
+        }
+        finally
+        {
+            CleanUp(cmd, productName, oldTableName, newTableName);
+        }
+    }
+
+    // A table the product owned is dropped by hand, a later deploy creates it again without the index it once had, and
+    // an index of that old name is then added by hand. The rows the dropped table left must not make the next deploy
+    // drop that index, which the package does not declare.
+    [Test]
+    public void ShouldKeepAHandAddedIndexOnATableRecreatedAfterAHandDrop()
+    {
+        var productName = Guid.NewGuid().ToString();
+        var uniqueId = Guid.NewGuid().ToString("N")[..8];
+        var tableName = $"kr_t_{uniqueId}";
+        var indexName = $"kr_ix_{uniqueId}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        DropTables(cmd, tableName);
+        try
+        {
+            DeployTables(cmd, productName, TableJson(tableName, null, indexName));
+            DropTables(cmd, tableName);
+            DeployTables(cmd, productName, TableJson(tableName, null, null));
+            Assert.That(TableExists(cmd, tableName), Is.True, "Precondition: the table was created again");
+            cmd.CommandText = $"CREATE UNIQUE INDEX `{indexName}` ON `{_mainDb}`.`{tableName}` (code)";
+            cmd.ExecuteNonQuery();
+
+            DeployTables(cmd, productName, TableJson(tableName, null, null));
+
+            Assert.That(NonPrimaryIndexNames(cmd, tableName), Is.EqualTo(indexName),
+                "The index added by hand, which the package never declared, was dropped");
+        }
+        finally
+        {
+            CleanUp(cmd, productName, tableName);
+        }
+    }
+
     private string ConstraintNames(System.Data.IDbCommand cmd, string tableName)
     {
         cmd.CommandText = $"SELECT COALESCE(GROUP_CONCAT(CONSTRAINT_NAME ORDER BY CONSTRAINT_NAME), '') FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = '{_mainDb}' AND TABLE_NAME = '{tableName}' AND CONSTRAINT_TYPE IN ('FOREIGN KEY', 'CHECK')";

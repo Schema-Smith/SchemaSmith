@@ -31,6 +31,19 @@ BEGIN
      WHERE NOT EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name")
        AND tt."OldName" IS NOT NULL
        AND EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."OldName");
+  -- A rename runs only where no table has the new name, so any ownership row under that name, whichever product wrote
+  -- it, describes a table that is gone (one dropped by hand). Cleared before the rename, it cannot claim an index on
+  -- the renamed table. The working set was read before this step, so it is cleared there too.
+  IF NOT p_WhatIf AND EXISTS (SELECT 1 FROM temp_renamed_tables) THEN
+    DELETE FROM "SchemaSmith"."ProductOwnership" po
+      USING temp_renamed_tables r
+     WHERE po."Schema" = r."Schema" AND po."TableName" = r."Name";
+    IF to_regclass('pg_temp.temp_product_ownership') IS NOT NULL THEN
+      DELETE FROM temp_product_ownership tp
+        USING temp_renamed_tables r
+       WHERE tp."Schema" = r."Schema" AND tp."TableName" = r."Name";
+    END IF;
+  END IF;
   SELECT STRING_AGG('RAISE NOTICE ''  Rename Table %.% to %'', ''' || REPLACE((tt."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tt."OldName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tt."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     'ALTER TABLE ' || "SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."OldName") || ' RENAME TO ' || "SchemaSmith"."QuoteName"(tt."Name") || ';', CHR(10))
     INTO sql_script

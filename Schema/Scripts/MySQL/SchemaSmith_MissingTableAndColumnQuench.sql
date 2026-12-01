@@ -824,6 +824,20 @@ BEGIN
         -- (see SchemaSmith_CatalogSnapshot).
         CALL SchemaSmith_MarkTableRenames(p_DatabaseName);
 
+        -- A rename is ready only where no table has the new name, so any ownership row under that name, whichever
+        -- product wrote it, describes a table that is gone (one dropped by hand). Cleared before the rename, it can
+        -- neither collide with the renamed table's rows when they move nor claim objects on the renamed table.
+        DELETE po FROM SchemaSmith_ProductOwnership po
+        INNER JOIN _SchemaSmith_Tables t
+            ON t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady)
+           AND ((po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'TABLE' COLLATE utf8mb4_unicode_ci
+                 AND SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)))
+                OR (po.ObjectType COLLATE utf8mb4_unicode_ci IN ('INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT')
+                    AND SUBSTRING(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName)) + 1, 1) = '.'
+                    AND SchemaSmith_IdentifierKey(LEFT(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName))))
+                        = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName))))
+        WHERE SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName);
+
         -- Table renames: fold all old->new pairs into one multi-target RENAME TABLE, then drain.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TableRenameStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_TableRenameStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
@@ -1099,6 +1113,20 @@ BEGIN
               AND EXISTS (SELECT 1 FROM _SchemaSmith_CatColumns ic
                           WHERE ic.TableKey = c.TableKey AND ic.ColumnKey = c.ColumnKey);
         END IF;
+
+        -- A table about to be created does not exist, so any ownership row under its name, whichever product wrote it,
+        -- describes a table that is gone (one dropped by hand). Cleared before the create, it cannot claim an object a
+        -- later hand change adds under the same name. After the restore hook, so a table it brought back keeps its rows.
+        DELETE po FROM SchemaSmith_ProductOwnership po
+        INNER JOIN _SchemaSmith_Tables t
+            ON t.NewTable = 1
+           AND ((po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'TABLE' COLLATE utf8mb4_unicode_ci
+                 AND SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)))
+                OR (po.ObjectType COLLATE utf8mb4_unicode_ci IN ('INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT')
+                    AND SUBSTRING(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName)) + 1, 1) = '.'
+                    AND SchemaSmith_IdentifierKey(LEFT(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName))))
+                        = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName))))
+        WHERE SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName);
 
         -- Step 1: Create new tables (with non-generated columns only)
         -- INTRINSIC — left as a cursor. Each new table is a distinct standalone CREATE TABLE
