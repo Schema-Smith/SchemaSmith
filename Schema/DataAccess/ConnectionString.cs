@@ -51,7 +51,7 @@ public static class ConnectionString
                 if (!sql.ShouldSerialize("Command Timeout")) sql.CommandTimeout = seconds;
                 return sql.ToString();
             case Platform.PostgreSQL:
-                var pg = new NpgsqlConnectionStringBuilder(connectionString);
+                var pg = new NpgsqlConnectionStringBuilder(RemovedPostgreSqlKeywords.Strip(connectionString));
                 if (!pg.ShouldSerialize("Command Timeout")) pg.CommandTimeout = seconds;
                 return pg.ToString();
             case Platform.MySQL:
@@ -70,7 +70,7 @@ public static class ConnectionString
         var named = platform.GetBasePlatform() switch
         {
             Platform.SqlServer => new SqlConnectionStringBuilder(connectionString).InitialCatalog,
-            Platform.PostgreSQL => new NpgsqlConnectionStringBuilder(connectionString).Database,
+            Platform.PostgreSQL => new NpgsqlConnectionStringBuilder(RemovedPostgreSqlKeywords.Strip(connectionString)).Database,
             Platform.MySQL => new MySqlConnectionStringBuilder(connectionString).Database,
             _ => null
         };
@@ -90,7 +90,7 @@ public static class ConnectionString
         return platform.GetBasePlatform() switch
         {
             Platform.SqlServer => new SqlConnectionStringBuilder(connectionString) { InitialCatalog = databaseName }.ToString(),
-            Platform.PostgreSQL => new NpgsqlConnectionStringBuilder(connectionString) { Database = databaseName }.ToString(),
+            Platform.PostgreSQL => new NpgsqlConnectionStringBuilder(RemovedPostgreSqlKeywords.Strip(connectionString)) { Database = databaseName }.ToString(),
             Platform.MySQL => new MySqlConnectionStringBuilder(connectionString) { Database = databaseName }.ToString(),
             _ => throw new ArgumentOutOfRangeException(nameof(platform), platform, $"Unsupported platform: {platform}")
         };
@@ -114,7 +114,7 @@ public static class ConnectionString
                 builder.DataSource = server.Contains(',') ? server : server + port;
                 return builder.ToString();
             case Platform.PostgreSQL:
-                return new NpgsqlConnectionStringBuilder(connectionString) { Host = server }.ToString();
+                return new NpgsqlConnectionStringBuilder(RemovedPostgreSqlKeywords.Strip(connectionString)) { Host = server }.ToString();
             case Platform.MySQL:
                 return new MySqlConnectionStringBuilder(connectionString) { Server = server }.ToString();
             default:
