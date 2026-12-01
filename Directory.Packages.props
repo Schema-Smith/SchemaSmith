@@ -22,7 +22,7 @@
          transitive dependency of every SchemaSmith.Schema consumer:
          small + MIT, cheaper than conditional compilation or duplicating the checks. -->
     <PackageVersion Include="NJsonSchema" Version="11.6.2" />
-    <PackageVersion Include="Npgsql" Version="10.0.3" />
+    <PackageVersion Include="Npgsql" Version="11.0.0" />
 
     <!-- Microsoft.Extensions: Configuration.* is referenced directly. DependencyInjection.Abstractions and Logging.Abstractions
          arrive transitively (the database drivers) and are pinned here. -->
@@ -31,8 +31,8 @@
     <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Configuration.Json" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Configuration.UserSecrets" Version="11.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
     <!-- Transitive, pinned. -->
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
 
