@@ -29,7 +29,7 @@ public class StatusMessageMonitor : IDisposable
     private bool _warned;
     private long _lastId;
     private bool _disposed;
-    private readonly object _pollLock = new();
+    private readonly Lock _pollLock = new();
 
     /// <summary>
     /// Creates a new monitor that polls for status messages from the given session.

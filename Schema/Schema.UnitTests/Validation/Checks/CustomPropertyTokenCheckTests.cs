@@ -93,7 +93,7 @@ public class CustomPropertyTokenCheckTests
                 return CustomPropertyTokenCheck.CheckObject(d.Json, CustomPropertyTokenCheck.ObjectPrefixFor(PackagePath, d.Path), d.Path,
                     new CustomPropertyTokenCheck.ObjectTokenContext(Platform.SqlServer, inScope, query, definedNames));
             }).ToList();
-        string Key(Finding f) => $"{f.Severity}|{f.Code}|{f.Location}|{f.Message}";
+        static string Key(Finding f) => $"{f.Severity}|{f.Code}|{f.Location}|{f.Message}";
 
         Assert.Multiple(() =>
         {

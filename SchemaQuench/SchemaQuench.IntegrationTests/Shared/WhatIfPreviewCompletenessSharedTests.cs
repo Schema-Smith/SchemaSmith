@@ -181,7 +181,7 @@ public abstract class WhatIfPreviewCompletenessSharedTests : BaseTableQuenchTest
             Assert.Ignore("System versioning needs MariaDB 10.3.");
         const string t = "wpc_m2_exclude";
         const string versioned = """, "IsSystemVersioned": true """;
-        string Payload(bool excluded) => $$""", { "Name": "`payload`", "DataType": "INT", "Nullable": true, "WithoutSystemVersioning": {{(excluded ? "true" : "false")}} }""";
+        static string Payload(bool excluded) => $$""", { "Name": "`payload`", "DataType": "INT", "Nullable": true, "WithoutSystemVersioning": {{(excluded ? "true" : "false")}} }""";
         Scenario([t], TableJson(t, options: versioned, columns: Payload(false)), TableJson(t, options: versioned, columns: Payload(true)),
             "column", $"{t}.payload", ModifyPreview, ModifyDeployed,
             cmd => Assert.That(Scalar(cmd, $"SELECT EXTRA FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{t}' AND COLUMN_NAME = 'payload'"),
@@ -199,7 +199,7 @@ public abstract class WhatIfPreviewCompletenessSharedTests : BaseTableQuenchTest
         if (MySqlServerVersion() < 1003)
             Assert.Ignore("System versioning needs MariaDB 10.3.");
         const string t = "wpc_m2_versionexclude";
-        string Json(bool versioned) => TableJson(t, options: versioned ? """, "IsSystemVersioned": true """ : "",
+        static string Json(bool versioned) => TableJson(t, options: versioned ? """, "IsSystemVersioned": true """ : "",
             columns: $$""", { "Name": "`payload`", "DataType": "INT", "Nullable": true, "WithoutSystemVersioning": {{(versioned ? "true" : "false")}} }""");
         Scenario([t], Json(false), Json(true),
             "column", $"{t}.payload", ModifyPreview, ModifyDeployed,
@@ -410,7 +410,7 @@ public abstract class WhatIfPreviewCompletenessSharedTests : BaseTableQuenchTest
         const string t = "wpc_io3_changed";
         const string index = "IX_wpc_io3";
         const string columns = LabelColumn + """, { "Name": "`Code`", "DataType": "VARCHAR(20)", "Nullable": true }""";
-        string Index(string keys) => $$""", { "Name": "`{{index}}`", "IndexColumns": "{{keys}}", "Unique": false, "PrimaryKey": false }""";
+        static string Index(string keys) => $$""", { "Name": "`{{index}}`", "IndexColumns": "{{keys}}", "Unique": false, "PrimaryKey": false }""";
         Scenario([t], TableJson(t, columns: columns, indexes: Index("`Label`")), TableJson(t, columns: columns, indexes: Index("`Label`,`Code`")),
             "index", index, DropAndCreatePreview, DropAndCreateDeployed,
             cmd => Assert.That(Scalar(cmd, "SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS"

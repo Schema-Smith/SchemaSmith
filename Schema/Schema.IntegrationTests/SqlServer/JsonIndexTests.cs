@@ -390,7 +390,7 @@ public class JsonIndexDegradeTests
             Assert.Ignore("This server has JSON indexes; JsonIndexTests covers it.");
         Scalar($"DROP TABLE IF EXISTS dbo.{TableName}; DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID; SELECT 0");
 
-        string Package(bool withIndex) =>
+        static string Package(bool withIndex) =>
             "[{ \"Schema\": \"dbo\", \"Name\": \"" + TableName + "\","
             + " \"Columns\": [ { \"Name\": \"id\", \"DataType\": \"INT\", \"Nullable\": false }, { \"Name\": \"doc\", \"DataType\": \"NVARCHAR(MAX)\", \"Nullable\": true } ],"
             + " \"Indexes\": [ { \"Name\": \"pk_" + TableName + "\", \"PrimaryKey\": true, \"Unique\": true, \"Clustered\": true, \"IndexColumns\": \"id\" } ]"

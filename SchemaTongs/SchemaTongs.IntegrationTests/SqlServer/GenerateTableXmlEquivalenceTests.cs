@@ -174,7 +174,7 @@ EXEC('CREATE TYPE xeq808.[Order] FROM INT NULL'); EXEC('CREATE TYPE dbo.[xeq808 
             var jsonModel = PlatformDeserializer.DeserializeTable(GenerateTableJson(cmd, "dbo", "XmlEquivAlias"), Platform.SqlServer);
             var xmlModel = PlatformDeserializer.DeserializeTable(
                 ModelXmlSerializer.FromIngestXml(GenerateTableXml(cmd, "dbo", "XmlEquivAlias")), Platform.SqlServer);
-            string Types(Table t) => string.Join("|", t.Columns.Where(c => c.Name != "[Id]").Select(c => c.DataType));
+            static string Types(Table t) => string.Join("|", t.Columns.Where(c => c.Name != "[Id]").Select(c => c.DataType));
             Assert.Multiple(() =>
             {
                 Assert.That(Types(jsonModel), Is.EqualTo("xeq808.Code|xeq808.[My Code]|xeq808.[Order]|[xeq808 Plain]"));

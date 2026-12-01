@@ -231,7 +231,7 @@ public class CoherenceCheckTests
     [Test]
     public void TwoPrimaryKeys_IsSS_IDX_007_OnEveryEngine()
     {
-        Schema.Domain.PostgreSQL.PostgreSqlIndex PgKey(string name, string expr = null) =>
+        static Schema.Domain.PostgreSQL.PostgreSqlIndex PgKey(string name, string expr = null) =>
             new() { Name = name, PrimaryKey = true, Unique = true, IndexColumns = "id", ShouldApplyExpression = expr };
         var pg = new Schema.Domain.PostgreSQL.PostgreSqlTable { Name = "widget", Schema = "public", Columns = { new Schema.Domain.PostgreSQL.PostgreSqlColumn { Name = "id", DataType = "integer" } } };
         pg.Indexes.Add(PgKey("pk_one"));
@@ -3324,7 +3324,7 @@ public class CoherenceCheckTests
         var sql = new string('s', 129);
         var my = new string('m', 65);
 
-        SqlServerTable Ss(System.Action<SqlServerTable> mutate)
+        static SqlServerTable Ss(System.Action<SqlServerTable> mutate)
         {
             var t = new SqlServerTable { Name = "Invoice", Columns = { new SqlServerColumn { Name = "Id", DataType = "INT" } } };
             mutate(t);
@@ -3368,7 +3368,7 @@ public class CoherenceCheckTests
         var sql = new string('s', 129);
         var my = new string('m', 65);
 
-        Template With(System.Action<Template> mutate)
+        static Template With(System.Action<Template> mutate)
         {
             var t = new Template { Name = "Main" };
             mutate(t);
@@ -3414,14 +3414,14 @@ public class CoherenceCheckTests
 
     private static System.Collections.Generic.IEnumerable<TestCaseData> OverlongTableNameKinds()
     {
-        PostgreSqlTable Base() => new()
+        static PostgreSqlTable Base() => new()
         {
             Name = "invoice",
             Schema = "public",
             Columns = { new PostgreSqlColumn { Name = "id", DataType = "integer" } }
         };
 
-        PostgreSqlTable With(System.Action<PostgreSqlTable> mutate)
+        static PostgreSqlTable With(System.Action<PostgreSqlTable> mutate)
         {
             var t = Base();
             mutate(t);
@@ -3490,7 +3490,7 @@ public class CoherenceCheckTests
 
     private static System.Collections.Generic.IEnumerable<TestCaseData> OverlongModeledObjectKinds()
     {
-        Template With(System.Action<Template> mutate)
+        static Template With(System.Action<Template> mutate)
         {
             var t = new Template { Name = "Main" };
             mutate(t);

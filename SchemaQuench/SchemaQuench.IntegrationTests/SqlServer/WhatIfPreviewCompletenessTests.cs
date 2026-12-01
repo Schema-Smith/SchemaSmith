@@ -52,7 +52,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AnIdentityRemoval_IsListedByThePreview()
     {
         const string t = "WPC_G2";
-        string Json(string seqType) => Table(t, Cols("[A]") + $$""", { "Name": "[Seq]", "DataType": "{{seqType}}", "Nullable": false }""");
+        static string Json(string seqType) => Table(t, Cols("[A]") + $$""", { "Name": "[Seq]", "DataType": "{{seqType}}", "Nullable": false }""");
         Scenario([t], Json("INT IDENTITY(1,1)"), Json("INT"),
             ["column"], "[Seq]", $"SELECT CAST(COLUMNPROPERTY(OBJECT_ID('dbo.{t}'), 'Seq', 'IsIdentity') AS VARCHAR(5))",
             requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
@@ -80,7 +80,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AColumnMovedBetweenTwoTypesSpelledAlike_IsAChange()
     {
         const string t = "WPC_G2c";
-        string Json(string type) => Table(t, Cols("[A]") + $$""", { "Name": "[Code]", "DataType": "{{type}}", "Nullable": true }""");
+        static string Json(string type) => Table(t, Cols("[A]") + $$""", { "Name": "[Code]", "DataType": "{{type}}", "Nullable": true }""");
         Scenario([t], Json("[wpc_a].[b.c]"), Json("[wpc_a.b].[c]"),
             ["column"], "[Code]",
             $"SELECT SCHEMA_NAME(ty.schema_id) + '|' + ty.[name] FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id WHERE c.[object_id] = OBJECT_ID('dbo.{t}') AND c.[name] = 'Code'",
@@ -96,7 +96,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void ADefaultExpressionChange_IsListedByThePreview()
     {
         const string t = "WPC_G3";
-        string Json(string dflt) => Table(t, Cols("[A]") + $$""", { "Name": "[Status]", "DataType": "INT", "Nullable": false, "Default": "{{dflt}}" }""");
+        static string Json(string dflt) => Table(t, Cols("[A]") + $$""", { "Name": "[Status]", "DataType": "INT", "Nullable": false, "Default": "{{dflt}}" }""");
         Scenario([t], Json("0"), Json("1"),
             ["constraint", "column"], "[Status]",
             $"SELECT ISNULL((SELECT dc.[definition] FROM sys.default_constraints dc WHERE dc.parent_object_id = OBJECT_ID('dbo.{t}') AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = 'Status'), 'none')",
@@ -108,7 +108,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AStatisticWhoseColumnsChange_IsListedByThePreview()
     {
         const string t = "WPC_G4";
-        string Json(string columns) => Table(t, Cols("[A]", "[B]"), $$""", "Statistics": [ { "Name": "[ST_WPC_G4]", "Columns": "{{columns}}" } ]""");
+        static string Json(string columns) => Table(t, Cols("[A]", "[B]"), $$""", "Statistics": [ { "Name": "[ST_WPC_G4]", "Columns": "{{columns}}" } ]""");
         Scenario([t], Json("[A]"), Json("[A],[B]"), ["statistic"], "ST_WPC_G4", StatColumnsProbe(t, "ST_WPC_G4"),
             requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"]);
     }
@@ -134,7 +134,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             probe.CommandText = "SELECT CAST(FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') AS INT)";
             if (Convert.ToInt32(probe.ExecuteScalar()) != 1) Assert.Ignore("Full-text search is not installed on this SQL Server.");
         }
-        string Json(string columns) => Table(t, Cols("[A]") + """, { "Name": "[Title]", "DataType": "VARCHAR(200)", "Nullable": true }, { "Name": "[Body]", "DataType": "VARCHAR(200)", "Nullable": true }""",
+        static string Json(string columns) => Table(t, Cols("[A]") + """, { "Name": "[Title]", "DataType": "VARCHAR(200)", "Nullable": true }, { "Name": "[Body]", "DataType": "VARCHAR(200)", "Nullable": true }""",
             ", \"Indexes\": [ { \"Name\": \"[UDX_WPC_G6]\", \"IndexColumns\": \"[Id]\", \"Unique\": true } ]" +
             (columns == null ? "" : $$""", "FullTextIndex": { "FullTextCatalog": "[{{catalog}}]", "KeyIndex": "[UDX_WPC_G6]", "Columns": "{{columns}}", "ChangeTracking": "OFF" }"""));
         Scenario([t], Json("[Title]"), Json(changedColumns), ["fullTextIndex"], t,
@@ -150,7 +150,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AnIndexRename_IsListedByThePreview()
     {
         const string t = "WPC_G7";
-        string Json(string name) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[{{name}}]", "IndexColumns": "[B]" } ]""");
+        static string Json(string name) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[{{name}}]", "IndexColumns": "[B]" } ]""");
         Scenario([t], Json("IX_WPC_G7_Old"), Json("IX_WPC_G7_New"), ["index"], "IX_WPC_G7", IndexNamesProbe(t),
             requiredActions: ["wouldRename"], requireTwins: true, deployedActions: ["renamed"]);
     }
@@ -160,7 +160,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AnIndexFillFactorChange_IsListedByThePreview()
     {
         const string t = "WPC_G8";
-        string Json(int fill) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[IX_WPC_G8]", "IndexColumns": "[B]", "FillFactor": {{fill}}, "UpdateFillFactor": true } ]""");
+        static string Json(int fill) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[IX_WPC_G8]", "IndexColumns": "[B]", "FillFactor": {{fill}}, "UpdateFillFactor": true } ]""");
         Scenario([t], Json(90), Json(80), ["index"], "IX_WPC_G8",
             $"SELECT CAST(fill_factor AS VARCHAR(5)) FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = 'IX_WPC_G8'",
             requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
@@ -176,7 +176,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             probe.CommandText = "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'";
             if (Convert.ToInt32(probe.ExecuteScalar()) == 0) Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
         }
-        string Json(bool on) => Table(t, Cols("[A]", "[B]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
+        static string Json(bool on) => Table(t, Cols("[A]", "[B]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
             $$""", "Indexes": [ { "Name": "[IX_WPC_G9]", "IndexColumns": "[B]", "XmlCompression": {{(on ? "true" : "false")}} } ]""");
         Scenario([t], Json(false), Json(true), ["index"], "IX_WPC_G9",
             $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions p JOIN sys.indexes i ON i.[object_id] = p.[object_id] AND i.index_id = p.index_id WHERE i.[object_id] = OBJECT_ID(''dbo.{t}'') AND i.[name] = ''IX_WPC_G9''')",
@@ -194,7 +194,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             probe.CommandText = "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'";
             if (Convert.ToInt32(probe.ExecuteScalar()) == 0) Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
         }
-        string Json(bool on) => Table(t, Cols("[A]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
+        static string Json(bool on) => Table(t, Cols("[A]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
             $$""", "XmlCompression": {{(on ? "true" : "false")}}, "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]""");
         Scenario([t], Json(false), Json(true), ["table"], t,
             $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions p WHERE p.[object_id] = OBJECT_ID(''dbo.{t}'') AND p.index_id IN (0, 1)')",
@@ -219,7 +219,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void ANewColumnOnASystemVersionedTable_IsListedByThePreview()
     {
         const string t = "WPC_G11";
-        string Json(string extra) => Table(t, Cols("[A]") + extra,
+        static string Json(string extra) => Table(t, Cols("[A]") + extra,
             $$""", "IsTemporal": true, "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]""");
         Scenario([t], Json(""), Json(""", { "Name": "[Extra]", "DataType": "INT", "Nullable": true }"""),
             ["column"], "[Extra]", $"SELECT CASE WHEN COL_LENGTH('dbo.{t}', 'Extra') IS NULL THEN 'absent' ELSE 'present' END",
@@ -237,7 +237,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             if (Convert.ToInt32(probe.ExecuteScalar()) < 16) Assert.Ignore("Ledger tables need SQL Server 2022 (major 16).");
         }
         var suffix = DateTime.UtcNow.ToString("HHmmssfff");
-        string Json(string view) => Table(t, Cols("[A]"),
+        static string Json(string view) => Table(t, Cols("[A]"),
             $$""", "Ledger": "Updatable", "LedgerView": { "Name": "[{{view}}]" }, "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]""");
         Scenario([t], Json($"WPC_G12_ViewA_{suffix}"), Json($"WPC_G12_ViewB_{suffix}"), ["view", "table"], "WPC_G12_View",
             $"EXEC('SELECT OBJECT_NAME(ledger_view_id) FROM sys.tables WHERE [object_id] = OBJECT_ID(''dbo.{t}'')')", tableFragment: "",
@@ -249,7 +249,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AChangedCheckExpression_IsPreviewedAsADropAndACreate()
     {
         const string t = "WPC_D1";
-        string Json(string expr) => Table(t, Cols("[Qty]"), $$""", "CheckConstraints": [ { "Name": "[CK_WPC_D1]", "Expression": "{{expr}}" } ]""");
+        static string Json(string expr) => Table(t, Cols("[Qty]"), $$""", "CheckConstraints": [ { "Name": "[CK_WPC_D1]", "Expression": "{{expr}}" } ]""");
         Scenario([t], Json("[Qty] <= 10"), Json("[Qty] <= 20"), ["constraint"], "CK_WPC_D1",
             $"SELECT [definition] FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID('dbo.{t}') AND [name] = 'CK_WPC_D1'",
             requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"]);
@@ -306,7 +306,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AnIndexRename_IsListedByTheIndexOnlyPreview(bool xmlTier)
     {
         const string t = "WPC_IO1";
-        string Json(string name) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[{{name}}]", "IndexColumns": "[B]" } ]""");
+        static string Json(string name) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[{{name}}]", "IndexColumns": "[B]" } ]""");
         Scenario([t], Json("IX_WPC_IO1_Old"), Json("IX_WPC_IO1_New"), ["index"], "IX_WPC_IO1", IndexNamesProbe(t),
             requiredActions: ["wouldRename"], deployedActions: ["renamed"], detailFragment: "[IX_WPC_IO1_Old]", requireTwins: true,
             indexOnly: true, xmlTier: xmlTier, exactDeploy: [$"index | [dbo].[{t}].[IX_WPC_IO1_New] | renamed"]);
@@ -317,7 +317,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AnIndexFillFactorChange_IsListedByTheIndexOnlyPreview(bool xmlTier)
     {
         const string t = "WPC_IO2";
-        string Json(int fill) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[IX_WPC_IO2]", "IndexColumns": "[B]", "FillFactor": {{fill}}, "UpdateFillFactor": true } ]""");
+        static string Json(int fill) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[IX_WPC_IO2]", "IndexColumns": "[B]", "FillFactor": {{fill}}, "UpdateFillFactor": true } ]""");
         Scenario([t], Json(90), Json(80), ["index"], "IX_WPC_IO2",
             $"SELECT CAST(fill_factor AS VARCHAR(5)) FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = 'IX_WPC_IO2'",
             requiredActions: ["wouldModify"], deployedActions: ["modified"], requireTwins: true,
@@ -329,7 +329,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AChangedIndex_IsPreviewedAsADropAndACreateByTheIndexOnlyPreview(bool xmlTier)
     {
         const string t = "WPC_IO3";
-        string Json(string columns) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[IX_WPC_IO3]", "IndexColumns": "{{columns}}" } ]""");
+        static string Json(string columns) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[IX_WPC_IO3]", "IndexColumns": "{{columns}}" } ]""");
         Scenario([t], Json("[B]"), Json("[A],[B]"), ["index"], "IX_WPC_IO3",
             $"SELECT CAST(COUNT(*) AS VARCHAR(5)) FROM sys.index_columns ic JOIN sys.indexes i ON i.[object_id] = ic.[object_id] AND i.index_id = ic.index_id WHERE i.[object_id] = OBJECT_ID('dbo.{t}') AND i.[name] = 'IX_WPC_IO3'",
             requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], requireTwins: true,
@@ -368,7 +368,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             probe.CommandText = "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'";
             if (Convert.ToInt32(probe.ExecuteScalar()) == 0) Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
         }
-        string Json(bool on) => Table(t, Cols("[A]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
+        static string Json(bool on) => Table(t, Cols("[A]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
             $$"""
             , "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ],
               "XmlIndexes": [ { "Name": "[XI_{{t}}]", "Column": "[Doc]", "IsPrimary": true, "XmlCompression": {{(on ? "true" : "false")}} } ]
@@ -387,7 +387,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AStatisticWhoseColumnsChange_IsListedByTheIndexOnlyPreview(bool xmlTier)
     {
         const string t = "WPC_IO7";
-        string Json(string columns) => Table(t, Cols("[A]", "[B]"), $$""", "Statistics": [ { "Name": "[ST_WPC_IO7]", "Columns": "{{columns}}" } ]""");
+        static string Json(string columns) => Table(t, Cols("[A]", "[B]"), $$""", "Statistics": [ { "Name": "[ST_WPC_IO7]", "Columns": "{{columns}}" } ]""");
         Scenario([t], Json("[A]"), Json("[A],[B]"), ["statistic"], "ST_WPC_IO7", StatColumnsProbe(t, "ST_WPC_IO7"),
             requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], requireTwins: true,
             indexOnly: true, xmlTier: xmlTier,
@@ -416,7 +416,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void ANewSpatialIndex_IsListedByTheIndexOnlyPreview(bool xmlTier)
     {
         const string t = "WPC_IO10";
-        string Json(string spatial) => Table(t, """, { "Name": "[Geo]", "DataType": "GEOGRAPHY", "Nullable": true }""",
+        static string Json(string spatial) => Table(t, """, { "Name": "[Geo]", "DataType": "GEOGRAPHY", "Nullable": true }""",
             $$""", "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]{{spatial}}""");
         Scenario([t], Json(""), Json($$""", "SpatialIndexes": [ { "Name": "[SX_{{t}}]", "Column": "[Geo]" } ]"""), ["index"], $"SX_{t}",
             $"SELECT CAST(COUNT(*) AS VARCHAR(5)) FROM sys.spatial_indexes WHERE [object_id] = OBJECT_ID('dbo.{t}')",
@@ -472,7 +472,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             probe.CommandText = "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'";
             if (Convert.ToInt32(probe.ExecuteScalar()) == 0) Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
         }
-        string Json(bool on) => Table(t, Cols("[A]", "[B]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
+        static string Json(bool on) => Table(t, Cols("[A]", "[B]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
             $$""", "Indexes": [ { "Name": "[IX_WPC_IO12]", "IndexColumns": "[B]", "XmlCompression": {{(on ? "true" : "false")}} } ]""");
         Scenario([t], Json(false), Json(true), ["index"], "IX_WPC_IO12",
             $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions p JOIN sys.indexes i ON i.[object_id] = p.[object_id] AND i.index_id = p.index_id WHERE i.[object_id] = OBJECT_ID(''dbo.{t}'') AND i.[name] = ''IX_WPC_IO12''')",
@@ -492,7 +492,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             probe.CommandText = "SELECT CAST(FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') AS INT)";
             if (Convert.ToInt32(probe.ExecuteScalar()) != 1) Assert.Ignore("Full-text search is not installed on this SQL Server.");
         }
-        string Json(string columns) => Table(t, Cols("[A]") + """, { "Name": "[Title]", "DataType": "VARCHAR(200)", "Nullable": true }, { "Name": "[Body]", "DataType": "VARCHAR(200)", "Nullable": true }""",
+        static string Json(string columns) => Table(t, Cols("[A]") + """, { "Name": "[Title]", "DataType": "VARCHAR(200)", "Nullable": true }, { "Name": "[Body]", "DataType": "VARCHAR(200)", "Nullable": true }""",
             ", \"Indexes\": [ { \"Name\": \"[UDX_WPC_IO9]\", \"IndexColumns\": \"[Id]\", \"Unique\": true } ]" +
             $$""", "FullTextIndex": { "FullTextCatalog": "[{{catalog}}]", "KeyIndex": "[UDX_WPC_IO9]", "Columns": "{{columns}}", "ChangeTracking": "OFF" }""");
         Scenario([t], Json("[Title]"), Json("[Title],[Body]"), ["fullTextIndex"], t,
@@ -519,7 +519,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             var v = Convert.ToInt32(probe.ExecuteScalar());
             if (v / 10 < 15 || v % 10 == 0) Assert.Ignore("A resumable online CREATE INDEX needs SQL Server 2019 (major 15) in an edition with online index operations.");
         }
-        string Json(string indexes) => Table(t, """, { "Name": "[W]", "DataType": "INT", "Nullable": true }""",
+        static string Json(string indexes) => Table(t, """, { "Name": "[W]", "DataType": "INT", "Nullable": true }""",
             $$""", "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" }{{indexes}} ]""");
         Scenario([t], Json(""), Json($$""", { "Name": "[{{index}}]", "IndexColumns": "[W]" }"""), ["index"], index,
             $"SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = '{index}') THEN 'built' " +
@@ -543,7 +543,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AnAnsiPaddingChange_IsListedByThePreview(bool before, bool after)
     {
         const string t = "WPC_G2P";
-        string Json(bool padded) => Table(t, $$""", { "Name": "[Code]", "DataType": "VARCHAR(10)", "Nullable": true, "AnsiPadding": {{(padded ? "true" : "false")}} }""");
+        static string Json(bool padded) => Table(t, $$""", { "Name": "[Code]", "DataType": "VARCHAR(10)", "Nullable": true, "AnsiPadding": {{(padded ? "true" : "false")}} }""");
         Scenario([t], Json(before), Json(after), ["column"], "[Code]",
             $"SELECT CAST(is_ansi_padded AS VARCHAR(5)) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = 'Code'",
             afterBaseline: cmd => Exec(cmd, $"INSERT dbo.{t} (Id, Code) VALUES (1, 'ab')"),

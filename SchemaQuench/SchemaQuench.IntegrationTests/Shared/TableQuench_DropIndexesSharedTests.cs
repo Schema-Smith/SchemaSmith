@@ -48,7 +48,7 @@ public abstract class TableQuench_DropIndexesSharedTests : BaseTableQuenchTests
         using var cmd = conn.CreateCommand();
         cmd.CommandTimeout = 300;
 
-        string Tables(bool withForeignKey) => $$"""
+        static string Tables(bool withForeignKey) => $$"""
             [{ "Name": "`FkNeedParent`", "Columns": [ { "Name": "`Id`", "DataType": "INT", "Nullable": false } ],
                "Indexes": [ { "Name": "`PRIMARY`", "IndexColumns": "`Id`", "Unique": true, "PrimaryKey": true } ] },
              { "Name": "`FkNeedChild`", "Columns": [ { "Name": "`Id`", "DataType": "INT", "Nullable": false }, { "Name": "`ParentId`", "DataType": "INT", "Nullable": true } ],

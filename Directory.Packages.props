@@ -40,7 +40,7 @@
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
 
     <!-- Static analysis (dev-only; PrivateAssets=all in Directory.Build.props keeps it out of the packed NuGet) -->
-    <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.35.0.4138" />
+    <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.37.0.15768" />
 
     <!-- Test infrastructure -->
     <PackageVersion Include="coverlet.collector" Version="10.1.1" />

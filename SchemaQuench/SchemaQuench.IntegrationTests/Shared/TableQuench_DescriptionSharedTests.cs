@@ -38,7 +38,7 @@ public abstract class TableQuench_DescriptionSharedTests : BaseTableQuenchTests
         conn.ChangeDatabase(_mainDb);
         using var cmd = conn.CreateCommand();
         cmd.CommandTimeout = 300;
-        string Keys(string description) => description == null ? "" : $", \"Description\": \"{description}\"";
+        static string Keys(string description) => description == null ? "" : $", \"Description\": \"{description}\"";
         try
         {
             RunTableQuenchProc(cmd, Json(table, Keys("the orders"), Keys("the key"), Keys("by key")));

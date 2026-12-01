@@ -366,7 +366,7 @@ public class DeploymentSummaryTextTests
     [Test]
     public void Render_Targets_SaysOnceForEachDistinctEngine()
     {
-        TargetSummary On(string database, TargetEngine engine) =>
+        static TargetSummary On(string database, TargetEngine engine) =>
             new("sql1", database, null, "Main", TargetOutcome.Success, 10, new List<TargetSlotTiming>(), Engine: engine);
         var at150 = new TargetEngine("16.0.4135.4", 16, null, "Standard", "Standard Edition (64-bit)", 150);
         var summary = BuildFullyPopulatedSummary() with
@@ -667,7 +667,7 @@ public class DeploymentSummaryTextTests
     [Test]
     public void Render_AFleetHeading_IsTheSameWhateverOrderTheTargetsFinishedIn()
     {
-        ObjectChangeDetail[] Run(params int[] order) => order
+        static ObjectChangeDetail[] Run(params int[] order) => order
             .Select(n => new ObjectChangeDetail("column", "[dbo].[T].[C]", "created", Server: "srv", Database: $"tenant_00{n}"))
             .Prepend(new ObjectChangeDetail("table", "[dbo].[Extra]", "created", Server: "srv", Database: "tenant_009"))
             .ToArray();

@@ -237,7 +237,7 @@ public class DeployPathTableFeatureTests
         const string setup = "EXEC('CREATE SCHEMA sec'); EXEC('CREATE FUNCTION sec.fn_rep(@Rep AS NVARCHAR(200)) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS ok WHERE @Rep = USER_NAME()');";
         RunScenario("DeployRlsChange", null, (deploy, db, cmd) =>
         {
-            string Table(string type) => $$"""
+            static string Table(string type) => $$"""
                 { "Schema": "[dbo]", "Name": "[DeployProbe]",
                   "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[SalesRep]", "DataType": "{{type}}", "Nullable": false } ],
                   "Indexes": [ { "Name": "[PK_DeployProbe]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[Id]" } ] }
@@ -265,7 +265,7 @@ public class DeployPathTableFeatureTests
     {
         RunScenario("DeployContained", null, (deploy, db, cmd) =>
         {
-            string Table(string labelType) => $$"""
+            static string Table(string labelType) => $$"""
                 { "Schema": "[dbo]", "Name": "[DeployProbe]",
                   "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false },
                                { "Name": "[Qty]", "DataType": "INT", "Nullable": false, "Default": "0", "CheckExpression": "[Qty] >= 0" },

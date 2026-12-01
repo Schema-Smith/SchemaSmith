@@ -38,7 +38,7 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
     public void UnderFail_ATableElectedForRebuild_IsRefusedAndKeepsItsColumn()
     {
         const string rebuilt = "dc_rebuilt";
-        string Json(string vType, bool withW) => $$"""
+        static string Json(string vType, bool withW) => $$"""
             { "Schema": "[dbo]", "Name": "[{{rebuilt}}]", "RebuildPolicy": { "Mode": "ALWAYS" },
               "Columns": [ { "Name": "[id]", "DataType": "INT IDENTITY(1, 1)", "Nullable": false }, { "Name": "[v]", "DataType": "{{vType}}", "Nullable": true }{{(withW ? ", { \"Name\": \"[w]\", \"DataType\": \"INT\", \"Nullable\": true }" : "")}} ],
               "Indexes": [ { "Name": "[PK_{{rebuilt}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ] }

@@ -145,7 +145,7 @@ SELECT CONVERT(VARCHAR(1), tt.is_memory_optimized) + ':' + i.type_desc COLLATE D
 SELECT sq.name COLLATE DATABASE_DEFAULT + ':' + TYPE_NAME(sq.system_type_id) COLLATE DATABASE_DEFAULT + ':' + CONVERT(VARCHAR(3), sq.precision) + ':' + CONVERT(VARCHAR(1), sq.is_cached) + ':' + ISNULL(CONVERT(VARCHAR(10), sq.cache_size), '-')
        + ':' + CONVERT(VARCHAR(50), sq.minimum_value) + ':' + CONVERT(VARCHAR(50), sq.maximum_value) + ':' + CONVERT(VARCHAR(50), sq.start_value) + ':' + CONVERT(VARCHAR(50), sq.increment) + ':' + CONVERT(VARCHAR(1), sq.is_cycling)
   FROM sys.sequences sq ORDER BY sq.name";
-        List<string> Read(IDbCommand c)
+        static List<string> Read(IDbCommand c)
         {
             c.CommandText = state;
             var rows = new List<string>();

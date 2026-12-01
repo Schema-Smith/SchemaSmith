@@ -85,7 +85,7 @@ public partial class DatabaseQuench
         var objectsCmd = lanes.Objects;
         var silentCmd = lanes.Silent;
         bool TablesUpdated() => !_template.IndexOnlyTableQuenches && _updateTables;
-        bool NoTokens(SqlScript s) => s.Batches.All(b => !b.Contains("{{") && !b.Contains("}}"));
+        static bool NoTokens(SqlScript s) => s.Batches.All(b => !b.Contains("{{") && !b.Contains("}}"));
 
         return
         [

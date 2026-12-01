@@ -272,7 +272,7 @@ public partial class DatabaseQuench
     private string _debugFileLocation = "";
     private Exception _infoMessageException;
     private StatusMessageMonitor _statusMonitor;
-    private readonly object _lockObject = new();
+    private readonly Lock _lockObject = new();
 
     // Per-tenant failure-capture buffer (lazily built on the first logged line so it binds the
     // stable LogPrefix/template scope). Every tenant log line funnels through the Safe* wrappers,
@@ -286,7 +286,7 @@ public partial class DatabaseQuench
     private int _sqlServerCompatibilityLevel; // 0 until detected; SQL-Server-only; gates JSON data delivery below 130 (B1 slice 2)
     private bool _skipUnchangedObjects = true; // Target:SkipUnchangedObjects (default true)
     private readonly HashSet<string> _tablesChangedThisRun = new(StringComparer.OrdinalIgnoreCase);
-    private readonly object _tablesChangedGate = new();
+    private readonly Lock _tablesChangedGate = new();
     private bool _stampWriteFailureLogged;
     private string _unsupportedFeaturePolicy; // Target:UnsupportedFeaturePolicy (warn | fail, default warn); general all-engine policy, not just the MySQL data-delivery gate
 

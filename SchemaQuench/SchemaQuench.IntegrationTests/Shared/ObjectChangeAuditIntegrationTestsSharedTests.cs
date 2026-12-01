@@ -192,7 +192,7 @@ public abstract class ObjectChangeAuditIntegrationTestsSharedTests : BaseTableQu
         cmd.CommandTimeout = 300;
         DropIfExists(cmd, "AuditSpell");
         ClearAudit(cmd);
-        string Json(string length, string extra) => $$"""
+        static string Json(string length, string extra) => $$"""
             [ { "Name": "`AuditSpell`",
                 "Columns": [ { "Name": "`Id`", "DataType": "INT", "Nullable": false },
                              { "Name": "`A`", "DataType": "VARCHAR({{length}})", "Nullable": true },

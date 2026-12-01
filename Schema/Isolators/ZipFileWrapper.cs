@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Threading;
 using Schema.Utility;
 
 namespace Schema.Isolators;
@@ -15,7 +16,7 @@ public class ZipFileWrapper : IFile, IDisposable
 
     private string _zipFilePath = "";
     private ZipArchive _archive;
-    private readonly object _lockObject = new();
+    private readonly Lock _lockObject = new();
 
     public bool Exists(string path)
     {

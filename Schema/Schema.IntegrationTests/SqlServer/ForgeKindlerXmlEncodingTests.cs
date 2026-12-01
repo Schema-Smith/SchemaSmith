@@ -317,7 +317,7 @@ EXEC sys.sp_addextendedproperty @name=N'IdxNote', @value=N'hot', @level0type=N'S
         const string geometry = "{\"Name\": \"[SX_Shape]\", \"Column\": \"[Shape]\", \"Tessellation\": \"GEOMETRY_GRID\", \"BoundingBox\": {\"XMin\": 0, \"YMin\": 0, \"XMax\": 500, \"YMax\": 200}, "
                               + "\"Grids\": {\"Level1\": \"MEDIUM\", \"Level2\": \"LOW\", \"Level3\": \"HIGH\", \"Level4\": \"MEDIUM\"}, \"CellsPerObject\": 64, \"FillFactor\": 80, \"CompressionType\": \"PAGE\"}";
         const string geography = "{\"Name\": \"[SX_Location]\", \"Column\": \"[Location]\", \"Tessellation\": \"GEOGRAPHY_GRID\"}";
-        string Xml(string spatial) => ModelXmlSerializer.ToIngestXml("[{\"Schema\": \"[dbo]\", \"Name\": \"[XmlSpatial]\", \"Columns\": ["
+        static string Xml(string spatial) => ModelXmlSerializer.ToIngestXml("[{\"Schema\": \"[dbo]\", \"Name\": \"[XmlSpatial]\", \"Columns\": ["
             + "{\"Name\": \"[Id]\", \"DataType\": \"INT\", \"Nullable\": false}, {\"Name\": \"[Shape]\", \"DataType\": \"GEOMETRY\", \"Nullable\": true}, {\"Name\": \"[Location]\", \"DataType\": \"GEOGRAPHY\", \"Nullable\": true}],"
             + "\"Indexes\": [{\"Name\": \"[PK_XmlSpatial]\", \"PrimaryKey\": true, \"Unique\": true, \"Clustered\": true, \"IndexColumns\": \"[Id]\"}],"
             + "\"SpatialIndexes\": [" + spatial + "]}]", "Tables", "Table");
@@ -373,7 +373,7 @@ EXEC sys.sp_addextendedproperty @name=N'IdxNote', @value=N'hot', @level0type=N'S
             Assert.That(Shape(), Is.EqualTo("SX_Shape:GEOMETRY_GRID:500:LOW:32,"), "the index-only path re-creates a changed one and drops one no longer declared");
             Assert.That(Compression("SX_Shape"), Is.EqualTo("ROW"), "with the compression it declares");
 
-            string Changed(string compression) => Xml(geometry.Replace("\"CellsPerObject\": 64", "\"CellsPerObject\": 32").Replace("PAGE", compression)).Replace("'", "''");
+            static string Changed(string compression) => Xml(geometry.Replace("\"CellsPerObject\": 64", "\"CellsPerObject\": 32").Replace("PAGE", compression)).Replace("'", "''");
             cmd.CommandText = "DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID";
             cmd.ExecuteNonQuery();
             cmd.CommandText = $"EXEC SchemaSmith.IndexOnlyQuench @ProductName = 'XmlSpatial', @TableDefinitions = N'{Changed("ROW")}'";

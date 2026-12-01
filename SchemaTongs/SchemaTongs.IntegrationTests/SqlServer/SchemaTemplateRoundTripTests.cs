@@ -403,7 +403,7 @@ SELECT OBJECT_SCHEMA_NAME(cl.from_object_id) + '|' + OBJECT_SCHEMA_NAME(cl.to_ob
                 LogFactory.Register("ErrorLog", Substitute.For<ILog>());
                 LogFactory.Register("ProgressLog", progressLog);
                 new SchemaTongs(Platform.SqlServer).CastTemplate();
-                Dictionary<string, string> Extracted(string path) =>
+                static Dictionary<string, string> Extracted(string path) =>
                     Directory.GetFiles(Path.Join(path, "Templates", TemplateName), "*.*", SearchOption.AllDirectories)
                         .Where(f => !f.Contains(".json-schemas") && Path.GetFileName(f) != "Template.json")
                         .ToDictionary(f => Path.GetRelativePath(Path.Join(path, "Templates", TemplateName), f), File.ReadAllText);

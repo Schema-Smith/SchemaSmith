@@ -485,7 +485,7 @@ public abstract class TableQuench_OnlineApplySharedTests : BaseTableQuenchTests
         {
             Seed(cmd, "onl_ord1");
             Seed(cmd, "onl_ord2");
-            string One(string table) => Table(table, string.Join(", ", Col("id", nullable: false), Col("a", "BIGINT"), Col("b")))[1..^1];
+            static string One(string table) => Table(table, string.Join(", ", Col("id", nullable: false), Col("a", "BIGINT"), Col("b")))[1..^1];
             Deploy(cmd, "[" + One("onl_ord1") + ", " + One("onl_ord2") + "]", "PREFER");
 
             var lines = Messages(cmd).Split('\n').Where(l => l.StartsWith("  Modify column:") || l.StartsWith("    (")).ToArray();
@@ -504,7 +504,7 @@ public abstract class TableQuench_OnlineApplySharedTests : BaseTableQuenchTests
         using var conn = Open();
         using var cmd = conn.CreateCommand();
         string Keys() => Scalar(cmd, $"SELECT COALESCE(GROUP_CONCAT(CONSTRAINT_NAME), '') FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = '{_mainDb}' AND TABLE_NAME = 'onl_fkc'")?.ToString();
-        string Package(string type) =>
+        static string Package(string type) =>
             $$"""[{ "Name": "onl_fkp", "Columns": [{{Col("id", type, nullable: false)}}], "Indexes": [{ "Name": "PRIMARY", "PrimaryKey": true, "IndexColumns": "id" }] },""" +
             $$""" { "Name": "onl_fkc", "Columns": [{{Col("id", nullable: false)}}, {{Col("pid", type)}}], "Indexes": [{ "Name": "PRIMARY", "PrimaryKey": true, "IndexColumns": "id" }, { "Name": "ix_pid", "IndexColumns": "pid" }],""" +
             $$""" "ForeignKeys": [{ "Name": "fk_onl_fkc", "Columns": "pid", "RelatedTable": "onl_fkp", "RelatedColumns": "id" }] }]""";

@@ -3,6 +3,7 @@
 using log4net;
 using System;
 using System.Collections.Concurrent;
+using System.Threading;
 
 namespace Schema.Utility;
 
@@ -11,7 +12,7 @@ public static class LogFactory
     private static bool logConfigured;
     private static readonly ConcurrentDictionary<string, ILog> NamedLoggers = new();
 
-    private static readonly object LockObject = new();
+    private static readonly Lock LockObject = new();
 
     /// <summary>
     /// Optional initializer action called once before the first logger is created.

@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System.Collections.Generic;
+using System.Threading;
 
 namespace SchemaQuench;
 
@@ -25,7 +26,7 @@ public sealed record ChangeTarget(string Server, string Database, string Schema 
 public sealed class ChangeAuditCapture
 {
     private readonly List<ChangeAuditRow> _rows = new();
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private volatile bool _instrumented;
 
     public bool Instrumented => _instrumented;

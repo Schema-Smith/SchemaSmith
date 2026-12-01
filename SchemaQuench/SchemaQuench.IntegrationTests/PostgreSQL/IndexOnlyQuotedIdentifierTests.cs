@@ -24,7 +24,7 @@ public class IndexOnlyQuotedIdentifierTests : BaseTableQuenchTests
         cmd.CommandTimeout = 300;
         void Exec(string sql) { cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
         long Count(string sql) { cmd.CommandText = sql; return Convert.ToInt64(cmd.ExecuteScalar()); }
-        string Json(string filter) => $$"""
+        static string Json(string filter) => $$"""
             [{ "Schema": "public", "Name": "Io\"t",
                "Indexes": [ { "Name": "ix\"io", "IndexColumns": "\"La\"\"bel\"", "FilterExpression": "{{filter}}" },
                             { "Name": "ux\"io", "Unique": true, "IndexColumns": "\"I\"\"d\"" } ],

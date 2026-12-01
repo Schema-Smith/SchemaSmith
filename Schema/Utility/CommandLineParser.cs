@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using Schema.Configuration;
 using Schema.Domain;
 using Schema.Isolators;
@@ -14,7 +15,7 @@ public static class CommandLineParser
 {
     // Read on every step (DebugSql.Enabled), so the parse is kept per command line: the same string parses the same way,
     // and a test that swaps the command line gets a fresh parse. Callers get copies.
-    private static readonly object ParseLock = new();
+    private static readonly Lock ParseLock = new();
     private static string _parsedCommandLine;
     private static List<string> _parsedArguments;
     private static Dictionary<string, string> _parsedSwitches;

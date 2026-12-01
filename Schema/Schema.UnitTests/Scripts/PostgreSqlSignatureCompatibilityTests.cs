@@ -83,7 +83,7 @@ public class PostgreSqlSignatureCompatibilityTests
         if (olderNames.IsSubsetOf(newer.Select(p => p.Name)) && newer.Where(p => !olderNames.Contains(p.Name)).All(p => p.HasDefault))
             return "by name: every parameter it added has a default";
         // By count: the older accepts from its required count up to its length, the newer the same.
-        int Required(List<Parameter> s) => s.TakeWhile(p => !p.HasDefault).Count();
+        static int Required(List<Parameter> s) => s.TakeWhile(p => !p.HasDefault).Count();
         var low = System.Math.Max(Required(older), Required(newer));
         var high = System.Math.Min(older.Count, newer.Count);
         return low <= high && high > 0 ? $"by position: both accept {low} to {high} arguments" : null;

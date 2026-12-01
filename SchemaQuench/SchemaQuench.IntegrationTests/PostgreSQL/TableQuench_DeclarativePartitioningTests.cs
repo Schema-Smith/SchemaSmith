@@ -100,7 +100,7 @@ public class TableQuench_DeclarativePartitioningTests : BaseTableQuenchTests
         var t = "dp_ts_" + Guid.NewGuid().ToString("N")[..8];
         using var conn = Open();
         if (!EnsureTablespace(conn)) Assert.Ignore("the server cannot create a tablespace here");
-        string WithSpace(string json, string partition) =>
+        static string WithSpace(string json, string partition) =>
             json.Replace($"\"Name\": \"{partition}\",", $"\"Name\": \"{partition}\", \"Tablespace\": \"{Tablespace}\",");
         string SpaceOf(string rel) => Scalar(conn, $"SELECT COALESCE(ts.spcname, '(default)') FROM pg_class c LEFT JOIN pg_tablespace ts ON ts.oid = c.reltablespace WHERE c.oid = 'public.{rel}'::regclass");
         try

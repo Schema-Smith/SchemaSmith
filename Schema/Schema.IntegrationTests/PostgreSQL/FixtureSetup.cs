@@ -2,6 +2,7 @@
 
 using System.Data.Common;
 using System.Globalization;
+using System.Threading;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -23,7 +24,7 @@ public class FixtureSetup
     private static string _password = "";
     private static Dictionary<string, string> _connectionProperties = new();
     private static bool _initialized;
-    private static readonly object _lock = new();
+    private static readonly Lock _lock = new();
 
     public static string MainDb
     {

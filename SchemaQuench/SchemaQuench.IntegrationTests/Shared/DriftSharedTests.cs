@@ -764,7 +764,7 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
     public void AFullTextIndexGate_TakesACustomPropertyToken()
     {
         if (KindlesInATransaction) Assert.Ignore("A full-text index gate of this shape is MySQL and MariaDB.");
-        string Json(string keep) => """
+        static string Json(string keep) => """
             { "Name": "tok_ft", "Extensions": { "Keep": "KEEP" },
               "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "body", "DataType": "TEXT", "Nullable": true } ],
               "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "IndexColumns": "id" } ],
@@ -797,7 +797,7 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
     {
         if (Platform != Schema.Domain.Platform.SqlServer) Assert.Ignore("Edge constraints are SQL Server.");
         if (Convert.ToInt32(Scalar("SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))")) < 15) Assert.Ignore("Edge constraints are SQL Server 2019.");
-        string Json(string keep) => """
+        static string Json(string keep) => """
             { "Schema": "[dbo]", "Name": "[tok_edge]", "GraphType": "Edge", "Extensions": { "Keep": "KEEP" },
               "Columns": [ { "Name": "[Since]", "DataType": "DATE", "Nullable": true } ],
               "EdgeConstraints": [ { "Name": "[EC_tok]", "Clauses": [ { "FromTable": "[dbo].[tok_person]", "ToTable": "[dbo].[tok_city]" } ],

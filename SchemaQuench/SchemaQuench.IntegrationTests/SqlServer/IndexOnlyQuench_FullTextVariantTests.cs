@@ -296,7 +296,7 @@ SELECT COL_NAME(fc.[object_id], fc.type_column_id) FROM sys.fulltext_index_colum
         conn.Open();
         conn.ChangeDatabase(_mainDb);
         using var cmd = (DbCommand)conn.CreateCommand();
-        string Json(string columns) => $$"""
+        static string Json(string columns) => $$"""
             [{
                 "Schema": "[dbo]",
                 "Name": "[{{tableName}}]",

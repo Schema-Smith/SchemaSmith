@@ -96,7 +96,7 @@ public class SettingsCasterTests
     [Test]
     public void Merge_KeepsPoliciesVariantsAndUncapturedDeclarations_AndUpdatesValues()
     {
-        Setting S(string name, string value, bool fix, DriftLevel onDrift, string gate = null) =>
+        static Setting S(string name, string value, bool fix, DriftLevel onDrift, string gate = null) =>
             new() { Kind = "Configuration", Name = name, Value = value, Fix = fix, OnDrift = onDrift, ShouldApplyExpression = gate };
         var existing = new SettingsFile { Scope = SettingScope.Server, Settings =
         [

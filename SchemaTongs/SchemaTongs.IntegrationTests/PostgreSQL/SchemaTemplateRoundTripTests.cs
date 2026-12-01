@@ -356,8 +356,8 @@ CREATE PROCEDURE {from}.add_item(p_id int) LANGUAGE sql AS $p$ INSERT INTO {from
             ["ShouldCast:Views"] = "true", ["ShouldCast:Functions"] = "true", ["ShouldCast:Procedures"] = "true",
             ["ShouldCast:EnumTypes"] = "true"
         });
-        string Template(string path) => Path.Join(path, "Templates", TemplateName);
-        Dictionary<string, string> Extracted(string path) => Directory.GetFiles(Template(path), "*.*", SearchOption.AllDirectories)
+        static string Template(string path) => Path.Join(path, "Templates", TemplateName);
+        static Dictionary<string, string> Extracted(string path) => Directory.GetFiles(Template(path), "*.*", SearchOption.AllDirectories)
             .Where(f => !f.Contains(".json-schemas") && Path.GetFileName(f) != "Template.json")
             .ToDictionary(f => Path.GetRelativePath(Template(path), f), File.ReadAllText);
         void Cast(IConfigurationRoot config)

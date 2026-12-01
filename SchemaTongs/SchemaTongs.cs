@@ -2166,9 +2166,9 @@ SELECT k.[name], m.[name], v.encryption_algorithm_name, v.encrypted_value
         }
 
         _progressLog.Info("Casting Always Encrypted Keys");
-        string Quote(string name) => "[" + Identifier.EscapeDelimited(name, Platform.SqlServer) + "]";
-        string Hex(byte[] bytes) => "0x" + Convert.ToHexString(bytes);
-        string Exec(string sql) => $"EXEC(N'{EscapeSql(sql)}')";
+        static string Quote(string name) => "[" + Identifier.EscapeDelimited(name, Platform.SqlServer) + "]";
+        static string Hex(byte[] bytes) => "0x" + Convert.ToHexString(bytes);
+        static string Exec(string sql) => $"EXEC(N'{EscapeSql(sql)}')";
 
         var sb = new StringBuilder();
         sb.Append($"-- The Always Encrypted keys of {targetDb}, written by SchemaTongs on every extraction: change the source database,\r\n");
@@ -2271,8 +2271,8 @@ SELECT ps.[name], pf.[name], fg.[name]
                 schemes.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
 
         _progressLog.Info("Casting Partition Schemes");
-        string Quote(string name) => "[" + Identifier.EscapeDelimited(name, Platform.SqlServer) + "]";
-        string Exec(string sql) => $"EXEC(N'{EscapeSql(sql)}')";
+        static string Quote(string name) => "[" + Identifier.EscapeDelimited(name, Platform.SqlServer) + "]";
+        static string Exec(string sql) => $"EXEC(N'{EscapeSql(sql)}')";
 
         var sb = new StringBuilder();
         sb.Append($"-- The partition functions and schemes the tables of {targetDb} are stored on, written by SchemaTongs on every\r\n");
