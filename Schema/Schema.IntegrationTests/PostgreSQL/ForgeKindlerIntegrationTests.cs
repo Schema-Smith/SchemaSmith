@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
+using Schema.IntegrationTests.Shared;
 
 namespace Schema.IntegrationTests.PostgreSQL;
 
@@ -46,6 +47,7 @@ public class ForgeKindlerIntegrationTests
         var scratch = $"kindle_tx_{Guid.NewGuid():N}"[..24];
         using (var admin = _connection.CreateCommand())
         {
+            admin.CommandTimeout = DatabaseDdlTimeout.Seconds;
             admin.CommandText = $"CREATE DATABASE \"{scratch}\"";
             admin.ExecuteNonQuery();
         }
@@ -78,6 +80,7 @@ public class ForgeKindlerIntegrationTests
             using var admin = _connection.CreateCommand();
             admin.CommandText = $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{scratch}' AND pid <> pg_backend_pid()";
             admin.ExecuteNonQuery();
+            admin.CommandTimeout = DatabaseDdlTimeout.Seconds;
             admin.CommandText = $"DROP DATABASE IF EXISTS \"{scratch}\"";
             admin.ExecuteNonQuery();
         }

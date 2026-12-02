@@ -11,6 +11,7 @@ using Schema.Domain.PostgreSQL;
 using Schema.Utility;
 using Newtonsoft.Json;
 using Index = Schema.Domain.Index;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaTongs.IntegrationTests.PostgreSQL;
 
@@ -594,6 +595,7 @@ VALUES ('public', 'ProtectedExtractTable', NULL, 'TestProduct', '', TRUE);
         using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = @$"
 CREATE DATABASE ""{_integrationDb}"";
 ";
@@ -674,6 +676,7 @@ CREATE DOMAIN ""Test"".""Flag"" AS BOOLEAN NOT NULL;
     {
         cmd.CommandText = @$"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{dbName}' AND pid <> pg_backend_pid();";
         cmd.ExecuteNonQuery();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = @$"DROP DATABASE IF EXISTS ""{dbName}"";";
         cmd.ExecuteNonQuery();
     }

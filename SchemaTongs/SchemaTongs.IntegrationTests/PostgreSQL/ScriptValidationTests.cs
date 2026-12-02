@@ -10,6 +10,7 @@ using Schema.Isolators;
 using Schema.Utility;
 using log4net;
 using NSubstitute;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaTongs.IntegrationTests.PostgreSQL;
 
@@ -182,6 +183,7 @@ public class ScriptValidationTests
         using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = $@"CREATE DATABASE ""{_integrationDb}"";";
         cmd.ExecuteNonQuery();
 
@@ -227,6 +229,7 @@ DROP TABLE ""public"".""reftable"";
     {
         cmd.CommandText = $@"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{dbName}' AND pid <> pg_backend_pid();";
         cmd.ExecuteNonQuery();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = $@"DROP DATABASE IF EXISTS ""{dbName}"";";
         cmd.ExecuteNonQuery();
     }

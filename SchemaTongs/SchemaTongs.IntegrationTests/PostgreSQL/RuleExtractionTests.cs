@@ -11,6 +11,7 @@ using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaTongs.IntegrationTests.PostgreSQL;
 
@@ -41,6 +42,7 @@ public class RuleExtractionTests
         {
             conn.Open();
             using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
             cmd.CommandText = $"CREATE DATABASE \"{_sourceDb}\"";
             cmd.ExecuteNonQuery();
             conn.ChangeDatabase(_sourceDb);
@@ -78,6 +80,7 @@ public class RuleExtractionTests
             // WITH (FORCE) is PostgreSQL 13; ending the sessions first works on every supported version.
             cmd.CommandText = $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{_sourceDb}' AND pid <> pg_backend_pid()";
             cmd.ExecuteNonQuery();
+            cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
             cmd.CommandText = $"DROP DATABASE IF EXISTS \"{_sourceDb}\"";
             cmd.ExecuteNonQuery();
         }

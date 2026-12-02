@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using Microsoft.Extensions.Configuration;
 using NUnit.Framework;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 
@@ -180,7 +181,7 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
     {
         if (!KindlesInATransaction) Assert.Ignore("MySQL and MariaDB have no tier 1.");
         var fresh = $"drift_fresh_{Guid.NewGuid().ToString("N")[..8]}";
-        Exec(Platform == Schema.Domain.Platform.SqlServer ? $"CREATE DATABASE [{fresh}]" : $"CREATE DATABASE \"{fresh}\"");
+        Exec(Platform == Schema.Domain.Platform.SqlServer ? $"CREATE DATABASE [{fresh}]" : $"CREATE DATABASE \"{fresh}\"", DatabaseDdlTimeout.Seconds);
         try
         {
             var run = RunDrift(settings: new Dictionary<string, string> { ["Target:TemplateTargets:Main:Databases:0"] = fresh });
@@ -225,7 +226,7 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
         }
         Npgsql.NpgsqlConnection.ClearAllPools();
         Exec($"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{database}' AND pid <> pg_backend_pid()");
-        Exec($"DROP DATABASE IF EXISTS \"{database}\"");
+        Exec($"DROP DATABASE IF EXISTS \"{database}\"", DatabaseDdlTimeout.Seconds);
     }
 
     // The kindle runs (the stamp says the helpers are out of date) and is rolled back with everything else.

@@ -8,6 +8,7 @@ using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
 using SchemaQuench.IntegrationTests.Shared;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.PostgreSQL;
 
@@ -34,6 +35,7 @@ public class ParallelFanOutTests : ParallelFanOutSharedTests
     {
         cmd.CommandText = $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{db}' AND pid <> pg_backend_pid()";
         cmd.ExecuteNonQuery();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = $"DROP DATABASE IF EXISTS \"{db}\"";
         cmd.ExecuteNonQuery();
     }

@@ -9,6 +9,7 @@ using Schema.Domain;
 using Schema.Utility;
 
 using NUnit.Framework;
+using Schema.IntegrationTests.Shared;
 
 namespace DataTongs.IntegrationTests.PostgreSQL;
 
@@ -401,6 +402,7 @@ public class DataTongsEndToEndTests
         using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = @$"CREATE DATABASE ""{_integrationDb}"";";
         cmd.ExecuteNonQuery();
         conn.Close();
@@ -416,6 +418,7 @@ SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{_integr
 ";
         cmd.ExecuteNonQuery();
 
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = @$"DROP DATABASE IF EXISTS ""{_integrationDb}"";";
         cmd.ExecuteNonQuery();
         conn.Close();

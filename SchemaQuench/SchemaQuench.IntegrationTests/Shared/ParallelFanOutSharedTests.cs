@@ -9,6 +9,7 @@ using Microsoft.Extensions.Configuration;
 using NSubstitute;
 using NUnit.Framework;
 using Schema.Configuration;
+using Schema.IntegrationTests.Shared;
 using Schema.Isolators;
 using Schema.Utility;
 
@@ -75,6 +76,7 @@ public abstract class ParallelFanOutSharedTests
                 using (var conn = OpenServer())
                 using (var cmd = conn.CreateCommand())
                 {
+                    cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
                     foreach (var db in Databases)
                     {
                         cmd.CommandText = CreateDatabaseSql(db);

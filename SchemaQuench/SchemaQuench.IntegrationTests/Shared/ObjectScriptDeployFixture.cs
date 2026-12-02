@@ -72,9 +72,10 @@ public abstract class ObjectScriptDeployFixture
         if (Directory.Exists(PackageDir)) Directory.Delete(PackageDir, true);
     }
 
-    protected void Exec(string sql)
+    protected void Exec(string sql, int? commandTimeoutSeconds = null)
     {
         using var cmd = Connection.CreateCommand();
+        if (commandTimeoutSeconds.HasValue) cmd.CommandTimeout = commandTimeoutSeconds.Value;
         cmd.CommandText = sql;
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
