@@ -454,9 +454,9 @@
            -- code 'a') always renders the default action as '' -- normalize the alias here, on the declared
            -- side only, so a package can spell it either way without churning against every '' package already
            -- on disk. Upper-cased because the catalog side is, and the action is compared exactly: "cascade"
-           -- re-created the key on every deploy.
-           COALESCE(NULLIF(UPPER(BTRIM(celem ->> 'DeleteAction')), 'NO ACTION'), '') AS "DeleteAction",
-           COALESCE(NULLIF(UPPER(BTRIM(celem ->> 'UpdateAction')), 'NO ACTION'), '') AS "UpdateAction",
+           -- re-created the key on every deploy. COLLATE "C": a Turkish database upper-cases i to a dotted I.
+           COALESCE(NULLIF(UPPER(BTRIM(celem ->> 'DeleteAction') COLLATE "C"), 'NO ACTION'), '') AS "DeleteAction",
+           COALESCE(NULLIF(UPPER(BTRIM(celem ->> 'UpdateAction') COLLATE "C"), 'NO ACTION'), '') AS "UpdateAction",
            COALESCE((celem ->> 'Deferrable')::BOOLEAN, false) AS "Deferrable",
            COALESCE((celem ->> 'InitiallyDeferred')::BOOLEAN, false) AS "InitiallyDeferred",
            celem ->> 'MatchType' AS "MatchType",

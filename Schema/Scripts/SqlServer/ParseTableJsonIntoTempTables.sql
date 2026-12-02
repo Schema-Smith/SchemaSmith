@@ -602,8 +602,8 @@
         -- CDC change-table placement (#417): NULL means unmanaged; CdcPreflight applies the template default.
         [CdcFilegroup] = SchemaSmith.fn_SafeBracketWrap([CdcFilegroup]),
         [CdcIndexName] = SchemaSmith.fn_SafeBracketWrap(NULLIF(RTRIM([CdcIndexName]), '')),
-        [GraphType] = CASE UPPER(RTRIM(ISNULL([GraphType], 'None'))) WHEN 'NODE' THEN 'Node' WHEN 'EDGE' THEN 'Edge' WHEN 'NONE' THEN 'None' ELSE RTRIM(ISNULL([GraphType], 'None')) END,
-        [Ledger] = CASE UPPER(RTRIM(ISNULL([Ledger], 'Off'))) WHEN 'OFF' THEN 'Off' WHEN 'APPENDONLY' THEN 'AppendOnly' WHEN 'UPDATABLE' THEN 'Updatable' ELSE RTRIM(ISNULL([Ledger], 'Off')) END,
+        [GraphType] = CASE UPPER(RTRIM(ISNULL([GraphType], 'None')) COLLATE Latin1_General_BIN2) WHEN 'NODE' THEN 'Node' WHEN 'EDGE' THEN 'Edge' WHEN 'NONE' THEN 'None' ELSE RTRIM(ISNULL([GraphType], 'None')) END,
+        [Ledger] = CASE UPPER(RTRIM(ISNULL([Ledger], 'Off')) COLLATE Latin1_General_BIN2) WHEN 'OFF' THEN 'Off' WHEN 'APPENDONLY' THEN 'AppendOnly' WHEN 'UPDATABLE' THEN 'Updatable' ELSE RTRIM(ISNULL([Ledger], 'Off')) END,
         [MemoryOptimized] = ISNULL([MemoryOptimized], 0),
         [Durability] = UPPER(RTRIM(ISNULL(NULLIF([Durability], ''), 'SCHEMA_AND_DATA'))),
         [TrackColumnsUpdated] = ISNULL([TrackColumnsUpdated], 0),
@@ -703,7 +703,7 @@
         [FileStream] = ISNULL([FileStream], 0),
         [IsColumnSet] = ISNULL([IsColumnSet], 0),
         [BackfillExistingRows] = ISNULL([BackfillExistingRows], 0),
-        [EncryptionType] = ISNULL(UPPER([EncryptionType]), 'NONE'),
+        [EncryptionType] = ISNULL(UPPER([EncryptionType] COLLATE Latin1_General_BIN2), 'NONE'),
         [EncryptionKey] = RTRIM(ISNULL([EncryptionKey], '')),
         [EncryptionAlgorithm] = RTRIM(ISNULL([EncryptionAlgorithm], '')),
         -- Empty string, not NULL: the XML twin produces '' for these and the two paths are asserted
@@ -1015,7 +1015,7 @@
          -- INGEST ONLY -- NORMALIZE below owns the transforms.
          t.[Schema], t.[Name] AS [TableName], i.[IndexName], i.[IsPrimary],
          i.[Column], i.[PrimaryIndex],
-         UPPER(i.[SecondaryIndexType]), i.[XmlCompression], i.[ShouldApplyExpression], i.[VariantName], i.[Selective], i.[ForPath], i.[Description]
+         UPPER(i.[SecondaryIndexType] COLLATE Latin1_General_BIN2), i.[XmlCompression], i.[ShouldApplyExpression], i.[VariantName], i.[Selective], i.[ForPath], i.[Description]
     FROM #TableDefinitions t WITH (NOLOCK)
     CROSS APPLY OPENJSON(XmlIndexes) WITH (
       [IndexName] NVARCHAR(500) '$.Name',
@@ -1151,9 +1151,10 @@
          [RelatedColumns]    = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',')
                                   FROM SchemaSmith.fn_SplitList([RelatedColumns], ',')
                                  WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
-         -- Upper-cased: in a case-sensitive database "cascade" did not equal the catalog's CASCADE, and the key was re-created on every deploy.
-         [DeleteAction]      = UPPER(ISNULL(NULLIF(LTRIM(RTRIM([DeleteAction])), ''), 'NO ACTION')),
-         [UpdateAction]      = UPPER(ISNULL(NULLIF(LTRIM(RTRIM([UpdateAction])), ''), 'NO ACTION'));
+         -- Upper-cased: in a case-sensitive database "cascade" did not equal the catalog's CASCADE, and the key was re-created on
+         -- every deploy. Under a binary collation, as a Turkish database would upper-case i to a dotted I.
+         [DeleteAction]      = UPPER(ISNULL(NULLIF(LTRIM(RTRIM([DeleteAction])), ''), 'NO ACTION') COLLATE Latin1_General_BIN2),
+         [UpdateAction]      = UPPER(ISNULL(NULLIF(LTRIM(RTRIM([UpdateAction])), ''), 'NO ACTION') COLLATE Latin1_General_BIN2);
 
   IF EXISTS (SELECT 1 FROM #ForeignKeys WITH (NOLOCK)
                WHERE [RelatedTableSchema] IS NULL OR [RelatedTableSchema] IN ('[]', '[ ]', ''))
