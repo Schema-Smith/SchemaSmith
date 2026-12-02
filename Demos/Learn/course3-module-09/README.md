@@ -299,7 +299,9 @@ git checkout -- .
 ```
 
 `git checkout -- .` puts back `Template.json` and the editor schemas. Remove `~/schemasmith-2.8.0` when you're done
-with it.
+with it. With no `LogPath` set, each tool writes its log folders (`SchemaQuench.0001`, `SchemaTongs.0001` and on) into
+the folder it's installed in, so this lab leaves some there for both releases. Removing the 2.8.0 folder takes its
+logs with it; delete the ones beside your current release if you don't want them.
 
 ## The principle
 
