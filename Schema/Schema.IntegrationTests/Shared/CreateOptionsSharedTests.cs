@@ -2,10 +2,14 @@
 
 using System;
 using System.Data;
+using System.Text.RegularExpressions;
 using MySqlConnector;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using Schema.DataAccess;
 using Schema.Domain;
+using Schema.Domain.MySQL;
+using Schema.Utility;
 
 namespace Schema.IntegrationTests.Shared;
 
@@ -161,6 +165,33 @@ public abstract class CreateOptionsSharedTests
         {
             Assert.That(CreateOptions(), Does.Contain("zlib"), CreateOptions());
             Assert.That(ExtractedJson(), Does.Contain("Compression"), ExtractedJson());
+        });
+    }
+
+    // MySQL keeps the value as written, so a table made with COMPRESSION='LZ4' extracts as "LZ4"; the package's own
+    // --Validate rejected that until the schema read the value in any case, as the deploy always has.
+    [Test]
+    public void Compression_WrittenInCapitals_ExtractsToAValueTheSchemaAccepts_AndRedeploysAsNoChange()
+    {
+        if (IsMariaDb)
+            Assert.Ignore("MariaDB has no COMPRESSION table option at any version; it spells this PAGE_COMPRESSED.");
+        if (!ServerCanPunchHoles())
+            Assert.Ignore("This server cannot punch holes, so COMPRESSION degrades; the degrade tests cover it.");
+        Exec($"CREATE TABLE `{TestDb}`.`{TableName}` (id INT NOT NULL, CONSTRAINT `pk_{TableName}` PRIMARY KEY (id)) ENGINE=InnoDB COMPRESSION='LZ4'");
+
+        var extracted = JObject.Parse(ExtractedJson())["Compression"]?.ToString();
+        var pattern = SchemaGenerator.GenerateSchema(typeof(MySqlTable), t => t, Platform.MySQL)["properties"]?["Compression"]?["pattern"]?.ToString();
+        // Declared in the other case: the deploy compares in any case, so it must not rewrite the option, and records nothing.
+        Exec($"DELETE FROM SchemaSmith_ChangeAudit WHERE ObjectName LIKE '%{TableName}%'");
+        Deploy(", \"Compression\": \"lz4\"");
+        var modified = ScalarStr($"SELECT COUNT(*) FROM SchemaSmith_ChangeAudit WHERE ObjectName LIKE '%{TableName}%' AND ActionType = 'modified'");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(extracted, Is.EqualTo("LZ4"), "MySQL keeps the case the table was created with");
+            Assert.That(Regex.IsMatch(extracted ?? "", pattern!), Is.True, $"the extracted value must pass its own schema: {pattern}");
+            Assert.That(CreateOptions(), Does.Contain("\"LZ4\""), $"a declaration differing only in case must change nothing: {CreateOptions()}");
+            Assert.That(modified, Is.EqualTo("0"), "the redeploy in the other case must record no table modification");
         });
     }
 

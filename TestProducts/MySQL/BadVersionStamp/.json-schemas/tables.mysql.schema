@@ -426,7 +426,7 @@
     },
     "Compression": {
       "type": "string",
-      "pattern": "^(?:zlib|lz4|none)$",
+      "pattern": "^(?:[Zz][Ll][Ii][Bb]|[Ll][Zz]4|[Nn][Oo][Nn][Ee])$",
       "description": "MySQL only. InnoDB transparent page compression for the table's tablespace file. MariaDB spells this PAGE_COMPRESSED instead. MySQL only."
     },
     "KeyBlockSize": {

@@ -312,6 +312,27 @@ public class SchemaGeneratorTests
         Assert.That(fkItems?["properties"]?["DeleteAction"]?["pattern"]?.ToString(), Is.EqualTo("^(NO ACTION|RESTRICT|CASCADE|SET NULL|SET DEFAULT)?$"));
     }
 
+    // The deploy reads both in any case (MySQL compares UPPER of each side, MariaDB lowercases the declared type), and
+    // MySQL keeps COMPRESSION='LZ4' as written, so SchemaTongs extracts "LZ4" -- which --Validate then rejected.
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlTable), "Compression", "LZ4", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlTable), "Compression", "Zlib", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlTable), "Compression", "none", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlTable), "Compression", "lz5", false)]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlTable), "Compression", "xlz4", false)]
+    [TestCase(typeof(Schema.Domain.MySQL.MariaDbSequence), "DataType", "BIGINT", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MariaDbSequence), "DataType", "Int Unsigned", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MariaDbSequence), "DataType", "integer unsigned", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MariaDbSequence), "DataType", "tinyint", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MariaDbSequence), "DataType", "bigint signed", false)]
+    [TestCase(typeof(Schema.Domain.MySQL.MariaDbSequence), "DataType", "unsigned", false)]
+    public void AValueTheDeployReadsInAnyCase_PassesTheSchemaInAnyCase(Type type, string property, string value, bool accepted)
+    {
+        var pattern = SchemaGenerator.GenerateSchema(type)["properties"]?[property]?["pattern"]?.ToString();
+
+        Assert.That(pattern, Is.Not.Null, $"{type.Name}.{property} has no pattern");
+        Assert.That(Regex.IsMatch(value, pattern!), Is.EqualTo(accepted), $"'{value}' against {pattern}");
+    }
+
     [Test]
     public void ShouldMapStringEnumConverterToStringWithPattern()
     {

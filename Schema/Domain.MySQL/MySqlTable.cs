@@ -68,7 +68,7 @@ namespace Schema.Domain.MySQL
         // InnoDB transparent page compression. MariaDB has no COMPRESSION table option at all -- it spells
         // the same idea PAGE_COMPRESSED, on MariaDbTable -- so this is scoped to MySQL rather than left to
         // advertise a setting MariaDB would reject.
-        [SchemaProperty(Pattern = "zlib|lz4|none", Platforms = [Platform.MySQL],
+        [SchemaProperty(Pattern = "zlib|lz4|none", PatternIgnoreCase = true, Platforms = [Platform.MySQL],
             Description = "MySQL only. InnoDB transparent page compression for the table's tablespace file. MariaDB spells this PAGE_COMPRESSED instead.")]
         [JsonProperty(Order = 107, NullValueHandling = NullValueHandling.Ignore)]
         public string Compression { get; set; }

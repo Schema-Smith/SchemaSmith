@@ -19,7 +19,8 @@ namespace Schema.Domain.MySQL
         [JsonProperty(Order = 1)]
         public string Name { get; set; } = "";
 
-        [SchemaProperty(Pattern = "(tinyint|smallint|mediumint|int|integer|bigint)( unsigned)?",
+        [SchemaProperty(Pattern = "tinyint|smallint|mediumint|int|integer|bigint|tinyint unsigned|smallint unsigned|mediumint unsigned|int unsigned|integer unsigned|bigint unsigned",
+            PatternIgnoreCase = true,
             Description = "The sequence's integer type (MariaDB 11.5+): tinyint, smallint, mediumint, int or bigint, optionally unsigned. Defaults to bigint. Below 11.5 every sequence is a signed bigint and another type is a downgrade.")]
         [JsonProperty(Order = 2)]
         [DefaultValue("bigint")]
