@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
@@ -18,12 +19,15 @@ public class EnumeratedValueConvergenceTests : EnumeratedValueConvergenceSharedT
     protected override string MainConnectionString => FixtureSetup.GetMainDbConnectionString();
     protected override string ConfigPrefix => "MySQL";
 
-    protected static (string, string, string) Table(string name, string columns, string rest = "") => ("Tables", $"{name}.json", $$"""
+    private static (string, string, string) Table(string name, string columns, string rest = "", string indexes = "") => ("Tables", $"{name}.json", $$"""
         { "Name": "`{{name}}`", "Engine": "InnoDB", "Columns": [ { "Name": "`id`", "DataType": "INT", "Nullable": false }{{columns}} ],
-          "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "`id`" } ]{{rest}} }
+          "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "`id`" }{{indexes}} ]{{rest}} }
         """);
 
-    protected string Drop(params string[] tables) => "DROP TABLE IF EXISTS " + string.Join(", ", tables.Select(t => $"`{MainDb}`.`{t}`"));
+    private string Drop(params string[] tables) => "DROP TABLE IF EXISTS " + string.Join(", ", tables.Select(t => $"`{MainDb}`.`{t}`"));
+
+    // InnoDB table encryption needs a keyring; the test servers have none, so it is checked only where one is loaded.
+    private bool HasKeyring() => Convert.ToInt64(Scalar("SELECT COUNT(*) FROM information_schema.PLUGINS WHERE PLUGIN_NAME LIKE 'keyring%' AND PLUGIN_STATUS = 'ACTIVE'")) > 0;
 
     protected override IEnumerable<ConvergenceCase> Cases()
     {
@@ -32,5 +36,25 @@ public class EnumeratedValueConvergenceTests : EnumeratedValueConvergenceSharedT
              Table("cc_fk_child", """, { "Name": "`parent_id`", "DataType": "INT", "Nullable": true }""",
                  """, "ForeignKeys": [ { "Name": "cc_fk_child_parent", "Columns": "`parent_id`", "RelatedTable": "`cc_fk_parent`", "RelatedColumns": "`id`", "DeleteAction": "cascade", "UpdateAction": "no action" } ]""")],
             [Drop("cc_fk_child", "cc_fk_parent")]);
+        yield return new("Column Generated 'virtual', Index IndexType 'btree', Table RowFormat 'dynamic'",
+            [Table("cc_tbl", """, { "Name": "`twice`", "DataType": "INT", "Nullable": true, "Generated": "virtual", "GenerationExpression": "`id` * 2" }""",
+                """, "RowFormat": "dynamic" """, """, { "Name": "ix_cc_tbl_twice", "IndexColumns": "`twice`", "IndexType": "btree" }""")],
+            [Drop("cc_tbl")]);
+        yield return new("Partitioning Method 'range', Subpartitioning Method 'hash'",
+            [("Tables", "cc_part.json", """
+                { "Name": "`cc_part`", "Engine": "InnoDB",
+                  "Columns": [ { "Name": "`id`", "DataType": "INT", "Nullable": false }, { "Name": "`yr`", "DataType": "INT", "Nullable": false } ],
+                  "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "`id`,`yr`" } ],
+                  "Partitioning": { "Method": "range", "Expression": "yr", "Subpartitioning": { "Method": "hash", "Expression": "id", "Count": 2 },
+                                    "Partitions": [ { "Name": "p0", "Values": "2000" }, { "Name": "pmax", "Values": "MAXVALUE" } ] } }
+                """)],
+            [Drop("cc_part")]);
+        yield return new("Event ScheduleType 'every', Status 'disable'",
+            [("Events", "cc_evt.json", """{ "Name": "cc_evt", "ScheduleType": "every", "Interval": "1 DAY", "Starts": "2030-01-01 00:00:00", "Status": "disable", "Definition": "SET @cc_evt = 1" }""")],
+            [$"DROP EVENT IF EXISTS `{MainDb}`.`cc_evt`"]);
+        yield return new("Table Encryption 'y'",
+            [Table("cc_enc", "", """, "Encryption": "y" """)],
+            [Drop("cc_enc")],
+            SkipReason: () => HasKeyring() ? null : "no keyring is loaded, so InnoDB cannot encrypt a table");
     }
 }

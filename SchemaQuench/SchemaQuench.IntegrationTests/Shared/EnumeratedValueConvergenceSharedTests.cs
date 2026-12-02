@@ -21,7 +21,11 @@ public abstract class EnumeratedValueConvergenceSharedTests : ObjectScriptDeploy
     /// <param name="Files">The files to deploy (folder, file name, JSON), declaring the value in a case the catalog does not report.</param>
     /// <param name="Drops">Run after the case, whatever happened, to leave the database as it was.</param>
     /// <param name="SkipReason">Why this server cannot hold the value (its version or edition), or null.</param>
-    protected sealed record ConvergenceCase(string Name, (string Folder, string File, string Json)[] Files, string[] Drops, Func<string> SkipReason = null);
+    /// <param name="Setup">Run before the first deploy: objects the declaration refers to but does not own.</param>
+    /// <param name="Holds">A query that counts what the catalog must hold once the value took effect; zero fails the case, so a
+    /// value the deploy silently dropped cannot pass as converged.</param>
+    protected sealed record ConvergenceCase(string Name, (string Folder, string File, string Json)[] Files, string[] Drops, Func<string> SkipReason = null,
+        string[] Setup = null, string Holds = null);
 
     protected abstract IEnumerable<ConvergenceCase> Cases();
 
@@ -40,11 +44,16 @@ public abstract class EnumeratedValueConvergenceSharedTests : ObjectScriptDeploy
             }
             try
             {
+                foreach (var sql in c.Setup ?? []) Exec(sql);
                 WritePackage("", c.Files.Select(f => f.Folder).Distinct().ToArray());
                 foreach (var (folder, file, json) in c.Files) WriteFile(folder, file, json);
-                Deploy();
+                var first = Deploy();
+                // The audit is the signal: a first deploy that recorded nothing means it was not read, and then an empty
+                // second audit would prove nothing.
+                if (first.Audit.Count == 0) failures.Add($"{c.Name}: the first deploy audited nothing");
                 var second = Deploy();
                 if (second.Audit.Count > 0) failures.Add($"{c.Name}: the second deploy changed {second.DescribeAudit()}");
+                if (c.Holds != null && Convert.ToInt64(Scalar(c.Holds)) == 0) failures.Add($"{c.Name}: the catalog does not hold the declared value ({c.Holds})");
                 walked.Add(c.Name);
             }
             // A failed deploy asserts inside the fixture; a refused statement surfaces from the driver. Either names this case.
