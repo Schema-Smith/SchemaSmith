@@ -44,7 +44,7 @@ public static class LogScrubber
             + @"|\{(?:[^}]|\}\})*\}?"
             + @"|\w+\([ \t]*N?'(?:[^']|'')*'?[ \t]*\)?"
             + @"|(?(prefixed)(?:[^\s;""'\\]|\\(?![""']))*|[^;\r\n]*))",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     // A credential in a URL's userinfo component -- scheme://user:password@host. Not covered by the
     // keyword pattern above, so "?password=x" in a value masked while "user:pass@host" earlier in the
     // SAME value did not. Written against the general URL shape rather than one connection-string
@@ -62,7 +62,7 @@ public static class LogScrubber
     //     from every position, a long word with no "://" cost quadratic time: a 5 MB line never finished.
     private static readonly Regex UrlUserInfoSecret =
         new(@"(?<prefix>(?<![a-z0-9+.\-])(?>[a-z][a-z0-9+.\-]*)://[^\s:/?#@]+:)[^\s@/?#]*(?=@)",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
 
     public static bool ShouldScrubName(string name, LogHygieneOptions options)
