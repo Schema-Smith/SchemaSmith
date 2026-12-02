@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Data;
 using System.Security.Cryptography;
@@ -43,15 +44,15 @@ public static class DeployLock
                 // An application lock is scoped to the current database by the engine. Session-owned, no wait.
                 command.CommandText = $"DECLARE @r INT; EXEC @r = sp_getapplock @Resource = N'{LockName(key)}', @LockMode = 'Exclusive', " +
                                       "@LockOwner = 'Session', @LockTimeout = 0; SELECT @r;";
-                return Convert.ToInt32(command.ExecuteScalar()) >= 0;
+                return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) >= 0;
             case Platform.PostgreSQL:
                 command.CommandText = $"SELECT pg_try_advisory_lock(hashtext(current_database() || ':{LockName(key)}'))";
-                return Convert.ToBoolean(command.ExecuteScalar());
+                return Convert.ToBoolean(command.ExecuteScalar(), CultureInfo.InvariantCulture);
             default:
                 // A named lock is server-wide on MySQL and MariaDB, and its name is limited to 64 characters, so the database is
                 // folded into a hash. SHA2, because MySQL 9.6 removed MD5.
                 command.CommandText = $"SELECT GET_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32)), 0)";
-                return Convert.ToInt64(command.ExecuteScalar() ?? 0L) == 1;
+                return Convert.ToInt64(command.ExecuteScalar() ?? 0L, CultureInfo.InvariantCulture) == 1;
         }
     }
 

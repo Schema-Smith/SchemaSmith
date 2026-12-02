@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using Schema.Domain;
@@ -45,7 +46,7 @@ namespace Schema.Utility
             Platform.PostgreSQL => "12",
             Platform.MySQL => "5.7.16 / 8.0.11",
             Platform.MariaDb => "10.2.13",
-            _ => HardFloorComparable(platform).ToString()
+            _ => HardFloorComparable(platform).ToString(CultureInfo.InvariantCulture)
         };
 
         // MySQL's floor is a patch on two lines: each line's oldest GA that can still be run. 5.7.16 is the oldest 5.7
@@ -109,7 +110,7 @@ namespace Schema.Utility
         /// other engines report a readable version already.
         /// </summary>
         public static string DisplayVersion(TargetVersionInfo info) =>
-            info.Platform.GetBasePlatform() == Platform.PostgreSQL ? info.ServerComparable.ToString() : info.RawVersion;
+            info.Platform.GetBasePlatform() == Platform.PostgreSQL ? info.ServerComparable.ToString(CultureInfo.InvariantCulture) : info.RawVersion;
 
         /// <summary>Normalizes a user-declared version (MinimumVersion or a feature threshold) to the comparable.</summary>
         public static int? ParseDeclaredVersion(string version, Platform platform)

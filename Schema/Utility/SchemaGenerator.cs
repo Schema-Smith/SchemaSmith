@@ -339,7 +339,7 @@ public static class SchemaGenerator
         return type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.GetCustomAttribute<JsonIgnoreAttribute>() == null)
             .OrderBy(p => p.GetCustomAttribute<JsonPropertyAttribute>()?.Order ?? int.MaxValue)
-            .ThenBy(p => p.Name);
+            .ThenBy(p => p.Name, StringComparer.InvariantCulture);
     }
 
     private static string GetPropertyName(PropertyInfo prop)

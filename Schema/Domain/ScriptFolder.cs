@@ -42,7 +42,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(sqlFilePath)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(sqlFilePath, "*.sql", SearchOption.AllDirectories)
-                .OrderBy(x => x)
+                .OrderBy(x => x, StringComparer.InvariantCulture)
                 .ToList();
 
             // Parallel file load — mostly I/O bound (file reads + token resolution)

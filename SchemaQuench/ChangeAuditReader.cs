@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -68,7 +69,7 @@ public static class ChangeAuditReader
                     rows.Add(new ChangeAuditRow(reader.GetString(0), reader.GetString(1), reader.GetString(2),
                         reader.IsDBNull(3) ? null : reader.GetString(3),
                         Detail: reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : null,
-                        EstimatedRows: reader.FieldCount > 5 && !reader.IsDBNull(5) ? System.Convert.ToInt64(reader.GetValue(5)) : null));
+                        EstimatedRows: reader.FieldCount > 5 && !reader.IsDBNull(5) ? System.Convert.ToInt64(reader.GetValue(5), CultureInfo.InvariantCulture) : null));
             }
 
             if (deleteSql != null)

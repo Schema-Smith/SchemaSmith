@@ -3,15 +3,26 @@
 using System;
 using System.IO;
 using System.Linq;
+using NUnit.Framework;
 using System.Reflection;
 using Schema.Domain;
 using Schema.Utility;
 
 namespace Schema.UnitTests.Utility;
 
-[TestFixture]
-public class ResourceLoaderTests
+// Once on the machine's culture and once under Turkish, where i and I are different letters (HostCulture).
+[TestFixture("")]
+[TestFixture("tr-TR")]
+public class ResourceLoaderTests(string culture)
 {
+    private System.Globalization.CultureInfo _savedCulture;
+
+    [SetUp]
+    public void UseTheCulture() => _savedCulture = HostCulture.Use(culture);
+
+    [TearDown]
+    public void RestoreTheCulture() => System.Globalization.CultureInfo.CurrentCulture = _savedCulture;
+
     [Test]
     public void Load_WithPlatform_SqlServer_ReturnsScriptContent()
     {
@@ -197,7 +208,7 @@ public class ResourceLoaderTests
             if (platform == Platform.Unknown) continue;
             var platformFolder = platform.GetBasePlatform().ToString();
             var hasScripts = resourceNames.Any(r =>
-                r.ToUpper().Contains($".SCRIPTS.{platformFolder.ToUpper()}."));
+                r.ToUpperInvariant().Contains($".SCRIPTS.{platformFolder.ToUpperInvariant()}."));
 
             Assert.That(hasScripts, Is.True,
                 $"Platform {platform} should have at least one embedded SQL script");

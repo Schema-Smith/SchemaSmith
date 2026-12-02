@@ -91,6 +91,13 @@ A few classes of defect only appear under conditions the standard legs never cre
 - **Case-folded names.** Every other leg runs with `lower_case_table_names=0`. The `lower_case_table_names=1` legs
   (`scripts/run-lctn1-legs.sh`, and their two CI legs) run a server that stores database and table names in lowercase,
   where a name compared by its declared spelling stops matching.
+- **Turkish casing.** In Turkish, i and I are different letters, so a value upper-cased by the database's collation or
+  the host's culture stops matching. Every engine runs the enumerated-value convergence tests a second time in a
+  Turkish database: SQL Server `Turkish_100_CS_AS`, PostgreSQL ICU `tr-TR` (15 and later), MySQL and MariaDB
+  `utf8mb4_turkish_ci`. PostgreSQL's operating-system locale `tr_TR.UTF-8`, which the stock images lack, runs on the
+  disposable server, which generates it. The validation and script-loading unit tests run again under the Turkish
+  culture; the build rejects a culture-dependent string call in product code, and a unit test rejects a case-insensitive
+  regular expression that is not culture-invariant.
 - **Disposable servers.** Tests that change a server, such as server settings (including settings that wait for a
   restart) or server-level objects, would outlive themselves on a shared server. They skip themselves everywhere except
   `scripts/run-server-settings-legs.sh`, which gives each engine its own throwaway, memory-capped container, at the

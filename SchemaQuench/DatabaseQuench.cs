@@ -1326,7 +1326,7 @@ public partial class DatabaseQuench
         param.Value = _schemaName;
         param.DbType = DbType.String;
         command.Parameters.Add(param);
-        var result = Convert.ToInt32(command.ExecuteScalar());
+        var result = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
         command.Parameters.Clear();
         return result > 0;
     }
@@ -1619,7 +1619,7 @@ DECLARE @TableDefinitions XML = '{EscapeSqlLiteral(IterationTableXml)}',
                 // tens of megabytes of JSON for PostgreSQL to parse as SQL on every work unit. The temp
                 // tables it builds are session-scoped either way, so every later step still reads them.
                 PrepareParameterizedTableJson(tableCommand,
-                    $@"CALL ""SchemaSmith"".""ParseTableJson""(@tableJson, {_template.UpdateFillFactor.ToString().ToLower()});",
+                    $@"CALL ""SchemaSmith"".""ParseTableJson""(@tableJson, {_template.UpdateFillFactor.ToString().ToLowerInvariant()});",
                     IterationTableSchema, "Parse Table Json");
 
                 // Ownership first, so a refusal leaves another product's table as it was. #508: adoption before any table
@@ -1917,7 +1917,7 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
             case Platform.PostgreSQL:
                 tableCommand.CommandText = _template.IndexOnlyTableQuenches
                     ? $@"
-CALL ""SchemaSmith"".""IndexOnlyQuench""(p_ProductName := '{EscapeSqlLiteral(_product.Name)}', p_TableDefinitions := '{EscapeSqlLiteral(IterationTableSchema)}', p_DropUnknownIndexes := {SqlFlag(_dropUnknownIndexes)}, p_DropIndexesRemovedFromProduct := {SqlFlag(_dropRemovedIndexes)}, p_WhatIf := {SqlFlag(_whatIfOnly)}, p_UpdateFillFactor := {_template.UpdateFillFactor.ToString().ToLower()}, p_CaptureWouldDrop := {SqlFlag(CaptureWouldDrop)}, p_OnlineApply := '{OnlineApply}');
+CALL ""SchemaSmith"".""IndexOnlyQuench""(p_ProductName := '{EscapeSqlLiteral(_product.Name)}', p_TableDefinitions := '{EscapeSqlLiteral(IterationTableSchema)}', p_DropUnknownIndexes := {SqlFlag(_dropUnknownIndexes)}, p_DropIndexesRemovedFromProduct := {SqlFlag(_dropRemovedIndexes)}, p_WhatIf := {SqlFlag(_whatIfOnly)}, p_UpdateFillFactor := {_template.UpdateFillFactor.ToString().ToLowerInvariant()}, p_CaptureWouldDrop := {SqlFlag(CaptureWouldDrop)}, p_OnlineApply := '{OnlineApply}');
 CALL ""SchemaSmith"".""ReplicaIdentityQuench""(p_WhatIf := {SqlFlag(_whatIfOnly)});
 CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral(_product.Name)}', p_WhatIf := {SqlFlag(_whatIfOnly)}, p_TemplateName := '{EscapeSqlLiteral(_template.Name)}', p_SchemaName := '{EscapeSqlLiteral(_schemaName)}');
 "
@@ -2091,7 +2091,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
     {
         SafeProgressLog("  Quenching materialized views");
 
-        var updateFillFactor = _template.UpdateFillFactor.ToString().ToLower();
+        var updateFillFactor = _template.UpdateFillFactor.ToString().ToLowerInvariant();
         tableCommand.CommandText = $@"CALL ""SchemaSmith"".""MaterializedViewQuench""('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(IterationMaterializedViewSchema)}', {SqlFlag(_whatIfOnly)}, {updateFillFactor}, '{EscapeSqlLiteral(_template.Name)}', '{EscapeSqlLiteral(_schemaName)}');";
 
         lock (MaterializedViewPhaseLock())
@@ -2268,7 +2268,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         // Route through the iteration-aware schema string so {{SchemaName}} substitution
         // (schema templates) is already applied; for regular templates it's the full set verbatim.
         var viewSchema = _ingestEncoding == IngestEncoding.Xml ? IterationIndexedViewXml : IterationIndexedViewSchema;
-        var updateFillFactor = _template.UpdateFillFactor.ToString().ToLower();
+        var updateFillFactor = _template.UpdateFillFactor.ToString().ToLowerInvariant();
         // B5 fix: thread @TemplateName + @SchemaName so the existing-views lookup in the proc
         // is scoped to the iteration's schema. Regular templates pass @SchemaName = '' and the
         // proc falls through to today's all-schemas behavior.
@@ -2591,7 +2591,7 @@ SET NOCOUNT ON
             {
                 using var sessionCmd = Timeouts.NewCommand(connection);
                 sessionCmd.CommandText = "SELECT CONNECTION_ID()";
-                var sessionId = Convert.ToInt64(sessionCmd.ExecuteScalar());
+                var sessionId = Convert.ToInt64(sessionCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
                 _statusMonitor = new StatusMessageMonitor(connectionString, sessionId, msg => LogServerMessage($"    {msg}"),
                     sessionConnection: connection, warn: msg => _progressLog.Warn(msg),
                     table: _driftHelperDatabase == null ? "SchemaSmith_StatusMessages" : DriftHelperDatabase.Qualify("SchemaSmith_StatusMessages", _driftHelperDatabase),
@@ -3006,7 +3006,7 @@ SET NOCOUNT ON
     {
         var failure = script.Error ?? recreated.Select(r => r.Error).FirstOrDefault(e => e != null);
         destCmd.CommandText = "SELECT @@TRANCOUNT";
-        var open = Convert.ToInt32(destCmd.ExecuteScalar()) > 0;
+        var open = Convert.ToInt32(destCmd.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
         if (failure == null && open)
         {
             destCmd.CommandText = "COMMIT TRANSACTION";
@@ -3126,7 +3126,7 @@ SET NOCOUNT ON
             command.CommandText = sqlServer
                 ? $"SELECT CASE WHEN OBJECT_ID(N'{EscapeSqlLiteral(objectName)}') IS NULL THEN 0 ELSE 1 END"
                 : $"SELECT CASE WHEN to_regclass('{EscapeSqlLiteral(objectName)}') IS NOT NULL OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '{EscapeSqlLiteral(item.Schema)}' AND p.proname = '{EscapeSqlLiteral(item.Name)}') THEN 1 ELSE 0 END";
-            if (Convert.ToInt32(command.ExecuteScalar()) == 0)
+            if (Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
             {
                 _progressLog.Warn($"{objectName} was dropped for a column change and this run did not re-create it, so its grants were not put back.");
                 continue;
@@ -3212,7 +3212,7 @@ SET NOCOUNT ON
     }
 
     private static bool Mentions(string text, string name) =>
-        Regex.IsMatch(text, $@"(?<![\w$#@]){Regex.Escape(name)}(?![\w$#@])", RegexOptions.IgnoreCase);
+        Regex.IsMatch(text, $@"(?<![\w$#@]){Regex.Escape(name)}(?![\w$#@])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Regex AuditNamePart = new(@"\[([^\]]+)\]|""([^""]+)""|`([^`]+)`|([^.\s\[\]""`]+)", RegexOptions.Compiled);
 
@@ -3507,7 +3507,7 @@ SET NOCOUNT ON
     private sealed record ScriptStampProbe(string PathHash, string ScriptPath, string TextHash, ModuleScriptIdentity Identity, bool Unchanged,
         bool Stamped = true, string Reason = null);
 
-    private static readonly Regex AlwaysRunSentinel = new(@"--\s*SchemaSmith:\s*AlwaysRun\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex AlwaysRunSentinel = new(@"--\s*SchemaSmith:\s*AlwaysRun\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // A script no deploy can stamp, because it runs every time or creates no single module the stamp can name.
     private bool NeverStamped(SqlScript script, DatabaseScriptSlot slot) =>
@@ -3732,7 +3732,7 @@ SET NOCOUNT ON
         {
             destCmd.CommandText = "SELECT ISNULL(HAS_PERMS_BY_NAME(N'SchemaSmith.CompletedMigrationScripts', N'OBJECT', N'SELECT'), 0) "
                                   + "& ISNULL(HAS_PERMS_BY_NAME(N'SchemaSmith.CompletedMigrationScripts', N'OBJECT', N'INSERT'), 0)";
-            if (Convert.ToInt32(destCmd.ExecuteScalar()) == 0)
+            if (Convert.ToInt32(destCmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
                 throw new RunFailedException($"Cannot read or record which {slot} scripts have already run: the deploy login has no SELECT and INSERT on "
                                              + $"{TrackingTableName()}. Nothing in the slot was run, because a run-once script would run again. "
                                              + $"Grant the deploy login SELECT, INSERT and DELETE on {TrackingTableName()}.");
@@ -4096,7 +4096,7 @@ SET NOCOUNT ON
     // Read once per deploy, on the first server message, not once per message.
     private bool? _verboseLogging;
     private bool VerboseLogging => _verboseLogging ??=
-        FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.VerboseLogging]?.ToLower() == "true";
+        FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.VerboseLogging]?.ToLowerInvariant() == "true";
 
     // SchemaSmith's own routines report progress through RAISE NOTICE, so those always log, as SQL Server's state-100
     // messages do. Most are raised from a block the routine builds and EXECUTEs, and the context names the innermost

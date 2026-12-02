@@ -26,6 +26,7 @@
 // line numbers where unqualified table-like references were detected; the caller
 // aggregates these into the per-file warning emission.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -131,7 +132,7 @@ public static class SqlBodyRewriter
             : $@"\b{string.Concat(sourceSchema.Select(c => c is >= 'a' and <= 'z' ? $"[{c}{char.ToUpperInvariant(c)}]" : Regex.Escape(c.ToString())))}\b";
         var sourceQualified = new Regex(
             $@"(?<![\w.])(?:\[{escaped}\]|""{escaped}""|{before}{bare})\s*\.\s*(?=[\w""\[])",
-            ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);
+            ignoreCase ? RegexOptions.IgnoreCase | RegexOptions.CultureInvariant : RegexOptions.None);
         masked = sourceQualified.Replace(masked, $"{replacement}.");
 
         // Step 3: walk the masked body line-by-line for unqualified table-like references.
@@ -156,7 +157,7 @@ public static class SqlBodyRewriter
         var placeholder = new Regex($"{MaskStart}(\\d+){MaskEnd}", RegexOptions.Compiled);
         return placeholder.Replace(masked, m =>
         {
-            var idx = int.Parse(m.Groups[1].Value);
+            var idx = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
             return idx < literals.Count ? literals[idx] : m.Value;
         });
     }
@@ -167,7 +168,7 @@ public static class SqlBodyRewriter
     // (or bracketed/double-quoted identifier) that is NOT already qualified by a `.`.
     private static readonly Regex TablePositionRefPattern = new(
         @"\b(?<kw>FROM|JOIN|INTO|UPDATE)\b\s+(?<ref>(\[[^\]]+\]|""[^""]+""|\w+)(?:\s*\.\s*(\[[^\]]+\]|""[^""]+""|\w+))?)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static List<int> DetectUnqualifiedReferenceLines(string body)
     {

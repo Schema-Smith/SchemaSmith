@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -313,7 +314,7 @@ public class DataDeliveryProcessor : IDataDelivery
             try
             {
                 var tableKey = DataDeliveryHelper.GetTableKey(table, platform);
-                var variantLabel = !string.IsNullOrWhiteSpace(delivery.VariantName) ? delivery.VariantName : index.ToString();
+                var variantLabel = !string.IsNullOrWhiteSpace(delivery.VariantName) ? delivery.VariantName : index.ToString(CultureInfo.InvariantCulture);
                 var artifactKey = $"{tableKey}#{variantLabel}";
                 log($"    Delivering {tableKey}{VariantSuffix(delivery)} (pass 2 - updating deferred FK columns)");
 
@@ -397,7 +398,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
         foreach (var (index, delivery) in appliedDeliveries)
         {
-            var variantLabel = !string.IsNullOrWhiteSpace(delivery.VariantName) ? delivery.VariantName : index.ToString();
+            var variantLabel = !string.IsNullOrWhiteSpace(delivery.VariantName) ? delivery.VariantName : index.ToString(CultureInfo.InvariantCulture);
             var artifactKey = $"{tableKey}#{variantLabel}";
             var deliveryKey = $"{tableKey}#{index}";
 

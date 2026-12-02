@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -29,7 +30,7 @@ public static class FileNameEncoder
                 sb.Append("%25");
             // Control characters are refused in Windows file names, and break Git checkouts there.
             else if (c < ' ' || Array.IndexOf(IllegalChars, c) >= 0)
-                sb.Append($"%{(byte)c:X2}");
+                sb.Append(CultureInfo.InvariantCulture, $"%{(byte)c:X2}");
             else
                 sb.Append(c);
         }

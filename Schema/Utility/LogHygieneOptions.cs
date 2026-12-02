@@ -25,7 +25,7 @@ public sealed class LogHygieneOptions
     public static LogHygieneOptions FromConfiguration(IConfiguration config)
     {
         var section = config.GetSection(SettingsKeys.LogHygiene);
-        var options = new LogHygieneOptions { LogTokens = section["LogTokens"]?.ToLower() != "false" };
+        var options = new LogHygieneOptions { LogTokens = section["LogTokens"]?.ToLowerInvariant() != "false" };
         foreach (var t in ReadArray(section, "ScrubTokens")) options.ScrubTokens.Add(t);
         options.ScrubPatterns.AddRange(ReadArray(section, "ScrubPatterns"));
         foreach (var t in ReadArray(section, "AllowTokens")) options.AllowTokens.Add(t);

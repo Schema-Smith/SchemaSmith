@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Data;
 
@@ -34,6 +35,6 @@ public static class GateEvaluator
     {
         null or DBNull => false,
         bool b => b,
-        _ => Convert.ToInt64(result) != 0
+        _ => Convert.ToInt64(result, CultureInfo.InvariantCulture) != 0
     };
 }

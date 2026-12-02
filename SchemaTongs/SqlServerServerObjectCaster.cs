@@ -126,17 +126,17 @@ public static class SqlServerServerObjectCaster
             }
             var definition = t["definition"].Trim();
             // Matched outside comments and strings: a commented-out CREATE TRIGGER above the real one must not be the one rewritten.
-            var header = Regex.Match(SqlTextMask.Blank(definition), @"(?<!\w)CREATE\s+TRIGGER\b", RegexOptions.IgnoreCase);
+            var header = Regex.Match(SqlTextMask.Blank(definition), @"(?<!\w)CREATE\s+TRIGGER\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (!header.Success) continue;
             var altered = definition[..header.Index] + "ALTER TRIGGER" + definition[(header.Index + header.Length)..];
-            var logon = Regex.IsMatch(definition, @"\b(FOR|AFTER)\s+LOGON\b", RegexOptions.IgnoreCase);
+            var logon = Regex.IsMatch(definition, @"\b(FOR|AFTER)\s+LOGON\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             var stub = $"CREATE TRIGGER {Q(name)} ON ALL SERVER {(logon ? "FOR LOGON" : "FOR DDL_SERVER_LEVEL_EVENTS")} AS RETURN";
             var sql = new StringBuilder()
-                .Append($"SET ANSI_NULLS {(t["ansi_nulls"] == "1" ? "ON" : "OFF")}\r\nSET QUOTED_IDENTIFIER {(t["quoted_identifier"] == "1" ? "ON" : "OFF")}\r\nGO\r\n\r\n")
+                .Append(CultureInfo.InvariantCulture, $"SET ANSI_NULLS {(t["ansi_nulls"] == "1" ? "ON" : "OFF")}\r\nSET QUOTED_IDENTIFIER {(t["quoted_identifier"] == "1" ? "ON" : "OFF")}\r\nGO\r\n\r\n")
                 // A stub, then ALTER, so the script runs on every version and a re-run changes only the body.
-                .Append($"IF NOT EXISTS (SELECT 1 FROM sys.server_triggers WHERE name = {N(name)}) EXEC({N(stub)})\r\nGO\r\n\r\n")
+                .Append(CultureInfo.InvariantCulture, $"IF NOT EXISTS (SELECT 1 FROM sys.server_triggers WHERE name = {N(name)}) EXEC({N(stub)})\r\nGO\r\n\r\n")
                 .Append(altered.Replace("\r\n", "\n").Replace("\n", "\r\n")).Append("\r\nGO\r\n\r\n")
-                .Append($"{(t["is_disabled"] == "1" ? "DISABLE" : "ENABLE")} TRIGGER {Q(name)} ON ALL SERVER\r\nGO\r\n");
+                .Append(CultureInfo.InvariantCulture, $"{(t["is_disabled"] == "1" ? "DISABLE" : "ENABLE")} TRIGGER {Q(name)} ON ALL SERVER\r\nGO\r\n");
             yield return new ServerObjectScript("ServerTriggers", FileNameFor(name), sql.ToString());
         }
     }

@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Text.RegularExpressions;
 using Schema.Domain.MySQL;
@@ -31,7 +32,7 @@ public static class MariaDbSystemTimeOptions
         {
             Interval = interval.Success ? interval.Groups["value"].Value.Trim() : null,
             StartsAt = starts.Success ? starts.Groups["value"].Value : null,
-            Limit = limit.Success ? long.Parse(limit.Groups["value"].Value) : null,
+            Limit = limit.Success ? long.Parse(limit.Groups["value"].Value, CultureInfo.InvariantCulture) : null,
             Auto = Auto.IsMatch(options) ? true : null
         };
         return result.Interval == null && result.Limit == null && result.Auto == null ? null : result;

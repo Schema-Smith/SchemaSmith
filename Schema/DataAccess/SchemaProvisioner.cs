@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Data;
 using Npgsql;
@@ -162,7 +163,7 @@ public class SchemaProvisioner
                     adminCommand.Parameters.Clear();
                     adminCommand.CommandText =
                         $"SELECT COUNT(*) FROM pg_database WHERE datname = '{literal}'";
-                    var existsCount = Convert.ToInt64(adminCommand.ExecuteScalar());
+                    var existsCount = Convert.ToInt64(adminCommand.ExecuteScalar(), CultureInfo.InvariantCulture);
                     if (existsCount > 0) return;
 
                     log($"  Creating database \"{databaseName}\" (CreateIfMissing: true)");

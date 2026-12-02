@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Data;
 using Schema.Domain;
@@ -37,7 +38,7 @@ namespace Schema.Utility
         {
             command.CommandText = GetReadOnlyQuery(platform);
             var raw = command.ExecuteScalar();
-            return raw != null && raw != DBNull.Value && Convert.ToInt32(raw) == 1;
+            return raw != null && raw != DBNull.Value && Convert.ToInt32(raw, CultureInfo.InvariantCulture) == 1;
         }
     }
 }

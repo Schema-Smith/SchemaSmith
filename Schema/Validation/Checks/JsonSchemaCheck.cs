@@ -374,9 +374,9 @@ public sealed class JsonSchemaCheck : ISchemaCheck
     // Before 2026.12 the foreign-key actions were written ^(A|B)?$: the same list, plus the empty string.
     private static HashSet<Alternative> Alternatives(string pattern)
     {
-        var opening = pattern.StartsWith("^(?:") ? 4 : pattern.StartsWith("^(") ? 2 : -1;
-        var optional = pattern.EndsWith(")?$");
-        if (opening < 0 || (!optional && !pattern.EndsWith(")$"))) return null;
+        var opening = pattern.StartsWith("^(?:", StringComparison.Ordinal) ? 4 : pattern.StartsWith("^(", StringComparison.Ordinal) ? 2 : -1;
+        var optional = pattern.EndsWith(")?$", StringComparison.Ordinal);
+        if (opening < 0 || (!optional && !pattern.EndsWith(")$", StringComparison.Ordinal))) return null;
         var body = pattern[opening..^(optional ? 3 : 2)];
         var alternatives = new HashSet<Alternative>();
         if (optional) alternatives.Add(new Alternative("", false));

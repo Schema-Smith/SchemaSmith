@@ -689,9 +689,9 @@ SELECT c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_TYPE,
         while (reader.Read())
         {
             var dataType = reader.GetString(1).ToLowerInvariant();
-            var maxLen = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3));
-            var precision = reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4));
-            var scale = reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5));
+            var maxLen = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture);
+            var precision = reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4), CultureInfo.InvariantCulture);
+            var scale = reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5), CultureInfo.InvariantCulture);
 
             // The same JSON_TABLE type map as the single-pass path, so the two cannot drift apart again.
             var jsonType = GetMySqlTypeForJsonTable(new MySqlColumnInfo
@@ -702,7 +702,7 @@ SELECT c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_TYPE,
                 CharMaxLength = maxLen > 0 ? maxLen : null,
                 NumericPrecision = reader.IsDBNull(4) ? null : precision,
                 NumericScale = reader.IsDBNull(5) ? null : scale,
-                DatetimePrecision = reader.IsDBNull(6) ? null : Convert.ToInt32(reader.GetValue(6)),
+                DatetimePrecision = reader.IsDBNull(6) ? null : Convert.ToInt32(reader.GetValue(6), CultureInfo.InvariantCulture),
                 IsJson = dataType == "json"
             });
             var isGeometry = IsGeometryTypeMySql(dataType);
@@ -717,8 +717,8 @@ SELECT c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_TYPE,
                 Precision = precision,
                 Scale = scale,
                 IsNullable = reader.GetString(7) == "YES",
-                IsIdentity = Convert.ToInt32(reader.GetValue(8)) == 1,
-                IsComputed = Convert.ToInt32(reader.GetValue(9)) == 1,
+                IsIdentity = Convert.ToInt32(reader.GetValue(8), CultureInfo.InvariantCulture) == 1,
+                IsComputed = Convert.ToInt32(reader.GetValue(9), CultureInfo.InvariantCulture) == 1,
                 IsGeometry = isGeometry,
                 IsBinary = isBinary,
                 IsXml = false
@@ -1131,11 +1131,11 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
         var hint = memoryOptimized ? " WITH (SNAPSHOT)" : "";
         var filter = string.IsNullOrWhiteSpace(mergeFilter) ? "" : $" AND ({mergeFilter})";
         var sb = new StringBuilder();
-        sb.Append($"\r\n{declareLine}\r\n\r\n");
-        if (disableTriggers) sb.Append($"ALTER TABLE {target} DISABLE TRIGGER ALL;\r\n");
-        if (identityInsert) sb.Append($"SET IDENTITY_INSERT {target} ON;\r\n");
+        sb.Append(CultureInfo.InvariantCulture, $"\r\n{declareLine}\r\n\r\n");
+        if (disableTriggers) sb.Append(CultureInfo.InvariantCulture, $"ALTER TABLE {target} DISABLE TRIGGER ALL;\r\n");
+        if (identityInsert) sb.Append(CultureInfo.InvariantCulture, $"SET IDENTITY_INSERT {target} ON;\r\n");
         sb.Append($"IF OBJECT_ID('tempdb..#v_ss_Source') IS NOT NULL DROP TABLE #v_ss_Source;\r\n");
-        sb.Append($"SELECT * INTO #v_ss_Source FROM (\r\n{sourceSelect}\r\n) AS Source;\r\n\r\n");
+        sb.Append(CultureInfo.InvariantCulture, $"SELECT * INTO #v_ss_Source FROM (\r\n{sourceSelect}\r\n) AS Source;\r\n\r\n");
 
         if (mergeUpdate)
         {
@@ -1153,7 +1153,7 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
             }
         }
 
-        sb.Append($"INSERT INTO {target} (\r\n {InsertColumnsSqlServer(columns)}\r\n)\r\nSELECT {SourceColumnsSqlServer(columns)}\r\n  FROM #v_ss_Source AS Source\r\n" +
+        sb.Append(CultureInfo.InvariantCulture, $"INSERT INTO {target} (\r\n {InsertColumnsSqlServer(columns)}\r\n)\r\nSELECT {SourceColumnsSqlServer(columns)}\r\n  FROM #v_ss_Source AS Source\r\n" +
                   $" WHERE NOT EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {matchColumns});\r\n\r\n");
 
         if (mergeDelete)
@@ -1163,8 +1163,8 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
                 : $"DELETE Target FROM {target} AS Target{hint}\r\n WHERE NOT EXISTS (SELECT 1 FROM #v_ss_Source AS Source WHERE {matchColumns}){filter};\r\n\r\n");
 
         sb.Append("DROP TABLE #v_ss_Source;\r\n");
-        if (identityInsert) sb.Append($"SET IDENTITY_INSERT {target} OFF;\r\n");
-        if (disableTriggers) sb.Append($"ALTER TABLE {target} ENABLE TRIGGER ALL;\r\n");
+        if (identityInsert) sb.Append(CultureInfo.InvariantCulture, $"SET IDENTITY_INSERT {target} OFF;\r\n");
+        if (disableTriggers) sb.Append(CultureInfo.InvariantCulture, $"ALTER TABLE {target} ENABLE TRIGGER ALL;\r\n");
         return sb.ToString();
     }
 
@@ -1514,7 +1514,7 @@ END {tag} LANGUAGE plpgsql;
                 Identifier.SplitDelimitedList(keyColumns, Platform.PostgreSQL).Select(k =>
                 {
                     var raw = k.Trim();
-                    var nullSafe = raw.StartsWith("*");
+                    var nullSafe = raw.StartsWith("*", StringComparison.Ordinal);
                     var col = PgQuote(Identifier.Unwrap(raw.TrimStart('*').Trim(), Platform.PostgreSQL));  // normalized quoted ident, * stripped
                     var l = $"\"DeleteSource\".{col}";
                     var r = $"\"Target\".{col}";
@@ -1663,7 +1663,7 @@ ORDER BY rulename;";
             .Select(k =>
             {
                 var raw = k.Trim();
-                var nullSafe = raw.StartsWith("*");
+                var nullSafe = raw.StartsWith("*", StringComparison.Ordinal);
                 var col = PgQuote(Identifier.Unwrap(raw.TrimStart('*').Trim(), Platform.PostgreSQL));  // normalized quoted ident, * stripped
                 var l = $"\"Source\".{col}";
                 var r = $"\"Target\".{col}";
@@ -2176,7 +2176,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
 
     // Matches MariaDB's auto-generated JSON check clause `json_valid(`<col>`)`, capturing the column name.
     private static readonly Regex JsonValidColumnRegex =
-        new(@"json_valid\(`([^`]+)`\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        new(@"json_valid\(`([^`]+)`\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // Character data types whose key comparisons carry a collation and can raise
     // "Illegal mix of collations" (1267) when the two sides differ.
@@ -2351,7 +2351,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
 
     // An even run of backslashes before \u leaves the \u an escape; an odd run makes it text.
     private static readonly Regex EscapedSurrogatePair = new(@"(?<!\\)((?:\\\\)*)\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // An object or array value for a text column is written as a string holding its own text (#567): JSON_TABLE and the
     // recursive-CTE shred read a structured value into a text column as NULL, and reading it as JSON and casting it back
@@ -2474,13 +2474,13 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         var keyColNames = ParseKeyColumnsMySql(keyColumns);
         var nullSafe = NullSafeKeysMySql(keyColumns);
         var sb = new StringBuilder();
-        sb.AppendLine($"DELETE Target FROM {MyObjectName(databaseName, tableName)} Target");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"DELETE Target FROM {MyObjectName(databaseName, tableName)} Target");
         sb.AppendLine("WHERE NOT EXISTS (");
-        sb.AppendLine($"  SELECT 1 FROM {jsonSource}");
-        sb.AppendLine($"  WHERE {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, nullSafeKeys: nullSafe)))}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"  SELECT 1 FROM {jsonSource}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"  WHERE {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, nullSafeKeys: nullSafe)))}");
         sb.Append(")");
         if (!string.IsNullOrWhiteSpace(mergeFilter))
-            sb.Append($"\nAND ({mergeFilter})");
+            sb.Append(CultureInfo.InvariantCulture, $"\nAND ({mergeFilter})");
         sb.AppendLine(";");
         return sb.ToString();
     }
@@ -2490,9 +2490,9 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         string tableData, string keyColumns, bool tokenizeScripts, string contentFileToken = null, string nullKeyUpdate = "")
     {
         var sb = new StringBuilder(nullKeyUpdate);
-        sb.AppendLine($"INSERT INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
-        sb.AppendLine($"SELECT {selectExpressions}");
-        sb.AppendLine($"FROM {jsonSource}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"SELECT {selectExpressions}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"FROM {jsonSource}");
 
         var keyColNames = ParseKeyColumnsMySql(keyColumns);
         sb.AppendLine(BuildUpsertClauseMySql(databaseName, tableName, updateColumns, keyColNames) + ";");
@@ -2532,9 +2532,9 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         string tableData, bool tokenizeScripts, string contentFileToken = null)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"INSERT IGNORE INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
-        sb.AppendLine($"SELECT {selectExpressions}");
-        sb.AppendLine($"FROM {jsonSource};");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT IGNORE INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"SELECT {selectExpressions}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"FROM {jsonSource};");
 
         return BuildWithJsonVariableMySql(tableName, tableData, sb.ToString(), tokenizeScripts, contentFileToken);
     }
@@ -2553,7 +2553,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         var withDelete = stringKeys != null;
         var sb = new StringBuilder();
 
-        sb.AppendLine($"-- Delivered in {(int)Math.Ceiling(payloadRows.Count / (double)MariaDbShredChunkRows)} chunks of up to {MariaDbShredChunkRows} rows:");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"-- Delivered in {(int)Math.Ceiling(payloadRows.Count / (double)MariaDbShredChunkRows)} chunks of up to {MariaDbShredChunkRows} rows:");
         sb.AppendLine("-- this target has no JSON_TABLE, and the recursive-CTE shred is quadratic in payload size.");
 
         if (withDelete)
@@ -2566,14 +2566,14 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         for (var offset = 0; offset < payloadRows.Count; offset += MariaDbShredChunkRows)
         {
             var chunk = JsonArrayOf(payloadRows.Skip(offset).Take(MariaDbShredChunkRows));
-            sb.AppendLine($"SET @json_data = '{EscapeMySqlPayload(chunk)}';");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = '{EscapeMySqlPayload(chunk)}';");
             if (nullKeys != null) sb.Append(nullKeys.Update(updateColumns));
 
             if (updateColumns == null)
-                sb.AppendLine($"INSERT IGNORE INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT IGNORE INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
             else
-                sb.AppendLine($"INSERT INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
-            sb.AppendLine($"SELECT {selectExpressions}");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"SELECT {selectExpressions}");
 
             if (updateColumns != null)
             {
@@ -2587,31 +2587,31 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
 
             if (withDelete)
             {
-                sb.AppendLine($"INSERT INTO `{MySqlDeleteKeyTable}` ({string.Join(", ", keyColNames.Select(k => $"{MyQuote(k)}"))})");
-                sb.AppendLine($"SELECT {string.Join(", ", keyColNames.Select(k => $"jt.{MyQuote(k)}"))}");
-                sb.AppendLine($"FROM {jsonSource};");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT INTO `{MySqlDeleteKeyTable}` ({string.Join(", ", keyColNames.Select(k => $"{MyQuote(k)}"))})");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"SELECT {string.Join(", ", keyColNames.Select(k => $"jt.{MyQuote(k)}"))}");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"FROM {jsonSource};");
             }
             sb.AppendLine();
         }
 
         if (withDelete)
         {
-            sb.AppendLine($"DELETE Target FROM {MyObjectName(databaseName, tableName)} Target");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"DELETE Target FROM {MyObjectName(databaseName, tableName)} Target");
             var nullSafe = NullSafeKeysMySql(keyColumns);
             if (nullSafe.Count > 0)
             {
                 // A NULL-safe key can match on NULL, which the anti-join's "K.key IS NULL" would read as no match.
                 sb.AppendLine($"WHERE NOT EXISTS (SELECT 1 FROM `{MySqlDeleteKeyTable}` K");
-                sb.Append($"  WHERE {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, "K", nullSafe)))})");
+                sb.Append(CultureInfo.InvariantCulture, $"  WHERE {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, "K", nullSafe)))})");
             }
             else
             {
                 sb.AppendLine($"LEFT JOIN `{MySqlDeleteKeyTable}` K");
-                sb.AppendLine($"  ON {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, "K")))}");
-                sb.Append($"WHERE K.{MyQuote(keyColNames[0])} IS NULL");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  ON {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, "K")))}");
+                sb.Append(CultureInfo.InvariantCulture, $"WHERE K.{MyQuote(keyColNames[0])} IS NULL");
             }
             if (!string.IsNullOrWhiteSpace(mergeFilter))
-                sb.Append($"\nAND ({mergeFilter})");
+                sb.Append(CultureInfo.InvariantCulture, $"\nAND ({mergeFilter})");
             sb.AppendLine(";");
             sb.AppendLine($"DROP TEMPORARY TABLE `{MySqlDeleteKeyTable}`;");
         }
@@ -2628,7 +2628,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
             // below (the same shared derivation, always unqualified — MySQL has no schema concept)
             // only serves non-DataTongs callers.
             var tokenKey = contentFileToken ?? BuildContentFileToken(null, tableName, forceUnqualified: true);
-            sb.AppendLine($"SET @json_data = '{{{{{tokenKey}}}}}';");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = '{{{{{tokenKey}}}}}';");
         }
         else
         {
@@ -2636,7 +2636,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
             // interpretation of \n, \t, \', etc. in JSON data containing XML, file paths,
             // or other content with backslashes.
             var escapedData = (tableData ?? "[]").Replace("\\", "\\\\").Replace("'", "''");
-            sb.AppendLine($"SET @json_data = '{escapedData}';");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = '{escapedData}';");
         }
         sb.AppendLine();
         sb.Append(sqlStatement);

@@ -18,7 +18,7 @@ public sealed class SequenceScriptCheck : ISchemaCheck
 {
     private const string Code = "SS-SEQ-002";
     private const string Category = "Script";
-    private static readonly Regex ReplacesASequence = new(@"\bCREATE\s+OR\s+REPLACE\s+SEQUENCE\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex ReplacesASequence = new(@"\bCREATE\s+OR\s+REPLACE\s+SEQUENCE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public IEnumerable<Finding> Run(ValidationContext ctx)
     {

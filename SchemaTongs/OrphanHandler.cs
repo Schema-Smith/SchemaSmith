@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -105,7 +106,7 @@ public class OrphanHandler
         var existingScripts = directory.GetFiles(logsDirectory, "_OrphanCleanup_*.sql", SearchOption.TopDirectoryOnly);
         if (existingScripts.Length == 0) return;
 
-        var archiveDir = Path.Combine(logsDirectory, DateTime.Now.ToString("yyyy-MM-dd_HHmmss"));
+        var archiveDir = Path.Join(logsDirectory, DateTime.Now.ToString("yyyy-MM-dd_HHmmss", CultureInfo.InvariantCulture));
         directory.CreateDirectory(archiveDir);
 
         foreach (var script in existingScripts)

@@ -452,7 +452,7 @@ public static class RepositoryHelper
     // is extracted and regenerated exactly as before.
     public static string[] GetSettingsSchemaFileNames(Platform platform)
     {
-        var platformName = platform.ToCanonicalString().ToLower();
+        var platformName = platform.ToCanonicalString().ToLowerInvariant();
         return [$"serversettings.{platformName}.schema", $"databasesettings.{platformName}.schema"];
     }
 
@@ -471,7 +471,7 @@ public static class RepositoryHelper
 
     public static string[] GetSchemaFileNames(Platform platform)
     {
-        var platformName = platform.ToCanonicalString().ToLower();
+        var platformName = platform.ToCanonicalString().ToLowerInvariant();
         var files = new List<string>
         {
             $"products.{platformName}.schema",
@@ -526,7 +526,7 @@ public static class RepositoryHelper
     public static string BuildSchemaRef(string productPath, string jsonFilePath, string schemaKind, Platform platform)
     {
         var schemaFile = Path.Join(productPath, ".json-schemas",
-            $"{schemaKind}.{platform.ToCanonicalString().ToLower()}.schema");
+            $"{schemaKind}.{platform.ToCanonicalString().ToLowerInvariant()}.schema");
         var fromDirectory = Path.GetDirectoryName(Path.GetFullPath(jsonFilePath)) ?? productPath;
         return Path.GetRelativePath(fromDirectory, Path.GetFullPath(schemaFile)).Replace('\\', '/');
     }
@@ -545,7 +545,7 @@ public static class RepositoryHelper
     {
         var file = FileWrapper.GetFromFactory();
         var schemaFile = Path.Join(productPath, ".json-schemas",
-            $"{schemaKind}.{platform.ToCanonicalString().ToLower()}.schema");
+            $"{schemaKind}.{platform.ToCanonicalString().ToLowerInvariant()}.schema");
         if (!file.Exists(jsonFilePath) || !file.Exists(schemaFile)) return false;
 
         try
@@ -604,7 +604,7 @@ public static class RepositoryHelper
             // broken schema rather than silently skipping, and nothing in the deploy path would ever
             // surface it.
             if (!file.Exists(Path.Join(productPath, ".json-schemas",
-                    $"{kind}.{platform.ToCanonicalString().ToLower()}.schema")))
+                    $"{kind}.{platform.ToCanonicalString().ToLowerInvariant()}.schema")))
                 continue;
 
             var reference = BuildSchemaRef(productPath, jsonFile, kind, platform);

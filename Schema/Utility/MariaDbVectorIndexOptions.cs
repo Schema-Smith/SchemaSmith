@@ -31,7 +31,7 @@ public static class MariaDbVectorIndexOptions
             // The options follow the column list; a COMMENT before them is quoted and cannot hold the closing paren.
             var rest = line.Groups["rest"].Value;
             var afterColumns = rest[(rest.IndexOf(')') + 1)..];
-            afterColumns = Regex.Replace(afterColumns, @"COMMENT\s+'(?:[^']|'')*'", "", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
+            afterColumns = Regex.Replace(afterColumns, @"COMMENT\s+'(?:[^']|'')*'", "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
             int? m = null;
             string distance = null;
             foreach (Match option in Option.Matches(afterColumns))

@@ -378,7 +378,7 @@ public class SchemaTongs
 
     // ShouldCast:ObjectList: names separated by ',' or ';', compared without case; "a, b" names b, not " b".
     internal static string[] ParseObjectList(string raw) =>
-        (raw?.ToLower() ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        (raw?.ToLowerInvariant() ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     public void CastTemplate()
     {
@@ -483,9 +483,9 @@ public class SchemaTongs
                       "decision deliberately, because the deployed engine does not set a default " +
                       "schema per iteration.");
         foreach (var (relPath, lines) in _unqualifiedReferenceAudit)
-            sb.AppendLine($"  - {relPath}: lines {string.Join(", ", lines)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  - {relPath}: lines {string.Join(", ", lines)}");
         foreach (var (relPath, context) in _unqualifiedPropertyAudit)
-            sb.AppendLine($"  - {relPath}: {context}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  - {relPath}: {context}");
         _progressLog.Warn(sb.ToString());
     }
 
@@ -617,12 +617,12 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
 
     private void LoadSettingsCastSettings(IConfigurationRoot config)
     {
-        _castServerSettings = config[SettingsKeys.ShouldCast.ServerSettings]?.ToLower() == "true";
-        _castDatabaseSettings = config[SettingsKeys.ShouldCast.DatabaseSettings]?.ToLower() == "true";
+        _castServerSettings = config[SettingsKeys.ShouldCast.ServerSettings]?.ToLowerInvariant() == "true";
+        _castDatabaseSettings = config[SettingsKeys.ShouldCast.DatabaseSettings]?.ToLowerInvariant() == "true";
         _settingsPolicy = ParseOrRefuse(config, SettingsKeys.ShouldCast.SettingsDefaultPolicy, SettingsPolicyDefault.Report);
         _settingsOutput = ParseOrRefuse(config, SettingsKeys.ShouldCast.SettingsOutput, SettingsOutput.Json);
         _settingsAllowlist = config[SettingsKeys.ShouldCast.SettingsAllowlist];
-        _castServerObjects = config[SettingsKeys.ShouldCast.ServerObjects]?.ToLower() == "true";
+        _castServerObjects = config[SettingsKeys.ShouldCast.ServerObjects]?.ToLowerInvariant() == "true";
     }
 
     private bool _castServerObjects;
@@ -749,12 +749,12 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         _orphanHandlingMode = Enum.TryParse<OrphanHandlingMode>(config[SettingsKeys.OrphanHandling.Mode], true, out var mode)
             ? mode : OrphanHandlingMode.Detect;
 
-        _validateScripts = config[SettingsKeys.ShouldCast.ValidateScripts]?.ToLower() == "true";
+        _validateScripts = config[SettingsKeys.ShouldCast.ValidateScripts]?.ToLowerInvariant() == "true";
         LoadSettingsCastSettings(config);
-        _saveInvalidScripts = config[SettingsKeys.ShouldCast.SaveInvalidScripts]?.ToLower() != "false";
+        _saveInvalidScripts = config[SettingsKeys.ShouldCast.SaveInvalidScripts]?.ToLowerInvariant() != "false";
 
-        _includeTables = config[SettingsKeys.ShouldCast.Tables]?.ToLower() != "false";
-        _includeViews = config[SettingsKeys.ShouldCast.Views]?.ToLower() != "false";
+        _includeTables = config[SettingsKeys.ShouldCast.Tables]?.ToLowerInvariant() != "false";
+        _includeViews = config[SettingsKeys.ShouldCast.Views]?.ToLowerInvariant() != "false";
 
         // Schema-template extraction mode (design §7.1). MySQL excluded — no schema-inside-database concept (design §2).
         // Kept as written ([acme], "acme"): each consumer removes the delimiters once, so a name that is itself delimited
@@ -771,56 +771,56 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         switch (_platform.GetBasePlatform())
         {
             case Platform.SqlServer:
-                _includeSchemas = config[SettingsKeys.ShouldCast.Schemas]?.ToLower() != "false";
-                _includeUserDefinedTypes = config[SettingsKeys.ShouldCast.UserDefinedTypes]?.ToLower() != "false";
-                _includeUserDefinedFunctions = config[SettingsKeys.ShouldCast.Functions]?.ToLower() != "false";
-                _includeStoredProcedures = config[SettingsKeys.ShouldCast.Procedures]?.ToLower() != "false";
-                _includeTableTriggers = config[SettingsKeys.ShouldCast.TableTriggers]?.ToLower() != "false";
-                _includeFullTextCatalogs = config[SettingsKeys.ShouldCast.Catalogs]?.ToLower() != "false";
-                _includeFullTextStopLists = config[SettingsKeys.ShouldCast.StopLists]?.ToLower() != "false";
-                _includeDDLTriggers = config[SettingsKeys.ShouldCast.DdlTriggers]?.ToLower() != "false";
-                _includeXmlSchemaCollections = config[SettingsKeys.ShouldCast.XmlSchemaCollections]?.ToLower() != "false";
-                _scriptDynamicDependencyRemovalForFunctions = config[SettingsKeys.ShouldCast.ScriptDynamicDependencyRemovalForFunctions]?.ToLower() == "true";
+                _includeSchemas = config[SettingsKeys.ShouldCast.Schemas]?.ToLowerInvariant() != "false";
+                _includeUserDefinedTypes = config[SettingsKeys.ShouldCast.UserDefinedTypes]?.ToLowerInvariant() != "false";
+                _includeUserDefinedFunctions = config[SettingsKeys.ShouldCast.Functions]?.ToLowerInvariant() != "false";
+                _includeStoredProcedures = config[SettingsKeys.ShouldCast.Procedures]?.ToLowerInvariant() != "false";
+                _includeTableTriggers = config[SettingsKeys.ShouldCast.TableTriggers]?.ToLowerInvariant() != "false";
+                _includeFullTextCatalogs = config[SettingsKeys.ShouldCast.Catalogs]?.ToLowerInvariant() != "false";
+                _includeFullTextStopLists = config[SettingsKeys.ShouldCast.StopLists]?.ToLowerInvariant() != "false";
+                _includeDDLTriggers = config[SettingsKeys.ShouldCast.DdlTriggers]?.ToLowerInvariant() != "false";
+                _includeXmlSchemaCollections = config[SettingsKeys.ShouldCast.XmlSchemaCollections]?.ToLowerInvariant() != "false";
+                _scriptDynamicDependencyRemovalForFunctions = config[SettingsKeys.ShouldCast.ScriptDynamicDependencyRemovalForFunctions]?.ToLowerInvariant() == "true";
                 if (_scriptDynamicDependencyRemovalForFunctions)
                     _progressLog.Warn("ShouldCast:ScriptDynamicDependencyRemovalForFunctions is deprecated and does nothing: SchemaQuench drops the schema-bound " +
                                       "dependents a changed function blocks on and later steps put them back. Remove the setting.");
-                _includeIndexedViews = config[SettingsKeys.ShouldCast.IndexedViews]?.ToLower() != "false";
-                _includeSequences = config[SettingsKeys.ShouldCast.Sequences]?.ToLower() != "false";
-                _includeSynonyms = config[SettingsKeys.ShouldCast.Synonyms]?.ToLower() != "false";
-                _includeSecurityPolicies = config[SettingsKeys.ShouldCast.SecurityPolicies]?.ToLower() != "false";
+                _includeIndexedViews = config[SettingsKeys.ShouldCast.IndexedViews]?.ToLowerInvariant() != "false";
+                _includeSequences = config[SettingsKeys.ShouldCast.Sequences]?.ToLowerInvariant() != "false";
+                _includeSynonyms = config[SettingsKeys.ShouldCast.Synonyms]?.ToLowerInvariant() != "false";
+                _includeSecurityPolicies = config[SettingsKeys.ShouldCast.SecurityPolicies]?.ToLowerInvariant() != "false";
                 _moduleSyntax = ReadModuleSyntax(config[SettingsKeys.ShouldCast.ModuleSyntax]);
                 break;
 
             case Platform.PostgreSQL:
-                _includeSchemas = config[SettingsKeys.ShouldCast.Schemas]?.ToLower() != "false";
-                _includeDomainTypes = config[SettingsKeys.ShouldCast.DomainTypes]?.ToLower() != "false";
-                _includeEnumTypes = config[SettingsKeys.ShouldCast.EnumTypes]?.ToLower() != "false";
-                _includeCompositeTypes = config[SettingsKeys.ShouldCast.CompositeTypes]?.ToLower() != "false";
-                _includeFunctions = config[SettingsKeys.ShouldCast.Functions]?.ToLower() != "false";
-                _includeAggregates = config[SettingsKeys.ShouldCast.Aggregates]?.ToLower() != "false";
-                _includeProcedures = config[SettingsKeys.ShouldCast.Procedures]?.ToLower() != "false";
-                _includeSequences = config[SettingsKeys.ShouldCast.Sequences]?.ToLower() != "false";
-                _includeRules = config[SettingsKeys.ShouldCast.Rules]?.ToLower() != "false";
-                _includeTriggers = config[SettingsKeys.ShouldCast.TableTriggers]?.ToLower() != "false";
-                _includeMaterializedViews = config[SettingsKeys.ShouldCast.MaterializedViews]?.ToLower() != "false";
-                _includeCollations = config[SettingsKeys.ShouldCast.Collations]?.ToLower() != "false";
-                _includePublications = config[SettingsKeys.ShouldCast.Publications]?.ToLower() != "false";
-                _includeRangeTypes = config[SettingsKeys.ShouldCast.RangeTypes]?.ToLower() != "false";
-                _includeTextSearchConfigurations = config[SettingsKeys.ShouldCast.TextSearchConfigurations]?.ToLower() != "false";
-                _includeOperators = config[SettingsKeys.ShouldCast.Operators]?.ToLower() != "false";
-                _includeCasts = config[SettingsKeys.ShouldCast.Casts]?.ToLower() != "false";
-                _includeEventTriggers = config[SettingsKeys.ShouldCast.EventTriggers]?.ToLower() != "false";
+                _includeSchemas = config[SettingsKeys.ShouldCast.Schemas]?.ToLowerInvariant() != "false";
+                _includeDomainTypes = config[SettingsKeys.ShouldCast.DomainTypes]?.ToLowerInvariant() != "false";
+                _includeEnumTypes = config[SettingsKeys.ShouldCast.EnumTypes]?.ToLowerInvariant() != "false";
+                _includeCompositeTypes = config[SettingsKeys.ShouldCast.CompositeTypes]?.ToLowerInvariant() != "false";
+                _includeFunctions = config[SettingsKeys.ShouldCast.Functions]?.ToLowerInvariant() != "false";
+                _includeAggregates = config[SettingsKeys.ShouldCast.Aggregates]?.ToLowerInvariant() != "false";
+                _includeProcedures = config[SettingsKeys.ShouldCast.Procedures]?.ToLowerInvariant() != "false";
+                _includeSequences = config[SettingsKeys.ShouldCast.Sequences]?.ToLowerInvariant() != "false";
+                _includeRules = config[SettingsKeys.ShouldCast.Rules]?.ToLowerInvariant() != "false";
+                _includeTriggers = config[SettingsKeys.ShouldCast.TableTriggers]?.ToLowerInvariant() != "false";
+                _includeMaterializedViews = config[SettingsKeys.ShouldCast.MaterializedViews]?.ToLowerInvariant() != "false";
+                _includeCollations = config[SettingsKeys.ShouldCast.Collations]?.ToLowerInvariant() != "false";
+                _includePublications = config[SettingsKeys.ShouldCast.Publications]?.ToLowerInvariant() != "false";
+                _includeRangeTypes = config[SettingsKeys.ShouldCast.RangeTypes]?.ToLowerInvariant() != "false";
+                _includeTextSearchConfigurations = config[SettingsKeys.ShouldCast.TextSearchConfigurations]?.ToLowerInvariant() != "false";
+                _includeOperators = config[SettingsKeys.ShouldCast.Operators]?.ToLowerInvariant() != "false";
+                _includeCasts = config[SettingsKeys.ShouldCast.Casts]?.ToLowerInvariant() != "false";
+                _includeEventTriggers = config[SettingsKeys.ShouldCast.EventTriggers]?.ToLowerInvariant() != "false";
                 break;
 
             case Platform.MySQL:
-                _includeUserDefinedFunctions = config[SettingsKeys.ShouldCast.Functions]?.ToLower() != "false";
-                _includeStoredProcedures = config[SettingsKeys.ShouldCast.Procedures]?.ToLower() != "false";
-                _includeTableTriggers = config[SettingsKeys.ShouldCast.TableTriggers]?.ToLower() != "false";
-                _includeEvents = config[SettingsKeys.ShouldCast.Events]?.ToLower() != "false";
+                _includeUserDefinedFunctions = config[SettingsKeys.ShouldCast.Functions]?.ToLowerInvariant() != "false";
+                _includeStoredProcedures = config[SettingsKeys.ShouldCast.Procedures]?.ToLowerInvariant() != "false";
+                _includeTableTriggers = config[SettingsKeys.ShouldCast.TableTriggers]?.ToLowerInvariant() != "false";
+                _includeEvents = config[SettingsKeys.ShouldCast.Events]?.ToLowerInvariant() != "false";
                 // MariaDb-only: MySQL has no native SEQUENCE object, so the flag stays false on plain MySQL
                 // regardless of config — there is nothing for ShouldCast:Sequences to mean there.
-                _includeSequences = _platform == Platform.MariaDb && config[SettingsKeys.ShouldCast.Sequences]?.ToLower() != "false";
-                _includePackages = _platform == Platform.MariaDb && config[SettingsKeys.ShouldCast.Packages]?.ToLower() != "false";
+                _includeSequences = _platform == Platform.MariaDb && config[SettingsKeys.ShouldCast.Sequences]?.ToLowerInvariant() != "false";
+                _includePackages = _platform == Platform.MariaDb && config[SettingsKeys.ShouldCast.Packages]?.ToLowerInvariant() != "false";
                 break;
         }
 
@@ -1049,7 +1049,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
 
     private string GetRelativeFolderName(string fullPath)
     {
-        if (fullPath.StartsWith(_templatePath))
+        if (fullPath.StartsWith(_templatePath, StringComparison.Ordinal))
         {
             var relative = fullPath.Substring(_templatePath.Length)
                 .TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -1162,7 +1162,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
             var existingScripts = directory.GetFiles(logsDir, "_InvalidObjectCleanup.sql", SearchOption.TopDirectoryOnly);
             if (existingScripts.Length > 0)
             {
-                var archiveDir = Path.Combine(logsDir, DateTime.Now.ToString("yyyy-MM-dd_HHmmss"));
+                var archiveDir = Path.Join(logsDir, DateTime.Now.ToString("yyyy-MM-dd_HHmmss", CultureInfo.InvariantCulture));
                 directory.CreateDirectory(archiveDir);
                 foreach (var script in existingScripts)
                 {
@@ -1173,7 +1173,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         }
 
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"-- {_invalidScripts.Count} invalid objects detected during extraction on {DateTime.Now:yyyy-MM-dd}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"-- {_invalidScripts.Count} invalid objects detected during extraction on {DateTime.Now:yyyy-MM-dd}");
         sb.AppendLine();
 
         foreach (var (fileName, _, objectType) in _invalidScripts)
@@ -1209,7 +1209,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
     private void WritePackageObject<T>(string filePath, T obj, string schemaKind) where T : class
     {
         var schemaFile = Path.Join(_productPath, ".json-schemas",
-            $"{schemaKind}.{_platform.ToCanonicalString().ToLower()}.schema");
+            $"{schemaKind}.{_platform.ToCanonicalString().ToLowerInvariant()}.schema");
         if (obj != null && FileWrapper.GetFromFactory().Exists(schemaFile))
         {
             var property = obj.GetType().GetProperty("SchemaRef");
@@ -2142,7 +2142,7 @@ ELSE
   SELECT [name], key_store_provider_name, key_path, CAST(0 AS BIT), CAST(NULL AS VARBINARY(MAX)) FROM sys.column_master_keys ORDER BY [name]";
         using (var reader = command.ExecuteReader())
             while (reader.Read())
-                masterKeys.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), !reader.IsDBNull(3) && Convert.ToBoolean(reader.GetValue(3)),
+                masterKeys.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), !reader.IsDBNull(3) && Convert.ToBoolean(reader.GetValue(3), CultureInfo.InvariantCulture),
                                 reader.IsDBNull(4) ? null : (byte[])reader.GetValue(4)));
 
         var encryptionKeys = new List<(string Name, string MasterKey, string Algorithm, byte[] Value)>();
@@ -2171,7 +2171,7 @@ SELECT k.[name], m.[name], v.encryption_algorithm_name, v.encrypted_value
         static string Exec(string sql) => $"EXEC(N'{EscapeSql(sql)}')";
 
         var sb = new StringBuilder();
-        sb.Append($"-- The Always Encrypted keys of {targetDb}, written by SchemaTongs on every extraction: change the source database,\r\n");
+        sb.Append(CultureInfo.InvariantCulture, $"-- The Always Encrypted keys of {targetDb}, written by SchemaTongs on every extraction: change the source database,\r\n");
         sb.Append("-- not this file. A key is created only where it is missing; one that exists is left as it is. KEY_PATH names a\r\n");
         sb.Append("-- certificate or vault key outside the database, which any client that reads the encrypted columns needs access to.\r\n");
         sb.Append("IF OBJECT_ID('sys.column_master_keys') IS NULL\r\n");
@@ -2222,7 +2222,7 @@ SELECT DISTINCT pf.[name], t.[name] +
  ORDER BY pf.[name]";
         using (var reader = command.ExecuteReader())
             while (reader.Read())
-                functions.Add((reader.GetString(0), reader.GetString(1), Convert.ToBoolean(reader.GetValue(2))));
+                functions.Add((reader.GetString(0), reader.GetString(1), Convert.ToBoolean(reader.GetValue(2), CultureInfo.InvariantCulture)));
 
         var folder = Path.Join(_templatePath, Template.PrerequisitesFolder);
         var file = Path.Join(folder, PartitionSchemesScript);
@@ -2275,7 +2275,7 @@ SELECT ps.[name], pf.[name], fg.[name]
         static string Exec(string sql) => $"EXEC(N'{EscapeSql(sql)}')";
 
         var sb = new StringBuilder();
-        sb.Append($"-- The partition functions and schemes the tables of {targetDb} are stored on, written by SchemaTongs on every\r\n");
+        sb.Append(CultureInfo.InvariantCulture, $"-- The partition functions and schemes the tables of {targetDb} are stored on, written by SchemaTongs on every\r\n");
         sb.Append("-- extraction: change the source database, not this file. One is created only where it is missing; one that exists is\r\n");
         sb.Append("-- left as it is, boundaries and all. The filegroups are the source's and must exist on the target.\r\n");
         foreach (var function in functions)
@@ -2391,13 +2391,13 @@ SELECT stopword, language
 
             var escapedListName = Identifier.EscapeDelimited(name, Platform.SqlServer);
             script.Clear();
-            script.Append($"IF NOT EXISTS (SELECT * FROM sys.fulltext_stoplists ftsl WHERE ftsl.name = N'{EscapeSql(name)}')\r\n")
+            script.Append(CultureInfo.InvariantCulture, $"IF NOT EXISTS (SELECT * FROM sys.fulltext_stoplists ftsl WHERE ftsl.name = N'{EscapeSql(name)}')\r\n")
                 .Append("BEGIN\r\n")
-                .Append($"CREATE FULLTEXT STOPLIST [{escapedListName}]\r\n")
+                .Append(CultureInfo.InvariantCulture, $"CREATE FULLTEXT STOPLIST [{escapedListName}]\r\n")
                 .Append(";\r\n");
 
             foreach (var (word, language) in stopWords)
-                script.Append($"ALTER FULLTEXT STOPLIST [{escapedListName}] ADD '{EscapeSql(word)}' LANGUAGE '{EscapeSql(language)}';\r\n");
+                script.Append(CultureInfo.InvariantCulture, $"ALTER FULLTEXT STOPLIST [{escapedListName}] ADD '{EscapeSql(word)}' LANGUAGE '{EscapeSql(language)}';\r\n");
 
             script.Append("END\r\n");
 
@@ -2499,7 +2499,7 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
             if (!definition.Contains("\r\n"))
                 definition = definition.Replace("\n", "\r\n");
 
-            var createMatch = Regex.Match(SqlTextMask.Blank(definition), @"(?<!\w)CREATE(\s+)TRIGGER\b", RegexOptions.IgnoreCase);
+            var createMatch = Regex.Match(SqlTextMask.Blank(definition), @"(?<!\w)CREATE(\s+)TRIGGER\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (createMatch.Success)
                 definition = WithOrAlter(definition, createMatch);
 
@@ -2589,7 +2589,7 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
     // text does not, so the two disagree and a script written from the text would create the old name.
     private static readonly Regex CreateHeaderName = new(
         @"(?<!\w)CREATE\s+(OR\s+ALTER\s+)?(PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\s+(?<full>(\[[^\]]+\]|""[^""]+""|[\w$#@]+)(\s*\.\s*(\[[^\]]+\]|""[^""]+""|[\w$#@]+))?)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     internal static string DefinedObjectName(string definition)
     {
@@ -2622,7 +2622,7 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
     {
         var createMatch = Regex.Match(SqlTextMask.Blank(definition),
             @"(?<!\w)CREATE(\s+)(PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\b",
-            RegexOptions.IgnoreCase);
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var result = createMatch.Success ? WithOrAlter(definition, createMatch) : definition;
         return QualifyHeaderName(result, schemaName, objectName);
     }
@@ -2648,10 +2648,10 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
     internal static string QualifyTriggerTable(string definition, string tableSchema, string tableName)
     {
         var masked = SqlTextMask.Blank(definition);
-        var header = Regex.Match(masked, @"(?<!\w)CREATE\s+(OR\s+ALTER\s+)?TRIGGER\b", RegexOptions.IgnoreCase);
+        var header = Regex.Match(masked, @"(?<!\w)CREATE\s+(OR\s+ALTER\s+)?TRIGGER\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!header.Success) return definition;
-        var on = new Regex($@"\bON\s+\[?{Regex.Escape(tableSchema)}\]?\s*\.\s*\[?{Regex.Escape(tableName)}\]?(?![\w$#@\]])", RegexOptions.IgnoreCase);
-        var first = Regex.Match(masked[header.Index..], @"\bON\s+", RegexOptions.IgnoreCase);
+        var on = new Regex($@"\bON\s+\[?{Regex.Escape(tableSchema)}\]?\s*\.\s*\[?{Regex.Escape(tableName)}\]?(?![\w$#@\]])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var first = Regex.Match(masked[header.Index..], @"\bON\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!first.Success) return definition;
         var match = on.Match(masked, header.Index + first.Index);
         if (!match.Success || match.Index != header.Index + first.Index) return definition;
@@ -2672,7 +2672,7 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
     // change those and the stub must be creatable wherever the real object is. A null schema is a database trigger.
     internal static string ConvertToLegacyModuleForm(string definition, string schemaName, string objectName, string parentTableName = null)
     {
-        var header = Regex.Match(definition, @"(?<!\w)CREATE\s+(OR\s+ALTER\s+)?(?<kind>PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\b", RegexOptions.IgnoreCase);
+        var header = Regex.Match(definition, @"(?<!\w)CREATE\s+(OR\s+ALTER\s+)?(?<kind>PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!header.Success) return definition;
 
         var name = $"[{Identifier.EscapeDelimited(objectName, Platform.SqlServer)}]";
@@ -2685,13 +2685,13 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
                 stub = $"CREATE VIEW {qualified} AS SELECT 1 AS x";
                 break;
             case "FUNCTION":
-                stub = Regex.IsMatch(definition, @"\bRETURNS\s+@\w+\s+TABLE\b", RegexOptions.IgnoreCase) ? $"CREATE FUNCTION {qualified}() RETURNS @t TABLE (x INT) AS BEGIN RETURN END"
-                    : Regex.IsMatch(definition, @"\bRETURNS\s+TABLE\b", RegexOptions.IgnoreCase) ? $"CREATE FUNCTION {qualified}() RETURNS TABLE AS RETURN SELECT 1 AS x"
+                stub = Regex.IsMatch(definition, @"\bRETURNS\s+@\w+\s+TABLE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? $"CREATE FUNCTION {qualified}() RETURNS @t TABLE (x INT) AS BEGIN RETURN END"
+                    : Regex.IsMatch(definition, @"\bRETURNS\s+TABLE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? $"CREATE FUNCTION {qualified}() RETURNS TABLE AS RETURN SELECT 1 AS x"
                     : $"CREATE FUNCTION {qualified}() RETURNS INT AS BEGIN RETURN 0 END";
                 break;
             case "TRIGGER" when parentTableName != null:
             {
-                var firing = Regex.Match(definition, @"\b(?<mode>AFTER|FOR|INSTEAD\s+OF)\s+(?<event>INSERT|UPDATE|DELETE)\b", RegexOptions.IgnoreCase);
+                var firing = Regex.Match(definition, @"\b(?<mode>AFTER|FOR|INSTEAD\s+OF)\s+(?<event>INSERT|UPDATE|DELETE)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
                 var mode = firing.Success && firing.Groups["mode"].Value.StartsWith("INSTEAD", StringComparison.OrdinalIgnoreCase) ? "INSTEAD OF" : "AFTER";
                 var firstEvent = firing.Success ? firing.Groups["event"].Value.ToUpperInvariant() : "INSERT";
                 stub = $"CREATE TRIGGER {qualified} ON [{Identifier.EscapeDelimited(schemaName, Platform.SqlServer)}].[{Identifier.EscapeDelimited(parentTableName, Platform.SqlServer)}] {mode} {firstEvent} AS RETURN";
@@ -2874,7 +2874,7 @@ SELECT s.name AS SchemaName, v.name AS ViewName
 
             _progressLog.Info($"  Cast {_ingestEncoding} for {schema}.{name}");
             var viewJson = ExtractIndexedViewModel(command, schema, name);
-            if (string.IsNullOrWhiteSpace(viewJson) || viewJson.Trim().Equals("{}"))
+            if (string.IsNullOrWhiteSpace(viewJson) || viewJson.Trim().Equals("{}", StringComparison.Ordinal))
             {
                 _progressLog.Error($"    No json returned for {schema}.{name}");
                 _stats.SkippedObjects++;
@@ -3020,7 +3020,7 @@ SELECT e.extname, COUNT(*) AS members
             while (reader.Read())
             {
                 var extension = reader["extname"]?.ToString();
-                if (!string.IsNullOrEmpty(extension)) skipped.Add((extension, Convert.ToInt64(reader["members"] ?? 0)));
+                if (!string.IsNullOrEmpty(extension)) skipped.Add((extension, Convert.ToInt64(reader["members"] ?? 0, CultureInfo.InvariantCulture)));
             }
         foreach (var (extension, members) in skipped)
             _progressLog.Info($"  Skipping {members} objects owned by extension {extension} (an extension's members are not extracted; the extension itself is a prerequisite of the target)");
@@ -3070,7 +3070,7 @@ SELECT t.schemaname, t.tablename, c.relkind, c.relispartition,
                     : reader["inherits_from"] is string parents
                         ? $"inherits from {parents} — table inheritance is not modeled; skipped rather than emitted as an unrelated standalone table. The parent is extracted, and DataTongs reads only its own rows."
                         : null;
-                tables.Add((sch, reader["tablename"].ToString(), reader["relkind"].ToString(), Convert.ToBoolean(reader["relispartition"]), refusal));
+                tables.Add((sch, reader["tablename"].ToString(), reader["relkind"].ToString(), Convert.ToBoolean(reader["relispartition"], CultureInfo.InvariantCulture), refusal));
             }
         }
 
@@ -3101,7 +3101,7 @@ SELECT t.schemaname, t.tablename, c.relkind, c.relispartition,
             {
                 command.CommandText = $"SELECT \"SchemaSmith\".\"GenerateTableJSON\"('{EscapeSql(schema)}', '{EscapeSql(table)}', '{_objectOrder}')";
                 var tableJson = command.ExecuteScalar()?.ToString() ?? "";
-                if (string.IsNullOrWhiteSpace(tableJson) || tableJson.Trim().Equals("{}"))
+                if (string.IsNullOrWhiteSpace(tableJson) || tableJson.Trim().Equals("{}", StringComparison.Ordinal))
                 {
                     _progressLog.Error($"    No json returned for {schema}.{table}");
                     _stats.TableErrors++;
@@ -3918,7 +3918,7 @@ SELECT mv.schemaname, mv.matviewname
             _progressLog.Info($"  Cast Json for {schema}.{name}");
             command.CommandText = $"SELECT \"SchemaSmith\".\"GenerateMaterializedViewJson\"('{EscapeSql(schema)}', '{EscapeSql(name)}')";
             var viewJson = command.ExecuteScalar()?.ToString() ?? "";
-            if (string.IsNullOrWhiteSpace(viewJson) || viewJson.Trim().Equals("{}"))
+            if (string.IsNullOrWhiteSpace(viewJson) || viewJson.Trim().Equals("{}", StringComparison.Ordinal))
             {
                 _progressLog.Error($"    No json returned for {schema}.{name}");
                 _stats.SkippedObjects++;
@@ -3941,14 +3941,14 @@ SELECT mv.schemaname, mv.matviewname
     // overload as it takes a routine that has none; the full signature takes that one alone.
     // ShouldCast:ObjectList: true when a list is given and names neither the object nor (with a schema) schema.object.
     private bool NotListedToCast(string name, string schema = null) =>
-        _objectsToCast.Length > 0 && !_objectsToCast.Contains(name.ToLower()) && (schema == null || !_objectsToCast.Contains($"{schema}.{name}".ToLower()));
+        _objectsToCast.Length > 0 && !_objectsToCast.Contains(name.ToLowerInvariant()) && (schema == null || !_objectsToCast.Contains($"{schema}.{name}".ToLowerInvariant()));
 
     private bool IsListedToCast(string fullName)
     {
         var open = fullName.IndexOf('(');
         var baseName = open > 0 ? fullName[..open] : fullName;
         return new[] { fullName, baseName }.Any(n =>
-            _objectsToCast.Contains(n.ToLower()) || _objectsToCast.Contains(Identifier.SplitQualifiedName(n, _platform).Name.ToLower()));
+            _objectsToCast.Contains(n.ToLowerInvariant()) || _objectsToCast.Contains(Identifier.SplitQualifiedName(n, _platform).Name.ToLowerInvariant()));
     }
 
     // G3: a scripted object's comment, after its definition, so a deploy to a database that never had it carries it.
@@ -4108,7 +4108,7 @@ SELECT TABLE_NAME
             var shown = ShowCreate(command, "VIEW", targetSchema, name, "Create View");
             if (shown == null) return null;
             var create = StripDefiner(shown.Value.Create);
-            return Regex.Replace(create, @"^CREATE\s+(?!OR\s+REPLACE\b)", "CREATE OR REPLACE ", RegexOptions.IgnoreCase) + ";\n";
+            return Regex.Replace(create, @"^CREATE\s+(?!OR\s+REPLACE\b)", "CREATE OR REPLACE ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) + ";\n";
         });
     }
 
@@ -4127,7 +4127,7 @@ SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTI
             while (reader.Read())
                 triggers.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2),
                     reader.GetString(3).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-                    Convert.ToInt32(reader.GetValue(4))));
+                    Convert.ToInt32(reader.GetValue(4), CultureInfo.InvariantCulture)));
         }
 
         // Without the TRIGGER privilege the catalog does not list the triggers at all, so there is nothing to skip and
@@ -4150,8 +4150,8 @@ SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTI
             if (shown == null) return null;
             var create = StripDefiner(shown.Value.Create);
             var predecessor = Predecessor(triggers.First(t => t.Name == name));
-            if (predecessor != null && !Regex.IsMatch(create, @"\bFOR\s+EACH\s+ROW\s+(FOLLOWS|PRECEDES)\b", RegexOptions.IgnoreCase))
-                create = Regex.Replace(create, @"\bFOR\s+EACH\s+ROW\b", m => $"{m.Value} FOLLOWS `{predecessor.Replace("`", "``")}`", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(5));
+            if (predecessor != null && !Regex.IsMatch(create, @"\bFOR\s+EACH\s+ROW\s+(FOLLOWS|PRECEDES)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                create = Regex.Replace(create, @"\bFOR\s+EACH\s+ROW\b", m => $"{m.Value} FOLLOWS `{predecessor.Replace("`", "``")}`", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(5));
             return WrapMySqlDelimitedScript("TRIGGER", name, shown.Value.SqlMode, create);
         });
     }
@@ -4169,7 +4169,7 @@ SELECT COUNT(*)
         SELECT GRANTEE, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = {MySqlLiteral(database)}) p
   WHERE p.PRIVILEGE_TYPE = '{privilege}'
     AND p.GRANTEE = CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')";
-        return Convert.ToInt32(command.ExecuteScalar()) > 0;
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
     }
 
     private static List<string> ReadNames(IDbCommand command)
@@ -4199,7 +4199,7 @@ SELECT COUNT(*)
     // with double quotes; a bare user@host form is possible too.
     private static readonly Regex DefinerClause = new(
         @"\bDEFINER\s*=\s*(`[^`]*`|""[^""]*""|[^\s@`""]+)@(`[^`]*`|""[^""]*""|\S+)\s+",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     internal static string StripDefiner(string create) => DefinerClause.Replace(create, "", 1);
 
@@ -4374,7 +4374,7 @@ SELECT p.ROUTINE_NAME,
             while (reader.Read())
             {
                 names.Add(reader.GetString(0));
-                if (Convert.ToInt32(reader.GetValue(1)) == 1) withBody.Add(reader.GetString(0));
+                if (Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture) == 1) withBody.Add(reader.GetString(0));
             }
         }
         var castPath = GetCastPath(ScriptObjectType.Packages, "Packages");
@@ -4468,17 +4468,17 @@ SELECT TABLE_NAME, TABLE_COMMENT
     {
         long Number(string keyword, long fallback)
         {
-            var m = Regex.Match(createStatement, $@"\b{keyword}\s+(?<n>-?\d+)", RegexOptions.IgnoreCase);
+            var m = Regex.Match(createStatement, $@"\b{keyword}\s+(?<n>-?\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             return m.Success ? long.Parse(m.Groups["n"].Value, System.Globalization.CultureInfo.InvariantCulture) : fallback;
         }
 
         var sequence = new MariaDbSequence { Name = name };
-        var type = Regex.Match(createStatement, @"\bas\s+(?<type>\w+(?:\s+unsigned)?)\s+start\b", RegexOptions.IgnoreCase);
+        var type = Regex.Match(createStatement, @"\bas\s+(?<type>\w+(?:\s+unsigned)?)\s+start\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (type.Success) sequence.DataType = type.Groups["type"].Value.ToLowerInvariant();
         sequence.Increment = Number("increment by", 1);
         // A cache of 0 is written "nocache", with no number to read.
-        sequence.Cache = Regex.IsMatch(createStatement, @"\bnocache\b", RegexOptions.IgnoreCase) ? 0 : Number("cache", 1000);
-        sequence.Cycle = Regex.IsMatch(createStatement, @"\scycle\b", RegexOptions.IgnoreCase);
+        sequence.Cache = Regex.IsMatch(createStatement, @"\bnocache\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? 0 : Number("cache", 1000);
+        sequence.Cycle = Regex.IsMatch(createStatement, @"\scycle\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var ascending = sequence.Increment > 0;
         var min = Number("minvalue", ascending ? 1 : -9223372036854775807);
         var max = Number("maxvalue", ascending ? 9223372036854775806 : -1);
@@ -4515,14 +4515,14 @@ WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = @table AND SUBPARTITION_NAME IS NO
             parameter.Value = value;
             command.Parameters.Add(parameter);
         }
-        var named = Convert.ToInt32(command.ExecuteScalar());
+        var named = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
         command.Parameters.Clear();
         return named > 0;
     }
 
     internal static void StripSequenceDatabase(Table table, string database)
     {
-        var qualified = new Regex(@"nextval\(`" + Regex.Escape(database) + "`\\.`", RegexOptions.IgnoreCase);
+        var qualified = new Regex(@"nextval\(`" + Regex.Escape(database) + "`\\.`", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         foreach (var column in table.Columns)
             if (column.Default != null) column.Default = qualified.Replace(column.Default, "nextval(`");
     }
@@ -4595,7 +4595,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                             json += $"{jsonReader[0]}\r\n";
                     }
 
-                    if (string.IsNullOrWhiteSpace(json) || json.Trim().Equals("{}"))
+                    if (string.IsNullOrWhiteSpace(json) || json.Trim().Equals("{}", StringComparison.Ordinal))
                     {
                         _progressLog.Error($"    ERROR: No json returned for {table}");
                         _stats.TableErrors++;
@@ -4778,7 +4778,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     var json = _ingestEncoding == IngestEncoding.Xml
                         ? ExtractTableModelXml(commandJson, tableSchema, tableName, _objectOrder)
                         : ExtractTableModelJson(commandJson, tableSchema, tableName, _objectOrder);
-                    if (string.IsNullOrWhiteSpace(json) || json.Trim().Equals("{}"))
+                    if (string.IsNullOrWhiteSpace(json) || json.Trim().Equals("{}", StringComparison.Ordinal))
                     {
                         _progressLog.Error($"    No json returned for {tableSchema}.{tableName}");
                         _stats.TableErrors++;
@@ -4872,7 +4872,7 @@ SELECT cc.name AS [Name],
         using var reader = command.ExecuteReader();
         var json = new StringBuilder();
         while (reader.Read())
-            json.Append($"{reader[0]}\r\n");
+            json.Append(CultureInfo.InvariantCulture, $"{reader[0]}\r\n");
         return json.ToString();
     }
 
@@ -4966,7 +4966,7 @@ SELECT [name], type_desc AS kind FROM sys.indexes
 
     internal static string FormatBaseType(string baseType, short maxLength, byte precision, byte scale)
     {
-        var lower = baseType.ToLower();
+        var lower = baseType.ToLowerInvariant();
         switch (lower)
         {
             case "nvarchar":

@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Text.RegularExpressions;
 
@@ -25,7 +26,7 @@ public static class MySqlKeyAlgorithm
         {
             "MYSQL51" => 1,
             "MYSQL55" => 2,
-            var digit => int.Parse(digit)
+            var digit => int.Parse(digit, CultureInfo.InvariantCulture)
         };
     }
 }

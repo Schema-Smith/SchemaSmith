@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -34,7 +35,7 @@ public static class PatchPackageWriter
         report.AppendLine("SchemaShears patch build report");
         report.AppendLine("================================");
         foreach (var (relPath, reason) in includeSet.OrderBy(e => e.Key, System.StringComparer.Ordinal))
-            report.AppendLine($"{reason,-13} {relPath}");
+            report.AppendLine(CultureInfo.InvariantCulture, $"{reason,-13} {relPath}");
 
         FileWrapper.GetFromFactory().WriteAllText(Path.Join(outputPath, "patch-build-report.txt"), report.ToString());
     }

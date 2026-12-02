@@ -61,10 +61,10 @@ public sealed class SqlServerOptionDescriptor : ISettingDescriptor
     // TARGET_RECOVERY_TIME is declared as n, n SECONDS or n MINUTES; the catalog keeps seconds.
     private static string InSeconds(string value)
     {
-        var minutes = Regex.Match(value.Trim(), @"^(\d+)\s+MINUTES$", RegexOptions.IgnoreCase);
+        var minutes = Regex.Match(value.Trim(), @"^(\d+)\s+MINUTES$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (minutes.Success && long.TryParse(minutes.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n))
             return (n * 60).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return Regex.Replace(value, @"(?i)\s*seconds$", "");
+        return Regex.Replace(value, @"(?i)\s*seconds$", "", RegexOptions.CultureInvariant);
     }
 
     public void Apply(IDbCommand cmd, string name, string value, string database) =>
@@ -79,9 +79,9 @@ public sealed class SqlServerOptionDescriptor : ISettingDescriptor
         var clause = option.Form switch
         {
             Form.EqualsValue => $"{keyword} = {v}",
-            Form.Seconds => Regex.IsMatch(v, @"^\d+\s+MINUTES$", RegexOptions.IgnoreCase)
+            Form.Seconds => Regex.IsMatch(v, @"^\d+\s+MINUTES$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
                 ? $"{keyword} = {v}"
-                : $"{keyword} = {Regex.Replace(v, "(?i) SECONDS$", "")} SECONDS",
+                : $"{keyword} = {Regex.Replace(v, "(?i) SECONDS$", "", RegexOptions.CultureInvariant)} SECONDS",
             _ => $"{keyword} {v}"
         };
         // This one needs the database to itself: fail at once on a busy one rather than queue new connections behind it.

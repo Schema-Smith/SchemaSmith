@@ -319,14 +319,14 @@ public class FileCheckpointManager : ICheckpointing
         var sb = new StringBuilder();
         sb.AppendLine("# SchemaQuench Database Checkpoint");
         sb.AppendLine(CurrentFormatLine);
-        sb.AppendLine($"# Product: {checkpoint.ProductName}");
-        sb.AppendLine($"# Template: {checkpoint.TemplateName}");
-        sb.AppendLine($"# Server: {checkpoint.Server}");
-        sb.AppendLine($"# Database: {checkpoint.DatabaseName}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"# Product: {checkpoint.ProductName}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"# Template: {checkpoint.TemplateName}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"# Server: {checkpoint.Server}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"# Database: {checkpoint.DatabaseName}");
         if (!string.IsNullOrEmpty(checkpoint.SchemaName))
-            sb.AppendLine($"# Schema: {checkpoint.SchemaName}");
-        sb.AppendLine($"# Started: {checkpoint.StartedAt:yyyy-MM-dd HH:mm:ss}Z");
-        if (checkpoint.RunId != null) sb.AppendLine($"{RunIdLine} {checkpoint.RunId}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"# Schema: {checkpoint.SchemaName}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"# Started: {checkpoint.StartedAt:yyyy-MM-dd HH:mm:ss}Z");
+        if (checkpoint.RunId != null) sb.AppendLine(CultureInfo.InvariantCulture, $"{RunIdLine} {checkpoint.RunId}");
         sb.AppendLine();
 
         sb.AppendLine("[Completed Steps]");
@@ -347,7 +347,7 @@ public class FileCheckpointManager : ICheckpointing
 
     private static void WriteSlotScripts(DatabaseCheckpoint checkpoint, DatabaseScriptSlot slot, string sectionName, StringBuilder sb)
     {
-        sb.AppendLine($"[{sectionName}]");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"[{sectionName}]");
         if (checkpoint.CompletedScripts.TryGetValue(slot, out var scripts))
             foreach (var script in scripts)
                 sb.AppendLine(script);

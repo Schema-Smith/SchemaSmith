@@ -21,9 +21,19 @@ namespace Schema.UnitTests.Validation.Checks;
 /// ResolveRelatedTableSchema runs inside Template.Load), so an unqualified reference is never
 /// actually ambiguous — it either resolves-and-exists (fine) or resolves-and-missing (SS-FK-002).
 /// </summary>
-[TestFixture]
-public class CoherenceCheckTests
+// Once on the machine's culture and once under Turkish, where i and I are different letters (HostCulture).
+[TestFixture("")]
+[TestFixture("tr-TR")]
+public class CoherenceCheckTests(string culture)
 {
+    private System.Globalization.CultureInfo _savedCulture;
+
+    [SetUp]
+    public void UseTheCulture() => _savedCulture = HostCulture.Use(culture);
+
+    [TearDown]
+    public void RestoreTheCulture() => System.Globalization.CultureInfo.CurrentCulture = _savedCulture;
+
     private static Product Product() => new()
     {
         Name = "Acme",

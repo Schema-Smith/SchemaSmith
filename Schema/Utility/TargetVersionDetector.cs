@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Data;
 using Schema.Domain;
@@ -113,7 +114,7 @@ namespace Schema.Utility
                     if (raw == null) return new ServerEngineFacts(null, null, null);
                     var parts = raw.Split(' ', 2);
                     var hasNumber = parts.Length == 2 && int.TryParse(parts[0], out _);
-                    int? engineEdition = hasNumber ? int.Parse(parts[0]) : null;
+                    int? engineEdition = hasNumber ? int.Parse(parts[0], CultureInfo.InvariantCulture) : null;
                     var text = hasNumber ? parts[1].Trim() : raw;
                     if (text.Length == 0) text = null;
                     return new ServerEngineFacts(null, SqlServerEdition(engineEdition, text), text);

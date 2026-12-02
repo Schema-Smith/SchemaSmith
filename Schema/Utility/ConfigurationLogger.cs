@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -115,6 +116,6 @@ public static class ConfigurationLogger
     private static string PadArrayIndexInKey(string key)
     {
         const string pattern = @"(?<=:)\d+(?=:)";
-        return Regex.Replace($"{key}:", pattern, match => $"{(int.TryParse(match.Value, out var number) ? number.ToString("D5") : match.Value)}");
+        return Regex.Replace($"{key}:", pattern, match => $"{(int.TryParse(match.Value, out var number) ? number.ToString("D5", CultureInfo.InvariantCulture) : match.Value)}");
     }
 }

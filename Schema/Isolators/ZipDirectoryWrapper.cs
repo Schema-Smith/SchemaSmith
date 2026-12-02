@@ -29,9 +29,9 @@ public class ZipDirectoryWrapper : IDirectory
         return _zipEntries
             .Where(e =>
                 e.FullName.Replace('\\', '/').StartsWith(normalizedPath, StringComparison.OrdinalIgnoreCase) &&
-                !e.FullName.Replace('\\', '/').EndsWith("/") &&
+                !e.FullName.Replace('\\', '/').EndsWith("/", StringComparison.Ordinal) &&
                 !(searchOption == SearchOption.TopDirectoryOnly && e.FullName.Replace('\\', '/').Substring(normalizedPath.Length).TrimStart('/').Contains("/")) &&
-                ((searchPattern ?? "*") == "*" || Regex.IsMatch(Path.GetFileName(e.FullName), $"^{Regex.Escape(searchPattern!).Replace(@"\*", ".*").Replace(@"\?", ".")}$", RegexOptions.IgnoreCase))
+                ((searchPattern ?? "*") == "*" || Regex.IsMatch(Path.GetFileName(e.FullName), $"^{Regex.Escape(searchPattern!).Replace(@"\*", ".*").Replace(@"\?", ".")}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                 )
             .Select(e => e.FullName)
             .ToArray();

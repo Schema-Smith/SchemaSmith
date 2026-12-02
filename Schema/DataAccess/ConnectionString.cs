@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -194,7 +195,7 @@ public static class ConnectionString
             if (structuralKeys != null && structuralKeys.Contains(kvp.Key))
                 continue;
 
-            sb.Append($"{kvp.Key}={kvp.Value};");
+            sb.Append(CultureInfo.InvariantCulture, $"{kvp.Key}={kvp.Value};");
         }
     }
 }

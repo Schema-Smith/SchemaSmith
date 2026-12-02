@@ -270,7 +270,7 @@ public static class ForgeKindler
 
     private static readonly Regex SqlServerCreateRoutine = new(
         @"^\s*CREATE\s+(?:OR\s+ALTER\s+)?(?:PROCEDURE|PROC|FUNCTION)\s+\[?SchemaSmith\]?\.\[?(?<name>[A-Za-z0-9_]+)\]?",
-        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline | RegexOptions.Compiled);
 
     // Every MySQL-family routine script drops before it creates. On a fresh database none of them exists, and those
     // drops were a round trip each, a third of the kindle; a drop is skipped only for a routine the database lacks.
@@ -284,13 +284,13 @@ public static class ForgeKindler
     }
 
     private static readonly Regex MySqlDropRoutine = new(@"^DROP\s+(?:PROCEDURE|FUNCTION)\s+IF\s+EXISTS\s+`?(?<name>[A-Za-z0-9_$]+)`?\s*;?$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex MySqlCreateRoutine = new(@"^\s*CREATE\s+(?:DEFINER\s*=\s*\S+\s+)?(?:PROCEDURE|FUNCTION)\s+`?(?<name>[A-Za-z0-9_$]+)`?",
-        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline | RegexOptions.Compiled);
 
     internal static bool IsDropOfAbsentRoutine(string batch, ISet<string> existingRoutines)
     {
-        var statement = string.Join("\n", batch.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("--")));
+        var statement = string.Join("\n", batch.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("--", StringComparison.Ordinal)));
         var drop = MySqlDropRoutine.Match(statement);
         return drop.Success && !existingRoutines.Contains(drop.Groups["name"].Value);
     }
@@ -1307,7 +1307,7 @@ public static class ForgeKindler
             _ => throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform))
         };
         var raw = command.ExecuteScalar();
-        return raw != null && raw != DBNull.Value && Convert.ToInt64(raw) > 0;
+        return raw != null && raw != DBNull.Value && Convert.ToInt64(raw, CultureInfo.InvariantCulture) > 0;
     }
 
     /// <summary>What a read-only target's helper objects are, relative to this build.</summary>
@@ -1406,7 +1406,7 @@ public static class ForgeKindler
                 "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
                 "WHERE n.nspname = 'SchemaSmith' AND c.relname = 'KindleStamp' AND c.relkind = 'r'";
             var existsScalar = command.ExecuteScalar();
-            var exists = existsScalar != null && existsScalar != DBNull.Value && Convert.ToInt64(existsScalar) > 0;
+            var exists = existsScalar != null && existsScalar != DBNull.Value && Convert.ToInt64(existsScalar, CultureInfo.InvariantCulture) > 0;
             if (!exists) return null;
 
             // Table confirmed present — safe to reference it directly.
@@ -1426,7 +1426,7 @@ public static class ForgeKindler
                 "WHERE table_schema = DATABASE() AND table_name = 'SchemaSmith_KindleStamp'";
             var mysqlExistsScalar = command.ExecuteScalar();
             var mysqlExists = mysqlExistsScalar != null && mysqlExistsScalar != DBNull.Value
-                              && Convert.ToInt64(mysqlExistsScalar) > 0;
+                              && Convert.ToInt64(mysqlExistsScalar, CultureInfo.InvariantCulture) > 0;
             if (!mysqlExists) return null;
 
             command.CommandText = "SELECT Stamp FROM SchemaSmith_KindleStamp LIMIT 1";
@@ -1534,7 +1534,7 @@ public static class ForgeKindler
             case Platform.MySQL:
                 command.CommandText = $"SELECT GET_LOCK('{GetMySqlKindleLockName(command)}', 60)";
                 var got = command.ExecuteScalar();
-                if (got == null || got == DBNull.Value || Convert.ToInt64(got) != 1)
+                if (got == null || got == DBNull.Value || Convert.ToInt64(got, CultureInfo.InvariantCulture) != 1)
                     throw new TimeoutException("Could not acquire the SchemaSmith kindle lock (MySQL GET_LOCK timed out).");
                 break;
             default:
@@ -1574,7 +1574,7 @@ public static class ForgeKindler
     }
 
     private static readonly Regex PostgreSqlCreateRoutine = new(@"CREATE\s+(?:OR\s+REPLACE\s+)?(?:PROCEDURE|FUNCTION|AGGREGATE)\s+""SchemaSmith""\.""(?<name>[^""]+)""",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly ConcurrentDictionary<IngestEncoding, string[]> KindledPostgreSqlRoutineNames = new();
 

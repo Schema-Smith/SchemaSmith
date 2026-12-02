@@ -166,7 +166,7 @@ public class ProductQuench
         }
         // --WhatIf is the switch people reach for; it is the same dry run as the WhatIfONLY setting.
         var whatIfSwitch = CommandLineParser.SwitchIsOn("WhatIf");
-        _whatIfOnly = whatIfSwitch || _config[SettingsKeys.WhatIfOnly]?.ToLower() == "true";
+        _whatIfOnly = whatIfSwitch || _config[SettingsKeys.WhatIfOnly]?.ToLowerInvariant() == "true";
         _drift = CommandLineParser.SwitchIsOn("Drift");
         if (_drift)
         {
@@ -180,18 +180,18 @@ public class ProductQuench
         if (_tableScope.IsScoped && !IsWhatIfOnly)
             throw new RunFailedException("Target:Tables (--Tables) limits a preview to some tables, so it is read only with --Drift or --WhatIf. "
                                          + "A deploy always applies the whole template; remove the setting to deploy.");
-        _runScriptsTwice = _config[SettingsKeys.RunScriptsTwice]?.ToLower() == "true";
+        _runScriptsTwice = _config[SettingsKeys.RunScriptsTwice]?.ToLowerInvariant() == "true";
         _primaryServer = PrimaryServer(_config);
-        _skipKindling = _config[SettingsKeys.KindleTheForge]?.ToLower() == "false";
+        _skipKindling = _config[SettingsKeys.KindleTheForge]?.ToLowerInvariant() == "false";
         _exitZeroOnDowngrade = ExitZeroOnDowngradeOn(_config);
         if (_drift) _driftTier = DriftTiers.Choose(_product.Platform, _skipKindling, _config[SettingsKeys.DriftHelperDatabase]);
         // CLI-overridable (unlike the other kindling flags): ForceReKindle is an ad-hoc operational
         // gesture run on demand, not a sticky pipeline default, so a command-line switch is the natural UX.
-        _forceReKindle = CommandLineParser.ContainsSwitch("ForceReKindle") || _config[SettingsKeys.ForceReKindle]?.ToLower() == "true";
-        _updateTables = _config[SettingsKeys.UpdateTables]?.ToLower() != "false";
-        _deliverData = _config[SettingsKeys.DeliverData]?.ToLower() != "false";
-        _trackRunOnceMigrations = _config[SettingsKeys.TrackRunOnceMigrations]?.ToLower() != "false";
-        _pruneObsoleteMigrationTracking = _config[SettingsKeys.PruneObsoleteMigrationTracking]?.ToLower() != "false";
+        _forceReKindle = CommandLineParser.ContainsSwitch("ForceReKindle") || _config[SettingsKeys.ForceReKindle]?.ToLowerInvariant() == "true";
+        _updateTables = _config[SettingsKeys.UpdateTables]?.ToLowerInvariant() != "false";
+        _deliverData = _config[SettingsKeys.DeliverData]?.ToLowerInvariant() != "false";
+        _trackRunOnceMigrations = _config[SettingsKeys.TrackRunOnceMigrations]?.ToLowerInvariant() != "false";
+        _pruneObsoleteMigrationTracking = _config[SettingsKeys.PruneObsoleteMigrationTracking]?.ToLowerInvariant() != "false";
         _protectedMode = ProtectedModeEnabled(_config);
         _targetTemplates = ReadFilterArray(SettingsKeys.Target.Templates);
         _targetDatabases = ReadFilterArray(SettingsKeys.Target.Databases);
@@ -661,7 +661,7 @@ public class ProductQuench
         else _progressLog.Info(line + message);
     }
 
-    private bool VerboseLogging => _config[SettingsKeys.VerboseLogging]?.ToLower() == "true";
+    private bool VerboseLogging => _config[SettingsKeys.VerboseLogging]?.ToLowerInvariant() == "true";
 
     /// <summary>
     /// Resolves <see cref="Template.IdentificationDatabase"/> through the product + template
@@ -857,7 +857,7 @@ public class ProductQuench
         {
             command.CommandText = "SELECT @@lower_case_table_names";
             var value = command.ExecuteScalar();
-            _serverFoldsNames = value is not null and not DBNull && Convert.ToInt32(value) != 0;
+            _serverFoldsNames = value is not null and not DBNull && Convert.ToInt32(value, CultureInfo.InvariantCulture) != 0;
             return _serverFoldsNames.Value;
         }
         finally
@@ -1412,7 +1412,7 @@ public class ProductQuench
             var serverQueue = new TaskQueueManager<string>(_maxThreads);
             _secondaryServers.Union([_primaryServer]).Distinct().ToList()
                 .ForEach(server => serverQueue.AddToQueue(server, s => QuenchProductScriptsOnServer(s, msg,
-                    folders.Where(f => s.Equals(_primaryServer) ? f.QuenchOnPrimary : f.QuenchOnSecondary).ToList(),
+                    folders.Where(f => s.Equals(_primaryServer, StringComparison.Ordinal) ? f.QuenchOnPrimary : f.QuenchOnSecondary).ToList(),
                     isBefore)));
             serverQueue.WaitForAll();
         }

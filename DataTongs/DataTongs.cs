@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -214,15 +215,15 @@ public class DataTongs
         // OPT-IN, unlike its siblings, because this is the one flag in the family whose "on" state DESTROYS DATA: it
         // emits the delete branch, which removes target rows the extracted source does not contain. An absent key must
         // not mean Insert/Update/Delete.
-        var mergeDelete = config[SettingsKeys.ShouldCast.MergeDelete]?.ToLower() == "true";
+        var mergeDelete = config[SettingsKeys.ShouldCast.MergeDelete]?.ToLowerInvariant() == "true";
 
         var outputScriptsSetting = config[SettingsKeys.ShouldCast.OutputScripts];
-        var outputScripts = outputScriptsSetting?.ToLower() != "false";
-        var outputContents = config[SettingsKeys.ShouldCast.OutputContentFiles]?.ToLower() != "false";
+        var outputScripts = outputScriptsSetting?.ToLowerInvariant() != "false";
+        var outputContents = config[SettingsKeys.ShouldCast.OutputContentFiles]?.ToLowerInvariant() != "false";
         var contentsPath = config[SettingsKeys.ContentPath] ?? ".";
         var scriptPath = ConfigHelper.PathSetting(config, SettingsKeys.ScriptPath);
         var configureDataDelivery = CommandLineParser.ContainsSwitch("ConfigureDataDelivery")
-            || config[SettingsKeys.ShouldCast.ConfigureDataDelivery]?.ToLower() == "true";
+            || config[SettingsKeys.ShouldCast.ConfigureDataDelivery]?.ToLowerInvariant() == "true";
 
         // Delivery content can be extracted as Xml (default Json), so a package can deploy on a SQL Server below the
         // OPENJSON cliff, or a consumer can read the file as XML. Resolved once the source is open
@@ -285,12 +286,12 @@ public class DataTongs
 
         return new CastRun
         {
-            DisableTriggers = config[SettingsKeys.ShouldCast.DisableTriggers]?.ToLower() == "true",
-            TokenizeScripts = config[SettingsKeys.ShouldCast.TokenizeScripts]?.ToLower() != "false",
-            MergeUpdate = config[SettingsKeys.ShouldCast.MergeUpdate]?.ToLower() != "false",
+            DisableTriggers = config[SettingsKeys.ShouldCast.DisableTriggers]?.ToLowerInvariant() == "true",
+            TokenizeScripts = config[SettingsKeys.ShouldCast.TokenizeScripts]?.ToLowerInvariant() != "false",
+            MergeUpdate = config[SettingsKeys.ShouldCast.MergeUpdate]?.ToLowerInvariant() != "false",
             MergeDelete = mergeDelete,
-            DisableRules = config[SettingsKeys.ShouldCast.DisableRules]?.ToLower() == "true",
-            UpdateDescendents = config[SettingsKeys.ShouldCast.UpdateDescendents]?.ToLower() != "false",
+            DisableRules = config[SettingsKeys.ShouldCast.DisableRules]?.ToLowerInvariant() == "true",
+            UpdateDescendents = config[SettingsKeys.ShouldCast.UpdateDescendents]?.ToLowerInvariant() != "false",
             OutputContents = outputContents,
             OutputScripts = outputScripts,
             ContentsPath = contentsPath,
@@ -722,7 +723,7 @@ public class DataTongs
 
         // Reject JSON array syntax: starts with ["
         var trimmed = keyColumns.TrimStart();
-        if (trimmed.StartsWith("[\"") || trimmed == "[]") return false;
+        if (trimmed.StartsWith("[\"", StringComparison.Ordinal) || trimmed == "[]") return false;
 
         // Split on comma and verify each segment is non-empty after trimming
         var segments = keyColumns.Split(',');
@@ -741,7 +742,7 @@ public class DataTongs
         var id = SqlServerObjectId(schemaOrDb, tableName);
         cmd.CommandText = $"SELECT CASE WHEN {id} IS NULL THEN 0 WHEN {MergeScriptHelper.SqlServerIsGraphTable(id)} " +
                           $"AND EXISTS (SELECT 1 FROM sys.columns e WHERE e.[object_id] = {id} AND e.[name] LIKE '$edge[_]id[_]%') THEN 2 ELSE 1 END";
-        var state = Convert.ToInt32(cmd.ExecuteScalar() ?? 0);
+        var state = Convert.ToInt32(cmd.ExecuteScalar() ?? 0, CultureInfo.InvariantCulture);
         return (state > 0, state == 2);
     }
 
@@ -787,7 +788,7 @@ SELECT EXISTS (
       AND TABLE_TYPE = 'BASE TABLE'
 );";
         var result = cmd.ExecuteScalar();
-        return Convert.ToInt64(result) == 1;
+        return Convert.ToInt64(result, CultureInfo.InvariantCulture) == 1;
     }
 
     #endregion
@@ -1033,7 +1034,7 @@ ORDER BY {orderColumns};";
         // Style 3 (17 significant digits, lossless) is SQL Server 2016+, and an unknown style is an error, so it is
         // chosen here rather than in the query. 2008-2014 get style 2, 16 digits, the closest they offer.
         cmd.CommandText = "SELECT CAST(PARSENAME(CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(128)), 4) AS INT)";
-        var floatStyle = Convert.ToInt32(cmd.ExecuteScalar()) >= 13 ? 3 : 2;
+        var floatStyle = Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) >= 13 ? 3 : 2;
         var fragments = string.Join(",\r\n        ", columns.Select(c => BuildSqlServerXmlValueFragment(c, floatStyle)));
         var whereClause = string.IsNullOrWhiteSpace(filter) ? "" : $"WHERE {filter}";
 
@@ -1142,8 +1143,8 @@ ORDER BY c.ORDINAL_POSITION;";
             {
                 Name = reader.GetString(0),
                 DataType = reader.GetString(1),
-                ZeroFill = Convert.ToInt32(reader.GetValue(2)) == 1,
-                DatetimePrecision = Convert.ToInt32(reader.GetValue(3))
+                ZeroFill = Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture) == 1,
+                DatetimePrecision = Convert.ToInt32(reader.GetValue(3), CultureInfo.InvariantCulture)
             });
         }
         return columns;

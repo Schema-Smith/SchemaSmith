@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -414,7 +415,7 @@ public partial class DatabaseQuench
         {
             // On SQL Server the script's own error arrives as a message, leaving a null that read as "no".
             _infoMessageException = null;
-            var isValid = Convert.ToBoolean(command.ExecuteScalar());
+            var isValid = Convert.ToBoolean(command.ExecuteScalar(), CultureInfo.InvariantCulture);
             if (_infoMessageException != null) throw _infoMessageException;
             if (!isValid)
                 throw new InvalidOperationException(BaselineRefusal.Message("template", _template.Name, _template.BaselineValidationScriptAsWritten ?? _template.BaselineValidationScript));

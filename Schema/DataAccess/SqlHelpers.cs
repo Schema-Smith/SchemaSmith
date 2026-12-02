@@ -121,7 +121,7 @@ public static class SqlHelpers
                 return CleanseLine(cleanLine.Substring(0, sc), ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
         }
 
-        return cleanLine.Trim('\t', ' ').ToUpper();
+        return cleanLine.Trim('\t', ' ').ToUpperInvariant();
     }
 
     // The ] that ends a bracketed name; ]] inside one is a literal ]. -1 when the name goes on past the line.

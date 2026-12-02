@@ -192,7 +192,7 @@ public sealed class TokenCheck : ISchemaCheck
     // quote only on SQL Server (PostgreSQL arrays use them).
     private static readonly Regex SqlServerNonCode = new(
         @"--[^\r\n]*|/\*[\s\S]*?\*/|N?'(?:[^']|'')*'|""(?:[^""]|"""")*""|\[(?:[^\]]|\]\])*\]", RegexOptions.Compiled);
-    private static readonly Regex SchemaNameReference = new(@"\{\{SchemaName\}\}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex SchemaNameReference = new(@"\{\{SchemaName\}\}", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // PostgreSQL, read left to right so a $ inside a string or a comment opens nothing: a comment, an E'' string (backslash
     // escapes), a string, a quoted name, or a dollar-quoted string. A dollar-quoted string is a body when AS or DO opens it,
@@ -201,7 +201,7 @@ public sealed class TokenCheck : ISchemaCheck
     private static readonly Regex PostgreSqlNonCode = new(
         @"(?<skip>--[^\r\n]*|/\*[\s\S]*?\*/|\b[Ee]'(?:[^'\\]|\\.|'')*'|(?:\b[Nn])?'(?:[^']|'')*'|""(?:[^""]|"""")*"")" +
         @"|(?<dollar>\$(?<tag>(?:[A-Za-z_]\w*)?)\$(?<body>[\s\S]*?)\$\k<tag>\$)", RegexOptions.Compiled);
-    private static readonly Regex OpensABody = new(@"\b(?:AS|DO)(?:\s+|--[^\n]*\n|/\*[\s\S]*?\*/)*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex OpensABody = new(@"\b(?:AS|DO)(?:\s+|--[^\n]*\n|/\*[\s\S]*?\*/)*$", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string Blank(string text) => new(text.Select(c => c is '\r' or '\n' ? c : ' ').ToArray());
 

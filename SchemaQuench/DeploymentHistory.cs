@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -66,7 +67,7 @@ internal static class DeploymentHistory
             Platform.PostgreSQL => $"INSERT INTO {Table(platform)} ({columns}) VALUES ({parameters}) RETURNING \"Id\"",
             _ => $"INSERT INTO {Table(platform)} ({columns}) VALUES ({parameters}); SELECT LAST_INSERT_ID()"
         };
-        return Convert.ToInt64(command.ExecuteScalar());
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
     internal static void Finish(IDbCommand command, Platform platform, long id, string outcome, int? changesApplied, DateTime finishedUtc,

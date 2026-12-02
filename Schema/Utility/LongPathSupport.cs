@@ -3,6 +3,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System;
 
 namespace Schema.Utility;
 
@@ -14,7 +15,7 @@ public static class LongPathSupport
     {
         var isLinux = overrideIsLinux ?? _isLinux;
         // if this is running on linux there is no need to do special handling and if it already has the long path prefix or there are no path characters then there is nothing to do
-        if (isLinux || path.StartsWith(@"\\?\") || path.StartsWith(".") || !(path.Contains(@"\") || path.Contains("/") || path.Contains(":")))
+        if (isLinux || path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(".", StringComparison.Ordinal) || !(path.Contains(@"\") || path.Contains("/") || path.Contains(":")))
             return path;
 
         // Windows supports both the windows and unix style path separators... normalize to windows style for simplicity.
@@ -23,7 +24,7 @@ public static class LongPathSupport
         path = path.Replace('/', '\\');
 
         // UNC path -> \\?\UNC\server\share
-        if (path.StartsWith(@"\\"))
+        if (path.StartsWith(@"\\", StringComparison.Ordinal))
             return $@"\\?\UNC\{Resolve(path.Substring(2), rootSegments: 2)}";
 
         // The \\?\ prefix requires a FULLY-QUALIFIED path. Only a rooted drive path (e.g. C:\dir) qualifies; a

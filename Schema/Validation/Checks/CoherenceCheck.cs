@@ -511,12 +511,12 @@ public sealed class CoherenceCheck : ISchemaCheck
     }
 
     private static readonly System.Text.RegularExpressions.Regex RemovedHashFunction =
-        new(@"\b(MD5|SHA1|SHA)\s*\(", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        new(@"\b(MD5|SHA1|SHA)\s*\(", System.Text.RegularExpressions.RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly System.Text.RegularExpressions.Regex NationalCharacterType =
-        new(@"^\s*(NVARCHAR|NCHAR|NATIONAL\s+(VARCHAR|CHAR|CHARACTER))\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        new(@"^\s*(NVARCHAR|NCHAR|NATIONAL\s+(VARCHAR|CHAR|CHARACTER))\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly System.Text.RegularExpressions.Regex DeprecatedNumericForm =
         new(@"^\s*(FLOAT|DOUBLE|REAL)\s*\(\s*\d+\s*,\s*\d+\s*\)|^\s*(FLOAT|DOUBLE|REAL|DECIMAL|NUMERIC)\b.*\bUNSIGNED\b|\bZEROFILL\b",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
     /// Column declarations the MySQL family accepts today but that will stop deploying, or that do something other than
@@ -552,7 +552,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         }
     }
 
-    private static readonly Regex IdentityClause = new(@"\bIDENTITY\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex IdentityClause = new(@"\bIDENTITY\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // SQL Server refuses a column with two IDENTITY clauses (8148) at CREATE TABLE, which aborts the template.
     private static IEnumerable<Finding> CheckSqlServerIdentityClauses(Table table, string tableLocation, Platform platform)
@@ -767,8 +767,8 @@ public sealed class CoherenceCheck : ISchemaCheck
                 }
                 family = type;
             }
-            family ??= tessellation?.StartsWith("GEOGRAPHY") == true ? "GEOGRAPHY" : tessellation?.StartsWith("GEOMETRY") == true ? "GEOMETRY" : null;
-            if (tessellation != null && family != null && !tessellation.StartsWith(family))
+            family ??= tessellation?.StartsWith("GEOGRAPHY", StringComparison.Ordinal) == true ? "GEOGRAPHY" : tessellation?.StartsWith("GEOMETRY", StringComparison.Ordinal) == true ? "GEOMETRY" : null;
+            if (family != null && tessellation?.StartsWith(family, StringComparison.Ordinal) == false)
             {
                 yield return new Finding(Severity.Error, SpatialFamilyCode, Category, location,
                     $"Spatial index '{index.Name}' uses {index.Tessellation} on a {family.ToLowerInvariant()} column: use {family}_GRID or {family}_AUTO_GRID.");
@@ -783,7 +783,7 @@ public sealed class CoherenceCheck : ISchemaCheck
             else if (index.BoundingBox is { } box && (box.XMax <= box.XMin || box.YMax <= box.YMin))
                 yield return new Finding(Severity.Error, SpatialBoundingBoxCode, Category, location,
                     $"Spatial index '{index.Name}' has a BoundingBox with no area: XMax must exceed XMin and YMax must exceed YMin.");
-            if (index.Grids != null && tessellation?.EndsWith("_AUTO_GRID") == true)
+            if (index.Grids != null && tessellation?.EndsWith("_AUTO_GRID", StringComparison.Ordinal) == true)
                 yield return new Finding(Severity.Error, SpatialGridsCode, Category, location,
                     $"Spatial index '{index.Name}' declares Grids on {index.Tessellation}, which chooses its own: Grids apply to GEOMETRY_GRID and GEOGRAPHY_GRID.");
         }
@@ -810,7 +810,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         if (!mariaTable.IsSystemVersioned)
             yield return new Finding(Severity.Error, PeriodWithoutTemporalCode, Category, tableLocation,
                 $"Table '{table.Name}' declares ROW START / ROW END columns but not IsSystemVersioned: they exist only on a system-versioned table, so set IsSystemVersioned or remove GeneratedAlways.");
-        foreach (var column in periods.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*(TIMESTAMP\s*\(\s*6\s*\)|BIGINT(\s*\(\s*\d+\s*\))?\s+UNSIGNED)\s*$", RegexOptions.IgnoreCase)))
+        foreach (var column in periods.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*(TIMESTAMP\s*\(\s*6\s*\)|BIGINT(\s*\(\s*\d+\s*\))?\s+UNSIGNED)\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
             yield return new Finding(Severity.Error, PeriodTypeCode, Category, tableLocation,
                 $"System-time column '{column.Name}' is {column.DataType}: MariaDB takes TIMESTAMP(6), or BIGINT UNSIGNED for transaction-precise history.");
     }
@@ -846,7 +846,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         foreach (var group in columns.GroupBy(c => c.GeneratedAlways.Trim(), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
             yield return new Finding(Severity.Error, LedgerRoleRepeatedCode, Category, tableLocation,
                 $"Columns {string.Join(", ", group.Select(c => $"'{c.Name}'"))} all declare GeneratedAlways {group.Key}: a ledger table has one column of each role.");
-        foreach (var column in columns.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*\[?BIGINT\]?\s*$", RegexOptions.IgnoreCase)))
+        foreach (var column in columns.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*\[?BIGINT\]?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
             yield return new Finding(Severity.Error, LedgerColumnTypeCode, Category, tableLocation,
                 $"Ledger column '{column.Name}' is {column.DataType}: SQL Server makes a ledger table's generated columns BIGINT.");
     }
@@ -872,7 +872,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         if (!sqlTable.IsTemporal)
             yield return new Finding(Severity.Error, PeriodWithoutTemporalCode, Category, tableLocation,
                 $"Table '{table.Name}' declares period columns but not IsTemporal: they are created only with system versioning, so set IsTemporal or remove GeneratedAlways.");
-        foreach (var column in periods.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*\[?DATETIME2\]?\s*(\(\s*\d\s*\))?\s*$", RegexOptions.IgnoreCase)))
+        foreach (var column in periods.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*\[?DATETIME2\]?\s*(\(\s*\d\s*\))?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
             yield return new Finding(Severity.Error, PeriodTypeCode, Category, tableLocation,
                 $"Period column '{column.Name}' is {column.DataType}: a period column must be DATETIME2 or DATETIME2(n).");
     }
@@ -1768,9 +1768,9 @@ public sealed class CoherenceCheck : ISchemaCheck
                 ? method != "HASH"
                 : method switch
                 {
-                    "RANGE" => Regex.IsMatch(bound, @"^FOR VALUES FROM \(.*\) TO \(.*\)$", RegexOptions.IgnoreCase | RegexOptions.Singleline),
-                    "LIST" => Regex.IsMatch(bound, @"^FOR VALUES IN \(.*\)$", RegexOptions.IgnoreCase | RegexOptions.Singleline),
-                    "HASH" => Regex.IsMatch(bound, @"^FOR VALUES WITH \(\s*MODULUS\s+\d+\s*,\s*REMAINDER\s+\d+\s*\)$", RegexOptions.IgnoreCase),
+                    "RANGE" => Regex.IsMatch(bound, @"^FOR VALUES FROM \(.*\) TO \(.*\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline),
+                    "LIST" => Regex.IsMatch(bound, @"^FOR VALUES IN \(.*\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline),
+                    "HASH" => Regex.IsMatch(bound, @"^FOR VALUES WITH \(\s*MODULUS\s+\d+\s*,\s*REMAINDER\s+\d+\s*\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
                     _ => true
                 };
             if (!shapeOk)
@@ -1783,12 +1783,12 @@ public sealed class CoherenceCheck : ISchemaCheck
                     });
             else if (method == "HASH" && !isDefault)
             {
-                var m = Regex.Match(bound, @"MODULUS\s+(\d+)\s*,\s*REMAINDER\s+(\d+)", RegexOptions.IgnoreCase);
+                var m = Regex.Match(bound, @"MODULUS\s+(\d+)\s*,\s*REMAINDER\s+(\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
                 hash.Add((part.Name, int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture), int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture)));
             }
             else if (method == "RANGE" && !isDefault && keyParts.Count > 1)
             {
-                var m = Regex.Match(bound, @"^FOR VALUES FROM \((.*)\) TO \((.*)\)$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+                var m = Regex.Match(bound, @"^FOR VALUES FROM \((.*)\) TO \((.*)\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline);
                 if (m.Success && (SplitNames(m.Groups[1].Value).Count != keyParts.Count || SplitNames(m.Groups[2].Value).Count != keyParts.Count))
                     yield return new Finding(Severity.Error, PgPartitionBoundShapeCode, Category, location,
                         $"Partition '{part.Name}' of '{parent}' declares '{part.Bound}', but the key has {keyParts.Count} columns: FROM and TO each take one value per key column.");
@@ -1896,7 +1896,7 @@ public sealed class CoherenceCheck : ISchemaCheck
                 var oldName = NormalizeIdentifier(column.OldName);
                 if (!System.Text.RegularExpressions.Regex.IsMatch(expressions,
                         $@"(?<![\w$])`?{System.Text.RegularExpressions.Regex.Escape(oldName)}`?(?![\w$])",
-                        System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))) continue;
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1))) continue;
                 yield return new Finding(severity, PartitionColumnRenamedCode, Category, tableLocation,
                     $"Column '{column.Name}' of table '{table.Name}' is renamed from '{oldName}', which the table's partitioning " +
                     "uses: MySQL refuses to rename a partitioning column from 8.0.17 (3855). Rename it by hand after " +
@@ -1946,7 +1946,7 @@ public sealed class CoherenceCheck : ISchemaCheck
     }
 
     private static readonly System.Text.RegularExpressions.Regex ValuesClausePrefix =
-        new(@"^\s*(LESS\s+THAN\b|VALUES\b|IN\s*\()", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        new(@"^\s*(LESS\s+THAN\b|VALUES\b|IN\s*\()", System.Text.RegularExpressions.RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // #568: MariaDB refuses a period over a column the table does not have, and allows one application-time period per
     // table; both failed the deploy after --Validate passed them.

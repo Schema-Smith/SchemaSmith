@@ -910,7 +910,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(path)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(path, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -946,7 +946,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(path)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(path, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -979,7 +979,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(path)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(path, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -1014,7 +1014,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(eventsPath)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(eventsPath, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -1043,7 +1043,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(matViewsPath)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(matViewsPath, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -1075,7 +1075,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(indexedViewsPath)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(indexedViewsPath, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -1106,7 +1106,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(tablesPath)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(tablesPath, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try

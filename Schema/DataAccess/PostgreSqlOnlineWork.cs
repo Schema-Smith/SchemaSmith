@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -41,7 +42,7 @@ public static class PostgreSqlOnlineWork
     {
         var items = new List<Item>();
         command.CommandText = $"SELECT to_regclass('{QueueTable}') IS NOT NULL";
-        if (!Convert.ToBoolean(command.ExecuteScalar()))
+        if (!Convert.ToBoolean(command.ExecuteScalar(), CultureInfo.InvariantCulture))
             return items;
 
         command.CommandText = $"SELECT \"Description\", \"Statement\", \"CleanupIndex\", \"FollowUp\" FROM {QueueTable} ORDER BY \"Seq\"";
@@ -87,7 +88,7 @@ public static class PostgreSqlOnlineWork
     private static bool IsInvalidIndex(IDbCommand command, string index)
     {
         command.CommandText = $"SELECT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid = to_regclass('{index.Replace("'", "''")}') AND NOT indisvalid)";
-        return Convert.ToBoolean(command.ExecuteScalar());
+        return Convert.ToBoolean(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
     // The drop waits for the same sessions the build did, so under a lock timeout it can fail for the same reason. The index

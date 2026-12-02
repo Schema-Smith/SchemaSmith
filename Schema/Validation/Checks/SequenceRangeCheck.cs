@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System.Collections.Generic;
+using System.Globalization;
 using System.Numerics;
 
 namespace Schema.Validation.Checks;
@@ -37,7 +38,7 @@ public sealed class SequenceRangeCheck : ISchemaCheck
         if (min != null && max != null && min >= max)
             yield return Error(location, $"MinValue ({min}) is not below MaxValue ({max}).");
         else if (start != null && ((min != null && start < min) || (max != null && start > max)))
-            yield return Error(location, $"Start ({start}) is outside the declared range ({min?.ToString() ?? "the type's minimum"} to {max?.ToString() ?? "the type's maximum"}).");
+            yield return Error(location, $"Start ({start}) is outside the declared range ({min?.ToString(CultureInfo.InvariantCulture) ?? "the type's minimum"} to {max?.ToString(CultureInfo.InvariantCulture) ?? "the type's maximum"}).");
         if (cache < 0)
             yield return Error(location, $"Cache is {cache}; it cannot be negative.");
     }

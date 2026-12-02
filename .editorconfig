@@ -115,6 +115,23 @@ dotnet_diagnostic.S1144.severity = none
 [**/DataDeliveryListJsonConverterTests.cs]
 dotnet_diagnostic.S1144.severity = none
 
+# Culture: the tools must behave the same on every host. A case mapping, comparison or parse that follows the
+# current culture breaks on a Turkish or Azerbaijani host (i and I are different letters there), so product code names
+# the culture or comparison at every site. Case-insensitive regexes are not covered by these rules;
+# CultureInvariantRegexCensusTests checks those. Test code is exempt.
+[*.cs]
+dotnet_diagnostic.CA1304.severity = error  # culture-sensitive call without a CultureInfo
+dotnet_diagnostic.CA1305.severity = error  # formatting or parsing without an IFormatProvider
+dotnet_diagnostic.CA1309.severity = error  # string comparison that should be ordinal
+dotnet_diagnostic.CA1310.severity = error  # string comparison without a StringComparison
+dotnet_diagnostic.CA1311.severity = error  # ToUpper/ToLower without a culture
+[**/*Tests/**.cs]
+dotnet_diagnostic.CA1304.severity = none
+dotnet_diagnostic.CA1305.severity = none
+dotnet_diagnostic.CA1309.severity = none
+dotnet_diagnostic.CA1310.severity = none
+dotnet_diagnostic.CA1311.severity = none
+
 # C# naming conventions (all suggestion severity — IDE hints only, no build impact)
 [*.cs]
 

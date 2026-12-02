@@ -166,7 +166,7 @@ public sealed class MySqlOptionDescriptor(Platform platform = Platform.MySQL) : 
         SettingValueComparer.CaseInsensitive(Utf8mb3(declared), Utf8mb3(current.Configured));
 
     private static string Utf8mb3(string value) =>
-        System.Text.RegularExpressions.Regex.Replace(value ?? "", "^utf8(?=_|$)", "utf8mb3", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        System.Text.RegularExpressions.Regex.Replace(value ?? "", "^utf8(?=_|$)", "utf8mb3", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     // A character set resets the collation, so it goes first.
     public int ApplyOrder(string name) => Column(name) == 0 ? -1 : 0;
