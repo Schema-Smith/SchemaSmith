@@ -169,6 +169,8 @@ If `KindleTheForge` is already `true` but the helper objects look wrong (someone
 
 If using SQL Server Windows authentication, omit `User` and `Password` entirely. For PostgreSQL, MySQL, and MariaDB, always provide explicit credentials.
 
+On SQL Server, a network error that ends in `The wait operation timed out` can also be a timeout, not a network fault. The wait for a free pooled connection counts toward `Connect Timeout`, so a run that waits on a full pool (a low `Max Pool Size` in `ConnectionProperties`) and then connects slowly fails with that message. Raise `Max Pool Size` or `Connect Timeout` before chasing the network.
+
 ### WhatIf shows unexpected changes
 
 **Symptom:** Running with `WhatIfONLY: true` shows changes you didn't expect -- tables being modified, columns being added or dropped.

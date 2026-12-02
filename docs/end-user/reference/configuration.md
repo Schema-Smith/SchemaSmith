@@ -324,6 +324,14 @@ Each tool has one connection section. SchemaQuench uses a `Target` section (it w
 
 Whatever you put in `ConnectionProperties` is appended to the connection string for that platform's client library. Consult the corresponding driver documentation for the exhaustive list.
 
+**Every pooled connection is reset before it is reused.** A script can change its session (`SET foreign_key_checks = 0`, `SET session_replication_role = replica`, a user variable), and the next step of the deploy must not inherit that. `ConnectionReset=False` (MySQL, MariaDB) and `No Reset On Close=true` (PostgreSQL) would turn the reset off, so they are ignored, whether they come from `ConnectionProperties` or a full connection string, in SchemaQuench, SchemaTongs and DataTongs alike. The first connection of a run that sets one logs, for example:
+
+```text
+MySQL/MariaDB connection property 'ConnectionReset=False' was ignored: every connection is reset before reuse, so a deploy step never runs on the session state an earlier step's scripts left. Remove it from the connection properties or connection string.
+```
+
+(`PostgreSQL connection property 'No Reset On Close=true' was ignored: ...` on PostgreSQL.) SQL Server always resets a pooled session.
+
 **Transport encryption.** SchemaSmith connects to SQL Server with `Encrypt=True` declared explicitly (matching the Microsoft.Data.SqlClient default) — connections are encrypted unless you opt out. PostgreSQL and MySQL/MariaDB follow their own driver defaults. On PostgreSQL the default encrypts when the server offers it and otherwise connects without encryption; use `--Encrypt` to require it. On MySQL and MariaDB the default also encrypts when the server supports it and otherwise connects without encryption; use `--Encrypt` to require it. To change the posture for a run:
 
 - **`--NoEncrypt`** turns encryption off; **`--Encrypt`** forces it on. The switch sets the correct property for the target engine (SQL Server `Encrypt`, PostgreSQL `SSL Mode`, MySQL/MariaDB `SslMode`) and wins over `ConnectionProperties`. Use `--NoEncrypt` for an older or hardened SQL Server instance that classic `sqlcmd` reaches unencrypted but whose TLS handshake the modern driver cannot complete.
