@@ -308,8 +308,21 @@ public class SchemaGeneratorTests
             Assert.That(Regex.IsMatch("XInsertY", mergePattern!), Is.False, "and it must be anchored");
         });
 
+        // Matched rather than pinned: the deploy reads the action in any case, and "" is the default action as
+        // PostgreSQL extraction writes it.
         var fkItems = schema["properties"]?["ForeignKeys"]?["items"];
-        Assert.That(fkItems?["properties"]?["DeleteAction"]?["pattern"]?.ToString(), Is.EqualTo("^(NO ACTION|RESTRICT|CASCADE|SET NULL|SET DEFAULT)?$"));
+        foreach (var action in new[] { "DeleteAction", "UpdateAction" })
+        {
+            var pattern = fkItems?["properties"]?[action]?["pattern"]?.ToString();
+            Assert.That(pattern, Is.Not.Null, action);
+            Assert.Multiple(() =>
+            {
+                foreach (var value in new[] { "NO ACTION", "no action", "Cascade", "SET NULL", "set default", "restrict", "" })
+                    Assert.That(Regex.IsMatch(value, pattern!), Is.True, $"{action} '{value}' against {pattern}");
+                foreach (var value in new[] { "XCASCADE", "CASCADE ", "SET  NULL", "DELETE" })
+                    Assert.That(Regex.IsMatch(value, pattern!), Is.False, $"{action} '{value}' against {pattern}");
+            });
+        }
     }
 
     // The deploy reads both in any case (MySQL compares UPPER of each side, MariaDB lowercases the declared type), and

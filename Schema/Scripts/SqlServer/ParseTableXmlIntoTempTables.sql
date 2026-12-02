@@ -408,8 +408,8 @@
          [RelatedTableSchema] = SchemaSmith.fn_SafeBracketWrap(f.[RelatedTableSchema]), [RelatedTable] = SchemaSmith.fn_SafeBracketWrap(f.[RelatedTable]),
          [Columns] = STUFF((SELECT ',' + SchemaSmith.fn_SafeBracketWrap([value]) FROM SchemaSmith.fn_SplitList(f.[Columns], ',') WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> '' ORDER BY [Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, ''),
          [RelatedColumns] = STUFF((SELECT ',' + SchemaSmith.fn_SafeBracketWrap([value]) FROM SchemaSmith.fn_SplitList(f.[RelatedColumns], ',') WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> '' ORDER BY [Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, ''),
-         [DeleteAction] = ISNULL(NULLIF(RTRIM([DeleteAction]), ''), 'NO ACTION'),
-         [UpdateAction] = ISNULL(NULLIF(RTRIM([UpdateAction]), ''), 'NO ACTION'),
+         [DeleteAction] = UPPER(ISNULL(NULLIF(LTRIM(RTRIM([DeleteAction])), ''), 'NO ACTION')),
+         [UpdateAction] = UPPER(ISNULL(NULLIF(LTRIM(RTRIM([UpdateAction])), ''), 'NO ACTION')),
          f.[ShouldApplyExpression], f.[VariantName],
          [Enforced] = CONVERT(BIT, f.[Enforced]), [Validated] = CONVERT(BIT, f.[Validated]), [NotForReplication] = CONVERT(BIT, f.[NotForReplication])
     INTO #ForeignKeys

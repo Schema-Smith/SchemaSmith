@@ -22,11 +22,12 @@ namespace Schema.Domain
         [JsonProperty(Order = 6)]
         public string RelatedColumns { get; set; } = "";
 
-        [SchemaProperty(Pattern = "^(NO ACTION|RESTRICT|CASCADE|SET NULL|SET DEFAULT)?$")]
+        // The trailing empty alternative keeps "" valid: extraction writes the default action that way on PostgreSQL.
+        [SchemaProperty(Pattern = "NO ACTION|RESTRICT|CASCADE|SET NULL|SET DEFAULT|", PatternIgnoreCase = true)]
         [JsonProperty(Order = 7)]
         public string DeleteAction { get; set; }
 
-        [SchemaProperty(Pattern = "^(NO ACTION|RESTRICT|CASCADE|SET NULL|SET DEFAULT)?$")]
+        [SchemaProperty(Pattern = "NO ACTION|RESTRICT|CASCADE|SET NULL|SET DEFAULT|", PatternIgnoreCase = true)]
         [JsonProperty(Order = 8)]
         public string UpdateAction { get; set; }
 

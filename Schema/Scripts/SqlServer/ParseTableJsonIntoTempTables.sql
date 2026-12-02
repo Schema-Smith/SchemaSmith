@@ -1151,8 +1151,9 @@
          [RelatedColumns]    = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',')
                                   FROM SchemaSmith.fn_SplitList([RelatedColumns], ',')
                                  WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
-         [DeleteAction]      = ISNULL(NULLIF(RTRIM([DeleteAction]), ''), 'NO ACTION'),
-         [UpdateAction]      = ISNULL(NULLIF(RTRIM([UpdateAction]), ''), 'NO ACTION');
+         -- Upper-cased: in a case-sensitive database "cascade" did not equal the catalog's CASCADE, and the key was re-created on every deploy.
+         [DeleteAction]      = UPPER(ISNULL(NULLIF(LTRIM(RTRIM([DeleteAction])), ''), 'NO ACTION')),
+         [UpdateAction]      = UPPER(ISNULL(NULLIF(LTRIM(RTRIM([UpdateAction])), ''), 'NO ACTION'));
 
   IF EXISTS (SELECT 1 FROM #ForeignKeys WITH (NOLOCK)
                WHERE [RelatedTableSchema] IS NULL OR [RelatedTableSchema] IN ('[]', '[ ]', ''))
