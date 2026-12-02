@@ -11,5 +11,5 @@ BEGIN
   -- SESSION_CONTEXT (the former transport) is 2016+ and would fail to CREATE this function on the 2008 /
   -- compat-100 floor, so it is no longer read; the PostgreSQL schemasmith.unsupported_policy GUC works on
   -- every PG version and keeps its runtime read. Any value other than an explicit 'fail' resolves to 'warn'.
-  RETURN CASE WHEN LOWER('{{UnsupportedPolicy}}') = 'fail' THEN 'fail' ELSE 'warn' END
+  RETURN CASE WHEN LOWER(('{{UnsupportedPolicy}}') COLLATE Latin1_General_BIN2) = 'fail' THEN 'fail' ELSE 'warn' END
 END

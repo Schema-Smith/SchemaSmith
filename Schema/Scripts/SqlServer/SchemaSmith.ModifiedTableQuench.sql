@@ -161,7 +161,7 @@ BEGIN TRY
                  -- this guard unconditionally 1 and cost the extraction the compile saving it was for.
                  OR RTRIM(ISNULL(t.[GraphType], 'None')) <> 'None'
                  OR RTRIM(ISNULL(t.[Ledger], 'Off')) <> 'Off'
-                 OR UPPER(RTRIM(ISNULL(t.[Durability], 'SCHEMA_AND_DATA'))) <> 'SCHEMA_AND_DATA'
+                 OR UPPER(RTRIM(ISNULL(t.[Durability], 'SCHEMA_AND_DATA')) COLLATE Latin1_General_BIN2) <> 'SCHEMA_AND_DATA'
                  OR ISNULL(t.[MemoryOptimized], 0) = 1
                  OR t.[CdcFilegroup] IS NOT NULL
                  OR (t.[EnableCDC] = 1 AND t.[CdcSupportsNetChanges] = 1)
@@ -427,7 +427,7 @@ BEGIN TRY
                    -- database default for an empty declaration, or the live one under IGNORE.
                    CASE WHEN [Collation] NOT IN ('IGNORE', '') THEN ' COLLATE ' + [Collation]
                         WHEN NOT EXISTS (SELECT 1 FROM sys.types ty
-                                          WHERE ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1))), TYPE_ID(LOWER(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1)))))
+                                          WHERE ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1))), TYPE_ID(LOWER(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1)) COLLATE Latin1_General_BIN2)))
                                             AND ty.collation_name IS NOT NULL AND ty.is_user_defined = 0) THEN ''
                         WHEN [Collation] = 'IGNORE' THEN ' COLLATE ' + ISNULL(ic.COLLATION_NAME, @v_DatabaseCollation)
                         ELSE ' COLLATE ' + @v_DatabaseCollation END +
@@ -506,21 +506,21 @@ BEGIN TRY
     -- Every option is looked for after the name's last ], so a bracketed name holding one ([Row Identity]) is not cut short.
     CROSS APPLY (SELECT [AfterName] = CASE WHEN CHARINDEX(']', c.DataType) = 0 THEN 1 ELSE LEN(c.DataType) - CHARINDEX(']', REVERSE(c.DataType)) + 1 END) an
     CROSS APPLY (SELECT MIN(v.p) AS [NameEnd]
-                   FROM (VALUES (NULLIF(CHARINDEX(' IDENTITY', UPPER(c.DataType), an.[AfterName]), 0)),
-                                (NULLIF(CHARINDEX(' ROWGUIDCOL', UPPER(c.DataType), an.[AfterName]), 0)),
-                                (NULLIF(CHARINDEX(' NOT FOR REPLICATION', UPPER(c.DataType), an.[AfterName]), 0)),
+                   FROM (VALUES (NULLIF(CHARINDEX(' IDENTITY', UPPER(c.DataType COLLATE Latin1_General_BIN2), an.[AfterName]), 0)),
+                                (NULLIF(CHARINDEX(' ROWGUIDCOL', UPPER(c.DataType COLLATE Latin1_General_BIN2), an.[AfterName]), 0)),
+                                (NULLIF(CHARINDEX(' NOT FOR REPLICATION', UPPER(c.DataType COLLATE Latin1_General_BIN2), an.[AfterName]), 0)),
                                 (NULLIF(CHARINDEX('(', c.DataType, an.[AfterName]), 0)),
                                 (LEN(c.DataType) + 1)) v(p)) dn
     -- A typed XML column is compared by the collection it names, written the way the catalog side reads it, so
     -- XML(dbo.Notes) and XML([dbo].[Notes]) are one declaration. A name with no schema is the deploying user's default
     -- schema's, as the engine resolves it, and a schema that does not exist matches nothing.
     CROSS APPLY (SELECT [XmlType] = RTRIM(c.DataType)) xt
-    CROSS APPLY (SELECT [XmlInner] = CASE WHEN sc.xml_collection_id <> 0 AND UPPER(LTRIM(xt.[XmlType])) LIKE 'XML%(%)%'
+    CROSS APPLY (SELECT [XmlInner] = CASE WHEN sc.xml_collection_id <> 0 AND UPPER(LTRIM(xt.[XmlType]) COLLATE Latin1_General_BIN2) LIKE 'XML%(%)%'
                                           THEN LTRIM(RTRIM(SUBSTRING(xt.[XmlType], CHARINDEX('(', xt.[XmlType]) + 1,
                                                                      LEN(xt.[XmlType]) - CHARINDEX(')', REVERSE(xt.[XmlType])) - CHARINDEX('(', xt.[XmlType])))) END) xi
-    CROSS APPLY (SELECT [XmlDocument] = CASE WHEN UPPER(xi.[XmlInner]) LIKE 'DOCUMENT %' THEN 1 ELSE 0 END,
-                        [XmlName] = LTRIM(CASE WHEN UPPER(xi.[XmlInner]) LIKE 'DOCUMENT %' THEN SUBSTRING(xi.[XmlInner], 10, 4000)
-                                               WHEN UPPER(xi.[XmlInner]) LIKE 'CONTENT %' THEN SUBSTRING(xi.[XmlInner], 9, 4000)
+    CROSS APPLY (SELECT [XmlDocument] = CASE WHEN UPPER(xi.[XmlInner] COLLATE Latin1_General_BIN2) LIKE 'DOCUMENT %' THEN 1 ELSE 0 END,
+                        [XmlName] = LTRIM(CASE WHEN UPPER(xi.[XmlInner] COLLATE Latin1_General_BIN2) LIKE 'DOCUMENT %' THEN SUBSTRING(xi.[XmlInner], 10, 4000)
+                                               WHEN UPPER(xi.[XmlInner] COLLATE Latin1_General_BIN2) LIKE 'CONTENT %' THEN SUBSTRING(xi.[XmlInner], 9, 4000)
                                                ELSE xi.[XmlInner] END)) xn
     CROSS APPLY (SELECT [DeclaredType] = CASE WHEN st.is_user_defined = 1 AND TYPE_ID(RTRIM(LEFT(c.DataType, dn.[NameEnd] - 1))) = sc.user_type_id
                                               THEN st.USER_TYPE + SUBSTRING(c.DataType, dn.[NameEnd], LEN(c.DataType))
@@ -539,7 +539,7 @@ BEGIN TRY
     -- [DefinitionChanged] says which, and [TypeChanged] whether the type itself differs (the CDC change-table check asks).
     -- An option-only change then neither re-states the definition nor counts as a change the CDC capture instance can
     -- see (#509): the option is compared on its own, and the type comparison ignores the two tokens that spell one.
-    CROSS APPLY (SELECT [TypeChanged] = CAST(CASE WHEN RTRIM(ISNULL(c.[ComputedExpression], '')) = '' AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(UPPER(USER_TYPE) + SchemaSmith.fn_ColumnTypeArguments(USER_TYPE, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, ISNULL(NUMERIC_SCALE, sc.scale), DATETIME_PRECISION,
+    CROSS APPLY (SELECT [TypeChanged] = CAST(CASE WHEN RTRIM(ISNULL(c.[ComputedExpression], '')) = '' AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER((UPPER(USER_TYPE COLLATE Latin1_General_BIN2) + SchemaSmith.fn_ColumnTypeArguments(USER_TYPE, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, ISNULL(NUMERIC_SCALE, sc.scale), DATETIME_PRECISION,
                                                      CASE WHEN sc.xml_collection_id <> 0
                                                           THEN (SELECT CASE WHEN sc.is_xml_document = 1 THEN 'DOCUMENT ' ELSE '' END + QUOTENAME(SCHEMA_NAME(xc.[schema_id])) + '.' + QUOTENAME(xc.[name]) + '' FROM sys.xml_schema_collections xc WHERE xc.xml_collection_id = sc.xml_collection_id)
                                                           END,
@@ -547,7 +547,7 @@ BEGIN TRY
                                                 CASE WHEN ident.column_id IS NOT NULL
                                                      THEN ' IDENTITY(' + CONVERT(NVARCHAR(20), ident.seed_value) + ', ' + CONVERT(NVARCHAR(20), ident.increment_value) + ')' +
                                                           CASE WHEN ident.is_not_for_replication = 1 THEN ' NOT FOR REPLICATION' ELSE '' END
-                                                     ELSE '' END), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '')  <> REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(CASE WHEN UPPER(LTRIM(RTRIM(c.DataType))) = 'SYSNAME' THEN 'NVARCHAR(128)' ELSE UPPER(dt.[DeclaredType]) END, '(CONTENT ', '('), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '') THEN 1 ELSE 0 END AS BIT)) d0
+                                                     ELSE '' END) COLLATE Latin1_General_BIN2), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '')  <> REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(CASE WHEN UPPER(LTRIM(RTRIM(c.DataType)) COLLATE Latin1_General_BIN2) = 'SYSNAME' THEN 'NVARCHAR(128)' ELSE UPPER(dt.[DeclaredType] COLLATE Latin1_General_BIN2) END, '(CONTENT ', '('), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '') THEN 1 ELSE 0 END AS BIT)) d0
     CROSS APPLY (SELECT [DefinitionChanged] = CAST(CASE WHEN (d0.[TypeChanged] = 1
                   -- A computed column's nullability belongs to the engine unless the package states one: it is derivable from
                   -- the expression, and only a PERSISTED column can be declared NOT NULL at all. Comparing an OMITTED value
@@ -1286,7 +1286,7 @@ BEGIN TRY
     INTO #RebuildElection
     FROM (SELECT t.[Schema], [TableName] = t.[Name],
                  -- The winning policy, taken WHOLE from one level.
-                 [Mode] = UPPER(LTRIM(RTRIM(ISNULL(CASE WHEN ISNULL(t.[RebuildPolicySpecified], 0) = 1 THEN t.[RebuildPolicyMode] ELSE @RebuildPolicyMode END, 'NEVER')))),
+                 [Mode] = UPPER(LTRIM(RTRIM(ISNULL(CASE WHEN ISNULL(t.[RebuildPolicySpecified], 0) = 1 THEN t.[RebuildPolicyMode] ELSE @RebuildPolicyMode END, 'NEVER'))) COLLATE Latin1_General_BIN2),
                  [Threshold] = CASE WHEN ISNULL(t.[RebuildPolicySpecified], 0) = 1 THEN t.[RebuildPolicyThreshold] ELSE @RebuildPolicyThreshold END,
                  -- OnOrderMismatch COMPOSES with Mode rather than replacing it -- it is one more OR arm on
                  -- the WHERE below, not a fourth Mode value. { "Mode": "THRESHOLD", "Threshold": 3,

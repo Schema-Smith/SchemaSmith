@@ -25,11 +25,11 @@ AS $$
   -- A domain-typed column carries no positional argument of its own -- any precision/scale is implied
   -- by the domain definition, not the column, so every arm below is guarded to skip domain types.
   SELECT CASE WHEN p_DomainName IS NOT NULL THEN ''
-              WHEN UPPER(p_UdtName) LIKE '%CHAR'
+              WHEN UPPER(p_UdtName COLLATE "C") LIKE '%CHAR'
               THEN CASE WHEN COALESCE(p_CharacterMaxLength, -1) = -1 THEN '' ELSE '(' || p_CharacterMaxLength || ')' END
-              WHEN UPPER(p_UdtName) IN ('NUMERIC', 'DECIMAL') AND p_NumericPrecision IS NOT NULL
+              WHEN UPPER(p_UdtName COLLATE "C") IN ('NUMERIC', 'DECIMAL') AND p_NumericPrecision IS NOT NULL
               THEN '(' || p_NumericPrecision || CASE WHEN COALESCE(p_NumericScale, 0) != 0 THEN ', ' || p_NumericScale ELSE '' END || ')'
-              WHEN UPPER(p_UdtName) IN ('TIMESTAMP', 'TIMESTAMPTZ', 'TIME', 'TIMETZ') AND COALESCE(p_DatetimePrecision, 6) != 6
+              WHEN UPPER(p_UdtName COLLATE "C") IN ('TIMESTAMP', 'TIMESTAMPTZ', 'TIME', 'TIMETZ') AND COALESCE(p_DatetimePrecision, 6) != 6
               THEN '(' || p_DatetimePrecision || ')'
               -- BIT and BIT VARYING carry a LENGTH, in character_maximum_length like the char family, and
               -- this function dropped it on the floor: not one of the arms above matches ('BIT' does not
@@ -45,9 +45,9 @@ AS $$
               -- convention the datetime arm above already uses for its family default. The authored side
               -- folds 'BIT(1)' to 'BIT' to meet it (ParseTableJsonIntoTempTables), so both spellings
               -- converge on the same rendering from either direction.
-              WHEN UPPER(p_UdtName) = 'VARBIT' AND p_CharacterMaxLength IS NOT NULL
+              WHEN UPPER(p_UdtName COLLATE "C") = 'VARBIT' AND p_CharacterMaxLength IS NOT NULL
               THEN '(' || p_CharacterMaxLength || ')'
-              WHEN UPPER(p_UdtName) = 'BIT' AND COALESCE(p_CharacterMaxLength, 1) != 1
+              WHEN UPPER(p_UdtName COLLATE "C") = 'BIT' AND COALESCE(p_CharacterMaxLength, 1) != 1
               THEN '(' || p_CharacterMaxLength || ')'
               ELSE '' END
 $$;

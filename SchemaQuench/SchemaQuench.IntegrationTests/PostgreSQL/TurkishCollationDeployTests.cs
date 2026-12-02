@@ -71,4 +71,32 @@ public class TurkishCollationDeployTests : ObjectScriptDeployFixture
         Assert.That(Scalar("SELECT confdeltype::text || confupdtype::text FROM pg_constraint WHERE conname = 'tk_child_parent'"), Is.EqualTo("ca"),
             "ON DELETE CASCADE, ON UPDATE NO ACTION");
     }
+
+    // An exclusion constraint has no online form, so a table whose OnlineApply is Require refuses it. Read as "REQUİRE",
+    // the mode matched nothing and the constraint was built with the plain statement.
+    [Test]
+    public void ALowerCaseOnlineApplyRequire_RefusesWhatCannotBeBuiltOnline()
+    {
+        WritePackage("");
+        WriteFile("Tables", "public.tk_online.json", """
+            { "Schema": "public", "Name": "tk_online", "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false }, { "Name": "c", "DataType": "integer", "Nullable": true } ],
+              "Indexes": [ { "Name": "pk_tk_online", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ] }
+            """);
+        Deploy();
+        WriteFile("Tables", "public.tk_online.json", """
+            { "Schema": "public", "Name": "tk_online", "OnlineApply": "require",
+              "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false }, { "Name": "c", "DataType": "integer", "Nullable": true } ],
+              "Indexes": [ { "Name": "pk_tk_online", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ExcludeConstraints": [ { "Name": "ex_tk_online_c", "AccessMethod": "btree", "ExcludeColumns": [ { "Column": "c", "Operator": "=" } ] } ] }
+            """);
+
+        var result = Deploy(expectSuccess: false);
+
+        Assert.That(result.Failure, Is.Not.Null, "the deploy refused nothing: OnlineApply \"require\" was not read as Require");
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Failure.Error, Does.Contain("OnlineApply is Require"), "the deploy refuses the exclusion constraint");
+            Assert.That(Scalar("SELECT count(*) FROM pg_constraint WHERE conname = 'ex_tk_online_c'"), Is.EqualTo(0L), "and builds nothing");
+        });
+    }
 }

@@ -45,9 +45,9 @@ BEGIN TRY
 
   IF OBJECT_ID('tempdb..#TableDefinitions') IS NOT NULL DROP TABLE #TableDefinitions
   SELECT [Schema] = SchemaSmith.fn_SafeBracketWrap(t.value('(Schema/text())[1]', 'NVARCHAR(500)')), [Name] = SchemaSmith.fn_SafeBracketWrap(t.value('(Name/text())[1]', 'NVARCHAR(500)')), [CompressionType] = ISNULL(t.value('(CompressionType/text())[1]', 'NVARCHAR(100)'), 'NONE'),
-         [UpdateFillFactor] = ISNULL(CONVERT(BIT, CASE LOWER(t.value('(UpdateFillFactor/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0), [TableXml] = t.query('.'),
-         [DropIndexesRemovedFromProduct] = CONVERT(BIT, CASE LOWER(t.value('(DropIndexesRemovedFromProduct/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
-         [OnlineApply] = CONVERT(VARCHAR(10), UPPER(NULLIF(LTRIM(RTRIM(t.value('(OnlineApply/text())[1]', 'NVARCHAR(20)'))), ''))),
+         [UpdateFillFactor] = ISNULL(CONVERT(BIT, CASE LOWER(t.value('(UpdateFillFactor/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0), [TableXml] = t.query('.'),
+         [DropIndexesRemovedFromProduct] = CONVERT(BIT, CASE LOWER(t.value('(DropIndexesRemovedFromProduct/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
+         [OnlineApply] = CONVERT(VARCHAR(10), UPPER(NULLIF(LTRIM(RTRIM(t.value('(OnlineApply/text())[1]', 'NVARCHAR(20)'))), '') COLLATE Latin1_General_BIN2)),
          [XmlCompression] = ISNULL(t.value('(XmlCompression/text())[1]', 'BIT'), 0)
     INTO #TableDefinitions
     FROM @TableDefinitions.nodes('/Tables/Table') AS X(t);
@@ -95,15 +95,15 @@ BEGIN TRY
     CROSS APPLY (SELECT
       [IndexName] = idx.value('(Name/text())[1]', 'NVARCHAR(500)'),
       [CompressionType] = idx.value('(CompressionType/text())[1]', 'NVARCHAR(100)'),
-      [XmlCompression] = CONVERT(BIT, CASE LOWER(idx.value('(XmlCompression/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
-      [PrimaryKey] = CONVERT(BIT, CASE LOWER(idx.value('(PrimaryKey/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
-      [Unique] = CONVERT(BIT, CASE LOWER(idx.value('(Unique/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
-      [UniqueConstraint] = CONVERT(BIT, CASE LOWER(idx.value('(UniqueConstraint/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
-      [Clustered] = CONVERT(BIT, CASE LOWER(idx.value('(Clustered/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
-      [ColumnStore] = CONVERT(BIT, CASE LOWER(idx.value('(ColumnStore/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
-      [IgnoreDuplicateKey] = CONVERT(BIT, CASE LOWER(idx.value('(IgnoreDuplicateKey/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
-      [PadIndex] = CONVERT(BIT, CASE LOWER(idx.value('(PadIndex/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
-      [Disabled] = CONVERT(BIT, CASE LOWER(idx.value('(Disabled/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
+      [XmlCompression] = CONVERT(BIT, CASE LOWER(idx.value('(XmlCompression/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
+      [PrimaryKey] = CONVERT(BIT, CASE LOWER(idx.value('(PrimaryKey/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
+      [Unique] = CONVERT(BIT, CASE LOWER(idx.value('(Unique/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
+      [UniqueConstraint] = CONVERT(BIT, CASE LOWER(idx.value('(UniqueConstraint/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
+      [Clustered] = CONVERT(BIT, CASE LOWER(idx.value('(Clustered/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
+      [ColumnStore] = CONVERT(BIT, CASE LOWER(idx.value('(ColumnStore/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
+      [IgnoreDuplicateKey] = CONVERT(BIT, CASE LOWER(idx.value('(IgnoreDuplicateKey/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
+      [PadIndex] = CONVERT(BIT, CASE LOWER(idx.value('(PadIndex/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
+      [Disabled] = CONVERT(BIT, CASE LOWER(idx.value('(Disabled/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
       [Order] = idx.value('(Order/text())[1]', 'NVARCHAR(MAX)'),
       [FillFactor] = idx.value('(FillFactor/text())[1]', 'TINYINT'),
       [FilterExpression] = idx.value('(FilterExpression/text())[1]', 'NVARCHAR(MAX)'),
@@ -112,7 +112,7 @@ BEGIN TRY
       [FileGroup] = idx.value('(FileGroup/text())[1]', 'NVARCHAR(500)'),
       [PartitionScheme] = idx.value('(PartitionScheme/text())[1]', 'NVARCHAR(500)'),
       [PartitionColumn] = idx.value('(PartitionColumn/text())[1]', 'NVARCHAR(500)'),
-      [UpdateFillFactor] = CONVERT(BIT, CASE LOWER(idx.value('(UpdateFillFactor/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
+      [UpdateFillFactor] = CONVERT(BIT, CASE LOWER(idx.value('(UpdateFillFactor/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
       [ShouldApplyExpression] = idx.value('(ShouldApplyExpression/text())[1]', 'NVARCHAR(MAX)'),
       [VariantName] = idx.value('(VariantName/text())[1]', 'NVARCHAR(128)'),
       [Description] = CASE WHEN idx.exist('Description') = 1 THEN ISNULL(idx.value('(Description/text())[1]', 'NVARCHAR(MAX)'), '') WHEN idx.exist('Extensions/ExtendedProperties/p[@n="MS_Description"]') = 1 THEN ISNULL(idx.value('(Extensions/ExtendedProperties/p[@n="MS_Description"]/text())[1]', 'NVARCHAR(MAX)'), '') END
@@ -173,7 +173,7 @@ BEGIN TRY
     CROSS APPLY t.[TableXml].nodes('/Table/XmlIndexes') AS Y(xi)
     CROSS APPLY (SELECT
       [IndexName] = xi.value('(Name/text())[1]', 'NVARCHAR(500)'),
-      [IsPrimary] = CONVERT(BIT, CASE LOWER(xi.value('(IsPrimary/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
+      [IsPrimary] = CONVERT(BIT, CASE LOWER(xi.value('(IsPrimary/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
       [Column] = xi.value('(Column/text())[1]', 'NVARCHAR(500)'),
       [PrimaryIndex] = xi.value('(PrimaryIndex/text())[1]', 'NVARCHAR(500)'),
       [SecondaryIndexType] = xi.value('(SecondaryIndexType/text())[1]', 'NVARCHAR(500)'),
@@ -251,13 +251,13 @@ BEGIN TRY
   UPDATE #SpatialIndexes
      SET [IndexName]    = SchemaSmith.fn_SafeBracketWrap([IndexName]),
          [Column]       = SchemaSmith.fn_SafeBracketWrap([Column]),
-         [Tessellation] = UPPER(NULLIF(RTRIM([Tessellation]), '')),
-         [Level1]       = UPPER(NULLIF(RTRIM([Level1]), '')),
-         [Level2]       = UPPER(NULLIF(RTRIM([Level2]), '')),
-         [Level3]       = UPPER(NULLIF(RTRIM([Level3]), '')),
-         [Level4]       = UPPER(NULLIF(RTRIM([Level4]), '')),
+         [Tessellation] = UPPER(NULLIF(RTRIM([Tessellation]), '') COLLATE Latin1_General_BIN2),
+         [Level1]       = UPPER(NULLIF(RTRIM([Level1]), '') COLLATE Latin1_General_BIN2),
+         [Level2]       = UPPER(NULLIF(RTRIM([Level2]), '') COLLATE Latin1_General_BIN2),
+         [Level3]       = UPPER(NULLIF(RTRIM([Level3]), '') COLLATE Latin1_General_BIN2),
+         [Level4]       = UPPER(NULLIF(RTRIM([Level4]), '') COLLATE Latin1_General_BIN2),
          [FillFactor]   = NULLIF([FillFactor], 0),
-         [CompressionType] = UPPER(NULLIF(RTRIM([CompressionType]), ''));
+         [CompressionType] = UPPER(NULLIF(RTRIM([CompressionType]), '') COLLATE Latin1_General_BIN2);
 
   -- Identify SpatialIndexes to skip based on ShouldApply expression (scoped by [_RowId])
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('DELETE FROM #SpatialIndexes WHERE [_RowId] = ' + CAST([_RowId] AS NVARCHAR(20)) + ' AND NOT (' + SchemaSmith.fn_StripLeadingSelect([ShouldApplyExpression]) + ');' AS NVARCHAR(MAX))
@@ -316,7 +316,7 @@ BEGIN TRY
          -- default is AUTO, but an explicit "ChangeTracking": null in a table file overwrites it. 'AUTO'
          -- here matches that C# default, so an omitted and an explicitly-null value behave the same.
          [ChangeTracking] = COALESCE(NULLIF(RTRIM(f.[ChangeTracking]), ''), 'AUTO'),
-         [StopList] = CASE WHEN UPPER(SchemaSmith.fn_StripBracketWrapping(RTRIM(f.[StopList]))) = 'OFF' THEN 'OFF' ELSE SchemaSmith.fn_SafeBracketWrap(COALESCE(NULLIF(RTRIM(f.[StopList]), ''), 'SYSTEM')) END,
+         [StopList] = CASE WHEN UPPER(SchemaSmith.fn_StripBracketWrapping(RTRIM(f.[StopList])) COLLATE Latin1_General_BIN2) = 'OFF' THEN 'OFF' ELSE SchemaSmith.fn_SafeBracketWrap(COALESCE(NULLIF(RTRIM(f.[StopList]), ''), 'SYSTEM')) END,
          -- Full-text LANGUAGE churn: same round-trip contract as the JSON twin -- peel off a trailing
          -- "LANGUAGE nnnn" suffix before bracket-wrapping the column (+ optional TYPE COLUMN) part, then
          -- reattach it, so this matches the live-side build below byte-for-byte.

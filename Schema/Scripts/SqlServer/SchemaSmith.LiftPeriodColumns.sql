@@ -16,11 +16,11 @@ BEGIN
   UPDATE t
      SET [PeriodStart] = s.[ColumnName], [PeriodStartType] = s.[DataType], [PeriodStartHidden] = ISNULL(s.[Hidden], 0)
     FROM #Tables t
-    JOIN #Columns s ON s.[Schema] = t.[Schema] AND s.[TableName] = t.[Name] AND UPPER(s.[GeneratedAlways]) = 'ROWSTART'
+    JOIN #Columns s ON s.[Schema] = t.[Schema] AND s.[TableName] = t.[Name] AND UPPER(s.[GeneratedAlways] COLLATE Latin1_General_BIN2) = 'ROWSTART'
   UPDATE t
      SET [PeriodEnd] = s.[ColumnName], [PeriodEndType] = s.[DataType], [PeriodEndHidden] = ISNULL(s.[Hidden], 0)
     FROM #Tables t
-    JOIN #Columns s ON s.[Schema] = t.[Schema] AND s.[TableName] = t.[Name] AND UPPER(s.[GeneratedAlways]) = 'ROWEND'
-  DELETE FROM #Columns WHERE UPPER([GeneratedAlways]) IN ('ROWSTART', 'ROWEND')
+    JOIN #Columns s ON s.[Schema] = t.[Schema] AND s.[TableName] = t.[Name] AND UPPER(s.[GeneratedAlways] COLLATE Latin1_General_BIN2) = 'ROWEND'
+  DELETE FROM #Columns WHERE UPPER([GeneratedAlways] COLLATE Latin1_General_BIN2) IN ('ROWSTART', 'ROWEND')
   SET NOCOUNT OFF
 END

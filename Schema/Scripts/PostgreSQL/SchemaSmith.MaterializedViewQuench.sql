@@ -102,7 +102,7 @@ BEGIN
                             FROM (SELECT 'materialized view ' || v."Schema" || '.' || v."Name" AS what, v."Tablespace" AS ts FROM temp_materialized_views v
                                 UNION ALL SELECT 'index ' || i."ViewSchema" || '.' || i."ViewName" || '.' || i."Name", i."Tablespace"
                                   FROM temp_mv_indexes i JOIN temp_materialized_views v ON v."Schema" = i."ViewSchema" AND v."Name" = i."ViewName") d
-                           WHERE d.ts <> '' AND NOT EXISTS (SELECT 1 FROM pg_tablespace s WHERE s.spcname IN (d.ts, LOWER(d.ts))));
+                           WHERE d.ts <> '' AND NOT EXISTS (SELECT 1 FROM pg_tablespace s WHERE s.spcname IN (d.ts, LOWER(d.ts COLLATE "C"))));
   IF missing_tablespaces IS NOT NULL THEN
     RAISE EXCEPTION 'Tablespace not found: %. Create it, or remove Tablespace from the declaration.', missing_tablespaces;
   END IF;
@@ -134,7 +134,7 @@ BEGIN
       -- View definition changed (whitespace-collapsed, case-insensitive comparison)
       EXISTS (SELECT 1 FROM temp_materialized_views t
                WHERE t."Schema" = mv.schemaname AND t."Name" = mv.matviewname
-                 AND UPPER(REGEXP_REPLACE(TRIM(RTRIM(RTRIM(t."Definition"), ';')), '\s+', ' ', 'g')) != UPPER(REGEXP_REPLACE(TRIM(RTRIM(RTRIM(mv.definition), ';')), '\s+', ' ', 'g'))
+                 AND UPPER(REGEXP_REPLACE(TRIM(RTRIM(RTRIM(t."Definition"), ';')), '\s+', ' ', 'g') COLLATE "C") != UPPER(REGEXP_REPLACE(TRIM(RTRIM(RTRIM(mv.definition), ';')), '\s+', ' ', 'g') COLLATE "C")
                  -- #242: PostgreSQL rewrites a matview body when it stores it (schema-qualifying, re-aliasing),
                  -- so a hand-authored body never matches and the view was rebuilt on every deploy -- which
                  -- re-runs its query. Ask what was actually applied before calling it a change.

@@ -506,7 +506,7 @@
          [RebuildPolicySpecified] = CONVERT(BIT, CASE WHEN [RebuildPolicyJson] IS NOT NULL THEN 1 ELSE 0 END),
          -- NULL stays NULL (omitted: leave the database's description alone); '' stays '' (remove it). An
          -- MS_Description left inside Extensions.ExtendedProperties, where extraction used to put it, still counts.
-         [PreventDrop], [OnlineApply] = UPPER(NULLIF(LTRIM(RTRIM([OnlineApply])), '')), [Description] = COALESCE([Description], [LegacyDescription]),
+         [PreventDrop], [OnlineApply] = UPPER(NULLIF(LTRIM(RTRIM([OnlineApply])), '') COLLATE Latin1_General_BIN2), [Description] = COALESCE([Description], [LegacyDescription]),
          [LedgerViewSchema], [LedgerViewName], [LedgerTransactionIdColumn], [LedgerSequenceNumberColumn], [LedgerOperationTypeColumn], [LedgerOperationTypeDescColumn]
     FROM OPENJSON(@TableDefinitions) WITH (
       [Schema] NVARCHAR(500) '$.Schema',
@@ -605,7 +605,7 @@
         [GraphType] = CASE UPPER(RTRIM(ISNULL([GraphType], 'None')) COLLATE Latin1_General_BIN2) WHEN 'NODE' THEN 'Node' WHEN 'EDGE' THEN 'Edge' WHEN 'NONE' THEN 'None' ELSE RTRIM(ISNULL([GraphType], 'None')) END,
         [Ledger] = CASE UPPER(RTRIM(ISNULL([Ledger], 'Off')) COLLATE Latin1_General_BIN2) WHEN 'OFF' THEN 'Off' WHEN 'APPENDONLY' THEN 'AppendOnly' WHEN 'UPDATABLE' THEN 'Updatable' ELSE RTRIM(ISNULL([Ledger], 'Off')) END,
         [MemoryOptimized] = ISNULL([MemoryOptimized], 0),
-        [Durability] = UPPER(RTRIM(ISNULL(NULLIF([Durability], ''), 'SCHEMA_AND_DATA'))),
+        [Durability] = UPPER(RTRIM(ISNULL(NULLIF([Durability], ''), 'SCHEMA_AND_DATA')) COLLATE Latin1_General_BIN2),
         [TrackColumnsUpdated] = ISNULL([TrackColumnsUpdated], 0),
         [OldName] = SchemaSmith.fn_SafeBracketWrap([OldName]),
         [PreventDrop] = ISNULL([PreventDrop], 0),
@@ -717,7 +717,7 @@
     SET [Collation] = 'IGNORE'
     WHERE EXISTS (SELECT 1 FROM sys.types ty
                    WHERE ty.is_user_defined = 1 AND ty.is_table_type = 0 AND ty.is_assembly_type = 0
-                     AND ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1))), TYPE_ID(LOWER(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1))))))
+                     AND ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1))), TYPE_ID(LOWER(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1)) COLLATE Latin1_General_BIN2))))
 
   -- ColumnScript SECOND, because it is built FROM the values normalized above -- the wrapped name, the
   -- canonicalized type, the defaulted flags. It also reads fn_ServerMajorVersion(), which makes it a fact
@@ -754,7 +754,7 @@
                         THEN ' ENCRYPTED WITH (COLUMN_ENCRYPTION_KEY = ' + [EncryptionKey] + ', ENCRYPTION_TYPE = ' + [EncryptionType] + ', ALGORITHM = N''' + REPLACE([EncryptionAlgorithm], '''', '''''') + ''')'
                         ELSE '' END +
                    -- A ledger table's generated column (2022): the role, and HIDDEN when declared. Only ever in a CREATE TABLE.
-                   ISNULL(CASE UPPER([GeneratedAlways]) WHEN 'TRANSACTIONIDSTART' THEN ' GENERATED ALWAYS AS TRANSACTION_ID START'
+                   ISNULL(CASE UPPER([GeneratedAlways] COLLATE Latin1_General_BIN2) WHEN 'TRANSACTIONIDSTART' THEN ' GENERATED ALWAYS AS TRANSACTION_ID START'
                                                   WHEN 'TRANSACTIONIDEND' THEN ' GENERATED ALWAYS AS TRANSACTION_ID END'
                                                   WHEN 'SEQUENCENUMBERSTART' THEN ' GENERATED ALWAYS AS SEQUENCE_NUMBER START'
                                                   WHEN 'SEQUENCENUMBEREND' THEN ' GENERATED ALWAYS AS SEQUENCE_NUMBER END' END +
@@ -771,7 +771,7 @@
                                  AND NOT EXISTS (SELECT 1 FROM #Tables lt WITH (NOLOCK)
                                                   WHERE lt.[Schema] = #Columns.[Schema] AND lt.[Name] = #Columns.[TableName] AND ISNULL(lt.[Ledger], 'Off') <> 'Off')
                                  AND EXISTS (SELECT 1 FROM sys.types ty
-                                              WHERE ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT(SchemaSmith.fn_NormalizeDataType([DataType]), CHARINDEX('(', SchemaSmith.fn_NormalizeDataType([DataType]) + '(', CASE WHEN CHARINDEX(']', SchemaSmith.fn_NormalizeDataType([DataType])) = 0 THEN 1 ELSE LEN(SchemaSmith.fn_NormalizeDataType([DataType])) - CHARINDEX(']', REVERSE(SchemaSmith.fn_NormalizeDataType([DataType]))) + 1 END) - 1))), TYPE_ID(LOWER(RTRIM(LEFT(SchemaSmith.fn_NormalizeDataType([DataType]), CHARINDEX('(', SchemaSmith.fn_NormalizeDataType([DataType]) + '(', CASE WHEN CHARINDEX(']', SchemaSmith.fn_NormalizeDataType([DataType])) = 0 THEN 1 ELSE LEN(SchemaSmith.fn_NormalizeDataType([DataType])) - CHARINDEX(']', REVERSE(SchemaSmith.fn_NormalizeDataType([DataType]))) + 1 END) - 1)))))
+                                              WHERE ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT(SchemaSmith.fn_NormalizeDataType([DataType]), CHARINDEX('(', SchemaSmith.fn_NormalizeDataType([DataType]) + '(', CASE WHEN CHARINDEX(']', SchemaSmith.fn_NormalizeDataType([DataType])) = 0 THEN 1 ELSE LEN(SchemaSmith.fn_NormalizeDataType([DataType])) - CHARINDEX(']', REVERSE(SchemaSmith.fn_NormalizeDataType([DataType]))) + 1 END) - 1))), TYPE_ID(LOWER(RTRIM(LEFT(SchemaSmith.fn_NormalizeDataType([DataType]), CHARINDEX('(', SchemaSmith.fn_NormalizeDataType([DataType]) + '(', CASE WHEN CHARINDEX(']', SchemaSmith.fn_NormalizeDataType([DataType])) = 0 THEN 1 ELSE LEN(SchemaSmith.fn_NormalizeDataType([DataType])) - CHARINDEX(']', REVERSE(SchemaSmith.fn_NormalizeDataType([DataType]))) + 1 END) - 1)) COLLATE Latin1_General_BIN2)))
                                                 AND TYPE_NAME(ty.system_type_id) IN ('char', 'varchar', 'binary', 'varbinary'))
                                 THEN 1 ELSE 0 END
 
@@ -781,8 +781,8 @@
   -- false drift and emits a destructive ALTER COLUMN. The EMITTED DDL must NOT carry the suffix, which
   -- is why the order matters rather than being incidental.
   UPDATE #Columns
-    SET [DataType] = CASE WHEN UPPER(LTRIM(RTRIM(SchemaSmith.fn_NormalizeDataType([DataType])))) IN ('DATETIME2', 'TIME', 'DATETIMEOFFSET')
-                           THEN UPPER(LTRIM(RTRIM(SchemaSmith.fn_NormalizeDataType([DataType])))) + '(7)'
+    SET [DataType] = CASE WHEN UPPER(LTRIM(RTRIM(SchemaSmith.fn_NormalizeDataType([DataType]))) COLLATE Latin1_General_BIN2) IN ('DATETIME2', 'TIME', 'DATETIMEOFFSET')
+                           THEN UPPER(LTRIM(RTRIM(SchemaSmith.fn_NormalizeDataType([DataType]))) COLLATE Latin1_General_BIN2) + '(7)'
                            ELSE SchemaSmith.fn_NormalizeDataType([DataType]) END
 
 
@@ -902,9 +902,9 @@
   EXEC(@v_SQL)
 
   -- The declared period columns go onto their table row and off #Columns, so no ordinary column pass sees them.
-  IF EXISTS (SELECT 1 FROM #Columns WITH (NOLOCK) WHERE UPPER([GeneratedAlways]) IN ('ROWSTART', 'ROWEND')) EXEC SchemaSmith.LiftPeriodColumns
+  IF EXISTS (SELECT 1 FROM #Columns WITH (NOLOCK) WHERE UPPER([GeneratedAlways] COLLATE Latin1_General_BIN2) IN ('ROWSTART', 'ROWEND')) EXEC SchemaSmith.LiftPeriodColumns
   -- A ledger table's declared generated columns, by role; on an existing table they converge in LedgerQuench.
-  IF EXISTS (SELECT 1 FROM #Columns WITH (NOLOCK) WHERE UPPER([GeneratedAlways]) IN ('TRANSACTIONIDSTART', 'TRANSACTIONIDEND', 'SEQUENCENUMBERSTART', 'SEQUENCENUMBEREND')) EXEC SchemaSmith.LiftLedgerColumns
+  IF EXISTS (SELECT 1 FROM #Columns WITH (NOLOCK) WHERE UPPER([GeneratedAlways] COLLATE Latin1_General_BIN2) IN ('TRANSACTIONIDSTART', 'TRANSACTIONIDEND', 'SEQUENCENUMBERSTART', 'SEQUENCENUMBEREND')) EXEC SchemaSmith.LiftLedgerColumns
 
   -- Don't try to apply tables without columns, except an edge table, which needs none of its own
   DELETE FROM #Tables
@@ -1077,13 +1077,13 @@
   UPDATE #SpatialIndexes
      SET [IndexName]    = SchemaSmith.fn_SafeBracketWrap([IndexName]),
          [Column]       = SchemaSmith.fn_SafeBracketWrap([Column]),
-         [Tessellation] = UPPER(NULLIF(RTRIM([Tessellation]), '')),
-         [Level1]       = UPPER(NULLIF(RTRIM([Level1]), '')),
-         [Level2]       = UPPER(NULLIF(RTRIM([Level2]), '')),
-         [Level3]       = UPPER(NULLIF(RTRIM([Level3]), '')),
-         [Level4]       = UPPER(NULLIF(RTRIM([Level4]), '')),
+         [Tessellation] = UPPER(NULLIF(RTRIM([Tessellation]), '') COLLATE Latin1_General_BIN2),
+         [Level1]       = UPPER(NULLIF(RTRIM([Level1]), '') COLLATE Latin1_General_BIN2),
+         [Level2]       = UPPER(NULLIF(RTRIM([Level2]), '') COLLATE Latin1_General_BIN2),
+         [Level3]       = UPPER(NULLIF(RTRIM([Level3]), '') COLLATE Latin1_General_BIN2),
+         [Level4]       = UPPER(NULLIF(RTRIM([Level4]), '') COLLATE Latin1_General_BIN2),
          [FillFactor]   = NULLIF([FillFactor], 0),
-         [CompressionType] = UPPER(NULLIF(RTRIM([CompressionType]), ''));
+         [CompressionType] = UPPER(NULLIF(RTRIM([CompressionType]), '') COLLATE Latin1_General_BIN2);
 
   -- Identify SpatialIndexes to skip based on ShouldApply expression (scoped by [_RowId])
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('DELETE FROM #SpatialIndexes WHERE [_RowId] = ' + CAST([_RowId] AS NVARCHAR(20)) + ' AND NOT (' + SchemaSmith.fn_StripLeadingSelect([ShouldApplyExpression]) + ');' AS NVARCHAR(MAX))
@@ -1251,7 +1251,7 @@
   INSERT INTO #EdgeConstraints ([_RowId], [Schema], [TableName], [ConstraintName], [DeleteAction], [ClauseSet], [ShouldApplyExpression], [VariantName])
   SELECT [_RowId] = ROW_NUMBER() OVER (ORDER BY (SELECT NULL)),
          SchemaSmith.fn_SafeBracketWrap(t.[Schema]), SchemaSmith.fn_SafeBracketWrap(t.[Name]), SchemaSmith.fn_SafeBracketWrap(e.[ConstraintName]),
-         CASE WHEN UPPER(RTRIM(ISNULL(e.[DeleteAction], ''))) = 'CASCADE' THEN 'CASCADE' ELSE 'NO ACTION' END,
+         CASE WHEN UPPER(RTRIM(ISNULL(e.[DeleteAction], '')) COLLATE Latin1_General_BIN2) = 'CASCADE' THEN 'CASCADE' ELSE 'NO ACTION' END,
          -- A bare table name is in the edge table's own schema, as SQL Server resolves it; a qualified one keeps its schema.
          (SELECT STRING_AGG(CAST(x.[Clause] AS NVARCHAR(MAX)), ', ') WITHIN GROUP (ORDER BY x.[Clause])
             FROM OPENJSON(e.[Clauses]) WITH ([FromTable] NVARCHAR(500) '$.FromTable', [ToTable] NVARCHAR(500) '$.ToTable') c
@@ -1334,7 +1334,7 @@
          -- the C# default is AUTO, but an explicit "ChangeTracking": null in a table file overwrites it.
          -- 'AUTO' here matches that C# default, so omitted and explicitly-null behave the same.
          [ChangeTracking]  = COALESCE(NULLIF(RTRIM([ChangeTracking]), ''), 'AUTO'),
-         [StopList]        = CASE WHEN UPPER(SchemaSmith.fn_StripBracketWrapping(RTRIM([StopList]))) = 'OFF' THEN 'OFF' ELSE SchemaSmith.fn_SafeBracketWrap(COALESCE(NULLIF(RTRIM([StopList]), ''), 'SYSTEM')) END,
+         [StopList]        = CASE WHEN UPPER(SchemaSmith.fn_StripBracketWrapping(RTRIM([StopList])) COLLATE Latin1_General_BIN2) = 'OFF' THEN 'OFF' ELSE SchemaSmith.fn_SafeBracketWrap(COALESCE(NULLIF(RTRIM([StopList]), ''), 'SYSTEM')) END,
          -- Full-text LANGUAGE churn: a per-column "LANGUAGE nnnn" suffix must round-trip byte-identical
          -- against the live-side build in ModifiedTableQuench.sql (drift compares these as strings). Peel
          -- it off before bracket-wrapping the column (+ optional TYPE COLUMN) part -- same shape as the

@@ -15,7 +15,7 @@ AS
 BEGIN
   DECLARE @v_Trimmed NVARCHAR(MAX) = LTRIM(ISNULL(@p_Input, ''))
   IF LEN(@v_Trimmed) >= 7
-     AND UPPER(LEFT(@v_Trimmed, 6)) = 'SELECT'
+     AND UPPER(LEFT(@v_Trimmed, 6) COLLATE Latin1_General_BIN2) = 'SELECT'
      AND SUBSTRING(@v_Trimmed, 7, 1) LIKE '[' + CHAR(32) + CHAR(9) + CHAR(10) + CHAR(13) + ']'
     RETURN LTRIM(STUFF(@v_Trimmed, 1, 6, ''))
   RETURN @p_Input

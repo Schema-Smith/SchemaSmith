@@ -36,7 +36,18 @@ BEGIN
   IF @p_DataType IS NULL RETURN NULL
 
   DECLARE @trimmed NVARCHAR(MAX) = LTRIM(RTRIM(@p_DataType))
-  DECLARE @upper NVARCHAR(MAX) = UPPER(@trimmed)
+  -- Extraction before 2026.12 upper-cased a system type's name under the database collation, so a package extracted
+  -- from a Turkish database holds İNT and DATETİME. Where the name with its dotted and dotless I read as I is a system
+  -- type, that is the type; an alias type keeps its own spelling.
+  DECLARE @word NVARCHAR(128) = LEFT(@trimmed, PATINDEX(N'%[^A-Za-z0-9_' + NCHAR(304) + NCHAR(305) + N']%', @trimmed COLLATE Latin1_General_BIN2 + N' ') - 1)
+  DECLARE @asciiWord NVARCHAR(128) = REPLACE(REPLACE(@word COLLATE Latin1_General_BIN2, NCHAR(304), N'I'), NCHAR(305), N'I')
+  IF @asciiWord <> @word COLLATE Latin1_General_BIN2
+     AND EXISTS (SELECT 1 FROM sys.types WHERE is_user_defined = 0 AND UPPER(name COLLATE Latin1_General_BIN2) = UPPER(@asciiWord COLLATE Latin1_General_BIN2))
+  BEGIN
+    SET @trimmed = @asciiWord + SUBSTRING(@trimmed, LEN(@word) + 1, LEN(@trimmed))
+    SET @p_DataType = @trimmed
+  END
+  DECLARE @upper NVARCHAR(MAX) = UPPER(@trimmed COLLATE Latin1_General_BIN2)
   -- A computed column declared in DataType is an expression, not a type: its column names must keep their case.
   IF @upper LIKE 'AS[ (]%' RETURN @trimmed
   DECLARE @t NVARCHAR(MAX)
@@ -88,7 +99,7 @@ BEGIN
 
   -- IDENTITY as the catalog reports it: IDENTITY(seed, increment). A bare IDENTITY is (1, 1), and the arguments are
   -- spaced as the live side writes them, so INT IDENTITY and INT IDENTITY(1,1) compare equal to the deployed column.
-  IF UPPER(@after) LIKE ' IDENTITY' OR UPPER(@after) LIKE ' IDENTITY[ (]%'
+  IF UPPER(@after COLLATE Latin1_General_BIN2) LIKE ' IDENTITY' OR UPPER(@after COLLATE Latin1_General_BIN2) LIKE ' IDENTITY[ (]%'
   BEGIN
     DECLARE @identityRest NVARCHAR(MAX) = LTRIM(SUBSTRING(@after, LEN(' IDENTITY') + 1, LEN(@after)))
     IF LEFT(@identityRest, 1) = '(' AND CHARINDEX(')', @identityRest) > 0
@@ -101,13 +112,13 @@ BEGIN
   END
 
   DECLARE @r NVARCHAR(MAX) = CASE
-    WHEN UPPER(@name) IN ('CHAR', 'VARCHAR', 'NCHAR', 'NVARCHAR', 'BINARY', 'VARBINARY') AND @args IS NULL
+    WHEN UPPER(@name COLLATE Latin1_General_BIN2) IN ('CHAR', 'VARCHAR', 'NCHAR', 'NVARCHAR', 'BINARY', 'VARBINARY') AND @args IS NULL
          THEN @name + '(1)' + @after
-    WHEN UPPER(@name) IN ('DECIMAL', 'NUMERIC') AND @args IS NULL
+    WHEN UPPER(@name COLLATE Latin1_General_BIN2) IN ('DECIMAL', 'NUMERIC') AND @args IS NULL
          THEN @name + '(18, 0)' + @after
-    WHEN UPPER(@name) IN ('DECIMAL', 'NUMERIC') AND @args NOT LIKE '%,%'
+    WHEN UPPER(@name COLLATE Latin1_General_BIN2) IN ('DECIMAL', 'NUMERIC') AND @args NOT LIKE '%,%'
          THEN @name + '(' + @args + ', 0)' + @after
-    WHEN UPPER(@name) = 'FLOAT' AND @args <> '' AND @args NOT LIKE '%[^0-9]%' AND LEN(@args) <= 2
+    WHEN UPPER(@name COLLATE Latin1_General_BIN2) = 'FLOAT' AND @args <> '' AND @args NOT LIKE '%[^0-9]%' AND LEN(@args) <= 2
          THEN CASE WHEN CONVERT(INT, @args) BETWEEN 1 AND 24 THEN 'REAL' + @after
                    WHEN CONVERT(INT, @args) BETWEEN 25 AND 53 THEN 'FLOAT' + @after
                    ELSE @t END
@@ -119,10 +130,10 @@ BEGIN
   -- the first ( or space after its last ], since a bracketed name may hold either ([dbo].[Code (eu)]).
   DECLARE @from INT = CASE WHEN CHARINDEX(']', @r) = 0 THEN 1 ELSE LEN(@r) - CHARINDEX(']', REVERSE(@r)) + 2 END
   DECLARE @typeName NVARCHAR(MAX) = LEFT(@r, @from - 1 + PATINDEX('%[( ]%', SUBSTRING(@r, @from, LEN(@r)) + ' ') - 1)
-  RETURN CASE WHEN UPPER(@name) = 'XML' THEN 'XML' + SUBSTRING(@r, 4, LEN(@r))
+  RETURN CASE WHEN UPPER(@name COLLATE Latin1_General_BIN2) = 'XML' THEN 'XML' + SUBSTRING(@r, 4, LEN(@r))
               WHEN EXISTS (SELECT 1 FROM sys.types
                             WHERE is_user_defined = 1 AND user_type_id = TYPE_ID(@typeName))
                    THEN @r
-              ELSE UPPER(@r) END
+              ELSE UPPER(@r COLLATE Latin1_General_BIN2) END
 END
 GO

@@ -412,9 +412,9 @@ BEGIN
     INTO sql_script
     FROM temp_policies tp
     JOIN pg_policies pol ON pol.schemaname = tp."TableSchema" AND pol.tablename = tp."TableName" AND pol.policyname = tp."Name"
-   WHERE UPPER(pol.permissive) = tp."Permissive"
-       AND UPPER(pol.cmd) = tp."Command"
-       AND (SELECT CASE WHEN 'public' = ANY(d.a) THEN ARRAY['public'] ELSE d.a END FROM (SELECT ARRAY(SELECT CASE WHEN TRIM(x) LIKE '"%"' THEN REPLACE(SUBSTRING(TRIM(x) FROM 2 FOR LENGTH(TRIM(x)) - 2), '""', '"') ELSE LOWER(TRIM(x)) END FROM UNNEST("SchemaSmith"."SplitTopLevelList"(tp."Roles")) AS x ORDER BY 1) AS a) d)
+   WHERE UPPER(pol.permissive COLLATE "C") = tp."Permissive"
+       AND UPPER(pol.cmd COLLATE "C") = tp."Command"
+       AND (SELECT CASE WHEN 'public' = ANY(d.a) THEN ARRAY['public'] ELSE d.a END FROM (SELECT ARRAY(SELECT CASE WHEN TRIM(x) LIKE '"%"' THEN REPLACE(SUBSTRING(TRIM(x) FROM 2 FOR LENGTH(TRIM(x)) - 2), '""', '"') ELSE LOWER(TRIM(x) COLLATE "C") END FROM UNNEST("SchemaSmith"."SplitTopLevelList"(tp."Roles")) AS x ORDER BY 1) AS a) d)
            = (SELECT ARRAY(SELECT r::TEXT FROM UNNEST(pol.roles) AS r ORDER BY 1))
        AND (NULLIF(TRIM(tp."UsingExpression"), '') IS NULL) = (pol.qual IS NULL)
        AND (NULLIF(TRIM(tp."WithCheckExpression"), '') IS NULL) = (pol.with_check IS NULL)
@@ -433,9 +433,9 @@ BEGIN
       SELECT pg_backend_pid(), 'policy', tp."TableSchema" || '.' || tp."TableName" || '.' || tp."Name", 'wouldModify'
         FROM temp_policies tp
         JOIN pg_policies pol ON pol.schemaname = tp."TableSchema" AND pol.tablename = tp."TableName" AND pol.policyname = tp."Name"
-       WHERE UPPER(pol.permissive) = tp."Permissive"
-       AND UPPER(pol.cmd) = tp."Command"
-       AND (SELECT CASE WHEN 'public' = ANY(d.a) THEN ARRAY['public'] ELSE d.a END FROM (SELECT ARRAY(SELECT CASE WHEN TRIM(x) LIKE '"%"' THEN REPLACE(SUBSTRING(TRIM(x) FROM 2 FOR LENGTH(TRIM(x)) - 2), '""', '"') ELSE LOWER(TRIM(x)) END FROM UNNEST("SchemaSmith"."SplitTopLevelList"(tp."Roles")) AS x ORDER BY 1) AS a) d)
+       WHERE UPPER(pol.permissive COLLATE "C") = tp."Permissive"
+       AND UPPER(pol.cmd COLLATE "C") = tp."Command"
+       AND (SELECT CASE WHEN 'public' = ANY(d.a) THEN ARRAY['public'] ELSE d.a END FROM (SELECT ARRAY(SELECT CASE WHEN TRIM(x) LIKE '"%"' THEN REPLACE(SUBSTRING(TRIM(x) FROM 2 FOR LENGTH(TRIM(x)) - 2), '""', '"') ELSE LOWER(TRIM(x) COLLATE "C") END FROM UNNEST("SchemaSmith"."SplitTopLevelList"(tp."Roles")) AS x ORDER BY 1) AS a) d)
            = (SELECT ARRAY(SELECT r::TEXT FROM UNNEST(pol.roles) AS r ORDER BY 1))
        AND (NULLIF(TRIM(tp."UsingExpression"), '') IS NULL) = (pol.qual IS NULL)
        AND (NULLIF(TRIM(tp."WithCheckExpression"), '') IS NULL) = (pol.with_check IS NULL)
@@ -508,9 +508,9 @@ BEGIN
     INTO sql_script
     FROM temp_policies tp
     JOIN pg_policies pol ON pol.schemaname = tp."TableSchema" AND pol.tablename = tp."TableName" AND pol.policyname = tp."Name"
-    WHERE UPPER(pol.permissive) <> tp."Permissive"
-       OR UPPER(pol.cmd) <> tp."Command"
-       OR (SELECT CASE WHEN 'public' = ANY(d.a) THEN ARRAY['public'] ELSE d.a END FROM (SELECT ARRAY(SELECT CASE WHEN TRIM(x) LIKE '"%"' THEN REPLACE(SUBSTRING(TRIM(x) FROM 2 FOR LENGTH(TRIM(x)) - 2), '""', '"') ELSE LOWER(TRIM(x)) END FROM UNNEST("SchemaSmith"."SplitTopLevelList"(tp."Roles")) AS x ORDER BY 1) AS a) d)
+    WHERE UPPER(pol.permissive COLLATE "C") <> tp."Permissive"
+       OR UPPER(pol.cmd COLLATE "C") <> tp."Command"
+       OR (SELECT CASE WHEN 'public' = ANY(d.a) THEN ARRAY['public'] ELSE d.a END FROM (SELECT ARRAY(SELECT CASE WHEN TRIM(x) LIKE '"%"' THEN REPLACE(SUBSTRING(TRIM(x) FROM 2 FOR LENGTH(TRIM(x)) - 2), '""', '"') ELSE LOWER(TRIM(x) COLLATE "C") END FROM UNNEST("SchemaSmith"."SplitTopLevelList"(tp."Roles")) AS x ORDER BY 1) AS a) d)
           <> (SELECT ARRAY(SELECT r::TEXT FROM UNNEST(pol.roles) AS r ORDER BY 1))
        -- A clause added or removed: ALTER POLICY can set a clause but never remove one.
        OR (NULLIF(TRIM(tp."UsingExpression"), '') IS NULL) <> (pol.qual IS NULL)
@@ -522,9 +522,9 @@ BEGIN
       SELECT pg_backend_pid(), 'policy', tp."TableSchema" || '.' || tp."TableName" || '.' || tp."Name", 'wouldModify'
         FROM temp_policies tp
         JOIN pg_policies pol ON pol.schemaname = tp."TableSchema" AND pol.tablename = tp."TableName" AND pol.policyname = tp."Name"
-        WHERE UPPER(pol.permissive) <> tp."Permissive"
-           OR UPPER(pol.cmd) <> tp."Command"
-           OR (SELECT CASE WHEN 'public' = ANY(d.a) THEN ARRAY['public'] ELSE d.a END FROM (SELECT ARRAY(SELECT CASE WHEN TRIM(x) LIKE '"%"' THEN REPLACE(SUBSTRING(TRIM(x) FROM 2 FOR LENGTH(TRIM(x)) - 2), '""', '"') ELSE LOWER(TRIM(x)) END FROM UNNEST("SchemaSmith"."SplitTopLevelList"(tp."Roles")) AS x ORDER BY 1) AS a) d)
+        WHERE UPPER(pol.permissive COLLATE "C") <> tp."Permissive"
+           OR UPPER(pol.cmd COLLATE "C") <> tp."Command"
+           OR (SELECT CASE WHEN 'public' = ANY(d.a) THEN ARRAY['public'] ELSE d.a END FROM (SELECT ARRAY(SELECT CASE WHEN TRIM(x) LIKE '"%"' THEN REPLACE(SUBSTRING(TRIM(x) FROM 2 FOR LENGTH(TRIM(x)) - 2), '""', '"') ELSE LOWER(TRIM(x) COLLATE "C") END FROM UNNEST("SchemaSmith"."SplitTopLevelList"(tp."Roles")) AS x ORDER BY 1) AS a) d)
               <> (SELECT ARRAY(SELECT r::TEXT FROM UNNEST(pol.roles) AS r ORDER BY 1))
            OR (NULLIF(TRIM(tp."UsingExpression"), '') IS NULL) <> (pol.qual IS NULL)
            OR (NULLIF(TRIM(tp."WithCheckExpression"), '') IS NULL) <> (pol.with_check IS NULL);

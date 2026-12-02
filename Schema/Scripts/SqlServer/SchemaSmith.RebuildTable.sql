@@ -199,8 +199,8 @@ BEGIN
     IF OBJECT_ID('tempdb..#Indexes') IS NOT NULL
       INSERT INTO #RebuildDeclaredKeyColumns ([IndexName], [ColumnName])
         SELECT i.[IndexName],
-               SchemaSmith.fn_StripBracketWrapping(CASE WHEN UPPER(v.[Item]) LIKE '% DESC' THEN RTRIM(LEFT(v.[Item], LEN(v.[Item]) - 5))
-                                                        WHEN UPPER(v.[Item]) LIKE '% ASC' THEN RTRIM(LEFT(v.[Item], LEN(v.[Item]) - 4))
+               SchemaSmith.fn_StripBracketWrapping(CASE WHEN UPPER(v.[Item] COLLATE Latin1_General_BIN2) LIKE '% DESC' THEN RTRIM(LEFT(v.[Item], LEN(v.[Item]) - 5))
+                                                        WHEN UPPER(v.[Item] COLLATE Latin1_General_BIN2) LIKE '% ASC' THEN RTRIM(LEFT(v.[Item], LEN(v.[Item]) - 4))
                                                         ELSE v.[Item] END)
           FROM #Indexes i WITH (NOLOCK)
           CROSS APPLY SchemaSmith.fn_SplitList(i.[IndexColumns], ',') l
@@ -363,7 +363,7 @@ BEGIN
   SELECT TOP 1 @v_DeclaredIdentityColumn = c.[ColumnName]
     FROM #Columns c WITH (NOLOCK)
     WHERE c.[Schema] = @v_SchemaBr AND c.[TableName] = @v_TableBr
-      AND UPPER(LTRIM(RTRIM(c.[DataType]))) LIKE '% IDENTITY%'
+      AND UPPER(LTRIM(RTRIM(c.[DataType])) COLLATE Latin1_General_BIN2) LIKE '% IDENTITY%'
     ORDER BY c.[_RowId]
 
   DECLARE @v_CapturedIdentity DECIMAL(38, 0) = NULL
@@ -416,7 +416,7 @@ BEGIN
                                       WHERE c.[Schema] = @v_SchemaBr AND c.[TableName] = @v_TableBr
                                         AND RTRIM(ISNULL(c.[ComputedExpression], '')) = ''
                                         AND ISNULL(c.[IsColumnSet], 0) = 0
-                                        AND UPPER(LTRIM(RTRIM(c.[DataType]))) <> 'TIMESTAMP'
+                                        AND UPPER(LTRIM(RTRIM(c.[DataType])) COLLATE Latin1_General_BIN2) <> 'TIMESTAMP'
                                         AND COLUMNPROPERTY(@v_ObjectId, SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), 'ColumnId') IS NOT NULL
                                       ORDER BY c.[_RowId]
                                       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
@@ -498,8 +498,8 @@ BEGIN
                                                  WHERE h.[object_id] = @v_ObjectId AND h.index_id < 2 AND ds.[type] = 'FG')),
          @v_ShadowTextImage = CASE WHEN EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
                                                  WHERE c.[Schema] = @v_SchemaBr AND c.[TableName] = @v_TableBr AND ISNULL(c.[FileStream], 0) = 0
-                                                   AND (UPPER(REPLACE(c.[DataType], ' ', '')) LIKE '%(MAX)%'
-                                                        OR UPPER(c.[DataType]) IN ('TEXT', 'NTEXT', 'IMAGE', 'XML') OR UPPER(c.[DataType]) LIKE 'XML(%'))
+                                                   AND (UPPER(REPLACE(c.[DataType], ' ', '') COLLATE Latin1_General_BIN2) LIKE '%(MAX)%'
+                                                        OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) IN ('TEXT', 'NTEXT', 'IMAGE', 'XML') OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) LIKE 'XML(%'))
                                    THEN COALESCE(t.[TextImageFileGroup], (SELECT QUOTENAME(ds.[name]) FROM sys.tables st JOIN sys.data_spaces ds ON ds.data_space_id = st.lob_data_space_id
                                                                            WHERE st.[object_id] = @v_ObjectId AND st.lob_data_space_id <> 0
                                                                              AND st.lob_data_space_id <> (SELECT h.data_space_id FROM sys.indexes h WHERE h.[object_id] = @v_ObjectId AND h.index_id < 2))) END,

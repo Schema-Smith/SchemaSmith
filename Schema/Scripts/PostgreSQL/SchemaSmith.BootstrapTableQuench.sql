@@ -181,9 +181,9 @@ BEGIN
             -- The DECLARED column list, which carries its own quoting -- an unquoted name would be folded
             -- to lower case and the pre-check would fail with "column does not exist" on a correct table -- but
             -- with any sort direction removed, which GROUP BY does not accept.
-            SELECT string_agg(CASE WHEN lower(right(btrim(x), 5)) = ' desc'
+            SELECT string_agg(CASE WHEN lower(right(btrim(x), 5) COLLATE "C") = ' desc'
                                         THEN btrim(left(btrim(x), length(btrim(x)) - 5))
-                                   WHEN lower(right(btrim(x), 4)) = ' asc'
+                                   WHEN lower(right(btrim(x), 4) COLLATE "C") = ' asc'
                                         THEN btrim(left(btrim(x), length(btrim(x)) - 4))
                                    ELSE btrim(x) END, ',')
               INTO v_group_cols
@@ -262,7 +262,7 @@ BEGIN
                         THEN 'COALESCE(' || btrim(k.col) || '::text, '''')'
                         -- An explicit ASC is what the catalog renders as nothing, so it is dropped rather than
                         -- compared. Plain string functions, not a regex, so nothing rests on the regex dialect.
-                        WHEN lower(right(btrim(k.col), 4)) = ' asc'
+                        WHEN lower(right(btrim(k.col), 4) COLLATE "C") = ' asc'
                              THEN btrim(left(btrim(k.col), length(btrim(k.col)) - 4))
                         ELSE btrim(k.col) END,
                    ' ', ''), '"', ''), '::text', ''), '(', ''), ')', ''),

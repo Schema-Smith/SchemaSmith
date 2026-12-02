@@ -226,10 +226,10 @@ BEGIN
         IF @existingObjectId IS NOT NULL
         BEGIN
             -- Compare definitions (normalize whitespace, case-insensitive)
-            DECLARE @normNew NVARCHAR(MAX) = REPLACE(REPLACE(REPLACE(LOWER(LTRIM(RTRIM(@defn))), CHAR(13), ''), CHAR(10), ' '), '  ', ' ');
+            DECLARE @normNew NVARCHAR(MAX) = REPLACE(REPLACE(REPLACE(LOWER(LTRIM(RTRIM(@defn)) COLLATE Latin1_General_BIN2), CHAR(13), ''), CHAR(10), ' '), '  ', ' ');
             -- Extract SELECT from existing full definition
             DECLARE @existingSelect NVARCHAR(MAX);
-            DECLARE @bindPos INT = CHARINDEX('SCHEMABINDING', UPPER(@existingDef));
+            DECLARE @bindPos INT = CHARINDEX('SCHEMABINDING', UPPER(@existingDef COLLATE Latin1_General_BIN2));
             IF @bindPos > 0
             BEGIN
                 DECLARE @afterBind NVARCHAR(MAX) = SUBSTRING(@existingDef, @bindPos + 13, LEN(@existingDef));
@@ -242,7 +242,7 @@ BEGIN
             ELSE
                 SET @existingSelect = @existingDef;
 
-            DECLARE @normExisting NVARCHAR(MAX) = REPLACE(REPLACE(REPLACE(LOWER(LTRIM(RTRIM(@existingSelect))), CHAR(13), ''), CHAR(10), ' '), '  ', ' ');
+            DECLARE @normExisting NVARCHAR(MAX) = REPLACE(REPLACE(REPLACE(LOWER(LTRIM(RTRIM(@existingSelect)) COLLATE Latin1_General_BIN2), CHAR(13), ''), CHAR(10), ' '), '  ', ' ');
 
             IF @normNew != @normExisting
             BEGIN

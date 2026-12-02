@@ -126,8 +126,8 @@ SELECT "SchemaSmith"."FormatJson"(ROW_TO_JSON(tbl))
                           -- Column sequence is a caller choice: 'Name' (default, and what the tool
                           -- writes) or 'Physical', the table's own order. Only the column list honours it --
                           -- indexes and constraints have no ordinal anyone authors toward.
-                          ORDER BY CASE WHEN LOWER(p_ObjectOrder) = 'physical' THEN c.ordinal_position END,
-                                   CASE WHEN LOWER(p_ObjectOrder) = 'physical' THEN NULL ELSE c.column_name END
+                          ORDER BY CASE WHEN LOWER(p_ObjectOrder COLLATE "C") = 'physical' THEN c.ordinal_position END,
+                                   CASE WHEN LOWER(p_ObjectOrder COLLATE "C") = 'physical' THEN NULL ELSE c.column_name END
                          ) sub) AS "Columns",
                (SELECT JSON_AGG(ROW_TO_JSON(sub))
                   FROM (SELECT i.relname AS "Name",

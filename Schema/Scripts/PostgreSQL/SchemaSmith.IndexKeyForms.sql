@@ -57,8 +57,8 @@ BEGIN
 
   -- Order modifiers come last; peel them off the end in either spelling.
   LOOP
-    EXIT WHEN rest = '' OR NOT (rest ~* '(^|\s)(NULLS\s+FIRST|NULLS\s+LAST|ASC|DESC|WITHOUT\s+OVERLAPS)\s*$');
-    token := UPPER(REGEXP_REPLACE(TRIM(SUBSTRING(rest FROM '(?i)(NULLS\s+FIRST|NULLS\s+LAST|ASC|DESC|WITHOUT\s+OVERLAPS)\s*$')), '\s+', ' ', 'g'));
+    EXIT WHEN rest = '' OR NOT (rest COLLATE "C" ~* '(^|\s)(NULLS\s+FIRST|NULLS\s+LAST|ASC|DESC|WITHOUT\s+OVERLAPS)\s*$');
+    token := UPPER(REGEXP_REPLACE(TRIM(SUBSTRING(rest FROM '(?i)(NULLS\s+FIRST|NULLS\s+LAST|ASC|DESC|WITHOUT\s+OVERLAPS)\s*$')), '\s+', ' ', 'g') COLLATE "C");
     rest := RTRIM(REGEXP_REPLACE(rest, '(?i)\s*(NULLS\s+FIRST|NULLS\s+LAST|ASC|DESC|WITHOUT\s+OVERLAPS)\s*$', ''));
     mods := CASE WHEN mods = '' THEN token ELSE token || ' ' || mods END;
   END LOOP;

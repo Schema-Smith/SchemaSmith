@@ -37,7 +37,7 @@ LANGUAGE plpgsql
   SET jit = 'off'
 AS $$
 DECLARE
-  v_accept TEXT := LOWER(COALESCE(p_Accept, ''));
+  v_accept TEXT := LOWER(COALESCE(p_Accept, '') COLLATE "C");
   v_list TEXT;
   v_detail TEXT;
 BEGIN
@@ -93,7 +93,7 @@ BEGIN
                                 ELSE "SchemaSmith"."EstimatedTableRows"(split_part(d."TableName", '.', 1), split_part(d."TableName", '.', 2)) END;
 
   UPDATE temp_destructive
-     SET "Accepted" = POSITION(';' || LOWER("ObjectName") || ';' IN v_accept) > 0 OR POSITION(';' || LOWER("TableName") || ';' IN v_accept) > 0;
+     SET "Accepted" = POSITION(';' || LOWER("ObjectName" COLLATE "C") || ';' IN v_accept) > 0 OR POSITION(';' || LOWER("TableName" COLLATE "C") || ';' IN v_accept) > 0;
   UPDATE temp_destructive
      SET "Disposition" = CASE WHEN "Accepted" THEN 'accepted'
                               WHEN p_Policy = 'fail' THEN CASE WHEN p_WhatIf THEN 'wouldRefuse' ELSE 'refused' END

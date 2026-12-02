@@ -42,6 +42,24 @@ public class EnumeratedValueConvergenceTests : EnumeratedValueConvergenceSharedT
     protected override IEnumerable<ConvergenceCase> Cases()
     {
         yield return ForeignKeyCase();
+        yield return new("Column DataType 'BIT VARYING(8)', 'CHARACTER VARYING(10)', 'TIMESTAMP WITH TIME ZONE', 'DECIMAL(9,2)'; index key 'nulls first'",
+            [("Tables", "public.cc_words.json", """
+                { "Schema": "public", "Name": "cc_words",
+                  "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false },
+                               { "Name": "b", "DataType": "BIT VARYING(8)", "Nullable": true },
+                               { "Name": "v", "DataType": "CHARACTER VARYING(10)", "Nullable": true },
+                               { "Name": "t", "DataType": "TIMESTAMP WITH TIME ZONE", "Nullable": true },
+                               { "Name": "d", "DataType": "DECIMAL(9,2)", "Nullable": true } ],
+                  "Indexes": [ { "Name": "pk_cc_words", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" },
+                               { "Name": "ix_cc_words_v", "IndexColumns": "v nulls first" } ] }
+                """)],
+            [Drop("cc_words")],
+            Holds: "SELECT CASE WHEN COUNT(*) = 4 THEN 1 ELSE 0 END FROM pg_attribute WHERE attrelid = 'public.cc_words'::regclass AND attnum > 0 AND "
+                + "format_type(atttypid, atttypmod) IN ('bit varying(8)', 'character varying(10)', 'timestamp with time zone', 'numeric(9,2)')");
+        yield return new("Column DataType 'int', 'integer', 'bigint' in lower and upper case",
+            [Table("cc_ints", """, { "Name": "a", "DataType": "int", "Nullable": true }, { "Name": "b", "DataType": "integer", "Nullable": true }, { "Name": "c", "DataType": "bigint", "Nullable": true }, { "Name": "d", "DataType": "INTEGER", "Nullable": true }, { "Name": "e", "DataType": "BIGINT", "Nullable": true }, { "Name": "f", "DataType": "Int", "Nullable": true }""")],
+            [Drop("cc_ints")],
+            Holds: "SELECT CASE WHEN COUNT(*) = 6 THEN 1 ELSE 0 END FROM pg_attribute WHERE attrelid = 'public.cc_ints'::regclass AND attname IN ('a', 'b', 'c', 'd', 'e', 'f') AND atttypid = CASE WHEN attname IN ('c', 'e') THEN 'int8'::regtype ELSE 'int4'::regtype END");
         yield return new("Table PersistenceType 'unlogged', ReplicaIdentity 'full'",
             [Table("cc_tbl", "", """, "PersistenceType": "unlogged", "ReplicaIdentity": "full" """)],
             [Drop("cc_tbl")],

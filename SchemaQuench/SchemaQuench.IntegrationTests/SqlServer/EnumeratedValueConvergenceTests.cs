@@ -43,6 +43,10 @@ public class EnumeratedValueConvergenceTests : EnumeratedValueConvergenceSharedT
     protected override IEnumerable<ConvergenceCase> Cases()
     {
         yield return ForeignKeyCase();
+        yield return new("Column DataType 'int', 'integer', 'bigint' in lower and upper case",
+            [Table("cc_ints", """, { "Name": "[a]", "DataType": "int", "Nullable": true }, { "Name": "[b]", "DataType": "integer", "Nullable": true }, { "Name": "[c]", "DataType": "bigint", "Nullable": true }, { "Name": "[d]", "DataType": "INTEGER", "Nullable": true }, { "Name": "[e]", "DataType": "BIGINT", "Nullable": true }, { "Name": "[f]", "DataType": "Int", "Nullable": true }""")],
+            [Drop("cc_ints")],
+            Holds: "SELECT CASE WHEN COUNT(*) = 6 THEN 1 ELSE 0 END FROM sys.columns WHERE object_id = OBJECT_ID('dbo.cc_ints') AND name IN ('a', 'b', 'c', 'd', 'e', 'f') AND TYPE_NAME(system_type_id) = CASE WHEN name IN ('c', 'e') THEN 'bigint' ELSE 'int' END");
         yield return new("Table GraphType 'node'",
             [Table("cc_node", "", """, "GraphType": "node" """)],
             [Drop("cc_node")],

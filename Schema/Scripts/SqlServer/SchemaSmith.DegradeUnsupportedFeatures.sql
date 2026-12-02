@@ -179,7 +179,7 @@ BEGIN
       -- The generated columns and view exist only on a ledger table, so they go with it.
       DELETE c FROM #Columns c JOIN #Tables t ON t.[Schema] = c.[Schema] AND t.[Name] = c.[TableName]
        WHERE ISNULL(t.[Ledger], 'Off') <> 'Off'
-         AND UPPER(c.[GeneratedAlways]) IN ('TRANSACTIONIDSTART', 'TRANSACTIONIDEND', 'SEQUENCENUMBERSTART', 'SEQUENCENUMBEREND')
+         AND UPPER(c.[GeneratedAlways] COLLATE Latin1_General_BIN2) IN ('TRANSACTIONIDSTART', 'TRANSACTIONIDEND', 'SEQUENCENUMBERSTART', 'SEQUENCENUMBEREND')
       DELETE FROM #LedgerColumns
       UPDATE #Tables SET [Ledger] = 'Off', [LedgerViewSchema] = NULL, [LedgerViewName] = NULL, [LedgerTransactionIdColumn] = NULL,
                          [LedgerSequenceNumberColumn] = NULL, [LedgerOperationTypeColumn] = NULL, [LedgerOperationTypeDescColumn] = NULL

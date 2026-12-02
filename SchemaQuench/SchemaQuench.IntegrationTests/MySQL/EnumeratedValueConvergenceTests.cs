@@ -31,6 +31,10 @@ public class EnumeratedValueConvergenceTests : EnumeratedValueConvergenceSharedT
 
     protected override IEnumerable<ConvergenceCase> Cases()
     {
+        yield return new("Column DataType 'int', 'integer', 'bigint' in lower and upper case",
+            [Table("cc_ints", """, { "Name": "`a`", "DataType": "int", "Nullable": true }, { "Name": "`b`", "DataType": "integer", "Nullable": true }, { "Name": "`c`", "DataType": "bigint", "Nullable": true }, { "Name": "`d`", "DataType": "INTEGER", "Nullable": true }, { "Name": "`e`", "DataType": "BIGINT", "Nullable": true }, { "Name": "`f`", "DataType": "Int", "Nullable": true }""")],
+            [Drop("cc_ints")],
+            Holds: $"SELECT CASE WHEN COUNT(*) = 6 THEN 1 ELSE 0 END FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = 'cc_ints' AND COLUMN_NAME IN ('a', 'b', 'c', 'd', 'e', 'f') AND DATA_TYPE = CASE WHEN COLUMN_NAME IN ('c', 'e') THEN 'bigint' ELSE 'int' END");
         yield return new("ForeignKey DeleteAction 'cascade', UpdateAction 'no action'",
             [Table("cc_fk_parent", ""),
              Table("cc_fk_child", """, { "Name": "`parent_id`", "DataType": "INT", "Nullable": true }""",

@@ -32,8 +32,8 @@ RETURN
                  WHEN EXISTS (SELECT 1 FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id
                                WHERE c.[object_id] = @ObjectId AND QUOTENAME(c.[name]) = @ColumnName
                                  AND (c.system_type_id IN (34, 35, 99, 240) OR c.is_filestream = 1 OR ty.is_assembly_type = 1 OR c.xml_collection_id <> 0))
-                      OR UPPER(LTRIM(@NewDataType)) LIKE 'TEXT%' OR UPPER(LTRIM(@NewDataType)) LIKE 'NTEXT%' OR UPPER(LTRIM(@NewDataType)) LIKE 'IMAGE%'
-                      OR UPPER(LTRIM(@NewDataType)) LIKE 'GEOMETRY%' OR UPPER(LTRIM(@NewDataType)) LIKE 'GEOGRAPHY%' OR UPPER(LTRIM(@NewDataType)) LIKE 'HIERARCHYID%'
-                      OR UPPER(LTRIM(@NewDataType)) LIKE 'XML%(%' OR UPPER(@NewDataType) LIKE '%FILESTREAM%'
+                      OR UPPER(LTRIM(@NewDataType) COLLATE Latin1_General_BIN2) LIKE 'TEXT%' OR UPPER(LTRIM(@NewDataType) COLLATE Latin1_General_BIN2) LIKE 'NTEXT%' OR UPPER(LTRIM(@NewDataType) COLLATE Latin1_General_BIN2) LIKE 'IMAGE%'
+                      OR UPPER(LTRIM(@NewDataType) COLLATE Latin1_General_BIN2) LIKE 'GEOMETRY%' OR UPPER(LTRIM(@NewDataType) COLLATE Latin1_General_BIN2) LIKE 'GEOGRAPHY%' OR UPPER(LTRIM(@NewDataType) COLLATE Latin1_General_BIN2) LIKE 'HIERARCHYID%'
+                      OR UPPER(LTRIM(@NewDataType) COLLATE Latin1_General_BIN2) LIKE 'XML%(%' OR UPPER(@NewDataType COLLATE Latin1_General_BIN2) LIKE '%FILESTREAM%'
                  THEN 'the column is (or becomes) text, ntext, image, a CLR type, FILESTREAM or schema-bound XML'
                  END) a

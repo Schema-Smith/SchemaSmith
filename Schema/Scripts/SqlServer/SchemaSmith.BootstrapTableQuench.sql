@@ -341,8 +341,8 @@ BEGIN TRY
                  -- 'ASC,' needs an A.
                  OR REPLACE(REPLACE(',' + REPLACE(REPLACE(REPLACE(UPPER(i.IndexColumns), '[', ''), ']', ''), ' ', '') + ',',
                                     'ASC,', ','), 'DESC,', ' DESC,') <>
-                    ISNULL((SELECT ',' + UPPER(STRING_AGG(CAST(c.[name] COLLATE DATABASE_DEFAULT + CASE WHEN ic.is_descending_key = 1 THEN ' DESC' ELSE '' END AS NVARCHAR(MAX)), ',')
-                                     WITHIN GROUP (ORDER BY ic.key_ordinal)) + ','
+                    ISNULL((SELECT ',' + UPPER((STRING_AGG(CAST(c.[name] COLLATE DATABASE_DEFAULT + CASE WHEN ic.is_descending_key = 1 THEN ' DESC' ELSE '' END AS NVARCHAR(MAX)), ',')
+                                     WITHIN GROUP (ORDER BY ic.key_ordinal))) + ','
                               FROM sys.index_columns ic
                               JOIN sys.columns c
                                 ON c.object_id = ic.object_id AND c.column_id = ic.column_id

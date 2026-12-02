@@ -120,7 +120,7 @@ BEGIN
     -- a bare decimal is decimal(18); the scale is always 0 for a sequence and is not compared.
     UPDATE #Sequences
        SET BaseType = CASE WHEN t.user_type_id IS NOT NULL AND t.is_user_defined = 1 THEN TYPE_NAME(t.system_type_id)
-                           ELSE LOWER(LTRIM(RTRIM(REPLACE(REPLACE(CASE WHEN CHARINDEX('(', DataType) > 0 THEN LEFT(DataType, CHARINDEX('(', DataType) - 1) ELSE DataType END, '[', ''), ']', '')))) END,
+                           ELSE LOWER(LTRIM(RTRIM(REPLACE(REPLACE(CASE WHEN CHARINDEX('(', DataType) > 0 THEN LEFT(DataType, CHARINDEX('(', DataType) - 1) ELSE DataType END, '[', ''), ']', ''))) COLLATE Latin1_General_BIN2) END,
            TypePrecision = CASE WHEN t.user_type_id IS NOT NULL AND t.is_user_defined = 1 THEN t.[precision]
                                 WHEN CHARINDEX('(', DataType) > 0
                                 THEN CAST(LTRIM(RTRIM(SUBSTRING(DataType, CHARINDEX('(', DataType) + 1,

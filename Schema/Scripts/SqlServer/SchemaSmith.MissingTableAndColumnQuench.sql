@@ -498,9 +498,9 @@ BEGIN TRY
                 AND NOT EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
                                  WHERE c.[Schema] = t.[Schema] AND c.[TableName] = t.[Name]
                                    AND ISNULL(c.[FileStream], 0) = 0
-                                   AND (UPPER(REPLACE(c.[DataType], ' ', '')) LIKE '%(MAX)%'
-                                        OR UPPER(c.[DataType]) IN ('TEXT', 'NTEXT', 'IMAGE', 'XML')
-                                        OR UPPER(c.[DataType]) LIKE 'XML(%')))
+                                   AND (UPPER(REPLACE(c.[DataType], ' ', '') COLLATE Latin1_General_BIN2) LIKE '%(MAX)%'
+                                        OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) IN ('TEXT', 'NTEXT', 'IMAGE', 'XML')
+                                        OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) LIKE 'XML(%')))
   BEGIN
     DECLARE @v_NoLobTable NVARCHAR(1010)
     SELECT TOP 1 @v_NoLobTable = t.[Schema] + '.' + t.[Name]
@@ -509,9 +509,9 @@ BEGIN TRY
        AND NOT EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
                         WHERE c.[Schema] = t.[Schema] AND c.[TableName] = t.[Name]
                           AND ISNULL(c.[FileStream], 0) = 0
-                          AND (UPPER(REPLACE(c.[DataType], ' ', '')) LIKE '%(MAX)%'
-                               OR UPPER(c.[DataType]) IN ('TEXT', 'NTEXT', 'IMAGE', 'XML')
-                               OR UPPER(c.[DataType]) LIKE 'XML(%'))
+                          AND (UPPER(REPLACE(c.[DataType], ' ', '') COLLATE Latin1_General_BIN2) LIKE '%(MAX)%'
+                               OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) IN ('TEXT', 'NTEXT', 'IMAGE', 'XML')
+                               OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) LIKE 'XML(%'))
     RAISERROR('Table %s declares TextImageFileGroup but has no large-object column to place. SQL Server rejects TEXTIMAGE_ON on such a table (error 1709). Large-object columns are text, ntext, image, xml, and the (MAX) types -- a FILESTREAM column does not count. Remove TextImageFileGroup, or declare a large-object column.', 16, 1, @v_NoLobTable)
   END
   -- THE COLUMNS OF THE TABLES BEING CREATED, KEYED ONCE.

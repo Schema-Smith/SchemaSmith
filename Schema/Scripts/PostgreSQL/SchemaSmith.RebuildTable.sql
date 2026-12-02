@@ -230,8 +230,8 @@ BEGIN
        AND EXISTS (SELECT 1 FROM UNNEST(k."ReferencedNames") AS r(name)
                      JOIN temp_columns c ON c."TableSchema" = v_SchemaRaw AND c."TableName" = v_TableRaw AND c."Name" = r.name
                      JOIN temp_existing_columns ec ON ec."TableSchema" = c."TableSchema" AND ec."TableName" = c."TableName" AND ec."ColumnName" = c."Name"
-                    WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
-                       != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
+                    WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+                       != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
   END IF;
 
   SELECT * INTO v_Unrestorable FROM temp_rebuild_inbound_keys WHERE "Need" IS NOT NULL ORDER BY "ChildSchema", "ChildTable", "KeyName" LIMIT 1;
@@ -295,12 +295,12 @@ BEGIN
   ----------------------------------------------------------------------------------------------------
   SELECT STRING_AGG(quote_ident(c."Name") || ' ' || CASE WHEN c."IsSerial" THEN c."SerialKeyword" ELSE c."DataType" END ||
            "SchemaSmith"."CollateClause"(c."Collation") ||
-           CASE WHEN UPPER(COALESCE(c."Generated", 'NEVER')) LIKE 'GENERATED%IDENTITY%' THEN ' ' || c."Generated" ELSE '' END ||
+           CASE WHEN UPPER(COALESCE(c."Generated", 'NEVER') COLLATE "C") LIKE 'GENERATED%IDENTITY%' THEN ' ' || c."Generated" ELSE '' END ||
            CASE WHEN COALESCE(c."Generated", 'NEVER') = 'ALWAYS' AND COALESCE(c."GenerationExpression", '') <> ''
                 THEN ' GENERATED ALWAYS AS (' || c."GenerationExpression" || ') ' || CASE WHEN c."Virtual" THEN 'VIRTUAL' ELSE 'STORED' END
                 ELSE '' END ||
            CASE WHEN c."Nullable" THEN '' ELSE ' NOT NULL' END ||
-           CASE WHEN UPPER(COALESCE(c."Generated", 'NEVER')) NOT LIKE 'GENERATED%IDENTITY%'
+           CASE WHEN UPPER(COALESCE(c."Generated", 'NEVER') COLLATE "C") NOT LIKE 'GENERATED%IDENTITY%'
                  AND NOT (COALESCE(c."Generated", 'NEVER') = 'ALWAYS' AND COALESCE(c."GenerationExpression", '') <> '')
                  AND NOT c."IsSerial"
                  AND COALESCE(c."Default", '') <> ''
@@ -351,7 +351,7 @@ BEGIN
                    FROM temp_columns c
                    WHERE c."TableSchema" = v_SchemaRaw
                      AND c."TableName" = v_TableRaw
-                     AND UPPER(COALESCE(c."Generated", '')) LIKE 'GENERATED ALWAYS AS IDENTITY%'
+                     AND UPPER(COALESCE(c."Generated", '') COLLATE "C") LIKE 'GENERATED ALWAYS AS IDENTITY%'
                      AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
                                    WHERE a.attrelid = v_Oid AND a.attname = c."Name"
                                      AND a.attnum > 0 AND NOT a.attisdropped))
@@ -398,7 +398,7 @@ BEGIN
         -- Only a column the SHADOW will build with a sequence of its own is interesting here. A live
         -- sequence whose column the package no longer declares as identity/serial simply dies with the old
         -- table, and there is nothing on the new one to restore it to.
-        AND (UPPER(COALESCE(c."Generated", 'NEVER')) LIKE 'GENERATED%IDENTITY%'
+        AND (UPPER(COALESCE(c."Generated", 'NEVER') COLLATE "C") LIKE 'GENERATED%IDENTITY%'
              OR c."IsSerial")
       ORDER BY c."_RowId"
   LOOP
@@ -488,7 +488,7 @@ BEGIN
   -- gone; a DECLARED tablespace then failed the placement check that follows, which refuses to move a table. The
   -- declared fillfactor is written into the shadow rather than set afterwards, which would only apply to new pages;
   -- 100 is the default, so it is written as nothing.
-  SELECT CASE WHEN LOWER(COALESCE(t."PersistenceType", '')) = 'unlogged'
+  SELECT CASE WHEN LOWER(COALESCE(t."PersistenceType", '') COLLATE "C") = 'unlogged'
                 OR (COALESCE(t."PersistenceType", '') = '' AND c.relpersistence = 'u') THEN 'UNLOGGED ' ELSE '' END,
          ' USING ' || quote_ident(COALESCE(NULLIF(t."AccessMethod", ''), am.amname)) ||
          COALESCE(' WITH (' || NULLIF(CONCAT_WS(', ',

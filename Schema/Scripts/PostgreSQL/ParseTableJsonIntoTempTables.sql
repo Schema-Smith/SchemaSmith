@@ -41,7 +41,7 @@
            -- NULL when omitted (leave the database's comment alone), '' when the package asks for it removed.
            elem ->> 'Description' AS "Description",
            -- Empty string means "not declared, leave the server alone", the AccessMethod convention. #407
-           COALESCE(UPPER(elem ->> 'ReplicaIdentity'), '') AS "ReplicaIdentity",
+           COALESCE(UPPER((elem ->> 'ReplicaIdentity') COLLATE "C"), '') AS "ReplicaIdentity",
            COALESCE(elem ->> 'ReplicaIdentityIndex', '') AS "ReplicaIdentityIndex",
            CASE WHEN p_UpdateFillFactor THEN true ELSE COALESCE((elem ->> 'UpdateFillFactor')::BOOLEAN, false) END AS "UpdateFillFactor",
            COALESCE(NULLIF((elem ->> 'FillFactor')::INT2, 0), 100) AS "FillFactor",
@@ -64,9 +64,9 @@
            (elem #>> '{RebuildPolicy,OnOrderMismatch}')::BOOLEAN AS "RebuildPolicyOnOrderMismatch",
            COALESCE(JSON_TYPEOF(elem -> 'RebuildPolicy') = 'object', FALSE) AS "RebuildPolicySpecified",
            -- The table's OnlineApply (OFF, PREFER, REQUIRE) over the deploy's; NULL inherits (OnlineApplyMode).
-           UPPER(NULLIF(TRIM(elem ->> 'OnlineApply'), '')) AS "OnlineApply",
+           UPPER(NULLIF(TRIM(elem ->> 'OnlineApply'), '') COLLATE "C") AS "OnlineApply",
            -- Declarative partitioning: empty when the package does not manage it (not "unpartitioned").
-           COALESCE(UPPER(TRIM(elem #>> '{Partitioning,Method}')), '') AS "PartitionMethod",
+           COALESCE(UPPER(TRIM(elem #>> '{Partitioning,Method}') COLLATE "C"), '') AS "PartitionMethod",
            COALESCE(elem #>> '{Partitioning,Expression}', '') AS "PartitionExpression"
     FROM my_tables, JSON_ARRAY_ELEMENTS(arr) WITH ORDINALITY AS te(elem, ord);
 
@@ -94,9 +94,9 @@
         CROSS JOIN LATERAL JSON_ARRAY_ELEMENTS(COALESCE(parts.pj #> '{Partitioning,Partitions}', '[]'::JSON)) WITH ORDINALITY AS c(value, ordinality))
     SELECT "TableSchema", "TableName", "ParentName", pj ->> 'Name' AS "Name", TRIM(COALESCE(pj ->> 'Bound', '')) AS "Bound",
            NULLIF(TRIM(COALESCE(pj ->> 'Tablespace', '')), '') AS "Tablespace",
-           COALESCE(UPPER(TRIM(pj #>> '{Partitioning,Method}')), '') AS "Method",
+           COALESCE(UPPER(TRIM(pj #>> '{Partitioning,Method}') COLLATE "C"), '') AS "Method",
            COALESCE(pj #>> '{Partitioning,Expression}', '') AS "Expression",
-           "Depth", "Position", UPPER(TRIM(COALESCE(pj ->> 'Bound', ''))) = 'DEFAULT' AS "IsDefault"
+           "Depth", "Position", UPPER(TRIM(COALESCE(pj ->> 'Bound', '')) COLLATE "C") = 'DEFAULT' AS "IsDefault"
       FROM parts;
 
     -- Each set below is read from the array again, so it keeps only the entries whose table survived the gate:
@@ -179,13 +179,13 @@
                       JOIN pg_namespace ns ON ns.oid = ty.typnamespace
                       LEFT JOIN pg_class rc ON rc.oid = ty.typrelid
                      WHERE (ty.typtype IN ('e', 'd') OR (ty.typtype = 'c' AND rc.relkind = 'c'))
-                       AND ty.typname = COALESCE(m[3], LOWER(m[4]))
+                       AND ty.typname = COALESCE(m[3], LOWER(m[4] COLLATE "C"))
                        AND ns.nspname = ANY (CASE WHEN m[1] IS NOT NULL OR m[2] IS NOT NULL
-                                                  THEN ARRAY[COALESCE(m[1], LOWER(m[2]))]
+                                                  THEN ARRAY[COALESCE(m[1], LOWER(m[2] COLLATE "C"))]
                                                   ELSE ARRAY[live.nspname, c."TableSchema", 'public'] END)
                        AND NOT EXISTS (SELECT 1 FROM pg_type bt JOIN pg_namespace bn ON bn.oid = bt.typnamespace
                                         WHERE bn.nspname = 'pg_catalog' AND bt.typname = ty.typname)
-                       AND LOWER(ty.typname) NOT IN ('int', 'integer', 'bigint', 'smallint', 'boolean', 'bool',
+                       AND LOWER(ty.typname COLLATE "C") NOT IN ('int', 'integer', 'bigint', 'smallint', 'boolean', 'bool',
                                                      'real', 'float', 'double', 'decimal', 'dec', 'numeric',
                                                      'serial', 'bigserial', 'smallserial', 'serial2', 'serial4',
                                                      'serial8', 'character', 'char', 'varchar', 'nchar',
@@ -201,7 +201,7 @@
                                    JOIN pg_namespace lns ON lns.oid = lt.typnamespace
                                   WHERE la.attrelid = TO_REGCLASS(QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT(c."TableName"))
                                     AND la.attname = c."Name" AND NOT la.attisdropped
-                                    AND lt.typname = COALESCE(m[3], LOWER(m[4]))) AS live ON TRUE
+                                    AND lt.typname = COALESCE(m[3], LOWER(m[4] COLLATE "C"))) AS live ON TRUE
              WHERE COALESCE(c."Generated", 'NEVER') NOT LIKE 'GENERATED%IDENTITY%') r
      WHERE tc."_RowId" = r."_RowId"
        AND r."Rendered" IS NOT NULL;
@@ -211,7 +211,7 @@
     -- catalog spelling to the SQL one FIRST, so the synonym mapping below sees a normal element name and
     -- whichever spelling a package happens to use stops re-modifying the column on every deploy.
     UPDATE temp_columns
-       SET "DataType" = REGEXP_REPLACE("DataType", '^_(.+)$', '\1[]')
+       SET "DataType" = REGEXP_REPLACE("DataType" COLLATE "C", '^_(.+)$', '\1[]')
      WHERE "DataType" ~ '^_';
 
     -- More spellings of one type, each proven by format_type, folded on the declared side (extraction and the live
@@ -219,23 +219,23 @@
     -- are integer[]); dec and decimal are numeric, folded before the scale pass so decimal(18,0) gets it too; a scalar numeric with scale 0 reads back without it, an array one with it; bare
     -- char and character are character(1); float(p) is real up to 24 and double precision above.
     UPDATE temp_columns
-       SET "DataType" = REGEXP_REPLACE("DataType", '(\s*\[\s*[0-9]*\s*\])+\s*$', '[]')
+       SET "DataType" = REGEXP_REPLACE("DataType" COLLATE "C", '(\s*\[\s*[0-9]*\s*\])+\s*$', '[]')
      WHERE "DataType" ~ '\[\s*[0-9]+\s*\]\s*$' OR "DataType" ~ '\]\s*\[';
     UPDATE temp_columns
-       SET "DataType" = REGEXP_REPLACE("DataType", '^\s*dec(imal)?\s*', 'NUMERIC', 'i')
-     WHERE "DataType" ~* '^\s*dec(imal)?\s*(\(|\[|$)';
+       SET "DataType" = REGEXP_REPLACE("DataType" COLLATE "C", '^\s*dec(imal)?\s*', 'NUMERIC', 'i')
+     WHERE "DataType" COLLATE "C" ~* '^\s*dec(imal)?\s*(\(|\[|$)';
     UPDATE temp_columns
-       SET "DataType" = REGEXP_REPLACE("DataType", '^\s*NUMERIC\s*\(\s*([0-9]+)\s*,\s*0\s*\)\s*$', 'NUMERIC(\1)', 'i')
-     WHERE "DataType" ~* '^\s*NUMERIC\s*\(\s*[0-9]+\s*,\s*0\s*\)\s*$';
+       SET "DataType" = REGEXP_REPLACE("DataType" COLLATE "C", '^\s*NUMERIC\s*\(\s*([0-9]+)\s*,\s*0\s*\)\s*$', 'NUMERIC(\1)', 'i')
+     WHERE "DataType" COLLATE "C" ~* '^\s*NUMERIC\s*\(\s*[0-9]+\s*,\s*0\s*\)\s*$';
     UPDATE temp_columns
-       SET "DataType" = REGEXP_REPLACE("DataType", '^\s*NUMERIC\s*\(\s*([0-9]+)\s*\)\s*\[\]\s*$', 'NUMERIC(\1,0)[]', 'i')
-     WHERE "DataType" ~* '^\s*NUMERIC\s*\(\s*[0-9]+\s*\)\s*\[\]\s*$';
+       SET "DataType" = REGEXP_REPLACE("DataType" COLLATE "C", '^\s*NUMERIC\s*\(\s*([0-9]+)\s*\)\s*\[\]\s*$', 'NUMERIC(\1,0)[]', 'i')
+     WHERE "DataType" COLLATE "C" ~* '^\s*NUMERIC\s*\(\s*[0-9]+\s*\)\s*\[\]\s*$';
     UPDATE temp_columns
        SET "DataType" = 'CHAR(1)'
-     WHERE "DataType" ~* '^\s*(char|character)\s*$';
+     WHERE "DataType" COLLATE "C" ~* '^\s*(char|character)\s*$';
     UPDATE temp_columns
        SET "DataType" = CASE WHEN SUBSTRING("DataType" FROM '([0-9]+)')::INT <= 24 THEN 'FLOAT4' ELSE 'FLOAT8' END
-     WHERE "DataType" ~* '^\s*float\s*\(\s*[0-9]+\s*\)\s*$';
+     WHERE "DataType" COLLATE "C" ~* '^\s*float\s*\(\s*[0-9]+\s*\)\s*$';
     -- A collation written delimited ("C") that is one of pg_catalog's: ColumnCollation reports those bare, and
     -- CollateClause delimits it again for DDL, so only the compare sees the difference.
     UPDATE temp_columns c
@@ -247,30 +247,30 @@
 
     -- Synonym mapping
     UPDATE temp_columns
-       SET "DataType" = CASE WHEN TRIM(UPPER("DataType")) = 'BIGINT' THEN 'INT8'
-                             WHEN TRIM(UPPER("DataType")) = 'BIGINT[]' THEN 'INT8[]'
-                             WHEN TRIM(UPPER("DataType")) = 'BOOLEAN[]' THEN 'BOOL[]'
-                             WHEN TRIM(UPPER("DataType")) = 'DOUBLE PRECISION[]' THEN 'FLOAT8[]'
-                             WHEN TRIM(UPPER("DataType")) = 'FLOAT[]' THEN 'FLOAT8[]'
-                             WHEN TRIM(UPPER("DataType")) = 'INTEGER[]' THEN 'INT4[]'
-                             WHEN TRIM(UPPER("DataType")) = 'INT[]' THEN 'INT4[]'
-                             WHEN TRIM(UPPER("DataType")) = 'REAL[]' THEN 'FLOAT4[]'
-                             WHEN TRIM(UPPER("DataType")) = 'SMALLINT[]' THEN 'INT2[]'
-                             WHEN TRIM(UPPER("DataType")) = 'BIGSERIAL' THEN 'SERIAL8'
-                             WHEN TRIM(UPPER("DataType")) = 'BOOLEAN' THEN 'BOOL'
-                             WHEN TRIM(UPPER("DataType")) = 'DOUBLE PRECISION' THEN 'FLOAT8'
-                             WHEN TRIM(UPPER("DataType")) = 'FLOAT' THEN 'FLOAT8'
-                             WHEN TRIM(UPPER("DataType")) = 'INTEGER' THEN 'INT4'
-                             WHEN TRIM(UPPER("DataType")) = 'INT' THEN 'INT4'
-                             WHEN TRIM(UPPER("DataType")) = 'REAL' THEN 'FLOAT4'
-                             WHEN TRIM(UPPER("DataType")) = 'SMALLINT' THEN 'INT2'
-                             WHEN TRIM(UPPER("DataType")) = 'SMALLSERIAL' THEN 'SERIAL2'
-                             WHEN TRIM(UPPER("DataType")) = 'SERIAL' THEN 'SERIAL4'
-                             WHEN "DataType" ILIKE 'bit varying%' THEN REGEXP_REPLACE("DataType", 'bit varying', 'VARBIT', 'i')
-                             WHEN "DataType" ILIKE 'character varying%' THEN REGEXP_REPLACE("DataType", 'character varying', 'VARCHAR', 'i')
-                             WHEN "DataType" ILIKE 'character%' THEN REGEXP_REPLACE("DataType", 'character', 'CHAR', 'i')
-                             WHEN "DataType" ILIKE 'decimal%' THEN REGEXP_REPLACE("DataType", 'decimal', 'NUMERIC', 'i')
-                             WHEN "DataType" ILIKE 'bpchar%' THEN REGEXP_REPLACE("DataType", 'bpchar', 'CHAR', 'i')
+       SET "DataType" = CASE WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'BIGINT' THEN 'INT8'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'BIGINT[]' THEN 'INT8[]'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'BOOLEAN[]' THEN 'BOOL[]'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'DOUBLE PRECISION[]' THEN 'FLOAT8[]'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'FLOAT[]' THEN 'FLOAT8[]'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'INTEGER[]' THEN 'INT4[]'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'INT[]' THEN 'INT4[]'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'REAL[]' THEN 'FLOAT4[]'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'SMALLINT[]' THEN 'INT2[]'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'BIGSERIAL' THEN 'SERIAL8'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'BOOLEAN' THEN 'BOOL'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'DOUBLE PRECISION' THEN 'FLOAT8'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'FLOAT' THEN 'FLOAT8'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'INTEGER' THEN 'INT4'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'INT' THEN 'INT4'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'REAL' THEN 'FLOAT4'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'SMALLINT' THEN 'INT2'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'SMALLSERIAL' THEN 'SERIAL2'
+                             WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'SERIAL' THEN 'SERIAL4'
+                             WHEN "DataType" COLLATE "C" ILIKE 'bit varying%' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'bit varying', 'VARBIT', 'i')
+                             WHEN "DataType" COLLATE "C" ILIKE 'character varying%' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'character varying', 'VARCHAR', 'i')
+                             WHEN "DataType" COLLATE "C" ILIKE 'character%' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'character', 'CHAR', 'i')
+                             WHEN "DataType" COLLATE "C" ILIKE 'decimal%' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'decimal', 'NUMERIC', 'i')
+                             WHEN "DataType" COLLATE "C" ILIKE 'bpchar%' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'bpchar', 'CHAR', 'i')
                              -- The four SQL-standard datetime spellings. The catalog reports udt_name --
                              -- timestamptz, timetz, timestamp, time -- and these were the gap this list's
                              -- own note predicted: it "was written against reported cases, not derived from
@@ -283,16 +283,16 @@
                              -- prefix rule reaches them. The precision is carried across verbatim and an
                              -- array suffix is preserved, since _timestamptz has already been folded to
                              -- timestamptz[] by the pass above.
-                             WHEN "DataType" ~* '^\s*timestamp\s*(\([0-9]+\))?\s*with\s+time\s+zone\s*(\[\])?\s*$'
+                             WHEN "DataType" COLLATE "C" ~* '^\s*timestamp\s*(\([0-9]+\))?\s*with\s+time\s+zone\s*(\[\])?\s*$'
                                   THEN 'TIMESTAMPTZ' || COALESCE(SUBSTRING("DataType" FROM '\([0-9]+\)'), '')
                                        || CASE WHEN "DataType" LIKE '%[]%' THEN '[]' ELSE '' END
-                             WHEN "DataType" ~* '^\s*timestamp\s*(\([0-9]+\))?\s*without\s+time\s+zone\s*(\[\])?\s*$'
+                             WHEN "DataType" COLLATE "C" ~* '^\s*timestamp\s*(\([0-9]+\))?\s*without\s+time\s+zone\s*(\[\])?\s*$'
                                   THEN 'TIMESTAMP' || COALESCE(SUBSTRING("DataType" FROM '\([0-9]+\)'), '')
                                        || CASE WHEN "DataType" LIKE '%[]%' THEN '[]' ELSE '' END
-                             WHEN "DataType" ~* '^\s*time\s*(\([0-9]+\))?\s*with\s+time\s+zone\s*(\[\])?\s*$'
+                             WHEN "DataType" COLLATE "C" ~* '^\s*time\s*(\([0-9]+\))?\s*with\s+time\s+zone\s*(\[\])?\s*$'
                                   THEN 'TIMETZ' || COALESCE(SUBSTRING("DataType" FROM '\([0-9]+\)'), '')
                                        || CASE WHEN "DataType" LIKE '%[]%' THEN '[]' ELSE '' END
-                             WHEN "DataType" ~* '^\s*time\s*(\([0-9]+\))?\s*without\s+time\s+zone\s*(\[\])?\s*$'
+                             WHEN "DataType" COLLATE "C" ~* '^\s*time\s*(\([0-9]+\))?\s*without\s+time\s+zone\s*(\[\])?\s*$'
                                   THEN 'TIME' || COALESCE(SUBSTRING("DataType" FROM '\([0-9]+\)'), '')
                                        || CASE WHEN "DataType" LIKE '%[]%' THEN '[]' ELSE '' END
                              ELSE "DataType" END;
@@ -306,8 +306,8 @@
     ALTER TABLE temp_columns ADD COLUMN "IsSerial" BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN "SerialKeyword" TEXT;
     UPDATE temp_columns c
        SET "IsSerial" = TRUE,
-           "SerialKeyword" = CASE TRIM(UPPER(c."DataType")) WHEN 'SERIAL2' THEN 'SMALLSERIAL' WHEN 'SERIAL8' THEN 'BIGSERIAL' ELSE 'SERIAL' END,
-           "DataType" = CASE TRIM(UPPER(c."DataType")) WHEN 'SERIAL2' THEN 'INT2' WHEN 'SERIAL8' THEN 'INT8' ELSE 'INT4' END,
+           "SerialKeyword" = CASE TRIM(UPPER(c."DataType" COLLATE "C")) WHEN 'SERIAL2' THEN 'SMALLSERIAL' WHEN 'SERIAL8' THEN 'BIGSERIAL' ELSE 'SERIAL' END,
+           "DataType" = CASE TRIM(UPPER(c."DataType" COLLATE "C")) WHEN 'SERIAL2' THEN 'INT2' WHEN 'SERIAL8' THEN 'INT8' ELSE 'INT4' END,
            "Nullable" = FALSE,
            "Default" = 'nextval(''' ||
                        REPLACE(CASE WHEN TO_REGCLASS(QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT(c."TableName")) IS NOT NULL
@@ -318,7 +318,7 @@
                             THEN pg_get_serial_sequence(QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT(c."TableName"), c."Name")::regclass::text
                             ELSE QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT("SchemaSmith"."SerialSequenceName"(c."TableSchema", c."TableName", c."Name")) END, '''', '''''') ||
                        '''::regclass)'
-     WHERE TRIM(UPPER(c."DataType")) IN ('SERIAL2', 'SERIAL4', 'SERIAL8');
+     WHERE TRIM(UPPER(c."DataType" COLLATE "C")) IN ('SERIAL2', 'SERIAL4', 'SERIAL8');
     -- Family defaults, applied AFTER the synonym fold so both spellings of a type reach one rule.
     -- ColumnTypeArguments renders the catalog side bare when the value equals the family default, so an
     -- explicitly-declared default has to be dropped here or it compares unequal to its own deployment --
@@ -327,12 +327,12 @@
     -- BIT VARYING is deliberately excluded: bare 'bit varying' is UNLIMITED, so 'bit varying(1)' is a
     -- different type, not a verbose spelling of the same one.
     UPDATE temp_columns
-       SET "DataType" = REGEXP_REPLACE("DataType", '\(6\)', '')
-     WHERE "DataType" ~* '^(TIMESTAMPTZ|TIMESTAMP|TIMETZ|TIME)\(6\)';
+       SET "DataType" = REGEXP_REPLACE("DataType" COLLATE "C", '\(6\)', '')
+     WHERE "DataType" COLLATE "C" ~* '^(TIMESTAMPTZ|TIMESTAMP|TIMETZ|TIME)\(6\)';
 
     UPDATE temp_columns
-       SET "DataType" = REGEXP_REPLACE("DataType", '\(1\)', '')
-     WHERE "DataType" ~* '^BIT\(1\)';
+       SET "DataType" = REGEXP_REPLACE("DataType" COLLATE "C", '\(1\)', '')
+     WHERE "DataType" COLLATE "C" ~* '^BIT\(1\)';
 
     SELECT STRING_AGG('DELETE FROM temp_columns WHERE "_RowId" = ' || "_RowId"::TEXT || ' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
       INTO sql_script
@@ -544,8 +544,8 @@
            elem ->> 'Schema' AS "TableSchema",
            elem ->> 'Name' AS "TableName",
            pelem ->> 'Name' AS "Name",
-           UPPER(COALESCE(pelem ->> 'Permissive', 'PERMISSIVE')) AS "Permissive",
-           UPPER(COALESCE(pelem ->> 'Command', 'ALL')) AS "Command",
+           UPPER(COALESCE(pelem ->> 'Permissive', 'PERMISSIVE') COLLATE "C") AS "Permissive",
+           UPPER(COALESCE(pelem ->> 'Command', 'ALL') COLLATE "C") AS "Command",
            COALESCE(NULLIF(pelem ->> 'Roles', ''), 'PUBLIC') AS "Roles",
            COALESCE(pelem ->> 'UsingExpression', '') AS "UsingExpression",
            COALESCE(pelem ->> 'WithCheckExpression', '') AS "WithCheckExpression",

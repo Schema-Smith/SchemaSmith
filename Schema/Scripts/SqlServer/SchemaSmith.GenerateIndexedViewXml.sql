@@ -31,7 +31,7 @@ BEGIN
 
     -- Extract SELECT query from definition
     -- Pattern: CREATE VIEW ... WITH SCHEMABINDING AS <select>
-    DECLARE @bindingPos INT = CHARINDEX('SCHEMABINDING', UPPER(@rawDef));
+    DECLARE @bindingPos INT = CHARINDEX('SCHEMABINDING', UPPER(@rawDef COLLATE Latin1_General_BIN2));
     IF @bindingPos > 0
     BEGIN
         DECLARE @afterBinding NVARCHAR(MAX) = SUBSTRING(@rawDef, @bindingPos + 13, LEN(@rawDef));

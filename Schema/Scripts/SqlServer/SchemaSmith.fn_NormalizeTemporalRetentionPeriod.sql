@@ -17,7 +17,7 @@ CREATE FUNCTION SchemaSmith.fn_NormalizeTemporalRetentionPeriod(@p_Input NVARCHA
   RETURNS NVARCHAR(50)
 AS
 BEGIN
-  DECLARE @v_Input NVARCHAR(50) = UPPER(RTRIM(LTRIM(ISNULL(@p_Input, ''))))
+  DECLARE @v_Input NVARCHAR(50) = UPPER(RTRIM(LTRIM(ISNULL(@p_Input, ''))) COLLATE Latin1_General_BIN2)
   IF @v_Input = '' RETURN NULL
   IF @v_Input = 'INFINITE' RETURN 'INFINITE'
 

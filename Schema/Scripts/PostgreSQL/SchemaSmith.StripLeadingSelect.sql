@@ -12,7 +12,7 @@ CREATE OR REPLACE FUNCTION "SchemaSmith"."StripLeadingSelect"(p_text TEXT) RETUR
 AS $$
   SELECT CASE
            WHEN p_text IS NULL THEN p_text
-           WHEN ltrim(p_text) ~* '^select\s' THEN regexp_replace(ltrim(p_text), '^select\s+', '', 'i')
+           WHEN ltrim(p_text) COLLATE "C" ~* '^select\s' THEN regexp_replace(ltrim(p_text), '^select\s+', '', 'i')
            ELSE p_text
          END;
 $$;

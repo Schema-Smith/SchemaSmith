@@ -306,7 +306,7 @@ BEGIN
     UPDATE temp_columns tc
        SET "Storage" = CASE ty.typstorage WHEN 'p' THEN 'PLAIN' WHEN 'm' THEN 'MAIN' WHEN 'e' THEN 'EXTERNAL' ELSE 'EXTENDED' END
       FROM pg_type ty
-     WHERE UPPER(COALESCE(tc."Storage", '')) = 'DEFAULT'
+     WHERE UPPER(COALESCE(tc."Storage", '') COLLATE "C") = 'DEFAULT'
        AND ty.oid = COALESCE(to_regtype(tc."DataType"),
                              (SELECT a.atttypid FROM pg_attribute a
                                WHERE a.attrelid = to_regclass(QUOTE_IDENT(tc."TableSchema") || '.' || QUOTE_IDENT(tc."TableName"))
@@ -476,7 +476,7 @@ BEGIN
       SELECT p."Schema", p."Name"
         FROM (SELECT t."Schema", t."Name",
                      -- The winning policy, taken WHOLE from one level.
-                     UPPER(TRIM(COALESCE(CASE WHEN COALESCE(t."RebuildPolicySpecified", FALSE) THEN t."RebuildPolicyMode" ELSE p_RebuildPolicyMode END, 'NEVER'))) AS "Mode",
+                     UPPER(TRIM(COALESCE(CASE WHEN COALESCE(t."RebuildPolicySpecified", FALSE) THEN t."RebuildPolicyMode" ELSE p_RebuildPolicyMode END, 'NEVER')) COLLATE "C") AS "Mode",
                      CASE WHEN COALESCE(t."RebuildPolicySpecified", FALSE) THEN t."RebuildPolicyThreshold" ELSE p_RebuildPolicyThreshold END AS "Threshold",
                      -- OnOrderMismatch COMPOSES with Mode rather than replacing it -- it is one more OR
                      -- arm on the WHERE below, not a fourth Mode value. { "Mode": "THRESHOLD",
@@ -504,7 +504,7 @@ BEGIN
                                                      AND ec."TableName" = c."TableName"
                                                      AND ec."ColumnName" = c."Name"
                         WHERE c."TableSchema" = t."Schema" AND c."TableName" = t."Name"
-                          AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+                          AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
                             OR c."Nullable" != ec."Nullable"
                             OR COALESCE(c."Default", '') != COALESCE(ec."Default", '')
                             OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
@@ -790,7 +790,7 @@ BEGIN
                                 AND ek."DeleteAction" = fk."DeleteAction"
                                 AND ek."UpdateAction" = fk."UpdateAction"
                                 AND COALESCE(ek."SetNullColumns", '') = COALESCE("SchemaSmith"."BareColumnList"(fk."SetNullColumns"), '')
-                                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType"), ''), 'SIMPLE'))
+                                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType" COLLATE "C"), ''), 'SIMPLE'))
             AND NOT EXISTS (SELECT 1
                               FROM temp_fks fk2
                               WHERE ek."TableSchema" = fk2."TableSchema"
@@ -818,7 +818,7 @@ BEGIN
                             AND ek."DeleteAction" = fk."DeleteAction"
                             AND ek."UpdateAction" = fk."UpdateAction"
                                 AND COALESCE(ek."SetNullColumns", '') = COALESCE("SchemaSmith"."BareColumnList"(fk."SetNullColumns"), '')
-                                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType"), ''), 'SIMPLE'))
+                                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType" COLLATE "C"), ''), 'SIMPLE'))
         -- Split modified vs removed: a same-named FK whose definition changed is dropped
         -- unconditionally (the create-missing pass recreates it); a FK whose name is gone
         -- from the product is a by-absence removal, gated by the cascade flag.
@@ -864,7 +864,7 @@ BEGIN
                                 AND ek."DeleteAction" = fk."DeleteAction"
                                 AND ek."UpdateAction" = fk."UpdateAction"
                                 AND COALESCE(ek."SetNullColumns", '') = COALESCE("SchemaSmith"."BareColumnList"(fk."SetNullColumns"), '')
-                                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType"), ''), 'SIMPLE'))
+                                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType" COLLATE "C"), ''), 'SIMPLE'))
             AND (EXISTS (SELECT 1
                            FROM temp_fks fk2
                            WHERE ek."TableSchema" = fk2."TableSchema"
@@ -896,7 +896,7 @@ BEGIN
                       AND ek."DeleteAction" = fk."DeleteAction"
                       AND ek."UpdateAction" = fk."UpdateAction"
                       AND COALESCE(ek."SetNullColumns", '') = COALESCE("SchemaSmith"."BareColumnList"(fk."SetNullColumns"), '')
-                      AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType"), ''), 'SIMPLE')
+                      AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType" COLLATE "C"), ''), 'SIMPLE')
      WHERE ek."Deferrable" <> fk."Deferrable"
         OR (fk."Deferrable" AND ek."InitiallyDeferred" <> fk."InitiallyDeferred");
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
@@ -914,7 +914,7 @@ BEGIN
                           AND ek."DeleteAction" = fk."DeleteAction"
                           AND ek."UpdateAction" = fk."UpdateAction"
                           AND COALESCE(ek."SetNullColumns", '') = COALESCE("SchemaSmith"."BareColumnList"(fk."SetNullColumns"), '')
-                          AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType"), ''), 'SIMPLE')
+                          AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType" COLLATE "C"), ''), 'SIMPLE')
          WHERE ek."Deferrable" <> fk."Deferrable"
             OR (fk."Deferrable" AND ek."InitiallyDeferred" <> fk."InitiallyDeferred");
     END IF;
@@ -1510,9 +1510,9 @@ BEGIN
                                                     AND ec2."ColumnName" = c."Name"                                                    
                       WHERE c."TableSchema" = ec."TableSchema"
                         AND c."TableName" = ec."TableName"
-                        AND ((c."Name" = ec."ColumnName" AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'))
+                        AND ((c."Name" = ec."ColumnName" AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'))
                           OR (c."Name" = ec."ColumnName" AND ec."Virtual" AND c."GenerationExpression" = '')
-                          OR (c."Name" != ec."ColumnName" AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec2."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') OR COALESCE(ec2."Collation", '') != COALESCE(c."Collation", '')) AND EXISTS (SELECT 1  -- the generated column reads c, by the catalog's own record; a substring matched any name inside another
+                          OR (c."Name" != ec."ColumnName" AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec2."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') OR COALESCE(ec2."Collation", '') != COALESCE(c."Collation", '')) AND EXISTS (SELECT 1  -- the generated column reads c, by the catalog's own record; a substring matched any name inside another
                                          FROM pg_attrdef ad
                                          JOIN pg_attribute ga ON ga.attrelid = ad.adrelid AND ga.attnum = ad.adnum
                                          -- PostgreSQL 15 records the expression's dependency against the default; 12 to 14 against the generated column itself.
@@ -1612,7 +1612,7 @@ BEGIN
           SELECT 'policy', ec."TableSchema", pol.polname, ec."TableName"
             FROM pg_policy pol
            WHERE d.classid = 'pg_policy'::regclass AND pol.oid = d.objid) dep
-       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
+       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
 
     IF to_regclass('pg_temp.temp_declared_modules') IS NOT NULL THEN
       SELECT STRING_AGG(dep."Kind" || ' ' || dep."Schema" || '.' || dep."Name", ', ' ORDER BY dep."Kind", dep."Schema", dep."Name")
@@ -1634,7 +1634,7 @@ BEGIN
         SELECT cap."ObjectType", cap."Schema", cap."Name", cap."Script"
           FROM (SELECT CASE dep."Kind" WHEN 'materialized view' THEN 'matview' ELSE dep."Kind" END AS "ObjectType",
                        dep."Schema", dep."Name",
-                       "SchemaSmith"."CapturePermissions"(dep."Schema", dep."Name", UPPER(dep."Kind")) AS "Script"
+                       "SchemaSmith"."CapturePermissions"(dep."Schema", dep."Name", UPPER(dep."Kind" COLLATE "C")) AS "Script"
                   FROM (SELECT DISTINCT "Kind", "Schema", "Name" FROM temp_type_change_dependents WHERE "Kind" <> 'policy') dep) cap
          WHERE cap."Script" IS NOT NULL;
     END IF;
@@ -1672,7 +1672,7 @@ BEGIN
         JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attname = ec."ColumnName"
         JOIN pg_depend d ON d.classid = 'pg_trigger'::regclass AND d.refclassid = 'pg_class'::regclass AND d.refobjid = tc.oid AND d.refobjsubid = a.attnum
         JOIN pg_trigger tg ON tg.oid = d.objid AND NOT tg.tgisinternal
-       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
+       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
     -- prqual and prattrs are PostgreSQL 15 columns, so the query is only planned where they exist. The catalog is asked
     -- rather than the version, which a test may pin above the server it runs on.
     IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'pg_catalog.pg_publication_rel'::regclass AND attname = 'prqual') THEN
@@ -1693,10 +1693,10 @@ BEGIN
             JOIN pg_depend d ON d.classid = 'pg_publication_rel'::regclass AND d.refclassid = 'pg_class'::regclass AND d.refobjid = tc.oid AND d.refobjsubid = a.attnum
             JOIN pg_publication_rel pr ON pr.oid = d.objid
             JOIN pg_publication pub ON pub.oid = pr.prpubid
-           WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+           WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
       $q$;
     END IF;
-    SELECT STRING_AGG('RAISE NOTICE ''  Dropping % % - it reads a type-changing column; put back after the column pass'', ''' || REPLACE((INITCAP(r."Kind"))::TEXT, '''', '''''') || ''', ''' || REPLACE((r."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
+    SELECT STRING_AGG('RAISE NOTICE ''  Dropping % % - it reads a type-changing column; put back after the column pass'', ''' || REPLACE((INITCAP(r."Kind" COLLATE "C"))::TEXT, '''', '''''') || ''', ''' || REPLACE((r."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       r."DropSql" || CHR(10) ||
                       'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''' || REPLACE((r."Kind")::TEXT, '''', '''''') || ''', ''' ||
                       REPLACE(r."Name", '''', '''''') || ''', ''dropped'');', CHR(10) ORDER BY r."Kind", r."Name")
@@ -1736,7 +1736,7 @@ BEGIN
                       WHERE c."TableSchema" = ec."TableSchema"
                         AND c."TableName" = ec."TableName"
                         AND c."Name" = ec."ColumnName"
-                        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
+                        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
     -- PG-128. A SQL-standard routine body (BEGIN ATOMIC / RETURN, PostgreSQL 14) records a dependency on the columns it
@@ -1763,7 +1763,7 @@ BEGIN
                       WHERE c."TableSchema" = ec."TableSchema"
                         AND c."TableName" = ec."TableName"
                         AND c."Name" = ec."ColumnName"
-                        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
+                        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
     RAISE NOTICE 'Add New Physical Columns Switched From Generated';
@@ -1955,7 +1955,7 @@ BEGIN
                                 AND ic2.column_name = ic."Name")
                 AND ic."TableSchema" = c."TableSchema"
                 AND ic."TableName" = c."TableName"
-                AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ic."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(iec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+                AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ic."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(iec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
                   OR ic."Nullable" != iec."Nullable"
                   OR COALESCE(ic."Default", '') != COALESCE(iec."Default", '')
                   OR COALESCE(ic."Collation", '') != COALESCE(iec."Collation", '')
@@ -1979,7 +1979,7 @@ BEGIN
                         AND COALESCE(sc."Default", '') != COALESCE(sec."Default", '')) || CHR(10), '') ||
            'ALTER TABLE ' || "SchemaSmith"."QuoteName"(c."TableSchema") || '.' || "SchemaSmith"."QuoteName"(c."TableName") || CHR(10) ||
            STRING_AGG(NULLIF(RTRIM(TRIM(TRAILING ',' FROM
-                      CASE WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
+                      CASE WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
                            THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET DATA TYPE ' || c."DataType" ||
                                                     "SchemaSmith"."CollateClause"(c."Collation") || ','
                            ELSE '' END ||
@@ -2004,7 +2004,7 @@ BEGIN
                       -- A type change leaves the stored default rendered for the old type, so a declared one is set again.
                       CASE WHEN COALESCE(c."Default", '') != COALESCE(ec."Default", '')
                                 OR (COALESCE(c."Default", '') != ''
-                                    AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'))
+                                    AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'))
                            THEN CASE WHEN COALESCE(c."Default", '') = ''
                                      THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' DROP DEFAULT,'
                                      ELSE ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET DEFAULT ' || c."Default" || ',' END
@@ -2019,7 +2019,7 @@ BEGIN
                       -- with the declared sequence options. Last, after the NOT NULL and the dropped default identity needs.
                       CASE WHEN COALESCE(c."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%' AND COALESCE(ec."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%'
                                 AND REGEXP_REPLACE(c."Generated", '\s*\(.*$', '') != ec."Generated"
-                           THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET GENERATED ' || CASE WHEN UPPER(c."Generated") LIKE 'GENERATED ALWAYS%' THEN 'ALWAYS' ELSE 'BY DEFAULT' END || ','
+                           THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET GENERATED ' || CASE WHEN UPPER(c."Generated" COLLATE "C") LIKE 'GENERATED ALWAYS%' THEN 'ALWAYS' ELSE 'BY DEFAULT' END || ','
                            WHEN COALESCE(c."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%' AND COALESCE(ec."Generated", 'NEVER') = 'NEVER'
                            THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' ADD ' || c."Generated" || ','
                            ELSE '' END ||
@@ -2037,7 +2037,7 @@ BEGIN
                       WHERE ic.table_schema = c."TableSchema"
                         AND ic.table_name = c."TableName"
                         AND ic.column_name = c."Name")
-        AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+        AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
           OR c."Nullable" != ec."Nullable"
           OR COALESCE(c."Default", '') != COALESCE(ec."Default", '')
           OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
@@ -2074,7 +2074,7 @@ BEGIN
        GROUP BY c."TableSchema", c."TableName") x;
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
-    SELECT STRING_AGG('RAISE NOTICE ''  Creating % % again'', ''' || REPLACE((INITCAP(r."Kind"))::TEXT, '''', '''''') || ''', ''' || REPLACE((r."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
+    SELECT STRING_AGG('RAISE NOTICE ''  Creating % % again'', ''' || REPLACE((INITCAP(r."Kind" COLLATE "C"))::TEXT, '''', '''''') || ''', ''' || REPLACE((r."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       r."CreateSql" || CHR(10) ||
                       'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''' || REPLACE((r."Kind")::TEXT, '''', '''''') || ''', ''' ||
                       REPLACE(r."Name", '''', '''''') || ''', ''created'');', CHR(10) ORDER BY r."Kind", r."Name")
@@ -2098,7 +2098,7 @@ BEGIN
                           WHERE ic.table_schema = c."TableSchema"
                             AND ic.table_name = c."TableName"
                             AND ic.column_name = c."Name")
-            AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+            AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
               OR c."Nullable" != ec."Nullable"
               OR COALESCE(c."Default", '') != COALESCE(ec."Default", '')
               OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
@@ -2190,7 +2190,7 @@ BEGIN
       -- partitioned again is one too.
       SELECT STRING_AGG('RAISE NOTICE ''  Setting the tablespace of partitioned % %.% to % (existing partitions are not moved)'', ''' ||
                         REPLACE(p.kind, '''', '''''') || ''', ''' || REPLACE(p.sch, '''', '''''') || ''', ''' || REPLACE(p.obj, '''', '''''') || ''', ''' || REPLACE(p.declared, '''', '''''') || ''';' || CHR(10) ||
-                        'ALTER ' || UPPER(p.kind) || ' ' || "SchemaSmith"."QuoteName"(p.sch) || '.' || "SchemaSmith"."QuoteName"(p.obj) || ' SET TABLESPACE ' || "SchemaSmith"."QuoteName"(p.declared) || ';' || CHR(10) ||
+                        'ALTER ' || UPPER(p.kind COLLATE "C") || ' ' || "SchemaSmith"."QuoteName"(p.sch) || '.' || "SchemaSmith"."QuoteName"(p.obj) || ' SET TABLESPACE ' || "SchemaSmith"."QuoteName"(p.declared) || ';' || CHR(10) ||
                         'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''' || REPLACE(p.kind, '''', '''''') || ''', ''' ||
                         REPLACE(p.sch || '.' || CASE WHEN p.kind = 'index' THEN p.tbl || '.' ELSE '' END || p.obj, '''', '''''') || ''', ''modified'');', CHR(10))
         INTO sql_script
@@ -2217,8 +2217,8 @@ BEGIN
     SELECT STRING_AGG('RAISE NOTICE ''  Fixing up attributes for %.%'', ''' || REPLACE((t."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((t."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       'ALTER TABLE ' || "SchemaSmith"."QuoteName"(t."Schema") || '.' || "SchemaSmith"."QuoteName"(t."Name") || ' ' ||
                       TRIM(TRAILING ',' FROM
-                           CASE WHEN rls.relkind = 'r' AND t."PersistenceType" != '' AND LOWER(t."PersistenceType") != CASE rls.relpersistence WHEN 'p' THEN 'logged' WHEN 'u' THEN 'unlogged' END
-                                THEN 'SET ' || UPPER(t."PersistenceType") || ','
+                           CASE WHEN rls.relkind = 'r' AND t."PersistenceType" != '' AND LOWER(t."PersistenceType" COLLATE "C") != CASE rls.relpersistence WHEN 'p' THEN 'logged' WHEN 'u' THEN 'unlogged' END
+                                THEN 'SET ' || UPPER(t."PersistenceType" COLLATE "C") || ','
                                 ELSE '' END ||
                            CASE WHEN t."AccessMethod" != '' AND t."AccessMethod" IS DISTINCT FROM am.amname AND "SchemaSmith"."ServerVersionNum"() >= CASE rls.relkind WHEN 'p' THEN 17 ELSE 15 END
                                 THEN ' SET ACCESS METHOD ' || t."AccessMethod" || ','
@@ -2239,7 +2239,7 @@ BEGIN
                        AND rls.relnamespace IN (SELECT oid FROM pg_namespace WHERE nspname = t."Schema")
                        AND rls.relkind IN ('r', 'p')
       LEFT JOIN pg_am am ON rls.relam = am.oid
-      WHERE (rls.relkind = 'r' AND t."PersistenceType" != '' AND LOWER(t."PersistenceType") != CASE rls.relpersistence WHEN 'p' THEN 'logged' WHEN 'u' THEN 'unlogged' END)
+      WHERE (rls.relkind = 'r' AND t."PersistenceType" != '' AND LOWER(t."PersistenceType" COLLATE "C") != CASE rls.relpersistence WHEN 'p' THEN 'logged' WHEN 'u' THEN 'unlogged' END)
          OR (t."AccessMethod" != '' AND t."AccessMethod" IS DISTINCT FROM am.amname AND "SchemaSmith"."ServerVersionNum"() >= CASE rls.relkind WHEN 'p' THEN 17 ELSE 15 END)
          OR t."RowLevelSecurity" != rls.relrowsecurity
          OR t."ForceRowLevelSecurity" != rls.relforcerowsecurity

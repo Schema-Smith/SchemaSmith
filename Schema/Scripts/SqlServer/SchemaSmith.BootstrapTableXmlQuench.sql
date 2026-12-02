@@ -84,7 +84,7 @@ BEGIN TRY
     SELECT c.value('(Name/text())[1]', 'NVARCHAR(500)'),
            REPLACE(REPLACE(c.value('(Name/text())[1]', 'NVARCHAR(500)'), '[', ''), ']', ''),
            c.value('(DataType/text())[1]', 'NVARCHAR(200)'),
-           ISNULL(CONVERT(BIT, CASE LOWER(c.value('(Nullable/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0),
+           ISNULL(CONVERT(BIT, CASE LOWER(c.value('(Nullable/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0),
            c.value('(Default/text())[1]', 'NVARCHAR(MAX)'),
            REPLACE(REPLACE(LTRIM(RTRIM(ISNULL(c.value('(OldName/text())[1]', 'NVARCHAR(500)'), ''))), '[', ''), ']', '')
       FROM @TableDefinitions.nodes('/Table/Columns') AS X(c);
@@ -103,9 +103,9 @@ BEGIN TRY
     INSERT INTO @v_Indexes (IndexName, IndexNameBare, PrimaryKey, [Unique], [Clustered], IndexColumns)
     SELECT i.value('(Name/text())[1]', 'NVARCHAR(500)'),
            REPLACE(REPLACE(i.value('(Name/text())[1]', 'NVARCHAR(500)'), '[', ''), ']', ''),
-           ISNULL(CONVERT(BIT, CASE LOWER(i.value('(PrimaryKey/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0),
-           ISNULL(CONVERT(BIT, CASE LOWER(i.value('(Unique/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0),
-           ISNULL(CONVERT(BIT, CASE LOWER(i.value('(Clustered/text())[1]', 'VARCHAR(8)')) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0),
+           ISNULL(CONVERT(BIT, CASE LOWER(i.value('(PrimaryKey/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0),
+           ISNULL(CONVERT(BIT, CASE LOWER(i.value('(Unique/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0),
+           ISNULL(CONVERT(BIT, CASE LOWER(i.value('(Clustered/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0),
            i.value('(IndexColumns/text())[1]', 'NVARCHAR(MAX)')
       FROM @TableDefinitions.nodes('/Table/Indexes') AS X(i);
 

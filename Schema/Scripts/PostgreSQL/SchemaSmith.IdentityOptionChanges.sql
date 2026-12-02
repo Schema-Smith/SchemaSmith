@@ -12,7 +12,7 @@ CREATE OR REPLACE FUNCTION "SchemaSmith"."IdentityOptionChanges"(p_Generated TEX
     LANGUAGE plpgsql STABLE
 AS $$
 DECLARE
-  v_opts TEXT := UPPER(COALESCE(SUBSTRING(p_Generated FROM '\((.*)\)\s*$'), ''));
+  v_opts TEXT := UPPER(COALESCE(SUBSTRING(p_Generated FROM '\((.*)\)\s*$'), '') COLLATE "C");
   v_rel REGCLASS;
   v_seq pg_catalog.pg_sequence%ROWTYPE;
   v_val TEXT;

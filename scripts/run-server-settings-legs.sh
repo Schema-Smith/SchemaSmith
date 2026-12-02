@@ -75,8 +75,11 @@ for engine in $ENGINES; do
       probe="/opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P '$PASSWORD' -Q \"$agent\" || /opt/mssql-tools/bin/sqlcmd -b -S localhost -U sa -P '$PASSWORD' -Q \"$agent\"" ;;
     PostgreSQL)
       port=14451; prefix=PostgreSQL; user=postgres; image=$POSTGRES_IMAGE
+      # The server reads the locale list at start, so the Turkish libc locale is generated first
+      # (TurkishLibcEnumeratedValueConvergenceTests).
       docker run -d --rm --name "$name" --memory 1g --memory-swap 1g -p "$port:5432" \
-        -e POSTGRES_PASSWORD="$PASSWORD" "$image" >/dev/null
+        -e POSTGRES_PASSWORD="$PASSWORD" --entrypoint bash "$image" \
+        -c 'localedef -i tr_TR -f UTF-8 tr_TR.UTF-8 && exec docker-entrypoint.sh postgres' >/dev/null
       probe="pg_isready -U postgres" ;;
     MySQL)
       port=14452; prefix=MySQL; user=root; image=$MYSQL_IMAGE
