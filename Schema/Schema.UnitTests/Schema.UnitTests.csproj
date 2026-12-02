@@ -28,6 +28,8 @@
 		<!-- Fixtures proving the ResourceLoader variant-override seam (MariaDb wins over MySQL base). -->
 		<EmbeddedResource Include="Scripts\MariaDb\*.sql" />
 		<EmbeddedResource Include="Scripts\MySQL\*.sql" />
+		<!-- .json-schemas 2.8.0 and this release write for the same packages, for the newer-schema classification. -->
+		<EmbeddedResource Include="Validation\Checks\ReleaseSchemaPairs\*.schema" />
 	</ItemGroup>
 
 	<ItemGroup>

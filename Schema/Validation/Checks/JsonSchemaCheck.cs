@@ -338,39 +338,88 @@ public sealed class JsonSchemaCheck : ISchemaCheck
     }
 
     // An enum-like value list is generated as ^(?:A|B|C)$, case-insensitive ones with [Aa] classes. The committed pattern
-    // covers this version's when it accepts every alternative this one does.
+    // covers this version's when it accepts every alternative this one does; a value it accepts in any case covers the
+    // same value accepted only as spelled, since a later release may make an existing value case-insensitive.
     private static bool PatternCovers(string committed, string current, string path, List<string> unknown)
     {
         if (committed == current) return true;
         var committedAlternatives = Alternatives(committed);
         var currentAlternatives = Alternatives(current);
-        if (committedAlternatives == null || currentAlternatives == null || !currentAlternatives.IsSubsetOf(committedAlternatives)) return false;
-        unknown.AddRange(committedAlternatives.Except(currentAlternatives).Select(a => $"{path} '{a}'"));
+        if (committedAlternatives == null || currentAlternatives == null) return false;
+        var used = new HashSet<Alternative>();
+        foreach (var alternative in currentAlternatives)
+        {
+            var anyCase = alternative with { Text = alternative.Text.ToLowerInvariant(), AnyCase = true };
+            if (committedAlternatives.Contains(alternative)) used.Add(alternative);
+            else if (committedAlternatives.Contains(anyCase))
+            {
+                used.Add(anyCase);
+                if (!currentAlternatives.Contains(anyCase)) unknown.Add($"{path} '{alternative.Text}' in any case");
+            }
+            else return false;
+        }
+        unknown.AddRange(committedAlternatives.Where(a => !used.Contains(a)).Select(a => $"{path} '{a.Text}'"));
         return true;
     }
 
-    private static HashSet<string> Alternatives(string pattern)
+    /// <summary>Test seam: whether a schema an older release generated (<paramref name="older"/>) is held by one a
+    /// newer release wrote, and what the newer one adds, without a binary of either release.</summary>
+    internal static bool DescribesForTest(JToken newer, JToken older, List<string> unknown) => Describes(newer, older, "", unknown);
+
+    private readonly record struct Alternative(string Text, bool AnyCase);
+
+    // Each alternative as the value it matches: a letter written [Aa] is that letter in any case, and an escaped
+    // character is the character itself (the generator writes a space as "\ "). An alternative that folds some letters
+    // and not others is no generated shape, so the pattern is not read as a value list at all.
+    // Before 2026.12 the foreign-key actions were written ^(A|B)?$: the same list, plus the empty string.
+    private static HashSet<Alternative> Alternatives(string pattern)
     {
-        if (!pattern.StartsWith("^(?:") || !pattern.EndsWith(")$")) return null;
-        var body = pattern[4..^2];
-        var alternatives = new HashSet<string>(StringComparer.Ordinal);
+        var opening = pattern.StartsWith("^(?:") ? 4 : pattern.StartsWith("^(") ? 2 : -1;
+        var optional = pattern.EndsWith(")?$");
+        if (opening < 0 || (!optional && !pattern.EndsWith(")$"))) return null;
+        var body = pattern[opening..^(optional ? 3 : 2)];
+        var alternatives = new HashSet<Alternative>();
+        if (optional) alternatives.Add(new Alternative("", false));
         var depth = 0;
         var start = 0;
         for (var k = 0; k <= body.Length; k++)
         {
-            if (k < body.Length && body[k] == '(') depth++;
+            if (k < body.Length && body[k] == '\\') k++;
+            else if (k < body.Length && body[k] == '(') depth++;
             else if (k < body.Length && body[k] == ')') depth--;
             else if (k == body.Length || (body[k] == '|' && depth == 0))
             {
-                alternatives.Add(CaseFoldedAlternative.Replace(body[start..k], m =>
-                    char.ToLowerInvariant(m.Groups[1].Value[0]) == char.ToLowerInvariant(m.Groups[2].Value[0]) ? m.Groups[1].Value : m.Value).ToLowerInvariant());
+                if (Value(body[start..k]) is not { } alternative) return null;
+                alternatives.Add(alternative);
                 start = k + 1;
             }
         }
         return alternatives;
     }
 
-    private static readonly System.Text.RegularExpressions.Regex CaseFoldedAlternative = new(@"\[([A-Za-z])([A-Za-z])\]");
+    private static Alternative? Value(string alternative)
+    {
+        var text = new System.Text.StringBuilder();
+        bool folded = false, spelled = false;
+        for (var k = 0; k < alternative.Length; k++)
+        {
+            var c = alternative[k];
+            if (c == '[' && k + 3 < alternative.Length && alternative[k + 3] == ']' && char.IsLetter(alternative[k + 1])
+                && alternative[k + 1] != alternative[k + 2] && char.ToLowerInvariant(alternative[k + 1]) == char.ToLowerInvariant(alternative[k + 2]))
+            {
+                text.Append(char.ToLowerInvariant(alternative[k + 1]));
+                folded = true;
+                k += 3;
+            }
+            else if (c == '\\' && k + 1 < alternative.Length) text.Append(alternative[++k]);
+            else
+            {
+                if (char.IsLetter(c)) spelled = true;
+                text.Append(c);
+            }
+        }
+        return folded && spelled ? null : new Alternative(text.ToString(), folded);
+    }
 
     // The schema keywords between property names carry no meaning for a reader: Columns.items.AnsiPadding, not
     // properties.Columns.items.properties.AnsiPadding.

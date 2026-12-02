@@ -435,7 +435,7 @@ public class JsonSchemaCheckTests
         var findings = new JsonSchemaCheck().Run(Context()).ToList();
 
         Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-STALE-003" }), string.Join("\n", findings.Select(f => f.Message)));
-        Assert.That(findings[0].Message, Does.Contain("futurevalue").And.Contain("FutureMember"));
+        Assert.That(findings[0].Message, Does.Contain("FUTUREVALUE").And.Contain("FutureMember"));
     }
 
     [Test]
@@ -481,6 +481,70 @@ public class JsonSchemaCheckTests
         FileContent(tableFile, @"{ ""Name"": ""Customer"", ""Columns"": [ { ""Name"": ""Id"", ""DataType"": ""int"" } ] }");
 
         Assert.That(new JsonSchemaCheck().Run(Context()).Select(f => f.Code), Is.EqualTo(new[] { "SS-STALE-001" }));
+    }
+
+    // ---- A newer release may make an existing allowed value case-insensitive, and the generator writes a space in such a
+    // value as "\ ". Both make the pattern wider, not different, so the file reads as newer and names the widening. ----
+
+    private static JObject WithPattern(string pattern) => new()
+    {
+        ["type"] = "object",
+        ["properties"] = new JObject { ["Value"] = new JObject { ["type"] = "string", ["pattern"] = pattern } }
+    };
+
+    [TestCase(@"^(?:[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt]|[Bb][Ii][Gg][Ii][Nn][Tt])$", "^(?:smallint|bigint)$", "'smallint' in any case")]
+    [TestCase(@"^(?:[Nn][Oo]\ [Aa][Cc][Tt][Ii][Oo][Nn]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee])$", "^(?:NO ACTION|CASCADE)$", "'NO ACTION' in any case")]
+    [TestCase(@"^(?:[Nn][Oo]\ [Aa][Cc][Tt][Ii][Oo][Nn]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee]|)$", "^(NO ACTION|CASCADE)?$", "'CASCADE' in any case")]
+    [TestCase(@"^(?:[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt]|[Tt][Ii][Nn][Yy][Ii][Nn][Tt])$", "^(?:smallint)$", "'tinyint'")]
+    public void AValueANewerReleaseAcceptsInAnyCase_ReadsAsNewer_AndIsNamed(string newer, string older, string named)
+    {
+        var unknown = new List<string>();
+
+        Assert.That(JsonSchemaCheck.DescribesForTest(WithPattern(newer), WithPattern(older), unknown), Is.True,
+            $"{newer} must hold everything {older} accepts");
+        Assert.That(unknown, Has.Some.Contains(named), string.Join("; ", unknown));
+    }
+
+    [TestCase("^(?:smallint|bigint)$", @"^(?:[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt]|[Bb][Ii][Gg][Ii][Nn][Tt])$", TestName = "Narrower: the older accepted any case")]
+    [TestCase("^(?:Primary)$", "^(?:PRIMARY)$", TestName = "Another spelling, not a wider one")]
+    [TestCase("^(?:[Ss]mallint)$", "^(?:smallint)$", TestName = "Partly folded: not a value list")]
+    [TestCase("^(?:smallint|bigint)$", "^(?:smallint|bigint|integer)$", TestName = "A value removed")]
+    public void APatternThatDoesNotHoldEverythingTheOlderAccepts_IsNotNewer(string newer, string older)
+    {
+        Assert.That(JsonSchemaCheck.DescribesForTest(WithPattern(newer), WithPattern(older), []), Is.False);
+    }
+
+    // What 2.8.0 and this release write for the same packages. This release only widened what 2.8.0 accepted (any case,
+    // new properties, the foreign-key actions' optional group now an empty alternative), so each file must read as newer.
+    private static JToken ReleaseSchema(string type, string release)
+    {
+        var name = typeof(JsonSchemaCheckTests).Assembly.GetManifestResourceNames().Single(n => n.EndsWith($".ReleaseSchemaPairs.{type}.{release}.schema"));
+        using var reader = new StreamReader(typeof(JsonSchemaCheckTests).Assembly.GetManifestResourceStream(name)!);
+        return JToken.Parse(reader.ReadToEnd());
+    }
+
+    [TestCase("tables.sqlserver")]
+    [TestCase("tables.postgresql")]
+    [TestCase("sequences.postgresql")]
+    [TestCase("tables.mysql")]
+    [TestCase("events.mysql")]
+    [TestCase("tables.mariadb")]
+    [TestCase("events.mariadb")]
+    public void TheSchemasThisReleaseWrites_ReadAsNewer_ThanThose280Wrote(string type)
+    {
+        var unknown = new List<string>();
+
+        Assert.That(JsonSchemaCheck.DescribesForTest(ReleaseSchema(type, "2026.12.0"), ReleaseSchema(type, "2.8.0"), unknown), Is.True,
+            $"{type}: this release's file must hold everything 2.8.0's does");
+        Assert.That(unknown, Has.Some.Contains("in any case"), $"{type}: and name the values it now accepts in any case: {string.Join("; ", unknown)}");
+    }
+
+    // 2.8.0 wrote the MariaDB sequence type as a nested regex, "(tinyint|...)( unsigned)?", not a list of values. A
+    // structure change is not something the comparison can read as wider, so it stays stale.
+    [Test]
+    public void TheMariaDbSequenceSchema_ChangedStructure_AndStillReadsAsStale()
+    {
+        Assert.That(JsonSchemaCheck.DescribesForTest(ReleaseSchema("sequences.mariadb", "2026.12.0"), ReleaseSchema("sequences.mariadb", "2.8.0"), []), Is.False);
     }
 
     // ---- Regression: #326 — a table named "Product" (MySQL-style file layout: no schema
