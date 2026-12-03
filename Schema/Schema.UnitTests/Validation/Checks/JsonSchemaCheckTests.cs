@@ -616,7 +616,7 @@ public class JsonSchemaCheckTests
         JsonFiles(productFile);
         // TemplateOrder is a Product-only array. Validated against the products schema this is a TYPE
         // error; misclassified as a table it would instead be an unknown-property error, so the
-        // expected-Array wording is what proves the classification. (This used to lean on
+        // must-be-a-list wording is what proves the classification. (This used to lean on
         // ValidationScript being required, which it no longer is.)
         FileContent(productFile, @"{ ""Name"": ""Acme"", ""TemplateOrder"": ""not-an-array"" }");
 
@@ -625,8 +625,7 @@ public class JsonSchemaCheckTests
         Assert.That(findings, Has.Exactly(1).Items);
         Assert.That(findings[0].Code, Is.EqualTo("SS-JSON-001"));
         Assert.That(findings[0].Location, Is.EqualTo(productFile));
-        Assert.That(findings[0].Message, Does.Contain("TemplateOrder"));
-        Assert.That(findings[0].Message, Does.Contain("Array"));
+        Assert.That(findings[0].Message, Is.EqualTo(@"'TemplateOrder' at #/TemplateOrder is the text ""not-an-array""; it must be a list"));
     }
 
     // ---- Extra coverage beyond the brief's mandatory list ----

@@ -61,7 +61,7 @@ public static class Program
         // reported as a finding (SS-LOAD-001) instead of an unhandled exception.
         if (CommandLineParser.ContainsSwitch("Validate"))
         {
-            var validator = new SchemaPackageValidator(PackageLoader.LoadPackage, ValidationCheckRegistry.Default());
+            var validator = new SchemaPackageValidator(PackageLoader.LoadPackage, ValidationCheckRegistry.Default(LogHygieneOptions.FromConfiguration(config)));
             var result = validator.Validate(config[SettingsKeys.SchemaPackagePath] ?? ".");
             foreach (var line in ValidationReporter.Render(result.Findings))
                 LogFactory.GetLogger("ProgressLog").Info(line);
