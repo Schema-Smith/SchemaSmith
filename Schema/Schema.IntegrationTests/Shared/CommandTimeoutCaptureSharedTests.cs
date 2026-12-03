@@ -47,8 +47,9 @@ public abstract class CommandTimeoutCaptureSharedTests
             Assert.Multiple(() =>
             {
                 Assert.That(capture, Does.Match($@"\bID={holderId} \| USER="), $"the capture names the holding session {holderId}:{Environment.NewLine}{capture}");
+                // The server reports its catalog spelling of the database: lower case under lower_case_table_names 1.
                 if (Platform == Platform.MySQL)
-                    Assert.That(capture, Does.Contain($"PROCESSLIST_ID={holderId} | OBJECT_TYPE=TABLE | OBJECT_SCHEMA={MainDb} | OBJECT_NAME={table}"),
+                    Assert.That(capture, Does.Contain($"PROCESSLIST_ID={holderId} | OBJECT_TYPE=TABLE | OBJECT_SCHEMA={MainDb} | OBJECT_NAME={table}").IgnoreCase,
                         $"the capture names the table lock the session holds:{Environment.NewLine}{capture}");
             });
         }
