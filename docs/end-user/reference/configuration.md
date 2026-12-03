@@ -1031,7 +1031,7 @@ waiting `ALTER TABLE` is worse than slow -- every new query on that table queues
 | Setting | Default | Effect |
 |---|---|---|
 | `Target:LockTimeoutSeconds` | _(engine default)_ | How long one statement waits for a lock another session holds, 1--86400. Set on every connection the deploy opens, so it covers SchemaSmith's procedures, your scripts and data delivery alike. |
-| `Target:ContentionRetryAttempts` | `20` | How many times a statement that timed out waiting for a lock, or lost a deadlock, is run, 1--100 (`1` = no retry). |
+| `Target:ContentionRetryAttempts` | `20` | How many times a statement that timed out waiting for a lock, lost a deadlock, or (MySQL and MariaDB) found a table being changed by another session's DDL (error 1684) is run, 1--100 (`1` = no retry). |
 | `Target:CommandTimeoutSeconds` | `0` | How long one command may run, `0` for no limit. The client stops a command that runs longer. |
 
 What each engine is told:

@@ -183,8 +183,8 @@ public class MySqlScriptGuardTests
     /// A catalog read that matches a database or table only through SchemaSmith_IdentifierKey() gives MariaDB no name it
     /// can look up, so it opens every table definition on the server to answer: slower with every database the server
     /// holds, and exposed to error 1684 from DDL anywhere on it. Each keyed comparison with a single value therefore
-    /// carries a lookup, (@@lower_case_table_names = 2 OR x.TABLE_SCHEMA = CONVERT(key USING utf8mb3)), and the same for
-    /// TABLE_NAME. The key is the catalog's spelling under lower_case_table_names 0 and 1, so the lookup never drops a
+    /// is followed by a lookup on the same value, (@@lower_case_table_names = 2 OR x.TABLE_SCHEMA = CONVERT(key USING
+    /// utf8mb3)), and the same for TABLE_NAME. The key is the catalog's spelling under lower_case_table_names 0 and 1, so the lookup never drops a
     /// row the keyed check keeps; under 2 the catalog keeps the declared spelling and the read is left as it was.
     /// utf8mb3 is the catalog's character set: a utf8mb4 value turns the lookup back into a scan. In the scripts MySQL
     /// shares, the lookup sits in a MariaDB-only comment (/*M! ... */): MySQL 8.0 refuses a utf8mb3 value against its
@@ -197,8 +197,9 @@ public class MySqlScriptGuardTests
     {
         const string single = @"(?:\?|@?\w+|SchemaSmith_IdentifierKey\(\s*(?:\?|@?\w+)\s*\))";
         var keyed = new Regex(
-            $@"SchemaSmith_IdentifierKey\(\s*(?:(?<alias>\w+)\.)?(?<column>TABLE_SCHEMA|TABLE_NAME)\s*\)\s*(?:=\s*{single}(?![\w.(])|IN\s*\(\s*{single}(?:\s*,\s*{single})*\s*\))",
+            $@"SchemaSmith_IdentifierKey\(\s*(?:(?<alias>\w+)\.)?(?<column>TABLE_SCHEMA|TABLE_NAME)\s*\)\s*(?:(?<equals>=)\s*(?<value>{single})(?![\w.(])|IN\s*\(\s*(?<value>{single})(?:\s*,\s*(?<value>{single}))*\s*\))",
             RegexOptions.IgnoreCase);
+        var keyOf = new Regex(@"^SchemaSmith_IdentifierKey\(\s*(?<p>@?\w+)\s*\)$", RegexOptions.IgnoreCase);
         var offenders = new List<string>();
         var schemaChecked = 0;
         var nameChecked = 0;
@@ -206,22 +207,34 @@ public class MySqlScriptGuardTests
         foreach (var statement in WithoutLineCommentsOutsideLiterals(sql).Split(';'))
         foreach (Match m in keyed.Matches(statement))
         {
-            var alias = m.Groups["alias"].Success ? Regex.Escape(m.Groups["alias"].Value) + @"\." : "";
             var column = m.Groups["column"].Value;
             if (column.Equals("TABLE_SCHEMA", StringComparison.OrdinalIgnoreCase)) schemaChecked++; else nameChecked++;
-            var sharedWithMySql = name.Contains(".MySQL.", StringComparison.Ordinal);
-            var lookup = (sharedWithMySql ? @"/\*M!\s*AND\s*" : "") + $@"\(\s*@@lower_case_table_names\s*=\s*2\s+OR\s+(?<![\w.]){alias}{column}\s*(?:=\s*CONVERT\(|IN\s*\(\s*CONVERT\()[^;]*?USING\s+utf8mb3\s*\)";
-            if (!Regex.IsMatch(statement, lookup, RegexOptions.IgnoreCase))
-                offenders.Add($"{name.Replace("Schema.Scripts.", "")}: {Regex.Replace(m.Value, @"\s+", " ")}");
+            // The lookup must follow this comparison and carry its value: a lookup elsewhere in the statement, or on
+            // another value, would leave this one a scan (or drop rows it keeps).
+            var values = m.Groups["value"].Captures.Select(c =>
+            {
+                var key = keyOf.Match(c.Value);
+                var v = key.Success ? $"IF(@@lower_case_table_names = 0, {key.Groups["p"].Value}, LOWER({key.Groups["p"].Value}))" : c.Value;
+                return $"CONVERT({v} USING utf8mb3)";
+            }).ToList();
+            var target = (m.Groups["alias"].Success ? m.Groups["alias"].Value + "." : "") + column;
+            var expected = $"AND (@@lower_case_table_names = 2 OR {target} "
+                           + (m.Groups["equals"].Success ? $"= {values[0]})" : $"IN ({string.Join(", ", values)}))");
+            if (name.Contains(".MySQL.", StringComparison.Ordinal)) expected = $"/*M! {expected} */";
+            var follows = WithoutWhitespace(statement[(m.Index + m.Length)..]);
+            if (!follows.StartsWith(WithoutWhitespace(expected), StringComparison.OrdinalIgnoreCase))
+                offenders.Add($"{name.Replace("Schema.Scripts.", "")}: {Regex.Replace(m.Value, @"\s+", " ")}\n    expected after it: {expected}");
         }
 
         Assert.That(schemaChecked, Is.GreaterThan(95), "too few keyed TABLE_SCHEMA comparisons found; the scan is broken");
         Assert.That(nameChecked, Is.GreaterThan(50), "too few keyed TABLE_NAME comparisons found; the scan is broken");
         Assert.That(offenders, Is.Empty,
             "A catalog read matches a name only through SchemaSmith_IdentifierKey(), so the server opens every table on it to answer. "
-            + "Add (@@lower_case_table_names = 2 OR x.<column> = CONVERT(<key> USING utf8mb3)) beside it, inside /*M! AND ... */ in a "
-            + "script MySQL also runs:\n  " + string.Join("\n  ", offenders));
+            + "Put the lookup on the same value right after it, inside /*M! ... */ in a script MySQL also runs:\n  "
+            + string.Join("\n  ", offenders));
     }
+
+    private static string WithoutWhitespace(string text) => Regex.Replace(text, @"\s+", "");
 
     // A '--' comment, outside string literals (dynamic SQL is checked too). Block comments stay: MariaDB's executable
     // comments carry code.

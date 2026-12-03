@@ -15,8 +15,9 @@ namespace Schema.IntegrationTests.Shared;
 /// carry a lookup MariaDB can use: (@@lower_case_table_names = 2 OR TABLE_NAME = CONVERT(key USING utf8mb3)). That
 /// lookup is only an addition if it never drops a row the keyed match keeps; a table it missed would read as absent,
 /// and a deploy would try to create it again. Every catalog view the scripts read this way is checked here, on
-/// whatever server and lower_case_table_names setting the leg runs, for a table, a partitioned table and a view,
-/// looked up in the declared spelling, all lower case, all upper case, and for a table that does not exist.
+/// whatever server and lower_case_table_names setting the leg runs, for a table, a partitioned table, a view and
+/// tables named outside ASCII, looked up in the declared spelling, all lower case, all upper case, and for a table that
+/// does not exist.
 /// </summary>
 public abstract class CatalogLookupSupersetSharedTests
 {
@@ -48,6 +49,9 @@ public abstract class CatalogLookupSupersetSharedTests
              + $"CONSTRAINT fk_mixed_parent FOREIGN KEY (other_id) REFERENCES `{_database}`.`Parent` (id), CONSTRAINT ck_amount CHECK (amount >= 0)) ENGINE=InnoDB");
         Exec($"CREATE TABLE `{_database}`.`PartedCase` (id INT PRIMARY KEY) ENGINE=InnoDB PARTITION BY HASH(id) PARTITIONS 2");
         Exec($"CREATE VIEW `{_database}`.`MixedView` AS SELECT id FROM `{_database}`.`MixedCase`");
+        // Letters outside ASCII: the server's lower-casing of a stored name and LOWER() of the declared one must agree.
+        Exec($"CREATE TABLE `{_database}`.`Ärger` (id INT PRIMARY KEY) ENGINE=InnoDB");
+        Exec($"CREATE TABLE `{_database}`.`İndex` (id INT PRIMARY KEY) ENGINE=InnoDB");
         // Under lower_case_table_names 0 the same letters in another case are another table; the lookup must keep them apart.
         if (_lowerCaseTableNames == 0) Exec($"CREATE TABLE `{_database}`.`mixedcase` (id INT PRIMARY KEY, extra INT) ENGINE=InnoDB");
     }
@@ -66,7 +70,7 @@ public abstract class CatalogLookupSupersetSharedTests
         Assert.That(views, Does.Contain("COLUMNS").And.Contain("STATISTICS").And.Contain("TABLES"), "the core catalog views must be checked on every server");
 
         var databases = new[] { _database, _database.ToLowerInvariant() };
-        var tables = new[] { "MixedCase", "mixedcase", "MIXEDCASE", "PartedCase", "MixedView", "NoSuchTable" };
+        var tables = new[] { "MixedCase", "mixedcase", "MIXEDCASE", "PartedCase", "MixedView", "Ärger", "ärger", "ÄRGER", "İndex", "NoSuchTable" };
         var mismatches = new List<string>();
         var rowsKept = 0;
         foreach (var view in views)

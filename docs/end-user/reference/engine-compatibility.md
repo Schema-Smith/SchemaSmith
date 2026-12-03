@@ -315,7 +315,7 @@ scripts use it.
 
 ## Concurrent DDL
 
-On MariaDB and MySQL 5.7, a catalog read that covers a whole database opens each of its tables, and one being changed by another session at that moment fails the read with error 1684. The deploy runs the step again, up to [`Target:ContentionRetryAttempts`](schemaquench.md) times; a session that keeps changing tables in the same database for that long can still exhaust them. MySQL 8.0 and 8.4 read their data dictionary and are not affected.
+On MySQL and MariaDB, a catalog read can open the tables it covers, and one that another session is changing at that moment fails the read with error 1684. SchemaSmith's own steps run again when that happens, up to [`Target:ContentionRetryAttempts`](schemaquench.md) times; DDL that keeps running on the server for that long can still exhaust them and fail the deploy. Some of these reads cover every database on the server, so the DDL need not be in the database being deployed. Your own scripts and data delivery are not retried.
 
 ## Related Documentation
 
