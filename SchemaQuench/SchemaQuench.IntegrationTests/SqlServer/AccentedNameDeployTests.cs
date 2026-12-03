@@ -3,6 +3,7 @@
 using System;
 using NUnit.Framework;
 using Schema.Domain;
+using Schema.Utility;
 using SchemaQuench.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.SqlServer;
@@ -10,12 +11,15 @@ namespace SchemaQuench.IntegrationTests.SqlServer;
 /// <summary>
 /// Names with accented letters in mixed case, in a database with an ordinary case-insensitive collation. The deploy
 /// upper- and lower-cases under a binary collation, which keeps the case rules of the letters but none of the database's
-/// matching rules; a name the database treats as the same object must still be read as the same object.
+/// matching rules; a name the database treats as the same object must still be read as the same object. Run at
+/// compatibility level 120 too, where the deploy reads the package as XML.
 /// </summary>
 [Category("SqlServer")]
 [Category("Integration")]
 [NonParallelizable]
-public class AccentedNameDeployTests : ObjectScriptDeployFixture
+[TestFixture(IngestEncoding.Json)]
+[TestFixture(IngestEncoding.Xml)]
+public class AccentedNameDeployTests(IngestEncoding encoding) : ObjectScriptDeployFixture
 {
     private readonly string _database = "accented_" + Guid.NewGuid().ToString("N")[..10];
 
@@ -25,7 +29,19 @@ public class AccentedNameDeployTests : ObjectScriptDeployFixture
     protected override string ConfigPrefix => "SqlServer";
     protected override string ProductName => "AccentedNames";
 
-    protected override void BeforeConnecting() => RunOnMaster($"CREATE DATABASE [{_database}] COLLATE SQL_Latin1_General_CP1_CI_AS");
+    protected override void BeforeConnecting()
+    {
+        RunOnMaster($"CREATE DATABASE [{_database}] COLLATE SQL_Latin1_General_CP1_CI_AS");
+        if (encoding == IngestEncoding.Xml) RunOnMaster($"ALTER DATABASE [{_database}] SET COMPATIBILITY_LEVEL = 120");
+    }
+
+    // A deploy that took the other path would pass every assertion here and prove nothing about the path under test.
+    private DeployResult DeployOnTheEncodingUnderTest()
+    {
+        var result = Deploy();
+        Assert.That(result.Log, Has.Some.Contains($"model ingest encoding: {encoding}"), "the deploy read the package on the path under test");
+        return result;
+    }
 
     [OneTimeTearDown]
     public void DropTheDatabase()
@@ -61,8 +77,8 @@ public class AccentedNameDeployTests : ObjectScriptDeployFixture
         WritePackage("");
         WriteFile("Tables", "dbo.Größe_Äpfel.json", Declared);
 
-        Deploy();
-        var second = Deploy();
+        DeployOnTheEncodingUnderTest();
+        var second = DeployOnTheEncodingUnderTest();
 
         Assert.Multiple(() =>
         {
@@ -86,8 +102,8 @@ public class AccentedNameDeployTests : ObjectScriptDeployFixture
         WritePackage("");
         WriteFile("Tables", "dbo.Größe_Äpfel.json", Declared);
 
-        Deploy();
-        var second = Deploy();
+        DeployOnTheEncodingUnderTest();
+        var second = DeployOnTheEncodingUnderTest();
 
         Assert.Multiple(() =>
         {

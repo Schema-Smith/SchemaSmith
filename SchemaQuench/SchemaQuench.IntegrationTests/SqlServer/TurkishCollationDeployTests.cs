@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
+using Schema.Utility;
 using SchemaQuench.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.SqlServer;
@@ -12,12 +13,15 @@ namespace SchemaQuench.IntegrationTests.SqlServer;
 /// <summary>
 /// A database whose collation upper-cases i to a dotted I (Turkish). The deploy upper-cases declared values it reads in any
 /// case, and under the database collation "no action" became "NO ACTİON" and "deterministic" "DETERMİNİSTİC", which SQL
-/// Server rejects.
+/// Server rejects. On the XML path (compatibility level 120) the same values are stored by SELECT ... INTO, where a
+/// binary-collated fold became the column's collation and failed against the database's.
 /// </summary>
 [Category("SqlServer")]
 [Category("Integration")]
 [NonParallelizable]
-public class TurkishCollationDeployTests : ObjectScriptDeployFixture
+[TestFixture(IngestEncoding.Json)]
+[TestFixture(IngestEncoding.Xml)]
+public class TurkishCollationDeployTests(IngestEncoding encoding) : ObjectScriptDeployFixture
 {
     private readonly string _database = "turkish_" + Guid.NewGuid().ToString("N")[..10];
 
@@ -27,7 +31,15 @@ public class TurkishCollationDeployTests : ObjectScriptDeployFixture
     protected override string ConfigPrefix => "SqlServer";
     protected override string ProductName => "TurkishCollation";
 
-    protected override void BeforeConnecting() => RunOnMaster($"CREATE DATABASE [{_database}] COLLATE Turkish_100_CS_AS");
+    protected override void BeforeConnecting()
+    {
+        RunOnMaster($"CREATE DATABASE [{_database}] COLLATE Turkish_100_CS_AS");
+        if (encoding == IngestEncoding.Xml) RunOnMaster($"ALTER DATABASE [{_database}] SET COMPATIBILITY_LEVEL = 120");
+    }
+
+    // A deploy that took the other path would pass every assertion here and prove nothing about the path under test.
+    private void DeployOnTheEncodingUnderTest() =>
+        Assert.That(Deploy().Log, Has.Some.Contains($"model ingest encoding: {encoding}"), "the deploy read the package on the path under test");
 
     [OneTimeTearDown]
     public void DropTheDatabase()
@@ -61,7 +73,7 @@ public class TurkishCollationDeployTests : ObjectScriptDeployFixture
               "Indexes": [ { "Name": "[pk_tk_ae]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ] }
             """);
 
-        Deploy();
+        DeployOnTheEncodingUnderTest();
 
         Assert.That(Scalar("SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.tk_ae') AND ((name = 'ssn' AND encryption_type = 1) OR (name = 'note' AND encryption_type = 2))"),
             Is.EqualTo(2), "ssn deterministic and note randomized, as declared");
@@ -81,8 +93,8 @@ public class TurkishCollationDeployTests : ObjectScriptDeployFixture
               "ForeignKeys": [ { "Name": "[tk_child_parent]", "Columns": "[parent_id]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[tk_parent]", "RelatedColumns": "[id]", "DeleteAction": "cascade", "UpdateAction": "no action" } ] }
             """);
 
-        Deploy();
-        Deploy();
+        DeployOnTheEncodingUnderTest();
+        DeployOnTheEncodingUnderTest();
 
         Assert.That(Scalar("SELECT delete_referential_action_desc + ':' + update_referential_action_desc FROM sys.foreign_keys WHERE name = 'tk_child_parent'"),
             Is.EqualTo("CASCADE:NO_ACTION"));

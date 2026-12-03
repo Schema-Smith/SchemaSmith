@@ -4,6 +4,7 @@ using System;
 using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
+using Schema.Utility;
 using SchemaQuench.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.SqlServer;
@@ -11,12 +12,15 @@ namespace SchemaQuench.IntegrationTests.SqlServer;
 /// <summary>
 /// A case-insensitive Turkish database (Turkish_100_CI_AS), where "int" and "İNT" are one type name and "kimlik" and
 /// "KİMLİK" one column name. Keywords and types are read under a binary collation; whether two names are one object is
-/// the database's own rule.
+/// the database's own rule. Run at compatibility level 120 too, where the deploy reads the package as XML: the two paths
+/// store what they read differently, and a value read under the binary collation must not keep it in either.
 /// </summary>
 [Category("SqlServer")]
 [Category("Integration")]
 [NonParallelizable]
-public class TurkishCaseInsensitiveDeployTests : ObjectScriptDeployFixture
+[TestFixture(IngestEncoding.Json)]
+[TestFixture(IngestEncoding.Xml)]
+public class TurkishCaseInsensitiveDeployTests(IngestEncoding encoding) : ObjectScriptDeployFixture
 {
     private readonly string _database = "turkish_ci_" + Guid.NewGuid().ToString("N")[..10];
 
@@ -26,7 +30,19 @@ public class TurkishCaseInsensitiveDeployTests : ObjectScriptDeployFixture
     protected override string ConfigPrefix => "SqlServer";
     protected override string ProductName => "TurkishCaseInsensitive";
 
-    protected override void BeforeConnecting() => RunOnMaster($"CREATE DATABASE [{_database}] COLLATE Turkish_100_CI_AS");
+    protected override void BeforeConnecting()
+    {
+        RunOnMaster($"CREATE DATABASE [{_database}] COLLATE Turkish_100_CI_AS");
+        if (encoding == IngestEncoding.Xml) RunOnMaster($"ALTER DATABASE [{_database}] SET COMPATIBILITY_LEVEL = 120");
+    }
+
+    // A deploy that took the other path would pass every assertion here and prove nothing about the path under test.
+    private DeployResult DeployOnTheEncodingUnderTest()
+    {
+        var result = Deploy();
+        Assert.That(result.Log, Has.Some.Contains($"model ingest encoding: {encoding}"), "the deploy read the package on the path under test");
+        return result;
+    }
 
     [OneTimeTearDown]
     public void DropTheDatabase()
@@ -61,8 +77,8 @@ public class TurkishCaseInsensitiveDeployTests : ObjectScriptDeployFixture
               "Indexes": [ { "Name": "[pk_tk_types]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ] }
             """);
 
-        Deploy();
-        var second = Deploy();
+        DeployOnTheEncodingUnderTest();
+        var second = DeployOnTheEncodingUnderTest();
 
         Assert.Multiple(() =>
         {
@@ -89,8 +105,8 @@ public class TurkishCaseInsensitiveDeployTests : ObjectScriptDeployFixture
                            { "Name": "[ix_tk_names_isim]", "IndexColumns": "[isim]" } ] }
             """);
 
-        var first = Deploy();
-        var second = Deploy();
+        var first = DeployOnTheEncodingUnderTest();
+        var second = DeployOnTheEncodingUnderTest();
 
         Assert.Multiple(() =>
         {

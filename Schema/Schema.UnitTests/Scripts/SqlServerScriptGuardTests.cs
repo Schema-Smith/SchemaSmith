@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
 using Schema.Capabilities;
@@ -44,10 +45,41 @@ public class SqlServerScriptGuardTests
     /// <summary>
     /// Strip line comments before scanning. These scripts explain themselves in prose, and several of
     /// them discuss the NOLOCK removal by name — a comment saying "no longer read WITH (NOLOCK)" must not
-    /// be read as a catalog read that carries the hint.
+    /// be read as a catalog read that carries the hint. A '--' inside a string literal ('PreventDrop is active --
+    /// skipping') is text, and an apostrophe inside a comment opens no literal, so the scan tracks quotes: a plain
+    /// regex cuts such a literal short and every later quote in the file is read inside out. Block comments become a space.
     /// </summary>
-    private static string WithoutLineComments(string sql) =>
-        Regex.Replace(sql, @"--[^\r\n]*", string.Empty);
+    private static string WithoutLineComments(string sql)
+    {
+        var text = new StringBuilder(sql.Length);
+        var quoted = false;
+        for (var i = 0; i < sql.Length; i++)
+        {
+            if (quoted)
+            {
+                text.Append(sql[i]);
+                quoted = sql[i] != '\'';
+            }
+            else if (sql[i] == '\'')
+            {
+                text.Append(sql[i]);
+                quoted = true;
+            }
+            else if (string.CompareOrdinal(sql, i, "--", 0, 2) == 0)
+            {
+                var end = sql.IndexOf('\n', i);
+                i = (end < 0 ? sql.Length : end) - 1;
+            }
+            else if (string.CompareOrdinal(sql, i, "/*", 0, 2) == 0)
+            {
+                var end = sql.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                i = end < 0 ? sql.Length : end + 1;
+                text.Append(' ');
+            }
+            else text.Append(sql[i]);
+        }
+        return text.ToString();
+    }
 
     /// <summary>
     /// The body of each <c>CREATE TABLE #X (...)</c>, so a scan can look at columns that are actually
@@ -126,6 +158,306 @@ public class SqlServerScriptGuardTests
             }
         }
         yield return list[start..];
+    }
+
+    /// <summary>
+    /// SELECT ... INTO gives each column the collation of the expression it selects, so a value the deploy upper-cases
+    /// under Latin1_General_BIN2 makes a binary column. That column then meets the database's own columns as two
+    /// implicit collations, and the comparison, concatenation or CASE fails: "Cannot resolve collation conflict" on
+    /// every deploy that reaches the statement, whatever the database's collation. A derived table, APPLY, CTE or UNION
+    /// branch passes the explicit collation through to the column it feeds, so every SELECT list in the statement, from
+    /// its first CTE to its last UNION branch, is checked, and so is every INTO target that is not a declared table
+    /// (INSERT, MERGE and OUTPUT store into declared columns, which convert). A binary fold in those lists is either
+    /// only compared (with a literal, in CASE ... WHEN, IN, LIKE, or handed to a function that returns a number) or
+    /// given back the database's collation with COLLATE DATABASE_DEFAULT. Dynamic SQL is not scanned.
+    /// </summary>
+    [Test]
+    public void EverySelectIntoCharacterColumn_KeepsTheDatabaseCollation()
+    {
+        var offenders = new List<string>();
+        var unresolved = new List<string>();
+        var statements = 0;
+        var foldsChecked = 0;
+        foreach (var (name, sql) in SqlServerScripts())
+        {
+            var text = WithoutLineComments(sql);
+            var quotedAt = QuotedPositions(text);
+            var seen = new HashSet<int>();
+            foreach (Match into in Regex.Matches(text, @"\bINTO\s+(?!@)", RegexOptions.IgnoreCase))
+            {
+                if (quotedAt[into.Index] || Regex.IsMatch(text[Math.Max(0, into.Index - 12)..into.Index], @"\b(?:INSERT|MERGE)\s+$", RegexOptions.IgnoreCase))
+                    continue;
+                var select = OwningSelect(text, quotedAt, into.Index);
+                if (select == OutputClause) continue;
+                if (select < 0)
+                {
+                    unresolved.Add($"{name}: {Regex.Replace(text[into.Index..Math.Min(text.Length, into.Index + 60)], @"\s+", " ")}");
+                    continue;
+                }
+                statements++;
+                var start = CteStart(text, quotedAt, select);
+                var lists = SelectLists(text, quotedAt, start, StatementEnd(text, quotedAt, into.Index)).ToList();
+                // The INTO's own list and its UNION branches are stored; a CTE or derived table list reaches the table
+                // only through a name one of those selects.
+                var stored = lists.Where(l => ParenthesisDepth(text, quotedAt, start, l.At) == 0).Select(l => l.List).ToList();
+                foreach (var (listAt, list) in lists)
+                foreach (var (itemAt, item) in TopLevelItemsOutsideLiterals(list))
+                foreach (Match fold in Regex.Matches(item, @"COLLATE\s+Latin1_General_BIN2\b", RegexOptions.IgnoreCase))
+                {
+                    if (!seen.Add(listAt + itemAt + fold.Index)) continue;
+                    foldsChecked++;
+                    if (!stored.Contains(list) && !SelectedByName(item, stored)) continue;
+                    if (!StaysBinaryOnlyInAComparison(item, fold.Index + fold.Length))
+                        offenders.Add($"{name}: {Regex.Replace(item, @"\s+", " ").Trim()}");
+                }
+            }
+        }
+
+        Assert.That(unresolved, Is.Empty, "an INTO whose SELECT the scan could not find, so its columns went unchecked:\n  " + string.Join("\n  ", unresolved));
+        Assert.That(statements, Is.GreaterThan(130), "too few SELECT ... INTO statements found; the scan is broken");
+        Assert.That(foldsChecked, Is.GreaterThan(75), "too few binary folds found in SELECT ... INTO statements; the scan is broken");
+        Assert.That(offenders.Distinct(), Is.Empty,
+            "A SELECT ... INTO column takes Latin1_General_BIN2 from the value it stores, and fails against the "
+            + "database's columns. End the fold with COLLATE DATABASE_DEFAULT:\n  " + string.Join("\n  ", offenders.Distinct()));
+    }
+
+    private const int OutputClause = -2;
+
+    private static int ParenthesisDepth(string sql, bool[] quotedAt, int from, int to)
+    {
+        var depth = 0;
+        for (var i = from; i < to; i++)
+            if (!quotedAt[i]) depth += sql[i] == '(' ? 1 : sql[i] == ')' ? -1 : 0;
+        return depth;
+    }
+
+    // Whether a stored list selects this item's column, by name or with a *. An item with no name it can be selected
+    // by counts as selected.
+    private static bool SelectedByName(string item, List<string> stored)
+    {
+        var named = Regex.Match(item, @"^\s*(?:\[(?<n>[^\]]+)\]|(?<n>\w+))\s*=(?!=)");
+        if (!named.Success) named = Regex.Match(item, @"(?:\bAS\s+|^\s*(?:\w+\.)?)(?:\[(?<n>[^\]]+)\]|(?<n>\w+))\s*$", RegexOptions.IgnoreCase);
+        if (!named.Success) return true;
+        var name = Regex.Escape(named.Groups["n"].Value);
+        return stored.Any(list => Regex.IsMatch(list, $@"\*|\[{name}\]|(?<![\w\[@#]){name}(?![\w\]])", RegexOptions.IgnoreCase));
+    }
+
+    // The SELECT that owns the INTO at position, walking back over its select list; OutputClause for OUTPUT ... INTO,
+    // -1 when no SELECT is found.
+    private static int OwningSelect(string sql, bool[] quotedAt, int position)
+    {
+        var depth = 0;
+        for (var i = position - 1; i >= 0; i--)
+        {
+            if (quotedAt[i]) continue;
+            if (sql[i] == ')') depth++;
+            else if (sql[i] == '(' && depth-- == 0) return -1;
+            else if (depth == 0 && WordAt(sql, quotedAt, i) is { } word)
+            {
+                if (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase)) return i;
+                if (word.Equals("OUTPUT", StringComparison.OrdinalIgnoreCase)) return OutputClause;
+            }
+        }
+        return -1;
+    }
+
+    // Where a statement starts when its SELECT follows one or more CTEs: the WITH; otherwise the SELECT itself.
+    private static int CteStart(string sql, bool[] quotedAt, int select)
+    {
+        var p = select - 1;
+        while (p >= 0 && char.IsWhiteSpace(sql[p])) p--;
+        while (p >= 0 && sql[p] == ')' && !quotedAt[p])
+        {
+            var open = EnclosingParenthesis(sql, p);
+            if (open < 0) break;
+            var head = Regex.Match(sql[..open], @"(?:\bWITH|,)\s*(?:\[[^\]]+\]|\w+)\s*(?:\([^()]*\))?\s*AS\s*$", RegexOptions.IgnoreCase);
+            if (!head.Success) break;
+            if (sql[head.Index] != ',') return head.Index;
+            p = head.Index - 1;
+            while (p >= 0 && char.IsWhiteSpace(sql[p])) p--;
+        }
+        return select;
+    }
+
+    private static readonly HashSet<string> StatementWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "IF", "ELSE", "WHILE", "BEGIN", "END", "SET", "DECLARE", "EXEC",
+        "EXECUTE", "RAISERROR", "THROW", "PRINT", "RETURN", "CREATE", "DROP", "ALTER", "TRUNCATE", "COMMIT", "ROLLBACK",
+        "BREAK", "CONTINUE", "GOTO", "WITH",
+    };
+
+    // The end of the statement holding the INTO at position: a ';', a parenthesis it did not open, or the next statement's
+    // first word at its own depth. A SELECT after UNION, EXCEPT or INTERSECT, END closing a CASE and WITH opening a table
+    // hint belong to the statement.
+    private static int StatementEnd(string sql, bool[] quotedAt, int position)
+    {
+        var depth = 0;
+        var cases = 0;
+        string previous = null;
+        for (var i = position; i < sql.Length; i++)
+        {
+            if (quotedAt[i]) continue;
+            if (sql[i] == '(') depth++;
+            else if (sql[i] == ')' && --depth < 0) return i;
+            else if (sql[i] == ';' && depth == 0) return i;
+            else if (WordAt(sql, quotedAt, i) is { } word)
+            {
+                if (depth == 0)
+                {
+                    if (word.Equals("CASE", StringComparison.OrdinalIgnoreCase)) cases++;
+                    else if (word.Equals("END", StringComparison.OrdinalIgnoreCase) && cases > 0) cases--;
+                    else if (cases > 0) { }
+                    else if (word.Equals("WITH", StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(sql[(i + 4)..], @"^\s*\(")) { }
+                    else if (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase) && previous is not null
+                             && Regex.IsMatch(previous, "^(?:UNION|ALL|EXCEPT|INTERSECT)$", RegexOptions.IgnoreCase)) { }
+                    else if (StatementWords.Contains(word)) return i;
+                }
+                previous = word;
+                i += word.Length - 1;
+            }
+        }
+        return sql.Length;
+    }
+
+    private static readonly Regex ListEndWord = new("^(?:FROM|INTO|WHERE|UNION|EXCEPT|INTERSECT|GROUP|ORDER|HAVING|FOR|OPTION)$", RegexOptions.IgnoreCase);
+
+    // The select list of every SELECT in [start, end), nested ones included, with where each list starts.
+    private static IEnumerable<(int At, string List)> SelectLists(string sql, bool[] quotedAt, int start, int end)
+    {
+        for (var s = start; s < end; s++)
+        {
+            if (WordAt(sql, quotedAt, s) is not { } word) continue;
+            if (!word.Equals("SELECT", StringComparison.OrdinalIgnoreCase)) { s += word.Length - 1; continue; }
+            var from = s + word.Length;
+            var depth = 0;
+            var i = from;
+            for (; i < end; i++)
+            {
+                if (quotedAt[i]) continue;
+                if (sql[i] == '(') depth++;
+                else if (sql[i] == ')' && --depth < 0) break;
+                else if (depth == 0 && WordAt(sql, quotedAt, i) is { } next)
+                {
+                    if (ListEndWord.IsMatch(next)) break;
+                    i += next.Length - 1;
+                }
+            }
+            yield return (from, sql[from..i]);
+            s += word.Length - 1;
+        }
+    }
+
+    // The word starting at position, outside literals; null when position is not the start of one.
+    private static string WordAt(string sql, bool[] quotedAt, int position)
+    {
+        if (quotedAt[position] || !char.IsLetter(sql[position])) return null;
+        if (position > 0 && (char.IsLetterOrDigit(sql[position - 1]) || sql[position - 1] is '_' or '@' or '#' or '.' or '[')) return null;
+        var end = position;
+        while (end < sql.Length && (char.IsLetterOrDigit(sql[end]) || sql[end] == '_')) end++;
+        return sql[position..end];
+    }
+
+    // Comparisons and CASE ... WHEN are where a binary fold belongs; anything else carries it into the column.
+    private static bool StaysBinaryOnlyInAComparison(string item, int afterCollate)
+    {
+        if (InsideACaseCondition(item, afterCollate)) return true;
+        var rest = item[afterCollate..];
+        var before = item[..afterCollate];
+        // COLLATE written inside UPPER(...)/LOWER(...) applies to the call's result too: step past the closing parenthesis.
+        var call = Regex.Match(rest, @"^\s*\)");
+        var open = call.Success ? EnclosingParenthesis(item, afterCollate) : -1;
+        if (open > 0 && Regex.IsMatch(item[..open], @"\b(?:UPPER|LOWER)\s*$", RegexOptions.IgnoreCase))
+        {
+            before = Regex.Replace(item[..open], @"\b(?:UPPER|LOWER)\s*$", "", RegexOptions.IgnoreCase);
+            rest = rest[call.Length..];
+        }
+        const string literal = @"N?'(?:[^']|'')*'";
+        // Handed straight to a function that returns a number (TYPE_ID(LOWER(...)), CHARINDEX('X', UPPER(...))).
+        var argumentEnd = item.Length - rest.Length;
+        var argumentOf = Regex.IsMatch(rest, @"^\s*[,)]") ? EnclosingParenthesis(item, argumentEnd) : -1;
+        if (argumentOf > 0 && Regex.IsMatch(item[..argumentOf], @"\b(?:TYPE_ID|CHARINDEX|PATINDEX|LEN|DATALENGTH|OBJECT_ID|SCHEMA_ID)\s*$", RegexOptions.IgnoreCase))
+            return true;
+        return Regex.IsMatch(rest, @"^\s*COLLATE\s+DATABASE_DEFAULT\b", RegexOptions.IgnoreCase)
+               || Regex.IsMatch(rest, $@"^\s*(?:=|<>|!=)\s*{literal}", RegexOptions.IgnoreCase)
+               || Regex.IsMatch(rest, $@"^\s*(?:NOT\s+)?IN\s*\(\s*{literal}(?:\s*,\s*{literal})*\s*\)", RegexOptions.IgnoreCase)
+               || Regex.IsMatch(rest, $@"^\s*(?:NOT\s+)?LIKE\s+{literal}", RegexOptions.IgnoreCase)
+               || (Regex.IsMatch(before, @"\bCASE\s*$", RegexOptions.IgnoreCase) && Regex.IsMatch(rest, $@"^\s*WHEN\s+{literal}", RegexOptions.IgnoreCase));
+    }
+
+    // Between WHEN and THEN the fold is a condition (or a value CASE compares with), never what CASE returns; a CASE that
+    // returns the fold inside another CASE's condition is compared all the same. Walking back from the fold, at its own
+    // nesting or an enclosing one, past whole CASE ... END expressions, the first WHEN outside a THEN or ELSE says so.
+    private static bool InsideACaseCondition(string item, int position)
+    {
+        var quotedAt = QuotedPositions(item);
+        var depth = 0;
+        var outermost = 0;
+        var wholeCases = 0;
+        var inResult = false;
+        for (var i = position - 1; i >= 0; i--)
+        {
+            if (quotedAt[i]) continue;
+            if (item[i] == ')') depth++;
+            else if (item[i] == '(') outermost = Math.Min(outermost, --depth);
+            else if (depth == outermost && WordAt(item, quotedAt, i) is { } word)
+            {
+                switch (word.ToUpperInvariant())
+                {
+                    case "END": wholeCases++; break;
+                    case "CASE" when wholeCases > 0: wholeCases--; break;
+                    case "CASE": inResult = false; break;
+                    case "THEN" or "ELSE" when wholeCases == 0: inResult = true; break;
+                    case "WHEN" when wholeCases == 0 && !inResult: return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // The '(' that encloses position, skipping parentheses inside string literals; -1 when there is none.
+    private static int EnclosingParenthesis(string text, int position)
+    {
+        var depth = 0;
+        var quoted = text[..position].Count(c => c == '\'') % 2 == 1;
+        for (var i = position - 1; i >= 0; i--)
+        {
+            if (text[i] == '\'') quoted = !quoted;
+            else if (!quoted && text[i] == ')') depth++;
+            else if (!quoted && text[i] == '(' && depth-- == 0) return i;
+        }
+        return -1;
+    }
+
+    // True at every character inside a '...' literal, the quotes included; a doubled '' stays inside.
+    private static bool[] QuotedPositions(string sql)
+    {
+        var quoted = new bool[sql.Length];
+        var inside = false;
+        for (var i = 0; i < sql.Length; i++)
+        {
+            if (sql[i] == '\'') { quoted[i] = true; inside = !inside; continue; }
+            quoted[i] = inside;
+        }
+        return quoted;
+    }
+
+    private static IEnumerable<(int At, string Item)> TopLevelItemsOutsideLiterals(string list)
+    {
+        var quotedAt = QuotedPositions(list);
+        var depth = 0;
+        var start = 0;
+        for (var i = 0; i < list.Length; i++)
+        {
+            if (quotedAt[i]) continue;
+            if (list[i] == '(') depth++;
+            else if (list[i] == ')') depth--;
+            else if (list[i] == ',' && depth == 0)
+            {
+                yield return (start, list[start..i]);
+                start = i + 1;
+            }
+        }
+        yield return (start, list[start..]);
     }
 
     /// <summary>

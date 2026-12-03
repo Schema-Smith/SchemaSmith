@@ -694,7 +694,7 @@ Referential integrity lives in the table JSON alongside columns and indexes, not
 | `RelatedTableSchema` | string | platform default | Schema of the referenced table (`dbo` on SQL Server, `public` on PostgreSQL, omitted on MySQL). |
 | `RelatedTable` | string | | Referenced table name. |
 | `RelatedColumns` | string | | Comma-separated referenced column names. |
-| `DeleteAction` | string | `null` | `"NO ACTION"`, `"CASCADE"`, `"SET NULL"`, `"SET DEFAULT"`, or `"RESTRICT"` where supported. |
+| `DeleteAction` | string | `null` | `"NO ACTION"`, `"CASCADE"`, `"SET NULL"`, `"SET DEFAULT"`, or `"RESTRICT"` where supported, in any letter case. Omitted or empty (`""`) means `NO ACTION` on every engine; extraction from PostgreSQL writes `""` for a key with the default action. |
 | `UpdateAction` | string | `null` | Same values as `DeleteAction`. |
 | `Deferrable` | bool | `false` | **PostgreSQL only.** `DEFERRABLE`: the key may be checked at commit instead of per statement. A change drops and re-creates the key. |
 | `InitiallyDeferred` | bool | `false` | **PostgreSQL only.** `INITIALLY DEFERRED` on a deferrable key: the check waits for commit unless a transaction asks otherwise. A change drops and re-creates the key. |
