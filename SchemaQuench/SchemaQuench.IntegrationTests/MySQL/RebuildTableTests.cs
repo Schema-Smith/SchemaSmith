@@ -8,8 +8,8 @@ using SchemaQuench.IntegrationTests.Shared;
 namespace SchemaQuench.IntegrationTests.MySQL;
 
 [Category("MySQL")]
-// A rebuild holds its shadow and old tables under DDL for long stretches, and a catalog read another fixture makes
-// across the shared database opens them and fails with error 1684 until its retries run out. So rebuilds run alone.
+// A catalog read across the shared database opens the tables another fixture is changing and fails with error 1684
+// while that DDL runs. Rebuilds hold their shadow and old tables under DDL longest, so they run alone.
 [NonParallelizable]
 public class RebuildTableTests : RebuildTableSharedTests
 {
