@@ -12,7 +12,9 @@ using SchemaQuench.IntegrationTests.Shared;
 namespace SchemaQuench.IntegrationTests.MariaDb;
 
 [Category("MariaDb")]
-[Parallelizable(scope: ParallelScope.Self)]
+// A rebuild holds its shadow and old tables under DDL for long stretches, and every INFORMATION_SCHEMA read another
+// fixture makes in the shared database opens them: error 1684 until its retries run out. So rebuilds run alone.
+[NonParallelizable]
 public class RebuildTableTests : RebuildTableSharedTests
 {
     protected override Platform Platform => Platform.MariaDb;
