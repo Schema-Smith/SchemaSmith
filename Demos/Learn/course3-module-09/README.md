@@ -281,9 +281,13 @@ Exit code `0`. Now the teammate who hasn't upgraded yet validates the same packa
 ../schemasmith-2.8.0.sh schemaquench --Validate --SchemaPackagePath:./Package
 ```
 
-Exit code `0`, with `SS-STALE-003` warnings: the schemas were written by a newer SchemaSmith, and it names the
-properties it doesn't know. It's a warning, not an error, and it tells that teammate not to regenerate them. Doing so
-would take the new properties out from under everyone who upgraded.
+Exit code `2`. 2.8.0 reports `SS-STALE-001` on `tables.<engine>.schema` (and on `events.*.schema` on MySQL and
+MariaDB, `sequences.*.schema` on PostgreSQL and MariaDB), plus an `SS-STALE-003` warning on `products.<engine>.schema`.
+The new schemas accept values such as a foreign-key action in any case, and 2.8.0 can't tell those patterns are newer
+than its own, so it calls them stale. Don't let that teammate regenerate: 2.8.0 would write the older patterns back for
+everyone. Move everyone who runs `--Validate` to the new release together, or hold off regenerating `.json-schemas`
+until they've moved. This is a one-time hop: from 2026.12.0 on, schemas a later release widens come back as
+`SS-STALE-003`, a warning.
 
 ## Clean up
 
