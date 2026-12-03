@@ -33,7 +33,7 @@ BEGIN
            CONVERT(GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(LOWER(s.COLUMN_NAME)), '`') ORDER BY s.SEQ_IN_INDEX SEPARATOR ',') USING utf8mb4),
            CONVERT(MAX(s.INDEX_COMMENT) USING utf8mb4)
     FROM INFORMATION_SCHEMA.STATISTICS s
-    WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+    WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
       AND s.INDEX_TYPE = 'FULLTEXT'
     GROUP BY CAST(s.TABLE_NAME AS BINARY), CAST(s.INDEX_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
 

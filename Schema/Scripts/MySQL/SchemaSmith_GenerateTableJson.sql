@@ -109,7 +109,7 @@ BEGIN
     ) INTO v_json
     FROM INFORMATION_SCHEMA.TABLES t
     WHERE t.TABLE_SCHEMA = p_Schema
-      AND t.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+      AND t.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR t.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
       -- MariaDB reports a system-versioned table as 'SYSTEM VERSIONED', not 'BASE TABLE'. Filtering on
       -- BASE TABLE alone silently omitted such a table from the extracted package -- no error, no warning,
       -- and the deploy-side twin of this filter was fixed separately. MySQL never reports this type.
@@ -214,7 +214,7 @@ BEGIN
             'Collation', CASE
                 WHEN SchemaSmith_IsJsonAliasColumn(p_Schema, p_Table, c.COLUMN_NAME) = 1 THEN NULL
                 WHEN c.COLLATION_NAME = (SELECT TABLE_COLLATION FROM INFORMATION_SCHEMA.TABLES
-                                         WHERE TABLE_SCHEMA = p_Schema AND TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table))
+                                         WHERE TABLE_SCHEMA = p_Schema AND TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */)
                 THEN NULL  -- Don't include if same as table default
                 ELSE c.COLLATION_NAME
             END,
@@ -246,7 +246,7 @@ BEGIN
     ), ']') INTO v_columns
     FROM INFORMATION_SCHEMA.COLUMNS c
     WHERE c.TABLE_SCHEMA = p_Schema
-      AND c.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+      AND c.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
       -- The key the server generated for a table created without one is the server's, not the package's.
       AND SchemaSmith_IsGeneratedInvisiblePrimaryKey(p_Schema, p_Table, c.COLUMN_NAME) = 0;
       -- A system-versioned table's explicit ROW START / ROW END columns are written with their role (GeneratedAlways);
@@ -338,7 +338,7 @@ BEGIN
                         WHERE s2.TABLE_SCHEMA = p_Schema AND s2.TABLE_NAME = p_Table AND s2.NON_UNIQUE = 0) pj
                    ON pj.INDEX_NAME = s.INDEX_NAME
             WHERE s.TABLE_SCHEMA = p_Schema
-              AND s.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+              AND s.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
               AND s.INDEX_TYPE != 'FULLTEXT'
               -- MariaDB adds a versioned table's ROW END column to its unique keys itself, so a unique key is written
               -- without it; the deploy compares the two as one. Any other index naming a period column keeps it.
@@ -379,7 +379,7 @@ BEGIN
                         WHERE s2.TABLE_SCHEMA = p_Schema AND s2.TABLE_NAME = p_Table AND s2.NON_UNIQUE = 0) pj
                    ON pj.INDEX_NAME = s.INDEX_NAME
             WHERE s.TABLE_SCHEMA = p_Schema
-              AND s.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+              AND s.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
               AND s.INDEX_TYPE != 'FULLTEXT'
               -- MariaDB adds a versioned table's ROW END column to its unique keys itself, so a unique key is written
               -- without it; the deploy compares the two as one. Any other index naming a period column keeps it.
@@ -399,7 +399,7 @@ BEGIN
                 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu2
                 WHERE kcu2.CONSTRAINT_SCHEMA = p_Schema
                   AND kcu2.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
-                  AND kcu2.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(kcu2.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+                  AND kcu2.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(kcu2.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR kcu2.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
             ),
             'RelatedTableSchema', CASE
                 WHEN rc.UNIQUE_CONSTRAINT_SCHEMA = p_Schema THEN ''
@@ -412,7 +412,7 @@ BEGIN
                 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu3
                 WHERE kcu3.CONSTRAINT_SCHEMA = p_Schema
                   AND kcu3.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
-                  AND kcu3.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(kcu3.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+                  AND kcu3.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(kcu3.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR kcu3.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
             ),
             'DeleteAction', rc.DELETE_RULE,
             'UpdateAction', rc.UPDATE_RULE
@@ -425,7 +425,7 @@ BEGIN
           -- Foreign-key names are unique per table from MariaDB 12.1, so the name alone matches other tables' keys.
           AND tc.TABLE_NAME = rc.TABLE_NAME
         WHERE tc.TABLE_SCHEMA = p_Schema
-          AND tc.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+          AND tc.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
           AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY'
     ) fk_subquery;
 
@@ -447,7 +447,7 @@ JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
   AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME', SchemaSmith_CheckTableJoin(), '
 WHERE tc.TABLE_SCHEMA = @v_ccSchema
-  AND tc.TABLE_NAME = @v_ccTable AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(@v_ccTable)
+  AND tc.TABLE_NAME = @v_ccTable AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(@v_ccTable) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, @v_ccTable, LOWER(@v_ccTable)) USING utf8mb3)) */
   AND tc.CONSTRAINT_TYPE = ''CHECK''',
   -- A MariaDB check named after a column of the table is that column's own (column-level) check, written on the column above.
   IF(VERSION() LIKE '%MariaDB%', '
@@ -476,7 +476,7 @@ WHERE tc.TABLE_SCHEMA = @v_ccSchema
                s.INDEX_NAME AS ft_name
         FROM INFORMATION_SCHEMA.STATISTICS s
         WHERE s.TABLE_SCHEMA = p_Schema
-          AND s.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+          AND s.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
           AND s.INDEX_TYPE = 'FULLTEXT'
         GROUP BY CAST(s.INDEX_NAME AS BINARY), s.INDEX_NAME
     ) ft_subquery;

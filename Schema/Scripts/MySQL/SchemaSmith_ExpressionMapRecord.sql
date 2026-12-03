@@ -104,7 +104,7 @@ proc: BEGIN
                ''MySQL'', VERSION(), NULL, UTC_TIMESTAMP(3)
           FROM _SchemaSmith_CheckConstraints c
           JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-            ON tc.TABLE_SCHEMA = @v_emDbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = @v_emDbKey
+            ON tc.TABLE_SCHEMA = @v_emDbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = @v_emDbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(@v_emDbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = c.TableKey
            AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = c.ConstraintKey
            AND tc.CONSTRAINT_TYPE = ''CHECK''

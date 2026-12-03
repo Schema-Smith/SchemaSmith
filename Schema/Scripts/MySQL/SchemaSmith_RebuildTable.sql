@@ -229,8 +229,8 @@ BEGIN
     -- SYSTEM VERSIONED table is already refused above with the reason that actually explains it.
     SELECT COUNT(*) INTO v_Count
       FROM INFORMATION_SCHEMA.TABLES ist
-     WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey
-       AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_TableKey
+     WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+       AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
        AND ist.TABLE_TYPE = 'BASE TABLE';
 
     IF v_Count = 0 THEN
@@ -262,7 +262,7 @@ BEGIN
        AND t.OldName IS NOT NULL
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.TABLES o
-                    WHERE o.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey
+                    WHERE o.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(o.TABLE_NAME) = t.OldNameKey
                       AND o.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED'));
 
@@ -284,13 +284,13 @@ BEGIN
        AND c.OldName IS NOT NULL
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.COLUMNS o
-                    WHERE o.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey
-                      AND SchemaSmith_IdentifierKey(o.TABLE_NAME) = v_TableKey
+                    WHERE o.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                      AND SchemaSmith_IdentifierKey(o.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                       AND SchemaSmith_NameKeyCI(o.COLUMN_NAME) = c.OldNameKey)
        AND NOT EXISTS (SELECT 1
                          FROM INFORMATION_SCHEMA.COLUMNS n
-                        WHERE n.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(n.TABLE_SCHEMA) = v_DbKey
-                          AND SchemaSmith_IdentifierKey(n.TABLE_NAME) = v_TableKey
+                        WHERE n.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(n.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR n.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                          AND SchemaSmith_IdentifierKey(n.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR n.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                           AND SchemaSmith_NameKeyCI(n.COLUMN_NAME) = c.ColumnKey);
 
     IF v_Count > 0 THEN
@@ -349,8 +349,8 @@ BEGIN
 
     SELECT COUNT(*) INTO v_Count
       FROM INFORMATION_SCHEMA.TABLES ist
-     WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey
-       AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) IN (v_ShadowKey, v_OldKey);
+     WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+       AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) IN (v_ShadowKey, v_OldKey) /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_NAME IN (CONVERT(v_ShadowKey USING utf8mb3), CONVERT(v_OldKey USING utf8mb3))) */;
 
     IF v_Count > 0 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -419,8 +419,8 @@ BEGIN
     SELECT MAX(ist.AUTO_INCREMENT), MAX(ist.TABLE_COLLATION), MAX(ist.ENGINE), MAX(ist.CREATE_OPTIONS)
       INTO v_CapturedAutoIncrement, v_LiveCollation, v_LiveEngine, v_LiveOptions
       FROM INFORMATION_SCHEMA.TABLES ist
-     WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey
-       AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_TableKey;
+     WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+       AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */;
 
     IF v_StatsExpirySwapped = 1 AND @ss_rebuild_stats_expiry IS NOT NULL THEN
         BEGIN
@@ -447,8 +447,8 @@ BEGIN
        AND c.IsAutoIncrement = 1
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.COLUMNS isc
-                    WHERE isc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey
-                      AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey
+                    WHERE isc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                      AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                       AND SchemaSmith_NameKeyCI(isc.COLUMN_NAME) = c.ColumnKey);
 
     SET v_AutoIncrementInCopy = CASE WHEN v_Count > 0 THEN 1 ELSE 0 END;
@@ -508,8 +508,8 @@ BEGIN
        AND (c.GeneratedExpression IS NULL OR TRIM(c.GeneratedExpression) = '')
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.COLUMNS isc
-                    WHERE isc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey
-                      AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey
+                    WHERE isc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                      AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                       AND SchemaSmith_NameKeyCI(isc.COLUMN_NAME) = c.ColumnKey);
 
     -- Nothing to copy AND rows to lose. Every live column is being removed, so the rows would survive only
@@ -764,8 +764,8 @@ BEGIN
     INSERT INTO _SchemaSmith_RebuildLiveColumns (ColumnKey, COLUMN_TYPE, CHARACTER_SET_NAME, COLLATION_NAME)
     SELECT SchemaSmith_NameKeyCI(isc.COLUMN_NAME), isc.COLUMN_TYPE, isc.CHARACTER_SET_NAME, isc.COLLATION_NAME
       FROM INFORMATION_SCHEMA.COLUMNS isc
-     WHERE isc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey
-       AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey;
+     WHERE isc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+       AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */;
 
     UPDATE _SchemaSmith_RebuildInboundFkColumns k
       JOIN _SchemaSmith_RebuildInboundFks f

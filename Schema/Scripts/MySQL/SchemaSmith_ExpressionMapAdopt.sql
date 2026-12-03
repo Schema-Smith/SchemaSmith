@@ -128,7 +128,7 @@ proc: BEGIN
                CONCAT(''ALTER TABLE {probe} ADD CONSTRAINT {check} CHECK ('', c.Expression, '')''), ''check''
           FROM _SchemaSmith_CheckConstraints c
           JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-            ON tc.TABLE_SCHEMA = @v_eaDbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = @v_eaDbKey
+            ON tc.TABLE_SCHEMA = @v_eaDbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = @v_eaDbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(@v_eaDbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = c.TableKey
            AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = c.ConstraintKey
            AND tc.CONSTRAINT_TYPE = ''CHECK''
@@ -175,7 +175,7 @@ proc: BEGIN
             IF v_ReadKind = 'generated' OR v_ReadKind = 'default' THEN
                 SELECT IF(v_ReadKind = 'generated', GENERATION_EXPRESSION, COLUMN_DEFAULT) INTO @v_eaRendered
                   FROM INFORMATION_SCHEMA.COLUMNS
-                 WHERE TABLE_SCHEMA = @v_eaDbCi AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = @v_eaDbKey
+                 WHERE TABLE_SCHEMA = @v_eaDbCi AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = @v_eaDbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(@v_eaDbKey USING utf8mb3)) */
                    AND TABLE_NAME = @v_eaProbeCi
                    AND SchemaSmith_NameKeyCI(COLUMN_NAME) = SchemaSmith_NameKeyCI(v_Name);
             ELSEIF v_ReadKind = 'colcheck' THEN

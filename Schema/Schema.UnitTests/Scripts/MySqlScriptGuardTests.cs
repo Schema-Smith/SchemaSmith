@@ -179,6 +179,80 @@ public class MySqlScriptGuardTests
         return -1;
     }
 
+    /// <summary>
+    /// A catalog read that matches a database or table only through SchemaSmith_IdentifierKey() gives MariaDB no name it
+    /// can look up, so it opens every table definition on the server to answer: slower with every database the server
+    /// holds, and exposed to error 1684 from DDL anywhere on it. Each keyed comparison with a single value therefore
+    /// carries a lookup, (@@lower_case_table_names = 2 OR x.TABLE_SCHEMA = CONVERT(key USING utf8mb3)), and the same for
+    /// TABLE_NAME. The key is the catalog's spelling under lower_case_table_names 0 and 1, so the lookup never drops a
+    /// row the keyed check keeps; under 2 the catalog keeps the declared spelling and the read is left as it was.
+    /// utf8mb3 is the catalog's character set: a utf8mb4 value turns the lookup back into a scan. In the scripts MySQL
+    /// shares, the lookup sits in a MariaDB-only comment (/*M! ... */): MySQL 8.0 refuses a utf8mb3 value against its
+    /// lower_case_table_names=1 dictionary (Illegal mix of collations), warns that utf8mb3 is deprecated, and reads
+    /// its dictionary without opening tables anyway. A comparison with another table's key column (a join) has no
+    /// single value to look up and is not checked.
+    /// </summary>
+    [Test]
+    public void EveryKeyedCatalogLookup_GivesTheServerANameToLookUp()
+    {
+        const string single = @"(?:\?|@?\w+|SchemaSmith_IdentifierKey\(\s*(?:\?|@?\w+)\s*\))";
+        var keyed = new Regex(
+            $@"SchemaSmith_IdentifierKey\(\s*(?:(?<alias>\w+)\.)?(?<column>TABLE_SCHEMA|TABLE_NAME)\s*\)\s*(?:=\s*{single}(?![\w.(])|IN\s*\(\s*{single}(?:\s*,\s*{single})*\s*\))",
+            RegexOptions.IgnoreCase);
+        var offenders = new List<string>();
+        var schemaChecked = 0;
+        var nameChecked = 0;
+        foreach (var (name, sql) in Scripts())
+        foreach (var statement in WithoutLineCommentsOutsideLiterals(sql).Split(';'))
+        foreach (Match m in keyed.Matches(statement))
+        {
+            var alias = m.Groups["alias"].Success ? Regex.Escape(m.Groups["alias"].Value) + @"\." : "";
+            var column = m.Groups["column"].Value;
+            if (column.Equals("TABLE_SCHEMA", StringComparison.OrdinalIgnoreCase)) schemaChecked++; else nameChecked++;
+            var sharedWithMySql = name.Contains(".MySQL.", StringComparison.Ordinal);
+            var lookup = (sharedWithMySql ? @"/\*M!\s*AND\s*" : "") + $@"\(\s*@@lower_case_table_names\s*=\s*2\s+OR\s+(?<![\w.]){alias}{column}\s*(?:=\s*CONVERT\(|IN\s*\(\s*CONVERT\()[^;]*?USING\s+utf8mb3\s*\)";
+            if (!Regex.IsMatch(statement, lookup, RegexOptions.IgnoreCase))
+                offenders.Add($"{name.Replace("Schema.Scripts.", "")}: {Regex.Replace(m.Value, @"\s+", " ")}");
+        }
+
+        Assert.That(schemaChecked, Is.GreaterThan(95), "too few keyed TABLE_SCHEMA comparisons found; the scan is broken");
+        Assert.That(nameChecked, Is.GreaterThan(50), "too few keyed TABLE_NAME comparisons found; the scan is broken");
+        Assert.That(offenders, Is.Empty,
+            "A catalog read matches a name only through SchemaSmith_IdentifierKey(), so the server opens every table on it to answer. "
+            + "Add (@@lower_case_table_names = 2 OR x.<column> = CONVERT(<key> USING utf8mb3)) beside it, inside /*M! AND ... */ in a "
+            + "script MySQL also runs:\n  " + string.Join("\n  ", offenders));
+    }
+
+    // A '--' comment, outside string literals (dynamic SQL is checked too). Block comments stay: MariaDB's executable
+    // comments carry code.
+    private static string WithoutLineCommentsOutsideLiterals(string sql)
+    {
+        var text = new System.Text.StringBuilder(sql.Length);
+        char? quote = null;
+        for (var i = 0; i < sql.Length; i++)
+        {
+            var c = sql[i];
+            if (quote is not null)
+            {
+                text.Append(c);
+                if (c == '\\' && i + 1 < sql.Length) text.Append(sql[++i]);
+                else if (c == quote) quote = null;
+            }
+            else if (c is '\'' or '"')
+            {
+                text.Append(c);
+                quote = c;
+            }
+            else if (c == '-' && i + 2 < sql.Length && sql[i + 1] == '-' && char.IsWhiteSpace(sql[i + 2]))
+            {
+                var end = sql.IndexOf('\n', i);
+                i = (end < 0 ? sql.Length : end) - 1;
+            }
+            else text.Append(c);
+        }
+        return text.ToString();
+    }
+
     private static IEnumerable<(string Name, string Sql)> Scripts()
     {
         var asm = typeof(Capability).Assembly;

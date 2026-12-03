@@ -313,6 +313,10 @@ scripts use it.
 
 ---
 
+## Concurrent DDL
+
+On MariaDB and MySQL 5.7, a catalog read that covers a whole database opens each of its tables, and one being changed by another session at that moment fails the read with error 1684. The deploy runs the step again, up to [`Target:ContentionRetryAttempts`](schemaquench.md) times; a session that keeps changing tables in the same database for that long can still exhaust them. MySQL 8.0 and 8.4 read their data dictionary and are not affected.
+
 ## Related Documentation
 
 - [SchemaQuench Reference](schemaquench.md) -- Deployment behavior, settings and the deploy sequence

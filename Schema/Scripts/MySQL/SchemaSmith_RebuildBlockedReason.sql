@@ -41,8 +41,8 @@ BEGIN
     -- floor on both engines (verified on MySQL 5.7 and MariaDB 10.2), so it is read statically.
     SELECT COUNT(*) INTO v_Count
     FROM INFORMATION_SCHEMA.PARTITIONS pt
-    WHERE pt.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pt.TABLE_SCHEMA) = v_DbKey
-      AND SchemaSmith_IdentifierKey(pt.TABLE_NAME) = v_TableKey
+    WHERE pt.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pt.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR pt.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+      AND SchemaSmith_IdentifierKey(pt.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR pt.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
       AND pt.PARTITION_NAME IS NOT NULL;
 
     IF v_Count > 0 THEN

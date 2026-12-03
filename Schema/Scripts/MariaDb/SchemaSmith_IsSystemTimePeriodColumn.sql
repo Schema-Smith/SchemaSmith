@@ -50,8 +50,8 @@ BEGIN
     RETURN COALESCE((
         SELECT CASE WHEN c.GENERATION_EXPRESSION IN ('ROW START', 'ROW END') THEN 1 ELSE 0 END
         FROM INFORMATION_SCHEMA.COLUMNS c
-        WHERE c.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = v_DbKey
-          AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = v_TableKey
+        WHERE c.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR c.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+          AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = v_TableKey AND (@@lower_case_table_names = 2 OR c.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3))
           AND SchemaSmith_NameKeyCI(c.COLUMN_NAME) = v_ColumnKey
     ), 0);
 END //

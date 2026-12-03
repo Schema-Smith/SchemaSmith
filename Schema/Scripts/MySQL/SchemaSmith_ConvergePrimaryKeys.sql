@@ -31,7 +31,7 @@ BEGIN
                                CASE WHEN CAST(s.COLLATION AS BINARY) = CAST('D' AS BINARY) THEN ' DESC' ELSE '' END)
                         ORDER BY s.SEQ_IN_INDEX SEPARATOR ',')
       FROM INFORMATION_SCHEMA.STATISTICS s
-     WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+     WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND s.INDEX_NAME = 'PRIMARY'
      GROUP BY CAST(s.TABLE_NAME AS BINARY), s.TABLE_NAME;
 
@@ -43,7 +43,7 @@ BEGIN
     INSERT IGNORE INTO _SchemaSmith_LiveTables (TableKey, TableName)
     SELECT SchemaSmith_IdentifierKey(t.TABLE_NAME), CONVERT(t.TABLE_NAME USING utf8mb4)
       FROM INFORMATION_SCHEMA.TABLES t
-     WHERE t.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = v_DbKey
+     WHERE t.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR t.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND t.TABLE_TYPE = 'BASE TABLE';
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_PrimaryKeyStmts;
@@ -86,7 +86,7 @@ BEGIN
         INSERT INTO _SchemaSmith_LeadingIndexColumns (TableKey, ColumnKey)
         SELECT SchemaSmith_IdentifierKey(s.TABLE_NAME), SchemaSmith_NameKeyCI(s.COLUMN_NAME)
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND s.INDEX_NAME <> 'PRIMARY' AND s.SEQ_IN_INDEX = 1 AND s.COLUMN_NAME IS NOT NULL;
         UPDATE _SchemaSmith_PrimaryKeyStmts p
           JOIN _SchemaSmith_LeadingIndexColumns l ON l.TableKey = p.TableKey AND l.ColumnKey = SchemaSmith_NameKeyCI(p.AutoIncrementColumn)
@@ -122,14 +122,14 @@ BEGIN
         SELECT SchemaSmith_IdentifierKey(k.TABLE_NAME),
                LOWER(GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(k.COLUMN_NAME), '`') ORDER BY k.ORDINAL_POSITION SEPARATOR ','))
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
-         WHERE k.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(k.TABLE_SCHEMA) = v_DbKey
+         WHERE k.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(k.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR k.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND k.REFERENCED_TABLE_NAME IS NOT NULL
          GROUP BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME;
         INSERT INTO _SchemaSmith_PkOtherIndexColumns (TableKey, Cols)
         SELECT SchemaSmith_IdentifierKey(s.TABLE_NAME),
                LOWER(GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(s.COLUMN_NAME), '`') ORDER BY s.SEQ_IN_INDEX SEPARATOR ','))
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND s.INDEX_NAME <> 'PRIMARY'
          GROUP BY CAST(s.TABLE_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
         UPDATE _SchemaSmith_PrimaryKeyStmts p

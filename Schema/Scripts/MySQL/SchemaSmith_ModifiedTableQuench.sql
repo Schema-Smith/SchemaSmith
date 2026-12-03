@@ -241,7 +241,7 @@ BEGIN
           FROM _SchemaSmith_Tables t
           LEFT JOIN (SELECT p.TABLE_NAME, p.PARTITION_METHOD, p.PARTITION_EXPRESSION, p.SUBPARTITION_METHOD, p.SUBPARTITION_EXPRESSION
                        FROM INFORMATION_SCHEMA.PARTITIONS p
-                      WHERE p.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey
+                      WHERE p.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                         AND p.PARTITION_NAME IS NOT NULL
                         AND p.PARTITION_ORDINAL_POSITION = 1
                         AND COALESCE(p.SUBPARTITION_ORDINAL_POSITION, 1) = 1) lp
@@ -262,7 +262,7 @@ BEGIN
                     AND SchemaSmith_NormalizePartitionExpression(lp.SUBPARTITION_EXPRESSION) <> SchemaSmith_NormalizePartitionExpression(t.SubpartitionExpression))
                 OR (t.SubpartitionCount IS NOT NULL
                     AND (SELECT COUNT(*) FROM INFORMATION_SCHEMA.PARTITIONS sc
-                          WHERE sc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(sc.TABLE_SCHEMA) = v_DbKey
+                          WHERE sc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(sc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR sc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                             AND SchemaSmith_IdentifierKey(sc.TABLE_NAME) = t.TableKey
                             AND sc.PARTITION_ORDINAL_POSITION = 1 AND sc.SUBPARTITION_NAME IS NOT NULL) <> t.SubpartitionCount)
                 -- Partition COUNT change (HASH/KEY declare a count, not named partitions): re-partitioning
@@ -271,7 +271,7 @@ BEGIN
                 -- Not SYSTEM_TIME: history partitions are added as the history grows, by the engine or by hand.
                 OR (t.PartitionCount IS NOT NULL AND t.PartitionCount > 0 AND t.PartitionMethod <> 'SYSTEM_TIME'
                     AND (SELECT COUNT(DISTINCT pc.PARTITION_NAME) FROM INFORMATION_SCHEMA.PARTITIONS pc
-                          WHERE pc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pc.TABLE_SCHEMA) = v_DbKey
+                          WHERE pc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR pc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                             AND SchemaSmith_IdentifierKey(pc.TABLE_NAME) = t.TableKey
                             AND pc.PARTITION_NAME IS NOT NULL) <> t.PartitionCount));
 
@@ -332,12 +332,12 @@ BEGIN
                (SELECT COUNT(*) FROM _SchemaSmith_Partitions dp
                  WHERE SchemaSmith_IdentifierKey(dp.TableName) = SchemaSmith_IdentifierKey(t.TableName)),
                (SELECT COUNT(DISTINCT pc.PARTITION_NAME) FROM INFORMATION_SCHEMA.PARTITIONS pc
-                 WHERE pc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pc.TABLE_SCHEMA) = v_DbKey
+                 WHERE pc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR pc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                    AND SchemaSmith_IdentifierKey(pc.TABLE_NAME) = t.TableKey
                    AND pc.PARTITION_NAME IS NOT NULL),
                COALESCE((SELECT MAX(UPPER(TRIM(COALESCE(pm.PARTITION_DESCRIPTION, ''))) = 'MAXVALUE')
                            FROM INFORMATION_SCHEMA.PARTITIONS pm
-                          WHERE pm.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pm.TABLE_SCHEMA) = v_DbKey
+                          WHERE pm.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pm.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR pm.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                             AND SchemaSmith_IdentifierKey(pm.TABLE_NAME) = t.TableKey
                             AND pm.PARTITION_NAME IS NOT NULL), 0),
                t.PartitionMethod IN ('HASH', 'KEY', 'LINEAR HASH', 'LINEAR KEY'),
@@ -356,7 +356,7 @@ BEGIN
                SELECT dp.PartitionName
                  FROM _SchemaSmith_Partitions dp
                  JOIN INFORMATION_SCHEMA.PARTITIONS lp
-                   ON lp.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(lp.TABLE_SCHEMA) = v_DbKey
+                   ON lp.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(lp.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR lp.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                   AND SchemaSmith_IdentifierKey(lp.TABLE_NAME) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(dp.TableName))
                   AND lp.PARTITION_NAME IS NOT NULL
                   AND lp.PARTITION_ORDINAL_POSITION = dp.Ordinal + 1
@@ -377,7 +377,7 @@ BEGIN
            SET v.RemovedName = (
                SELECT lp.PARTITION_NAME
                  FROM INFORMATION_SCHEMA.PARTITIONS lp
-                WHERE lp.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(lp.TABLE_SCHEMA) = v_DbKey
+                WHERE lp.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(lp.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR lp.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                   AND SchemaSmith_IdentifierKey(lp.TABLE_NAME) = v.TableKey
                   AND lp.PARTITION_NAME IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Partitions dp
@@ -431,7 +431,7 @@ BEGIN
           FROM _SchemaSmith_Partitions dp
           JOIN _SchemaSmith_Tables t ON t.TableName = dp.TableName AND t.NewTable = 0
           JOIN INFORMATION_SCHEMA.PARTITIONS lp
-            ON lp.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(lp.TABLE_SCHEMA) = v_DbKey
+            ON lp.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(lp.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR lp.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(lp.TABLE_NAME) = t.TableKey
            AND SchemaSmith_NameKeyCI(lp.PARTITION_NAME) = SchemaSmith_NameKeyCI(dp.PartitionName)
            AND COALESCE(lp.SUBPARTITION_ORDINAL_POSITION, 1) = 1
@@ -1166,8 +1166,8 @@ BEGIN
           FROM information_schema.statistics s
           LEFT JOIN _SchemaSmith_Tables t
             ON SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(s.TABLE_NAME)
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
-           AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(@v_rebuild_table)
+         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+           AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(@v_rebuild_table) /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, @v_rebuild_table, LOWER(@v_rebuild_table)) USING utf8mb3)) */
            AND s.INDEX_NAME <> 'PRIMARY'
            AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i
                             WHERE i.TableKey = SchemaSmith_IdentifierKey(@v_rebuild_table) AND i.IndexKey = SchemaSmith_NameKeyCI(s.INDEX_NAME))
@@ -1344,7 +1344,7 @@ BEGIN
                   ON isc.TableKey = c.TableKey
                   AND isc.ColumnKey = c.ColumnKey
               INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-                  ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey
+                  ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                   AND SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = c.TableKey
                   AND SchemaSmith_NameKeyCI(kcu.COLUMN_NAME) = c.ColumnKey
                   AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
@@ -1369,7 +1369,7 @@ BEGIN
                   ON isc.TableKey = c.TableKey
                   AND isc.ColumnKey = c.ColumnKey
               INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-                  ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey
+                  ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                   AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = c.TableKey
                   AND SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME) = c.ColumnKey
              WHERE c.NewColumn = 0
@@ -1401,12 +1401,12 @@ BEGIN
                       ON isc.TableKey = c.TableKey
                       AND isc.ColumnKey = c.ColumnKey
                   INNER JOIN INFORMATION_SCHEMA.COLUMNS gen
-                      ON gen.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(gen.TABLE_SCHEMA) = v_DbKey
+                      ON gen.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(gen.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR gen.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(gen.TABLE_NAME) = c.TableKey
                       AND gen.ORDINAL_POSITION < isc.ORDINAL_POSITION
                       AND gen.EXTRA LIKE '%STORED GENERATED%'
                   INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-                      ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey
+                      ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = c.TableKey
                       AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
                  WHERE c.NewColumn = 0
@@ -1432,7 +1432,7 @@ BEGIN
                             AND NOT (SUBSTRING_INDEX(LOWER(isc.COLUMN_TYPE), '(', 1) IN ('varchar', 'varbinary')
                                      AND SUBSTRING_INDEX(LOWER(isc.COLUMN_TYPE), '(', 1) = SUBSTRING_INDEX(LOWER(TRIM(c.CompareDataType)), '(', 1))))
                    AND EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-                                WHERE kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey
+                                WHERE kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                                   AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
                                   AND ((SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(kcu.COLUMN_NAME) = c.ColumnKey)
                                        OR (SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME) = c.ColumnKey)))
@@ -2279,7 +2279,7 @@ BEGIN
             CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
         FROM _SchemaSmith_ColumnsToDrop ctd
         INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-            ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey
+            ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
             AND SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = ctd.TableKey
             AND SchemaSmith_NameKeyCI(kcu.COLUMN_NAME) = ctd.ColumnKey
         INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
@@ -2413,7 +2413,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             CONVERT(s.INDEX_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
         FROM _SchemaSmith_ColumnsToDrop ctd
         INNER JOIN INFORMATION_SCHEMA.STATISTICS s
-            ON s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+            ON s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
             AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = ctd.TableKey
             AND SchemaSmith_NameKeyCI(s.COLUMN_NAME) = ctd.ColumnKey
         WHERE UPPER(s.INDEX_NAME) != 'PRIMARY';
@@ -3176,7 +3176,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     INNER JOIN _SchemaSmith_CatTables k
         ON k.TableKey = t.TableKey
     INNER JOIN INFORMATION_SCHEMA.TABLES ist
-        ON ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey
+        ON ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
         AND ist.TABLE_NAME = k.TABLE_NAME
     WHERE t.NewTable = 0
       AND t.AutoIncrementValue IS NOT NULL
@@ -3569,7 +3569,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         SELECT DISTINCT CONNECTION_ID(), CONCAT('  Partitioned table removed from product, not dropped (data-loss guard): ', po.ObjectName)
         FROM SchemaSmith_ProductOwnership po
         INNER JOIN INFORMATION_SCHEMA.PARTITIONS ip
-            ON ip.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ip.TABLE_SCHEMA) = v_DbKey
+            ON ip.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ip.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ip.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(ip.TABLE_NAME) = SchemaSmith_IdentifierKey(po.ObjectName)
            AND ip.PARTITION_NAME IS NOT NULL
         WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
@@ -4030,7 +4030,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                ),
                CONVERT(MAX(s.INDEX_COMMENT) USING utf8mb4)
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
          GROUP BY CAST(s.TABLE_NAME AS BINARY), CAST(s.INDEX_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
     ELSE
         INSERT INTO _SchemaSmith_IdxDetectSnap (TableName, IndexName, NonUnique, IndexType, NormColumns, IndexComment)
@@ -4047,7 +4047,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                ),
                CONVERT(MAX(s.INDEX_COMMENT) USING utf8mb4)
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
          GROUP BY CAST(s.TABLE_NAME AS BINARY), CAST(s.INDEX_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
     END IF;
 
@@ -4432,7 +4432,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         INSERT INTO _SchemaSmith_WouldDropStep8IdxCat (TableName, IndexName)
         SELECT CONVERT(s.TABLE_NAME USING utf8mb4), CONVERT(s.INDEX_NAME USING utf8mb4)
         FROM INFORMATION_SCHEMA.STATISTICS s
-        WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+        WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND s.SEQ_IN_INDEX = 1;
 
         -- Defined-index snapshot (table.index pairs from the current definition). This is the
@@ -4558,7 +4558,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         INSERT INTO _SchemaSmith_Step8Idx (TableName, IndexName, NonUnique)
         SELECT CONVERT(s.TABLE_NAME USING utf8mb4), CONVERT(s.INDEX_NAME USING utf8mb4), s.NON_UNIQUE
         FROM INFORMATION_SCHEMA.STATISTICS s
-        WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+        WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND s.SEQ_IN_INDEX = 1;
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_IndexesToDrop;

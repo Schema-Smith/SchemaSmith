@@ -24,8 +24,8 @@ BEGIN
       FROM INFORMATION_SCHEMA.KEY_PERIOD_USAGE kpu
       JOIN INFORMATION_SCHEMA.PERIODS pd
         ON pd.TABLE_SCHEMA = kpu.TABLE_SCHEMA AND pd.TABLE_NAME = kpu.TABLE_NAME AND pd.PERIOD = kpu.PERIOD_NAME
-     WHERE kpu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kpu.TABLE_SCHEMA) = v_DbKey
-       AND SchemaSmith_IdentifierKey(kpu.TABLE_NAME) = v_TableKey
+     WHERE kpu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kpu.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR kpu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+       AND SchemaSmith_IdentifierKey(kpu.TABLE_NAME) = v_TableKey AND (@@lower_case_table_names = 2 OR kpu.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3))
        AND SchemaSmith_NameKeyCI(kpu.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(p_Index)
      LIMIT 1;
     */

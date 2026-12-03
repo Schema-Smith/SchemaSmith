@@ -64,7 +64,7 @@ gate: BEGIN
         CREATE TEMPORARY TABLE _SchemaSmith_GatePartitioned (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB
             SELECT DISTINCT CONVERT(SchemaSmith_IdentifierKey(ip.TABLE_NAME) USING utf8mb4) COLLATE utf8mb4_bin AS TableKey
               FROM INFORMATION_SCHEMA.PARTITIONS ip
-             WHERE ip.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ip.TABLE_SCHEMA) = v_DbKey
+             WHERE ip.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ip.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ip.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                AND ip.PARTITION_NAME IS NOT NULL;
         DELETE d FROM _SchemaSmith_Destructive d
          WHERE d.Kind = 'table drop' AND d.TableKey IN (SELECT TableKey FROM _SchemaSmith_GatePartitioned);
@@ -106,7 +106,7 @@ gate: BEGIN
                IF(@@SESSION.sql_mode LIKE '%STRICT_ALL_TABLES%'
                   OR (@@SESSION.sql_mode LIKE '%STRICT_TRANS_TABLES%' AND it.ENGINE = 'InnoDB'), 1, 0) AS Strict
           FROM INFORMATION_SCHEMA.TABLES it
-         WHERE it.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey;
+         WHERE it.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
     INSERT INTO _SchemaSmith_Destructive (Kind, TableName, ObjectName, TableKey, Detail)
     SELECT IF(ch.Replaced = 1, 'column replaced', 'type change'), ch.TableName, ch.ObjectName, ch.TableKey,
            LEFT(IF(ch.Replaced = 1,
@@ -154,7 +154,7 @@ gate: BEGIN
         SELECT CONVERT(IF(@@lower_case_table_names = 0, it.TABLE_NAME, LOWER(it.TABLE_NAME)) USING utf8mb4) COLLATE utf8mb4_bin AS TableKey,
                CASE WHEN it.ENGINE IN ('InnoDB', 'MyISAM', 'Aria') THEN it.TABLE_ROWS END AS EstimatedRows
           FROM INFORMATION_SCHEMA.TABLES it
-         WHERE it.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey;
+         WHERE it.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
     UPDATE _SchemaSmith_Destructive d JOIN _SchemaSmith_GateRows r ON r.TableKey = d.TableKey SET d.EstimatedRows = r.EstimatedRows;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateRows;
 

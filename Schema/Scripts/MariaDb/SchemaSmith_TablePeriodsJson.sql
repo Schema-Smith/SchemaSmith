@@ -47,8 +47,8 @@ BEGIN
                                'EndColumn', pd.END_COLUMN_NAME)
                    ORDER BY pd.PERIOD SEPARATOR ','), ']')
         FROM INFORMATION_SCHEMA.PERIODS pd
-        WHERE pd.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pd.TABLE_SCHEMA) = v_DbKey
-          AND SchemaSmith_IdentifierKey(pd.TABLE_NAME) = v_TableKey
+        WHERE pd.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pd.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR pd.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+          AND SchemaSmith_IdentifierKey(pd.TABLE_NAME) = v_TableKey AND (@@lower_case_table_names = 2 OR pd.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3))
           AND pd.PERIOD <> 'SYSTEM_TIME'
     ), '[]');
     */

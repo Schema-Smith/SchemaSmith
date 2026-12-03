@@ -23,8 +23,8 @@ BEGIN
     END IF;
     SELECT COUNT(*) INTO v_IsShape
       FROM INFORMATION_SCHEMA.COLUMNS c
-     WHERE c.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(p_Schema)
-       AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+     WHERE c.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(p_Schema) AND (@@lower_case_table_names = 2 OR c.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, p_Schema, LOWER(p_Schema)) USING utf8mb3))
+       AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) AND (@@lower_case_table_names = 2 OR c.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3))
        AND SchemaSmith_NameKeyCI(c.COLUMN_NAME) = SchemaSmith_NameKeyCI(p_Column)
        AND c.COLUMN_TYPE = 'longtext'
        AND c.COLLATION_NAME = 'utf8mb4_bin';
