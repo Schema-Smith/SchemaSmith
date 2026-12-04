@@ -248,7 +248,7 @@ schemaquench --Validate --SchemaPackagePath:./sqlserver/Package        # exit 2
 ```
 
 ```
-ERROR [SS-FT-001] Template 'Main' / Table '[Article]': Table '[Article]' names full-text KeyIndex '[IX_Article_Title]', which is not unique. SQL Server builds a full-text index only over an unfiltered unique index on a single NOT NULL column (error 7653), so the deploy fails creating it - name one of the table's declared indexes that is.
+ERROR [SS-FT-001] Template 'Main' / Table '[Article]': Table '[Article]' names full-text KeyIndex '[IX_Article_Title]', which is not unique. SQL Server builds a full-text index only over an unfiltered unique index on a single NOT NULL column (error 7653), so the deploy fails creating it — name one of the table's declared indexes that is.
 ```
 
 Put it back to `[PK_Article]`:

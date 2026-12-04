@@ -161,8 +161,8 @@ Output — the failure message is identical on all four engines (the preceding `
 
 ```
 Template: Main [required]
-  ERROR: matched 0 targets for required template 'Main' - no databases or schemas were discovered
-RESULT: FAIL (one or more required templates matched nothing)
+  ERROR: matched 0 targets for required template 'Main' — no databases or schemas were discovered
+ERROR: RESULT: FAIL (one or more required templates matched nothing)
 ```
 
 Exit code: `2`. The error names the template and the failure reason — useful when a pattern is correct in one environment and silently wrong in another.

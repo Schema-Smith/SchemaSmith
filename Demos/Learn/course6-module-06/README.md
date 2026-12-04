@@ -28,7 +28,7 @@ schemaquench --Validate --SchemaPackagePath:./<engine>/Package
 It exits `2` and prints two errors and a warning:
 
 ```
-ERROR [SS-DUP-001] Template 'Main' / Table '[OrderItem]': Duplicate column name '[Quantity]' at Template 'Main' / Table '[OrderItem]' - 2 entries share this name and at least one is not gated by ShouldApplyExpression.
+ERROR [SS-DUP-001] Template 'Main' / Table '[OrderItem]': Duplicate column name '[Quantity]' at Template 'Main' / Table '[OrderItem]' — 2 entries share this name and at least one is not gated by ShouldApplyExpression.
 ERROR [SS-TOK-001] .../dbo.Customer.json: References undefined token '{{IncludePiiColumns}}'.
 WARN [SS-FK-002] Template 'Main' / Table '[OrderItem]' / FK '[FK_OrderItem_Supplier]': RelatedTable '[Supplier]' does not resolve to any table in the package (resolved schema 'dbo'). The deploy succeeds only if it already exists on the target.
 2 error(s), 1 warning(s)
@@ -68,7 +68,7 @@ schemaquench --Validate --SchemaPackagePath:./<engine>/Package
 ```
 
 ```
-PASS - no issues found
+PASS — no issues found
 ```
 
 Exit `0`. Green board — zero errors, zero warnings. (A warning-only board would still say `PASS` and exit `0` — you'll see that in Scenario 4.)
@@ -99,7 +99,7 @@ You met the warning tier in Scenario 1: a warning never gates the exit code. Her
    schemaquench --Validate --SchemaPackagePath:./<engine>/Package
    ```
    ```
-   WARN [SS-FILE-NAME-003] .../orderitem-legacy.json: Table file 'orderitem-legacy.json' does not match its canonical name 'dbo.OrderItem.json' (from Schema/Name/VariantName). Identity is content, so this is a naming lean, not an error - rename to keep the file a reliable pointer to its table.
+   WARN [SS-FILE-NAME-003] .../orderitem-legacy.json: Table file 'orderitem-legacy.json' does not match its canonical name 'dbo.OrderItem.json' (from Schema/Name/VariantName). Identity is content, so this is a naming lean, not an error — rename to keep the file a reliable pointer to its table.
    ```
    Exit `0`. The count line reads `0 error(s), 1 warning(s)` — a warning-only board still passes.
    If your pipeline treats a warning as a failure, say so with `--ExitNonZeroOnWarning`:
@@ -135,7 +135,7 @@ The editor `.json-schemas` that give you red-squiggle validation in your IDE are
    schemaquench --Validate --SchemaPackagePath:./<engine>/Package
    ```
    ```
-   ERROR [SS-STALE-001] .../tables.sqlserver.schema: Committed .json-schemas are stale - regenerate via --WriteSchemasOnly. Structural validation used the current model merged with this file's authored custom-property governance.
+   ERROR [SS-STALE-001] .../tables.sqlserver.schema: Committed .json-schemas are stale — regenerate via --WriteSchemasOnly. Structural validation used the current model merged with this file's authored custom-property governance.
    ```
    Exit `2`.
 3. Regenerate (database-free), from inside the `Package` directory:
@@ -148,7 +148,7 @@ The editor `.json-schemas` that give you red-squiggle validation in your IDE are
    Done. 0 created, 1 updated, 3 already current.
    All package files already reference their schema.
    ```
-4. Re-run `--Validate` → `PASS - no issues found`, exit `0`. The staleness finding is gone.
+4. Re-run `--Validate` → `PASS — no issues found`, exit `0`. The staleness finding is gone.
    ```bash
    # from course6-module-06
    schemaquench --Validate --SchemaPackagePath:./<engine>/Package
@@ -183,7 +183,7 @@ schemaquench --Validate --SchemaPackagePath:./<engine>/Package
 ```
 
 ```
-ERROR [SS-STALE-002] .../tables.sqlserver.schema: Committed .json-schemas file is malformed - validated
+ERROR [SS-STALE-002] .../tables.sqlserver.schema: Committed .json-schemas file is malformed — validated
 against a freshly generated schema instead, so any custom-property governance authored in this file
 (Extensions required/enum rules) was NOT applied this run. Regenerate via --WriteSchemasOnly.
 ```
@@ -253,7 +253,7 @@ Four engines, three verdicts:
 SQL Server  ERROR [SS-FK-006] Template 'Main': Foreign key 'FK_OrderItem_Product' is declared on tables '[OrderItem]', '[SalesOrder]'. SQL Server names foreign keys per schema, so the second one fails the deploy. Rename one.
 MySQL       ERROR [SS-FK-006] Template 'Main': Foreign key 'FK_OrderItem_Product' is declared on tables '`OrderItem`', '`SalesOrder`'. MySQL names foreign keys per database, so the second one fails the deploy. Rename one.
 MariaDB     WARN [SS-FK-006] Template 'Main': Foreign key 'FK_OrderItem_Product' is declared on tables '`OrderItem`', '`SalesOrder`'. MariaDB names foreign keys per database before 12.1, so the deploy fails on an older server. Rename one, or set the product's MinimumVersion to 12.1 or later.
-PostgreSQL  PASS - no issues found
+PostgreSQL  PASS — no issues found
 ```
 
 SQL Server and MySQL exit `2`: a foreign-key name is unique per schema on one and per database on the other, so
@@ -268,7 +268,7 @@ the product's `MinimumVersion` and re-run:
 schemaquench --Validate --SchemaPackagePath:./Package
 ```
 
-`PASS - no issues found`, exit `0`. That is the rule behind every engine-specific finding: the linter judges a
+`PASS — no issues found`, exit `0`. That is the rule behind every engine-specific finding: the linter judges a
 package against the oldest server it says it supports.
 
 PostgreSQL has a rule of its own here. It keeps the first 63 bytes of an identifier and drops the rest, so a
@@ -298,7 +298,7 @@ Exit `2`. Put the key's own name back (`FK_SalesOrder_Customer`, `[FK_SalesOrder
 schemaquench --Validate --SchemaPackagePath:./<engine>/Package
 ```
 
-`PASS - no issues found` on every engine.
+`PASS — no issues found` on every engine.
 
 ## Scenario 7 — deprecate, warn, retire (MySQL and MariaDB)
 
@@ -367,7 +367,7 @@ Run the same edit from `mariadb/`:
 schemaquench --Validate --SchemaPackagePath:./Package
 ```
 
-`PASS - no issues found`, exit `0`. MariaDB gives a column-level check the column's own name, so it can tell
+`PASS — no issues found`, exit `0`. MariaDB gives a column-level check the column's own name, so it can tell
 which column a check belongs to, and 2.8 brought the property back there: it stays column-level through
 extraction and deploys. Same property, two engines, opposite verdicts, and each for a reason in its catalog.
 

@@ -131,7 +131,7 @@ Because `ContinueOnDatabaseFailure` defaults to **true**, the rest of the fleet 
 
 ```
 [localhost,11433].[fleet_tenant_003] FAILED to quench:
-Cannot insert the value NULL into column 'Sku', table 'fleet_tenant_003.dbo.Product'; column does not allow nulls. UPDATE fails.
+Msg 515, Line 2: Cannot insert the value NULL into column 'Sku', table 'fleet_tenant_003.dbo.Product'; column does not allow nulls. UPDATE fails.
 [localhost,11433].[fleet_tenant_001] Successfully Quenched
 [localhost,11433].[fleet_tenant_002] Successfully Quenched
 [localhost,11433].[fleet_tenant_004] Successfully Quenched

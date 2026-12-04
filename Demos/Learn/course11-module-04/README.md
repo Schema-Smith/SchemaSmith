@@ -184,7 +184,7 @@ schemaquench --ConfigFile:quench.settings.json        # exit 2
 ```
 
 ```
-CDC capture would stop on [dbo].[Payment]: the change to column [Memo] (VARCHAR(10) COLLATE SQL_Latin1_General_CP1_CI_AS NULL) cannot be applied to change table [cdc].[dbo_Payment_2_CT] of capture instance dbo_Payment_2, which holds values the new type does not take (the longest is 29 characters). SQL Server applies a column type change to every change table that captures the column, and the capture job for the whole database fails until it can. Nothing has been changed. Drain that instance and drop it (EXEC sys.sp_cdc_disable_table @source_schema = N'dbo', @source_name = N'Payment', @capture_instance = N'dbo_Payment_2'), then re-run.
+CDC capture would stop on [dbo].[Payment]: the change to column [Memo] (VARCHAR(10) COLLATE SQL_Latin1_General_CP1_CI_AS NULL) cannot be applied to change table [cdc].[dbo_Payment_2_CT] of capture instance dbo_Payment_2, which holds values the new type does not take (the longest is 29 characters). SQL Server applies a column type change to every change table that captures the column, and the capture job for the whole database fails until it can. No existing column has been altered; earlier steps of the deploy (new tables and columns, renames, Before scripts) may have run. Drain that instance and drop it (EXEC sys.sp_cdc_disable_table @source_schema = N'dbo', @source_name = N'Payment', @capture_instance = N'dbo_Payment_2'), then re-run.
 ```
 
 The table could take the change (you'd lose nothing it holds today), but the change table can't. SQL Server would
@@ -239,7 +239,8 @@ schemaquench --ConfigFile:quench.settings.json        # exit 0
   downgrade instead of reconfiguring the database.
 - The `Setup` slot is where the package says "this database needs these switches", ahead of everything, on every deploy.
 - A column change rotates to a new capture instance and keeps the old one's history. A third is refused, and so is a type
-  change the change table can't hold. Both say `Nothing has been changed`.
+  change the change table can't hold. The third instance's refusal says `Nothing has been changed`; the type change's says
+  no existing column has been altered, because the deploy's earlier steps may already have run.
 - Leaving `EnableCDC` out is never destructive. Turning capture off takes `false`.
 
 ## Clean up

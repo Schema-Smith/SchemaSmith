@@ -120,8 +120,8 @@ cd ..
 
 The warning now names the folder root as well, because the last run wrote a copy there.
 
-Exit **1**: the run finished, and it logged a warning. The last line still reads
-`Casting Completed Successfully` — the exit code is the signal. The switch never changes a failure
+Exit **1**: the run finished, and it logged a warning. `Casting Completed Successfully` still prints,
+then `Exit code 1: 5 warning(s) and ExitNonZeroOnWarning is on.` and the warnings again — the exit code is the signal. The switch never changes a failure
 code; it only turns a `0` that logged a warning into a `1`. `"ExitNonZeroOnWarning": true` in the
 settings file does the same.
 

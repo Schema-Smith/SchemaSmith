@@ -89,9 +89,9 @@ The run finishes with exit code `2`. Tenants 001, 003, and 005 succeed. Two fail
 
 ```
 [localhost,11433].[fleet_tenant_002] FAILED to quench:
-The CREATE UNIQUE INDEX statement terminated because a duplicate key was found for the object name 'dbo.Customer' and the index name 'UQ_Customer_Email'. The duplicate key value is (dupe@shop.example).
+Msg 1505, Line 2: The CREATE UNIQUE INDEX statement terminated because a duplicate key was found for the object name 'dbo.Customer' and the index name 'UQ_Customer_Email'. The duplicate key value is (dupe@shop.example).
 [localhost,11433].[fleet_tenant_004] FAILED to quench:
-The ALTER TABLE statement conflicted with the FOREIGN KEY constraint "FK_OrderItem_Product". The conflict occurred in database "fleet_tenant_004", table "dbo.Product", column 'ProductId'.
+Msg 547, Line 2: The ALTER TABLE statement conflicted with the FOREIGN KEY constraint "FK_OrderItem_Product". The conflict occurred in database "fleet_tenant_004", table "dbo.Product", column 'ProductId'.
 Template 'Main' had 2 failed work unit(s)
 One or more database quenches FAILED
 ```
@@ -112,23 +112,23 @@ block per failed tenant — error, phase trail, and artifact pointer all in one 
 2 failure(s): 2 Template:Main
 
 ─── FAILED  [Template:Main]  [localhost,11433].[fleet_tenant_002] ───
-Error: The CREATE UNIQUE INDEX statement terminated because a duplicate key was found...
+Error: Msg 1505, Line 2: The CREATE UNIQUE INDEX statement terminated because a duplicate key was found...
 Debug SQL: ./artifacts\SchemaQuench - Quench Indexes localhost,11433.fleet_tenant_002.sql
 Context (last 25 lines):
     ...
         Add Missing Indexes
           Creating index [dbo].[Customer].[UQ_Customer_Email]
-  The CREATE UNIQUE INDEX statement terminated...
+  Msg 1505, Line 2: The CREATE UNIQUE INDEX statement terminated...
 
 ─── FAILED  [Template:Main]  [localhost,11433].[fleet_tenant_004] ───
-Error: The ALTER TABLE statement conflicted with the FOREIGN KEY constraint "FK_OrderItem_Product"...
+Error: Msg 547, Line 2: The ALTER TABLE statement conflicted with the FOREIGN KEY constraint "FK_OrderItem_Product"...
 Debug SQL: ./artifacts\SchemaQuench - Quench Foreign Keys localhost,11433.fleet_tenant_004.sql
 Context (last 25 lines):
     ...
     Quenching foreign keys
         Add Missing Foreign Keys
           Adding foreign key [dbo].[OrderItem].[FK_OrderItem_Product]
-  The ALTER TABLE statement conflicted...
+  Msg 547, Line 2: The ALTER TABLE statement conflicted...
 ```
 
 One read names both failed tenants, both errors, both phases (index phase for 002, FK phase for 004), and

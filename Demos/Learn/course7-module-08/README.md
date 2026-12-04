@@ -77,7 +77,7 @@ read-only copy was never a target for writes. Turn the flag off and see what it'
 ```bash
 # from course7-module-08/sqlserver
 schemaquench --ConfigFile:quench.settings.readonly.json        # exit 2
-#   Failed to update database "tenant_ro" because the database is read-only.
+#   Msg 3906, Line 2: Failed to update database "tenant_ro" because the database is read-only.
 ```
 
 The whole run fails over a database nobody meant to change. Put the flag back:

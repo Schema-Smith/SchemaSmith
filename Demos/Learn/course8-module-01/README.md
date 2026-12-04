@@ -68,7 +68,7 @@ Same failure, exit `2`, and this time `artifacts/` has a file for each step the 
 1 failure(s): 1 Template:Main
 
 ─── FAILED  [Template:Main]  [localhost,11433].[diag_blackbox] ───
-Error: The CREATE UNIQUE INDEX statement terminated because a duplicate key was found for the object name 'dbo.Customer' and the index name 'IX_Customer_Email'. The duplicate key value is (ana.f@shop.test).
+Error: Msg 1505, Line 2: The CREATE UNIQUE INDEX statement terminated because a duplicate key was found for the object name 'dbo.Customer' and the index name 'IX_Customer_Email'. The duplicate key value is (ana.f@shop.test).
 Debug SQL: ./artifacts\SchemaQuench - Quench Indexes localhost,11433.diag_blackbox.sql
 Context (last 25 lines):   [trail abbreviated here — the full 25-line context is shown in the lesson]
     … Quenching indexes and constraints → Add Missing Indexes → Creating index [dbo].[Customer].[IX_Customer_Email] …

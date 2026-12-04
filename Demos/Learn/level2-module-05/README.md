@@ -217,9 +217,11 @@ echo "exit $?"
 
 ```
   Casting data for: NoSuchTable
-  Table dbo.NoSuchTable does not exist in source database. Skipping table.
+ERROR:   Table dbo.NoSuchTable does not exist in source database. Skipping table.
 === DataTongs Summary ===
   Tables processed: 1
+  Skipped: 1
+Exit code 1: the run did not produce everything asked of it (1 table(s) skipped); each is logged above.
 DataTongs completed.
 exit 1
 ```

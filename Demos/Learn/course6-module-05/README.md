@@ -93,7 +93,7 @@ product* and drops them:
         Dropping table [dbo].[Product]
         Dropping table [dbo].[SalesOrder]
 FAILED to quench:
-Could not create constraint or index. See previous errors.
+Msg 1750, Line 2: Could not create constraint or index. See previous errors.
 ```
 
 Three tables gone — and the run then fails, because `OrderItem`'s foreign keys now point at tables that no
