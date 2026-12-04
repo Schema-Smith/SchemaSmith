@@ -10,7 +10,7 @@ The package, `Locks`, is three tables in their own database, `locks_m9`: `Orders
 by one line each:
 
 - `quench.settings.wait.json` adds `"LockTimeoutSeconds": 2`.
-- `quench.settings.commandtimeout.json` adds `"CommandTimeoutSeconds": 8`.
+- `quench.settings.commandtimeout.json` adds `"CommandTimeoutSeconds": 60`.
 
 `hold-lock.sh` plays the other session. It opens a connection of its own, takes a lock in `locks_m9` and keeps it for
 as many seconds as you say, the way a long report or a forgotten open transaction would. It returns as soon as the
@@ -230,8 +230,8 @@ schemaquench --ConfigFile:quench.settings.wait.json --ResumeQuench
 ## Step 5: A command that runs too long
 
 `LockTimeoutSeconds` bounds waiting for someone else. `CommandTimeoutSeconds` bounds one command's own run time,
-whatever it's doing. Add a nightly rollup that takes about twenty seconds, and deploy with
-`quench.settings.commandtimeout.json`, which allows 8:
+whatever it's doing. Add a nightly rollup that runs for several minutes, and deploy with
+`quench.settings.commandtimeout.json`, which allows 60:
 
 ```bash
 # from course6-module-09/<engine>
@@ -239,14 +239,18 @@ cp "extras/03 Nightly rollup [ALWAYS].sql" "Package/Templates/Main/After Scripts
 schemaquench --ConfigFile:quench.settings.commandtimeout.json        # exit 2
 ```
 
-Exit code `2`, after eight seconds of the rollup:
+Exit code `2`, after sixty seconds of the rollup:
 
 ```
-ERROR: Unable to quench '.\Package\Templates\Main\After Scripts\03 Nightly rollup [ALWAYS].sql': stopped a command that ran longer than 8 s (Target:CommandTimeoutSeconds). Raise the setting (0 = no limit) and re-run with --ResumeQuench.
+ERROR: Unable to quench '.\Package\Templates\Main\After Scripts\03 Nightly rollup [ALWAYS].sql': stopped a command that ran longer than 60 s (Target:CommandTimeoutSeconds). Raise the setting (0 = no limit) and re-run with --ResumeQuench.
 ```
 
 The summary records it as `kind: commandTimeout`. A command cut off this way is never retried: it would only run as
 long again. The default, `0`, means no limit.
+
+The limit covers every command the deploy sends, SchemaSmith's own steps included, not only your scripts. That's why
+the lab allows a full minute: well clear of the slowest step SchemaSmith runs itself on a busy machine, and well short
+of the rollup.
 
 The rollup on SQL Server waits (`WAITFOR DELAY`) and on PostgreSQL sleeps (`pg_sleep`). On MySQL and MariaDB it's a
 real long query, a cross join of the catalog. That's on purpose: MySQL ends a `SLEEP()` or `BENCHMARK()` that the

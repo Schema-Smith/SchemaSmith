@@ -14,7 +14,7 @@
         "CreateIfMissing": true
       }
     },
-    "CommandTimeoutSeconds": 8
+    "CommandTimeoutSeconds": 60
   },
   "WhatIfONLY": false,
   "SchemaPackagePath": "./Package",

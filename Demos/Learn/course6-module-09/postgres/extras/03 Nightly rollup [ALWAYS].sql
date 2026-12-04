@@ -1,1 +1,1 @@
-SELECT pg_sleep(20);
+SELECT pg_sleep(240);
