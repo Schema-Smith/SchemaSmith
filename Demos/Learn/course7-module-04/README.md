@@ -136,13 +136,13 @@ Msg 515, Line 2: Cannot insert the value NULL into column 'Sku', table 'fleet_te
 [localhost,11433].[fleet_tenant_002] Successfully Quenched
 [localhost,11433].[fleet_tenant_004] Successfully Quenched
 [localhost,11433].[fleet_tenant_005] Successfully Quenched
-Template 'Main' had 1 failed work unit(s)
-One or more database quenches FAILED
+ERROR: Template 'Main' had 1 failed work unit(s)
+ERROR: One or more database quenches FAILED
 ```
 
 Four of five succeeded; one failed; the run exits `2` (partial failure). The exact reconcile error is
-engine-specific — PostgreSQL says `column "sku" of relation "product" contains null values`, MySQL (and
-MariaDB, which mirrors it) says `Invalid use of NULL value` — but the fleet-level behavior is identical on
+engine-specific — PostgreSQL says `column "sku" of relation "product" contains null values`, MySQL says
+`Invalid use of NULL value`, MariaDB `Data truncated for column 'Sku' at row 1` — but the fleet-level behavior is identical on
 all four: one fails, the rest finish, exit `2`, and `Template 'Main' had 1 failed work unit(s)` names the
 count.
 

@@ -162,7 +162,7 @@ schemaquench --ConfigFile:quench.settings.onboard.json
 ```
 
 ```
-[localhost,11433] Database provisioning FAILED for 'fleet_tenant_006' (template 'Main'): Failed to provision database 'fleet_tenant_006'. The connecting account must have CREATE DATABASE permission on the admin database (master). Underlying error: CREATE DATABASE permission denied in database 'master'.
+ERROR: [localhost,11433] Database provisioning FAILED for 'fleet_tenant_006' (template 'Main'): Failed to provision database 'fleet_tenant_006'. The connecting account must have CREATE DATABASE permission on the admin database (master). Underlying error: CREATE DATABASE permission denied in database 'master'.
 ```
 
 The run exits `2`, and `fleet_tenant_001` fails as well: this principal can read the catalog but cannot deploy into any tenant. The provisioning line above is the one this step is about.

@@ -67,7 +67,7 @@ SQL Server output (floor `99`, detected version `16.0.4260.1`):
 Validate server version floor
   localhost,11433: detected SqlServer version 16.0.4260.1
 Validate Minimum Version
-Pre-flight FAILED: One or more target servers are below the product's declared MinimumVersion; aborting before any deployment:
+ERROR: Pre-flight FAILED: One or more target servers are below the product's declared MinimumVersion; aborting before any deployment:
   localhost,11433: detected version 16.0.4260.1 is below the product's declared MinimumVersion 99
 ```
 

@@ -108,7 +108,7 @@ Fails **the same way on all four** — exit `2` at `Quenching foreign keys`:
 | **SQL Server** | `The ALTER TABLE statement conflicted with the FOREIGN KEY constraint "FK_SalesOrder_Customer". The conflict occurred in database "diag_keys", table "dbo.Customer", column 'CustomerId'.` (error `547`) |
 | **PostgreSQL** | `23503: insert or update on table "salesorder" violates foreign key constraint "fk_salesorder_customer"` |
 | **MySQL** | `Cannot add or update a child row: a foreign key constraint fails (… CONSTRAINT \`FK_SalesOrder_Customer\` FOREIGN KEY (\`CustomerId\`) REFERENCES \`Customer\` (\`CustomerId\`))` (error `1452`) |
-| **MariaDB** | `Cannot add or update a child row: a foreign key constraint fails (… CONSTRAINT \`FK_SalesOrder_Customer\` FOREIGN KEY (\`CustomerId\`) REFERENCES \`Customer\` (\`CustomerId\`))` (error `1452`) |
+| **MariaDB** | `Cannot add or update a child row: a foreign key constraint fails (… CONSTRAINT \`FK_SalesOrder_Customer\` FOREIGN KEY (\`CustomerId\`) REFERENCES \`Customer\` (\`CustomerId\`) ON DELETE NO ACTION ON UPDATE NO ACTION)` (error `1452`) |
 
 Same shape as Beat 1: a copy-runnable `artifacts/SchemaQuench - Quench Foreign Keys ….sql` (an
 `EXEC`/`CALL …ForeignKeyQuench`) reproduces it by hand.

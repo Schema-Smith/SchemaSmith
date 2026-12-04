@@ -48,7 +48,7 @@ The default and the check are both built from the metadata:
 
 Prove the default applies and the check enforces. On your engine, the first insert omits `ArchiveAfterDays`
 (it defaults to 90) and succeeds; the second exceeds the ceiling and the check rejects it (Msg 547 /
-"violates check constraint" / Error 3819), so that command fails on purpose:
+"violates check constraint" / Error 3819 on MySQL / Error 4025 on MariaDB), so that command fails on purpose:
 
 ```bash
 # from course4-recipe-02

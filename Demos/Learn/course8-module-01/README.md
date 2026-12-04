@@ -49,7 +49,7 @@ schemaquench --ConfigFile:quench.settings.after.json --LogPath:"$PWD/logs"
 says how to see the SQL the server rejected:
 
 ```
-Rerun with --WriteDebugSql to write the resolved SQL of this step to ./artifacts.
+ERROR: Rerun with --WriteDebugSql to write the resolved SQL of this step to ./artifacts.
 ```
 
 Debug SQL is written only when you ask for it, because it holds every token expanded to its real value —

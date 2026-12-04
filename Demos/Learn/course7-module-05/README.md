@@ -92,8 +92,8 @@ The run finishes with exit code `2`. Tenants 001, 003, and 005 succeed. Two fail
 Msg 1505, Line 2: The CREATE UNIQUE INDEX statement terminated because a duplicate key was found for the object name 'dbo.Customer' and the index name 'UQ_Customer_Email'. The duplicate key value is (dupe@shop.example).
 [localhost,11433].[fleet_tenant_004] FAILED to quench:
 Msg 547, Line 2: The ALTER TABLE statement conflicted with the FOREIGN KEY constraint "FK_OrderItem_Product". The conflict occurred in database "fleet_tenant_004", table "dbo.Product", column 'ProductId'.
-Template 'Main' had 2 failed work unit(s)
-One or more database quenches FAILED
+ERROR: Template 'Main' had 2 failed work unit(s)
+ERROR: One or more database quenches FAILED
 ```
 
 Two failures, two different engine errors — and they happened in two different phases of the convergence
@@ -246,7 +246,8 @@ exit `2`, resume exits `0`. Only the error text changes:
 > *MariaDB is a fourth platform in the MySQL family — its own `Platform: MariaDb` selection and native
 > package, not the MySQL package retargeted. Its dialect matches MySQL except for a few DDL specifics
 > (invisible indexes, check-constraint drops, column-default reporting) that SchemaSmith handles for
-> you.* Its error text for both failures here matches the MySQL column above.
+> you.* Its error text for both failures here matches the MySQL column above, except that MariaDB names the
+index without its table (`for key 'UQ_Customer_Email'`) and ends the foreign key message with `ON DELETE NO ACTION ON UPDATE NO ACTION)`.
 
 The drift and reset lines in Steps 2 and 5 already carry each engine's own files. Run, diagnose, reset, and
 resume from each engine's folder. The artifact naming pattern is the same across all four engines, and

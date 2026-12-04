@@ -56,7 +56,7 @@ The gate fails immediately:
 
 ```
 Validate Server
-FAILED: Invalid server for this product
+ERROR: Invalid server for this product
 ```
 
 Exit code 2. Nothing is deployed — the quench never reaches a target database. Restore `DependencyDb` to `shop_tenant_a`.

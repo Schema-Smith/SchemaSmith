@@ -117,7 +117,7 @@ schemaquench --ConfigFile:quench.settings.wait.json        # exit 2
 Exit code `2`, within seconds:
 
 ```
-Unable to quench '.\Package\Templates\Main\After Scripts\02 Reprice open orders.sql': gave up waiting for a lock after 2 s (Target:LockTimeoutSeconds). Another session holds a lock on what the script changes, and the script is not retried; re-run with --ResumeQuench when it is free.
+ERROR: Unable to quench '.\Package\Templates\Main\After Scripts\02 Reprice open orders.sql': gave up waiting for a lock after 2 s (Target:LockTimeoutSeconds). Another session holds a lock on what the script changes, and the script is not retried; re-run with --ResumeQuench when it is free.
 ```
 
 No retries this time. SchemaQuench can't know whether a script of yours is safe to run twice, so it stops at the first
@@ -205,8 +205,10 @@ schemaquench --ConfigFile:quench.settings.wait.json        # exit 2
 Exit code `2`:
 
 ```
-Data delivery failed for 1 table(s): dbo.OrderStatus: gave up waiting for a lock after 2 s (Target:LockTimeoutSeconds). Another session holds a lock on what data delivery changes, and data delivery is not retried; re-run with --ResumeQuench when it is free.
+ERROR: Data delivery failed for 1 table(s): dbo.OrderStatus: gave up waiting for a lock after 2 s (Target:LockTimeoutSeconds). Another session holds a lock on what data delivery changes, and data delivery is not retried; re-run with --ResumeQuench when it is free.
 ```
+
+That's SQL Server; PostgreSQL names `public.orderstatus`, MySQL and MariaDB `OrderStatus`.
 
 Data delivery names the tables it couldn't finish, and, like your scripts, isn't retried. Resume once the lock is gone:
 
@@ -240,7 +242,7 @@ schemaquench --ConfigFile:quench.settings.commandtimeout.json        # exit 2
 Exit code `2`, after eight seconds of the rollup:
 
 ```
-Unable to quench '.\Package\Templates\Main\After Scripts\03 Nightly rollup [ALWAYS].sql': stopped a command that ran longer than 8 s (Target:CommandTimeoutSeconds). Raise the setting (0 = no limit) and re-run with --ResumeQuench.
+ERROR: Unable to quench '.\Package\Templates\Main\After Scripts\03 Nightly rollup [ALWAYS].sql': stopped a command that ran longer than 8 s (Target:CommandTimeoutSeconds). Raise the setting (0 = no limit) and re-run with --ResumeQuench.
 ```
 
 The summary records it as `kind: commandTimeout`. A command cut off this way is never retried: it would only run as
@@ -274,9 +276,9 @@ SmithySettings_Target__CommandTimeoutSeconds=-1 schemaquench --ConfigFile:quench
 ```
 
 ```
-FAILED: Target:LockTimeoutSeconds is '0'; it must be a whole number from 1 to 86400.
-FAILED: Target:ContentionRetryAttempts is '101'; it must be a whole number from 1 to 100.
-FAILED: Target:CommandTimeoutSeconds is '-1'; it must be a whole number, 0 or more.
+ERROR: Target:LockTimeoutSeconds is '0'; it must be a whole number from 1 to 86400.
+ERROR: Target:ContentionRetryAttempts is '101'; it must be a whole number from 1 to 100.
+ERROR: Target:CommandTimeoutSeconds is '-1'; it must be a whole number, 0 or more.
 ```
 
 The `SmithySettings_` prefix sets any setting from the environment, which is how a pipeline would set these per
@@ -303,7 +305,7 @@ for e in sqlserver postgres; do SmithySettings_Target__ContentionRetryAttempts=1
 Exit code `2`, after about ten seconds:
 
 ```
-gave up waiting for a lock after 10 s (Target:LockTimeoutSeconds) in step KindleForge, after 1 attempt.
+ERROR: gave up waiting for a lock after 10 s (Target:LockTimeoutSeconds) in step KindleForge, after 1 attempt.
 ```
 
 Set `LockTimeoutSeconds` and the drift check uses it instead. On MySQL and MariaDB a drift check doesn't kindle into

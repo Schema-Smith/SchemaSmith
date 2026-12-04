@@ -65,7 +65,7 @@ The summary agrees, on every engine: `details` lists both as `wouldDrop`, and th
 and `constraints=1`. From 2026.12.0 the column drop also gets a warning of its own, because it takes data with it:
 
 ```text
-Destructive change: column dbo.Customer.LoyaltyTier dropped (about 2 rows). Name it in AcceptDestructive to record it as intended.
+WARNING: Destructive change: column dbo.Customer.LoyaltyTier dropped (about 2 rows). Name it in AcceptDestructive to record it as intended.
 ```
 
 The summary's `destructive` section lists it with `estimatedRows`, the catalog's estimate. PostgreSQL has none until
@@ -318,6 +318,8 @@ schemaquench --ConfigFile:quench.settings.prod.json --WhatIf --LogPath:"$PWD/log
 ```text
 Destructive change would be refused (DestructiveChangePolicy is fail): column dbo.Product.UnitPrice changed DECIMAL(10,2) -> DECIMAL(10, 0), which changes its values without an error (about 1 row).
 ```
+
+That's SQL Server. The other engines name the column and type in their own form (`shop_brownfield_prod.Product.UnitPrice changed decimal(10,2) -> decimal(10,0)` on MySQL and MariaDB).
 
 A preview under `fail` lists every change the deploy would refuse and exits 2, so the pull request goes red before
 anyone merges it. Put the price back:

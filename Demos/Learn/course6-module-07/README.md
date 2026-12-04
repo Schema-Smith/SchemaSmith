@@ -431,7 +431,7 @@ for e in sqlserver postgres mysql mariadb; do ./hold-lock.sh $e 30; (cd $e && sc
 Each deploy stops after about seven seconds, names the setting it hit, and says what to do:
 
 ```
-[localhost,11433].[online_m7] gave up waiting for a lock after 3 s (Target:LockTimeoutSeconds) in step IndexesAndConstraints, after 1 attempt. Another session holds a lock on the object being changed; re-run with --ResumeQuench when it is free.
+ERROR: [localhost,11433].[online_m7] gave up waiting for a lock after 3 s (Target:LockTimeoutSeconds) in step IndexesAndConstraints, after 1 attempt. Another session holds a lock on the object being changed; re-run with --ResumeQuench when it is free.
 ```
 
 The engine's own error follows it (`Msg 1222` on SQL Server, `55P03` on PostgreSQL, `Lock wait timeout exceeded` on

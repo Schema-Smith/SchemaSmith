@@ -231,7 +231,7 @@ SmithySettings_ScriptTokens__TargetDb=ordersservice_prod \
 ```
 
 ```
-FAILED: Not recognized: --WhatIff. Nothing was run. Check the spelling (--help lists the switches); a switch value attaches with ':' or '=', never a space - e.g. --LogPath:./logs
+ERROR: Not recognized: --WhatIff. Nothing was run. Check the spelling (--help lists the switches); a switch value attaches with ':' or '=', never a space - e.g. --LogPath:./logs
 ```
 
 **Drift.** Drop the index on prod by hand, the way a hotfix at 2 a.m. would:

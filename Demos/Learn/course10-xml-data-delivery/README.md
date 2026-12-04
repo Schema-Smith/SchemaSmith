@@ -204,7 +204,7 @@ than 2017 extracts XML, because the JSON extraction needs `FOR JSON` and `STRING
 Ask for `Json` against such a source and the run is refused with exit `2`:
 
 ```
-FAILED: DeliveryEncoding is Json, but the source is SQL Server <version>, and the Json extraction needs SQL Server 2017 or later. Set DeliveryEncoding to Xml, or leave it unset to choose automatically.
+ERROR: DeliveryEncoding is Json, but the source is SQL Server <version>, and the Json extraction needs SQL Server 2017 or later. Set DeliveryEncoding to Xml, or leave it unset to choose automatically.
 ```
 
 The sandbox can't show those two — every tier in it is one SQL Server 2022 instance. It does show
@@ -341,7 +341,7 @@ datatongs --ConfigFile:tongs.settings.scripts.json --DeliveryEncoding:Xml
 ```
 
 ```
-FAILED: DeliveryEncoding is Xml, but MySQL and MariaDB merge scripts read their content file with JSON_TABLE, so tokenized scripts cannot deploy an Xml file. Use DeliveryEncoding Json, or set ShouldCast:TokenizeScripts to false to embed the data in each script.
+ERROR: DeliveryEncoding is Xml, but MySQL and MariaDB merge scripts read their content file with JSON_TABLE, so tokenized scripts cannot deploy an Xml file. Use DeliveryEncoding Json, or set ShouldCast:TokenizeScripts to false to embed the data in each script.
 ```
 
 Exit code `2`, before anything is extracted: no content file, no scripts, nothing half-written to clean

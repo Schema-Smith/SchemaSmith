@@ -166,7 +166,7 @@ schemaquench --ConfigFile:quench.settings.oops.json --LogPath:"$PWD/logs"
 Exit `0`, and the log says so plainly:
 
 ```
-LogHygiene:ScrubTokens is a single value, not a list, and is ignored. Write it as [ "DeployKey" ].
+WARNING: LogHygiene:ScrubTokens is a single value, not a list, and is ignored. Write it as [ "DeployKey" ].
 ```
 
 Ignored means ignored: the token block is back to `DeployKey: dk-7f3a91c2`. A misspelled key gets the same
@@ -222,8 +222,8 @@ schemaquench --ConfigFile:quench.settings.broken.json --LogPath:"$PWD/logs"
 Exit `2`. You know this shape from Module 1 — the error, and under it the offer:
 
 ```
-Rerun with --WriteDebugSql to write the resolved SQL of this step to ./artifacts.
-Unable to quench '.\broken\Templates\Main\After Scripts\02_rotate_report_key.sql': <the engine's "no such table" error>
+ERROR: Rerun with --WriteDebugSql to write the resolved SQL of this step to ./artifacts.
+ERROR: Unable to quench '.\broken\Templates\Main\After Scripts\02_rotate_report_key.sql': <the engine's "no such table" error>
 ```
 
 Nothing was written to `artifacts/`, and the logs don't hold the reporting key either:
@@ -241,7 +241,7 @@ schemaquench --ConfigFile:quench.settings.broken.json --LogPath:"$PWD/logs" --Wr
 ```
 
 ```
-Resolved SQL written to: ./artifacts\SchemaQuench - Failed 02_rotate_report_key <server>.diag_hygiene.sql
+ERROR: Resolved SQL written to: ./artifacts\SchemaQuench - Failed 02_rotate_report_key <server>.diag_hygiene.sql
 ```
 
 (`<server>` is `localhost,11433` on SQL Server and `localhost` elsewhere; paths print with your system's

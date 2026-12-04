@@ -145,7 +145,7 @@ schemaquench --ConfigFile:quench.settings.empty.json
 ```
 
 ```
-No database targets discovered for template 'Main' (RequireAtLeastOneTarget: true)
+ERROR: No database targets discovered for template 'Main' (RequireAtLeastOneTarget: true)
 ```
 
 Exit code `2`. `RequireAtLeastOneTarget` is what turns "the registry happens to be empty" into a build-stopping
@@ -169,8 +169,8 @@ schemaquench --ConfigFile:quench.settings.json --PreviewTargets
 ```
 Pre-flight diagnostics for Shop (--PreviewTargets)
 Locate Databases To Quench (localhost)
-[localhost] Database enumeration FAILED for template 'Main': 42P01: relation "public.tenants" does not exist
-  ERROR: matched 0 targets for required template 'Main' - no databases or schemas were discovered
+ERROR: [localhost] Database enumeration FAILED for template 'Main': 42P01: relation "public.tenants" does not exist
+  ERROR: matched 0 targets for required template 'Main' — no databases or schemas were discovered
 ```
 
 Restore `IdentificationDatabase: "{{ControlDb}}"` and the same preview resolves the roster again from
