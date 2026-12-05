@@ -2681,7 +2681,11 @@ public class ProductQuench
                     _errorLog.Error($"{serverMsg}[{initDb}] Lost connection quenching '{sqlScript.LogPath}'", sqlScript.Error);
                 }
                 else
-                    _progressLog.Error($"{serverMsg}[{initDb}] Unable to quench '{sqlScript.LogPath}':\r\n{sqlScript.Error}");
+                {
+                    // The message for the reader; the type and stack trace for the error log.
+                    _progressLog.Error($"{serverMsg}[{initDb}] Unable to quench '{sqlScript.LogPath}': {scriptError}");
+                    _errorLog.Error($"{serverMsg}[{initDb}] Unable to quench '{sqlScript.LogPath}'", sqlScript.Error);
+                }
 
                 string artifactPath = null;
                 try
