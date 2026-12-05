@@ -157,6 +157,64 @@ public abstract class OrphanAbsenceProbeSharedTests
         }
     }
 
+    // An account that cannot see every routine: a routine missing from what it is shown may still be there, so its file is
+    // not taken for an orphan, and the reason says why. PostgreSQL's catalog shows every object to every role.
+    [Test]
+    public void ARoutineMissingForAnAccountThatCannotSeeEveryRoutine_IsNotShownGone_AndSaysWhy()
+    {
+        if (Platform == Platform.PostgreSQL) Assert.Ignore("pg_catalog lists every object to every role.");
+        const string user = "ss_probe_narrow", password = "Probe-Narrow-2026x";
+        var server = _serverConnection;
+        var sqlServer = Platform == Platform.SqlServer;
+        try
+        {
+            if (sqlServer)
+            {
+                Run(server, $"IF SUSER_ID('{user}') IS NOT NULL DROP LOGIN [{user}]; CREATE LOGIN [{user}] WITH PASSWORD = '{password}', CHECK_POLICY = OFF");
+                Run(Connection(_db), $"CREATE USER [{user}] FOR LOGIN [{user}]; ALTER ROLE db_datareader ADD MEMBER [{user}];");
+            }
+            else
+            {
+                Run(server, $"DROP USER IF EXISTS '{user}'@'%'");
+                Run(server, $"CREATE USER '{user}'@'%' IDENTIFIED BY '{password}'");
+                Run(server, $"GRANT SELECT ON {Q(_db)}.* TO '{user}'@'%'");
+            }
+
+            var config = ConfigHelper.GetAppSettingsAndUserSecrets("test", null);
+            var narrow = ConnectionString.Build(Platform, config[$"{ConfigPrefix}:Server"], _db, user, password, config[$"{ConfigPrefix}:Port"],
+                ConnectionString.ReadProperties(config, $"{ConfigPrefix}:ConnectionProperties"));
+            var stem = FileNameEncoder.Encode("p_gone_" + Guid.NewGuid().ToString("N")[..6]);
+            var file = Path.Join(_dir, (MySqlFamily ? stem : $"{FileNameEncoder.Encode(Schema)}.{stem}") + ".sql");
+            File.WriteAllText(file, "-- script");
+            using var probe = new OrphanAbsenceProbe(() =>
+            {
+                var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(narrow);
+                conn.Open();
+                return conn;
+            }, Platform, _db);
+
+            var proof = probe.Prove("Procedures", file);
+            Assert.Multiple(() =>
+            {
+                Assert.That(proof.Proven, Is.False, "a routine this account cannot be shown was taken for gone");
+                Assert.That(proof.ShownPresent, Is.False);
+                Assert.That(proof.Reason ?? "(no reason given)", sqlServer
+                    ? Does.Contain("lacks VIEW DEFINITION")
+                    : Does.Contain("holds no right over all the procedures in the database"));
+            });
+        }
+        finally
+        {
+            if (sqlServer)
+            {
+                Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
+                Run(Connection(_db), $"IF USER_ID('{user}') IS NOT NULL DROP USER [{user}]");
+                Run(server, $"IF SUSER_ID('{user}') IS NOT NULL DROP LOGIN [{user}]");
+            }
+            else Run(server, $"DROP USER IF EXISTS '{user}'@'%'");
+        }
+    }
+
     private void Run(string connectionString, string sql)
     {
         using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(connectionString);

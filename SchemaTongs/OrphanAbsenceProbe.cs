@@ -134,7 +134,7 @@ public sealed class OrphanAbsenceProbe(Func<IDbConnection> openConnection, Platf
         }
         return held > 0
             ? AbsenceProof.Gone
-            : AbsenceProof.NotShown($"this account holds no right on every {folderName.ToLowerInvariant()} in the database, so the server lists only the ones it has a right on");
+            : AbsenceProof.NotShown($"this account holds no right over all the {folderName.ToLowerInvariant()} in the database, so the server lists only the ones it has a right on");
     }
 
     // A table file declares its name; any other file is named by the extraction's encoding of schema.name (or name alone
