@@ -96,7 +96,8 @@ public class SchemaPackageValidatorTests
     public void Validate_ParseableLoadError_ForAFileACheckNamesInAnotherSpelling_IsReportedOnce()
     {
         var sep = Path.DirectorySeparatorChar;
-        var asTheCheckSaysIt = $"./pkg{sep}Tables{sep}Named.json";
+        // Spellings that differ on every OS: with "/" as the separator, "./pkg/…" and ".{sep}pkg/…" were one string on Linux.
+        var asTheCheckSaysIt = $"pkg{sep}Tables{sep}Named.json";
         var asTheLoaderSaysIt = $".{sep}pkg{sep}Tables{sep}Named.json";
         var pkg = ValidationTestPackages.Minimal(Platform.SqlServer) with
         {
