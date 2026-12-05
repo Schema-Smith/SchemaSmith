@@ -225,8 +225,8 @@ BEGIN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
     END IF;
 
-    -- BASE TABLE only. A view is not something this procedure knows how to replace, and a MariaDB
-    -- SYSTEM VERSIONED table is already refused above with the reason that actually explains it.
+    -- A table, not a view: a view is not something this procedure knows how to replace. A MariaDB SYSTEM VERSIONED
+    -- table counts as a table here, but is already refused above with the reason that actually explains it.
     CALL SchemaSmith_BaseTableExists(v_SchemaRaw, v_TableRaw, v_Count);
 
     IF v_Count = 0 THEN
