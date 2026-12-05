@@ -184,8 +184,7 @@ public partial class DatabaseQuench
             // Before anything is compared: a declared table this account cannot fully see would read as missing or empty.
             new("DeclaredTablesVisible", null, TablesUpdated, () =>
             {
-                var incomplete = TableVisibilityCheck.Incomplete(tableCmd, _product.Platform,
-                    _template.Tables.OfType<IDeliverableTable>().Select(t => (TableVisibilityCheck.Unquote(t.Schema), TableVisibilityCheck.Unquote(t.Name))));
+                var incomplete = TableVisibilityCheck.Incomplete(tableCmd, _product.Platform, TablesThisTargetTakes(tableCmd));
                 if (incomplete.Count > 0) throw new RunFailedException(TableVisibilityCheck.Refusal(_product.Platform, incomplete));
             }, StepPreview.SameCall),
 
@@ -360,7 +359,28 @@ public partial class DatabaseQuench
     // that updates tables calls the table helpers, which on another version's can fail partway after earlier steps committed,
     // or preview wrongly. A datafix (UpdateTables off) calls almost none of them, and its least-privilege account cannot read
     // the stamp, so it is left as it was.
-    internal bool VerifiesHelpersWithoutKindling => _suppressKindling && (IsDrift || _updateTables);
+    // The declared tables this target takes, as the table steps see them: a schema template's {{SchemaName}} is this
+    // iteration's schema, and a table whose ShouldApplyExpression is false here is left out. A gate that cannot be
+    // evaluated keeps its table in, as the deploy would try it.
+    private IEnumerable<(string Schema, string Name)> TablesThisTargetTakes(IDbCommand command) =>
+        _template.Tables.OfType<IDeliverableTable>()
+            .Where(t => t is not Table { ShouldApplyExpression: { Length: > 0 } gate } || GateAllows(command, gate))
+            .Select(t => (TableVisibilityCheck.Unquote((t.Schema ?? "").Replace("{{SchemaName}}", _schemaName ?? "")), TableVisibilityCheck.Unquote(t.Name)))
+            .ToList();
+
+    private bool GateAllows(IDbCommand command, string gate)
+    {
+        try
+        {
+            return FolderGate.ShouldApply(command, ResolveFolderGateExpression(gate));
+        }
+        catch (System.Data.Common.DbException)
+        {
+            return true;
+        }
+    }
+
+    internal bool VerifiesHelpersWithoutKindling =>_suppressKindling && (IsDrift || _updateTables);
 
     // Set when the helper check refused the target: nothing ran that writes audit rows, and the tables there are another
     // release's, so the end-of-unit drain is skipped and the refusal stays the target's error.

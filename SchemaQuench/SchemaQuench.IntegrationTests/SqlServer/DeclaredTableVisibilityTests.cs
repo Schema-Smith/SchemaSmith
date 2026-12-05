@@ -100,6 +100,9 @@ public class DeclaredTableVisibilityTests : ObjectScriptDeployFixture
                                                  && l.Contains("Grant this account VIEW DEFINITION on it")), Is.True,
                 "the refusal names the table and the grant; log: " + string.Join(" | ", result.Log.Where(l => l != null && l.Contains("ERROR"))));
             Assert.That(result.Log, Has.None.Contains("Adding new table [dbo].[tv_hidden]"), "nothing planned as a new table");
+            // A refusal logged while the deploy carried on would pass the two checks above.
+            Assert.That(result.Failure?.Error ?? "(the target did not stop)", Does.Contain("[dbo].[tv_hidden]"), "the target stops on the refusal");
+            Assert.That(Count("SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.tv_hidden')"), Is.EqualTo(1), "the table is left as it is");
         });
     }
 

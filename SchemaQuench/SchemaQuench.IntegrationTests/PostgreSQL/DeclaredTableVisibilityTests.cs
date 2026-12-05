@@ -34,6 +34,7 @@ public class DeclaredTableVisibilityTests : ObjectScriptDeployFixture
     {
         Npgsql.NpgsqlConnection.ClearAllPools();
         Exec("DROP TABLE IF EXISTS public.tv_hidden");
+        Exec("DROP SCHEMA IF EXISTS tv_tenant CASCADE");
         Exec($"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{Role}') THEN EXECUTE 'DROP OWNED BY {Role}'; EXECUTE 'DROP ROLE {Role}'; END IF; END $$");
         Exec("DELETE FROM \"SchemaSmith\".\"ProductOwnership\" WHERE \"ProductName\" = 'DeclaredTableVisibility'");
     }
@@ -60,6 +61,11 @@ public class DeclaredTableVisibilityTests : ObjectScriptDeployFixture
             """);
         Deploy();
         Exec("ALTER TABLE public.tv_hidden ALTER COLUMN note TYPE varchar(50)");
+        CreateRole(grantOnTable);
+    }
+
+    private void CreateRole(string grantOnTable)
+    {
         Exec($"""
             CREATE ROLE {Role} LOGIN PASSWORD '{_password}';
             GRANT CONNECT, TEMPORARY ON DATABASE "{MainDb}" TO {Role};
@@ -93,6 +99,53 @@ public class DeclaredTableVisibilityTests : ObjectScriptDeployFixture
             Assert.That(result.Log, Has.None.Contains("CREATE TABLE \"public\".\"tv_hidden\""), "nothing planned as a new table");
             Assert.That(Count("SELECT character_maximum_length FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'tv_hidden' AND column_name = 'note'"),
                 Is.EqualTo(50), "the table is left as it is");
+        });
+    }
+
+    // The check read the template's own declarations: on a schema template their schema is still the literal
+    // {{SchemaName}}, so it looked up a schema of that name, found nothing, and let a hidden tenant table through.
+    [Test]
+    public void OnASchemaTemplate_AHiddenTableInTheTenantSchema_StopsTheTarget()
+    {
+        Exec("CREATE SCHEMA tv_tenant");
+        WritePackageWith(", \"SchemaIdentificationScript\": \"SELECT 'tv_tenant'\"", "");
+        WriteFile("Tables", "tv_hidden.json", """
+            { "Name": "tv_hidden",
+              "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false }, { "Name": "note", "DataType": "varchar(20)", "Nullable": true } ] }
+            """);
+        Deploy(schemaName: "tv_tenant");
+        Exec("ALTER TABLE tv_tenant.tv_hidden ALTER COLUMN note TYPE varchar(50)");
+        CreateRole("GRANT USAGE ON SCHEMA tv_tenant TO ss_table_visibility;");
+
+        var result = Deploy(whatIf: true, login: (Role, _password), expectSuccess: false, schemaName: "tv_tenant");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Log.Any(l => l != null && l.Contains("Table tv_tenant.tv_hidden exists on the target, but this account holds no privilege on it")), Is.True,
+                "the refusal names the tenant's table; log: " + Errors(result));
+            Assert.That(Count("SELECT character_maximum_length FROM information_schema.columns WHERE table_schema = 'tv_tenant' AND table_name = 'tv_hidden' AND column_name = 'note'"),
+                Is.EqualTo(50), "the table is left as it is");
+        });
+    }
+
+    // A table whose ShouldApplyExpression is false on this target is not deployed here; one the account cannot see must
+    // not stop a deploy that would never touch it.
+    [Test]
+    public void AHiddenTableGatedOffOnThisTarget_DoesNotStopTheTarget()
+    {
+        Arrange("");
+        WriteFile("Tables", "public.tv_hidden.json", """
+            { "Schema": "public", "Name": "tv_hidden", "ShouldApplyExpression": "SELECT 1 = 0",
+              "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false }, { "Name": "note", "DataType": "varchar(20)", "Nullable": true } ],
+              "Indexes": [ { "Name": "pk_tv_hidden", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ] }
+            """);
+
+        var result = Deploy(whatIf: true, login: (Role, _password), expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Log, Has.None.Contains("Table public.tv_hidden exists on the target"), "a table this target does not take was checked");
+            Assert.That(result.Failure?.Error, Is.Null, "the preview did not finish: " + Errors(result));
         });
     }
 
