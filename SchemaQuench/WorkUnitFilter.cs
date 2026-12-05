@@ -113,7 +113,7 @@ internal sealed class WorkUnitFilter
         if (missing.Count == 0) return;
         details.Add(
             $"{dimensionName} value(s) not discovered: [{string.Join(",", missing)}]. " +
-            $"Available: [{string.Join(",", discovered)}].");
+            $"Available: [{string.Join(",", discovered.Order(StringComparer.Ordinal))}].");
     }
 
     private void WarnIfSchemaFilterUnusable(IReadOnlyList<WorkUnit> discovered, Action<string> warn)

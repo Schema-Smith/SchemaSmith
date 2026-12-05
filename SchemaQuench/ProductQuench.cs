@@ -1697,9 +1697,7 @@ public class ProductQuench
             .ToList();
         if (missing.Count > 0)
         {
-            var message =
-                $"Target.Templates value(s) not present in the loaded template list: " +
-                $"[{string.Join(",", missing)}]. Available: [{string.Join(",", loadedNames)}].";
+            var message = UnknownTargetTemplates(missing, loadedNames);
             _progressLog.Error(message);
             _errorLog.Error(message);
             _anyFailure = true;
@@ -1713,6 +1711,11 @@ public class ProductQuench
         _progressLog.Info($"[Target] Resolved {inScope.Count} of {templates.Count} loaded template(s) in scope.");
         return true;
     }
+
+    // Sorted so the listing reads the same whatever order the templates were loaded in.
+    internal static string UnknownTargetTemplates(IEnumerable<string> missing, IEnumerable<string> loadedNames) =>
+        $"Target.Templates value(s) not present in the loaded template list: " +
+        $"[{string.Join(",", missing)}]. Available: [{string.Join(",", loadedNames.Order(StringComparer.Ordinal))}].";
 
     /// <summary>
     /// Limits a preview to the tables <c>Target:Tables</c> names. An entry that names no table stops the run before any

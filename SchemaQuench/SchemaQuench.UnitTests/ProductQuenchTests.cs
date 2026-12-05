@@ -36,6 +36,13 @@ public class ProductQuenchTests
             Is.EqualTo("Unable to connect to PostgreSQL at localhost [Database: Shop_Tenant1] with user deployer: The operation has timed out"));
     }
 
+    [Test]
+    public void AnUnknownTargetTemplate_ListsTheLoadedTemplatesInOrdinalOrder_WhateverTheLoadOrder()
+    {
+        Assert.That(ProductQuench.UnknownTargetTemplates(["Nope"], ["Zeta", "alpha", "Beta"]),
+            Is.EqualTo("Target.Templates value(s) not present in the loaded template list: [Nope]. Available: [Beta,Zeta,alpha]."));
+    }
+
     #region Platform Dispatch - Init Database
 
     [Test]
