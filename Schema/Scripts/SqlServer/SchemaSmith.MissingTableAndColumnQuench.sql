@@ -170,6 +170,34 @@ BEGIN TRY
     RAISERROR('Table %s declares FileStreamFileGroup %s, which is not a FILESTREAM filegroup on this database. SchemaSmith does not create filegroups -- create it with CONTAINS FILESTREAM on the target first, or correct the declared name.', 16, 1, @v_FsTable, @v_FsName)
   END
 
+  -- OBJECT_ID returns NULL for a table hidden from this account (a DENY of VIEW DEFINITION, or no right on it) as well as
+  -- for one that does not exist. A hidden OldName would be planned as a new, empty table under the new name with the data
+  -- left in the old one, so a plain read tells the two apart (208 only when it does not exist) and a hidden one is refused.
+  DECLARE @v_OldTable NVARCHAR(600), @v_NewTable NVARCHAR(600), @v_Probe NVARCHAR(MAX)
+  DECLARE old_names CURSOR LOCAL FAST_FORWARD FOR
+    SELECT t.[Schema] + '.' + t.[OldName], t.[Schema] + '.' + t.[Name]
+      FROM #Tables t WITH (NOLOCK)
+      WHERE ISNULL(SchemaSmith.fn_StripBracketWrapping(t.[OldName]), '') <> ''
+        AND OBJECT_ID(t.[Schema] + '.' + t.[OldName]) IS NULL
+        AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL
+  OPEN old_names
+  FETCH NEXT FROM old_names INTO @v_OldTable, @v_NewTable
+  WHILE @@FETCH_STATUS = 0
+  BEGIN
+    BEGIN TRY
+      SET @v_Probe = N'SELECT TOP (0) 1 FROM ' + @v_OldTable
+      EXEC (@v_Probe)
+    END TRY
+    BEGIN CATCH
+      IF ERROR_NUMBER() = 208 SET @v_OldTable = NULL
+    END CATCH
+    IF @v_OldTable IS NOT NULL
+      RAISERROR('Table %s declares OldName %s, which exists but is hidden from this account, so it cannot be renamed. Grant VIEW DEFINITION on %s to this account (and remove any DENY of VIEW DEFINITION or CONTROL), or deploy as an account that can see it.', 16, 1, @v_NewTable, @v_OldTable, @v_OldTable)
+    FETCH NEXT FROM old_names INTO @v_OldTable, @v_NewTable
+  END
+  CLOSE old_names
+  DEALLOCATE old_names
+
   RAISERROR('Handle Table Renames', 10, 100) WITH NOWAIT
   -- #781: the renames this step makes, recorded once it has made them (or, under WhatIf, would make them).
   IF OBJECT_ID('tempdb..#RenamedTables') IS NOT NULL DROP TABLE #RenamedTables
