@@ -68,12 +68,12 @@ BEGIN
     -- here too: NULLIF(TRIM(...), '') normalizes a blank OldName to "no rename", not a bogus empty name.
     v_old_name := NULLIF(TRIM(v_def->>'OldName'), '');
     IF v_old_name IS NOT NULL THEN
-        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = v_schema AND table_name = v_old_name)
-           AND EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = v_schema AND table_name = v_name) THEN
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_old_name AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'))
+           AND EXISTS (SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pc.relkind IN ('r', 'p', 'v', 'm', 'f')) THEN
             RAISE EXCEPTION 'BootstrapTableQuench: both "%"."%" (OldName) and "%"."%" already exist; resolve manually before bootstrap can rename.',
                 v_schema, v_old_name, v_schema, v_name;
-        ELSIF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = v_schema AND table_name = v_old_name)
-          AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = v_schema AND table_name = v_name) THEN
+        ELSIF EXISTS (SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_old_name AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'))
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pc.relkind IN ('r', 'p', 'v', 'm', 'f')) THEN
             EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_old_name || '" RENAME TO "' || v_name || '"';
         END IF;
     END IF;
@@ -118,12 +118,12 @@ BEGIN
         v_col_name := v_col->>'Name';
         v_col_old_name := NULLIF(TRIM(v_col->>'OldName'), '');
         IF v_col_old_name IS NOT NULL THEN
-            IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = v_schema AND table_name = v_name AND column_name = v_col_old_name)
-               AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = v_schema AND table_name = v_name AND column_name = v_col_name) THEN
+            IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pa.attname = v_col_old_name AND pa.attnum > 0 AND NOT pa.attisdropped)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pa.attname = v_col_name AND pa.attnum > 0 AND NOT pa.attisdropped) THEN
                 RAISE EXCEPTION 'BootstrapTableQuench: both "%"."%"."%" (OldName) and "%" already exist; resolve manually before bootstrap can rename.',
                     v_schema, v_name, v_col_old_name, v_col_name;
-            ELSIF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = v_schema AND table_name = v_name AND column_name = v_col_old_name)
-              AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = v_schema AND table_name = v_name AND column_name = v_col_name) THEN
+            ELSIF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pa.attname = v_col_old_name AND pa.attnum > 0 AND NOT pa.attisdropped)
+              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pa.attname = v_col_name AND pa.attnum > 0 AND NOT pa.attisdropped) THEN
                 EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_name || '" RENAME COLUMN "' || v_col_old_name || '" TO "' || v_col_name || '"';
             END IF;
         END IF;
@@ -143,9 +143,7 @@ BEGIN
              ', ' ORDER BY ord)
       INTO v_sql
       FROM jsonb_array_elements(v_def->'Columns') WITH ORDINALITY AS t(col, ord)
-      WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c
-                          WHERE c.table_schema = v_schema AND c.table_name = v_name
-                            AND c.column_name = (col->>'Name'));
+      WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pa.attname = (col->>'Name') AND pa.attnum > 0 AND NOT pa.attisdropped);
     IF v_sql IS NOT NULL THEN
         EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_name || '" ' || v_sql;
     END IF;

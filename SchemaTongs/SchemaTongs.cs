@@ -3093,9 +3093,24 @@ SELECT t.schemaname, t.tablename, c.relkind, c.relispartition,
         TableFileResolver.RefuseCaseOnlyNames(tables.Where(t => !t.Item4 && t.Item5 == null && !NotListedToCast(t.Item2, t.Item1))
             .Select(t => (t.Item1, t.Item2)), _isSchemaTemplate);
 
+        // information_schema, which the table JSON reads, shows a role only the columns it holds a privilege on: a table it
+        // cannot fully see would be written with columns missing, or fail. Its file is kept and the run says so instead.
+        var notFullyReadable = new HashSet<string>(TableVisibilityCheck.Incomplete(command, _platform,
+            tables.Where(t => t.Item5 == null && !t.Item4 && !NotListedToCast(t.Item2, t.Item1)).Select(t => (t.Item1, t.Item2))), StringComparer.Ordinal);
+
         foreach (var (schema, table, relKind, isPartitionChild, refusal) in tables)
         {
             if (NotListedToCast(table, schema)) continue;
+            AttemptingObject(castPath, schema, table);
+
+            if (notFullyReadable.Contains($"{schema}.{table}"))
+            {
+                _progressLog.Warn($"    {schema}.{table} was not extracted: this account holds no privilege on it, or one on only some of its columns, "
+                                  + "so it cannot be read in full. Any file it has in the package is kept as it was, and the package is not up to date for it. "
+                                  + "Grant this account SELECT on the whole table (and USAGE on its schema).");
+                _stats.SkippedObjects++;
+                continue;
+            }
 
             // A warning and a skip, not an error: the rest of the database extracts, and the run exits 1 as for any skip.
             if (refusal != null)

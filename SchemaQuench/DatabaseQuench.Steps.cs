@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using Schema.DataAccess;
 using System.Globalization;
 using System;
 using System.Collections.Generic;
@@ -180,6 +181,14 @@ public partial class DatabaseQuench
             // Not checkpointed: it parses the table JSON into the session's temp tables (#Tables, temp_tables,
             // _SchemaSmith_Tables) that the next table steps read, and those do not survive into a resumed run's session.
             // The procedure adds only what is missing, so running it again on resume is safe and cheap.
+            // Before anything is compared: a declared table this account cannot fully see would read as missing or empty.
+            new("DeclaredTablesVisible", null, TablesUpdated, () =>
+            {
+                var incomplete = TableVisibilityCheck.Incomplete(tableCmd, _product.Platform,
+                    _template.Tables.OfType<IDeliverableTable>().Select(t => (TableVisibilityCheck.Unquote(t.Schema), TableVisibilityCheck.Unquote(t.Name))));
+                if (incomplete.Count > 0) throw new RunFailedException(TableVisibilityCheck.Refusal(_product.Platform, incomplete));
+            }, StepPreview.SameCall),
+
             new("MissingTablesAndColumns", null, TablesUpdated, () =>
             {
                 // Said before the change, so a column whose existing NULLs refuse it fails with its reason in view.
