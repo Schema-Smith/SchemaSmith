@@ -5,10 +5,12 @@ using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
 using System.IO;
+using System.Linq;
 using Microsoft.Data.SqlClient;
 using MySqlConnector;
 using Newtonsoft.Json.Linq;
 using Npgsql;
+using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
@@ -110,19 +112,26 @@ public sealed class OrphanAbsenceProbe(Func<IDbConnection> openConnection, Platf
     // database (or server) covers every one, so with it the catalog is complete.
     private AbsenceProof MySqlCatalogComplete(string folderName)
     {
-        var privileges = folderName switch
+        string[] rights = folderName switch
         {
-            "Procedures" or "Functions" => "'CREATE ROUTINE', 'ALTER ROUTINE', 'EXECUTE'",
-            "Triggers" => "'TRIGGER'",
-            "Events" => "'EVENT'",
-            _ => "'SELECT'",
+            "Procedures" or "Functions" => ["CREATE ROUTINE", "ALTER ROUTINE", "EXECUTE"],
+            "Triggers" => ["TRIGGER"],
+            "Events" => ["EVENT"],
+            _ => ["SELECT"],
         };
+        var privileges = string.Join(", ", rights.Select(r => $"'{r}'"));
         var held = Scalar($@"SELECT COUNT(*) FROM (
             SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')
             UNION ALL
             SELECT PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')
                    AND TABLE_SCHEMA = '{database.Replace("'", "''")}') p
           WHERE PRIVILEGE_TYPE IN ({privileges})");
+        // A right held through a role, or on a database pattern, shows only in SHOW GRANTS.
+        if (held == 0)
+        {
+            using var command = _connection.CreateCommand();
+            if (MySqlGrants.Holds(MySqlGrants.Read(command), database, rights)) held = 1;
+        }
         return held > 0
             ? AbsenceProof.Gone
             : AbsenceProof.NotShown($"this account holds no right on every {folderName.ToLowerInvariant()} in the database, so the server lists only the ones it has a right on");

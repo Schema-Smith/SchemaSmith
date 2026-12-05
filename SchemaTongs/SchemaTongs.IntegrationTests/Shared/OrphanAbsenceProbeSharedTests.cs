@@ -116,6 +116,47 @@ public abstract class OrphanAbsenceProbeSharedTests
     public void AViewThatIsNot_IsShownGone_FromItsEncodedFileName() =>
         Assert.That(Prove("Views", ScriptFile(GoneView)), Is.EqualTo(AbsenceProof.Gone));
 
+    // An account whose rights on the database come only through a default role sees every routine, but information_schema
+    // shows those rights nowhere: it read as unable to see them, and a routine removed from the database had its file kept
+    // on every run, where 2.8.0 removed it. SHOW GRANTS states them.
+    [Test]
+    public void ARoutineGoneForAnAccountWhoseRightsComeThroughARole_IsShownGone()
+    {
+        if (!MySqlFamily) Assert.Ignore("Routine visibility through a role is a MySQL and MariaDB question; this engine's catalog is checked by its own rule.");
+        const string role = "ss_probe_role", user = "ss_probe_roley", password = "Probe-Role-2026x";
+        var server = _serverConnection;
+        try
+        {
+            Run(server, $"DROP USER IF EXISTS '{user}'@'%'");
+            try { Run(server, $"DROP ROLE IF EXISTS {role}"); Run(server, $"CREATE ROLE {role}"); }
+            catch (System.Data.Common.DbException) { Assert.Ignore("This server has no roles (MySQL 5.7)."); }
+            Run(server, $"GRANT ALL ON {Q(_db)}.* TO {role}");
+            Run(server, $"CREATE USER '{user}'@'%' IDENTIFIED BY '{password}'");
+            Run(server, $"GRANT {role} TO '{user}'@'%'");
+            Run(server, Platform == Platform.MariaDb ? $"SET DEFAULT ROLE {role} FOR '{user}'@'%'" : $"SET DEFAULT ROLE ALL TO '{user}'@'%'");
+
+            var config = ConfigHelper.GetAppSettingsAndUserSecrets("test", null);
+            var asTheRole = ConnectionString.Build(Platform, config[$"{ConfigPrefix}:Server"], _db, user, password, config[$"{ConfigPrefix}:Port"],
+                ConnectionString.ReadProperties(config, $"{ConfigPrefix}:ConnectionProperties"));
+            var file = Path.Join(_dir, FileNameEncoder.Encode("p_gone_" + Guid.NewGuid().ToString("N")[..6]) + ".sql");
+            File.WriteAllText(file, "-- script");
+            using var probe = new OrphanAbsenceProbe(() =>
+            {
+                var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(asTheRole);
+                conn.Open();
+                return conn;
+            }, Platform, _db);
+
+            Assert.That(probe.Prove("Procedures", file), Is.EqualTo(AbsenceProof.Gone),
+                "the account sees every routine through its role, yet a routine missing from the catalog was not taken as gone");
+        }
+        finally
+        {
+            Run(server, $"DROP USER IF EXISTS '{user}'@'%'");
+            try { Run(server, $"DROP ROLE IF EXISTS {role}"); } catch (System.Data.Common.DbException) { /* no roles here */ }
+        }
+    }
+
     private void Run(string connectionString, string sql)
     {
         using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(connectionString);

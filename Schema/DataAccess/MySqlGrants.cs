@@ -1,0 +1,79 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Data.Common;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Schema.DataAccess;
+
+/// <summary>
+/// What an account holds on a whole database or on the server, as SHOW GRANTS states it. information_schema shows a right
+/// held through a role nowhere (measured: MySQL 8.0, 8.4; MariaDB 10.6, 11.4), while a plain SHOW GRANTS states it: MySQL
+/// folds the active roles' rights into the account's own lines, and MariaDB lists the current role's lines after them. Only
+/// lines on ON *.* or ON `db`.* are read; a line on a table or a column, a role or proxy grant, or anything else is passed
+/// over, so what cannot be read proves nothing and the caller keeps its conservative answer.
+/// </summary>
+public static partial class MySqlGrants
+{
+    [GeneratedRegex(@"^GRANT (?<privileges>.+?) ON (?<target>\*\.\*|`(?:[^`]|``)+`\.\*) TO ", RegexOptions.CultureInvariant)]
+    private static partial Regex DatabaseOrServerGrant();
+
+    /// <summary>The account's SHOW GRANTS lines, or none when it cannot run it.</summary>
+    public static IReadOnlyList<string> Read(IDbCommand command)
+    {
+        var lines = new List<string>();
+        command.CommandText = "SHOW GRANTS";
+        try
+        {
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                if (!reader.IsDBNull(0)) lines.Add(reader.GetString(0));
+        }
+        catch (DbException) { /* proves nothing */ }
+        return lines;
+    }
+
+    /// <summary>
+    /// True when a line grants one of <paramref name="privileges"/> (or ALL PRIVILEGES) on the server, or on a database
+    /// pattern that covers <paramref name="database"/>; with <paramref name="database"/> null, only on the server or on the
+    /// pattern `%`, which covers every database.
+    /// </summary>
+    public static bool Holds(IEnumerable<string> lines, string database, IReadOnlyCollection<string> privileges)
+    {
+        foreach (var line in lines)
+        {
+            var match = DatabaseOrServerGrant().Match(line);
+            if (!match.Success) continue;
+            var target = match.Groups["target"].Value;
+            if (target != "*.*")
+            {
+                var pattern = target[1..^3].Replace("``", "`", StringComparison.Ordinal);
+                if (database == null ? pattern != "%" : !Covers(pattern, database)) continue;
+            }
+            var held = match.Groups["privileges"].Value.Split(',').Select(p => p.Trim());
+            if (held.Any(p => p.Equals("ALL PRIVILEGES", StringComparison.OrdinalIgnoreCase) || privileges.Contains(p, StringComparer.OrdinalIgnoreCase)))
+                return true;
+        }
+        return false;
+    }
+
+    // A database name in a grant is a LIKE pattern: '%' any run, '_' any one character, '\' takes the next literally.
+    internal static bool Covers(string pattern, string database)
+    {
+        var regex = new StringBuilder("^");
+        for (var i = 0; i < pattern.Length; i++)
+        {
+            var c = pattern[i];
+            if (c == '\\' && i + 1 < pattern.Length) regex.Append(Regex.Escape(pattern[++i].ToString()));
+            else if (c == '%') regex.Append(".*");
+            else if (c == '_') regex.Append('.');
+            else regex.Append(Regex.Escape(c.ToString()));
+        }
+        regex.Append('$');
+        return Regex.IsMatch(database, regex.ToString(), RegexOptions.CultureInvariant | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+    }
+}
