@@ -1718,10 +1718,12 @@ Table <table> uses a MergeType that deletes, and this account cannot see every t
 | Engine | `<grant>` -- what lets the check see every table |
 |---|---|
 | SQL Server | `GRANT VIEW DEFINITION to this account in the database and remove any DENY of VIEW DEFINITION or CONTROL`. A member of `sysadmin` or `db_owner` passes as it is. |
-| MySQL, MariaDB | `` GRANT REFERENCES ON *.* to this account (or ON `%`.* where the service does not allow a server-level grant) ``. A foreign key into the table can sit in any database on the server. Any table right held on `*.*` or on `` `%`.* `` counts; `REFERENCES` is the least of them and reads no data. A grant on this database alone does not count. |
+| MySQL, MariaDB | `` GRANT REFERENCES ON *.* to this account (or ON `%`.* where the service does not allow a server-level grant), or GRANT PROCESS ON *.* ``. With `PROCESS` the check reads InnoDB's own catalog of foreign keys, which lists every one on the server whatever the account's table rights; that is the grant for an account limited to its own database. Any table right held on `*.*` or on `` `%`.* `` counts too, including one held through a role; a grant on this database alone does not. |
 | PostgreSQL | Nothing. Its check reads `pg_constraint`, which lists every foreign key to every role. |
 
 `Insert` and `Insert/Update` delete nothing, so they are never refused.
+
+Only a foreign key with `ON DELETE CASCADE` stops the delivery, wherever its table is. One with `SET NULL` does not: the delete goes ahead and the child's rows keep their place with the key set to `NULL`, in a table the account may not see. One with `RESTRICT` or `NO ACTION` makes the delete itself fail while any child row still refers to the row.
 
 ### Gated deliveries and variants
 
