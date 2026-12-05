@@ -823,6 +823,13 @@ BEGIN
         -- old->new later by ModifiedTableQuench (which has the product name). Names compare through their keys
         -- (see SchemaSmith_CatalogSnapshot).
         CALL SchemaSmith_MarkTableRenames(p_DatabaseName);
+        -- Ready means the new name is absent from a catalog read, which can miss a table another session is altering.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AbsentNames;
+        CREATE TEMPORARY TABLE _SchemaSmith_AbsentNames (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        INSERT INTO _SchemaSmith_AbsentNames (TABLE_NAME)
+        SELECT SchemaSmith_StripBacktickWrapping(t.TableName) FROM _SchemaSmith_Tables t WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
+        CALL SchemaSmith_ConfirmAbsent(p_DatabaseName);
 
         -- A rename is ready only where no table has the new name, so any ownership row under that name, whichever
         -- product wrote it, describes a table that is gone (one dropped by hand). Cleared before the rename, it can
@@ -1117,6 +1124,13 @@ BEGIN
         -- A table about to be created does not exist, so any ownership row under its name, whichever product wrote it,
         -- describes a table that is gone (one dropped by hand). Cleared before the create, it cannot claim an object a
         -- later hand change adds under the same name. After the restore hook, so a table it brought back keeps its rows.
+        -- "Does not exist" came from a catalog read, which can miss a table another session is altering; confirmed first.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AbsentNames;
+        CREATE TEMPORARY TABLE _SchemaSmith_AbsentNames (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        INSERT INTO _SchemaSmith_AbsentNames (TABLE_NAME)
+        SELECT SchemaSmith_StripBacktickWrapping(t.TableName) FROM _SchemaSmith_Tables t WHERE t.NewTable = 1;
+        CALL SchemaSmith_ConfirmAbsent(p_DatabaseName);
         DELETE po FROM SchemaSmith_ProductOwnership po
         INNER JOIN _SchemaSmith_Tables t
             ON t.NewTable = 1

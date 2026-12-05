@@ -40,11 +40,14 @@ BEGIN
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    -- Read after the key snapshot, through a listing that raises for a table another session's DDL holds: such a table
+    -- may have been skipped by the read above as well. MariaDB's system-versioned tables are base tables too.
+    CALL SchemaSmith_ListTablesOrRaise(p_DatabaseName);
     INSERT IGNORE INTO _SchemaSmith_LiveTables (TableKey, TableName)
-    SELECT SchemaSmith_IdentifierKey(t.TABLE_NAME), CONVERT(t.TABLE_NAME USING utf8mb4)
-      FROM INFORMATION_SCHEMA.TABLES t
-     WHERE t.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR t.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
-       AND t.TABLE_TYPE = 'BASE TABLE';
+    SELECT TableKey, CONVERT(TABLE_NAME USING utf8mb4)
+      FROM _SchemaSmith_SkipNames
+     WHERE TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED');
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipNames;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_PrimaryKeyStmts;
     CREATE TEMPORARY TABLE _SchemaSmith_PrimaryKeyStmts (

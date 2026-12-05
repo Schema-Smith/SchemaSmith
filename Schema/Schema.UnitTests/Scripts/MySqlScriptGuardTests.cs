@@ -191,10 +191,31 @@ public class MySqlScriptGuardTests
     /// lower_case_table_names=1 dictionary (Illegal mix of collations), warns that utf8mb3 is deprecated, and reads
     /// its dictionary without opening tables anyway. A comparison with another table's key column (a join) has no
     /// single value to look up and is not checked.
+    /// The one exception is a TABLES read that needs nothing from inside the table (only its schema and name): there a
+    /// name lookup makes MariaDB open the table, so a table under another session's DDL is skipped (warning 1684) and
+    /// reads as absent, while the keyed scan lists it from its name alone. Such a read keeps the schema lookup and must
+    /// not carry the name lookup.
     /// </summary>
     [Test]
     public void EveryKeyedCatalogLookup_GivesTheServerANameToLookUp()
     {
+        var tablesSource = new Regex(@"information_schema\.TABLES\b(?:\s+(?:AS\s+)?(?!WHERE\b|JOIN\b|ON\b|LEFT\b|INNER\b)(?<alias>\w+))?", RegexOptions.IgnoreCase);
+        const string dataColumns = "TABLE_TYPE|ENGINE|VERSION|ROW_FORMAT|TABLE_ROWS|AVG_ROW_LENGTH|DATA_LENGTH|MAX_DATA_LENGTH|INDEX_LENGTH|DATA_FREE|"
+                                   + "AUTO_INCREMENT|CREATE_TIME|UPDATE_TIME|CHECK_TIME|TABLE_COLLATION|CHECKSUM|CREATE_OPTIONS|TABLE_COMMENT|MAX_INDEX_LENGTH|TEMPORARY";
+        // A TABLES read answered from names alone: its source is information_schema.TABLES and no column from inside the table is named.
+        bool NamesOnlyTablesRead(string statement, string alias)
+        {
+            var sources = tablesSource.Matches(statement).Where(s => s.Groups["alias"].Success
+                ? s.Groups["alias"].Value.Equals(alias, StringComparison.OrdinalIgnoreCase)
+                : alias.Length == 0).ToList();
+            if (sources.Count == 0) return false;
+            var data = alias.Length == 0
+                ? $@"(?<![\w.]){dataColumns.Replace("|", @"(?!\w)|(?<![\w.])")}(?!\w)"
+                : $@"\b{Regex.Escape(alias)}\.(?:{dataColumns})\b";
+            return !Regex.IsMatch(statement, data, RegexOptions.IgnoreCase);
+        }
+        var namesOnlyReads = 0;
+        var namesOnlyOffenders = new List<string>();
         const string single = @"(?:\?|@?\w+|SchemaSmith_IdentifierKey\(\s*(?:\?|@?\w+)\s*\))";
         var keyed = new Regex(
             $@"SchemaSmith_IdentifierKey\(\s*(?:(?<alias>\w+)\.)?(?<column>TABLE_SCHEMA|TABLE_NAME)\s*\)\s*(?:(?<equals>=)\s*(?<value>{single})(?![\w.(])|IN\s*\(\s*(?<value>{single})(?:\s*,\s*(?<value>{single}))*\s*\))",
@@ -222,16 +243,29 @@ public class MySqlScriptGuardTests
                            + (m.Groups["equals"].Success ? $"= {values[0]})" : $"IN ({string.Join(", ", values)}))");
             if (name.Contains(".MySQL.", StringComparison.Ordinal)) expected = $"/*M! {expected} */";
             var follows = WithoutWhitespace(statement[(m.Index + m.Length)..]);
-            if (!follows.StartsWith(WithoutWhitespace(expected), StringComparison.OrdinalIgnoreCase))
+            var hasLookup = follows.StartsWith(WithoutWhitespace(expected), StringComparison.OrdinalIgnoreCase);
+            if (column.Equals("TABLE_NAME", StringComparison.OrdinalIgnoreCase) && NamesOnlyTablesRead(statement, m.Groups["alias"].Value))
+            {
+                namesOnlyReads++;
+                if (hasLookup)
+                    namesOnlyOffenders.Add($"{name.Replace("Schema.Scripts.", "")}: {Regex.Replace(m.Value, @"\s+", " ")}");
+                continue;
+            }
+            if (!hasLookup)
                 offenders.Add($"{name.Replace("Schema.Scripts.", "")}: {Regex.Replace(m.Value, @"\s+", " ")}\n    expected after it: {expected}");
         }
 
         Assert.That(schemaChecked, Is.GreaterThan(95), "too few keyed TABLE_SCHEMA comparisons found; the scan is broken");
         Assert.That(nameChecked, Is.GreaterThan(50), "too few keyed TABLE_NAME comparisons found; the scan is broken");
+        Assert.That(namesOnlyReads, Is.GreaterThanOrEqualTo(5), "too few names-only TABLES reads found; the scan for them is broken");
         Assert.That(offenders, Is.Empty,
             "A catalog read matches a name only through SchemaSmith_IdentifierKey(), so the server opens every table on it to answer. "
             + "Put the lookup on the same value right after it, inside /*M! ... */ in a script MySQL also runs:\n  "
             + string.Join("\n  ", offenders));
+        Assert.That(namesOnlyOffenders, Is.Empty,
+            "A TABLES read that needs only the table's schema and name carries a table-name lookup. On MariaDB that lookup opens "
+            + "the table, so a table under another session's DDL is skipped (1684) and reads as absent. Keep the schema lookup, "
+            + "drop the name lookup:\n  " + string.Join("\n  ", namesOnlyOffenders));
     }
 
     private static string WithoutWhitespace(string text) => Regex.Replace(text, @"\s+", "");

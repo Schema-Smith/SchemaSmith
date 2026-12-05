@@ -2628,7 +2628,7 @@ SET NOCOUNT ON
     /// </param>
     internal void ExecuteNonQueryHandlingMessages(IDbCommand command, bool retryOnDeadlock = false)
     {
-        if (retryOnDeadlock) RetryOnContention(() => ExecuteNonQueryOnce(command));
+        if (retryOnDeadlock) RetryOnContention(() => ExecuteNonQueryOnce(command), command.Connection);
         else
         {
             _lastAttempts = 1;
@@ -2639,20 +2639,23 @@ SET NOCOUNT ON
     /// <summary>
     /// Runs idempotent work again when it lost a deadlock or timed out waiting for another session's lock, up to
     /// <see cref="ContentionRetryAttempts"/> times with backoff. A statement that had to wait is recorded for the summary.
+    /// On MySQL and MariaDB a catalog read that skipped a table another session's DDL holds (1684) is answered by waiting
+    /// on that table's lock on <paramref name="connection"/>, as long as a lock wait lasts, and does not use up an attempt.
     /// </summary>
-    internal void RetryOnContention(Action work)
+    internal void RetryOnContention(Action work, IDbConnection connection = null)
     {
         var outer = _retryingContention;
         _retryingContention = true;
-        try { RetryOnContentionCore(work); }
+        try { RetryOnContentionCore(work, connection); }
         finally { _retryingContention = outer; }
     }
 
     private bool _retryingContention;
 
-    private void RetryOnContentionCore(Action work)
+    private void RetryOnContentionCore(Action work, IDbConnection connection)
     {
         var attempt = 0;
+        var skippedTableWaits = 0;
         var waited = Stopwatch.StartNew();
         while (true)
         {
@@ -2661,15 +2664,49 @@ SET NOCOUNT ON
             try
             {
                 work();
-                if (attempt > 1) RecordLockWait(attempt, waited.ElapsedMilliseconds, "succeeded");
+                if (attempt > 1 || skippedTableWaits > 0) RecordLockWait(attempt + skippedTableWaits, waited.ElapsedMilliseconds, "succeeded");
                 return;
             }
             // Contention arrives as the provider's error, or on SQL Server as an error message on the connection.
             catch (DbException ex) when (DeadlockClassifier.IsRetryableContention(ex))
             {
+                if (WaitOutSkippedTable(ex, connection, ref skippedTableWaits, attempt, waited))
+                {
+                    attempt--;
+                    continue;
+                }
                 if (!WaitBeforeRetry(attempt, waited)) throw;
             }
         }
+    }
+
+    // True when the error was a skipped table that is now free to read again. A skip that cannot be traced to a table, or
+    // whose wait lost a deadlock, falls back to the ordinary bounded retry. The attempt limit still caps how many skips
+    // in a row are waited out, so a stream of DDL on one table after another cannot keep the step going for ever.
+    private bool WaitOutSkippedTable(DbException ex, IDbConnection connection, ref int skippedTableWaits, int attempt, Stopwatch waited)
+    {
+        if (connection == null || _product.Platform.GetBasePlatform() != Platform.MySQL || !SkippedTableWait.IsSkippedTable(ex)) return false;
+        var table = SkippedTableWait.Identify(connection, ex, _databaseName);
+        if (table == null) return false;
+        if (skippedTableWaits >= ContentionRetryAttempts)
+        {
+            RecordLockWait(attempt + skippedTableWaits, waited.ElapsedMilliseconds, "failed");
+            throw new SkippedTableKeptChangingException(table, skippedTableWaits, ex);
+        }
+        skippedTableWaits++;
+        SafeProgressLog($"    {table.Database}.{table.Table} is being changed by another session; waiting for it before reading the catalog again " +
+                        $"(for up to {SkippedTableWait.SessionLockWaitSeconds(connection).ToString(CultureInfo.InvariantCulture)} seconds, this session's lock wait" +
+                        $"{(Timeouts.CommandTimeoutSeconds > 0 ? $", or the {Timeouts.CommandTimeoutSeconds.ToString(CultureInfo.InvariantCulture)}-second command timeout if that ends first" : "")})");
+        try
+        {
+            if (SkippedTableWait.WaitForTable(connection, table, Timeouts.CommandTimeoutSeconds) == SkippedTableWaitOutcome.Deadlock) return false;
+        }
+        catch (SkippedTableWaitTimeoutException)
+        {
+            RecordLockWait(attempt, waited.ElapsedMilliseconds, "failed");
+            throw;
+        }
+        return true;
     }
 
     // False when the attempts are spent: the wait is recorded as failed and the caller rethrows.

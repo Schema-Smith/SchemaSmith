@@ -60,15 +60,16 @@ gate: BEGIN
         -- A partitioned table removed from the product is refused by name by STEP 8's guard, so it is left off this list and
         -- that is the message it stops on. Every other change in the step is still judged here: STEP 8 comes after the
         -- column passes.
-        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GatePartitioned;
-        CREATE TEMPORARY TABLE _SchemaSmith_GatePartitioned (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB
-            SELECT DISTINCT CONVERT(SchemaSmith_IdentifierKey(ip.TABLE_NAME) USING utf8mb4) COLLATE utf8mb4_bin AS TableKey
-              FROM INFORMATION_SCHEMA.PARTITIONS ip
-             WHERE ip.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ip.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ip.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
-               AND ip.PARTITION_NAME IS NOT NULL;
+        -- Each candidate is waited for before it is read (SchemaSmith_PartitionedAfterWait): a skipped read listed a partitioned table as a plain drop.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LockTables;
+        CREATE TEMPORARY TABLE _SchemaSmith_LockTables (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        -- The key names the table: it is the name itself under lower_case_table_names 0, and any case finds it otherwise.
+        INSERT INTO _SchemaSmith_LockTables (TABLE_NAME)
+        SELECT d.TableKey FROM _SchemaSmith_Destructive d WHERE d.Kind = 'table drop';
+        CALL SchemaSmith_PartitionedAfterWait(p_DatabaseName);
         DELETE d FROM _SchemaSmith_Destructive d
-         WHERE d.Kind = 'table drop' AND d.TableKey IN (SELECT TableKey FROM _SchemaSmith_GatePartitioned);
-        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GatePartitioned;
+         WHERE d.Kind = 'table drop' AND d.TableKey IN (SELECT TableKey FROM _SchemaSmith_CatPartitioned WHERE Partitioned = 1);
     END IF;
 
     IF p_DropColumns = 1 THEN

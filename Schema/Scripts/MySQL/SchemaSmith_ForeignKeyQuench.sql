@@ -479,9 +479,7 @@ BEGIN
             END;
             -- Read before the lock, so the deploy that held it may have cleared it since, a key its product removed among them.
             SELECT COUNT(*) INTO v_SaRecorded FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
-            SELECT COUNT(*) INTO v_SaChildExists FROM INFORMATION_SCHEMA.TABLES t
-             WHERE t.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema) /*M! AND (@@lower_case_table_names = 2 OR t.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildSchema, LOWER(v_SaChildSchema)) USING utf8mb3)) */
-               AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable) /*M! AND (@@lower_case_table_names = 2 OR t.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildTable, LOWER(v_SaChildTable)) USING utf8mb3)) */ AND t.TABLE_TYPE = 'BASE TABLE';
+            CALL SchemaSmith_BaseTableExists(v_SaChildSchema, v_SaChildTable, v_SaChildExists);
             SELECT COUNT(*) INTO v_SaKeyExists FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
              WHERE tc.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildSchema, LOWER(v_SaChildSchema)) USING utf8mb3)) */
                AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildTable, LOWER(v_SaChildTable)) USING utf8mb3)) */
@@ -553,9 +551,7 @@ BEGIN
                     -- Another deploy in this database can restore the same key, or drop its table, between the look above
                     -- and the ADD. Either way there is nothing left to restore, and this deploy does not fail for it.
                     IF v_SaThisFailed = 1 THEN
-                        SELECT COUNT(*) INTO v_SaChildExists FROM INFORMATION_SCHEMA.TABLES t
-                         WHERE t.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema) /*M! AND (@@lower_case_table_names = 2 OR t.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildSchema, LOWER(v_SaChildSchema)) USING utf8mb3)) */
-                           AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable) /*M! AND (@@lower_case_table_names = 2 OR t.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildTable, LOWER(v_SaChildTable)) USING utf8mb3)) */ AND t.TABLE_TYPE = 'BASE TABLE';
+                        CALL SchemaSmith_BaseTableExists(v_SaChildSchema, v_SaChildTable, v_SaChildExists);
                         SELECT COUNT(*) INTO v_SaKeyExists FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                          WHERE tc.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildSchema, LOWER(v_SaChildSchema)) USING utf8mb3)) */
                            AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildTable, LOWER(v_SaChildTable)) USING utf8mb3)) */

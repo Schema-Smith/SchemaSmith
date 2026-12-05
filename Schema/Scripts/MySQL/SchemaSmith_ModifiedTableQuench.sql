@@ -3565,13 +3565,30 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         -- UnsupportedFeaturePolicy=fail SIGNAL pattern used elsewhere in this proc. Table names are
         -- logged individually first (the SIGNAL MESSAGE_TEXT below stays well under MySQL's 128-char
         -- limit -- see STEP 4's comment on that limit).
+        -- Each candidate is waited for before it is read (SchemaSmith_PartitionedAfterWait): a skipped read once let a
+        -- partitioned table through as an ordinary one, and the DROP below then waited out the other session's DDL.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LockTables;
+        CREATE TEMPORARY TABLE _SchemaSmith_LockTables (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        -- The same candidates the drop below takes; a table's key names it (the name itself under lower_case_table_names 0).
+        INSERT INTO _SchemaSmith_LockTables (TABLE_NAME)
+        SELECT DISTINCT ist.TableKey
+          FROM SchemaSmith_ProductOwnership po
+          JOIN _SchemaSmith_ExistingBaseTables ist
+            ON ist.TableKey = CONVERT(IF(@@lower_case_table_names = 0, po.ObjectName, LOWER(po.ObjectName)) USING utf8mb4) COLLATE utf8mb4_bin
+         WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+           AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+           AND po.ObjectType = 'TABLE'
+           AND COALESCE(po.PreventDrop, 0) = 0
+           AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Tables t
+                            WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName))
+           AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TablesDeclaredElsewhere e WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
+        CALL SchemaSmith_PartitionedAfterWait(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT DISTINCT CONNECTION_ID(), CONCAT('  Partitioned table removed from product, not dropped (data-loss guard): ', po.ObjectName)
         FROM SchemaSmith_ProductOwnership po
-        INNER JOIN INFORMATION_SCHEMA.PARTITIONS ip
-            ON ip.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ip.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ip.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
-           AND SchemaSmith_IdentifierKey(ip.TABLE_NAME) = SchemaSmith_IdentifierKey(po.ObjectName)
-           AND ip.PARTITION_NAME IS NOT NULL
+        INNER JOIN _SchemaSmith_CatPartitioned ip
+            ON ip.TableKey = SchemaSmith_IdentifierKey(po.ObjectName) AND ip.Partitioned = 1
         WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
           AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
           AND po.ObjectType = 'TABLE'
@@ -3870,6 +3887,13 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             AND po.ObjectType = 'TABLE'
             AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_ExistingTables ist
                              WHERE ist.TableKey = CONVERT(IF(@@lower_case_table_names = 0, po.ObjectName, LOWER(po.ObjectName)) USING utf8mb4) COLLATE utf8mb4_bin);
+        -- Gone by a catalog read, which can miss a table another session is altering: each is confirmed before its row goes.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AbsentNames;
+        CREATE TEMPORARY TABLE _SchemaSmith_AbsentNames (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        INSERT INTO _SchemaSmith_AbsentNames (TABLE_NAME)
+        SELECT po.ObjectName FROM SchemaSmith_ProductOwnership po JOIN _SchemaSmith_OrphanedOwnership o ON o.Id = po.Id;
+        CALL SchemaSmith_ConfirmAbsent(p_DatabaseName);
         DELETE po FROM SchemaSmith_ProductOwnership po
           JOIN _SchemaSmith_OrphanedOwnership o ON o.Id = po.Id;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_OrphanedOwnership;

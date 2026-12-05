@@ -227,11 +227,7 @@ BEGIN
 
     -- BASE TABLE only. A view is not something this procedure knows how to replace, and a MariaDB
     -- SYSTEM VERSIONED table is already refused above with the reason that actually explains it.
-    SELECT COUNT(*) INTO v_Count
-      FROM INFORMATION_SCHEMA.TABLES ist
-     WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
-       AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
-       AND ist.TABLE_TYPE = 'BASE TABLE';
+    CALL SchemaSmith_BaseTableExists(v_SchemaRaw, v_TableRaw, v_Count);
 
     IF v_Count = 0 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -350,7 +346,7 @@ BEGIN
     SELECT COUNT(*) INTO v_Count
       FROM INFORMATION_SCHEMA.TABLES ist
      WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
-       AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) IN (v_ShadowKey, v_OldKey) /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_NAME IN (CONVERT(v_ShadowKey USING utf8mb3), CONVERT(v_OldKey USING utf8mb3))) */;
+       AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) IN (v_ShadowKey, v_OldKey);
 
     IF v_Count > 0 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)

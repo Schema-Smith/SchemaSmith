@@ -2,6 +2,8 @@
 
 using System;
 using System.Data;
+using System.Threading;
+using System.Threading.Tasks;
 using MySqlConnector;
 using Schema.DataAccess;
 using Schema.Domain;
@@ -69,6 +71,107 @@ public abstract class TableQuench_PartitionedTableDropGuardSharedTests : BaseTab
             cmd.ExecuteNonQuery();
         }
         conn.Close();
+    }
+
+    // On MariaDB and MySQL 5.7 a catalog read skips a table another session's DDL holds, and the guard's PARTITIONS read
+    // used to read such a table as unpartitioned: the DROP then waited out the DDL and dropped it, and the destructive-change
+    // gate listed it as a plain table drop. Under the hold the step must raise the skip, or (MySQL 8, which reads through
+    // the lock) refuse by name; the gate must never list the table as a plain drop; and once the DDL ends the guard refuses.
+    [Test]
+    public void TableQuench_PartitionedOwnedTableRemovedWhileAnotherSessionsDdlHoldsIt_IsNotDropped()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var product = $"PartGuardHeldProduct_{uid}";
+        var table = $"PartGuardHeld_{uid}";
+        var keep = $"PartGuardHeldKeep_{uid}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        var plainDropsListed = "SELECT COUNT(*) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() "
+                               + $"AND ObjectType = 'table drop' AND ObjectName LIKE '%{table}'";
+        // Called directly, not through the retrying helper: the point is what one call does while the table is held.
+        var removeIt = $"CALL SchemaSmith_TableQuench('{product}', '{_mainDb}', '{WithTable(keep).Replace("'", "''")}', 0, 0, 1)";
+
+        try
+        {
+            RunTableQuenchProc(cmd, WithTables(table, keep), productName: product);
+            PartitionTable(cmd, table);
+            cmd.CommandText = $"CREATE TABLE `{_mainDb}`.`{table}_zPartner` (`Id` INT PRIMARY KEY)";
+            cmd.ExecuteNonQuery();
+            cmd.CommandText = "DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID(); DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()";
+            cmd.ExecuteNonQuery();
+
+            MySqlException underHold = null;
+            bool held;
+            Task step;
+            var stepId = Convert.ToInt64(Scalar(cmd, "SELECT CONNECTION_ID()"));
+            using (var watcher = Open())
+            using (var hold = new MetadataLockHold(Open, _mainDb, table, $"{table}_zPartner"))
+            {
+                held = hold.IsHeld();
+                // The step runs while the table is held. If it waits on the lock instead of raising, the hold ends then, as
+                // another session's DDL would, and the step goes on to do what it decided.
+                step = Task.Run(() => { cmd.CommandText = removeIt; cmd.ExecuteNonQuery(); });
+                using var watch = watcher.CreateCommand();
+                for (var i = 0; i < 300 && !step.IsCompleted && Convert.ToInt64(Scalar(watch,
+                         $"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = {stepId} AND STATE LIKE '%metadata lock%'")) == 0; i++)
+                    Thread.Sleep(100);
+                held = held && (step.IsCompleted || hold.IsHeld());
+            }
+            try { step.Wait(TimeSpan.FromMinutes(2)); }
+            catch (AggregateException e) when (e.InnerException is MySqlException my) { underHold = my; }
+            cmd.CommandText = "SET @ss_skipped_database = NULL, @ss_skipped_table = NULL";
+            cmd.ExecuteNonQuery();
+            var listedUnderHold = Count(cmd, plainDropsListed);
+
+            Assert.That(held, Is.True, "the RENAME did not hold its lock on the table through the step; the test proved nothing");
+            Assert.Multiple(() =>
+            {
+                Assert.That(underHold, Is.Not.Null, "the step neither raised the skip nor refused the drop of the held partitioned table");
+                Assert.That(underHold?.Number == 1684 && underHold.Message.Contains($"'{table}' was skipped")
+                            || underHold?.Message.Contains("PreventDrop") == true,
+                    $"the step must raise the skip of {table} or refuse the drop; it said: {underHold?.Message}");
+                Assert.That(ObjectExists(cmd, table) && IsPartitioned(cmd, table), Is.True, "the partitioned table must survive the hold");
+                Assert.That(listedUnderHold, Is.Zero, "the destructive-change gate listed the partitioned table as a plain table drop");
+            });
+
+            var after = Assert.Throws<MySqlException>(() => { cmd.CommandText = removeIt; cmd.ExecuteNonQuery(); },
+                "once the DDL ended, the guard must refuse the drop");
+            Assert.Multiple(() =>
+            {
+                Assert.That(after!.Message, Does.Contain("PreventDrop"));
+                Assert.That(ObjectExists(cmd, table), Is.True, "and the table is still there");
+                Assert.That(Count(cmd, plainDropsListed), Is.Zero, "and the gate never listed it as a plain table drop");
+            });
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS `{_mainDb}`.`{table}`, `{_mainDb}`.`{table}_zPartner`, `{_mainDb}`.`{keep}`;"
+                              + "DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID(); DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()";
+            cmd.ExecuteNonQuery();
+        }
+        conn.Close();
+    }
+
+    private IDbConnection Open()
+    {
+        var connection = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        connection.Open();
+        return connection;
+    }
+
+    private static object Scalar(IDbCommand cmd, string sql)
+    {
+        cmd.CommandText = sql;
+        return cmd.ExecuteScalar();
+    }
+
+    private static int Count(IDbCommand cmd, string sql)
+    {
+        cmd.CommandText = sql;
+        return Convert.ToInt32(cmd.ExecuteScalar());
     }
 
     // The guard must not over-reach: an ordinary (non-partitioned) owned table removed from the

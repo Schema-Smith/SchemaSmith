@@ -4,6 +4,7 @@ using System.Data;
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Schema.Configuration;
+using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
 
@@ -37,14 +38,7 @@ public sealed record SessionTimeouts(int CommandTimeoutSeconds, int? LockTimeout
         return value;
     }
 
-    // MySQL and MariaDB bound a metadata lock (what DDL waits on) by lock_wait_timeout and a row lock by
-    // innodb_lock_wait_timeout; both raise 1205.
-    public static string LockTimeoutStatement(Platform platform, int seconds) => platform.GetBasePlatform() switch
-    {
-        Platform.SqlServer => $"SET LOCK_TIMEOUT {seconds * 1000}",
-        Platform.PostgreSQL => $"SET lock_timeout = '{seconds}s'",
-        _ => $"SET SESSION lock_wait_timeout = {seconds}, SESSION innodb_lock_wait_timeout = {seconds}",
-    };
+    public static string LockTimeoutStatement(Platform platform, int seconds) => SessionLockTimeout.Statement(platform, seconds);
 
     public IDbCommand NewCommand(IDbConnection connection)
     {
@@ -57,8 +51,6 @@ public sealed record SessionTimeouts(int CommandTimeoutSeconds, int? LockTimeout
     public void ApplyLockTimeout(IDbConnection connection, Platform platform)
     {
         if (LockTimeoutSeconds is not { } seconds) return;
-        using var command = NewCommand(connection);
-        command.CommandText = LockTimeoutStatement(platform, seconds);
-        command.ExecuteNonQuery();
+        SessionLockTimeout.Apply(connection, platform, seconds, CommandTimeoutSeconds);
     }
 }

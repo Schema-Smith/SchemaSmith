@@ -123,10 +123,12 @@ BEGIN
     -- Under lower_case_table_names 1 or 2 an OldName differing only in case names this very table: nothing to rename.
     IF v_OldTableName IS NOT NULL AND SchemaSmith_IdentifierKey(v_OldTableName) <> v_TableKey THEN
         SET v_OldTableKey = SchemaSmith_IdentifierKey(v_OldTableName);
+        -- Existence reads carry no table-name lookup: on MariaDB a name lookup opens the table, so a table under another
+        -- session's DDL is skipped and reads as absent, where the name-only scan still lists it.
         SELECT COUNT(*) INTO v_TableRenameOldExists FROM information_schema.tables
-         WHERE table_schema = v_DbCi AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_OldTableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_OldTableKey USING utf8mb3)) */;
+         WHERE table_schema = v_DbCi AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_OldTableKey;
         SELECT COUNT(*) INTO v_TableRenameNewExists FROM information_schema.tables
-         WHERE table_schema = v_DbCi AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */;
+         WHERE table_schema = v_DbCi AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey;
 
         IF v_TableRenameOldExists > 0 AND v_TableRenameNewExists > 0 THEN
             -- MESSAGE_TEXT has a hard 128-char limit; a message that exceeds it is replaced by MySQL's
@@ -141,7 +143,7 @@ BEGIN
                                        '` (OldName) and `', v_Db, '`.`', v_TableName,
                                        '` already exist; resolve manually before bootstrap can rename.');
             SELECT COUNT(*) INTO v_HasStatusTable FROM information_schema.tables
-             WHERE table_schema = v_DbCi AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_StatusTableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_StatusTableKey USING utf8mb3)) */;
+             WHERE table_schema = v_DbCi AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_StatusTableKey;
             IF v_HasStatusTable > 0 THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_ClashDetail);
             END IF;
@@ -285,7 +287,7 @@ BEGIN
                                            v_RenOldName, '` (OldName) and `', v_RenNewName,
                                            '` already exist; resolve manually before bootstrap can rename.');
                 SELECT COUNT(*) INTO v_HasStatusTable FROM information_schema.tables
-                 WHERE table_schema = v_DbCi AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_StatusTableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_StatusTableKey USING utf8mb3)) */;
+                 WHERE table_schema = v_DbCi AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_StatusTableKey;
                 IF v_HasStatusTable > 0 THEN
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_ClashDetail);
                 END IF;
