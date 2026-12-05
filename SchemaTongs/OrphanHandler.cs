@@ -16,14 +16,17 @@ public class OrphanHandler
 {
     private readonly ILog _log = LogFactory.GetLogger("ProgressLog");
 
-    public void ProcessOrphans(
+    /// <returns>How many files were kept because their object was not shown to be gone.</returns>
+    public int ProcessOrphans(
         Dictionary<string, ExtractionFileIndex> folderIndexes,
         Platform platform,
         OrphanHandlingMode mode,
         HashSet<string> fullyExtractedFolders,
         string logsDirectory,
-        Dictionary<string, ScriptObjectType> folderObjectTypes)
+        Dictionary<string, ScriptObjectType> folderObjectTypes,
+        IOrphanAbsenceProbe absenceProbe = null)
     {
+        var keptUnproven = 0;
         var allOrphans = new Dictionary<string, List<string>>();
 
         foreach (var (folderName, index) in folderIndexes)
@@ -31,6 +34,9 @@ public class OrphanHandler
             if (!fullyExtractedFolders.Contains(folderName)) continue;
 
             var orphans = index.GetOrphans();
+            if (index.RetainedAttempted.Count > 0)
+                _log.Warn($"  Retained {index.RetainedAttempted.Count} file(s) in {folderName} for objects this run could not extract; they are still in the database and are not treated as removed: "
+                          + string.Join(", ", index.RetainedAttempted.Select(Path.GetFileName)));
 
             // A gated table absent from this source is the ShouldApplyExpression's doing,
             // not a removal — its declaration file is not an orphan.
@@ -66,21 +72,39 @@ public class OrphanHandler
                         FileWrapper.GetFromFactory().Delete(path);
             }
 
+            // Not written this run is not the same as gone: only an object shown to be gone has an orphaned file.
+            if (absenceProbe != null)
+            {
+                foreach (var path in orphans.ToList())
+                {
+                    var proof = absenceProbe.Prove(folderName, path);
+                    if (proof.Proven) continue;
+                    orphans.Remove(path);
+                    keptUnproven++;
+                    _log.Warn(proof.ShownPresent
+                        ? $"  Kept {Path.GetFileName(path)} in {folderName}: its object is still in the database, but this account cannot see its definition, so it was not extracted. "
+                          + "Give the account visibility of it (VIEW DEFINITION on SQL Server) and extract again."
+                        : $"  Kept {Path.GetFileName(path)} in {folderName}: its object is in the package, and this account could not confirm whether it is still in the database ({proof.Reason}). "
+                          + "Give the account visibility of it and extract again, or remove the file by hand if the object is gone.");
+                }
+            }
+
             if (orphans.Count > 0)
                 allOrphans[folderName] = orphans;
         }
 
-        if (allOrphans.Count == 0) return;
+        if (allOrphans.Count == 0) return keptUnproven;
 
         LogOrphans(allOrphans);
 
-        if (mode == OrphanHandlingMode.Detect) return;
+        if (mode == OrphanHandlingMode.Detect) return keptUnproven;
 
         ArchiveExistingCleanupScripts(logsDirectory);
         GenerateCleanupScripts(allOrphans, platform, logsDirectory, folderObjectTypes);
 
         if (mode == OrphanHandlingMode.DetectDeleteAndCleanup)
             DeleteOrphanFiles(allOrphans);
+        return keptUnproven;
     }
 
     private void LogOrphans(Dictionary<string, List<string>> allOrphans)

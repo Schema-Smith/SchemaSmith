@@ -455,7 +455,7 @@ public class SchemaTongs
         CastDatabaseObjects(targetDb);
         CastServerObjects(targetDb);
         CleanupResolvedSqulerrorFiles();
-        ProcessOrphanedFiles();
+        ProcessOrphanedFiles(targetDb);
 
         GenerateInvalidObjectCleanupScript();
         EmitUnqualifiedReferenceAudit();
@@ -1031,6 +1031,16 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         _folderIndexes.GetValueOrDefault(folderName)?.MarkWritten(path);
     }
 
+    // An object found in the database and taken in hand this run: whatever then becomes of it (refused, failed, its file
+    // locked), its file is not an orphan. Named by both of the stems an extractor writes, with and without its schema.
+    private void AttemptingObject(string baseFolderPath, string schema, string name)
+    {
+        var index = _folderIndexes.GetValueOrDefault(GetRelativeFolderName(baseFolderPath));
+        if (index == null || string.IsNullOrEmpty(name)) return;
+        index.RetainAttempted(FileNameEncoder.Encode(name));
+        if (!string.IsNullOrEmpty(schema)) index.RetainAttempted($"{FileNameEncoder.Encode(schema)}.{FileNameEncoder.Encode(name)}");
+    }
+
     private static string EncodeFileName(string schema, string name, string extension)
     {
         return $"{FileNameEncoder.Encode(schema)}.{FileNameEncoder.Encode(name)}{extension}";
@@ -1219,7 +1229,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         JsonHelper.Write(filePath, obj);
     }
 
-    private void ProcessOrphanedFiles()
+    private void ProcessOrphanedFiles(string targetDb)
     {
         var fullyExtracted = GetFullyExtractedFolders();
         if (fullyExtracted.Count == 0) return;
@@ -1228,7 +1238,9 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         var logsDir = Path.Combine(_templatePath, "Logs");
 
         var handler = new OrphanHandler();
-        handler.ProcessOrphans(_folderIndexes, _platform, _orphanHandlingMode, fullyExtracted, logsDir, folderObjectTypes);
+        using var absenceProbe = new OrphanAbsenceProbe(() => GetConnection(targetDb), _platform, targetDb);
+        // A file kept because its object could not be shown gone leaves the package uncertain: counted as skipped (exit 1).
+        _stats.SkippedObjects += handler.ProcessOrphans(_folderIndexes, _platform, _orphanHandlingMode, fullyExtracted, logsDir, folderObjectTypes, absenceProbe);
     }
 
     private HashSet<string> GetFullyExtractedFolders()
@@ -2871,6 +2883,7 @@ SELECT s.name AS SchemaName, v.name AS ViewName
         foreach (var (schema, name) in indexedViews)
         {
             if (NotListedToCast(name, schema)) continue;
+            AttemptingObject(castPath, schema, name);
 
             _progressLog.Info($"  Cast {_ingestEncoding} for {schema}.{name}");
             var viewJson = ExtractIndexedViewModel(command, schema, name);
@@ -3257,6 +3270,7 @@ SELECT n.nspname AS SchemaName, t.typname AS TypeName
         foreach (var (schema, name) in types)
         {
             if (NotListedToCast(name, schema)) continue;
+            AttemptingObject(castPath, schema, name);
 
             _progressLog.Info($"  Cast Json for domain type {schema}.{name}");
             command.CommandText = $"SELECT \"SchemaSmith\".\"GenerateDomainTypeJSON\"('{EscapeSql(schema)}', '{EscapeSql(name)}')";
@@ -3322,6 +3336,7 @@ SELECT n.nspname AS SchemaName, t.typname AS TypeName
         foreach (var (schema, name) in types)
         {
             if (NotListedToCast(name, schema)) continue;
+            AttemptingObject(castPath, schema, name);
 
             _progressLog.Info($"  Cast Json for enum type {schema}.{name}");
             command.CommandText = $"SELECT \"SchemaSmith\".\"GenerateEnumTypeJSON\"('{EscapeSql(schema)}', '{EscapeSql(name)}')";
@@ -3564,6 +3579,7 @@ SELECT n.nspname AS SchemaName, s.relname AS SequenceName
         foreach (var (schema, name) in sequences)
         {
             if (NotListedToCast(name, schema)) continue;
+            AttemptingObject(castPath, schema, name);
 
             _progressLog.Info($"  Cast Json for sequence {schema}.{name}");
             command.CommandText = $"SELECT \"SchemaSmith\".\"GenerateSequenceJSON\"('{EscapeSql(schema)}', '{EscapeSql(name)}')";
@@ -3914,6 +3930,7 @@ SELECT mv.schemaname, mv.matviewname
         foreach (var (schema, name) in matViews)
         {
             if (NotListedToCast(name, schema)) continue;
+            AttemptingObject(castPath, schema, name);
 
             _progressLog.Info($"  Cast Json for {schema}.{name}");
             command.CommandText = $"SELECT \"SchemaSmith\".\"GenerateMaterializedViewJson\"('{EscapeSql(schema)}', '{EscapeSql(name)}')";
@@ -4296,6 +4313,7 @@ SELECT EVENT_NAME
         foreach (var name in names)
         {
             if (NotListedToCast(name)) continue;
+            AttemptingObject(castPath, null, name);
 
             _progressLog.Info($"  Cast Json for event {name}");
             command.CommandText = $"CALL SchemaSmith_GenerateEventJSON({MySqlLiteral(targetSchema)}, {MySqlLiteral(name)})";
@@ -4442,6 +4460,7 @@ SELECT TABLE_NAME, TABLE_COMMENT
         foreach (var name in sequenceNames)
         {
             if (NotListedToCast(name)) continue;
+            AttemptingObject(castPath, null, name);
 
             command.CommandText = $"SHOW CREATE SEQUENCE `{targetSchema.Replace("`", "``")}`.`{name.Replace("`", "``")}`";
             string createStatement;
@@ -4581,6 +4600,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
             foreach (var (schema, table) in tables)
             {
                 if (NotListedToCast(table, schema)) continue;
+                AttemptingObject(tableDir, schema, table);
 
                 _progressLog.Info($"  Cast Json for {table}");
 
@@ -4768,6 +4788,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
             {
                 if (!ShouldExtractFromSchema(tableSchema)) continue;
                 if (NotListedToCast(tableName, tableSchema)) continue;
+                AttemptingObject(tableDir, tableSchema, tableName);
 
                 _progressLog.Info($"  Cast {_ingestEncoding} for {tableSchema}.{tableName}");
                 // One bad table (e.g. a partitioned table hitting an engine-side extraction defect)

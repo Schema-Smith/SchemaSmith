@@ -121,6 +121,67 @@ public class OrphanHandlerTests
         _file.Received().Delete(orphanFile);
     }
 
+    // An object the run found in the database but could not extract (refused, failed, its file not writable) is still
+    // there. Its file must not read as removed: no DROP for it in the cleanup script, and its file kept, in every mode,
+    // while an object the run never found is still an orphan.
+    [TestCase(OrphanHandlingMode.Detect)]
+    [TestCase(OrphanHandlingMode.DetectWithCleanupScripts)]
+    [TestCase(OrphanHandlingMode.DetectDeleteAndCleanup)]
+    public void AnObjectThisRunCouldNotExtract_IsNotTreatedAsRemoved(OrphanHandlingMode mode)
+    {
+        var tablesPath = Path.Join("C:", "pkg", "template", "Tables");
+        var failed = Path.Join(tablesPath, "dbo.Victim.json");
+        var removed = Path.Join(tablesPath, "dbo.Dropped.json");
+        var index = CreateIndexWithOrphans(tablesPath, [failed, removed], []);
+        index.RetainAttempted("dbo.Victim");
+
+        new OrphanHandler().ProcessOrphans(new Dictionary<string, ExtractionFileIndex> { ["Tables"] = index }, Platform.SqlServer, mode,
+            ["Tables"], Path.Join("C:", "logs"), new Dictionary<string, ScriptObjectType> { ["Tables"] = ScriptObjectType.None });
+
+        _file.DidNotReceive().Delete(failed);
+        _file.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Is<string>(s => s.Contains("Victim")));
+        _progressLog.Received().Warn(Arg.Is<string>(s => s.Contains("could not extract") && s.Contains("dbo.Victim.json")));
+        // The orphan list names each file on a line of its own.
+        _progressLog.DidNotReceive().Warn(Arg.Is<string>(s => s.Trim() == "dbo.Victim.json"));
+        if (mode == OrphanHandlingMode.DetectWithCleanupScripts)
+            _file.Received().WriteAllText(Arg.Any<string>(), Arg.Is<string>(s => s.Contains("[dbo].[Dropped]")));
+        if (mode == OrphanHandlingMode.DetectDeleteAndCleanup)
+            _file.Received().Delete(removed);
+    }
+
+    // A file whose object was not written this run is an orphan only when its object is shown to be gone. One the account
+    // cannot see, or one shown still there, keeps its file, gets no DROP, and is counted, so the run can say so.
+    [TestCase(OrphanHandlingMode.Detect)]
+    [TestCase(OrphanHandlingMode.DetectWithCleanupScripts)]
+    [TestCase(OrphanHandlingMode.DetectDeleteAndCleanup)]
+    public void AFileWhoseObjectIsNotShownGone_IsKept_AndCounted(OrphanHandlingMode mode)
+    {
+        var tablesPath = Path.Join("C:", "pkg", "template", "Tables");
+        var gone = Path.Join(tablesPath, "dbo.Gone.json");
+        var hidden = Path.Join(tablesPath, "dbo.Hidden.json");
+        var present = Path.Join(tablesPath, "dbo.Present.json");
+        var index = CreateIndexWithOrphans(tablesPath, [gone, hidden, present], []);
+        var probe = Substitute.For<IOrphanAbsenceProbe>();
+        probe.Prove("Tables", gone).Returns(AbsenceProof.Gone);
+        probe.Prove("Tables", hidden).Returns(AbsenceProof.NotShown("SELECT command denied"));
+        probe.Prove("Tables", present).Returns(AbsenceProof.Present);
+
+        var kept = new OrphanHandler().ProcessOrphans(new Dictionary<string, ExtractionFileIndex> { ["Tables"] = index }, Platform.SqlServer, mode,
+            ["Tables"], Path.Join("C:", "logs"), new Dictionary<string, ScriptObjectType> { ["Tables"] = ScriptObjectType.None }, probe);
+
+        Assert.That(kept, Is.EqualTo(2));
+        _file.DidNotReceive().Delete(hidden);
+        _file.DidNotReceive().Delete(present);
+        _file.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Is<string>(s => s.Contains("Hidden") || s.Contains("Present")));
+        _progressLog.Received().Warn(Arg.Is<string>(s => s.Contains("Kept dbo.Hidden.json") && s.Contains("SELECT command denied") && s.Contains("remove the file by hand")));
+        _progressLog.Received().Warn(Arg.Is<string>(s => s.Contains("Kept dbo.Present.json") && s.Contains("still in the database") && s.Contains("cannot see its definition")));
+        _progressLog.DidNotReceive().Warn(Arg.Is<string>(s => s.Trim() == "dbo.Hidden.json" || s.Trim() == "dbo.Present.json"));
+        if (mode == OrphanHandlingMode.DetectWithCleanupScripts)
+            _file.Received().WriteAllText(Arg.Any<string>(), Arg.Is<string>(s => s.Contains("[dbo].[Gone]")));
+        if (mode == OrphanHandlingMode.DetectDeleteAndCleanup)
+            _file.Received().Delete(gone);
+    }
+
     // A re-extraction that switches an object to its declared form writes X.json beside the X.sql it used to write.
     // The .sql is not written this run, so it read as an orphan, and the cleanup script dropped an object that is
     // still declared -- in X.json.
