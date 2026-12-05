@@ -1469,28 +1469,27 @@ public static class ForgeKindler
 
         if (platform.GetBasePlatform() == Platform.MySQL)
         {
-            // MySQL validates all table references at parse time — even inside a subquery behind a
-            // WHERE EXISTS guard — so a single-statement existence-gated read raises 1146 on a fresh
-            // install before SchemaSmith_KindleStamp has been created. Use the same two-query pattern
-            // as the PostgreSQL path: confirm existence via information_schema first, then read.
-            command.CommandText =
-                "SELECT COUNT(*) FROM information_schema.tables " +
-                "WHERE table_schema = DATABASE() AND table_name = 'SchemaSmith_KindleStamp'";
-            var mysqlExistsScalar = command.ExecuteScalar();
-            var mysqlExists = mysqlExistsScalar != null && mysqlExistsScalar != DBNull.Value
-                              && Convert.ToInt64(mysqlExistsScalar, CultureInfo.InvariantCulture) > 0;
-            if (!mysqlExists) return null;
-
+            // Read the table itself: information_schema hides it from an account with no right on it, which then read as
+            // "no helpers yet". Only "no such table" (1146) means there is no stamp; a refusal goes to the caller.
             command.CommandText = "SELECT Stamp FROM SchemaSmith_KindleStamp LIMIT 1";
-            var mysqlValue = command.ExecuteScalar();
-            return mysqlValue == null || mysqlValue == DBNull.Value ? null : mysqlValue.ToString();
+            try
+            {
+                var mysqlValue = command.ExecuteScalar();
+                return mysqlValue == null || mysqlValue == DBNull.Value ? null : mysqlValue.ToString();
+            }
+            catch (MySqlConnector.MySqlException e) when (e.Number == 1146)
+            {
+                return null;
+            }
         }
 
         command.CommandText = platform.GetBasePlatform() switch
         {
+            // OBJECT_ID is NULL for a table hidden from the account, which read as "no helpers yet". Only "invalid object
+            // name" (208) means there is no stamp; a refusal is raised again. sp_executesql so the CATCH sees error 208.
             Platform.SqlServer =>
-                "IF OBJECT_ID('[SchemaSmith].[KindleStamp]', 'U') IS NULL SELECT CAST(NULL AS VARCHAR(64)) " +
-                "ELSE SELECT TOP 1 [Stamp] FROM [SchemaSmith].[KindleStamp]",
+                "BEGIN TRY EXEC sp_executesql N'SELECT TOP 1 [Stamp] FROM [SchemaSmith].[KindleStamp]' END TRY " +
+                "BEGIN CATCH IF ERROR_NUMBER() = 208 SELECT CAST(NULL AS VARCHAR(64)) ELSE THROW; END CATCH",
             _ => throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform))
         };
         var value = command.ExecuteScalar();

@@ -1114,7 +1114,7 @@ public class ForgeKindlerTests
     }
 
     [Test]
-    public void ReadStamp_UsesPlatformAppropriateGuardQuery()
+    public void ReadStamp_ReadsTheStampTableWhereTheCatalogCouldHideIt()
     {
         var mockCmd = Substitute.For<IDbCommand>();
         mockCmd.ExecuteScalar().Returns(DBNull.Value);
@@ -1125,8 +1125,14 @@ public class ForgeKindlerTests
         ForgeKindler.ReadStamp(mockCmd, Platform.PostgreSQL);
         Assert.That(mockCmd.CommandText, Does.Contain("pg_catalog.pg_class").And.Contain("'KindleStamp'").And.Contain("'SchemaSmith'"));
 
+        // MySQL and SQL Server read the stamp table itself: their catalogs hide a table from an account with no right on it,
+        // and a hidden table read as "no helpers yet". Only "no such table" counts as absent (integration: KindleRefusalTests).
         ForgeKindler.ReadStamp(mockCmd, Platform.MySQL);
-        Assert.That(mockCmd.CommandText, Does.Contain("information_schema.tables").And.Contain("SchemaSmith_KindleStamp"));
+        Assert.That(mockCmd.CommandText, Is.EqualTo("SELECT Stamp FROM SchemaSmith_KindleStamp LIMIT 1"));
+
+        ForgeKindler.ReadStamp(mockCmd, Platform.SqlServer);
+        Assert.That(mockCmd.CommandText, Does.Contain("FROM [SchemaSmith].[KindleStamp]").And.Contain("ERROR_NUMBER() = 208").And.Contain("THROW")
+            .And.Not.Contain("OBJECT_ID"));
     }
 
     [Test]

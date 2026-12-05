@@ -143,6 +143,32 @@ public abstract class KindleRefusalSharedTests
             .And.Contains("Grant this account SELECT on SchemaSmith's tables there and EXECUTE on its routines"));
     }
 
+    // An account holding only EXECUTE: the catalog may hide the stamp table from it altogether. That must still read as
+    // "could not read the stamp", never as "there are no helpers yet".
+    [Test]
+    public void AnAccountTheStampTableIsHiddenFrom_IsToldItCouldNotReadTheStamp_NotThatThereIsNone()
+    {
+        switch (Platform.GetBasePlatform())
+        {
+            case Platform.SqlServer:
+                Run(Connection(_db), $"ALTER ROLE db_datareader DROP MEMBER [{Account}]; REVOKE VIEW DEFINITION TO [{Account}];");
+                break;
+            case Platform.PostgreSQL:
+                Run(Connection(_db), $"REVOKE SELECT ON ALL TABLES IN SCHEMA \"SchemaSmith\" FROM {Account}; REVOKE USAGE ON SCHEMA \"SchemaSmith\" FROM {Account}; GRANT USAGE ON SCHEMA \"SchemaSmith\" TO {Account};");
+                break;
+            default:
+                Run(Server, $"REVOKE ALL PRIVILEGES ON `{_db}`.* FROM '{Account}'@'%'");
+                Run(Server, $"GRANT EXECUTE ON `{_db}`.* TO '{Account}'@'%'");
+                break;
+        }
+        using var reader = Open(Connection(_db, Account, _password));
+        using var command = reader.CreateCommand();
+
+        var refused = Assert.Throws<KindleRefusedException>(() => ForgeKindler.KindleTheForge(command, Platform));
+
+        Assert.That(refused!.Message, Does.StartWith($"SchemaSmith reads its helper routines' stamp in {_db} before it uses them, and this account could not: "));
+    }
+
     // A database no run has set up, and an account that may read but not create: the first install is refused in the same
     // one message, saying there are no helpers yet.
     [Test]
