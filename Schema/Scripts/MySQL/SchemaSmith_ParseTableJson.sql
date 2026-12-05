@@ -789,6 +789,12 @@ BEGIN
                                     WHERE c.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName) /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, p_DatabaseName, LOWER(p_DatabaseName)) USING utf8mb3)) */
                                       AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(sp.TableName))
                                       AND c.GENERATION_EXPRESSION = 'ROW END' LIMIT 1);
+        -- A table this deploy creates gets its declared ROW END column, and MariaDB adds that to its unique keys, so its
+        -- keys compare with it as an existing table's do with its live one.
+        UPDATE _SchemaSmith_SystemPeriods sp
+          JOIN _SchemaSmith_Tables t ON t.TableName = sp.TableName
+           SET sp.LiveEndColumn = sp.EndColumn
+         WHERE t.NewTable = 1 AND sp.LiveEndColumn IS NULL;
         DELETE c FROM _SchemaSmith_Columns c
           JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
          WHERE t.NewTable = 0 AND c.SystemTimeRole IS NOT NULL;
