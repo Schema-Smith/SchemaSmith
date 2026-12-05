@@ -102,7 +102,7 @@ schemaquench --ConfigFile:quench.settings.after.pg12.json --LogPath:"$PWD/logs"
 ```
 
 ```
-ERROR: One or more target servers are below the product's declared MinimumVersion; aborting before any deployment:
+FAILED: One or more target servers are below the product's declared MinimumVersion; aborting before any deployment:
   localhost: detected version 12 is below the product's declared MinimumVersion 16
 ```
 Non-zero exit (2); nothing deployed.

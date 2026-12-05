@@ -129,7 +129,7 @@ schematongs --ConfigFile:SchemaTongs.cold.json        # exit 2
 ```
 
 ```
-ERROR: The SchemaSmith helper objects are not present on this read-only database, and they cannot be created here. Kindle on the primary (any deploy or extraction against a writable copy does it) and let the change reach this replica, then re-run. SchemaSmith does not attempt the install because a read-only target rejects every write it would need.
+FAILED: The SchemaSmith helper objects are not present on this read-only database, and they cannot be created here. Kindle on the primary (any deploy or extraction against a writable copy does it) and let the change reach this replica, then re-run. SchemaSmith does not attempt the install because a read-only target rejects every write it would need.
 ```
 
 The tool refuses before it writes anything. On a real replica, the fix is to kindle the primary and let the helpers

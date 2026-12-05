@@ -165,7 +165,7 @@ schemaquench --ConfigFile:deploy.settings.json
 ```
 Begin Quench of CommonLookups
 Validate Server
-ERROR: Invalid server for this product
+FAILED: Invalid server for this product
 ```
 
 The run stops at `Validate Server` and the exit code is non-zero (`2`) — nothing in the database is

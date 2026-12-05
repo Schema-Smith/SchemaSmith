@@ -280,9 +280,9 @@ SmithySettings_Target__CommandTimeoutSeconds=-1 schemaquench --ConfigFile:quench
 ```
 
 ```
-ERROR: Target:LockTimeoutSeconds is '0'; it must be a whole number from 1 to 86400.
-ERROR: Target:ContentionRetryAttempts is '101'; it must be a whole number from 1 to 100.
-ERROR: Target:CommandTimeoutSeconds is '-1'; it must be a whole number, 0 or more.
+FAILED: Target:LockTimeoutSeconds is '0'; it must be a whole number from 1 to 86400.
+FAILED: Target:ContentionRetryAttempts is '101'; it must be a whole number from 1 to 100.
+FAILED: Target:CommandTimeoutSeconds is '-1'; it must be a whole number, 0 or more.
 ```
 
 The `SmithySettings_` prefix sets any setting from the environment, which is how a pipeline would set these per

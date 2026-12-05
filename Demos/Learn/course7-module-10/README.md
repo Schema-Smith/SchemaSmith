@@ -146,7 +146,7 @@ schemaquench --ConfigFile:dba.settings.json --LogPath:"$PWD/logs"
 ```
 
 ```
-ERROR: Server settings stopped the deploy on localhost,11437: Server setting Configuration 'optimize for ad hoc workloads' is 0, declared 1 (not fixed)
+FAILED: Server settings stopped the deploy on localhost,11437: Server setting Configuration 'optimize for ad hoc workloads' is 0, declared 1 (not fixed)
 ```
 
 A report-only `Error` that has drifted stops the step **before any setting is changed**, so a refused deploy never
