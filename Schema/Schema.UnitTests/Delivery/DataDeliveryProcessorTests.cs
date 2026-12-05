@@ -46,13 +46,27 @@ public class DataDeliveryProcessorTests
         _mockCommand?.Dispose();
     }
 
+    // The view an account holding PROCESS reads, or null for one that cannot read InnoDB's catalog.
+    private string _innoDbReadable;
+    private string _lastSql;
+
+    private sealed class NoProcessException() : System.Data.Common.DbException("Access denied; you need (at least one of) the PROCESS privilege(s) for this operation");
+
     [SetUp]
     public void SetUp()
     {
+        _innoDbReadable = null;
         _mockHelper = Substitute.For<IMergeScriptHelper>();
         _mockCommand = Substitute.For<IDbCommand>();
         // The delivery account sees every table, unless a test says otherwise (DataDeliveryProcessor.ForeignKeyViewGap).
         _mockCommand.ExecuteScalar().Returns(1L);
+        // ... and cannot read InnoDB's foreign-key catalog (no PROCESS) unless a test gives it that.
+        _lastSql = null;
+        _mockCommand.When(c => c.CommandText = Arg.Any<string>()).Do(ci => _lastSql = ci.Arg<string>());
+        _mockCommand.When(c => c.ExecuteReader()).Do(_ =>
+        {
+            if (_innoDbReadable == null && (_lastSql ?? "").Contains("INNODB_", StringComparison.Ordinal)) throw new NoProcessException();
+        });
         _executedScripts = new List<string>();
         _logs = new List<string>();
 
@@ -841,6 +855,69 @@ public class DataDeliveryProcessorTests
         Assert.That(errors, Is.Empty);
     }
 
+    // InnoDB's catalog lists every foreign key on the server to an account that can read it (PROCESS), whatever its rights on
+    // the child's table: such an account's view is complete, so it is not refused for want of a server-wide table right.
+    [TestCase("MySQL")]
+    [TestCase("MariaDb")]
+    public void ForeignKeyViewGap_AnAccountThatReadsInnoDbsCatalog_IsNotRefused(string platform)
+    {
+        _innoDbReadable = "INNODB_FOREIGN";
+        _mockCommand.ExecuteScalar().Returns(0L);
+        _mockCommand.ExecuteReader().Returns(Substitute.For<IDataReader>());
+
+        Assert.That(DataDeliveryProcessor.ForeignKeyViewGap(_mockCommand, platform, "appdb"), Is.Null);
+    }
+
+    // A server-wide REFERENCES held through a role is in no information_schema privilege view; SHOW GRANTS states it.
+    [TestCase("MySQL", "GRANT REFERENCES ON *.* TO `r_dly`")]
+    [TestCase("MariaDb", "GRANT REFERENCES ON `%`.* TO `r_dly`")]
+    public void ForeignKeyViewGap_AServerWideRightHeldThroughARole_IsSeen(string platform, string grantLine)
+    {
+        _mockCommand.ExecuteScalar().Returns(0L);
+        var grants = Substitute.For<IDataReader>();
+        grants.Read().Returns(true, false);
+        grants.GetString(0).Returns(grantLine);
+        _mockCommand.ExecuteReader().Returns(grants);
+
+        Assert.That(DataDeliveryProcessor.ForeignKeyViewGap(_mockCommand, platform, "appdb"), Is.Null);
+    }
+
+    [TestCase("MySQL")]
+    [TestCase("MariaDb")]
+    public void ForeignKeyViewGap_WithoutAServerWideRightOrInnoDbsCatalog_NamesBothGrants(string platform)
+    {
+        _mockCommand.ExecuteScalar().Returns(0L);
+
+        Assert.That(DataDeliveryProcessor.ForeignKeyViewGap(_mockCommand, platform, "appdb"),
+            Does.Contain("GRANT REFERENCES ON *.*").And.Contain("or GRANT PROCESS ON *.*"));
+    }
+
+    // Read from InnoDB's catalog, a cascading foreign key from a table in another database, which the account cannot see
+    // through information_schema, is reported; only ON DELETE CASCADE is asked for (TYPE bit 1).
+    [Test]
+    public void ValidateDeleteCascade_MySql_FromInnoDbsCatalog_ReportsACascadeFromAnotherDatabase()
+    {
+        _innoDbReadable = "INNODB_FOREIGN";
+        var rows = Substitute.For<IDataReader>();
+        rows.Read().Returns(true, false);
+        rows.GetString(0).Returns("other/child_ibfk_1");
+        rows.GetString(1).Returns("other/child");
+        // The first read tries the view; the second asks it for the foreign keys.
+        _mockCommand.ExecuteReader().Returns(Substitute.For<IDataReader>(), rows);
+
+        var errors = DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "MySQL", "appdb", new List<(string, string)> { ("appdb", "parent") });
+
+        var sql = _mockCommand.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "set_CommandText").Select(c => (string)c.GetArguments()[0]).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(errors, Has.Count.EqualTo(1));
+            Assert.That(errors.FirstOrDefault() ?? "", Does.Contain("`child_ibfk_1`").And.Contain("`other`.`child`").And.Contain("`parent`"));
+            Assert.That(sql, Has.Some.Contains("FROM information_schema.INNODB_FOREIGN WHERE REF_NAME = @ss_fk_parent AND (TYPE & 1) = 1"),
+                "only a cascade is asked for");
+            Assert.That(sql, Has.None.Contains("REFERENTIAL_CONSTRAINTS"), "the incomplete view was read as well");
+        });
+    }
+
     [Test]
     public void ValidateDeleteCascade_MySql_CascadeFKFound_ReturnsError()
     {
@@ -913,7 +990,17 @@ public class DataDeliveryProcessorTests
         DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "MySQL", "testdb",
             new List<(string, string)> { ("testdb", "Users"), ("testdb", "Orders") });
 
-        _mockCommand.Received(2).ExecuteReader();
+        // One cascade query per table (the account cannot read InnoDB's catalog, so it is the visible-constraints query).
+        var cascadeQueries = _mockCommand.ReceivedCalls()
+            .Where(c => c.GetMethodInfo().Name == "set_CommandText")
+            .Select(c => (string)c.GetArguments()[0])
+            .Where(sql => sql.Contains("REFERENTIAL_CONSTRAINTS", StringComparison.Ordinal)).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(cascadeQueries, Has.Count.EqualTo(2));
+            Assert.That(cascadeQueries, Has.One.Contains(Schema.Utility.MySqlNameMatch.Literal("Users")));
+            Assert.That(cascadeQueries, Has.One.Contains(Schema.Utility.MySqlNameMatch.Literal("Orders")));
+        });
     }
 
     [Test]

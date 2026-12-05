@@ -515,10 +515,18 @@ public class DataDeliveryProcessor : IDataDelivery
         var isMySql = platform.Equals("MySQL", StringComparison.OrdinalIgnoreCase);
         var dbName = (databaseName ?? string.Empty).Trim().Trim('`');
 
+        var innoDbView = isMySql ? ReadableInnoDbForeignKeyView(cmd) : null;
         foreach (var (schema, tableName) in deleteTables)
         {
             var schemaKey = (schema ?? string.Empty).Trim().Trim('`', '"', '[', ']');
             var tableKey = (tableName ?? string.Empty).Trim().Trim('`', '"', '[', ']');
+
+            if (innoDbView != null)
+            {
+                foreach (var (fkName, childTable) in InnoDbCascadesInto(cmd, innoDbView, dbName, tableKey))
+                    errors.Add(FormatCascadeError(platform, schemaKey, tableKey, fkName, childTable));
+                continue;
+            }
 
             cmd.CommandText = isMySql
                 ? BuildMySqlCascadeQuery(dbName, tableKey)
@@ -555,6 +563,8 @@ public class DataDeliveryProcessor : IDataDelivery
                 ? null
                 : "GRANT VIEW DEFINITION to this account in the database and remove any DENY of VIEW DEFINITION or CONTROL";
         }
+        // InnoDB's own catalog of foreign keys is complete to an account that can read it, whatever its rights on the tables.
+        if (ReadableInnoDbForeignKeyView(cmd) != null) return null;
         // MySQL and MariaDB: a foreign key into this table can live in any database on the server, and is listed only to an
         // account with a right on its table. A table right held on the whole server makes every one visible; one held on
         // this database alone misses a child in another (measured). REFERENCES is the least of them: it reads no data.
@@ -566,9 +576,56 @@ public class DataDeliveryProcessor : IDataDelivery
             UNION ALL
             SELECT PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = {grantee} AND TABLE_SCHEMA = '%') p
           WHERE PRIVILEGE_TYPE IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'REFERENCES', 'INDEX', 'ALTER', 'CREATE VIEW', 'SHOW VIEW', 'TRIGGER')";
+        // A right held through a role shows only in SHOW GRANTS.
         return Convert.ToInt64(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0
+               || Schema.DataAccess.MySqlGrants.Holds(Schema.DataAccess.MySqlGrants.Read(cmd), null, ServerWideTableRights)
             ? null
-            : "GRANT REFERENCES ON *.* to this account (or ON `%`.* where the service does not allow a server-level grant)";
+            : "GRANT REFERENCES ON *.* to this account (or ON `%`.* where the service does not allow a server-level grant), or GRANT PROCESS ON *.*";
+    }
+
+    private static readonly string[] ServerWideTableRights =
+        ["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "REFERENCES", "INDEX", "ALTER", "CREATE VIEW", "SHOW VIEW", "TRIGGER"];
+
+    // InnoDB lists every foreign key on the server, with the database and table of both ends and the delete action, to an
+    // account that can read its catalog (PROCESS, held directly or through a role), whatever its rights on the child's table
+    // (measured: MySQL 5.7, 8.0, 8.4; MariaDB 10.2, 10.6, 11.4). Tried rather than checked for PROCESS, so a right held any
+    // way counts. INNODB_FOREIGN on MySQL 8.0 and later, INNODB_SYS_FOREIGN on 5.7 and MariaDB; null when neither reads.
+    internal static string ReadableInnoDbForeignKeyView(System.Data.IDbCommand cmd)
+    {
+        foreach (var view in new[] { "INNODB_FOREIGN", "INNODB_SYS_FOREIGN" })
+        {
+            // A read that fills the view: with LIMIT 0 MariaDB 10.2 answers without filling it, which is where it checks PROCESS.
+            cmd.CommandText = $"SELECT ID FROM information_schema.{view} LIMIT 1";
+            try
+            {
+                using (var reader = cmd.ExecuteReader()) { while (reader.Read()) { /* one row at most */ } }
+                return view;
+            }
+            catch (System.Data.Common.DbException) { /* the other version's view, or no right to read it */ }
+        }
+        return null;
+    }
+
+    // The foreign keys into a table that cascade its deletes: TYPE bit 1 is ON DELETE CASCADE. SET NULL (bit 2) changes the
+    // child's rows without deleting them, and RESTRICT or NO ACTION makes the delivery's own delete fail; the check has
+    // always refused only a cascade, for a child it can see as for one it cannot.
+    private static List<(string Name, string Child)> InnoDbCascadesInto(System.Data.IDbCommand cmd, string view, string database, string table)
+    {
+        cmd.CommandText = $"CALL SchemaSmith_InnodbTableName('{database.Replace("'", "''")}', '{table.Replace("'", "''")}', @ss_fk_parent)";
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = $"SELECT ID, FOR_NAME FROM information_schema.{view} WHERE REF_NAME = @ss_fk_parent AND (TYPE & 1) = 1";
+        var cascades = new List<(string, string)>();
+        using var reader = cmd.ExecuteReader();
+        // "db/name" in InnoDB's file-name spelling, which keeps plain names as they are. A child in another database is named
+        // with it, quoted as two names.
+        while (reader.Read())
+        {
+            var id = reader.GetString(0);
+            var child = reader.GetString(1).Split('/', 2);
+            cascades.Add((id[(id.IndexOf('/') + 1)..], child.Length == 2 && !string.Equals(child[0], database, StringComparison.OrdinalIgnoreCase)
+                ? $"{child[0]}`.`{child[1]}" : child[^1]));
+        }
+        return cascades;
     }
 
     // The one verdict on a delete merge whose cascade check cannot see every table. Refused: the cost of being wrong is
