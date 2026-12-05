@@ -15,7 +15,8 @@ namespace Schema.IntegrationTests.SqlServer;
 /// <item>an idle pooled connection to it, which makes ROLLBACK IMMEDIATE wait ~3s to kill the session;</item>
 /// <item>a CDC capture job, which SQL Agent reconnects into the single-user slot, leaving the database stuck in
 /// SINGLE_USER and undroppable -- so CDC is disabled first, which removes its jobs;</item>
-/// <item>a deadlock with another process's database DDL, which is retried.</item>
+/// <item>a deadlock with another process's database DDL, or a transient engine error such as a failed Query Store write,
+/// which is retried; a drop that still fails names the database left behind.</item>
 /// </list>
 /// </summary>
 public static class TestDatabaseDrop
@@ -75,8 +76,11 @@ BEGIN
     ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
     DROP DATABASE [{name}];
 END";
+        // Retried on any engine error, not only a deadlock: a Query Store write that fails while the database is being set
+        // single-user ("An operation to read/write to the Query Store failed") is transient as well, and an unretried one
+        // leaked the database. A drop that still fails says which database is left and why, so the leak is loud.
         const int attempts = 5;
-        for (var attempt = 1; attempt < attempts; attempt++)
+        for (var attempt = 1; attempt <= attempts; attempt++)
         {
             try
             {
@@ -84,12 +88,15 @@ END";
                 master.ExecuteNonQuery();
                 return;
             }
-            catch (SqlException e) when (e.Number == 1205)
+            catch (SqlException e) when (attempt < attempts)
             {
-                Thread.Sleep(TimeSpan.FromMilliseconds(500 * attempt));
+                Thread.Sleep(TimeSpan.FromMilliseconds(500 * attempt + (e.Number == 1205 ? 0 : 500)));
+            }
+            catch (SqlException e)
+            {
+                throw new InvalidOperationException(
+                    $"Test database {database} could not be dropped after {attempts} attempts and is left on the server; drop it by hand. Last error: {e.Message}", e);
             }
         }
-        master.CommandText = sql;
-        master.ExecuteNonQuery();
     }
 }

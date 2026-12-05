@@ -22,8 +22,9 @@ for p in Schema/Schema.UnitTests SchemaQuench/SchemaQuench.UnitTests SchemaTongs
   scope=(); case "$n" in *IntegrationTests) scope=("${filter[@]}") ;; esac
   dotnet test "$p/$n.csproj" --no-build "${scope[@]}" --results-directory "$results" --logger "trx;LogFileName=$n.trx" \
     -- NUnit.TestOutputXml=nunit NUnit.OutputXmlFolderMode=RelativeToResultDirectory 2>&1 \
-    | grep -E "^(Passed!|Failed!)|^  Failed "
-  # The grep would otherwise decide the script's exit status, and a red run would read as green.
+    | grep -E "^(Passed!|Failed!)|^  Failed |^(One|)TearDown (failed|:)"
+  # The grep would otherwise decide the script's exit status, and a red run would read as green. A failed one-time
+  # teardown (a test database left behind) exits non-zero under a "Passed!" summary, so its lines are shown too.
   [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
 done
 echo "TRX results: $results"

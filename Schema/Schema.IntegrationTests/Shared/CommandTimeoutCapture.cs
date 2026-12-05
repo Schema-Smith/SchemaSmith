@@ -83,6 +83,12 @@ public static class CommandTimeoutCapturer
         ("metadata and user locks (MariaDB)", "SELECT THREAD_ID, LOCK_MODE, LOCK_DURATION, LOCK_TYPE, TABLE_SCHEMA, TABLE_NAME FROM information_schema.METADATA_LOCK_INFO WHERE THREAD_ID <> CONNECTION_ID()"),
     ];
 
+    // An empty lock list can mean nothing was recorded rather than nothing was held: MySQL 5.7 ships the metadata lock
+    // instrument off, and MariaDB ships performance_schema off.
+    public const string MetadataLockInstrumentOff =
+        "   (not recorded: the metadata lock instrument, wait/lock/metadata/sql/mdl, is off on this server)";
+    public const string PerformanceSchemaOff = "   (not recorded: performance_schema is off on this server)";
+
     public static string Describe(Platform platform, string connectionString)
     {
         var text = new StringBuilder("CommandTimeoutCapture: server state at the failure").AppendLine();
@@ -91,7 +97,12 @@ public static class CommandTimeoutCapturer
             using var connection = DbConnectionFactory.ForPlatform(platform).GetDbConnection(connectionString);
             connection.Open();
             foreach (var (title, sql) in Reads)
-                text.AppendLine($"-- {title}").Append(Read(connection, sql));
+            {
+                var rows = Read(connection, sql);
+                text.AppendLine($"-- {title}").Append(rows);
+                if (sql.Contains("performance_schema.metadata_locks", StringComparison.Ordinal) && rows.StartsWith(NoRows, StringComparison.Ordinal))
+                    text.Append(WhyNoMetadataLocks(connection));
+            }
         }
         // prepush-allow: generic-catch -- a diagnostic must never replace the failure it describes
         catch (Exception e)
@@ -117,12 +128,34 @@ public static class CommandTimeoutCapturer
                 rows.AppendLine("   " + string.Join(" | ", Enumerable.Range(0, reader.FieldCount)
                     .Select(i => $"{reader.GetName(i)}={(reader.IsDBNull(i) ? "NULL" : reader.GetValue(i))}")));
             }
-            return count == 0 ? "   (none)" + Environment.NewLine : rows.ToString();
+            return count == 0 ? NoRows + Environment.NewLine : rows.ToString();
         }
         // prepush-allow: generic-catch -- a view one engine lacks is reported, not fatal
         catch (Exception e)
         {
             return $"   (unavailable: {e.Message})" + Environment.NewLine;
+        }
+    }
+
+    private const string NoRows = "   (none)";
+
+    private static string WhyNoMetadataLocks(IDbConnection connection)
+    {
+        try
+        {
+            using var command = connection.CreateCommand();
+            command.CommandTimeout = 10;
+            command.CommandText = "SELECT @@performance_schema";
+            if (Convert.ToInt64(command.ExecuteScalar()) == 0) return PerformanceSchemaOff + Environment.NewLine;
+            command.CommandText = "SELECT ENABLED FROM performance_schema.setup_instruments WHERE NAME = 'wait/lock/metadata/sql/mdl'";
+            return string.Equals(Convert.ToString(command.ExecuteScalar()), "YES", StringComparison.OrdinalIgnoreCase)
+                ? ""
+                : MetadataLockInstrumentOff + Environment.NewLine;
+        }
+        // prepush-allow: generic-catch -- a diagnostic must never replace the failure it describes
+        catch (Exception)
+        {
+            return "";
         }
     }
 }
