@@ -1601,7 +1601,10 @@ public static class ForgeKindler
                     if (previous != null)
                     {
                         command.CommandText = $"SELECT set_config('lock_timeout', '{previous.Replace("'", "''")}', false)";
-                        command.ExecuteScalar();
+                        // In a transaction the timeout aborted (a drift check's), the rollback puts the setting back; trying here
+                        // raised 25P02 in place of the timeout's own message.
+                        try { command.ExecuteScalar(); }
+                        catch (Npgsql.PostgresException e) when (e.SqlState == "25P02") { /* the rollback restores it */ }
                     }
                 }
                 break;

@@ -153,6 +153,32 @@ public abstract class KindleLockSharedTests
         }
     }
 
+    // A drift check kindles inside its transaction. On PostgreSQL the lock timeout aborts that transaction, and putting
+    // lock_timeout back afterwards then failed with "current transaction is aborted" (25P02), which took the place of the
+    // message that says the run waited for another run's kindle.
+    [Test]
+    public void InsideATransaction_ALockTimeout_IsStillReportedAsTheWaitForAnotherRunsKindle()
+    {
+        if (Platform != Platform.PostgreSQL)
+            Assert.Ignore("Only PostgreSQL's lock timeout aborts the transaction it happens in.");
+        using var run = Open();
+        using var transaction = run.BeginTransaction();
+        using var command = run.CreateCommand();
+        command.Transaction = transaction;
+        using var other = Open();
+        using var holder = other.CreateCommand();
+        ForgeKindler.AcquireKindleLock(holder, Platform);
+        try
+        {
+            var refused = Assert.Throws<TimeoutException>(() => ForgeKindler.AcquireKindleLock(command, Platform, 2));
+            Assert.That(refused!.Message, Does.Contain("Waited 2 s for the SchemaSmith kindle lock"));
+        }
+        finally
+        {
+            ForgeKindler.ReleaseKindleLock(holder, Platform);
+        }
+    }
+
     // Longer than the other run's kindle: the run waits for it and goes on.
     [Test]
     public void ALockTimeoutLongerThanAnotherRunsKindle_WaitsForIt_AndKindles()
