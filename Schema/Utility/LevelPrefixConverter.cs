@@ -15,10 +15,16 @@ namespace Schema.Utility;
 public sealed class LevelPrefixConverter : PatternLayoutConverter
 {
     protected override void Convert(TextWriter writer, LoggingEvent loggingEvent) =>
-        writer.Write(For(loggingEvent.Level));
+        writer.Write(For(loggingEvent.Level, loggingEvent.RenderedMessage));
 
-    internal static string For(Level level) =>
-        level == null || level < Level.Warn ? "" : level < Level.Error ? "WARNING: " : "ERROR: ";
+    /// <summary>The lead of the line a run that stops with exit 2 prints, as released: pipelines match on it as it is.</summary>
+    public const string ReleasedFailedLead = "FAILED: ";
+
+    internal static string For(Level level, string message = null) =>
+        level == null || level < Level.Warn ? ""
+        : level < Level.Error ? "WARNING: "
+        : message != null && message.StartsWith(ReleasedFailedLead, StringComparison.Ordinal) ? ""
+        : "ERROR: ";
 
     /// <summary>
     /// A server message that says <c>WARNING: </c> itself, ready to log at warning level: the layout puts the prefix at

@@ -82,7 +82,7 @@ A deploy says what it is doing in plain sentences, and the one you are searching
 | `Not recognized: <argument>. Nothing was run.` | All | An argument the tool will never read — a misspelled switch, or a value written with a space instead of `:` or `=`. Exit `2`. | [CLI Switch Format](configuration.md#cli-switch-format) |
 | `Configuration key '<key>' is not read by <Tool> and will have no effect. Check for a typo.` | All | A settings key in a section the tool owns that it does not recognize. The run continues. | [Unrecognized settings are reported](configuration.md#unrecognized-settings-are-reported) |
 | `FAILED: <message>` | All | The run stopped for a reason you can fix — a failed validation or product script, a version check, a refused target. Exit `2`. | [Exit Codes](configuration.md#exit-codes) |
-| `EXCEPTION - See the error log:` | All | An unhandled exception, a defect in the tool. Exit `3`; please report it. | [Exit Codes](configuration.md#exit-codes) |
+| `ERROR: Unexpected failure - see the error log:` | All | An unhandled exception, a defect in the tool. Exit `3`; please report it. | [Exit Codes](configuration.md#exit-codes) |
 | `*** FAILED [Template:<name>] ***` | All | A target failed. Grep for it to find each failed scope; the roll-up lists them together. | [Failure triage roll-up](#failure-triage-roll-up) |
 | `Unable to quench '<path>': <error>` | All | A script failed with the engine's error. | [Debug SQL files](configuration.md#debug-sql-files) |
 | `Resolved SQL written to: <file>` / `Rerun with --WriteDebugSql to write the resolved SQL of this step to <directory>.` | All | Where the failed step's token-expanded SQL is, or how to get it. | [Debug SQL files](configuration.md#debug-sql-files) |

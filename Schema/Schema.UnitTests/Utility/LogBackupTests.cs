@@ -57,7 +57,7 @@ public class LogBackupTests
 
         Assert.Multiple(() =>
         {
-            progressLog.Received(1).Error("Platform is required.");
+            progressLog.Received(1).Error("FAILED: Platform is required.");
             errorLog.Received(1).Error("Platform is required.", failure);
             _mockEnvironment.Received(1).Exit(2);
             _mockEnvironment.DidNotReceive().Exit(3);

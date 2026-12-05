@@ -540,7 +540,7 @@ public class ResolvedSqlArtifactIntegrationTests
             {
                 RunSchemaQuench();
                 _environment.Received(1).Exit(2);
-                _progressLog.Received(1).Error("Product script quench FAILED");
+                _progressLog.Received(1).Error("FAILED: " + "Product script quench FAILED");
 
                 var artifactFiles = Directory.GetFiles(_artifactDir, "*.sql");
                 Assert.That(artifactFiles, Has.Length.GreaterThan(0),

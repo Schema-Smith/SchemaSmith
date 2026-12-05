@@ -115,6 +115,7 @@ public class ToolLogFormatTests
             log.Warn("[db]      Unresolved token: {{name}}");
             log.Warn("[db]      " + LevelPrefixConverter.WithoutWarningPrefix("  WARNING: Kept dbo.T.IX as it is"));
             log.Error("the run stopped");
+            log.Error(LevelPrefixConverter.ReleasedFailedLead + "Settings file not found");
         }
         finally
         {
@@ -131,6 +132,8 @@ public class ToolLogFormatTests
                 "WARNING: [db]      Unresolved token: {{name}}",
                 "WARNING: [db]        Kept dbo.T.IX as it is",
                 "ERROR: the run stopped",
+                // The exit-2 line as released: its own lead, no level prefix in front of it.
+                "FAILED: Settings file not found",
             }), $"{tool}'s {name}");
     }
 
