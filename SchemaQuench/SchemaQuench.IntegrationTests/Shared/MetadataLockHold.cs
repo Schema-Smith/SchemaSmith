@@ -57,8 +57,13 @@ public sealed class MetadataLockHold : IDisposable
         catch (DbException e) when (e.Message.Contains("Lock wait timeout", StringComparison.OrdinalIgnoreCase)) { return true; }
     }
 
+    private bool _released;
+
+    // Safe to call twice: a test may end the hold part-way through and leave the using block to call it again.
     public void Dispose()
     {
+        if (_released) return;
+        _released = true;
         try { Exec(_watcher, $"KILL QUERY {_renamerId}"); }
         catch (DbException) { /* the rename may already have ended */ }
         try { _rename.Wait(TimeSpan.FromMinutes(1)); }
