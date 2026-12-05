@@ -5,6 +5,7 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using MySqlConnector;
@@ -147,7 +148,7 @@ public static class ScriptStatement
             // The id must name this deploy's session: the same user from the same host, in its database, running a statement of
             // this batch. Another connection, through a proxy or a multi-host connection string, can see the same id on another
             // server, where it names someone else's session.
-            kill.CommandText = "SELECT COMMAND, USER = SUBSTRING_INDEX(USER(), '@', 1) AND SUBSTRING_INDEX(HOST, ':', 1) = SUBSTRING_INDEX(USER(), '@', -1), DB, INFO "
+            kill.CommandText = "SELECT COMMAND, USER = SUBSTRING_INDEX(USER(), '@', 1), HOST, SUBSTRING_INDEX(USER(), '@', -1), DB, INFO "
                                + $"FROM information_schema.PROCESSLIST WHERE ID = {serverThread}";
             string busy, db, info;
             bool sameAccount;
@@ -155,9 +156,10 @@ public static class ScriptStatement
             {
                 if (!reader.Read()) return Spared;
                 busy = reader.IsDBNull(0) ? null : reader.GetString(0);
-                sameAccount = !reader.IsDBNull(1) && Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture) == 1;
-                db = reader.IsDBNull(2) ? null : reader.GetString(2);
-                info = reader.IsDBNull(3) ? null : reader.GetString(3);
+                sameAccount = !reader.IsDBNull(1) && Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture) == 1
+                              && SameClientHost(reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3));
+                db = reader.IsDBNull(4) ? null : reader.GetString(4);
+                info = reader.IsDBNull(5) ? null : reader.GetString(5);
             }
             // An idle session has finished its batch and its replies are on their way; killing it would cut them off.
             if (busy is null or "Sleep") return Spared;
@@ -189,6 +191,19 @@ public static class ScriptStatement
             notStopped = NoSecondConnection;
             return Unstoppable;
         }
+    }
+
+    // PROCESSLIST's HOST is the client's address and, over TCP, ":port" after it; USER()'s host is the address alone. Only a
+    // trailing port is taken off, so an IPv6 address keeps its own colons.
+    internal static bool SameClientHost(string processHost, string userHost)
+    {
+        if (processHost == null || userHost == null) return false;
+        var colon = processHost.LastIndexOf(':');
+        var address = colon > 0 && colon < processHost.Length - 1 && processHost[(colon + 1)..].All(char.IsAsciiDigit)
+            ? processHost[..colon]
+            : processHost;
+        static string Bare(string host) => host.Trim('[', ']');
+        return string.Equals(Bare(address), Bare(userHost), StringComparison.OrdinalIgnoreCase);
     }
 
     // The statement a session is running is a piece of the batch it was sent, as written; compared with whitespace collapsed.
