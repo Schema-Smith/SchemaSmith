@@ -53,7 +53,7 @@ A deploy changes tables that other sessions are using, and unless you say otherw
 |---|---|---|
 | `Target:LockTimeoutSeconds` | not set (the engine's own wait) | How long one statement waits for a lock another session holds. 1 to 86400. |
 | `Target:ContentionRetryAttempts` | `20` | How many times a statement that timed out on a lock, or lost a deadlock, is run. 1 to 100; `1` means no retry. |
-| `Target:CommandTimeoutSeconds` | `0` (no limit) | How long one command may run before the client stops it. |
+| `Target:CommandTimeoutSeconds` | `0` (no limit) | How long any one command the deploy sends may run before the client stops it, SchemaSmith's own steps included. Leave room for the slowest of them on a busy server. |
 
 `LockTimeoutSeconds` is set on every connection the deploy opens, so it covers SchemaSmith's own work, your scripts and data delivery alike:
 

@@ -894,7 +894,7 @@ public partial class DatabaseQuench
                 var extra = wrapped.Failures.Count > 1 ? $" (+{wrapped.Failures.Count - 1} more)" : "";
                 var reason = $"Unable to quench '{script.LogPath}': {UnretriedTimeoutMessage(scriptTimeoutKind, "the script")}{extra}";
                 _errorLog.Error($"{LogPrefix} {reason}", script.Exception);
-                // The engine's own text is already on the "Unable to quench" line above it.
+                // The one line the user reads for it; the engine's own text is in the error log.
                 SafeProgressLogError(reason);
                 // The record names the script by its path in the package, as the summary's other records do.
                 LastFailure = FailureCtx.ToRecord($"Unable to quench '{GetPackageScriptPath(script.LogPath)}': {UnretriedTimeoutMessage(scriptTimeoutKind, "the script")}{extra}",
@@ -3931,7 +3931,12 @@ SET NOCOUNT ON
                 SafeProgressLog($"    Could not write resolved-SQL artifact for '{sqlScript.LogPath}': {artifactEx.Message}");
             }
 
-            SafeProgressLogError($"Unable to quench '{sqlScript.LogPath}': {sqlScript.Error?.Message}");
+            // A command stopped by a timeout setting is reported once, by the line that names the setting; the driver's own
+            // text for it ("Execution Timeout Expired", "Exception while reading from stream") goes to the error log alone.
+            if (TimeoutKind(sqlScript.Error) == null)
+                SafeProgressLogError($"Unable to quench '{sqlScript.LogPath}': {sqlScript.Error?.Message}");
+            else
+                SafeErrorLogError($"Unable to quench '{sqlScript.LogPath}': {sqlScript.Error?.Message}");
             _reportedFailed.Add(sqlScript);
             failures.Add(new ScriptFailure(sqlScript.LogPath, sqlScript.Error?.Message, artifactPath, sqlScript.Error));
         }

@@ -33,6 +33,10 @@ public abstract class ObjectScriptDeployFixture
 
     protected IDbConnection Connection { get; private set; } = null!;
     protected string PackageDir { get; private set; } = "";
+    // A line the run wrote to the error log, not the console: it still starts with ERROR, so checks for an error see it,
+    // and a check of what the user reads can leave it out.
+    protected const string ErrorLogMark = "ERROR [error log] ";
+
     protected string TemplateDir => Path.Join(PackageDir, "Templates", "Main");
 
     protected sealed record DeployResult(Dictionary<string, ScriptOutcome> Outcomes, IReadOnlyList<ChangeAuditRow> Audit, List<string> Log,
@@ -150,8 +154,8 @@ public abstract class ObjectScriptDeployFixture
                 progressLog.When(l => l.Warn(Arg.Any<object>())).Do(ci => log.Add("WARN " + ci.ArgAt<object>(0)));
                 progressLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add("ERROR " + ci.ArgAt<object>(0)));
                 var errorLog = Substitute.For<log4net.ILog>();
-                errorLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add("ERROR " + ci.ArgAt<object>(0)));
-                errorLog.When(l => l.Error(Arg.Any<object>(), Arg.Any<Exception>())).Do(ci => log.Add("ERROR " + ci.ArgAt<object>(0) + " " + ci.ArgAt<Exception>(1)?.Message));
+                errorLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add(ErrorLogMark + ci.ArgAt<object>(0)));
+                errorLog.When(l => l.Error(Arg.Any<object>(), Arg.Any<Exception>())).Do(ci => log.Add(ErrorLogMark + ci.ArgAt<object>(0) + " " + ci.ArgAt<Exception>(1)?.Message));
                 LogFactory.Register("ProgressLog", progressLog);
                 LogFactory.Register("ErrorLog", errorLog);
                 var audit = new ChangeAuditCapture();
@@ -235,8 +239,8 @@ public abstract class ObjectScriptDeployFixture
                 progressLog.When(l => l.Warn(Arg.Any<object>())).Do(ci => log.Add("WARN " + ci.ArgAt<object>(0)));
                 progressLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add("ERROR " + ci.ArgAt<object>(0)));
                 var errorLog = Substitute.For<log4net.ILog>();
-                errorLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add("ERROR " + ci.ArgAt<object>(0)));
-                errorLog.When(l => l.Error(Arg.Any<object>(), Arg.Any<Exception>())).Do(ci => log.Add("ERROR " + ci.ArgAt<object>(0) + " " + ci.ArgAt<Exception>(1)?.Message));
+                errorLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add(ErrorLogMark + ci.ArgAt<object>(0)));
+                errorLog.When(l => l.Error(Arg.Any<object>(), Arg.Any<Exception>())).Do(ci => log.Add(ErrorLogMark + ci.ArgAt<object>(0) + " " + ci.ArgAt<Exception>(1)?.Message));
                 LogFactory.Register("ProgressLog", progressLog);
                 LogFactory.Register("ErrorLog", errorLog);
 
