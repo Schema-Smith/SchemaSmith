@@ -97,13 +97,7 @@ public sealed class OrphanAbsenceProbe(Func<IDbConnection> openConnection, Platf
             Platform.PostgreSQL => AbsenceProof.Gone,
             // SQL Server hides an object from an account without VIEW DEFINITION on it. Holding it on the whole database with
             // no DENY on any object (which the account sees for itself and its roles) shows it every object.
-            Platform.SqlServer => Scalar(@"SELECT CASE
-                    WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('db_owner') = 1 THEN 1
-                    WHEN HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') = 1
-                         AND NOT EXISTS (SELECT 1 FROM sys.database_permissions p
-                                          WHERE p.state = 'D' AND p.permission_name IN ('VIEW DEFINITION', 'CONTROL')
-                                            AND (p.grantee_principal_id = DATABASE_PRINCIPAL_ID() OR IS_MEMBER(USER_NAME(p.grantee_principal_id)) = 1)) THEN 1
-                    ELSE 0 END") == 1
+            Platform.SqlServer => Scalar(Schema.DataAccess.CatalogVisibility.SqlServerSeesEveryObject) == 1
                 ? AbsenceProof.Gone
                 : AbsenceProof.NotShown("this account lacks VIEW DEFINITION on part of the database, and SQL Server hides from it any object it cannot view"),
             _ => MySqlCatalogComplete(folderName),

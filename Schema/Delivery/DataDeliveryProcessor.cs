@@ -550,13 +550,7 @@ public class DataDeliveryProcessor : IDataDelivery
         if (platform.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase)) return null;
         if (platform.Equals("SqlServer", StringComparison.OrdinalIgnoreCase))
         {
-            cmd.CommandText = @"SELECT CASE
-                    WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('db_owner') = 1 THEN 1
-                    WHEN HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') = 1
-                         AND NOT EXISTS (SELECT 1 FROM sys.database_permissions p
-                                          WHERE p.state = 'D' AND p.permission_name IN ('VIEW DEFINITION', 'CONTROL')
-                                            AND (p.grantee_principal_id = DATABASE_PRINCIPAL_ID() OR IS_MEMBER(USER_NAME(p.grantee_principal_id)) = 1)) THEN 1
-                    ELSE 0 END";
+            cmd.CommandText = Schema.DataAccess.CatalogVisibility.SqlServerSeesEveryObject;
             return Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) == 1
                 ? null
                 : "GRANT VIEW DEFINITION to this account in the database and remove any DENY of VIEW DEFINITION or CONTROL";
