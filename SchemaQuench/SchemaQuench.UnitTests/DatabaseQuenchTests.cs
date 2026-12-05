@@ -1070,6 +1070,9 @@ public class DatabaseQuenchTests
             if (sent[^1].StartsWith("CREATE TRIGGER")) throw new Exception("Referenced trigger 'z' for the given action time and event type does not exist");
         });
 
+        // The deploy lock is the old session's; the new one takes it again.
+        mockCmd.ExecuteScalar().Returns(_ => sent[^1].Contains("GET_LOCK") ? 1L : null);
+
         Assert.That(mockCmd.Connection, Is.Not.Null);
         Assert.That(mockCmd.Connection.State, Is.EqualTo(ConnectionState.Broken), "precondition");
 
@@ -1079,7 +1082,33 @@ public class DatabaseQuenchTests
         Assert.That(script.Error?.Message, Does.Contain("Referenced trigger"), script.Error?.ToString());
         mockCmd.Connection.Received(1).Close();
         mockCmd.Connection.Received(1).Open();
-        Assert.That(sent.Last(), Does.StartWith("USE "), "the reopened session must be put back on the target database");
+        var afterReopen = sent.SkipWhile(s => !s.StartsWith("CREATE TRIGGER")).Skip(1).ToList();
+        Assert.That(afterReopen.FirstOrDefault() ?? "(nothing sent)", Does.StartWith("USE "), "the reopened session must be put back on the target database");
+        Assert.That(afterReopen.Skip(1).FirstOrDefault() ?? "(nothing sent)", Does.Contain("GET_LOCK"),
+            "the reopened session must hold the deploy lock again before anything else runs on it; sent after the reopen: " + string.Join(" | ", afterReopen));
+    }
+
+    // The deploy lock went with the old session; another deploy that took it in the gap owns the target now.
+    [Test]
+    public void QuenchOneScript_AReopenedSessionWhoseDeployLockAnotherDeployTook_StopsTheTarget()
+    {
+        var product = new Product { Name = "Test", Platform = Platform.MariaDb };
+        var template = new Template { Name = "T" };
+        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, null);
+        var script = new SqlScript { Name = "a_follows_z.sql" };
+        script.Batches.Add("CREATE TRIGGER a BEFORE INSERT ON t FOR EACH ROW FOLLOWS z SET NEW.x = 1");
+        var mockCmd = CreateMockCommand();
+        mockCmd.Connection.State.Returns(ConnectionState.Broken);
+        var sent = new List<string>();
+        mockCmd.When(c => c.CommandText = Arg.Any<string>()).Do(ci => sent.Add(ci.ArgAt<string>(0)));
+        mockCmd.When(c => c.ExecuteNonQuery()).Do(_ =>
+        {
+            if (sent[^1].StartsWith("CREATE TRIGGER")) throw new Exception("Referenced trigger 'z' for the given action time and event type does not exist");
+        });
+        mockCmd.ExecuteScalar().Returns(_ => sent[^1].Contains("GET_LOCK") ? 0L : null);
+
+        var refused = Assert.Throws<DeployLockedException>(() => quench.QuenchOneScript(mockCmd, script, false, false));
+        Assert.That(refused!.Message, Does.Contain("Another deploy of product 'Test'"));
     }
 
     [Test]
