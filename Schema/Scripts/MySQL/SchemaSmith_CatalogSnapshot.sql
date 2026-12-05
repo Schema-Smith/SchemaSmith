@@ -75,7 +75,11 @@ BEGIN
 
     UPDATE _SchemaSmith_SkipNames n JOIN _SchemaSmith_SkipTypes t ON t.TABLE_NAME = n.TABLE_NAME SET n.TABLE_TYPE = t.TABLE_TYPE;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipTypes;
-    SELECT MIN(TABLE_NAME) INTO v_Skipped FROM _SchemaSmith_SkipNames WHERE TABLE_TYPE IS NULL;
+    -- A table SchemaQuench found it cannot open at all (a lost tablespace, an engine no longer loaded) is not a skip.
+    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_UnopenableTables (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    SELECT MIN(n.TABLE_NAME) INTO v_Skipped FROM _SchemaSmith_SkipNames n
+     WHERE n.TABLE_TYPE IS NULL AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_UnopenableTables u WHERE u.TABLE_NAME = n.TABLE_NAME);
     IF v_Skipped IS NOT NULL THEN
         CALL SchemaSmith_RaiseSkippedTable(p_DatabaseName, v_Skipped);
     END IF;
@@ -96,10 +100,13 @@ BEGIN
         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     CALL SchemaSmith_ListTablesOrRaise(p_DatabaseName);
     IF p_EveryTableHasRows = 1 THEN
+        CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_UnopenableTables (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
         SELECT MIN(k.TABLE_NAME) INTO v_Skipped
           FROM _SchemaSmith_SkipNames k
          WHERE k.TABLE_TYPE NOT IN ('VIEW', 'SYSTEM VIEW', 'TEMPORARY')
-           AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_SeenTables s WHERE s.TableKey = k.TableKey);
+           AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_SeenTables s WHERE s.TableKey = k.TableKey)
+           AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_UnopenableTables u WHERE u.TABLE_NAME = k.TABLE_NAME);
     END IF;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipNames;
     IF v_Skipped IS NOT NULL THEN
@@ -137,8 +144,11 @@ BEGIN
      WHERE TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND TABLE_TYPE <> 'TEMPORARY';
 
-    SELECT MIN(TABLE_NAME) INTO v_Skipped FROM _SchemaSmith_CatTables
-     WHERE ENGINE IS NULL AND COALESCE(TABLE_TYPE, '') NOT IN ('VIEW', 'SYSTEM VIEW');
+    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_UnopenableTables (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    SELECT MIN(c.TABLE_NAME) INTO v_Skipped FROM _SchemaSmith_CatTables c
+     WHERE c.ENGINE IS NULL AND COALESCE(c.TABLE_TYPE, '') NOT IN ('VIEW', 'SYSTEM VIEW')
+       AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_UnopenableTables u WHERE u.TABLE_NAME = c.TABLE_NAME);
     IF v_Skipped IS NOT NULL THEN
         CALL SchemaSmith_RaiseSkippedTable(p_DatabaseName, v_Skipped);
     END IF;

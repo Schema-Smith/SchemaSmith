@@ -2717,6 +2717,20 @@ SET NOCOUNT ON
             RecordLockWait(attempt + skippedTableWaits, waited.ElapsedMilliseconds, "failed");
             throw new SkippedTableKeptChangingException(table, skippedTableWaits, ex);
         }
+        // A table that cannot be opened reads like a skipped one: it is looked at before any wait is announced.
+        var probe = SkippedTableWait.Probe(connection, table);
+        switch (probe.Outcome)
+        {
+            case SkippedTableProbeOutcome.Unopenable:
+                SetAsideUnopenable(connection, table, probe.Error);
+                return true;
+            case SkippedTableProbeOutcome.Deadlock:
+                return false;
+            case SkippedTableProbeOutcome.Free:
+            case SkippedTableProbeOutcome.Gone:
+                skippedTableWaits++;
+                return true;
+        }
         skippedTableWaits++;
         SafeProgressLog($"    {table.Database}.{table.Table} is being changed by another session; waiting for it before reading the catalog again " +
                         $"(for up to {SkippedTableWait.SessionLockWaitSeconds(connection).ToString(CultureInfo.InvariantCulture)} seconds, this session's lock wait" +
@@ -2731,6 +2745,53 @@ SET NOCOUNT ON
             throw;
         }
         return true;
+    }
+
+    private readonly HashSet<string> _unopenableSetAside = new(StringComparer.OrdinalIgnoreCase);
+
+    // A table that cannot be opened is never answered as absent. The deploy stops when it would act on it; otherwise the
+    // kindled catalog reads leave it out for the rest of the session, as released versions read past it, and one warning
+    // names it. A step that raises for it again is reading it, so that stops the deploy too.
+    private void SetAsideUnopenable(IDbConnection connection, SkippedTable table, DbException error)
+    {
+        var engine = error?.Message.TrimEnd('.') ?? "the engine gave no reason";
+        var needs = WhyThisDeployNeeds(connection, table.Table);
+        if (needs != null || !_unopenableSetAside.Add(table.Table))
+            throw new RunFailedException($"{table.Database}.{table.Table} cannot be opened: {engine}. {needs ?? "A step of this deploy reads it"}, so the "
+                                         + "deploy cannot go on without it. Repair or drop the table, then deploy again.");
+        SkippedTableWait.RecordUnopenable(connection, table);
+        lock (_lockObject) _progressLog.Warn($"{LogPrefix} {table.Database}.{table.Table} cannot be opened ({engine}). This deploy does not act on it, so it goes on without reading it.");
+    }
+
+    private string WhyThisDeployNeeds(IDbConnection connection, string table)
+    {
+        bool Names(string declared) => !string.IsNullOrEmpty(declared) && string.Equals(TableVisibilityCheck.Unquote(declared), table, StringComparison.OrdinalIgnoreCase);
+        if (_template.Tables.Any(t => Names(t.Name))) return "The package declares it";
+        if (_template.Tables.Any(t => Names(t.OldName))) return "The package renames a table from it";
+        if (_template.Tables.Any(t => t.DataDeliveries.Any(d => (d.MergeType ?? "").Contains("Delete", StringComparison.OrdinalIgnoreCase))))
+            return "The package delivers data with a MergeType that deletes, and it could hold a foreign key into a delivered table";
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM SchemaSmith_ProductOwnership WHERE ObjectType = 'TABLE' AND ProductName = @product "
+                              + "AND SchemaSmith_IdentifierKey(ObjectName) = SchemaSmith_IdentifierKey(@table) AND SchemaSmith_IdentifierKey(ObjectSchema) = SchemaSmith_IdentifierKey(@database)";
+        AddParameter(command, "@product", _product.Name);
+        AddParameter(command, "@table", table);
+        AddParameter(command, "@database", _databaseName);
+        try
+        {
+            return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0 ? "This product deployed it, so a release that removes it acts on it" : null;
+        }
+        catch (DbException)
+        {
+            return "Whether this product owns it could not be read";
+        }
+    }
+
+    private static void AddParameter(IDbCommand command, string name, object value)
+    {
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.Value = value;
+        command.Parameters.Add(parameter);
     }
 
     // False when the attempts are spent: the wait is recorded as failed and the caller rethrows.

@@ -15,6 +15,21 @@ public sealed record SkippedTable(string Database, string Table)
 }
 
 /// <summary>How a wait on a skipped table's lock ended.</summary>
+public enum SkippedTableProbeOutcome
+{
+    /// <summary>Opened: whatever held it has finished.</summary>
+    Free,
+    Gone,
+    /// <summary>Another session's DDL still holds it: worth waiting for.</summary>
+    Held,
+    Deadlock,
+    /// <summary>It cannot be opened at all: a lost tablespace, an engine no longer loaded, a damaged definition.</summary>
+    Unopenable,
+}
+
+/// <param name="Error">The engine's error when the table cannot be opened.</param>
+public sealed record SkippedTableProbe(SkippedTableProbeOutcome Outcome, System.Data.Common.DbException Error);
+
 public enum SkippedTableWaitOutcome
 {
     /// <summary>The DDL finished: the read can run again.</summary>
@@ -116,6 +131,51 @@ public static class SkippedTableWait
         {
             throw new SkippedTableWaitTimeoutException(table, SessionLockWaitSeconds(connection), e);
         }
+    }
+
+    /// <summary>
+    /// One look at a skipped table before any wait is announced, with a one-second lock wait: held by another session's
+    /// DDL (the lock wait ran out), free again, gone, or unopenable. A table that cannot be opened (a lost tablespace, an
+    /// engine no longer loaded) reads like a skipped one, and waiting for it is waiting for nothing.
+    /// </summary>
+    public static SkippedTableProbe Probe(IDbConnection connection, SkippedTable table)
+    {
+        var lockWait = SessionLockWaitSeconds(connection);
+        SetSessionLockWait(connection, 1);
+        try
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = $"DO (SELECT 1 FROM {table.Qualified} LIMIT 0)";
+            command.ExecuteNonQuery();
+            return new SkippedTableProbe(SkippedTableProbeOutcome.Free, null);
+        }
+        catch (DbException e) when (ErrorNumber(e) == NoSuchTable) { return new SkippedTableProbe(SkippedTableProbeOutcome.Gone, null); }
+        catch (DbException e) when (ErrorNumber(e) == Deadlock) { return new SkippedTableProbe(SkippedTableProbeOutcome.Deadlock, null); }
+        catch (DbException e) when (ErrorNumber(e) == LockWaitTimeout) { return new SkippedTableProbe(SkippedTableProbeOutcome.Held, null); }
+        catch (DbException e) { return new SkippedTableProbe(SkippedTableProbeOutcome.Unopenable, e); }
+        finally
+        {
+            SetSessionLockWait(connection, lockWait);
+        }
+    }
+
+    /// <summary>The session's list of tables that cannot be opened; the kindled catalog reads leave them out.</summary>
+    public const string UnopenableTables = "_SchemaSmith_UnopenableTables";
+
+    public static void RecordUnopenable(IDbConnection connection, SkippedTable table)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = $"CREATE TEMPORARY TABLE IF NOT EXISTS {UnopenableTables} (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY) "
+                              + "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4; "
+                              + $"INSERT IGNORE INTO {UnopenableTables} (TABLE_NAME) VALUES ('{table.Table.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "''", StringComparison.Ordinal)}')";
+        command.ExecuteNonQuery();
+    }
+
+    private static void SetSessionLockWait(IDbConnection connection, long seconds)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SET SESSION lock_wait_timeout = {seconds.ToString(CultureInfo.InvariantCulture)}";
+        command.ExecuteNonQuery();
     }
 
     public static string QuoteIdentifier(string name) => "`" + name.Replace("`", "``", StringComparison.Ordinal) + "`";
