@@ -28,7 +28,7 @@ public class ProgramTests
             var exception = new Exception("Test Exception");
             Program.UnhandledException("TestApp", new UnhandledExceptionEventArgs(exception, false));
 
-            _progressLog.Received(1).Error("EXCEPTION - See the error log:\r\nSystem.Exception: Test Exception");
+            _progressLog.Received(1).Error("Unexpected failure - see the error log:\r\nSystem.Exception: Test Exception");
             _errorLog.Received(1).Error(exception);
             _environment.Received(1).Exit(3);
 

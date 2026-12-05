@@ -97,7 +97,7 @@ public static class LogBackup
     /// </summary>
     public static void FailedRunExit(string appName, RunFailedException e)
     {
-        LogFactory.GetLogger("ProgressLog").Error($"FAILED: {e.Message}");
+        LogFactory.GetLogger("ProgressLog").Error(e.Message);
         LogFactory.GetLogger("ErrorLog").Error(e.Message, e);
         BackupLogsAndExit(appName, 2);
     }

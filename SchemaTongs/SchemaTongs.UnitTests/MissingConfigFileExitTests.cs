@@ -47,7 +47,7 @@ public class MissingConfigFileExitTests
         {
             environment.Received(1).Exit(2);
             environment.DidNotReceive().Exit(3);
-            progress.Received(1).Error(Arg.Is<object>(m => m.ToString()!.StartsWith("FAILED: Settings file not found") && m.ToString()!.Contains(missing)));
+            progress.Received(1).Error(Arg.Is<object>(m => m.ToString()!.StartsWith("Settings file not found") && m.ToString()!.Contains(missing)));
         });
     }
 }

@@ -319,7 +319,7 @@ DROP TABLE IF EXISTS ""SchemaSmith"".""TestLog"";
 
             RunSchemaQuench();
             _environment.Received(1).Exit(2);
-            _progressLog.Received(1).Error("FAILED: " + "Product script quench FAILED");
+            _progressLog.Received(1).Error("Product script quench FAILED");
 
             _progressLog.Received(1).Error(Arg.Is<string>(s => s.Contains("Unable to quench") && s.Replace(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains("Jobs/Job 1.sql") && s.Contains("KABOOM")));
 
@@ -339,7 +339,7 @@ DROP TABLE IF EXISTS ""SchemaSmith"".""TestLog"";
 
             RunSchemaQuench();
             _environment.Received(1).Exit(2);
-            _progressLog.Received(1).Error("FAILED: " + "Invalid server for this product");
+            _progressLog.Received(1).Error("Invalid server for this product");
 
             LogFactory.Clear();
             FactoryContainer.Unregister<IEnvironment>();

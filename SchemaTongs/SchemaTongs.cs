@@ -3207,17 +3207,17 @@ SELECT con.conname AS ""Name"",
             }
             catch (NpgsqlException ex)
             {
-                _progressLog.Error($"    ERROR: PostgreSQL error extracting {schema}.{table}: {ex.Message}");
+                _progressLog.Error($"    PostgreSQL error extracting {schema}.{table}: {ex.Message}");
                 _stats.TableErrors++;
             }
             catch (JsonException ex)
             {
-                _progressLog.Error($"    ERROR: JSON parsing error for {schema}.{table}: {ex.Message}");
+                _progressLog.Error($"    JSON parsing error for {schema}.{table}: {ex.Message}");
                 _stats.TableErrors++;
             }
             catch (IOException ex)
             {
-                _progressLog.Error($"    ERROR: File write error for {schema}.{table}: {ex.Message}");
+                _progressLog.Error($"    File write error for {schema}.{table}: {ex.Message}");
                 _stats.TableErrors++;
             }
         }
@@ -4632,7 +4632,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
 
                     if (string.IsNullOrWhiteSpace(json) || json.Trim().Equals("{}", StringComparison.Ordinal))
                     {
-                        _progressLog.Error($"    ERROR: No json returned for {table}");
+                        _progressLog.Error($"    No json returned for {table}");
                         _stats.TableErrors++;
                         continue;
                     }
@@ -4644,7 +4644,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     var tableObj = PlatformDeserializer.DeserializeTable(json, _platform);
                     if (tableObj == null)
                     {
-                        _progressLog.Error($"    ERROR: Failed to deserialize json for {table}");
+                        _progressLog.Error($"    Failed to deserialize json for {table}");
                         _stats.TableErrors++;
                         continue;
                     }
@@ -4653,7 +4653,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     {
                         if (HasExplicitSubpartitionNames(commandJson, schema, table, mySqlTable))
                         {
-                            _progressLog.Error($"    ERROR: {table} names its subpartitions; SchemaSmith models subpartitions as a count, which the engine names <partition>sp<n>. Skipped rather than emitted with names a deploy would not create.");
+                            _progressLog.Error($"    {table} names its subpartitions; SchemaSmith models subpartitions as a count, which the engine names <partition>sp<n>. Skipped rather than emitted with names a deploy would not create.");
                             _stats.TableErrors++;
                             continue;
                         }
@@ -4710,17 +4710,17 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     // continued table skip is otherwise indistinguishable in the log from any other
                     // MySqlException, which makes a "table silently missing from the package" report
                     // unnecessarily hard to root-cause after the fact.
-                    _progressLog.Error($"    ERROR: MySQL error extracting {table}: {ex.GetType().Name}: {ex.Message}");
+                    _progressLog.Error($"    MySQL error extracting {table}: {ex.Message}");
                     _stats.TableErrors++;
                 }
                 catch (JsonException ex)
                 {
-                    _progressLog.Error($"    ERROR: JSON parsing error for {table}: {ex.GetType().Name}: {ex.Message}");
+                    _progressLog.Error($"    JSON parsing error for {table}: {ex.Message}");
                     _stats.TableErrors++;
                 }
                 catch (IOException ex)
                 {
-                    _progressLog.Error($"    ERROR: File write error for {table}: {ex.GetType().Name}: {ex.Message}");
+                    _progressLog.Error($"    File write error for {table}: {ex.Message}");
                     _stats.TableErrors++;
                 }
             }
@@ -4878,17 +4878,17 @@ SELECT cc.name AS [Name],
                 }
                 catch (SqlException ex)
                 {
-                    _progressLog.Error($"    ERROR: SQL Server error extracting {tableSchema}.{tableName}: {ex.Message}");
+                    _progressLog.Error($"    SQL Server error extracting {tableSchema}.{tableName}: {ex.Message}");
                     _stats.TableErrors++;
                 }
                 catch (JsonException ex)
                 {
-                    _progressLog.Error($"    ERROR: JSON parsing error for {tableSchema}.{tableName}: {ex.Message}");
+                    _progressLog.Error($"    JSON parsing error for {tableSchema}.{tableName}: {ex.Message}");
                     _stats.TableErrors++;
                 }
                 catch (IOException ex)
                 {
-                    _progressLog.Error($"    ERROR: File write error for {tableSchema}.{tableName}: {ex.Message}");
+                    _progressLog.Error($"    File write error for {tableSchema}.{tableName}: {ex.Message}");
                     _stats.TableErrors++;
                 }
             }
