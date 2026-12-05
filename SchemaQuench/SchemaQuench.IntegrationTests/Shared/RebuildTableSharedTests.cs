@@ -584,6 +584,11 @@ CREATE TABLE `{child}_zPartner` (`Id` INT NOT NULL, PRIMARY KEY (`Id`));");
             Assert.That(held, Is.True, "the RENAME did not hold its lock on the child through the pass; the test proved nothing");
             Assert.That(recordsUnderHold, Is.EqualTo(1),
                 $"the set-aside key's record was deleted while another session's DDL held its child (the pass said: {error ?? "nothing"})");
+            // And the pass stopped on the held child for the right reason, not some other failure: the skip, naming the child,
+            // where the engine skips it, or the lock wait where it reads through the lock (which one varies by version).
+            Assert.That(error ?? "(the pass under the hold raised nothing)",
+                Does.Contain("was skipped since its definition is being modified").And.Contain(child).IgnoreCase
+                    .Or.Contain("Lock wait timeout").IgnoreCase);
 
             TransientRetry.Run(() => Exec(cmd, restore));
             Assert.Multiple(() =>

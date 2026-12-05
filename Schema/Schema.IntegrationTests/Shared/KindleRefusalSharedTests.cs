@@ -143,6 +143,51 @@ public abstract class KindleRefusalSharedTests
             .And.Contains("Grant this account SELECT on SchemaSmith's tables there and EXECUTE on its routines"));
     }
 
+    // A database no run has set up, and an account that may read but not create: the first install is refused in the same
+    // one message, saying there are no helpers yet.
+    [Test]
+    public void AnAccountThatCannotInstallTheHelpersOnAFreshDatabase_IsToldWhatAndWhy()
+    {
+        var fresh = _db + "f";
+        Run(Server, MySqlFamily ? $"CREATE DATABASE `{fresh}`" : Platform == Platform.SqlServer ? $"CREATE DATABASE [{fresh}]" : $"CREATE DATABASE \"{fresh}\"");
+        try
+        {
+            switch (Platform.GetBasePlatform())
+            {
+                case Platform.SqlServer:
+                    Run(Connection(fresh), $"CREATE USER [{Account}] FOR LOGIN [{Account}]; ALTER ROLE db_datareader ADD MEMBER [{Account}]; GRANT EXECUTE, VIEW DEFINITION TO [{Account}];");
+                    break;
+                case Platform.PostgreSQL:
+                    Run(Connection(fresh), $"REVOKE CREATE ON DATABASE \"{fresh}\" FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT CONNECT ON DATABASE \"{fresh}\" TO {Account};");
+                    break;
+                default:
+                    Run(Server, $"GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, EXECUTE ON `{fresh}`.* TO '{Account}'@'%'");
+                    break;
+            }
+            using var reader = Open(Connection(fresh, Account, _password));
+            using var command = reader.CreateCommand();
+
+            var refused = Assert.Throws<KindleRefusedException>(() => ForgeKindler.KindleTheForge(command, Platform));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused!.Message, Does.StartWith($"SchemaSmith installs its helper routines in {fresh} before it uses them, and it has none yet; this account could not do that: "));
+                Assert.That(refused.Message, Does.Contain(KindleRefusedException.Grant(Platform)));
+            });
+        }
+        finally
+        {
+            if (Platform == Platform.PostgreSQL) Npgsql.NpgsqlConnection.ClearAllPools();
+            Run(Server, Platform.GetBasePlatform() switch
+            {
+                Platform.SqlServer => $"IF DB_ID(N'{fresh}') IS NOT NULL BEGIN ALTER DATABASE [{fresh}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{fresh}]; END",
+                Platform.PostgreSQL => $"DROP DATABASE IF EXISTS \"{fresh}\" WITH (FORCE)",
+                _ => $"DROP DATABASE IF EXISTS `{fresh}`",
+            });
+            if (MySqlFamily) Run(Server, $"REVOKE ALL PRIVILEGES ON `{fresh}`.* FROM '{Account}'@'%'");
+        }
+    }
+
     [Test]
     public void AnAccountThatCannotReplaceOlderHelpers_IsToldWhatAndWhy_AndTheHelpersAreLeftAsTheyWere()
     {

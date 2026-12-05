@@ -293,6 +293,42 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
         _ => "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'qk_after'",
     }));
 
+    // Through a whole deploy, not only the kindler: Target:LockTimeoutSeconds bounds the wait for another run's kindle. Here
+    // another session holds the kindle lock part-way through a kindle (the stamp marked), so this deploy must kindle too.
+    [Test]
+    public void ADeployWhoseHelpersAnotherRunIsReplacing_WaitsOnlyTheLockTimeout_ThenSaysWhy()
+    {
+        var connection = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
+        connection.Open();
+        if (Platform.GetBasePlatform() != Platform.MySQL) connection.ChangeDatabase(MainDb);
+        using var holder = connection.CreateCommand();
+        Schema.Utility.ForgeKindler.AcquireKindleLock(holder, Platform);
+        try
+        {
+            Schema.Utility.ForgeKindler.WriteStamp(holder, Platform, Schema.Utility.ForgeKindler.KindleInProgressStamp);
+            var clock = Stopwatch.StartNew();
+            var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:LockTimeoutSeconds"] = "2" }));
+            var finishedInTime = deploy.Wait(TimeSpan.FromSeconds(60));
+            clock.Stop();
+            Schema.Utility.ForgeKindler.ReleaseKindleLock(holder, Platform);
+            var result = deploy.Result;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(finishedInTime, Is.True, $"the deploy still waited for the kindle lock after {clock.Elapsed.TotalSeconds:F0} s: the setting did not reach it");
+                Assert.That(result.Failure?.Error ?? "(the deploy did not stop)", Does.Contain("Waited 2 s for the SchemaSmith kindle lock").And.Contain("Target:LockTimeoutSeconds"));
+            });
+        }
+        finally
+        {
+            try { Schema.Utility.ForgeKindler.ReleaseKindleLock(holder, Platform); }
+            catch (System.Data.Common.DbException) { /* already released */ }
+            connection.Dispose();
+            // The marked stamp sends the next deploy to kindle again, which puts this build's stamp back.
+            Deploy();
+        }
+    }
+
     [Test]
     public void ALockReleasedDuringTheRetries_LetsTheChangeThrough()
     {

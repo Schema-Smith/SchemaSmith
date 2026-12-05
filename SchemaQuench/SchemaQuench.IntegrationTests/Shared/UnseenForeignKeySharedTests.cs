@@ -23,6 +23,8 @@ public abstract class UnseenForeignKeySharedTests : ObjectScriptDeployFixture
     [SetUp]
     public void AHiddenDatabaseAndAnAccount()
     {
+        // A global right (PROCESS) is read when a session starts: a pooled session from another test would carry the old one.
+        MySqlConnector.MySqlConnection.ClearAllPools();
         _hidden = $"hid_{Guid.NewGuid():N}"[..20];
         Exec($"DROP USER IF EXISTS '{Account}'@'%'");
         Exec($"CREATE DATABASE `{_hidden}`");
@@ -63,6 +65,37 @@ public abstract class UnseenForeignKeySharedTests : ObjectScriptDeployFixture
         {
             Assert.That(result.Log.Any(l => l != null && l.Contains($"`{_hidden}`.`child`") && l.Contains("ON DELETE CASCADE")), Is.True,
                 "the cascade into the hidden table is named: " + string.Join(" | ", result.Log.Where(l => l != null && l.StartsWith("ERROR", StringComparison.Ordinal))));
+            Assert.That(Count($"SELECT COUNT(*) FROM `{_hidden}`.child"), Is.EqualTo(1), "the hidden child's row was deleted");
+        });
+    }
+
+    // Without PROCESS (or a server-wide table right) the account cannot see the hidden table's foreign key at all. An
+    // account of its own, never given PROCESS: a session of one that had it keeps it after a REVOKE.
+    [Test]
+    public void WithoutProcess_TheDeliveryIsRefused_NamingTheGrants()
+    {
+        const string noProcess = "ss_dly_noprocess";
+        Exec($"DROP USER IF EXISTS '{noProcess}'@'%'");
+        Exec($"CREATE USER '{noProcess}'@'%' IDENTIFIED BY '{AccountPassword}'");
+        Exec($"GRANT ALL ON `{MainDb}`.* TO '{noProcess}'@'%'");
+        Child("CASCADE");
+        Exec($"INSERT INTO `{_hidden}`.child VALUES (10, 2)");
+
+        DeployResult result;
+        try
+        {
+            result = Deploy(expectSuccess: false, deliverData: true, login: (noProcess, AccountPassword));
+        }
+        finally
+        {
+            Exec($"DROP USER IF EXISTS '{noProcess}'@'%'");
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Log.Any(l => l != null && l.Contains("cannot see every table that could hold a foreign key into it")
+                                            && l.Contains("GRANT REFERENCES ON *.*") && l.Contains("or GRANT PROCESS ON *.*")), Is.True,
+                "the refusal names both grants: " + string.Join(" | ", result.Log.Where(l => l != null && l.StartsWith("ERROR", StringComparison.Ordinal))));
             Assert.That(Count($"SELECT COUNT(*) FROM `{_hidden}`.child"), Is.EqualTo(1), "the hidden child's row was deleted");
         });
     }

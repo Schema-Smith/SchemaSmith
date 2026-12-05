@@ -202,11 +202,16 @@ public abstract class SkippedCatalogReadSharedTests
     {
         using var alterer = Open();
         using var stop = new CancellationTokenSource();
+        var altered = 0;
+        Exception alterFailure = null;
         var alters = Task.Run(() =>
         {
             var k = 0;
             while (!stop.IsCancellationRequested)
+            {
                 Exec(alterer, $"ALTER TABLE `{_database}`.`Plain` COMMENT = 'c{k++ % 2}', ALGORITHM=COPY");
+                Interlocked.Increment(ref altered);
+            }
         });
         var no = 0;
         try
@@ -218,8 +223,11 @@ public abstract class SkippedCatalogReadSharedTests
         {
             stop.Cancel();
             try { alters.Wait(TimeSpan.FromMinutes(1)); }
-            catch (AggregateException) { /* the loop ends on cancellation */ }
+            catch (AggregateException e) { alterFailure = e.InnerException; }
         }
+        // The loop ends on cancellation without an error: a failed ALTER means nothing was racing the reads.
+        Assert.That(alterFailure, Is.Null, $"the other session's ALTER failed, so nothing raced the reads: {alterFailure?.Message}");
+        Assert.That(altered, Is.GreaterThan(0), "no ALTER ran while the reads did; the test proved nothing");
         Assert.That(no, Is.Zero, "a table another session was altering was said not to exist");
     }
 
@@ -229,11 +237,16 @@ public abstract class SkippedCatalogReadSharedTests
     {
         using var alterer = Open();
         using var stop = new CancellationTokenSource();
+        var altered = 0;
+        Exception alterFailure = null;
         var alters = Task.Run(() =>
         {
             var k = 0;
             while (!stop.IsCancellationRequested)
+            {
                 Exec(alterer, $"ALTER TABLE `{_database}`.`Held` COMMENT = 'c{k++ % 2}', ALGORITHM=COPY");
+                Interlocked.Increment(ref altered);
+            }
         });
         var wrong = new List<string>();
         var answers = 0;
@@ -258,8 +271,11 @@ public abstract class SkippedCatalogReadSharedTests
         {
             stop.Cancel();
             try { alters.Wait(TimeSpan.FromMinutes(1)); }
-            catch (AggregateException) { /* the loop ends on cancellation */ }
+            catch (AggregateException e) { alterFailure = e.InnerException; }
         }
+        // The loop ends on cancellation without an error: a failed ALTER means nothing was racing the reads.
+        Assert.That(alterFailure, Is.Null, $"the other session's ALTER failed, so nothing raced the reads: {alterFailure?.Message}");
+        Assert.That(altered, Is.GreaterThan(0), "no ALTER ran while the reads did; the test proved nothing");
         Assert.Multiple(() =>
         {
             Assert.That(wrong, Is.Empty, "the guard's read lost the partitioned table while another session altered it");
@@ -395,19 +411,27 @@ public abstract class SkippedCatalogReadSharedTests
 
         using var alterer = Open();
         using var stop = new CancellationTokenSource();
+        var altered = 0;
+        Exception alterFailure = null;
         var alters = Task.Run(() =>
         {
             var k = 0;
             while (!stop.IsCancellationRequested)
+            {
                 Exec(alterer, $"ALTER TABLE `{_database}`.`Held` COMMENT = 'c{k++ % 2}', ALGORITHM=COPY");
+                Interlocked.Increment(ref altered);
+            }
         });
         try { for (var i = 0; i < 300; i++) ReadOnce("copy loop"); }
         finally
         {
             stop.Cancel();
             try { alters.Wait(TimeSpan.FromMinutes(1)); }
-            catch (AggregateException) { /* the loop ends on cancellation */ }
+            catch (AggregateException e) { alterFailure = e.InnerException; }
         }
+        // The loop ends on cancellation without an error: a failed ALTER means nothing was racing the reads.
+        Assert.That(alterFailure, Is.Null, $"the other session's ALTER failed, so nothing raced the reads: {alterFailure?.Message}");
+        Assert.That(altered, Is.GreaterThan(0), "no ALTER ran while the reads did; the test proved nothing");
 
         TestContext.Out.WriteLine($"{read} reads of each shape; {absent} came back without the table");
         Assert.That(held, Is.True, "the RENAME did not hold its lock on Held; the test proved nothing");
