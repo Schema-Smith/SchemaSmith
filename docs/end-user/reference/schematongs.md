@@ -91,6 +91,37 @@ Failing here is deliberate. Without the pre-flight, a below-floor source dies de
 
 ---
 
+## Privileges
+
+SchemaTongs reads the source through SchemaSmith's helper routines, which live in the source database ([What SchemaSmith Installs](schemaquench.md#what-schemasmith-installs-in-your-database)). What the account needs depends on whether they are already there.
+
+**Helpers current: read access.** When a run of this SchemaSmith version has already installed the helpers in the source database, extraction only reads them. The account needs read access to the objects it extracts, `EXECUTE` on SchemaSmith's routines and `SELECT` on SchemaSmith's tables there. An account that cannot read SchemaSmith's tables stops before anything is extracted, with exit code `3`:
+
+```
+SchemaSmith reads its helper routines' stamp in <database> before it uses them, and this account could not: <the engine's message> Grant this account SELECT on SchemaSmith's tables there and EXECUTE on its routines (enough when the helpers are current), or, to install or replace them, see "Installing the helpers" in the SchemaQuench reference.
+```
+
+On MySQL and MariaDB, reading the definitions of views, routines, triggers and events needs further rights; see [MySQL and MariaDB](#mysql-and-mariadb).
+
+**Helpers missing or from another version: install rights.** Extraction installs the helpers first, and that needs the per-engine rights in [Installing the helpers](schemaquench.md#installing-the-helpers). An account without them is told what SchemaSmith was doing, the engine's own words and the grant for its engine, and the run stops with exit code `3`. Instead of granting them, you can run once as an account that has them: any deploy or extraction by it installs the helpers, and later runs need only the read access above. A read-only source is checked rather than installed into; see [Extracting from a Read-Only Replica](#extracting-from-a-read-only-replica).
+
+Three parts of the MySQL grant need a word of explanation:
+
+- **`PROCESS`.** The helpers are `SQL SECURITY DEFINER` routines owned by the account that installs them, so they run with that account's rights whoever calls them. They read InnoDB's own catalog views (`INFORMATION_SCHEMA.INNODB_TABLES` and its neighbours), which MySQL shows only to an account holding `PROCESS`. The installing account needs it; an account that only calls the helpers later does not.
+- **`SYSTEM_USER` (MySQL 8.0 and later).** MySQL lets only an account holding `SYSTEM_USER` replace a routine whose definer holds it. Helpers installed by such an account (`root`, for one) can therefore be replaced, when a run of another SchemaSmith version arrives, only by an account that also holds it. Either grant `SYSTEM_USER` to the account for the update, or have an account that holds it run once to replace the helpers. The second way leaves the helpers owned by that account again, so the next version's update meets the same rule; installing with the account that will keep running SchemaSmith avoids it.
+- **Binary logging.** With binary logging on, the server's rule for who may create a stored function applies, on MariaDB as well: the installing account also needs `SUPER`, or the server needs `log_bin_trust_function_creators=1`.
+
+**PostgreSQL: a table the account cannot fully read is not extracted.** `information_schema` shows a role only the columns it holds a privilege on, so a table the account holds no privilege on, or one on only some of its columns, or one in a schema it has no `USAGE` on, would be written with columns missing. It is skipped instead, with a warning that names it:
+
+```
+<schema>.<table> was not extracted: this account holds no privilege on it, or one on only some of its columns, so it cannot be read in full. Any file it has in the package is kept as it was, and the package is not up to date for it. Grant this account SELECT on the whole table (and USAGE on its schema).
+```
+
+The rest of the database extracts, and the run exits `1`. The table's owner, or a member of the owning role, needs no grant on the table, only `USAGE` on its schema.
+
+**Hidden objects and orphans.** A file whose object the account cannot see is not treated as an orphan; see [Orphan Detection](#orphan-detection).
+
+---
 
 ## Extracting from a Read-Only Replica
 
@@ -480,6 +511,8 @@ Two kinds of file are never orphans, because extraction was never going to write
 
 - **Files in the SchemaSmith namespace** -- `SchemaSmith.<name>` on SQL Server and PostgreSQL, `SchemaSmith_<name>` on MySQL and MariaDB. Extraction does not read that namespace (see [Excluded Objects](#excluded-objects)), but your own objects can live there: the [recycle-bin hooks](recyclebin.md) do.
 - **Gated table declarations** -- a table file with a `ShouldApplyExpression` whose table is absent from this source. The gate kept it off this database; it was not removed.
+
+**Not written is not the same as gone.** Before a file counts as an orphan, SchemaTongs checks that its object is no longer in the database. A file whose object is still there but whose definition this account cannot see, or whose absence the account cannot confirm, is kept in every mode: it is not deleted and gets no cleanup line. A warning names it (`Kept <file> in <folder>: its object is still in the database, but this account cannot see its definition, so it was not extracted.`, or `... this account could not confirm whether it is still in the database (<reason>).`), and it is counted as a skipped object, so the run exits `1`. Give the account visibility of the object (`VIEW DEFINITION` on SQL Server) and extract again, or remove the file by hand if the object is gone.
 
 ### The core tension
 

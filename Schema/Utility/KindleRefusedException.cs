@@ -20,7 +20,7 @@ public sealed class KindleRefusedException(string message, Exception inner) : Ex
     // 3701 is "does not exist or you do not have permission": the kindle drops a routine only when it exists, so for the
     // kindle it is the permission.
     private static readonly int[] SqlServerRefusals = [229, 230, 262, 297, 300, 916, 2760, 3701, 15247];
-    /// <summary>The one section every tool's refusal points at; SchemaTongs' and DataTongs' privileges sections link to it.</summary>
+    /// <summary>The one section every tool's refusal points at; SchemaTongs' privileges section links to it.</summary>
     public const string SectionName = "Installing the helpers";
 
     private static readonly int[] MySqlRefusals = [1044, 1142, 1143, 1227, 1370, 1419];

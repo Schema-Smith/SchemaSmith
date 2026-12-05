@@ -1032,7 +1032,7 @@ waiting `ALTER TABLE` is worse than slow -- every new query on that table queues
 |---|---|---|
 | `Target:LockTimeoutSeconds` | _(engine default)_ | How long one statement waits for a lock another session holds, 1--86400. Set on every connection the deploy opens, so it covers SchemaSmith's procedures, your scripts and data delivery alike. |
 | `Target:ContentionRetryAttempts` | `20` | How many times a statement that timed out waiting for a lock, lost a deadlock, or (MySQL and MariaDB) found a table being changed by another session's DDL (error 1684) is run, 1--100 (`1` = no retry). |
-| `Target:CommandTimeoutSeconds` | `0` | How long any one command the deploy sends may run, SchemaSmith's own steps included; `0` for no limit. The client stops a command that runs longer, so leave room for the slowest of them on a busy server (SchemaSmith's own table step has taken 15-29 seconds on MySQL and MariaDB under load). |
+| `Target:CommandTimeoutSeconds` | `0` | How long any one command the deploy sends may run, SchemaSmith's own steps included; `0` for no limit. The client stops a command that runs longer, so leave room for the slowest of them on a busy server (SchemaSmith's own table step has taken 15-29 seconds on MySQL and MariaDB under load). How a script is stopped on MySQL and MariaDB is below. |
 
 What each engine is told:
 
@@ -1059,10 +1059,19 @@ a data statement (`UPDATE`, `INSERT`, `DELETE`) on its own and lets the batch go
 the timeout either way and fails the script, so the deploy stops there, but statements of the same batch after the one
 that timed out may already have run. Make a script that must apply all or nothing a transaction with `XACT_ABORT ON`.
 
-**MySQL: `SLEEP()` and `BENCHMARK()` under a command timeout.** MySQL ends a `SLEEP()` or `BENCHMARK()` that
-`CommandTimeoutSeconds` cuts off as if it had finished, with no error: the call returns early, the script carries on,
-and nothing reports the timeout. A real statement that is cut off (a query, an `UPDATE`) fails the script as described above.
-MariaDB reports both as errors.
+**MySQL and MariaDB: a script that runs past `CommandTimeoutSeconds`.** It is stopped with its whole batch:
+SchemaQuench closes the script's session from a second connection. The statement then running may still finish, the
+statements after it do not run, and the script fails and is not recorded as run. Two edges:
+
+- **No second connection.** When the account's connection limit, or the server's, leaves no room for a second
+  connection, the statement cannot be stopped. One that finishes within five seconds of the limit runs to the end, the
+  script carries on, and the run logs a warning after the script's path: `A statement ran <n> s, past the <limit> s
+  limit (Target:CommandTimeoutSeconds), and could not be stopped: no second connection could be opened to stop it (the
+  account's connection limit, or the server's). It ran to the end.` It counts toward
+  [`ExitNonZeroOnWarning`](#exit-codes) like any other warning. One still running five seconds past the limit is cut
+  off at the client and fails the script; the server may go on running it.
+- **Finished at the limit.** A session already idle when the limit passes has finished its batch, and the script
+  counts as run.
 
 Unset, `LockTimeoutSeconds` changes nothing about how a deploy waits, so a pipeline that ran before runs the same
 after upgrading. For a deploy into a database that is serving traffic, 5--30 seconds is a sensible start.

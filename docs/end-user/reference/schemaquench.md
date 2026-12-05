@@ -93,7 +93,7 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 | `Target:AcceptDestructive` | string | `""` | The destructive changes that are intended, as `schema.table` or `schema.table.column`, separated by `;`; they go ahead under `fail`. Set per run, not in the package. |
 | `Target:LockTimeoutSeconds` | int | _(engine default)_ | How long one statement waits for a lock another session holds (1--86400). Set on every connection the deploy opens. Unset, a deploy waits as the engine does: on SQL Server and PostgreSQL, forever. See [Timeouts and contention](configuration.md#timeouts-and-contention). |
 | `Target:ContentionRetryAttempts` | int | `20` | How many times a statement that timed out waiting for a lock, lost a deadlock, or (MySQL and MariaDB) found a table being changed by another session's DDL (error 1684) is run (1--100). SchemaSmith's own steps and the kindle only; scripts and data delivery are never retried. |
-| `Target:CommandTimeoutSeconds` | int | `0` | How long any one command the deploy sends may run, SchemaSmith's own steps included; `0` is no limit. Leave room for the slowest of them on a busy server: SchemaSmith's own table step has taken 15-29 seconds on MySQL and MariaDB under load. A command stopped by it is not retried. |
+| `Target:CommandTimeoutSeconds` | int | `0` | How long any one command the deploy sends may run, SchemaSmith's own steps included; `0` is no limit. Leave room for the slowest of them on a busy server: SchemaSmith's own table step has taken 15-29 seconds on MySQL and MariaDB under load. A command stopped by it is not retried. How a script is stopped on MySQL and MariaDB, and when it cannot be: [Timeouts and contention](configuration.md#timeouts-and-contention). |
 
 | `Target:DriftHelperDatabase` | string | _(unset)_ | **MySQL and MariaDB.** The database a `--Drift` check kindles SchemaSmith's helpers into, so the target is left untouched. It must exist and the drift account must own it. Read only by `--Drift`. See [How it reads the targets](#how-it-reads-the-targets). |
 | `TrackRunOnceMigrations` | bool | `true` | Track run-once migration scripts. When `false`, all scripts run on every deployment. |
@@ -1000,7 +1000,7 @@ SchemaQuench runs as whatever login the connection string names, and it asks tha
 
 ### Installing the helpers
 
-SchemaQuench, SchemaTongs and DataTongs install SchemaSmith's helpers ([What SchemaSmith Installs](#what-schemasmith-installs-in-your-database)) in a database the first time they work there, and replace them when a run of another SchemaSmith version, or with other settings, arrives. On a database already set up by a run of this version the helpers are only read, so an account needs no more for SchemaSmith itself than `SELECT` on SchemaSmith's tables and `EXECUTE` on its routines, besides its rights on your objects; a read-only copy (a replica, a read-only database) works the same way. Only a run whose helpers are missing or from another version installs them, and that needs the rights below, measured on each engine by leaving each right out in turn. An account without them is told what SchemaSmith was doing, the engine's own words and the grant for its engine, and the run stops before it changes anything, with exit code `3`.
+SchemaQuench and SchemaTongs install SchemaSmith's helpers ([What SchemaSmith Installs](#what-schemasmith-installs-in-your-database)) in a database the first time they work there, and replace them when a run of another SchemaSmith version, or with other settings, arrives. On a database already set up by a run of this version the helpers are only read, so an account needs no more for SchemaSmith itself than `SELECT` on SchemaSmith's tables and `EXECUTE` on its routines, besides its rights on your objects; a read-only copy (a replica, a read-only database) works the same way. Only a run whose helpers are missing or from another version installs them, and that needs the rights below, measured on each engine by leaving each right out in turn. An account without them is told what SchemaSmith was doing, the engine's own words and the grant for its engine, and the run stops before it changes anything, with exit code `3`.
 
 > **SQL Server:** Grant this account CREATE PROCEDURE, CREATE FUNCTION and CREATE TABLE in the database, with CREATE SCHEMA (or ALTER ANY SCHEMA) where the helpers are not there yet; to replace helpers another account installed, also ALTER ANY SCHEMA, EXECUTE, SELECT, INSERT, UPDATE and DELETE. The account that creates the `SchemaSmith` schema owns it.
 
@@ -1010,7 +1010,7 @@ SchemaQuench, SchemaTongs and DataTongs install SchemaSmith's helpers ([What Sch
 
 > **MariaDB:** Grant this account CREATE, ALTER, CREATE ROUTINE, ALTER ROUTINE, INSERT, DELETE and CREATE TEMPORARY TABLES on the database (with binary logging on, also SUPER or log_bin_trust_function_creators=1).
 
-**Every declared table.** A deploy, a `--WhatIf` preview and a `--Drift` check compare each table the package declares with the one on the target, so the account must see every one of them in full. On SQL Server any right on a table shows it and all its columns; a table hidden from the account (no right on it, or `DENY VIEW DEFINITION`) stops the target before anything is compared, naming the table and `VIEW DEFINITION`. On PostgreSQL the account needs a privilege on the whole table (`SELECT` is enough) and `USAGE` on its schema: a privilege on only some columns shows only those, and the target stops naming the table. A drift check reports such a target as one that could not be checked, exit code `2`. On MySQL and MariaDB the comparison runs inside the helpers, with their installer's rights, so the caller needs no right on the tables for it.
+**Every declared table.** A deploy, a `--WhatIf` preview and a `--Drift` check compare each table the package declares with the one on the target, so the account must see every one of them in full. On SQL Server any right on a table shows it and all its columns; a table hidden from the account (no right on it, or `DENY VIEW DEFINITION`) stops the target before anything is compared, naming the table and `VIEW DEFINITION`. On PostgreSQL the account needs a privilege on the whole table (`SELECT` is enough) and `USAGE` on its schema: a privilege on only some columns shows only those, and the target stops naming the table. A drift check reports such a target as one that could not be checked, exit code `2`. On MySQL and MariaDB the comparison runs inside the helpers, with their installer's rights, so the caller needs no right on the tables for it. On SQL Server and PostgreSQL, a declared table the account cannot fully see stops that target's deploy, `--WhatIf` preview and `--Drift` check alike, and the message names the table; a table whose `ShouldApplyExpression` is false on that target is not checked.
 
 **CreateIfMissing** provisions databases and schemas and needs the rights that implies; see [CreateIfMissing](#createifmissing).
 
@@ -1706,6 +1706,22 @@ Each table that participates in data delivery carries a `DataDelivery` block in 
 See [Schema Packages -- DataDelivery](table-json.md#datadelivery) for the full property reference and examples.
 
 **A deleting delivery refuses a cascading foreign key.** When a delivery whose `MergeType` deletes (`Insert/Update/Delete`) targets a table that another table references with `ON DELETE CASCADE`, data delivery for that database stops before any table is merged, because the deletes would cascade into the other table: `Table <table> uses MergeType=Insert/Update/Delete but is referenced by FK <name> on <child> with ON DELETE CASCADE.` Change the `MergeType` to `Insert/Update`, or remove the `CASCADE` rule.
+
+### Deleting deliveries need the whole foreign-key picture
+
+The cascade check above reads the foreign keys into the delivered table as the deploy account sees them, and SQL Server, MySQL and MariaDB list a foreign key only to an account with a right on the table that holds it. So a delivery whose `MergeType` deletes is refused when the account cannot see every table that could hold a foreign key into the delivered table, and data delivery for that database stops before any table is merged:
+
+```
+Table <table> uses a MergeType that deletes, and this account cannot see every table that could hold a foreign key into it, so it cannot confirm that none would cascade those deletes into a table it cannot see. <grant>, or change MergeType to Insert/Update.
+```
+
+| Engine | `<grant>` -- what lets the check see every table |
+|---|---|
+| SQL Server | `GRANT VIEW DEFINITION to this account in the database and remove any DENY of VIEW DEFINITION or CONTROL`. A member of `sysadmin` or `db_owner` passes as it is. |
+| MySQL, MariaDB | `` GRANT REFERENCES ON *.* to this account (or ON `%`.* where the service does not allow a server-level grant) ``. A foreign key into the table can sit in any database on the server. Any table right held on `*.*` or on `` `%`.* `` counts; `REFERENCES` is the least of them and reads no data. A grant on this database alone does not count. |
+| PostgreSQL | Nothing. Its check reads `pg_constraint`, which lists every foreign key to every role. |
+
+`Insert` and `Insert/Update` delete nothing, so they are never refused.
 
 ### Gated deliveries and variants
 
