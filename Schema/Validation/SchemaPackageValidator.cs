@@ -62,8 +62,21 @@ public sealed class SchemaPackageValidator
         // like any other finding, instead of vanishing because the load itself didn't throw.
         var loadFindings = pkg.LoadFindings ?? Array.Empty<Finding>();
         var checkFindings = _checks.SelectMany(check => check.Run(ctx)).ToList();
-        var named = checkFindings.Select(f => f.Location).ToHashSet(StringComparer.Ordinal);
-        var unnamed = (pkg.UnlessNamedLoadFindings ?? Array.Empty<Finding>()).Where(f => !named.Contains(f.Location));
+        // The same file reaches the checks and the loader spelled differently ("./pkg\x.json" against ".\pkg\x.json"), so
+        // they are compared as full paths: one finding per cause.
+        var named = checkFindings.Select(f => SamePath(f.Location)).ToHashSet(PathComparer);
+        var unnamed = (pkg.UnlessNamedLoadFindings ?? Array.Empty<Finding>()).Where(f => !named.Contains(SamePath(f.Location)));
         return new ValidationResult(loadFindings.Concat(unnamed).Concat(checkFindings));
+    }
+
+    private static readonly StringComparer PathComparer = OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
+    private static string SamePath(string location)
+    {
+        if (string.IsNullOrEmpty(location)) return location ?? "";
+        try { return Path.GetFullPath(location); }
+        catch (ArgumentException) { return location; }
+        catch (NotSupportedException) { return location; }
+        catch (PathTooLongException) { return location; }
     }
 }

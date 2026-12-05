@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.IO;
 using System.Linq;
 using NSubstitute;
 using NUnit.Framework;
@@ -87,6 +88,38 @@ public class SchemaPackageValidatorTests
             "SS-JSON-001 Tables/Named.json",
             "SS-LOAD-001 Tables/Unnamed.json",
         }));
+    }
+
+    // The loader and the checks reach the same file through different spellings of the package path ("./pkg" read back
+    // as ".\pkg" by one and kept as typed by the other). One cause is one finding.
+    [Test]
+    public void Validate_ParseableLoadError_ForAFileACheckNamesInAnotherSpelling_IsReportedOnce()
+    {
+        var sep = Path.DirectorySeparatorChar;
+        var asTheCheckSaysIt = $"./pkg{sep}Tables{sep}Named.json";
+        var asTheLoaderSaysIt = $".{sep}pkg{sep}Tables{sep}Named.json";
+        var pkg = ValidationTestPackages.Minimal(Platform.SqlServer) with
+        {
+            UnlessNamedLoadFindings = new[] { new Finding(Severity.Error, "SS-LOAD-001", "Load", asTheLoaderSaysIt, "loader") }
+        };
+        var check = Substitute.For<ISchemaCheck>();
+        check.Run(Arg.Any<ValidationContext>())
+             .Returns(new[] { new Finding(Severity.Error, "SS-JSON-001", "Json", asTheCheckSaysIt, "unexpected property 'CheckExpression'") });
+
+        var result = new SchemaPackageValidator(() => pkg, new[] { check }).Validate("pkg");
+
+        Assert.That(result.Findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-JSON-001" }));
+    }
+
+    // A finding never carries the loader's internal type names.
+    [TestCase("Could not find member 'CheckExpression' on object of type 'MySqlColumn'. Path 'Columns[3].CheckExpression', line 12, position 25.",
+              "unexpected property 'CheckExpression'. Path 'Columns[3].CheckExpression', line 12, position 25.")]
+    [TestCase("Could not find member 'Foo' on object of type 'PostgreSqlIndex'.", "unexpected property 'Foo'.")]
+    [TestCase("Error converting value \"x\" to type 'SqlServerTable'.", "Error converting value \"x\" to type 'SqlServerTable'.")]
+    [TestCase("Error loading table from Tables/A.json", "Error loading table from Tables/A.json")]
+    public void ALoadMessage_SaysWhatThePackageDid_NotWhichTypeRejectedIt(string message, string expected)
+    {
+        Assert.That(PackageLoader.LoadMessage(message), Is.EqualTo(expected));
     }
 
     [Test]

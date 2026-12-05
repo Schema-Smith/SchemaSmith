@@ -37,7 +37,7 @@ namespace Schema.Validation;
 /// the run as intended.
 /// </para>
 /// </summary>
-public static class PackageLoader
+public static partial class PackageLoader
 {
     private const string FileTokenCode = "SS-TOK-004";
     private const string TokenCategory = "Token";
@@ -68,11 +68,11 @@ public static class PackageLoader
         var componentErrors = templates.SelectMany(t => t.ComponentLoadErrors).ToList();
         var unlessNamed = componentErrors
             .Where(e => e.IsValidJson)
-            .Select(e => new Finding(Severity.Error, "SS-LOAD-001", "Load", e.FilePath, e.Message))
+            .Select(e => new Finding(Severity.Error, "SS-LOAD-001", "Load", e.FilePath, LoadMessage(e.Message)))
             .ToList();
         var loadFindings = componentErrors
             .Where(e => !e.IsValidJson)
-            .Select(e => new Finding(Severity.Error, "SS-LOAD-001", "Load", e.FilePath, e.Message))
+            .Select(e => new Finding(Severity.Error, "SS-LOAD-001", "Load", e.FilePath, LoadMessage(e.Message)))
             // A template whose own Template.json couldn't be loaded at all — see TryLoadTemplate.
             .Concat(templateLoadFindings)
             // Same skip-and-report duty for file-token resolution failures (product- and
@@ -132,6 +132,20 @@ public static class PackageLoader
     {
         var templateFilePath = Template.GetTemplateFilePath(product, name);
         return new Finding(Severity.Error, TemplateLoadFailureCode, "Load", templateFilePath,
-            $"Template '{name}' could not be loaded — every check for this template is skipped: {e.Message}");
+            $"Template '{name}' could not be loaded — every check for this template is skipped: {LoadMessage(e.Message)}");
     }
+
+    // A finding speaks the package's language, not the loader's: the serializer's "Could not find member 'X' on object of
+    // type 'MySqlColumn'" names an internal type the reader never wrote.
+    internal static string LoadMessage(string message)
+    {
+        if (string.IsNullOrEmpty(message)) return message;
+        return InternalType().Replace(MemberNotFound().Replace(message, "unexpected property '$1'"), "");
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"Could not find member '([^']*)'(?: on object of type '[^']*')?", System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex MemberNotFound();
+
+    [System.Text.RegularExpressions.GeneratedRegex(@" (?:on|for) (?:object of )?type '[^']*'", System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex InternalType();
 }
