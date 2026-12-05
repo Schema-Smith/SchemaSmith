@@ -145,13 +145,14 @@ public class DataDeliveryProcessor : IDataDelivery
         // false-abort the whole run just because a CASCADE FK exists on it (#278). Unlike
         // ValidateMergeTypes (config-validity, environment-independent, still checks every
         // non-None delivery), this check must reflect what the deliver loop is actually about to do.
-        var cascadeErrors = ValidateDeleteCascade(context.Command, platform, context.DatabaseName,
-            tablesToDeliver.Where(t => appliedByTable[t].Any(x =>
-                    (x.Delivery.MergeType ?? "").IndexOf("Delete", StringComparison.OrdinalIgnoreCase) >= 0))
-                .Select(t => (
-                    Schema: GetSchemaOrDb(t, context.DatabaseName, platform, context.SchemaName),
-                    TableName: DataDeliveryHelper.TrimIdentifierQuotes(t.Name, platform)
-                )).ToList());
+        var deleteTables = tablesToDeliver.Where(t => appliedByTable[t].Any(x =>
+                (x.Delivery.MergeType ?? "").IndexOf("Delete", StringComparison.OrdinalIgnoreCase) >= 0))
+            .Select(t => (
+                Schema: GetSchemaOrDb(t, context.DatabaseName, platform, context.SchemaName),
+                TableName: DataDeliveryHelper.TrimIdentifierQuotes(t.Name, platform)
+            )).ToList();
+        RefuseDeleteMergeWithoutForeignKeyView(context.Command, platform, context.DatabaseName, deleteTables, logError);
+        var cascadeErrors = ValidateDeleteCascade(context.Command, platform, context.DatabaseName, deleteTables);
         if (cascadeErrors.Count > 0)
         {
             foreach (var error in cascadeErrors)
@@ -521,7 +522,9 @@ public class DataDeliveryProcessor : IDataDelivery
 
             cmd.CommandText = isMySql
                 ? BuildMySqlCascadeQuery(dbName, tableKey)
-                : BuildStandardCascadeQuery(schemaKey, tableKey);
+                : platform.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase)
+                    ? BuildPostgreSqlCascadeQuery(schemaKey, tableKey)
+                    : BuildStandardCascadeQuery(schemaKey, tableKey);
 
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
@@ -535,12 +538,77 @@ public class DataDeliveryProcessor : IDataDelivery
         return errors;
     }
 
+    /// <summary>
+    /// The cascade check reads the foreign keys into a table as the delivery account sees them, and an engine lists a
+    /// foreign key only to an account with a right on the table that holds it. A delete merge run by an account that
+    /// cannot see every table could pass the check and cascade into a table it cannot even see, so it is refused unless
+    /// the account's view is shown to be complete. PostgreSQL needs no proof: its check reads pg_constraint, which lists
+    /// every constraint to every role. Returns null when the view is complete, else what the account must be given.
+    /// </summary>
+    internal static string ForeignKeyViewGap(System.Data.IDbCommand cmd, string platform, string databaseName)
+    {
+        if (platform.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase)) return null;
+        if (platform.Equals("SqlServer", StringComparison.OrdinalIgnoreCase))
+        {
+            cmd.CommandText = @"SELECT CASE
+                    WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('db_owner') = 1 THEN 1
+                    WHEN HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') = 1
+                         AND NOT EXISTS (SELECT 1 FROM sys.database_permissions p
+                                          WHERE p.state = 'D' AND p.permission_name IN ('VIEW DEFINITION', 'CONTROL')
+                                            AND (p.grantee_principal_id = DATABASE_PRINCIPAL_ID() OR IS_MEMBER(USER_NAME(p.grantee_principal_id)) = 1)) THEN 1
+                    ELSE 0 END";
+            return Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) == 1
+                ? null
+                : "GRANT VIEW DEFINITION to this account in the database and remove any DENY of VIEW DEFINITION or CONTROL";
+        }
+        // MySQL and MariaDB: a foreign key into this table can live in any database on the server, and is listed only to an
+        // account with a right on its table. A table right held on the whole server makes every one visible; one held on
+        // this database alone misses a child in another (measured). REFERENCES is the least of them: it reads no data.
+        const string grantee = "CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')";
+        // A grant on the database pattern `%` (what a managed service allows where ON *.* is refused) covers every database
+        // the same way (measured); a narrower pattern covers only some, so it does not count.
+        cmd.CommandText = $@"SELECT COUNT(*) FROM (
+            SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = {grantee}
+            UNION ALL
+            SELECT PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = {grantee} AND TABLE_SCHEMA = '%') p
+          WHERE PRIVILEGE_TYPE IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'REFERENCES', 'INDEX', 'ALTER', 'CREATE VIEW', 'SHOW VIEW', 'TRIGGER')";
+        return Convert.ToInt64(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0
+            ? null
+            : "GRANT REFERENCES ON *.* to this account (or ON `%`.* where the service does not allow a server-level grant)";
+    }
+
+    // The one verdict on a delete merge whose cascade check cannot see every table. Refused: the cost of being wrong is
+    // rows deleted from a table the account cannot see.
+    private static void RefuseDeleteMergeWithoutForeignKeyView(System.Data.IDbCommand cmd, string platform, string databaseName,
+        IList<(string Schema, string TableName)> deleteTables, Action<string> logError)
+    {
+        if (deleteTables.Count == 0) return;
+        var gap = ForeignKeyViewGap(cmd, platform, databaseName);
+        if (gap == null) return;
+        foreach (var (_, table) in deleteTables)
+            logError($"    Table {table} uses a MergeType that deletes, and this account cannot see every table that could hold a foreign key into it, "
+                     + $"so it cannot confirm that none would cascade those deletes into a table it cannot see. {gap}, or change MergeType to Insert/Update.");
+        throw new InvalidOperationException("Data delivery aborted: a delete merge whose cascade check cannot see every table.");
+    }
+
     private static string BuildMySqlCascadeQuery(string databaseName, string tableName) => $@"
 SELECT rc.CONSTRAINT_NAME, rc.TABLE_NAME, rc.DELETE_RULE
 FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc
 WHERE {MySqlNameMatch.Folded("rc.UNIQUE_CONSTRAINT_SCHEMA", MySqlNameMatch.Literal(databaseName))}
   AND {MySqlNameMatch.Folded("rc.REFERENCED_TABLE_NAME", MySqlNameMatch.Literal(tableName))}
   AND rc.DELETE_RULE = 'CASCADE';
+";
+
+    // pg_constraint, not information_schema: the latter lists a foreign key only to a role with a right on its table.
+    private static string BuildPostgreSqlCascadeQuery(string schema, string tableName) => $@"
+SELECT c.conname, ch.relname, 'CASCADE'
+FROM pg_catalog.pg_constraint c
+JOIN pg_catalog.pg_class p ON p.oid = c.confrelid
+JOIN pg_catalog.pg_namespace pn ON pn.oid = p.relnamespace
+JOIN pg_catalog.pg_class ch ON ch.oid = c.conrelid
+WHERE c.contype = 'f' AND c.confdeltype = 'c'
+  AND pn.nspname = '{schema.Replace("'", "''")}'
+  AND p.relname = '{tableName.Replace("'", "''")}';
 ";
 
     private static string BuildStandardCascadeQuery(string schema, string tableName) => $@"

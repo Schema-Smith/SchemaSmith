@@ -51,6 +51,8 @@ public class DataDeliveryProcessorTests
     {
         _mockHelper = Substitute.For<IMergeScriptHelper>();
         _mockCommand = Substitute.For<IDbCommand>();
+        // The delivery account sees every table, unless a test says otherwise (DataDeliveryProcessor.ForeignKeyViewGap).
+        _mockCommand.ExecuteScalar().Returns(1L);
         _executedScripts = new List<string>();
         _logs = new List<string>();
 
@@ -964,7 +966,7 @@ public class DataDeliveryProcessorTests
     }
 
     [Test]
-    public void ValidateDeleteCascade_PostgreSql_UsesStandardJoinQuery()
+    public void ValidateDeleteCascade_PostgreSql_ReadsPgConstraint()
     {
         var mockReader = Substitute.For<IDataReader>();
         mockReader.Read().Returns(false);
@@ -973,7 +975,9 @@ public class DataDeliveryProcessorTests
         DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "PostgreSQL", "testdb",
             new List<(string, string)> { ("public", "Users") });
 
-        Assert.That(_mockCommand.CommandText, Does.Contain("INFORMATION_SCHEMA.TABLE_CONSTRAINTS"));
+        // information_schema lists a foreign key only to a role with a right on its table; pg_constraint lists every one.
+        Assert.That(_mockCommand.CommandText, Does.Contain("pg_catalog.pg_constraint"));
+        Assert.That(_mockCommand.CommandText, Does.Not.Contain("information_schema").IgnoreCase);
         Assert.That(_mockCommand.CommandText, Does.Contain("'public'"));
         Assert.That(_mockCommand.CommandText, Does.Contain("'Users'"));
         Assert.That(_mockCommand.CommandText, Does.Not.Contain("BINARY"));
@@ -996,6 +1000,59 @@ public class DataDeliveryProcessorTests
         Assert.That(errors[0], Does.Contain("\"FK_Orders_Users\""));
         Assert.That(errors[0], Does.Contain("\"Orders\""));
         Assert.That(errors[0], Does.Contain("CASCADE"));
+    }
+
+    // An engine lists a foreign key only to an account with a right on the table holding it, so a delete merge run by an
+    // account that cannot see every table could pass the cascade check and delete rows from a table it cannot see. Such a
+    // merge is refused, naming the least grant that makes the view complete; nothing is delivered.
+    [TestCase("MySQL", "GRANT REFERENCES ON *.* to this account")]
+    [TestCase("MariaDb", "GRANT REFERENCES ON *.* to this account")]
+    [TestCase("SqlServer", "GRANT VIEW DEFINITION to this account in the database")]
+    public void DeliverTables_DeleteMerge_ByAnAccountThatCannotSeeEveryTable_IsRefused_NamingTheGrant(string platform, string grant)
+    {
+        _mockCommand.ExecuteScalar().Returns(0L);
+        var tables = new List<IDeliverableTable>
+        {
+            new TestTable { Name = "Users", Schema = "dbo", DataDeliveries = new List<DataDelivery> { new DataDelivery { MergeType = "Insert/Update/Delete", ContentFile = "users.json" } } }
+        };
+        var context = MakeContext(tables);
+        context.Platform = platform;
+
+        var refused = Assert.Throws<InvalidOperationException>(() => new DataDeliveryProcessor().DeliverTables(context));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused!.Message, Does.Contain("cannot see every table"));
+            Assert.That(_logs, Has.Some.Contains("Users").And.Contains(grant));
+            Assert.That(_executedScripts, Is.Empty, "nothing may be delivered");
+        });
+    }
+
+    // Only a merge that can delete is checked: the same account's Insert/Update delivery goes ahead.
+    [TestCase("MySQL")]
+    [TestCase("SqlServer")]
+    public void DeliverTables_InsertUpdateMerge_ByAnAccountThatCannotSeeEveryTable_IsDelivered(string platform)
+    {
+        _mockCommand.ExecuteScalar().Returns(0L);
+        var tables = new List<IDeliverableTable>
+        {
+            new TestTable { Name = "Users", Schema = "dbo", DataDeliveries = new List<DataDelivery> { new DataDelivery { MergeType = "Insert/Update", ContentFile = "users.json" } } }
+        };
+        var context = MakeContext(tables);
+        context.Platform = platform;
+
+        new DataDeliveryProcessor().DeliverTables(context);
+
+        Assert.That(_executedScripts, Has.Count.EqualTo(1));
+    }
+
+    // PostgreSQL's check reads pg_constraint, which lists every foreign key to every role: no proof is asked for.
+    [Test]
+    public void ForeignKeyViewGap_PostgreSql_NeedsNoProof()
+    {
+        _mockCommand.ExecuteScalar().Returns(0L);
+        Assert.That(DataDeliveryProcessor.ForeignKeyViewGap(_mockCommand, "PostgreSQL", "db"), Is.Null);
+        _mockCommand.DidNotReceive().ExecuteScalar();
     }
 
     [Test]
@@ -1071,7 +1128,7 @@ public class DataDeliveryProcessorTests
         processor.DeliverTables(context);
 
         _mockCommand.Received().ExecuteReader();
-        Assert.That(_mockCommand.CommandText, Does.Contain("INFORMATION_SCHEMA.TABLE_CONSTRAINTS"));
+        Assert.That(_mockCommand.CommandText, Does.Contain("pg_catalog.pg_constraint"));
         Assert.That(_executedScripts, Has.Count.EqualTo(1));
     }
 
