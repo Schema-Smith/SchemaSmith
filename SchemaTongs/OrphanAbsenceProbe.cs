@@ -141,7 +141,14 @@ public sealed class OrphanAbsenceProbe(Func<IDbConnection> openConnection, Platf
         var names = new List<(string Schema, string Name)>();
         if (folderName.Equals("Tables", StringComparison.OrdinalIgnoreCase) && filePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
         {
-            var json = JObject.Parse(FileWrapper.GetFromFactory().ReadAllText(filePath));
+            JObject json;
+            // A file that is not a table declaration names no object: it cannot be shown gone, and is kept.
+            try
+            {
+                json = JObject.Parse(FileWrapper.GetFromFactory().ReadAllText(filePath));
+            }
+            catch (Newtonsoft.Json.JsonException) { return names; }
+            catch (IOException) { return names; }
             var declared = Unwrap(json.Value<string>("Name"));
             if (!string.IsNullOrEmpty(declared)) names.Add((Unwrap(json.Value<string>("Schema")), declared));
             return names;
