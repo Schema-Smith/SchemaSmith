@@ -196,12 +196,64 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
 
         var result = Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:CommandTimeoutSeconds"] = "10" });
 
+        // One ERROR line for the one stopped script: the line that names the setting. The driver's own text for the timeout
+        // ("Execution Timeout Expired", "Exception while reading from stream") went out as a second ERROR line first.
+        var errorLines = result.Log.Where(l => l != null && l.StartsWith("ERROR", StringComparison.Ordinal) && !l.StartsWith(ErrorLogMark, StringComparison.Ordinal)
+                                                && l.Contains("02_rollup.sql")).ToList();
         Assert.Multiple(() =>
         {
             Assert.That(result.Failure?.Kind, Is.EqualTo("commandTimeout"), result.Failure?.Error);
             Assert.That(result.Failure?.Error, Does.Contain("02_rollup.sql").And.Contain("Target:CommandTimeoutSeconds").And.Contain("--ResumeQuench"));
+            Assert.That(errorLines, Has.Count.EqualTo(1).And.All.Contain("Target:CommandTimeoutSeconds"), string.Join(" | ", errorLines));
         });
     }
+
+    // MySQL and MariaDB end a SLEEP the client killed at the limit as if it had finished, and the driver raised nothing: the
+    // script's later statements never ran, the deploy said "Successfully Quenched", and the run-once script was not recorded,
+    // so the next deploy ran it again.
+    [Test]
+    public void AScriptTheEngineEndsQuietlyWhenKilled_IsStillReportedAsACommandTimeout()
+    {
+        Exec("DROP TABLE IF EXISTS qk_after");
+        try
+        {
+            WritePackage("""{ "FolderPath": "After", "QuenchSlot": "After" }""", "After");
+            Deploy();
+            var sleep = Platform.GetBasePlatform() switch
+            {
+                Platform.SqlServer => "WAITFOR DELAY '00:00:20';",
+                Platform.PostgreSQL => "SELECT pg_sleep(20);",
+                _ => "DO SLEEP(20);",
+            };
+            WriteFile("After", "03_nightly.sql", $"{sleep}\nCREATE TABLE qk_after (id INT);");
+
+            var result = Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:CommandTimeoutSeconds"] = "8" });
+            var createdByTheKilledRun = AfterTableCount();
+            var rerun = Deploy(expectSuccess: false);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Failure?.Kind, Is.EqualTo("commandTimeout"),
+                    result.Failure?.Error ?? "the deploy reported success for a script the limit stopped: " + string.Join(" | ", result.Log.Where(l => l != null && l.Contains("03_nightly"))));
+                Assert.That(result.Failure?.Error ?? "", Does.Contain("03_nightly.sql").And.Contain("Target:CommandTimeoutSeconds"));
+                Assert.That(createdByTheKilledRun, Is.EqualTo(0), "the statement after the stopped one ran");
+                Assert.That(rerun.Failure?.Error, Is.Null, "the next deploy, with no limit, failed");
+                Assert.That(AfterTableCount(), Is.EqualTo(1), "the next deploy did not run the script: the stopped run recorded it as done");
+                Assert.That(rerun.Log.Count(l => l != null && l.Contains("Quenching") && l.Contains("03_nightly")), Is.EqualTo(1), "the next deploy runs the script once");
+            });
+        }
+        finally
+        {
+            Exec("DROP TABLE IF EXISTS qk_after");
+        }
+    }
+
+    private long AfterTableCount() => Convert.ToInt64(Scalar(Platform.GetBasePlatform() switch
+    {
+        Platform.SqlServer => "SELECT COUNT(*) FROM sys.tables WHERE name = 'qk_after'",
+        Platform.PostgreSQL => "SELECT COUNT(*) FROM pg_class WHERE relname = 'qk_after' AND relkind = 'r'",
+        _ => "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'qk_after'",
+    }));
 
     [Test]
     public void ALockReleasedDuringTheRetries_LetsTheChangeThrough()

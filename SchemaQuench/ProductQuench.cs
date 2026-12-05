@@ -2622,7 +2622,8 @@ public class ProductQuench
                         currentBatchIndex = batchIndex;
                         var batch = script.Batches[batchIndex];
                         needDBReset = needDBReset || batch.ContainsIgnoringCase("USE ");
-                        ScriptStatement.Execute(destCmd, batch);
+                        // A new session is in the connection string's database; product scripts take no deploy lock.
+                        if (ScriptStatement.Execute(destCmd, batch, w => _progressLog.Warn($"{serverMsg}[{initDb}]    {script.LogPath}: {w}"))) ResetDb(destCmd);
                     }
                 }
 
@@ -2642,6 +2643,8 @@ public class ProductQuench
             catch (Exception ex)
             {
                 script.Error = ex;
+                // Stopping a MySQL script at the limit opens the connection afresh, in the connection string's database.
+                if (ex is ScriptTimeoutException) needDBReset = true;
                 // currentBatchIndex is the batch that was executing when the exception was thrown;
                 // -1 (never entered the batch loop, e.g. token-check threw first) falls back to the last batch.
                 failingBatchIndexes[script] = currentBatchIndex >= 0 ? currentBatchIndex : script.Batches.Count - 1;
@@ -2663,8 +2666,13 @@ public class ProductQuench
                 // per-server product-script loop covers secondaries too); keep the full stack in the
                 // error log. Otherwise surface the raw error as before.
                 var connectionLost = ConnectionLostClassifier.IsConnectionLost(sqlScript.Error);
+                // A timeout names the setting that set it, as a template script's does; the driver's text goes to the error log.
+                var timeoutKind = sqlScript.Error == null ? null
+                    : DeadlockClassifier.IsLockTimeout(sqlScript.Error) ? "lockTimeout"
+                    : DeadlockClassifier.IsCommandTimeout(sqlScript.Error) ? "commandTimeout" : null;
                 var scriptError = connectionLost
                     ? ConnectionLostMessage.Build(server, isBefore ? "BeforeScripts" : "AfterScripts")
+                    : timeoutKind != null ? ScriptTimeoutMessage(timeoutKind)
                     : sqlScript.Error?.Message ?? $"Unable to quench '{sqlScript.LogPath}'";
 
                 if (connectionLost)
@@ -2702,12 +2710,18 @@ public class ProductQuench
                 _failureRecords.Add(new FailureRecord(
                     isBefore ? "BeforeScripts" : "AfterScripts", $"[{server}]",
                     scriptError,
-                    new[] { $"Unable to quench '{MakeScriptPathRelative(sqlScript.LogPath, Path.GetDirectoryName(_product.FilePath) ?? "")}'" }, artifactPath));
+                    new[] { $"Unable to quench '{MakeScriptPathRelative(sqlScript.LogPath, Path.GetDirectoryName(_product.FilePath) ?? "")}'" }, artifactPath,
+                    timeoutKind ?? "other"));
             }
 
             throw new RunFailedException($"{serverMsg}[{initDb}] Unable to quench one or more scripts");
         }
     }
+
+    private string ScriptTimeoutMessage(string kind) => kind == "commandTimeout"
+        ? $"stopped a command that ran longer than {_timeouts.CommandTimeoutSeconds} s (Target:CommandTimeoutSeconds). Raise the setting (0 = no limit) and run again."
+        : $"gave up waiting for a lock{(_timeouts.LockTimeoutSeconds is { } seconds ? $" after {seconds} s (Target:LockTimeoutSeconds)" : "")}. "
+          + "Another session holds a lock on what the script changes; run again when it is free.";
 
     /// <summary>
     /// Config resolution for the product-level resolved-SQL artifact surface (#327 S4.3), mirroring

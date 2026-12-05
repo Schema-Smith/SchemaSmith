@@ -2892,12 +2892,14 @@ SET NOCOUNT ON
 
         if (showErrors) SafeProgressLog($"    Quenching {script.LogPath}");
         var needDBReset = false;
+        var newSession = false;
+        var lockLost = false;
         try
         {
             script.CheckForUnresolvedTokens(_databaseName, "", _progressLog.Warn);
             script.FailedBatchIndex = null;
-            for (var i = 1; i <= (runTwice ? 2 : 1); i++)
-                for (var batchIndex = 0; batchIndex < script.Batches.Count; batchIndex++)
+            for (var i = 1; i <= (runTwice ? 2 : 1) && !lockLost; i++)
+                for (var batchIndex = 0; batchIndex < script.Batches.Count && !lockLost; batchIndex++)
                 {
                     var batch = script.Batches[batchIndex];
                     // A data script generated on a newer MySQL reads its rows through typed JSON_TABLE columns, which 8.0.11-8.0.20 misread.
@@ -2905,14 +2907,22 @@ SET NOCOUNT ON
                     script.FailedBatchIndex = batchIndex;
                     needDBReset = needDBReset || batch.ContainsIgnoringCase("USE ");
                     _infoMessageException = null;
-                    ScriptStatement.Execute(destCmd, batch);
+                    if (ScriptStatement.Execute(destCmd, batch, w => { lock (_lockObject) _progressLog.Warn($"{LogPrefix}     {script.LogPath}: {w}"); }))
+                    {
+                        newSession = true;
+                        ResetDb(destCmd);
+                        lockLost = !RetookDeployLock(destCmd);
+                    }
                     if (_infoMessageException != null) throw _infoMessageException;
                 }
-            script.FailedBatchIndex = null;
 
-            script.HasBeenQuenched = true;
-            script.Error = null;
-            if (!showErrors) SafeProgressLog($"    Quenched {script.LogPath}");
+            if (!lockLost)
+            {
+                script.FailedBatchIndex = null;
+                script.HasBeenQuenched = true;
+                script.Error = null;
+                if (!showErrors) SafeProgressLog($"    Quenched {script.LogPath}");
+            }
         }
         catch (Exception ex) when (SentinelClassifier.IsShouldNotApply(ex))
         {
@@ -2927,13 +2937,23 @@ SET NOCOUNT ON
             // A failed script can leave the driver's session marked broken although the server kept it: MariaDB reports
             // "referenced trigger does not exist" (a FOLLOWS whose predecessor is a later file) as error 4031, the
             // number MySqlConnector reserves for "disconnected by the server". The retry pass needs a live connection.
-            if (destCmd.Connection is { State: not ConnectionState.Open } connection) needDBReset = Reopen(connection);
+            if (destCmd.Connection is { State: not ConnectionState.Open } connection) newSession = Reopen(connection);
+            // Stopping a MySQL script at the limit opens the connection afresh, in the connection string's database.
+            else if (ex is ScriptTimeoutException) newSession = true;
         }
         finally
         {
-            if (needDBReset) ResetDb(destCmd);
+            if (needDBReset || newSession) ResetDb(destCmd);
         }
+        // Outside the try, so a lock another deploy took in the gap stops the target rather than becoming this script's error.
+        if (lockLost || (newSession && script.Error != null && !RetookDeployLock(destCmd)))
+            throw new DeployLockedException(DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(destCmd)));
     }
+
+    // On MySQL and MariaDB the deploy lock belongs to the one session the deploy runs on, so a new session has none: the
+    // target goes on only once it holds the lock again, and stops if another deploy took it in the gap.
+    private bool RetookDeployLock(IDbCommand command) =>
+        _whatIfOnly || _product.Platform.GetBasePlatform() != Platform.MySQL || DeployLock.TryAcquire(command, _product.Platform, DeployLockKey);
 
     private bool Reopen(IDbConnection connection)
     {
