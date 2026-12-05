@@ -2558,6 +2558,15 @@ SET NOCOUNT ON
             throw ConnectFailed(connection, e, config);
         }
 
+        PrepareSession(connection, connectionString, config, startStatusMonitor);
+        return connection;
+    }
+
+    // What a session holds and a new one lacks: the lock timeout, the unsupported-feature policy, and the step-message
+    // monitor that reads by session id. Run when a connection opens, and again when a MySQL-family script leaves the deploy
+    // on a new session (stopped at the limit, or reconnected after 4031).
+    private void PrepareSession(IDbConnection connection, string connectionString, IConfigurationRoot config, bool startStatusMonitor)
+    {
         // Before anything else runs on the connection, so it bounds the procedures as well as the scripts (H2).
         Timeouts.ApplyLockTimeout(connection, _product.Platform);
 
@@ -2592,6 +2601,7 @@ SET NOCOUNT ON
                 using var sessionCmd = Timeouts.NewCommand(connection);
                 sessionCmd.CommandText = "SELECT CONNECTION_ID()";
                 var sessionId = Convert.ToInt64(sessionCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+                _statusMonitorConnectionString = connectionString;
                 _statusMonitor = new StatusMessageMonitor(connectionString, sessionId, msg => LogServerMessage($"    {msg}"),
                     sessionConnection: connection, warn: msg => _progressLog.Warn(msg),
                     table: _driftHelperDatabase == null ? "SchemaSmith_StatusMessages" : DriftHelperDatabase.Qualify("SchemaSmith_StatusMessages", _driftHelperDatabase),
@@ -2603,7 +2613,21 @@ SET NOCOUNT ON
             }
         }
 
-        return connection;
+    }
+
+    private string _statusMonitorConnectionString;
+
+    private void RenewSession(IDbCommand command)
+    {
+        if (command.Connection is not { State: ConnectionState.Open } connection) return;
+        var hadMonitor = _statusMonitor != null;
+        if (hadMonitor)
+        {
+            _statusMonitor.Flush();
+            _statusMonitor.Dispose();
+            _statusMonitor = null;
+        }
+        PrepareSession(connection, _statusMonitorConnectionString, FactoryContainer.ResolveOrCreate<IConfigurationRoot>(), hadMonitor);
     }
 
     // Bounded retry policy for deadlock victims — defense-in-depth. Internal (not const) so tests
@@ -2910,6 +2934,7 @@ SET NOCOUNT ON
                     if (ScriptStatement.Execute(destCmd, batch, w => { lock (_lockObject) _progressLog.Warn($"{LogPrefix}     {script.LogPath}: {w}"); }))
                     {
                         newSession = true;
+                        RenewSession(destCmd);
                         ResetDb(destCmd);
                         lockLost = !RetookDeployLock(destCmd);
                     }
@@ -2943,6 +2968,7 @@ SET NOCOUNT ON
         }
         finally
         {
+            if (newSession && script.Error != null) RenewSession(destCmd);
             if (needDBReset || newSession) ResetDb(destCmd);
         }
         // Outside the try, so a lock another deploy took in the gap stops the target rather than becoming this script's error.

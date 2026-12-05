@@ -248,6 +248,44 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
         }
     }
 
+    // Stopping a MySQL-family script at the limit kills its session, and the deploy goes on in a new one. The new session had
+    // the server's lock wait (a year on MySQL) instead of Target:LockTimeoutSeconds, the default unsupported-feature policy
+    // instead of the configured one, and a step-message monitor still reading the old session's id.
+    [Test]
+    public void AfterAScriptIsStoppedAtTheLimit_TheNewSessionHasTheDeploysSettings()
+    {
+        if (Platform.GetBasePlatform() != Platform.MySQL)
+            Assert.Ignore("Only the MySQL family stops a script by ending its session; SQL Server and PostgreSQL keep it.");
+        Exec("DROP TABLE IF EXISTS qk_session");
+        Exec("CREATE TABLE qk_session (lock_wait BIGINT, policy VARCHAR(10))");
+        try
+        {
+            WritePackage("""{ "FolderPath": "After", "QuenchSlot": "After" }""", "After");
+            Deploy();
+            WriteFile("After", "01_sleep.sql", "DO SLEEP(20);\nSELECT 1;");
+            WriteFile("After", "02_record.sql", "INSERT INTO qk_session SELECT @@SESSION.lock_wait_timeout, @schemasmith_unsupported_policy;");
+
+            var result = Deploy(expectSuccess: false, settings: new Dictionary<string, string>
+            {
+                ["Target:CommandTimeoutSeconds"] = "8",
+                ["Target:LockTimeoutSeconds"] = "7",
+                ["Target:UnsupportedFeaturePolicy"] = "fail",
+            });
+            var recorded = Scalar("SELECT CONCAT(COALESCE(lock_wait, 'null'), '/', COALESCE(policy, 'null')) FROM qk_session LIMIT 1")?.ToString();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Failure?.Kind, Is.EqualTo("commandTimeout"), result.Failure?.Error);
+                Assert.That(recorded ?? "(the script after the stopped one did not run)", Is.EqualTo("7/fail"),
+                    "lock wait / unsupported-feature policy of the session the deploy went on in");
+            });
+        }
+        finally
+        {
+            Exec("DROP TABLE IF EXISTS qk_session");
+        }
+    }
+
     private long AfterTableCount() => Convert.ToInt64(Scalar(Platform.GetBasePlatform() switch
     {
         Platform.SqlServer => "SELECT COUNT(*) FROM sys.tables WHERE name = 'qk_after'",

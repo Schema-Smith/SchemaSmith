@@ -2623,7 +2623,11 @@ public class ProductQuench
                         var batch = script.Batches[batchIndex];
                         needDBReset = needDBReset || batch.ContainsIgnoringCase("USE ");
                         // A new session is in the connection string's database; product scripts take no deploy lock.
-                        if (ScriptStatement.Execute(destCmd, batch, w => _progressLog.Warn($"{serverMsg}[{initDb}]    {script.LogPath}: {w}"))) ResetDb(destCmd);
+                        if (ScriptStatement.Execute(destCmd, batch, w => _progressLog.Warn($"{serverMsg}[{initDb}]    {script.LogPath}: {w}")))
+                        {
+                            RenewLockTimeout(destCmd);
+                            ResetDb(destCmd);
+                        }
                     }
                 }
 
@@ -2644,7 +2648,11 @@ public class ProductQuench
             {
                 script.Error = ex;
                 // Stopping a MySQL script at the limit opens the connection afresh, in the connection string's database.
-                if (ex is ScriptTimeoutException) needDBReset = true;
+                if (ex is ScriptTimeoutException)
+                {
+                    needDBReset = true;
+                    RenewLockTimeout(destCmd);
+                }
                 // currentBatchIndex is the batch that was executing when the exception was thrown;
                 // -1 (never entered the batch loop, e.g. token-check threw first) falls back to the last batch.
                 failingBatchIndexes[script] = currentBatchIndex >= 0 ? currentBatchIndex : script.Batches.Count - 1;
@@ -2719,6 +2727,19 @@ public class ProductQuench
             }
 
             throw new RunFailedException($"{serverMsg}[{initDb}] Unable to quench one or more scripts");
+        }
+    }
+
+    // A new session has the server's lock wait, not Target:LockTimeoutSeconds.
+    private void RenewLockTimeout(IDbCommand command)
+    {
+        try
+        {
+            if (command.Connection is { State: ConnectionState.Open } connection) _timeouts.ApplyLockTimeout(connection, _product.Platform);
+        }
+        catch (DbException e)
+        {
+            _progressLog.Warn($"Could not set Target:LockTimeoutSeconds on the new session ({e.Message}); the server's lock wait applies to the scripts after it.");
         }
     }
 
