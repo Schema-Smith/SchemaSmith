@@ -3034,7 +3034,11 @@ SET NOCOUNT ON
         }
         // Outside the try, so a lock another deploy took in the gap stops the target rather than becoming this script's error.
         if (lockLost || (newSession && script.Error != null && !RetookDeployLock(destCmd)))
-            throw new DeployLockedException(DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(destCmd)));
+            throw new DeployLockedException(script.Error is ScriptTimeoutException { StoppedAtTheClientOnly: true }
+                // The server may still be running the session the client gave up on, and it holds the lock.
+                ? $"This deploy's own earlier session still holds the deploy lock on {_databaseName}: the server is still running the script "
+                  + $"'{script.LogPath}', which the client stopped waiting for at the limit (Target:CommandTimeoutSeconds). Wait for that session to end, then re-run with --ResumeQuench."
+                : DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(destCmd)));
     }
 
     // On MySQL and MariaDB the deploy lock belongs to the one session the deploy runs on, so a new session has none: the

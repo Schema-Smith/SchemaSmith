@@ -46,7 +46,7 @@ public static class ScriptStatement
     // Running: no decision yet. Stopping: the limit passed and the tool is deciding, or killed the session mid-batch. Spared:
     // the session was idle, its batch finished, and it was left alone. Unstoppable: no second session to kill it from.
     // KilledIdle: killed, but idle at the instant of the kill, so its batch had finished.
-    private const int Running = 0, Returned = 1, Stopping = 2, Spared = 3, Unstoppable = 4, KilledIdle = 5;
+    internal const int Running = 0, Returned = 1, Stopping = 2, Spared = 3, Unstoppable = 4, KilledIdle = 5;
     // The driver's own timeout, past the tool's, ends the call if the tool's kill cannot be sent (no second session).
     private const int BackstopSeconds = 5;
 
@@ -61,13 +61,15 @@ public static class ScriptStatement
     private static bool ExecuteStoppingTheWholeBatchAtTheLimit(IDbCommand command, MySqlConnection connection, string statement, Action<string> warn)
     {
         var limit = command.CommandTimeout;
-        var serverThread = connection.ServerThread;
+        // Asked of the session itself: behind a connection proxy the id the driver was given at the handshake is the proxy's.
+        var serverThread = SessionId(connection);
         var state = Running;
+        string notStopped = null;
         var timer = new Timer(_ =>
         {
             // A call that has returned is left alone.
             if (Interlocked.CompareExchange(ref state, Stopping, Running) != Running) return;
-            var outcome = KillIfBusy(connection, serverThread);
+            var outcome = KillIfBusy(connection, serverThread, statement, out notStopped);
             if (outcome != Stopping) Volatile.Write(ref state, outcome);
         }, null, TimeSpan.FromSeconds(limit), Timeout.InfiniteTimeSpan);
         Exception failure = null;
@@ -108,10 +110,10 @@ public static class ScriptStatement
                 return true;
             case Unstoppable when failure != null:
                 // The driver's backstop closed the socket: the call is over, whatever the server goes on to do.
-                throw new ScriptTimeoutException(limit, failure);
+                throw new ScriptTimeoutException(limit, failure, stoppedAtTheClientOnly: true);
             case Unstoppable:
                 warn?.Invoke($"A statement ran {clock.Elapsed.TotalSeconds:F0} s, past the {limit} s limit (Target:CommandTimeoutSeconds), and could not be stopped: "
-                             + "no second connection could be opened to stop it (the account's connection limit, or the server's). It ran to the end.");
+                             + $"{notStopped}. It ran to the end.");
                 return false;
             default:
                 if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
@@ -121,18 +123,49 @@ public static class ScriptStatement
 
     private static readonly TimeSpan SessionEndWait = TimeSpan.FromSeconds(60);
 
-    // Stopping when the session was killed mid-batch, KilledIdle when it was idle at the kill, Spared when it was found idle
-    // first and left alone, Unstoppable when no second session could be had.
-    private static int KillIfBusy(MySqlConnection connection, int serverThread)
+    private static long SessionId(IDbConnection connection)
     {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT CONNECTION_ID()";
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    internal const string NoSecondConnection = "no second connection could be opened to stop it (the account's connection limit, or the server's)";
+    internal const string NotConfirmedOurs = "the session running it could not be confirmed as this deploy's (its user, host, database and statement), "
+                                             + "so it was not killed; behind a connection proxy the server's session ids are not the client's";
+
+    // Stopping when the session was killed mid-batch, KilledIdle when it was idle at the kill, Spared when it was found idle
+    // first and left alone, Unstoppable (with the reason) when no second session could be had or the session is not ours.
+    internal static int KillIfBusy(MySqlConnection connection, long serverThread, string statement, out string notStopped)
+    {
+        notStopped = null;
         try
         {
             using var killer = connection.Clone();
             killer.Open();
             using var kill = killer.CreateCommand();
+            // The id must name this deploy's session: the same user from the same host, in its database, running a statement of
+            // this batch. Another connection, through a proxy or a multi-host connection string, can see the same id on another
+            // server, where it names someone else's session.
+            kill.CommandText = "SELECT COMMAND, USER = SUBSTRING_INDEX(USER(), '@', 1) AND SUBSTRING_INDEX(HOST, ':', 1) = SUBSTRING_INDEX(USER(), '@', -1), DB, INFO "
+                               + $"FROM information_schema.PROCESSLIST WHERE ID = {serverThread}";
+            string busy, db, info;
+            bool sameAccount;
+            using (var reader = kill.ExecuteReader())
+            {
+                if (!reader.Read()) return Spared;
+                busy = reader.IsDBNull(0) ? null : reader.GetString(0);
+                sameAccount = !reader.IsDBNull(1) && Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture) == 1;
+                db = reader.IsDBNull(2) ? null : reader.GetString(2);
+                info = reader.IsDBNull(3) ? null : reader.GetString(3);
+            }
             // An idle session has finished its batch and its replies are on their way; killing it would cut them off.
-            kill.CommandText = $"SELECT COMMAND FROM information_schema.PROCESSLIST WHERE ID = {serverThread}";
-            if (kill.ExecuteScalar() is not string busy || busy == "Sleep") return Spared;
+            if (busy is null or "Sleep") return Spared;
+            if (!sameAccount || !string.Equals(db, connection.Database, StringComparison.OrdinalIgnoreCase) || !RunningOneOf(statement, info))
+            {
+                notStopped = NotConfirmedOurs;
+                return Unstoppable;
+            }
             // One packet, so the state read is the state the kill met.
             kill.CommandText = $"SELECT COMMAND FROM information_schema.PROCESSLIST WHERE ID = {serverThread}; KILL CONNECTION {serverThread}";
             string atKill;
@@ -153,13 +186,23 @@ public static class ScriptStatement
         {
             // No second session (connection limit). Not the driver's cancel: its KILL QUERY ends one statement and lets the rest
             // run. The driver's own timeout, set past the limit, closes the socket instead.
+            notStopped = NoSecondConnection;
             return Unstoppable;
         }
     }
 
+    // The statement a session is running is a piece of the batch it was sent, as written; compared with whitespace collapsed.
+    internal static bool RunningOneOf(string batch, string info)
+    {
+        if (string.IsNullOrWhiteSpace(info) || string.IsNullOrEmpty(batch)) return false;
+        static string Collapse(string text) => string.Join(' ', text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+        var running = Collapse(info);
+        return Collapse(batch).Contains(running.Length > 200 ? running[..200] : running, StringComparison.Ordinal);
+    }
+
     // The socket closes at once, but the session lives on until its statement unwinds, holding the deploy lock and any other
     // session lock: a deploy run straight after was refused as a second deploy.
-    private static void WaitForTheSessionToEnd(DbCommand command, int serverThread)
+    private static void WaitForTheSessionToEnd(DbCommand command, long serverThread)
     {
         command.CommandText = $"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = {serverThread}";
         try
@@ -176,6 +219,13 @@ public static class ScriptStatement
 /// the batch did not run. The one running at that instant can still have finished: a statement in flight when a session is
 /// killed may commit (1 of 40 runs ending within 20 ms of the limit, MySQL 8.0).
 /// </summary>
-public sealed class ScriptTimeoutException(int limitSeconds, Exception inner)
-    : TimeoutException($"Stopped after {limitSeconds} s (Target:CommandTimeoutSeconds): the statements after the one then running did not run, "
-                       + "and that one may not have finished.", inner);
+public sealed class ScriptTimeoutException(int limitSeconds, Exception inner, bool stoppedAtTheClientOnly = false)
+    : TimeoutException(stoppedAtTheClientOnly
+        ? $"Stopped after {limitSeconds} s (Target:CommandTimeoutSeconds) at the client only: no second connection could be opened to stop it "
+          + "on the server, which may have gone on to run the statements after it."
+        : $"Stopped after {limitSeconds} s (Target:CommandTimeoutSeconds): the statements after the one then running did not run, "
+          + "and that one may not have finished.", inner)
+{
+    /// <summary>The server may still be running the session, and holding its locks, after the call ended.</summary>
+    public bool StoppedAtTheClientOnly { get; } = stoppedAtTheClientOnly;
+}

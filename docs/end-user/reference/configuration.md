@@ -1061,7 +1061,7 @@ that timed out may already have run. Make a script that must apply all or nothin
 
 **MySQL and MariaDB: a script that runs past `CommandTimeoutSeconds`.** It is stopped with its whole batch:
 SchemaQuench closes the script's session from a second connection. The statement then running may still finish, the
-statements after it do not run, and the script fails and is not recorded as run. Two edges:
+statements after it do not run, and the script fails and is not recorded as run. Three edges:
 
 - **No second connection.** When the account's connection limit, or the server's, leaves no room for a second
   connection, the statement cannot be stopped. One that finishes within five seconds of the limit runs to the end, the
@@ -1070,6 +1070,10 @@ statements after it do not run, and the script fails and is not recorded as run.
   account's connection limit, or the server's). It ran to the end.` It counts toward
   [`ExitNonZeroOnWarning`](#exit-codes) like any other warning. One still running five seconds past the limit is cut
   off at the client and fails the script; the server may go on running it.
+- **Behind a connection proxy.** SchemaQuench stops a session only once it has confirmed the session is the script's
+  own (the same user from the same host, in its database, running a statement of the script). Behind a proxy, or with a
+  connection string that names several servers, the second connection can reach a different server, where the session
+  cannot be confirmed; the statement is then not stopped, as above, with a warning that says why.
 - **Finished at the limit.** A session already idle when the limit passes has finished its batch, and the script
   counts as run.
 
