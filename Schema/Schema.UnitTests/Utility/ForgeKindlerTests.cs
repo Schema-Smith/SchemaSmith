@@ -789,7 +789,7 @@ public class ForgeKindlerTests
     {
         var mockCmd = Substitute.For<IDbCommand>();
         // This will fail because the embedded resource won't be found for a fake file name
-        var ex = Assert.Throws<Exception>(() =>
+        var ex = Assert.Throws<KindleScriptException>(() =>
             ForgeKindler.KindleOneFile(mockCmd, "NonExistentScript.sql", Platform.SqlServer));
         Assert.That(ex.Message, Does.Contain("Error occurred while kindling 'NonExistentScript.sql'"));
     }
@@ -798,7 +798,7 @@ public class ForgeKindlerTests
     public void KindleOneFile_ThrowsWhenScriptNotFound()
     {
         var mockCmd = Substitute.For<IDbCommand>();
-        var ex = Assert.Throws<Exception>(() =>
+        var ex = Assert.Throws<KindleScriptException>(() =>
             ForgeKindler.KindleOneFile(mockCmd, "NotAReal_Script_File.sql", Platform.PostgreSQL));
         Assert.That(ex.Message, Does.Contain("kindling"));
     }
@@ -1134,7 +1134,7 @@ public class ForgeKindlerTests
     {
         var mockCmd = Substitute.For<IDbCommand>();
         string captured = null;
-        mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => captured = mockCmd.CommandText);
+        mockCmd.ExecuteScalar().Returns(_ => { captured = mockCmd.CommandText; return 0; });
         ForgeKindler.AcquireKindleLock(mockCmd, Platform.SqlServer);
         Assert.That(captured, Does.Contain("sp_getapplock").And.Contains("'Session'").And.Contains("'Exclusive'"));
     }
@@ -1204,14 +1204,18 @@ public class ForgeKindlerTests
         // A current stamp, and every routine the kindle creates already there.
         var stamp = ForgeKindler.ComputeKindleStamp(Platform.SqlServer);
         var routines = ForgeKindler.KindledRoutines(Platform.SqlServer, IngestEncoding.Json).Length;
-        mockCmd.ExecuteScalar().Returns(_ => mockCmd.CommandText?.Contains("COUNT(DISTINCT") == true ? routines : stamp);
+        mockCmd.ExecuteScalar().Returns(_ =>
+        {
+            executed.Add(mockCmd.CommandText);
+            return mockCmd.CommandText?.Contains("COUNT(DISTINCT") == true ? routines : stamp;
+        });
 
         ForgeKindler.KindleTheForge(mockCmd, Platform.SqlServer);
 
-        Assert.That(executed.Any(s => s.Contains("sp_getapplock")), "Lock must be acquired.");
+        // Current helpers take no lock, so a run never waits out another run's kindle it has no part in.
+        Assert.That(executed.Any(s => s.Contains("sp_getapplock")), Is.False, "Current helpers must not take the kindle lock.");
         Assert.That(executed.Any(s => s.Contains("CREATE")), Is.False, "Skip path must run no kindling DDL.");
         Assert.That(executed.Any(s => s.Contains("INSERT INTO [SchemaSmith].[KindleStamp]")), Is.False, "Skip path must not re-stamp.");
-        Assert.That(executed.Any(s => s.Contains("sp_releaseapplock")), "Lock must be released.");
     }
 
     [Test]
@@ -1220,7 +1224,8 @@ public class ForgeKindlerTests
         var mockCmd = Substitute.For<IDbCommand>();
         var executed = new System.Collections.Generic.List<string>();
         mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => executed.Add(mockCmd.CommandText));
-        mockCmd.ExecuteScalar().Returns(DBNull.Value); // no stamp -> fresh install
+        // No stamp: a fresh install. The kindle lock answers 0, granted.
+        mockCmd.ExecuteScalar().Returns(_ => mockCmd.CommandText?.Contains("sp_getapplock") == true ? 0 : DBNull.Value);
 
         ForgeKindler.KindleTheForge(mockCmd, Platform.SqlServer);
 
@@ -1235,7 +1240,10 @@ public class ForgeKindlerTests
         var mockCmd = Substitute.For<IDbCommand>();
         var executed = new System.Collections.Generic.List<string>();
         mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => executed.Add(mockCmd.CommandText));
-        mockCmd.ExecuteScalar().Returns(ForgeKindler.ComputeKindleStamp(Platform.SqlServer));
+        var stamp = ForgeKindler.ComputeKindleStamp(Platform.SqlServer);
+        // The lock is granted (0) and the stamp table exists (1), so the kindle marks it in progress before replacing helpers.
+        mockCmd.ExecuteScalar().Returns(_ => mockCmd.CommandText?.Contains("sp_getapplock") == true ? 0
+            : mockCmd.CommandText?.Contains("CASE WHEN OBJECT_ID('[SchemaSmith].[KindleStamp]'") == true ? 1 : stamp);
 
         ForgeKindler.KindleTheForge(mockCmd, Platform.SqlServer, forceReKindle: true);
 

@@ -104,7 +104,7 @@ public partial class DatabaseQuench
                 // A tier-2 drift check kindles into its helper database, not the target (H1).
                 var kindleCmd = _driftKindleCommand ?? silentCmd;
                 RetryOnContention(() => ForgeKindler.KindleTheForge(kindleCmd, _product.Platform, _forceReKindle, _ingestEncoding, _sqlServerMajorVersion, kindlePolicy,
-                    inTransaction: _driftInTransaction && _driftHelperDatabase == null));
+                    inTransaction: _driftInTransaction && _driftHelperDatabase == null, lockWaitSeconds: Timeouts.LockTimeoutSeconds), kindleCmd.Connection);
             }, StepPreview.SameCall),
 
             // Without kindling the run uses the helpers already there, so they must be this build's: checked before anything is

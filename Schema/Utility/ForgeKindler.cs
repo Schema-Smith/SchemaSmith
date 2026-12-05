@@ -26,6 +26,11 @@ public static class ForgeKindler
 {
     private static readonly ILog Log = LogFactory.GetLogger("ProgressLog");
     private const string KindleLockResource = "SchemaSmith_Kindle";
+    internal const string KindleInProgressStamp = "kindling";
+
+    // How long a run that does not set Target:LockTimeoutSeconds waits for another run's kindle (SQL Server and the MySQL
+    // family; PostgreSQL then waits without a limit).
+    private const int UnsetKindleLockWaitSeconds = 60;
 
     // SQL Server legacy (XML) encoding kindle-list transforms: below the OPENJSON compat cliff the model is
     // ingested/compared as XML, so each OPENJSON/FOR JSON proc is swapped for its FOR XML PATH / .nodes() twin
@@ -53,15 +58,25 @@ public static class ForgeKindler
     /// </summary>
     public static void KindleTheForge(IDbCommand command, Platform platform, bool forceReKindle = false,
         IngestEncoding encoding = IngestEncoding.Json, int serverMajorVersion = 0, string policy = "warn",
-        bool allowReadOnlyTarget = false, bool inTransaction = false)
+        bool allowReadOnlyTarget = false, bool inTransaction = false, int? lockWaitSeconds = null)
     {
-        AcquireKindleLock(command, platform); // throws ArgumentException for unsupported platforms (before the try)
+        if (platform.GetBasePlatform() is not (Platform.SqlServer or Platform.PostgreSQL or Platform.MySQL))
+            throw new ArgumentException($"Unsupported platform for kindling: {platform}", nameof(platform));
+        // A stored routine keeps the sql_mode it was created under, so the kindle session's mode is every kindled
+        // procedure's mode for good. Kindle under the parse-neutral form of the server's mode, and stamp it, so a
+        // server whose mode changes re-kindles rather than reusing routines created under another.
+        using var sqlMode = platform.GetBasePlatform() == Platform.MySQL ? MySqlSessionSettings.UseParseNeutralSqlMode(command) : null;
+        // Current helpers need no lock: the stamp is written last, so a current one means a kindle at this version has
+        // finished. Taking the lock first made every run wait out any other run's kindle, and fail when that took longer
+        // than the lock wait, although it had nothing to kindle itself.
+        if (!forceReKindle && HelpersCurrentOrRefused(command, platform, encoding, serverMajorVersion, policy, sqlMode?.Mode, out var currentStamp))
+        {
+            Log.Info($"  Kindle stamp current ({currentStamp[..12]}…) — skipping kindle");
+            return;
+        }
+        AcquireKindleLock(command, platform, lockWaitSeconds);
         try
         {
-            // A stored routine keeps the sql_mode it was created under, so the kindle session's mode is every kindled
-            // procedure's mode for good. Kindle under the parse-neutral form of the server's mode, and stamp it, so a
-            // server whose mode changes re-kindles rather than reusing routines created under another.
-            using var sqlMode = platform.GetBasePlatform() == Platform.MySQL ? MySqlSessionSettings.UseParseNeutralSqlMode(command) : null;
             // Footgun kill: a caller that does not supply the server version must NOT silently get the
             // serverMajorVersion == 0 ("assume OLD") branch on a modern server. That branch composes the
             // pre-2025 xml_compression reference (CONVERT(BIT, NULL)) into GenerateTableJSON and disables
@@ -111,6 +126,10 @@ public static class ForgeKindler
             if (ownTransaction) Execute(command, "BEGIN");
             try
             {
+                // Other runs read the stamp without the lock, so it must not read as current while helpers are being replaced:
+                // it is marked in progress before any helper changes, and the version is written last. A kindle that stops
+                // partway leaves the mark, and the next run kindles again.
+                if (KindleStampStoreExists(command, platform)) WriteStamp(command, platform, KindleInProgressStamp);
                 if (platform == Platform.PostgreSQL)
                     DropSupersededPostgreSqlOverloads(command, encoding);
 
@@ -120,6 +139,17 @@ public static class ForgeKindler
 
                 WriteStamp(command, platform, expected);
                 if (ownTransaction) Execute(command, "COMMIT");
+            }
+            // An account without the rights to install the helpers is told so once, in place of the first refused statement.
+            catch (DbException e) when (KindleRefusedException.IsRefusal(e))
+            {
+                if (ownTransaction) RollBack(command);
+                throw KindleRefusedException.For(platform, command.Connection?.Database, current, e);
+            }
+            catch (KindleScriptException e) when (KindleRefusedException.IsRefusal(e))
+            {
+                if (ownTransaction) RollBack(command);
+                throw KindleRefusedException.For(platform, command.Connection?.Database, current, e);
             }
             catch when (ownTransaction)
             {
@@ -131,6 +161,28 @@ public static class ForgeKindler
         {
             ReleaseKindleLock(command, platform);
         }
+    }
+
+    // An account that cannot read SchemaSmith's tables is told so once, not given the engine's first refusal and a stack.
+    private static bool HelpersCurrentOrRefused(IDbCommand command, Platform platform, IngestEncoding encoding, int serverMajorVersion, string policy,
+        string sqlMode, out string stamp)
+    {
+        try
+        {
+            return HelpersCurrent(command, platform, encoding, serverMajorVersion, policy, sqlMode, out stamp);
+        }
+        catch (DbException e) when (KindleRefusedException.IsRefusal(e))
+        {
+            throw KindleRefusedException.ForRead(platform, command.Connection?.Database, e);
+        }
+    }
+
+    // The stamp is this build's and every helper routine is there. Reads only.
+    private static bool HelpersCurrent(IDbCommand command, Platform platform, IngestEncoding encoding, int serverMajorVersion, string policy,
+        string sqlMode, out string stamp)
+    {
+        (stamp, _, _) = ExpectedStamp(command, platform, encoding, ref serverMajorVersion, policy, sqlMode);
+        return string.Equals(ReadStamp(command, platform), stamp, StringComparison.Ordinal) && MissingHelperCount(command, platform, encoding) <= 0;
     }
 
     private static (string Stamp, bool? XmlCompressionReadable, bool? CheckConstraintsReadable) ExpectedStamp(IDbCommand command,
@@ -488,7 +540,7 @@ public static class ForgeKindler
         }
         catch (Exception e)
         {
-            throw new Exception($"Error occurred while kindling '{fileName}'. {e.Message}", e);
+            throw new KindleScriptException($"Error occurred while kindling '{fileName}'. {e.Message}", e);
         }
     }
 
@@ -1507,38 +1559,106 @@ public static class ForgeKindler
     /// locks are cluster-global; MySQL GET_LOCK names are server-global). Released in KindleTheForge's
     /// finally on the same connection.
     /// </summary>
-    internal static void AcquireKindleLock(IDbCommand command, Platform platform)
+    internal static void AcquireKindleLock(IDbCommand command, Platform platform, int? waitSeconds = null)
     {
+        // Target:LockTimeoutSeconds when the run sets it; otherwise 60 s, and on PostgreSQL no limit, as released.
+        var seconds = waitSeconds ?? UnsetKindleLockWaitSeconds;
         switch (platform.GetBasePlatform())
         {
             case Platform.SqlServer:
                 command.CommandText =
                     "DECLARE @r INT; " +
                     $"EXEC @r = sp_getapplock @Resource = '{KindleLockResource}', " +
-                    "@LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 60000; " +
-                    // RAISERROR (not THROW) so the guard CREATEs/runs on the SQL Server 2008 floor — THROW is
-                    // 2012+. Severity 16 surfaces as a SqlException to the caller, matching THROW's abort intent.
-                    "IF @r < 0 RAISERROR('Could not acquire the SchemaSmith kindle lock.', 16, 1);";
-                command.ExecuteNonQuery();
+                    $"@LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = {seconds * 1000L}; SELECT @r;";
+                // sp_getapplock: -1 is a timeout; any other negative result is a cancel, a deadlock or an error.
+                var result = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+                if (result == -1) throw KindleLockTimedOut(command, platform, seconds);
+                if (result < 0) throw new InvalidOperationException($"Could not acquire the SchemaSmith kindle lock (sp_getapplock returned {result}).");
                 break;
             case Platform.PostgreSQL:
-                // PG advisory locks have no native wait-cap argument (unlike SQL Server's
-                // @LockTimeout=60000 and MySQL's GET_LOCK(...,60)). A wedged holder will block
-                // this acquire indefinitely. Worth a roadmap follow-up to add a try-loop with
-                // backoff; for now the kindle is fast and contention is rare, so the asymmetry is
-                // acceptable. Documented so a future reader doesn't think it's an oversight.
-                command.CommandText =
-                    $"SELECT pg_advisory_lock(hashtext(current_database() || ':{KindleLockResource}'))";
-                command.ExecuteNonQuery();
+                // An advisory lock has no wait argument: lock_timeout bounds it, set for the acquire when the run asks
+                // for a limit and put back after. A timeout (55P03) is not contention to retry: the other run is kindling.
+                var lockSql = $"SELECT pg_advisory_lock(hashtext(current_database() || ':{KindleLockResource}'))";
+                string previous = null;
+                if (waitSeconds != null)
+                {
+                    command.CommandText = "SELECT current_setting('lock_timeout')";
+                    previous = Convert.ToString(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+                    command.CommandText = $"SELECT set_config('lock_timeout', '{waitSeconds}s', false)";
+                    command.ExecuteScalar();
+                }
+                try
+                {
+                    command.CommandText = lockSql;
+                    command.ExecuteNonQuery();
+                }
+                catch (Npgsql.PostgresException e) when (e.SqlState == "55P03")
+                {
+                    throw KindleLockTimedOut(command, platform, waitSeconds);
+                }
+                finally
+                {
+                    if (previous != null)
+                    {
+                        command.CommandText = $"SELECT set_config('lock_timeout', '{previous.Replace("'", "''")}', false)";
+                        command.ExecuteScalar();
+                    }
+                }
                 break;
             case Platform.MySQL:
-                command.CommandText = $"SELECT GET_LOCK('{GetMySqlKindleLockName(command)}', 60)";
+                command.CommandText = $"SELECT GET_LOCK('{GetMySqlKindleLockName(command)}', {seconds})";
                 var got = command.ExecuteScalar();
                 if (got == null || got == DBNull.Value || Convert.ToInt64(got, CultureInfo.InvariantCulture) != 1)
-                    throw new TimeoutException("Could not acquire the SchemaSmith kindle lock (MySQL GET_LOCK timed out).");
+                    throw KindleLockTimedOut(command, platform, seconds);
                 break;
             default:
                 throw new ArgumentException($"Unsupported platform for kindling: {platform}", nameof(platform));
+        }
+    }
+
+    // What a run that waited out its turn is told: another run is kindling, and who, where the account may see it.
+    private static TimeoutException KindleLockTimedOut(IDbCommand command, Platform platform, int? seconds)
+    {
+        var database = command.Connection?.Database;
+        var waited = seconds is { } s ? $"Waited {s} s" : "Waited";
+        return new TimeoutException($"{waited} for the SchemaSmith kindle lock on {database}: another SchemaSmith run is installing its helpers "
+                                    + $"there{KindleLockHolder(command, platform)}. Run again once it has finished, or raise Target:LockTimeoutSeconds.");
+    }
+
+    // Best effort: the session holding the kindle lock, as far as this account can see sessions. Never fails the run and
+    // needs no right the run does not already hold; when nothing can be read, it says nothing.
+    internal static string KindleLockHolder(IDbCommand command, Platform platform)
+    {
+        try
+        {
+            command.CommandText = platform.GetBasePlatform() switch
+            {
+                Platform.SqlServer => $"""
+                    SELECT TOP (1) CONCAT('session ', s.session_id, ', login ', s.login_name, ', host ', s.host_name, ', program ', s.program_name,
+                                          ', connected ', DATEDIFF(SECOND, s.login_time, GETDATE()), ' s')
+                      FROM sys.dm_tran_locks l JOIN sys.dm_exec_sessions s ON s.session_id = l.request_session_id
+                     WHERE l.resource_type = 'APPLICATION' AND l.request_status = 'GRANT' AND l.resource_database_id = DB_ID()
+                       AND l.resource_description LIKE '%{KindleLockResource}%' AND l.request_session_id <> @@SPID
+                    """,
+                Platform.MySQL => $"""
+                    SELECT CONCAT('connection ', p.ID, ', user ', p.USER, ', host ', p.HOST, ', in its current state ', p.TIME, ' s')
+                      FROM information_schema.PROCESSLIST p WHERE p.ID = IS_USED_LOCK('{GetMySqlKindleLockName(command)}')
+                    """,
+                _ => $"""
+                    SELECT 'process ' || a.pid || ', role ' || a.usename || COALESCE(', client ' || host(a.client_addr), '')
+                           || COALESCE(', application ' || NULLIF(a.application_name, ''), '') || ', connected ' || floor(extract(epoch FROM now() - a.backend_start)) || ' s'
+                      FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+                     WHERE l.locktype = 'advisory' AND l.granted AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+                       AND l.objid = (hashtext(current_database() || ':{KindleLockResource}')::bigint & 4294967295)::oid AND l.pid <> pg_backend_pid()
+                     LIMIT 1
+                    """,
+            };
+            var holder = command.ExecuteScalar();
+            return holder == null || holder == DBNull.Value ? "" : $" (held by {holder})";
+        }
+        catch (DbException)
+        {
+            return "";
         }
     }
 

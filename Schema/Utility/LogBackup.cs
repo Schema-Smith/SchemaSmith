@@ -116,7 +116,15 @@ public static class LogBackup
 
     public static void UnhandledExceptionLogger(string appName, UnhandledExceptionEventArgs e)
     {
-        LogFactory.GetLogger("ProgressLog").Error($"EXCEPTION - See the error log:\r\n{e.ExceptionObject}");
+        // Not a defect: the account could not install the helpers. The message says what and why; the detail is in the error log.
+        if (e.ExceptionObject is KindleRefusedException refused)
+        {
+            LogFactory.GetLogger("ProgressLog").Error(refused.Message);
+            LogFactory.GetLogger("ErrorLog").Error(refused.Message, refused);
+            BackupLogsAndExit(appName, 3);
+            return;
+        }
+        LogFactory.GetLogger("ProgressLog").Error($"Unexpected failure - see the error log:\r\n{e.ExceptionObject}");
         LogFactory.GetLogger("ErrorLog").Error(e.ExceptionObject);
 
         BackupLogsAndExit(appName, 3);

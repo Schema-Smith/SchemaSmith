@@ -502,7 +502,7 @@ public class LogBackupTests
 
         LogBackup.UnhandledExceptionLogger("TestApp", args);
 
-        mockProgressLog.Received().Error(Arg.Is<string>(s => s.Contains("EXCEPTION")));
+        mockProgressLog.Received().Error(Arg.Is<string>(s => s.StartsWith("Unexpected failure - see the error log:")));
         mockErrorLog.Received().Error(exception);
     }
 
@@ -522,6 +522,27 @@ public class LogBackupTests
 
         LogBackup.UnhandledExceptionLogger("TestApp", args);
 
+        _mockEnvironment.Received().Exit(3);
+    }
+
+    // An account that cannot install the helpers is not a defect: the user reads the reason once, with no "Unexpected failure"
+    // and no stack trace, and the run still exits 3. The detail stays in the error log.
+    [Test]
+    public void UnhandledExceptionLogger_ForAnAccountThatCannotInstallTheHelpers_SaysWhyOnce_AndExits3()
+    {
+        var mockProgressLog = Substitute.For<ILog>();
+        var mockErrorLog = Substitute.For<ILog>();
+        LogFactory.Register("ProgressLog", mockProgressLog);
+        LogFactory.Register("ErrorLog", mockErrorLog);
+        _mockDirectory.Exists(Arg.Any<string>()).Returns(false);
+        _mockDirectory.GetFiles(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SearchOption>()).Returns(Array.Empty<string>());
+        var refused = new KindleRefusedException("SchemaSmith installs its helper routines in db before it uses them …", new InvalidOperationException("denied"));
+
+        LogBackup.UnhandledExceptionLogger("TestApp", new UnhandledExceptionEventArgs(refused, false));
+
+        mockProgressLog.Received(1).Error(refused.Message);
+        mockProgressLog.DidNotReceive().Error(Arg.Is<string>(s => s.Contains("Unexpected failure")));
+        mockErrorLog.Received(1).Error(refused.Message, refused);
         _mockEnvironment.Received().Exit(3);
     }
 }

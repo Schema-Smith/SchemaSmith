@@ -102,7 +102,7 @@ public class ForgeKindlerXmlEncodingTests
         conn.Open();
         using var cmd = conn.CreateCommand();
 
-        var ex = Assert.Throws<Exception>(() =>
+        var ex = Assert.Throws<KindleScriptException>(() =>
             ForgeKindler.KindleTheForge(cmd, Platform.SqlServer, forceReKindle: true, IngestEncoding.Json));
         Assert.That(ex!.Message + ex.InnerException?.Message, Does.Contain("kindling").IgnoreCase);
 
