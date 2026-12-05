@@ -20,7 +20,7 @@ DROP PROCEDURE IF EXISTS SchemaSmith_ExpressionMapAdopt//
 -- written DDL: a preview reports such an object as it always has, as one it would apply.
 CREATE PROCEDURE SchemaSmith_ExpressionMapAdopt(
     IN p_DatabaseName VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
-    IN p_WhatIf TINYINT(1)
+    IN p_WhatIf TINYINT
 )
 proc: BEGIN
     DECLARE v_WorkingSetMissing TINYINT DEFAULT 0;

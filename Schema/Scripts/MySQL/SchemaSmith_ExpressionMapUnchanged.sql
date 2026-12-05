@@ -14,7 +14,7 @@ CREATE FUNCTION SchemaSmith_ExpressionMapUnchanged(
     p_Slot VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     p_Authored TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     p_LiveCanonical TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
-) RETURNS TINYINT(1)
+) RETURNS TINYINT
 READS SQL DATA
 BEGIN
     -- #242. Answers one question: does SchemaSmith already know that this expression is unchanged?
