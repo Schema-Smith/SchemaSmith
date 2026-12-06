@@ -17,6 +17,8 @@ CREATE PROCEDURE SchemaSmith_ReapplyPermissions(
     IN p_WhatIf TINYINT
 )
 MODIFIES SQL DATA
+-- It runs the grant statements it is given, so with the caller's rights: putting back a grant needs the right to give it.
+SQL SECURITY INVOKER
 reapply: BEGIN
     DECLARE v_Rest TEXT;
     DECLARE v_Break INT;

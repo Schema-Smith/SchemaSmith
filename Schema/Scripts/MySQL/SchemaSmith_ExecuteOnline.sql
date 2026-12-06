@@ -20,6 +20,9 @@ CREATE PROCEDURE `SchemaSmith_ExecuteOnline`(IN p_Sql LONGTEXT CHARACTER SET utf
                                              IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
                                              IN p_TableName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
                                              OUT p_Form VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+-- It runs the statement it is given, so with the caller's rights: called by a quench procedure it runs as that procedure's
+-- definer, as before; called directly it can do no more than the caller can.
+SQL SECURITY INVOKER
 BEGIN
     DECLARE v_maria TINYINT DEFAULT IF(VERSION() LIKE '%MariaDB%', 1, 0);
     DECLARE v_sep VARCHAR(2) DEFAULT IF(p_CreateIndexForm = 1, ' ', ', ');
