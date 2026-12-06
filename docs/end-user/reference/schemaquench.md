@@ -548,7 +548,7 @@ Product scripts run against the administrative connection, outside the per-datab
 
 ## WhatIf Mode
 
-See exactly what SchemaQuench would do before it touches a single table. Set `WhatIfONLY` to `true` to perform a dry run. In WhatIf mode:
+See exactly what SchemaQuench would do before it touches a single table. Set `WhatIfONLY` to `true` to perform a dry run. The rights a preview needs are in [Least rights for previews](#least-rights-for-previews). In WhatIf mode:
 
 - **Validation scripts** execute normally (server validation, baseline validation).
 - **SchemaSmith's own helper schema** is installed or updated on the target, as on a real run, so WhatIf needs the same permissions. None of your objects change.
@@ -595,7 +595,8 @@ Reach for WhatIf while you're debugging a tricky deployment or while you're stil
 ## Drift Checks
 
 Does each target still match its package? `--Drift` answers that and changes nothing: it runs the deploy's own
-decisions as a preview and reports whether the plan is empty.
+decisions as a preview and reports whether the plan is empty. The rights it needs are in
+[Least rights for previews](#least-rights-for-previews).
 
 ```bash
 SchemaQuench --Drift
@@ -851,6 +852,18 @@ KindleTheForge is false, but the SchemaSmith helpers in Shop are not the ones th
 Without the check, a newer SchemaQuench on an earlier version's helpers could commit an early step (a new column) and then fail on the next, leaving the deploy half applied. A data fix (`UpdateTables` off) is not checked: it calls almost none of the helpers, and the [least-privilege data fix account](datafix-role-grants.md) has no read on the stamp. The check is per database: product-level Before scripts and server settings ([Deployment Execution Flow](#deployment-execution-flow)) run before any database is checked, so they have already run when a target is refused, and so has creating a schema template's missing schema when it is set to create it.
 
 **After upgrading the tools,** run one deploy with kindling on (or with `--ForceReKindle`) to each database, with the settings the later runs use, before a run with it off. A pipeline whose deploys or previews turn kindling off otherwise stops at the first run after the upgrade, changing no object.
+
+### Least rights for previews
+
+With `KindleTheForge` false, a [WhatIf](#whatif-mode) or a [drift check](#drift-checks) runs on the helpers already in each database and changes no object. The account needs to read the database and SchemaSmith's tables and run its routines, plus what the table below lists. Measured by removing each right in turn.
+
+| Engine | Reading | Beyond reading, for `--WhatIf` and `--Drift` |
+|---|---|---|
+| SQL Server | `db_datareader`, `VIEW DEFINITION` and `EXECUTE` on the database | nothing |
+| PostgreSQL | `CONNECT`; `USAGE` and `SELECT` on the schemas, `SchemaSmith` included; `EXECUTE` on SchemaSmith's routines | `TEMPORARY` on the database, and `INSERT` on `"SchemaSmith"."ChangeAudit"` |
+| MySQL, MariaDB | `SELECT`, `SHOW VIEW` and `EXECUTE` on the database | `CREATE TEMPORARY TABLES` on the database |
+
+An account without the temporary-table right is told so before the table work starts. On PostgreSQL a preview by such an account also logs that it could not record the expression map; the preview's result is unaffected.
 
 ---
 
