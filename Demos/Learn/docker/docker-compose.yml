@@ -80,7 +80,8 @@ services:
   mysql:
     image: ${MYSQL_IMAGE:-mysql:8.0}
     container_name: learn-mysql
-    mem_limit: 2g
+    # Course 7 (the fleet) peaks near 2.1 GB on a freshly started MySQL, which 2g left at the cap.
+    mem_limit: 3g
     command: --log-bin-trust-function-creators=1
     environment:
       MYSQL_ROOT_PASSWORD: "Learn!Passw0rd"

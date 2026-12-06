@@ -55,6 +55,26 @@ The first run pulls four database images — give it a few minutes.
 Each engine reports `PASS` once it has finished warming up. If one says it isn't healthy yet, wait a
 minute and run it again — SQL Server in particular takes a little while on first boot.
 
+## If a step can't connect
+
+A sandbox that verified fine can still start failing steps with `Connect Timeout expired` (MySQL, MariaDB),
+`The operation has timed out` (PostgreSQL) or `A network-related or instance-specific error` (SQL Server). That's
+usually an engine out of memory, not a network fault. Each container has a memory cap in `docker/docker-compose.yml`,
+and an engine at its cap slows down until new connections time out. Databases from courses you've finished count
+toward it. Check:
+
+```bash
+docker stats --no-stream
+```
+
+The container whose usage sits at its limit is the one. Restart it and run the step again:
+
+```bash
+docker restart learn-mysql     # or learn-mariadb, learn-postgres, learn-sqlserver
+```
+
+A restart keeps the container's databases. To free more, drop the databases of courses you've finished.
+
 ## Connection details (throwaway — sandbox only)
 
 | Engine     | Host        | Port    | User       | Password         | Database |
