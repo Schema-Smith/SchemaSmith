@@ -88,7 +88,8 @@ public static class TableVisibilityCheck
             SELECT d.n FROM ({values}) d
              WHERE {columnCount}(d.n) > (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS c
                                                          WHERE c.TABLE_SCHEMA = DATABASE()
-                                                           AND CAST(SchemaSmith_IdentifierKey(c.TABLE_NAME) AS BINARY) = CAST(SchemaSmith_IdentifierKey(d.n) AS BINARY))
+                                                           AND CAST(SchemaSmith_IdentifierKey(c.TABLE_NAME) AS BINARY) = CAST(SchemaSmith_IdentifierKey(d.n) AS BINARY)
+                                                           /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_NAME = CONVERT(SchemaSmith_IdentifierKey(d.n) USING utf8mb3)) */)
              ORDER BY d.n
             """;
         return Read(command);

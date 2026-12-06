@@ -153,7 +153,8 @@ proc: BEGIN
     -- objects, as it always has: adopting is an optimisation, never a reason to stop.
     SET @v_eaProbeAllowed = 1;
     BEGIN
-        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET @v_eaProbeAllowed = 0;
+        -- Only the missing right: a lock wait or deadlock goes to the caller, which retries it.
+        DECLARE CONTINUE HANDLER FOR 1044, 1142 SET @v_eaProbeAllowed = 0;
         SET @v_eaSql = CONCAT('DROP TABLE IF EXISTS ', v_Qualified);
         PREPARE stmt FROM @v_eaSql;
         EXECUTE stmt;

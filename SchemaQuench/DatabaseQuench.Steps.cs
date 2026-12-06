@@ -188,7 +188,8 @@ public partial class DatabaseQuench
             // _SchemaSmith_Tables) that the next table steps read, and those do not survive into a resumed run's session.
             // The procedure adds only what is missing, so running it again on resume is safe and cheap.
             // Before anything is compared: a declared table this account cannot fully see would read as missing or empty.
-            new("DeclaredTablesVisible", null, TablesUpdated, () =>
+            // A catalog read like any other: a declared table another session's DDL holds is waited for, not failed on.
+            new("DeclaredTablesVisible", null, TablesUpdated, () => RetryOnContention(() =>
             {
                 // Tier 2: the helper database's routines run with the drift account's rights, so they cannot count what it does not see.
                 if (_driftHelperDatabase != null)
@@ -200,7 +201,7 @@ public partial class DatabaseQuench
                 }
                 var incomplete = TableVisibilityCheck.Incomplete(tableCmd, _product.Platform, TablesThisTargetTakes(tableCmd));
                 if (incomplete.Count > 0) throw new RunFailedException(TableVisibilityCheck.Refusal(_product.Platform, incomplete));
-            }, StepPreview.SameCall),
+            }, tableCmd.Connection), StepPreview.SameCall),
 
             new("MissingTablesAndColumns", null, TablesUpdated, () =>
             {

@@ -17,7 +17,9 @@ SQL SECURITY DEFINER
 BEGIN
     RETURN (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS c
              WHERE c.TABLE_SCHEMA = DATABASE()
-               AND CAST(SchemaSmith_IdentifierKey(c.TABLE_NAME) AS BINARY) = CAST(SchemaSmith_IdentifierKey(p_TableName) AS BINARY));
+               AND CAST(SchemaSmith_IdentifierKey(c.TABLE_NAME) AS BINARY) = CAST(SchemaSmith_IdentifierKey(p_TableName) AS BINARY)
+               -- A name MariaDB can look up, so it opens this table only and not every table in the database.
+               /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_NAME = CONVERT(SchemaSmith_IdentifierKey(p_TableName) USING utf8mb3)) */);
 END //
 
 DELIMITER ;
