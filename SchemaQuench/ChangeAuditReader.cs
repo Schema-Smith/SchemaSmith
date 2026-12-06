@@ -96,7 +96,7 @@ public static class ChangeAuditReader
         {
             Platform.SqlServer => (
                 "SELECT ObjectType, ObjectName, ActionType, Mode, Detail, EstimatedRows FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID ORDER BY Id",
-                "DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID"),
+                "IF HAS_PERMS_BY_NAME(N'SchemaSmith.ChangeAudit', N'OBJECT', N'DELETE') = 1 DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID"),
             Platform.PostgreSQL => (
                 "SELECT \"ObjectType\", \"ObjectName\", \"ActionType\", \"Mode\", \"Detail\", \"EstimatedRows\" FROM \"SchemaSmith\".\"ChangeAudit\" WHERE \"SessionId\" = pg_backend_pid() ORDER BY \"Id\"",
                 "DELETE FROM \"SchemaSmith\".\"ChangeAudit\" WHERE \"SessionId\" = pg_backend_pid()"),

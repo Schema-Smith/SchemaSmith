@@ -86,7 +86,8 @@ public class ChangeAuditReaderTests
 
         ChangeAuditReader.DiscardStale(Platform.SqlServer, cmd);
 
-        Assert.That(executed.Single(), Does.StartWith("IF OBJECT_ID(N'SchemaSmith.ChangeAudit', N'U') IS NOT NULL DELETE FROM"));
+        // And only for a login that may delete there: SQL Server reports a refused DELETE as an error message on the connection.
+        Assert.That(executed.Single(), Does.StartWith("IF OBJECT_ID(N'SchemaSmith.ChangeAudit', N'U') IS NOT NULL AND HAS_PERMS_BY_NAME(N'SchemaSmith.ChangeAudit', N'OBJECT', N'DELETE') = 1 DELETE FROM"));
     }
 
     [Test]

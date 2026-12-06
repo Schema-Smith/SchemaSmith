@@ -150,6 +150,26 @@ public class DatafixLeastPrivilegeTests : ObjectScriptDeployFixture
         });
     }
 
+    // A table preview by the documented preview account (db_datareader, VIEW DEFINITION, EXECUTE) reads the change audit
+    // and may not delete from it. SQL Server reports a refused DELETE as an error message, which the run logged as an
+    // ERROR although nothing failed.
+    [Test]
+    public void ATablePreview_ByTheDocumentedPreviewAccount_LogsNoRefusedCleanup()
+    {
+        ArrangeTheDatafix(withTrackingGrants: false);
+        Exec($"ALTER ROLE db_datareader ADD MEMBER [{Login}]; GRANT VIEW DEFINITION TO [{Login}]; GRANT EXECUTE TO [{Login}];");
+
+        var preview = Deploy(whatIf: true, updateTables: true, login: (Login, _password), expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Log.Where(l => l != null && l.Contains("DELETE permission was denied", StringComparison.Ordinal)), Is.Empty,
+                "a DELETE the login may not run was sent, and logged as an error");
+            Assert.That(preview.Log.Any(l => l != null && l.Contains("Quenching modified tables")), Is.True,
+                "setup: the preview reached the table work; log: " + string.Join(" | ", preview.Log.Where(l => l != null && l.StartsWith("ERROR"))));
+        });
+    }
+
     [Test]
     public void APreview_ThatCannotReadTheRunOnceRecord_SaysItCannotTellWhichWouldRun()
     {

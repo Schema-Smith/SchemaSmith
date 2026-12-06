@@ -22,7 +22,11 @@ public static class ChangeAuditSession
         {
             // A missing table is checked for rather than caught: a SQL Server connection that reports errors as messages
             // would not throw.
-            Platform.SqlServer => "IF OBJECT_ID(N'SchemaSmith.ChangeAudit', N'U') IS NOT NULL DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID",
+            // A login without DELETE on the table is not sent the DELETE: SQL Server reports the refusal as an error message
+            // on the connection, which the run logs as a failure although nothing failed. Its rows are passed over by the
+            // watermark instead.
+            Platform.SqlServer => "IF OBJECT_ID(N'SchemaSmith.ChangeAudit', N'U') IS NOT NULL AND HAS_PERMS_BY_NAME(N'SchemaSmith.ChangeAudit', N'OBJECT', N'DELETE') = 1 "
+                                  + "DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID",
             Platform.PostgreSQL => "DELETE FROM \"SchemaSmith\".\"ChangeAudit\" WHERE \"SessionId\" = pg_backend_pid()",
             _ => "DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()",
         };
