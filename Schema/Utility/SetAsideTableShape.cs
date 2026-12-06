@@ -39,7 +39,7 @@ public static class SetAsideTableShape
     {
         var sql = Sql(platform);
         command.CommandText = sql.HasOldShape;
-        if (command.ExecuteScalar() is not { } found || found is DBNull || Convert.ToInt64(found, CultureInfo.InvariantCulture) == 0) return;
+        if (!long.TryParse(Convert.ToString(command.ExecuteScalar(), CultureInfo.InvariantCulture), out var oldShape) || oldShape == 0) return;
 
         var rows = new List<string>();
         command.CommandText = sql.ReadRows;
