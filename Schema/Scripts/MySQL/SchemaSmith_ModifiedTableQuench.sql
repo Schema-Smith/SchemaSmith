@@ -4728,8 +4728,15 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                     END IF;
                 END;
                 IF @ss_fk_needs_index > 0 THEN
+                    -- A kept index the product owns is a declared removal the deploy did not apply: a warning, as on the other
+                    -- engines. One it does not own (the index the engine made for a foreign key) is information.
+                    SET @ss_kept_owned := (SELECT COUNT(*) FROM SchemaSmith_ProductOwnership po
+                                            WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                                              AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+                                              AND po.ObjectType COLLATE utf8mb4_unicode_ci = 'INDEX' COLLATE utf8mb4_unicode_ci
+                                              AND po.ObjectName COLLATE utf8mb4_unicode_ci = CONVERT(@ss_auditname USING utf8mb4) COLLATE utf8mb4_unicode_ci);
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-                    VALUES (CONNECTION_ID(), CONCAT('  Kept index ', @ss_auditname,
+                    VALUES (CONNECTION_ID(), CONCAT(IF(@ss_kept_owned > 0, '  WARNING: Kept index ', '  Kept index '), @ss_auditname,
                                                     IF(@ss_fk_needs_index = 2, ': the AUTO_INCREMENT column needs it', ': a foreign key needs it')));
                     DELETE FROM _SchemaSmith_IndexesToDrop
                      WHERE CONCAT(TableName, '.', IndexName) = CONVERT(@ss_auditname USING utf8mb4) COLLATE utf8mb4_bin;
