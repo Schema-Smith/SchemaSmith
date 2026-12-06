@@ -16,17 +16,15 @@ GRANT SELECT, INSERT, UPDATE, CREATE ON `shop_tenant_a`.* TO 'datafix_user'@'%';
 -- Temp space: allows CREATE TEMPORARY TABLE in this database context
 GRANT CREATE TEMPORARY TABLES         ON `shop_tenant_a`.* TO 'datafix_user'@'%';
 
--- Ancillary stored procedures or functions the fix script may call
-GRANT EXECUTE                          ON `shop_tenant_a`.* TO 'datafix_user'@'%';
+-- No EXECUTE: this fix calls no routine. If yours calls one of your own, grant EXECUTE on that routine
+-- by name, never on the whole database or schema:  GRANT EXECUTE ON PROCEDURE `shop_tenant_a`.`<your_procedure>` TO 'datafix_user'@'%';
 
 -- ── shop_tenant_b ────────────────────────────────────────────────────────────
 GRANT SELECT, INSERT, UPDATE, CREATE  ON `shop_tenant_b`.* TO 'datafix_user'@'%';
 GRANT CREATE TEMPORARY TABLES         ON `shop_tenant_b`.* TO 'datafix_user'@'%';
-GRANT EXECUTE                          ON `shop_tenant_b`.* TO 'datafix_user'@'%';
 
 -- ── shop_tenant_c ────────────────────────────────────────────────────────────
 GRANT SELECT, INSERT, UPDATE, CREATE  ON `shop_tenant_c`.* TO 'datafix_user'@'%';
 GRANT CREATE TEMPORARY TABLES         ON `shop_tenant_c`.* TO 'datafix_user'@'%';
-GRANT EXECUTE                          ON `shop_tenant_c`.* TO 'datafix_user'@'%';
 
 FLUSH PRIVILEGES;

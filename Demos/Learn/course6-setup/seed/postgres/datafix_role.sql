@@ -24,9 +24,8 @@ GRANT USAGE ON SCHEMA public TO datafix_user;
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO datafix_user;
 -- Dedicated schema the deploy user OWNS — backup tables go here (create within owned schema)
 CREATE SCHEMA IF NOT EXISTS datafix AUTHORIZATION datafix_user;
--- Ancillary functions or procedures the fix script may call
-GRANT EXECUTE ON ALL FUNCTIONS  IN SCHEMA public TO datafix_user;
-GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA public TO datafix_user;
+-- No EXECUTE: this fix calls no routine. If yours calls one of your own, grant EXECUTE on that routine
+-- by name, never on the whole database or schema:  GRANT EXECUTE ON FUNCTION public.<your_function>(<args>) TO datafix_user;
 
 -- ── shop_tenant_b ────────────────────────────────────────────────────────────
 \connect shop_tenant_b
@@ -35,8 +34,6 @@ GRANT TEMPORARY ON DATABASE shop_tenant_b TO datafix_user;
 GRANT USAGE ON SCHEMA public TO datafix_user;
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO datafix_user;
 CREATE SCHEMA IF NOT EXISTS datafix AUTHORIZATION datafix_user;
-GRANT EXECUTE ON ALL FUNCTIONS  IN SCHEMA public TO datafix_user;
-GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA public TO datafix_user;
 
 -- ── shop_tenant_c ────────────────────────────────────────────────────────────
 \connect shop_tenant_c
@@ -45,5 +42,3 @@ GRANT TEMPORARY ON DATABASE shop_tenant_c TO datafix_user;
 GRANT USAGE ON SCHEMA public TO datafix_user;
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO datafix_user;
 CREATE SCHEMA IF NOT EXISTS datafix AUTHORIZATION datafix_user;
-GRANT EXECUTE ON ALL FUNCTIONS  IN SCHEMA public TO datafix_user;
-GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA public TO datafix_user;

@@ -26,8 +26,8 @@ GRANT SELECT, INSERT, UPDATE ON SCHEMA::dbo TO datafix_user;
 -- Create rollback-backup tables: they land in the user-owned 'datafix' schema,
 -- so CREATE TABLE alone suffices (ownership covers placement; no ALTER on dbo).
 GRANT CREATE TABLE TO datafix_user;
--- Ancillary stored procedures or functions the fix script may call
-GRANT EXECUTE ON SCHEMA::dbo TO datafix_user;
+-- No EXECUTE: this fix calls no routine. If yours calls one of your own, grant EXECUTE on that routine
+-- by name, never on the whole database or schema:  GRANT EXECUTE ON dbo.<YourRoutine> TO datafix_user;
 -- tempdb access for #temp tables is implicit for any login; no grant needed.
 GO
 
@@ -42,7 +42,6 @@ IF SCHEMA_ID('datafix') IS NULL
 GO
 GRANT SELECT, INSERT, UPDATE ON SCHEMA::dbo TO datafix_user;
 GRANT CREATE TABLE TO datafix_user;
-GRANT EXECUTE ON SCHEMA::dbo TO datafix_user;
 GO
 
 -- ── shop_tenant_c ────────────────────────────────────────────────────────────
@@ -56,5 +55,4 @@ IF SCHEMA_ID('datafix') IS NULL
 GO
 GRANT SELECT, INSERT, UPDATE ON SCHEMA::dbo TO datafix_user;
 GRANT CREATE TABLE TO datafix_user;
-GRANT EXECUTE ON SCHEMA::dbo TO datafix_user;
 GO
