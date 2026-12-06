@@ -325,6 +325,7 @@ Releases are now numbered by date: the year and month of the release, then a cou
 - **MariaDB: a changed primary key on a system-versioned table is applied.** A system-versioned table's primary key was never compared with the package, so a key the package changed was left as it was and the deploy reported nothing; with `SystemVersioningAlterHistory` set to `KEEP` the key is now replaced, and without it the deploy stops (see Changed).
 - **SQL Server: `--WhatIf` needs only to read the run-once record.** A preview by a login without `INSERT` on `SchemaSmith.CompletedMigrationScripts` was refused ("Cannot read or record which … scripts have already run"), although a preview runs no script and records nothing. It now needs `SELECT` only; a deploy still needs `SELECT` and `INSERT`.
 - **MySQL and MariaDB: an index a foreign key keeps is no longer announced as dropped.** Under `DropUnknownIndexes` the index the engine made for a foreign key was reported on every deploy as "Drop index not declared for this deploy" and then as kept. It now gets only its "Kept index …: a foreign key needs it" line.
+- **A `--WhatIf` by an account that may not delete from the change audit reports the changes it found.** The rows were read and then discarded when the clean-up `DELETE` that follows was refused, so the preview's summary listed no changes and said it was not instrumented (measured on PostgreSQL). A refused `DELETE` no longer costs the rows already read.
 
 ## [v2.8.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2.8.0) — 2026-11-01
 
