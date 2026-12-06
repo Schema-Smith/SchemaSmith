@@ -19,12 +19,61 @@ namespace SchemaQuench;
 /// </summary>
 public static class ChangeAuditReader
 {
-    public static IReadOnlyList<ChangeAuditRow> ReadAndDrain(Platform platform, IDbCommand command) =>
-        SessionSql(platform) is { } sql ? ReadRows(command, sql.Select, sql.Delete) : null;
+    // The rows were read: an account without DELETE on the audit table leaves them for the next run's watermark to pass
+    // over, rather than losing the ones this run wrote.
+    private static void TryDelete(IDbCommand command, string deleteSql)
+    {
+        try
+        {
+            command.CommandText = deleteSql;
+            command.ExecuteNonQuery();
+        }
+        catch (DbException)
+        {
+            // Not this run's rows to keep: the next run reads above its own watermark.
+        }
+    }
+
+    /// <param name="afterId">Only rows above this Id: the table's highest Id when the work unit started (see
+    /// <see cref="Watermark"/>), so rows an earlier session left under a recycled session id are not read as this run's.</param>
+    /// <param name="drain">False for a drift check: its transaction is rolled back, which removes the rows, and an account
+    /// that may only preview needs no DELETE right.</param>
+    public static IReadOnlyList<ChangeAuditRow> ReadAndDrain(Platform platform, IDbCommand command, long? afterId = null, bool drain = true) =>
+        SessionSql(platform, afterId) is { } sql ? ReadRows(command, sql.Select, drain ? sql.Delete : null) : null;
 
     /// <summary>This session's rows so far, left in place for the drain at the end of the work unit.</summary>
-    public static IReadOnlyList<ChangeAuditRow> Peek(Platform platform, IDbCommand command) =>
-        SessionSql(platform) is { } sql ? ReadRows(command, sql.Select, null) : null;
+    public static IReadOnlyList<ChangeAuditRow> Peek(Platform platform, IDbCommand command, long? afterId = null) =>
+        SessionSql(platform, afterId) is { } sql ? ReadRows(command, sql.Select, null) : null;
+
+    /// <summary>The audit table's highest Id now, or null when it cannot be read (absent before kindling: then nothing in it
+    /// is stale). Every row this session writes afterwards has a higher Id.</summary>
+    public static long? Watermark(Platform platform, IDbCommand command)
+    {
+        var table = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => "SchemaSmith.ChangeAudit",
+            Platform.PostgreSQL => "\"SchemaSmith\".\"ChangeAudit\"",
+            Platform.MySQL => "SchemaSmith_ChangeAudit",
+            _ => null
+        };
+        if (table == null) return null;
+        try
+        {
+            command.Parameters.Clear();
+            command.CommandText = platform.GetBasePlatform() switch
+            {
+                Platform.SqlServer => $"SELECT CASE WHEN OBJECT_ID(N'{table}', N'U') IS NULL THEN CAST(0 AS BIGINT) ELSE (SELECT COALESCE(MAX(Id), 0) FROM {table}) END",
+                Platform.PostgreSQL => $"SELECT COALESCE(MAX(\"Id\"), 0) FROM {table}",
+                _ => $"SELECT COALESCE(MAX(Id), 0) FROM {table}",
+            };
+            var value = command.ExecuteScalar();
+            return value == null || value == DBNull.Value ? 0 : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+        }
+        catch (DbException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Discards rows already carrying this connection's session id before the work unit writes any. They belong to an
@@ -35,6 +84,13 @@ public static class ChangeAuditReader
     public static void DiscardStale(Platform platform, IDbCommand command) => Schema.DataAccess.ChangeAuditSession.DiscardStale(platform, command);
 
     // Detail and EstimatedRows arrived with 2026.12.0; an audit table kindled before them is read without them (see ReadRows).
+    private static (string Select, string Delete)? SessionSql(Platform platform, long? afterId) =>
+        SessionSql(platform) is { } sql && afterId is { } id
+            ? (sql.Select.Replace(" ORDER BY", platform.GetBasePlatform() == Platform.PostgreSQL
+                ? $" AND \"Id\" > {id.ToString(CultureInfo.InvariantCulture)} ORDER BY"
+                : $" AND Id > {id.ToString(CultureInfo.InvariantCulture)} ORDER BY", StringComparison.Ordinal), sql.Delete)
+            : SessionSql(platform);
+
     private static (string Select, string Delete)? SessionSql(Platform platform) =>
         platform.GetBasePlatform() switch
         {
@@ -72,11 +128,7 @@ public static class ChangeAuditReader
                         EstimatedRows: reader.FieldCount > 5 && !reader.IsDBNull(5) ? System.Convert.ToInt64(reader.GetValue(5), CultureInfo.InvariantCulture) : null));
             }
 
-            if (deleteSql != null)
-            {
-                command.CommandText = deleteSql;
-                command.ExecuteNonQuery();
-            }
+            if (deleteSql != null) TryDelete(command, deleteSql);
             return rows;
         }
         catch (DbException)

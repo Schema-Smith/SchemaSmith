@@ -243,6 +243,8 @@ public partial class DatabaseQuench
     private bool _muteServerMessages;
     // A drift check whose change audit could not be read cannot say "no drift" (H1).
     private bool _driftAuditUnread;
+    // The audit's highest Id when the work unit started: this run's rows are the ones above it in its own session.
+    private long? _auditWatermark;
     private readonly bool _runScriptsTwice;
     private readonly bool _dropRemovedTables;
     private readonly bool _dropRemovedColumns;
@@ -763,7 +765,13 @@ public partial class DatabaseQuench
                 var effectiveSilentCmd = silentCommand ?? command;
                 // The table work is what writes the audit; a run that updates no tables (the datafix profile) need not have
                 // rights on SchemaSmith's own tables, so it neither reads them nor records the expression map.
-                if (ChangeAudit != null && AuditIsRead) ChangeAuditReader.DiscardStale(_product.Platform, effectiveTableCmd);
+                // A drift check deletes nothing (its transaction is rolled back): rows an earlier session left under this
+                // session's id are passed over by the watermark instead.
+                if (ChangeAudit != null && AuditIsRead)
+                {
+                    _auditWatermark = ChangeAuditReader.Watermark(_product.Platform, effectiveTableCmd);
+                    if (!IsDrift) ChangeAuditReader.DiscardStale(_product.Platform, effectiveTableCmd);
+                }
 
                 // Detect the target version ONCE, up front (the connection is open) and BEFORE folder gates,
                 // since a folder ShouldApplyExpression may reference the version tokens (A1). One unified
@@ -2951,7 +2959,7 @@ SET NOCOUNT ON
         if (ChangeAudit == null || auditCmd == null) return;
         // Best-effort: ChangeAuditReader swallows DB errors (absent audit table, unreadable) and
         // returns null, leaving the run honestly not-instrumented; the record/mark steps can't throw.
-        var read = ChangeAuditReader.ReadAndDrain(_product.Platform, auditCmd);
+        var read = ChangeAuditReader.ReadAndDrain(_product.Platform, auditCmd, _auditWatermark, drain: !IsDrift);
         if (read == null)
         {
             _driftAuditUnread = IsDrift;
@@ -3292,7 +3300,7 @@ SET NOCOUNT ON
     // the after-tables pass.
     private void RequeueModulesTheTableQuenchDropped(IDbCommand tableCommand)
     {
-        var rows = ChangeAuditReader.Peek(_product.Platform, tableCommand);
+        var rows = ChangeAuditReader.Peek(_product.Platform, tableCommand, _auditWatermark);
         if (rows == null) return;
         foreach (var row in rows.Where(r => r.Action == "dropped" && r.ObjectType is "view" or "function" or "procedure"))
         {
@@ -3878,12 +3886,16 @@ SET NOCOUNT ON
         // the login has no rights on, so it is asked directly.
         if (_product.Platform.GetBasePlatform() == Platform.SqlServer)
         {
-            destCmd.CommandText = "SELECT ISNULL(HAS_PERMS_BY_NAME(N'SchemaSmith.CompletedMigrationScripts', N'OBJECT', N'SELECT'), 0) "
-                                  + "& ISNULL(HAS_PERMS_BY_NAME(N'SchemaSmith.CompletedMigrationScripts', N'OBJECT', N'INSERT'), 0)";
+            // A preview (--WhatIf, --Drift) runs no script, so it records nothing and needs only to read the table.
+            destCmd.CommandText = "SELECT ISNULL(HAS_PERMS_BY_NAME(N'SchemaSmith.CompletedMigrationScripts', N'OBJECT', N'SELECT'), 0)"
+                                  + (_whatIfOnly ? "" : " & ISNULL(HAS_PERMS_BY_NAME(N'SchemaSmith.CompletedMigrationScripts', N'OBJECT', N'INSERT'), 0)");
             if (Convert.ToInt32(destCmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
-                throw new RunFailedException($"Cannot read or record which {slot} scripts have already run: the deploy login has no SELECT and INSERT on "
-                                             + $"{TrackingTableName()}. Nothing in the slot was run, because a run-once script would run again. "
-                                             + $"Grant the deploy login SELECT, INSERT and DELETE on {TrackingTableName()}.");
+                throw new RunFailedException(_whatIfOnly
+                    ? $"Cannot read which {slot} scripts have already run: the login has no SELECT on {TrackingTableName()}, so the preview "
+                      + $"cannot say which would run. Grant the login SELECT on {TrackingTableName()}."
+                    : $"Cannot read or record which {slot} scripts have already run: the deploy login has no SELECT and INSERT on "
+                      + $"{TrackingTableName()}. Nothing in the slot was run, because a run-once script would run again. "
+                      + $"Grant the deploy login SELECT, INSERT and DELETE on {TrackingTableName()}.");
         }
         try
         {
