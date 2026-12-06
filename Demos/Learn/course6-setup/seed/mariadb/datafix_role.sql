@@ -4,8 +4,10 @@
 -- with GRANT OPTION on the target databases.
 -- These grants are provisional: certify against your own fix and tighten.
 
--- Create the user account (idempotent guard; CREATE USER IF NOT EXISTS requires MySQL 5.7.6+)
-CREATE USER IF NOT EXISTS 'datafix_user'@'%' IDENTIFIED BY 'DataFix!Demo123';
+-- Recreate the account, so a re-run leaves exactly the grants below: grants on a database outlive the database
+-- (the --reset drops the tenants), and anything added by hand would otherwise carry over.
+DROP USER IF EXISTS 'datafix_user'@'%';
+CREATE USER 'datafix_user'@'%' IDENTIFIED BY 'DataFix!Demo123';
 
 -- ── shop_tenant_a ────────────────────────────────────────────────────────────
 -- Reader/writer on all tables; CREATE covers the backup table (schema == database)
