@@ -60,12 +60,19 @@ public static class ChangeAuditReader
         try
         {
             command.Parameters.Clear();
+            // Whether the table is there is asked first, in a statement of its own: before the first kindle it is not, and a
+            // read of it is an error SQL Server reports as a message on the connection, which the run logs although nothing failed.
             command.CommandText = platform.GetBasePlatform() switch
             {
-                Platform.SqlServer => $"SELECT CASE WHEN OBJECT_ID(N'{table}', N'U') IS NULL THEN CAST(0 AS BIGINT) ELSE (SELECT COALESCE(MAX(Id), 0) FROM {table}) END",
-                Platform.PostgreSQL => $"SELECT COALESCE(MAX(\"Id\"), 0) FROM {table}",
-                _ => $"SELECT COALESCE(MAX(Id), 0) FROM {table}",
+                Platform.SqlServer => $"SELECT CASE WHEN OBJECT_ID(N'{table}', N'U') IS NULL THEN 0 ELSE 1 END",
+                Platform.PostgreSQL => $"SELECT CASE WHEN to_regclass('{table}') IS NULL THEN 0 ELSE 1 END",
+                // lower_case_table_names stores the name in lower case.
+                _ => $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = LOWER('{table}')",
             };
+            if (Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 0) return 0;
+            command.CommandText = platform.GetBasePlatform() == Platform.PostgreSQL
+                ? $"SELECT COALESCE(MAX(\"Id\"), 0) FROM {table}"
+                : $"SELECT COALESCE(MAX(Id), 0) FROM {table}";
             var value = command.ExecuteScalar();
             return value == null || value == DBNull.Value ? 0 : Convert.ToInt64(value, CultureInfo.InvariantCulture);
         }
