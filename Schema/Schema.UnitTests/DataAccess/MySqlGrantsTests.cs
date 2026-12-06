@@ -47,4 +47,17 @@ public class MySqlGrantsTests
     [TestCase("GRANT ALL PRIVILEGES ON `app%`.* TO `u`@`%`", false)]
     public void EveryDatabase_IsTheServerOrThePatternPercent(string line, bool holds) =>
         Assert.That(MySqlGrants.Holds([line], null, ["REFERENCES"]), Is.EqualTo(holds));
+
+    // A drift check with its helpers elsewhere proves an account reads a declared table in full from its table grants.
+    [TestCase("GRANT SELECT ON `appdb`.`t0` TO `u`@`%`", true)]
+    [TestCase("GRANT SELECT, INSERT ON `appdb`.`T0` TO `u`@`%`", true)]
+    [TestCase("GRANT ALL PRIVILEGES ON `appdb`.`t0` TO `u`@`%`", true)]
+    [TestCase("GRANT SELECT (`id`) ON `appdb`.`t0` TO `u`@`%`", false)]
+    [TestCase("GRANT SELECT (`id`), INSERT ON `appdb`.`t0` TO `u`@`%`", false)]
+    [TestCase("GRANT SELECT ON `appdb`.`t1` TO `u`@`%`", false)]
+    [TestCase("GRANT SELECT ON `other`.`t0` TO `u`@`%`", false)]
+    [TestCase("GRANT INSERT ON `appdb`.`t0` TO `u`@`%`", false)]
+    [TestCase("GRANT SELECT ON `appdb`.* TO `u`@`%`", false)]
+    public void ATableGrant_ProvesSelectOnThatWholeTableOnly(string line, bool holds) =>
+        Assert.That(MySqlGrants.HoldsOnTable([line], "appdb", "t0", "SELECT"), Is.EqualTo(holds));
 }

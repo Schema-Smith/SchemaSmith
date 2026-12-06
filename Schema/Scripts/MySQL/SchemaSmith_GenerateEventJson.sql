@@ -11,6 +11,7 @@ CREATE PROCEDURE `SchemaSmith_GenerateEventJSON`(
     IN p_Event VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 )
 BEGIN
+    CALL SchemaSmith_RequireOwnDatabase(p_Schema);
     -- Extracts one scheduled event as the DECLARATIVE package form.
     --
     -- A kindled script rather than inline SQL in SchemaTongs, matching GenerateTableJson and

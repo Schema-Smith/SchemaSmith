@@ -13,6 +13,7 @@ CREATE PROCEDURE SchemaSmith_TableTablespace(
 )
 SQL SECURITY DEFINER
 BEGIN
+    CALL SchemaSmith_RequireOwnDatabase(p_Schema);
     -- Sets p_Tablespace to the NAMED InnoDB general tablespace a table is placed in, or NULL when the
     -- table lives in its own implicit (innodb_file_per_table) tablespace -- which is the overwhelming
     -- majority of tables and must read back as "no declared placement", not as a tablespace named after

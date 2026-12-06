@@ -74,6 +74,7 @@ CREATE PROCEDURE SchemaSmith_InnodbTableName(
 )
 SQL SECURITY DEFINER
 BEGIN
+    CALL SchemaSmith_RequireOwnDatabase(p_Schema);
     SET p_Name = CONCAT(SchemaSmith_InnodbName(p_Schema), '/', SchemaSmith_InnodbName(p_Table));
     IF CHAR_LENGTH(CONCAT(p_Schema, p_Table)) <> LENGTH(CONCAT(p_Schema, p_Table)) THEN
         SET @ss_itn_pattern = CONCAT('^', SchemaSmith_InnodbNamePattern(p_Schema), '/', SchemaSmith_InnodbNamePattern(p_Table), '$');

@@ -41,6 +41,7 @@ BEGIN
     -- callee consuming its own NOT FOUND is exactly what keeps it from propagating across the CALL
     -- boundary in the first place.
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_options = NULL;
+    CALL SchemaSmith_RequireOwnDatabase(p_Schema);
 
     SELECT t.CREATE_OPTIONS INTO v_options
     FROM INFORMATION_SCHEMA.TABLES t

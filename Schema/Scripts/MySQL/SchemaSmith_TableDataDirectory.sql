@@ -13,6 +13,7 @@ CREATE PROCEDURE SchemaSmith_TableDataDirectory(
 )
 SQL SECURITY DEFINER
 BEGIN
+    CALL SchemaSmith_RequireOwnDatabase(p_Schema);
     -- Sets p_DataDirectory to the filesystem directory an InnoDB table's data file is placed in (`DATA
     -- DIRECTORY='<path>'`), or NULL when the table lives in the default datadir -- the overwhelming
     -- majority of tables -- which must read back as "no declared placement".

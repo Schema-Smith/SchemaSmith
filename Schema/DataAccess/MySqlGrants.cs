@@ -61,6 +61,28 @@ public static partial class MySqlGrants
         return false;
     }
 
+    [GeneratedRegex(@"^GRANT (?<privileges>.+?) ON `(?<db>(?:[^`]|``)+)`\.`(?<table>(?:[^`]|``)+)` TO ", RegexOptions.CultureInvariant)]
+    private static partial Regex TableGrant();
+
+    /// <summary>
+    /// True when a line grants <paramref name="privilege"/> (or ALL PRIVILEGES) on the whole of one table. A grant on some
+    /// of its columns -- SELECT (`a`, `b`) -- is not one on the table and does not count.
+    /// </summary>
+    public static bool HoldsOnTable(IEnumerable<string> lines, string database, string table, string privilege)
+    {
+        foreach (var line in lines)
+        {
+            var match = TableGrant().Match(line);
+            if (!match.Success) continue;
+            if (!string.Equals(match.Groups["db"].Value.Replace("``", "`", StringComparison.Ordinal), database, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(match.Groups["table"].Value.Replace("``", "`", StringComparison.Ordinal), table, StringComparison.OrdinalIgnoreCase)) continue;
+            if (match.Groups["privileges"].Value.Split(',').Select(p => p.Trim())
+                .Any(p => p.Equals("ALL PRIVILEGES", StringComparison.OrdinalIgnoreCase) || p.Equals(privilege, StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+        return false;
+    }
+
     // A database name in a grant is a LIKE pattern: '%' any run, '_' any one character, '\' takes the next literally.
     internal static bool Covers(string pattern, string database)
     {

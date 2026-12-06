@@ -13,6 +13,7 @@ BEGIN
     -- Name keys: the catalog may spell the schema and table differently from the caller (lower_case_table_names).
     DECLARE v_DbCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_Schema;
     DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_Schema);
+    CALL SchemaSmith_RequireOwnDatabase(p_Schema);
     -- MariaDb variant override of the shared MySQL procedure. MariaDB has no IS_VISIBLE column on
     -- INFORMATION_SCHEMA.STATISTICS; it exposes the inverted IGNORED column ('NO' = visible,
     -- 'YES' = ignored/invisible). This override mirrors SchemaSmith_IndexIsVisible's divergence, so the

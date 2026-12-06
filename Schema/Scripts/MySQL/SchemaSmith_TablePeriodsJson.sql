@@ -11,6 +11,7 @@ CREATE FUNCTION SchemaSmith_TablePeriodsJson(
     p_Table VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 ) RETURNS LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
     -- The table's application-time periods as a JSON array, or '[]' when it has none.
     --

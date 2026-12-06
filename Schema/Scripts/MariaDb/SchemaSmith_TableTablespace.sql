@@ -13,6 +13,7 @@ CREATE PROCEDURE SchemaSmith_TableTablespace(
 )
 SQL SECURITY DEFINER
 BEGIN
+    CALL SchemaSmith_RequireOwnDatabase(p_Schema);
     -- MariaDb variant override of the shared MySQL procedure (same PROCEDURE-with-OUT-param signature --
     -- see the MySQL base definition for why this is a procedure and not a function). MariaDB has NO
     -- general tablespaces at any version -- CREATE TABLESPACE ... ADD DATAFILE is a syntax error there

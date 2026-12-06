@@ -17,6 +17,7 @@ CREATE FUNCTION SchemaSmith_SystemTimePeriodRole(
     p_Column VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 ) RETURNS TINYINT
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
     DECLARE v_DbCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_Schema;
     DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_Schema);

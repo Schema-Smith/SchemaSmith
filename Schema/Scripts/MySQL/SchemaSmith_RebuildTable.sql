@@ -610,13 +610,27 @@ BEGIN
         END IF;
     END WHILE;
     IF v_OwnsTablespace = 0 THEN
-        CALL SchemaSmith_TableTablespace(v_SchemaRaw, v_TableRaw, v_LiveTablespace);
+        -- In a drift helper database this reads with the caller's rights, and the InnoDB catalog needs PROCESS: unread, the
+        -- tablespace is left off the statement a preview shows, and the preview says so.
+        BEGIN
+            DECLARE CONTINUE HANDLER FOR 1227
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(),
+                    CONCAT('  The rebuild of ', v_TableRaw, ' is shown without the table''s tablespace, which this account cannot read without PROCESS'));
+            CALL SchemaSmith_TableTablespace(v_SchemaRaw, v_TableRaw, v_LiveTablespace);
+        END;
         IF COALESCE(v_LiveTablespace, '') != '' THEN
             SET v_KeptOptions = CONCAT(v_KeptOptions, ' TABLESPACE ', SchemaSmith_SafeBacktickWrap(v_LiveTablespace));
         END IF;
     END IF;
     IF v_OwnsDataDirectory = 0 THEN
-        CALL SchemaSmith_TableDataDirectory(v_SchemaRaw, v_TableRaw, v_LiveDataDirectory);
+        -- In a drift helper database this reads with the caller's rights, and the InnoDB catalog needs PROCESS: unread, the
+        -- data directory is left off the statement a preview shows, and the preview says so.
+        BEGIN
+            DECLARE CONTINUE HANDLER FOR 1227
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(),
+                    CONCAT('  The rebuild of ', v_TableRaw, ' is shown without the table''s data directory, which this account cannot read without PROCESS'));
+            CALL SchemaSmith_TableDataDirectory(v_SchemaRaw, v_TableRaw, v_LiveDataDirectory);
+        END;
         IF COALESCE(v_LiveDataDirectory, '') != '' THEN
             SET v_KeptOptions = CONCAT(v_KeptOptions, ' DATA DIRECTORY=', QUOTE(v_LiveDataDirectory));
         END IF;

@@ -23,6 +23,9 @@ READS SQL DATA
 BEGIN
     DECLARE v_Script TEXT DEFAULT NULL;
     DECLARE v_Unreadable TINYINT DEFAULT 0;
+    -- Before the handler below, which would otherwise swallow the refusal and read anyway.
+    CALL SchemaSmith_RequireOwnDatabase(p_Db);
+    BEGIN
     DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
     BEGIN
         SET v_Unreadable = 1;
@@ -52,6 +55,7 @@ BEGIN
     END IF;
 
     SELECT v_Script AS Script;
+    END;
 END//
 
 DELIMITER ;

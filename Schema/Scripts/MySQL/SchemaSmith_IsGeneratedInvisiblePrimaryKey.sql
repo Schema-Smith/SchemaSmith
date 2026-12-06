@@ -12,6 +12,7 @@ CREATE FUNCTION SchemaSmith_IsGeneratedInvisiblePrimaryKey(
     p_Column VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 ) RETURNS TINYINT
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
     -- Is this the key MySQL 8.0.30+ generates for a table created without one (sql_generate_invisible_primary_key):
     -- my_row_id, invisible, auto-increment, and the whole primary key? The server made it, not the package, so it is

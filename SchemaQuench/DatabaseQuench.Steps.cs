@@ -104,7 +104,8 @@ public partial class DatabaseQuench
                 // A tier-2 drift check kindles into its helper database, not the target (H1).
                 var kindleCmd = _driftKindleCommand ?? silentCmd;
                 RetryOnContention(() => ForgeKindler.KindleTheForge(kindleCmd, _product.Platform, _forceReKindle, _ingestEncoding, _sqlServerMajorVersion, kindlePolicy,
-                    inTransaction: _driftInTransaction && _driftHelperDatabase == null, lockWaitSeconds: Timeouts.LockTimeoutSeconds), kindleCmd.Connection);
+                    inTransaction: _driftInTransaction && _driftHelperDatabase == null, lockWaitSeconds: Timeouts.LockTimeoutSeconds,
+                    callerRights: _driftKindleCommand != null), kindleCmd.Connection);
             }, StepPreview.SameCall),
 
             // Without kindling the run uses the helpers already there, so they must be this build's: checked before anything is
@@ -189,6 +190,14 @@ public partial class DatabaseQuench
             // Before anything is compared: a declared table this account cannot fully see would read as missing or empty.
             new("DeclaredTablesVisible", null, TablesUpdated, () =>
             {
+                // Tier 2: the helper database's routines run with the drift account's rights, so they cannot count what it does not see.
+                if (_driftHelperDatabase != null)
+                {
+                    var unproven = TableVisibilityCheck.IncompleteFromHelperDatabase(tableCmd, _databaseName, TablesThisTargetTakes(tableCmd), out var counted);
+                    if (unproven.Count > 0)
+                        throw new RunFailedException(counted ? TableVisibilityCheck.Refusal(_product.Platform, unproven) : TableVisibilityCheck.DriftRefusal(_databaseName, unproven));
+                    return;
+                }
                 var incomplete = TableVisibilityCheck.Incomplete(tableCmd, _product.Platform, TablesThisTargetTakes(tableCmd));
                 if (incomplete.Count > 0) throw new RunFailedException(TableVisibilityCheck.Refusal(_product.Platform, incomplete));
             }, StepPreview.SameCall),

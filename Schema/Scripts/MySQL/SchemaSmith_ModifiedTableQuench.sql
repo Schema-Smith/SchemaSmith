@@ -564,7 +564,20 @@ BEGIN
                 END IF;
 
                 SET v_TtsDeployed = NULL;
-                CALL SchemaSmith_TableTablespace(p_DatabaseName, SchemaSmith_StripBacktickWrapping(v_TtsTableName), v_TtsDeployed);
+                -- A drift helper database's routines read with the caller's rights, and the InnoDB catalog this read uses needs
+                -- PROCESS: an attribute that could not be read is never compared, and the target is not reported as matching.
+                BEGIN
+                    DECLARE EXIT HANDLER FOR 1227
+                    BEGIN
+                        SET @ss_msg = LEFT(CONCAT('Could not check the tablespace of ', SchemaSmith_StripBacktickWrapping(v_TtsTableName),
+                                                  ': reading it needs PROCESS, which this account does not hold'), 128);
+                        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(),
+                            CONCAT('  The tablespace of ', SchemaSmith_StripBacktickWrapping(v_TtsTableName), ' could not be read, so it was not compared: ',
+                                   'reading it needs the PROCESS privilege. Grant this account PROCESS to check it.'));
+                        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+                    END;
+                    CALL SchemaSmith_TableTablespace(p_DatabaseName, SchemaSmith_StripBacktickWrapping(v_TtsTableName), v_TtsDeployed);
+                END;
 
                 -- Tablespace names are case-sensitive, so one spelled differently in case is a different tablespace.
                 IF CAST(COALESCE(v_TtsDeployed, '') AS BINARY) <> CAST(v_TtsDeclared AS BINARY) THEN
@@ -650,7 +663,20 @@ BEGIN
                 END IF;
 
                 SET v_TddDeployed = NULL;
-                CALL SchemaSmith_TableDataDirectory(p_DatabaseName, SchemaSmith_StripBacktickWrapping(v_TddTableName), v_TddDeployed);
+                -- A drift helper database's routines read with the caller's rights, and the InnoDB catalog this read uses needs
+                -- PROCESS: an attribute that could not be read is never compared, and the target is not reported as matching.
+                BEGIN
+                    DECLARE EXIT HANDLER FOR 1227
+                    BEGIN
+                        SET @ss_msg = LEFT(CONCAT('Could not check the data directory of ', SchemaSmith_StripBacktickWrapping(v_TddTableName),
+                                                  ': reading it needs PROCESS, which this account does not hold'), 128);
+                        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(),
+                            CONCAT('  The data directory of ', SchemaSmith_StripBacktickWrapping(v_TddTableName), ' could not be read, so it was not compared: ',
+                                   'reading it needs the PROCESS privilege. Grant this account PROCESS to check it.'));
+                        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+                    END;
+                    CALL SchemaSmith_TableDataDirectory(p_DatabaseName, SchemaSmith_StripBacktickWrapping(v_TddTableName), v_TddDeployed);
+                END;
 
                 IF COALESCE(v_TddDeployed, '') <> v_TddDeclared THEN
                     -- Log every offending table (not just the one named in the SIGNAL below), same shape

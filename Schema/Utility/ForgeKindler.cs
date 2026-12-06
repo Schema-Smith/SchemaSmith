@@ -58,7 +58,7 @@ public static class ForgeKindler
     /// </summary>
     public static void KindleTheForge(IDbCommand command, Platform platform, bool forceReKindle = false,
         IngestEncoding encoding = IngestEncoding.Json, int serverMajorVersion = 0, string policy = "warn",
-        bool allowReadOnlyTarget = false, bool inTransaction = false, int? lockWaitSeconds = null)
+        bool allowReadOnlyTarget = false, bool inTransaction = false, int? lockWaitSeconds = null, bool callerRights = false)
     {
         if (platform.GetBasePlatform() is not (Platform.SqlServer or Platform.PostgreSQL or Platform.MySQL))
             throw new ArgumentException($"Unsupported platform for kindling: {platform}", nameof(platform));
@@ -69,7 +69,7 @@ public static class ForgeKindler
         // Current helpers need no lock: the stamp is written last, so a current one means a kindle at this version has
         // finished. Taking the lock first made every run wait out any other run's kindle, and fail when that took longer
         // than the lock wait, although it had nothing to kindle itself.
-        if (!forceReKindle && HelpersCurrentOrRefused(command, platform, encoding, serverMajorVersion, policy, sqlMode?.Mode, out var currentStamp))
+        if (!forceReKindle && HelpersCurrentOrRefused(command, platform, encoding, serverMajorVersion, policy, sqlMode?.Mode, out var currentStamp, callerRights))
         {
             Log.Info($"  Kindle stamp current ({currentStamp[..12]}…) — skipping kindle");
             return;
@@ -89,7 +89,7 @@ public static class ForgeKindler
             // detected value flows into ComputeKindleStamp below and KindleScripts, keeping the stamp and
             // the resolved helpers consistent (a disagreement between them was the original 2025 defect).
             var (expected, xmlCompressionReadable, checkConstraintsReadable) =
-                ExpectedStamp(command, platform, encoding, ref serverMajorVersion, policy, sqlMode?.Mode);
+                ExpectedStamp(command, platform, encoding, ref serverMajorVersion, policy, sqlMode?.Mode, callerRights);
             var current = ReadStamp(command, platform);
             if (!forceReKindle && string.Equals(current, expected, StringComparison.Ordinal))
             {
@@ -133,7 +133,7 @@ public static class ForgeKindler
                 if (platform == Platform.PostgreSQL)
                     DropSupersededPostgreSqlOverloads(command, encoding);
 
-                KindleScripts(command, platform, encoding, serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable);
+                KindleScripts(command, platform, encoding, serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, callerRights);
                 if (platform.GetBasePlatform() == Platform.MySQL)
                     CleanupMySqlStatusMessages(command);
 
@@ -165,11 +165,11 @@ public static class ForgeKindler
 
     // An account that cannot read SchemaSmith's tables is told so once, not given the engine's first refusal and a stack.
     private static bool HelpersCurrentOrRefused(IDbCommand command, Platform platform, IngestEncoding encoding, int serverMajorVersion, string policy,
-        string sqlMode, out string stamp)
+        string sqlMode, out string stamp, bool callerRights = false)
     {
         try
         {
-            return HelpersCurrent(command, platform, encoding, serverMajorVersion, policy, sqlMode, out stamp);
+            return HelpersCurrent(command, platform, encoding, serverMajorVersion, policy, sqlMode, out stamp, callerRights);
         }
         catch (DbException e) when (KindleRefusedException.IsRefusal(e))
         {
@@ -179,20 +179,20 @@ public static class ForgeKindler
 
     // The stamp is this build's and every helper routine is there. Reads only.
     private static bool HelpersCurrent(IDbCommand command, Platform platform, IngestEncoding encoding, int serverMajorVersion, string policy,
-        string sqlMode, out string stamp)
+        string sqlMode, out string stamp, bool callerRights = false)
     {
-        (stamp, _, _) = ExpectedStamp(command, platform, encoding, ref serverMajorVersion, policy, sqlMode);
+        (stamp, _, _) = ExpectedStamp(command, platform, encoding, ref serverMajorVersion, policy, sqlMode, callerRights);
         return string.Equals(ReadStamp(command, platform), stamp, StringComparison.Ordinal) && MissingHelperCount(command, platform, encoding) <= 0;
     }
 
     private static (string Stamp, bool? XmlCompressionReadable, bool? CheckConstraintsReadable) ExpectedStamp(IDbCommand command,
-        Platform platform, IngestEncoding encoding, ref int serverMajorVersion, string policy, string sqlMode)
+        Platform platform, IngestEncoding encoding, ref int serverMajorVersion, string policy, string sqlMode, bool callerRights = false)
     {
         if (platform == Platform.SqlServer && serverMajorVersion == 0)
             serverMajorVersion = TargetVersionDetector.TryDetect(command, Platform.SqlServer)?.ServerComparable ?? 0;
         bool? xmlCompressionReadable = platform == Platform.SqlServer ? ReportsXmlCompression(command) : null;
         bool? checkConstraintsReadable = platform == Platform.MariaDb ? ReportsCheckConstraints(command) : null;
-        return (ComputeKindleStamp(platform, encoding, serverMajorVersion, policy, sqlMode, xmlCompressionReadable, checkConstraintsReadable),
+        return (ComputeKindleStamp(platform, encoding, serverMajorVersion, policy, sqlMode, xmlCompressionReadable, checkConstraintsReadable, callerRights),
             xmlCompressionReadable, checkConstraintsReadable);
     }
 
@@ -281,14 +281,14 @@ public static class ForgeKindler
     };
 
     private static void KindleScripts(IDbCommand command, Platform platform, IngestEncoding encoding,
-        int serverMajorVersion, string policy, bool? xmlCompressionReadable, bool? checkConstraintsReadable)
+        int serverMajorVersion, string policy, bool? xmlCompressionReadable, bool? checkConstraintsReadable, bool callerRights = false)
     {
         var existingRoutines = platform.GetBasePlatform() == Platform.MySQL ? ReadMySqlRoutines(command) : null;
         foreach (var s in GetKindlingScripts(platform, encoding))
         {
             if (s.FileName == "Kindling_RebuildSetAsideForeignKeys_Table.sql") SetAsideTableShape.RetireOldShape(command, platform);
             KindleOneFile(command, s.FileName, platform, s.ReplaceParseJson, s.ReplaceTableDef, encoding,
-                serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, existingRoutines);
+                serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, existingRoutines, callerRights);
         }
     }
 
@@ -414,7 +414,8 @@ public static class ForgeKindler
     /// </summary>
     internal static string ResolveKindleScript(string fileName, Platform platform,
         bool replaceParseJson, bool replaceTableDef, IngestEncoding encoding = IngestEncoding.Json,
-        int serverMajorVersion = 0, string policy = "warn", bool? xmlCompressionReadable = null, bool? checkConstraintsReadable = null)
+        int serverMajorVersion = 0, string policy = "warn", bool? xmlCompressionReadable = null, bool? checkConstraintsReadable = null,
+        bool callerRights = false)
     {
         // MariaDB's column-level check reads INFORMATION_SCHEMA.CHECK_CONSTRAINTS, and a function naming a view the server
         // lacks fails to CREATE. Below 10.2.22 it takes the MySQL body, which reads nothing.
@@ -442,6 +443,13 @@ public static class ForgeKindler
         // the two SQL Server helper functions, so these replaces are a no-op on every other script.
         script = script.Replace("{{ServerMajorVersion}}", serverMajorVersion.ToString(CultureInfo.InvariantCulture))
                        .Replace("{{UnsupportedPolicy}}", policy);
+
+        // MySQL and MariaDB. In a drift helper database every routine runs with the caller's rights, so it may take another
+        // database's name and still do only what its caller may; everywhere else the routines that read with the installer's
+        // rights answer only for their own database. The resolved text differs by mode, so the stamp does too, and a helper
+        // set kindled one way is replaced when the other is wanted.
+        script = script.Replace("{{OwnDatabaseOnly}}", callerRights ? "0" : "1");
+        if (callerRights && platform.GetBasePlatform() == Platform.MySQL) script = MySqlRoutineSecurity.Invoker(script);
 
         // {{XmlCompressionRead}} is a COLUMN REFERENCE, not a value, and that is why it is resolved here
         // rather than guarded at runtime. sys.partitions.xml_compression is missing on 2022 CU25 (the column
@@ -499,12 +507,13 @@ public static class ForgeKindler
     public static void KindleOneFile(IDbCommand command, string fileName, Platform platform,
         bool replaceParseJsonToken = false, bool replaceTableDefToken = false,
         IngestEncoding encoding = IngestEncoding.Json, int serverMajorVersion = 0, string policy = "warn",
-        bool? xmlCompressionReadable = null, bool? checkConstraintsReadable = null, ISet<string> existingRoutines = null)
+        bool? xmlCompressionReadable = null, bool? checkConstraintsReadable = null, ISet<string> existingRoutines = null,
+        bool callerRights = false)
     {
         try
         {
             var script = ResolveKindleScript(fileName, platform, replaceParseJsonToken, replaceTableDefToken,
-                encoding, serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable);
+                encoding, serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, callerRights);
 
             if (platform.GetBasePlatform() == Platform.MySQL)
             {
@@ -1139,6 +1148,8 @@ public static class ForgeKindler
                 // case-insensitively on every setting.
                 new("SchemaSmith_IdentifierKey.sql"),
                 new("SchemaSmith_NameKeyCI.sql"),
+                // Uses IdentifierKey; every routine that reads with the installer's rights calls it first.
+                new("SchemaSmith_RequireOwnDatabase.sql"),
                 // Uses IdentifierKey; the declared-table visibility check reads it.
                 new("SchemaSmith_TableColumnCount.sql"),
                 // Uses IdentifierKey, NameKeyCI and QuoteIdentifier; the foreign-key pass reads it.
@@ -1543,7 +1554,7 @@ public static class ForgeKindler
     /// </summary>
     public static string ComputeKindleStamp(Platform platform, IngestEncoding encoding = IngestEncoding.Json,
         int serverMajorVersion = 0, string policy = "warn", string sqlMode = null, bool? xmlCompressionReadable = null,
-        bool? checkConstraintsReadable = null)
+        bool? checkConstraintsReadable = null, bool callerRights = false)
     {
         var sb = new StringBuilder();
         if (!string.IsNullOrEmpty(sqlMode))
@@ -1552,7 +1563,7 @@ public static class ForgeKindler
         // resolved text — and therefore the stamp — already differs from Json; no extra discriminator needed.
         foreach (var s in GetKindlingScripts(platform, encoding))
             sb.Append(ResolveKindleScript(s.FileName, platform, s.ReplaceParseJson, s.ReplaceTableDef, encoding,
-                serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable));
+                serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, callerRights));
 
         using var sha = SHA256.Create();
         var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()));

@@ -29,6 +29,15 @@ public abstract partial class DefinerRoutinesReadOnlySharedTests : ObjectScriptD
         ["TableDataDirectory"] = "selects from INNODB_DATAFILES / INNODB_TABLES (SYS_ names below 8.0) by version; the name stays a variable",
     };
 
+    // Read with the installer's rights for another database's name, each for a reason: a foreign key's child can live in
+    // another database (BaseTableExists, and WaitForTable, which it waits with), and raising a skip reads nothing.
+    private static readonly Dictionary<string, string> AnswersForAnyDatabase = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["BaseTableExists"] = "whether a table exists, for a foreign key whose child is in another database; returns a flag",
+        ["WaitForTable"] = "opens a table to wait out another session's DDL on it, for BaseTableExists; reads no row",
+        ["RaiseSkippedTable"] = "raises the skip for a table a read missed; reads nothing",
+    };
+
     private static readonly string[] ChangingRoutines =
     [
         "ConvergePrimaryKeys", "CreateMissingFullTextIndexes", "DestructiveChangeGate", "DropModifiedFullTextIndexes", "EventQuench",
@@ -83,6 +92,20 @@ public abstract partial class DefinerRoutinesReadOnlySharedTests : ObjectScriptD
             .Select(r => (r.Name, Changes: Changes(r.Body).Where(c => c != "dynamic SQL").Distinct().ToList())).Where(r => r.Changes.Count > 0)
             .Select(r => $"{r.Name}: {string.Join(", ", r.Changes)}").ToList();
         var notInvoker = ChangingRoutines.Where(n => routines.All(r => !(r.Name.Equals("SchemaSmith_" + n, StringComparison.OrdinalIgnoreCase) && r.Security == "INVOKER"))).ToList();
+        var takesADatabase = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var connection = Schema.DataAccess.DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"SELECT DISTINCT SPECIFIC_NAME FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = '{MainDb}' "
+                                  + "AND PARAMETER_NAME IN ('p_DatabaseName', 'p_Db', 'p_Schema')";
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) takesADatabase.Add(reader.GetString(0));
+        }
+        var unguarded = routines.Where(r => r.Security == "DEFINER" && takesADatabase.Contains(r.Name)
+                                            && !AnswersForAnyDatabase.ContainsKey(r.Name.Replace("SchemaSmith_", ""))
+                                            && !r.Body.Contains("SchemaSmith_RequireOwnDatabase", StringComparison.Ordinal))
+            .Select(r => r.Name).OrderBy(n => n).ToList();
 
         Assert.Multiple(() =>
         {
@@ -90,6 +113,8 @@ public abstract partial class DefinerRoutinesReadOnlySharedTests : ObjectScriptD
             Assert.That(offenders, Is.Empty, "DEFINER routines that change something; make them SQL SECURITY INVOKER");
             Assert.That(allowedButChanging, Is.Empty, "a routine listed as read-only dynamic SQL also changes something");
             Assert.That(notInvoker, Is.Empty, "changing routines not kindled as SQL SECURITY INVOKER");
+            Assert.That(takesADatabase, Has.Count.GreaterThan(15), "setup: the routines taking a database name were found");
+            Assert.That(unguarded, Is.Empty, "routines reading with the installer's rights for any database they are given; call SchemaSmith_RequireOwnDatabase first");
         });
     }
 }

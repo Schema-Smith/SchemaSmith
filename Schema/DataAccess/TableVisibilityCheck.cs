@@ -1,7 +1,9 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Linq;
 using Schema.Domain;
 
@@ -44,14 +46,47 @@ public static class TableVisibilityCheck
               + $"{(tables.Count == 1 ? "its columns" : "their columns")} cannot be compared with the package. Grant this account a privilege on the whole table (SELECT is enough), "
               + (platform.GetBasePlatform() == Platform.MySQL ? "or one on the database." : "or run as its owner.");
 
-    private static List<string> MySqlIncomplete(IDbCommand command, List<(string Schema, string Name)> tables)
+    /// <summary>
+    /// MySQL and MariaDB, a drift check whose helpers live in a database of their own: they run with the caller's rights, so
+    /// they cannot count what the caller does not see. The target's own TableColumnCount (installed by a deploy, reading its
+    /// own database) counts the columns when it is there; otherwise the account must be shown, from SHOW GRANTS, to read every
+    /// declared table in full -- SELECT on the database or wider, or on each table; a grant on some columns never counts. Each
+    /// table that cannot be shown is returned.
+    /// </summary>
+    public static IReadOnlyList<string> IncompleteFromHelperDatabase(IDbCommand command, string target, IEnumerable<(string Schema, string Name)> declared,
+        out bool counted)
+    {
+        counted = false;
+        var tables = declared.Where(t => !string.IsNullOrEmpty(t.Name)).Distinct().ToList();
+        if (tables.Count == 0) return [];
+        try
+        {
+            var incomplete = MySqlIncomplete(command, tables, $"`{target.Replace("`", "``")}`.SchemaSmith_TableColumnCount");
+            counted = true;
+            return incomplete;
+        }
+        catch (DbException)
+        {
+            // No helpers of this build in the target (1305), or not this account's to run (1370): the grants must answer.
+        }
+        var grants = MySqlGrants.Read(command);
+        if (MySqlGrants.Holds(grants, target, ["SELECT"])) return [];
+        return tables.Select(t => UnquoteBackticks(t.Name)).Where(n => !MySqlGrants.HoldsOnTable(grants, target, n, "SELECT")).OrderBy(n => n, StringComparer.Ordinal).ToList();
+    }
+
+    public static string DriftRefusal(string target, IReadOnlyList<string> tables) =>
+        $"Drift could not check {target}: this account cannot be shown to read {string.Join(", ", tables)} in full. The target has no SchemaSmith "
+        + "helpers of this build to count their columns with, and SHOW GRANTS shows no SELECT on the database or on "
+        + (tables.Count == 1 ? "that table" : "each of those tables") + $". Grant this account SELECT on {target} (or on each table), or deploy once so its helpers are there.";
+
+    private static List<string> MySqlIncomplete(IDbCommand command, List<(string Schema, string Name)> tables, string columnCount = "SchemaSmith_TableColumnCount")
     {
         // The declared table's columns as this account's catalog lists them, against how many it has. Both read this
         // database only; a table that does not exist counts 0 on both sides and is left to be created.
         var values = string.Join(" UNION ALL ", tables.Select(t => $"SELECT {Literal(UnquoteBackticks(t.Name))} AS n"));
         command.CommandText = $"""
             SELECT d.n FROM ({values}) d
-             WHERE SchemaSmith_TableColumnCount(d.n) > (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS c
+             WHERE {columnCount}(d.n) > (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS c
                                                          WHERE c.TABLE_SCHEMA = DATABASE()
                                                            AND CAST(SchemaSmith_IdentifierKey(c.TABLE_NAME) AS BINARY) = CAST(SchemaSmith_IdentifierKey(d.n) AS BINARY))
              ORDER BY d.n

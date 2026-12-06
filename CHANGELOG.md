@@ -332,7 +332,7 @@ Releases are now numbered by date: the year and month of the release, then a cou
 
 ### Security
 
-- **Least-privilege accounts can no longer change a database through SchemaSmith's helper routines.** On MySQL and MariaDB, the routines that change a database now run with the caller's rights. See the security advisory.
+- **Least-privilege accounts can no longer change a database through SchemaSmith's helper routines.** On MySQL and MariaDB, the routines that change a database now run with the caller's rights, and the routines that read the catalog with the installer's rights answer only for the database they are installed in. See the security advisory.
 
 ## [v2.8.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2.8.0) — 2026-11-01
 

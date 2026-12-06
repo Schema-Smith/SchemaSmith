@@ -576,7 +576,8 @@ public class ForgeKindlerTests
         // +1 = SchemaSmith_TableColumnCount (a declared table's full column count, for the visibility check).
         // +1 = SchemaSmith_SetAsideColumns (a set-aside key's stored column names, checked and quoted for its restore).
         // +1 = SchemaSmith_ObjectNames (every table, view, trigger and event by name, so an extraction can name what it cannot see).
-        Assert.That(mysql.Length, Is.EqualTo(123));
+        // +1 = SchemaSmith_RequireOwnDatabase (the routines that read with the installer's rights answer only for their own database).
+        Assert.That(mysql.Length, Is.EqualTo(124));
     }
 
     [Test]

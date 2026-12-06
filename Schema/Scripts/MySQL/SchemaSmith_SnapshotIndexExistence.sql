@@ -13,6 +13,7 @@ BEGIN
     -- Case-insensitive schema prefilter, then the exact key compare; TableKey/IndexKey carry the name keys.
     DECLARE v_DbCi VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_Schema;
     DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_Schema);
+    CALL SchemaSmith_RequireOwnDatabase(p_Schema);
 
     -- (Re)build _SchemaSmith_IdxExist -- one row per index in the schema (TableName, IndexName, IndexType)
     -- -- in a SINGLE pass over STATISTICS. IndexOnlyQuench's create/ownership passes checked index

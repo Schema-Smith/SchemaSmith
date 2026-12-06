@@ -52,6 +52,7 @@ BEGIN
     DECLARE v_DbCi VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_DatabaseName;
     DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_DatabaseName);
     DECLARE v_Skipped VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL;
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipNames;
     CREATE TEMPORARY TABLE _SchemaSmith_SkipNames (
@@ -95,6 +96,7 @@ CREATE PROCEDURE SchemaSmith_RaiseIfTablesSkipped(IN p_DatabaseName VARCHAR(128)
 SQL SECURITY DEFINER
 BEGIN
     DECLARE v_Skipped VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL;
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
 
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_SeenTables (TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -122,6 +124,7 @@ BEGIN
     DECLARE v_DbCi VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_DatabaseName;
     DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_DatabaseName);
     DECLARE v_Skipped VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL;
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CatTables;
     CREATE TEMPORARY TABLE _SchemaSmith_CatTables (
@@ -161,6 +164,7 @@ SQL SECURITY DEFINER
 BEGIN
     DECLARE v_DbCi VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_DatabaseName;
     DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_DatabaseName);
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CatColumns;
     CREATE TEMPORARY TABLE _SchemaSmith_CatColumns (
@@ -276,6 +280,7 @@ BEGIN
     DECLARE v_Id INT;
     DECLARE v_Name VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
     DECLARE v_Exists TINYINT;
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
 
     SELECT MIN(RowId) INTO v_Id FROM _SchemaSmith_AbsentNames;
     WHILE v_Id IS NOT NULL DO
@@ -304,6 +309,7 @@ BEGIN
     DECLARE v_Id INT;
     DECLARE v_Name VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
     DECLARE v_Found TINYINT;
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CatPartitioned;
     CREATE TEMPORARY TABLE _SchemaSmith_CatPartitioned (
@@ -345,6 +351,7 @@ DROP PROCEDURE IF EXISTS SchemaSmith_SnapshotQuenchColumns//
 CREATE PROCEDURE SchemaSmith_SnapshotQuenchColumns(IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
 SQL SECURITY DEFINER
 BEGIN
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
     CALL SchemaSmith_SnapshotCatalogColumns(p_DatabaseName);
     DELETE c FROM _SchemaSmith_CatColumns c JOIN _SchemaSmith_PreviewRebuilt r ON r.TableKey = c.TableKey;
 END //
@@ -399,6 +406,7 @@ DROP PROCEDURE IF EXISTS SchemaSmith_MarkTableRenames//
 CREATE PROCEDURE SchemaSmith_MarkTableRenames(IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
 SQL SECURITY DEFINER
 BEGIN
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
     CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TableRenameReady;
     CREATE TEMPORARY TABLE _SchemaSmith_TableRenameReady (RowId INT NOT NULL PRIMARY KEY) ENGINE=InnoDB;
@@ -421,6 +429,7 @@ DROP PROCEDURE IF EXISTS SchemaSmith_MarkColumnRenames//
 CREATE PROCEDURE SchemaSmith_MarkColumnRenames(IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
 SQL SECURITY DEFINER
 BEGIN
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
     CALL SchemaSmith_SnapshotCatalogColumns(p_DatabaseName);
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ColRenameReady;
     CREATE TEMPORARY TABLE _SchemaSmith_ColRenameReady (
@@ -530,6 +539,7 @@ BEGIN
     DECLARE v_TableKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
     DECLARE v_From VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_To VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_PreviewRenamedColumns;
     CREATE TEMPORARY TABLE _SchemaSmith_PreviewRenamedColumns (
