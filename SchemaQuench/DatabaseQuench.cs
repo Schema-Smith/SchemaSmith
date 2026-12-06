@@ -1819,6 +1819,24 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
         _debugFileLocation = "";
     }
 
+    private void CheckWorkingTables(IDbCommand tableCommand)
+    {
+        var mySql = _product.Platform.GetBasePlatform() == Platform.MySQL;
+        try
+        {
+            tableCommand.CommandText = mySql
+                ? "CREATE TEMPORARY TABLE _SchemaSmith_WorkingTableCheck (x INT); DROP TEMPORARY TABLE _SchemaSmith_WorkingTableCheck"
+                : "CREATE TEMPORARY TABLE schemasmith_working_table_check (x int); DROP TABLE schemasmith_working_table_check";
+            tableCommand.ExecuteNonQuery();
+        }
+        catch (DbException e) when (mySql ? e is MySqlConnector.MySqlException { Number: 1044 } : e is PostgresException { SqlState: "42501" })
+        {
+            var right = mySql ? $"CREATE TEMPORARY TABLES on {_databaseName}" : $"TEMPORARY on database {_databaseName}";
+            throw new RunFailedException($"SchemaSmith works in temporary tables while it compares and changes tables, and this account may not create them: "
+                                         + $"{e.Message.Trim().TrimEnd('.')}. Grant this account {right}.", e);
+        }
+    }
+
     private void RecordExpressionMap(IDbCommand tableCommand)
     {
         try

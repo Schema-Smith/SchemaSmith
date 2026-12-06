@@ -125,6 +125,11 @@ public partial class DatabaseQuench
                 }
             }, StepPreview.SameCall),
 
+            // The table work runs in temporary tables on MySQL, MariaDB and PostgreSQL: an account that may not create them is
+            // told so before anything changes, instead of the engine's bare refusal part-way through the tables.
+            new("CheckWorkingTables", null, () => _updateTables && _product.Platform.GetBasePlatform() != Platform.SqlServer,
+                () => CheckWorkingTables(tableCmd), StepPreview.SameCall),
+
             // The deployment record's Started row: after the helpers (its table is one of them), before the first change. ProductQuench
             // gives a unit no record in a read-only mode.
             new("DeploymentRecord", null, () => DeploymentRecord != null, () => StartDeploymentRecord(silentCmd), StepPreview.Skip),
@@ -351,7 +356,7 @@ public partial class DatabaseQuench
     /// </summary>
     internal static readonly IReadOnlySet<string> TableScopeSteps = new HashSet<string>
     {
-        "KindleForge", "DeploymentRecord", "DriftCopyState", "VerifyForge", CheckpointNames.ValidateBaseline, "ResolveQueryTokens",
+        "KindleForge", "DeploymentRecord", "DriftCopyState", "VerifyForge", "CheckWorkingTables", CheckpointNames.ValidateBaseline, "ResolveQueryTokens",
         "MissingTablesAndColumns", "StageDeclaredModules", CheckpointNames.ModifiedTables, "RequeueDroppedModules",
         "RebuildChangedVectorIndexes", CheckpointNames.IndexesAndConstraints, CheckpointNames.TableFeatures, "RecordExpressionMap",
         CheckpointNames.ForeignKeys,

@@ -2756,7 +2756,9 @@ public class DatabaseQuenchTests
             // generated-SQL step should fail here, so let the SET statements through.
             mockCmd.When(c => c.ExecuteNonQuery()).Do(_ =>
             {
-                if (mockCmd.CommandText?.StartsWith("SET schemasmith") == true || mockCmd.CommandText?.Contains("pg_advisory_unlock") == true) return;
+                // The working-table check succeeds for an account that may create temporary tables, as this one may.
+                if (mockCmd.CommandText?.StartsWith("SET schemasmith") == true || mockCmd.CommandText?.Contains("pg_advisory_unlock") == true
+                    || mockCmd.CommandText?.Contains("schemasmith_working_table_check") == true) return;
                 throw new Exception("simulated generated-SQL failure");
             });
             mockConn.CreateCommand().Returns(mockCmd);
