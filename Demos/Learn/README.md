@@ -35,6 +35,10 @@ Courses 3–11 each include a `courseN-setup` folder — run it once before that
 ## Prerequisites
 
 - [Docker](https://docs.docker.com/get-docker/) (Desktop or Engine) with Compose v2 — for the throwaway sandbox. Already run one of these engines? Skip Docker entirely: see [Use your own server](#use-your-own-server-instead-no-docker) below.
+- Memory: the four engines together use about 5 GB at rest and up to 6 GB while a course runs (measured with
+  `docker stats`). Their caps are SQL Server 4 GB, MySQL 3 GB, PostgreSQL 1 GB and MariaDB 1 GB. On an 8 GB
+  machine, run one engine at a time: `docker compose up -d mysql` (or `postgres`, `mariadb`; for SQL Server,
+  `sqlserver-init`, which starts `sqlserver` and creates `learn`).
 
 ## Start the sandbox
 
