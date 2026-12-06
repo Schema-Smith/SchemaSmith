@@ -51,13 +51,12 @@ public abstract class EngineAddedIndexSharedTests : ObjectScriptDeployFixture
         var second = Deploy(expectSuccess: false, dropUnknownIndexes: dropUnknownIndexes);
         var third = Deploy(expectSuccess: false, dropUnknownIndexes: dropUnknownIndexes);
 
-        // Under DropUnknownIndexes the engine's index is named as not declared and then kept for its key, on every deploy
-        // (as 2.8.0 did); anything else touching it, or the key, is a change nobody asked for.
+        // Under DropUnknownIndexes the engine's index is reported once, as kept for its key; it is not first announced as a
+        // drop that is then not performed (2.8.0 printed both). Anything else touching it, or the key, is a change nobody asked for.
         string[] Touching(DeployResult r) =>
             r.Log.Where(l => l != null && l.Contains(Child, StringComparison.Ordinal)
                              && (l.Contains("index", StringComparison.OrdinalIgnoreCase) || l.Contains("foreign key", StringComparison.OrdinalIgnoreCase))
-                             && !(dropUnknownIndexes && (l.Contains("Drop index not declared for this deploy: " + Child + ".fk_eai", StringComparison.Ordinal)
-                                                         || l.Contains("Kept index " + Child + ".fk_eai: a foreign key needs it", StringComparison.Ordinal)))).ToArray();
+                             && !(dropUnknownIndexes && l.Contains("Kept index " + Child + ".fk_eai: a foreign key needs it", StringComparison.Ordinal))).ToArray();
 
         Assert.Multiple(() =>
         {

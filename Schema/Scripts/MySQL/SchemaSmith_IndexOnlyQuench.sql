@@ -842,7 +842,7 @@ BEGIN
             WHILE @v_indexdrop_id IS NOT NULL DO
                 SELECT LogMsg, Stmt, AuditName, TableName, AlterStmt, OnlineMode INTO @ss_log, @exec_sql, @ss_auditname, @ss_tbl, @ss_online_sql_alter, @ss_online_mode
                   FROM _SchemaSmith_IndexDropStmts WHERE RowId = @v_indexdrop_id;
-                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @ss_log);
+                -- Said once the drop happened: an index the engine keeps for a foreign key gets only its Kept line.
                 PREPARE stmt FROM @exec_sql;
                 SET @ss_fk_needs_index := 0;
                 SET @ss_online_form := NULL;
@@ -860,6 +860,7 @@ BEGIN
                     DELETE FROM _SchemaSmith_IndexesToDrop
                      WHERE CONCAT(TableName, '.', IndexName) = CONVERT(@ss_auditname USING utf8mb4) COLLATE utf8mb4_bin;
                 ELSE
+                    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @ss_log);
                     INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (CONNECTION_ID(), 'index', @ss_auditname, 'dropped', @ss_online_form);
                 END IF;
                 DEALLOCATE PREPARE stmt;
