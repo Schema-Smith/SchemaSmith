@@ -132,6 +132,35 @@ public class DatafixLeastPrivilegeTests : ObjectScriptDeployFixture
         });
     }
 
+    // A preview runs no script and records nothing, so reading the run-once record is enough: it was refused for want of
+    // INSERT, as a deploy is.
+    [Test]
+    public void APreview_ThatMayOnlyReadTheRunOnceRecord_RunsAndAppliesNothing()
+    {
+        ArrangeTheDatafix(withTrackingGrants: false);
+        Exec($"GRANT SELECT ON SchemaSmith.CompletedMigrationScripts TO [{Login}]");
+
+        var preview = Deploy(whatIf: true, updateTables: false, login: (Login, _password), expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Failure?.Error, Is.Null, "the preview was refused although it may read the record: "
+                + string.Join(" | ", preview.Log.Where(l => l != null && l.StartsWith("ERROR"))));
+            Assert.That(Count("SELECT price FROM dbo.df_price WHERE id = 1"), Is.EqualTo(10), "a preview applied the fix");
+        });
+    }
+
+    [Test]
+    public void APreview_ThatCannotReadTheRunOnceRecord_SaysItCannotTellWhichWouldRun()
+    {
+        ArrangeTheDatafix(withTrackingGrants: false);
+
+        var preview = Deploy(whatIf: true, updateTables: false, login: (Login, _password), expectSuccess: false);
+
+        Assert.That(preview.Log.Any(l => l != null && l.Contains("so the preview cannot say which would run") && l.Contains("Grant the login SELECT on SchemaSmith.CompletedMigrationScripts")),
+            Is.True, "the preview's refusal does not say what it needs; log: " + string.Join(" | ", preview.Log.Where(l => l != null && l.StartsWith("ERROR"))));
+    }
+
     // Through the product, as SchemaQuench runs it, so the deployment record is written: Deploy() above writes none, which
     // hid that the documented account could not write it.
     private DriftRun RunTheDatafix() => RunDrift("--ExitNonZeroOnWarning", new System.Collections.Generic.Dictionary<string, string>

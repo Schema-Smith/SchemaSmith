@@ -346,6 +346,31 @@ public class QuenchStepOrderTests
         return quench.QuenchSteps(new QuenchLanes(cmd, cmd, cmd, cmd));
     }
 
+    private static QuenchStep RecordExpressionMapStep(Platform platform, bool drift, bool whatIf)
+    {
+        var product = new Product { Name = "P", Platform = platform };
+        var quench = new DatabaseQuench(product, TemplateWithATable(platform),
+            new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", SuppressKindling = true, Drift = drift, WhatIf = whatIf }, null);
+        var cmd = Substitute.For<IDbCommand>();
+        return quench.QuenchSteps(new QuenchLanes(cmd, cmd, cmd, cmd)).Single(s => s.Name == "RecordExpressionMap");
+    }
+
+    // A drift check's transaction is rolled back, taking the expression map's preview writes with it, so it records and
+    // undoes nothing (and an account that may only preview needs no right on the map). A --WhatIf still calls it: on SQL
+    // Server and PostgreSQL its preview branch undoes what the adopt step wrote for the preview (#508).
+    [TestCase(Platform.SqlServer)]
+    [TestCase(Platform.PostgreSQL)]
+    [TestCase(Platform.MySQL)]
+    public void TheExpressionMapRecord_IsSkippedByADriftCheck_AndRunByAWhatIf(Platform platform)
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(RecordExpressionMapStep(platform, drift: true, whatIf: false).Applies(), Is.False, "a drift check records the expression map");
+            Assert.That(RecordExpressionMapStep(platform, drift: false, whatIf: true).Applies(), Is.True, "a --WhatIf no longer undoes the adopt step's preview writes");
+            Assert.That(RecordExpressionMapStep(platform, drift: false, whatIf: false).Applies(), Is.True, "a deploy no longer records the expression map");
+        });
+    }
+
     // Target:Tables runs only the steps it names, so a misspelt or renamed step would drop its check from a scoped preview
     // without a word: every name is a real step on some engine, and every step that compares a table is named.
     [Test]
