@@ -186,6 +186,18 @@ BEGIN
     SELECT pn.nspname::TEXT AS "ChildSchema", pc.relname::TEXT AS "ChildTable", con.conname::TEXT AS "KeyName",
            REGEXP_REPLACE(pg_get_constraintdef(con.oid), '\s+NOT VALID$', '') AS "Definition",
            con.convalidated AS "WasTrusted",
+           -- The key as its parts, for the record a later run may restore from: names as JSON arrays, actions as words.
+           (SELECT json_agg(a.attname::TEXT ORDER BY k.ord)::TEXT
+              FROM UNNEST(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+              JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum) AS "ChildColumnNames",
+           (SELECT json_agg(a.attname::TEXT ORDER BY k.ord)::TEXT
+              FROM UNNEST(con.confkey) WITH ORDINALITY AS k(attnum, ord)
+              JOIN pg_catalog.pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum) AS "ReferencedColumnNames",
+           CASE con.confdeltype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END AS "DeleteAction",
+           CASE con.confupdtype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END AS "UpdateAction",
+           CASE con.confmatchtype WHEN 'f' THEN 'FULL' ELSE 'SIMPLE' END AS "MatchType",
+           con.condeferrable AS "IsDeferrable",
+           con.condeferred AS "InitiallyDeferred",
            FALSE AS "Declared",
            NULL::TEXT AS "Need",
            (SELECT STRING_AGG(quote_ident(a.attname), ', ' ORDER BY k.ord)
@@ -579,8 +591,24 @@ BEGIN
   DELETE FROM "SchemaSmith"."RebuildSetAsideForeignKeys" s
    USING temp_rebuild_inbound_keys k
    WHERE s."ChildSchema" = k."ChildSchema" AND s."ChildTable" = k."ChildTable" AND s."KeyName" = k."KeyName";
-  INSERT INTO "SchemaSmith"."RebuildSetAsideForeignKeys" ("ChildSchema", "ChildTable", "KeyName", "ParentSchema", "ParentTable", "Definition", "WasTrusted", "Declared")
-    SELECT k."ChildSchema", k."ChildTable", k."KeyName", v_SchemaRaw, v_TableRaw, k."Definition", k."WasTrusted", k."Declared"
+  INSERT INTO "SchemaSmith"."RebuildSetAsideForeignKeys" ("ChildSchema", "ChildTable", "KeyName", "ParentSchema", "ParentTable", "ChildColumnNames",
+                                                          "ReferencedColumnNames", "DeleteAction", "UpdateAction", "MatchType", "IsDeferrable",
+                                                          "InitiallyDeferred", "WasTrusted", "Declared")
+    SELECT k."ChildSchema", k."ChildTable", k."KeyName", v_SchemaRaw, v_TableRaw, k."ChildColumnNames",
+           k."ReferencedColumnNames", k."DeleteAction", k."UpdateAction", k."MatchType", k."IsDeferrable",
+           k."InitiallyDeferred", k."WasTrusted", k."Declared"
+      FROM temp_rebuild_inbound_keys k;
+  -- This session's own copy, with the definition as the catalog wrote it: the foreign-key pass restores these from here,
+  -- and rebuilds any other row in the table from checked parts. Same definition as in "SchemaSmith"."ForeignKeyQuench".
+  CREATE TEMPORARY TABLE IF NOT EXISTS temp_setaside_this_run (
+    "ChildSchema" TEXT NOT NULL, "ChildTable" TEXT NOT NULL, "KeyName" TEXT NOT NULL,
+    "ParentSchema" TEXT NOT NULL, "ParentTable" TEXT NOT NULL, "Definition" TEXT NOT NULL, "WasTrusted" BOOLEAN NOT NULL,
+    PRIMARY KEY ("ChildSchema", "ChildTable", "KeyName"));
+  DELETE FROM temp_setaside_this_run m
+   USING temp_rebuild_inbound_keys k
+   WHERE m."ChildSchema" = k."ChildSchema" AND m."ChildTable" = k."ChildTable" AND m."KeyName" = k."KeyName";
+  INSERT INTO temp_setaside_this_run ("ChildSchema", "ChildTable", "KeyName", "ParentSchema", "ParentTable", "Definition", "WasTrusted")
+    SELECT k."ChildSchema", k."ChildTable", k."KeyName", v_SchemaRaw, v_TableRaw, k."Definition", k."WasTrusted"
       FROM temp_rebuild_inbound_keys k;
 
   CALL "SchemaSmith"."ExecuteOrDebug"(v_DropInboundFkSql, FALSE);

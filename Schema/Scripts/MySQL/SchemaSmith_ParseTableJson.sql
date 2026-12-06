@@ -10,7 +10,7 @@ CREATE PROCEDURE SchemaSmith_ParseTableJson(
     IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_TableDefinitions LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- Loop counters for the JSON_EXTRACT-based shred of p_TableDefinitions (MySQL 5.7 / MariaDB 10.2
     -- compatible replacement for JSON_TABLE, which does not exist on those versions). One outer/inner

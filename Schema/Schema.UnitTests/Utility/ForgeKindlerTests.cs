@@ -573,7 +573,9 @@ public class ForgeKindlerTests
         // +1 = SchemaSmith_DecodeStringLiteral (a default's literal compared as the value it stands for).
         // +1 = Kindling_RebuildSetAsideForeignKeys_Table (inbound keys a rebuild sets aside).
         // +1 on MySQL = Kindling_DeploymentHistory_Table (the deployment record: one row per deployment of a template).
-        Assert.That(mysql.Length, Is.EqualTo(120));
+        // +1 = SchemaSmith_TableColumnCount (a declared table's full column count, for the visibility check).
+        // +1 = SchemaSmith_SetAsideColumns (a set-aside key's stored column names, checked and quoted for its restore).
+        Assert.That(mysql.Length, Is.EqualTo(122));
     }
 
     [Test]
@@ -1247,9 +1249,11 @@ public class ForgeKindlerTests
         var executed = new System.Collections.Generic.List<string>();
         mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => executed.Add(mockCmd.CommandText));
         var stamp = ForgeKindler.ComputeKindleStamp(Platform.SqlServer);
-        // The lock is granted (0) and the stamp table exists (1), so the kindle marks it in progress before replacing helpers.
+        // The lock is granted (0) and the stamp table exists (1), so the kindle marks it in progress before replacing helpers;
+        // the set-aside table is in its current shape (0).
         mockCmd.ExecuteScalar().Returns(_ => mockCmd.CommandText?.Contains("sp_getapplock") == true ? 0
-            : mockCmd.CommandText?.Contains("CASE WHEN OBJECT_ID('[SchemaSmith].[KindleStamp]'") == true ? 1 : stamp);
+            : mockCmd.CommandText?.Contains("CASE WHEN OBJECT_ID('[SchemaSmith].[KindleStamp]'") == true ? 1
+            : mockCmd.CommandText?.Contains("N'Definition'") == true ? 0 : stamp);
 
         ForgeKindler.KindleTheForge(mockCmd, Platform.SqlServer, forceReKindle: true);
 

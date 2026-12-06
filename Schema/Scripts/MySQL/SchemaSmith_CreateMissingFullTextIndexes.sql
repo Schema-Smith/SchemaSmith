@@ -14,6 +14,7 @@ CREATE PROCEDURE SchemaSmith_CreateMissingFullTextIndexes(
     IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_WhatIf TINYINT
 )
+SQL SECURITY INVOKER
 BEGIN
     -- Create missing fulltext indexes
     -- Post-ftdrop existence snapshot: after the fulltext drops just above, so a just-dropped fulltext

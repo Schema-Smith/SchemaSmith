@@ -73,6 +73,76 @@ public abstract class CallerRightsRoutineSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // The statistics-cache restore builds a SET from a session variable the caller sets, and runs with the installer's
+    // rights: text there was SQL, and a SET may assign global variables (MySQL 8 with 2.8.0's helpers: max_connections
+    // 151 -> 7 for an account holding only SELECT and EXECUTE).
+    [Test]
+    public void TheStatisticsCacheRestore_DoesNotRunTextTheCallerSets()
+    {
+        var before = Convert.ToInt64(Scalar("SELECT @@GLOBAL.connect_timeout"));
+        try
+        {
+            CallAsTheAccount($"SET @ss_saved_stats_expiry = '0, @@GLOBAL.connect_timeout = {before + 1}'; CALL SchemaSmith_RestoreStatisticsCache()");
+            Assert.That(Convert.ToInt64(Scalar("SELECT @@GLOBAL.connect_timeout")), Is.EqualTo(before), "a global variable was set through the restore");
+        }
+        finally
+        {
+            Exec($"SET GLOBAL connect_timeout = {before}");
+        }
+    }
+
+    // A regression guard, not a proof: none of these routines runs text a caller supplies today, so no change to the quoting
+    // turns these red. WaitForTable only prepares its statement (opening the table is the wait) and never executes it; the
+    // other four keep every name in a variable the statement reads. The guard is for a later change that starts running
+    // what they build. Each is called with names crafted to break out of a statement -- a backtick, a quote, a comment, a
+    // closing parenthesis, a subquery, INTO @var, INTO OUTFILE, a name long enough to overflow the quoting -- and none may
+    // set a variable, change a global or create anything. The first two name a table that exists, then add an assignment.
+    private string[] CraftedNames() =>
+    [
+        $"{Table}` LIMIT 0), (SELECT @ss_injected := 1) -- ",
+        $"{MainDb}`.`{Table}` LIMIT 0), (SELECT @ss_injected := 1) -- ",
+        "x` LIMIT 0) UNION SELECT 1 INTO @ss_injected -- ",
+        "x' ) UNION SELECT 1 INTO @ss_injected; -- ",
+        "x`) INTO OUTFILE '/tmp/ss_injected' -- ",
+        "x`, (SELECT @@GLOBAL.connect_timeout INTO @ss_injected)) -- ",
+        "x/* */`); CREATE TABLE ss_injected (i INT); -- ",
+        new string('`', 200),
+    ];
+
+    [TestCase("CALL SchemaSmith_WaitForTable({0}, {1}, @ss_out)")]
+    [TestCase("CALL SchemaSmith_InnodbTableName({0}, {1}, @ss_out)")]
+    [TestCase("CALL SchemaSmith_GenerateTableJSON({0}, {1})")]
+    [TestCase("CALL SchemaSmith_TableTablespace({0}, {1}, @ss_out)")]
+    [TestCase("CALL SchemaSmith_TableDataDirectory({0}, {1}, @ss_out)")]
+    public void ARoutineThatBuildsAStatement_RunsNoTextACraftedNameCarries(string call)
+    {
+        var timeout = Convert.ToInt64(Scalar("SELECT @@GLOBAL.connect_timeout"));
+        foreach (var crafted in CraftedNames())
+        {
+            var literal = "'" + crafted.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "''", StringComparison.Ordinal) + "'";
+            var builder = new MySqlConnectionStringBuilder(MainConnectionString) { UserID = Account, Password = AccountPassword, Pooling = false, AllowUserVariables = true };
+            using var connection = new MySqlConnection(builder.ConnectionString);
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SET @ss_injected = NULL";
+            command.ExecuteNonQuery();
+            foreach (var args in new[] { (literal, $"'{Table}'"), ($"'{MainDb}'", literal) })
+            {
+                command.CommandText = string.Format(System.Globalization.CultureInfo.InvariantCulture, call, args.Item1, args.Item2);
+                try { command.ExecuteNonQuery(); }
+                catch (MySqlException) { /* refused or not found: what is checked is that nothing else happened */ }
+            }
+            command.CommandText = "SELECT @ss_injected";
+            var injected = command.ExecuteScalar();
+            Assert.Multiple(() =>
+            {
+                Assert.That(injected is null or DBNull, Is.True, $"{call} set a variable from the crafted name {crafted}");
+                Assert.That(Convert.ToInt64(Scalar("SELECT @@GLOBAL.connect_timeout")), Is.EqualTo(timeout), $"{call} changed a global with {crafted}");
+                Assert.That(Count($"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_NAME = 'ss_injected'"), Is.Zero, $"{call} created a table with {crafted}");
+            });
+        }
+    }
+
     [Test]
     public void TheTextRunningRoutines_CalledDirectly_CannotGrant()
     {

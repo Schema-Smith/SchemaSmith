@@ -13,7 +13,7 @@ CREATE PROCEDURE SchemaSmith_IndexOnlyQuench(
     IN p_DropUnknownIndexes TINYINT,
     IN p_DropIndexesRemovedFromProduct TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- Names compare through their keys (SchemaSmith_IdentifierKey for tables, SchemaSmith_NameKeyCI for indexes). Catalog
     -- reads use a case-insensitive schema prefilter and then the exact key compare; correlated subqueries compare stored

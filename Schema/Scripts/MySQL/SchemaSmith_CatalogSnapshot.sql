@@ -381,7 +381,9 @@ SQL SECURITY DEFINER
 BEGIN
     DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET @ss_saved_stats_expiry = NULL;
     IF @ss_saved_stats_expiry IS NOT NULL THEN
-        SET @ss_stats_sql = CONCAT('SET SESSION information_schema_stats_expiry = ', @ss_saved_stats_expiry);
+        -- A number, whatever the session variable holds: a caller sets user variables, and this statement runs with the
+        -- definer's rights, so text there would be SQL (a SET can assign global variables too).
+        SET @ss_stats_sql = CONCAT('SET SESSION information_schema_stats_expiry = ', CAST(@ss_saved_stats_expiry AS UNSIGNED));
         PREPARE ss_stats_cache FROM @ss_stats_sql;
         EXECUTE ss_stats_cache;
         DEALLOCATE PREPARE ss_stats_cache;

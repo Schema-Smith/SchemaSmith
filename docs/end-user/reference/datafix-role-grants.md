@@ -30,7 +30,9 @@ is left depends on what the package carries:
   recreates a procedure, function or view also calls SchemaSmith's `CapturePermissions` and `ReapplyPermissions` routines to
   carry the module's grants across the drop (SQL Server: `EXECUTE` on them; PostgreSQL: `USAGE` on the `"SchemaSmith"`
   schema, routines being executable by default; MySQL and MariaDB: the `EXECUTE ON db.*` below covers them); without that,
-  the recreated module comes back with no grants. The change audit is read, best-effort, only after such a re-apply -- a
+  the recreated module comes back with no grants. On MySQL and MariaDB these routines run with the account's own rights, so
+  putting a grant back also needs the account to be able to give it (`GRANT OPTION`); a grant it cannot give is reported
+  and left off. The change audit is read, best-effort, only after such a re-apply -- a
   denied read leaves the report `instrumented: false` and nothing else.
 - **The deployment record** (`SchemaSmith.DeploymentHistory`, `"SchemaSmith"."DeploymentHistory"`,
   `SchemaSmith_DeploymentHistory`) — written by default for every run, a data fix included: a row when the run starts,
@@ -143,7 +145,8 @@ GRANT CREATE TEMPORARY TABLES ON `shop_tenant_a`.* TO 'datafix_user'@'%';
 -- Temp space: CREATE TEMPORARY TABLES is a distinct privilege from CREATE in MySQL
 
 GRANT EXECUTE ON `shop_tenant_a`.* TO 'datafix_user'@'%';
--- Ancillary stored procedures and functions the fix may call
+-- Ancillary stored procedures and functions the fix may call, and SchemaSmith's CapturePermissions and
+-- ReapplyPermissions when an object script recreates a module; a fix needs no EXECUTE for SchemaSmith otherwise
 GRANT DELETE ON `shop_tenant_a`.`SchemaSmith_CompletedMigrationScripts` TO 'datafix_user'@'%';
 -- SchemaSmith's run-once record: SELECT and INSERT come with the grant above
 GRANT DELETE ON `shop_tenant_a`.`SchemaSmith_DeploymentHistory` TO 'datafix_user'@'%';

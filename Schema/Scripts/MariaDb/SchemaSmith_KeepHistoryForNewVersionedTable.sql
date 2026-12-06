@@ -7,7 +7,7 @@ DELIMITER //
 DROP PROCEDURE IF EXISTS SchemaSmith_KeepHistoryForNewVersionedTable//
 
 CREATE PROCEDURE SchemaSmith_KeepHistoryForNewVersionedTable(IN p_On TINYINT)
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- MariaDb override of the shared MySQL no-op. MariaDB refuses a UNIQUE index or constraint on a system-versioned
     -- table unless system_versioning_alter_history is KEEP (4119, measured on 10.3, 10.6, 11.4 and 13.0), so a versioned

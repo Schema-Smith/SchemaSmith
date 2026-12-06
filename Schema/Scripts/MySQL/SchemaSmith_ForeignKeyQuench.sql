@@ -13,7 +13,7 @@ CREATE PROCEDURE SchemaSmith_ForeignKeyQuench(
     IN p_DropUnknownIndexes TINYINT,
     IN p_DropForeignKeysRemovedFromProduct TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- This procedure creates, modifies, and drops foreign keys.
     -- It reads from the _SchemaSmith_ForeignKeys temp table populated by ParseTableJson.
@@ -38,7 +38,15 @@ BEGIN
     DECLARE v_SaChildCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
     DECLARE v_SaParentCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
     DECLARE v_SaRefColumns TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-    DECLARE v_SaDefinition TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaChildColumns TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaChildNames TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    DECLARE v_SaRefNames TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    DECLARE v_SaDeleteRule VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaUpdateRule VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaStatement TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaProblem VARCHAR(300) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaThisRun INT DEFAULT 0;
+    DECLARE v_SaUnreadable VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_SaLabel VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_SaError VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_SaFailed TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
@@ -453,12 +461,39 @@ BEGIN
     -- which may not be this one. Any run restores any of them, and one that fails stays recorded, named in the error.
     IF EXISTS (SELECT 1 FROM SchemaSmith_RebuildSetAsideForeignKeys) THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Restore foreign keys set aside by a table rebuild');
+        -- Same definition as in SchemaSmith_RebuildTable, which fills it; empty when no rebuild ran in this session.
+        CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_SetAsideThisRun (
+            ChildSchema VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ChildTable VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            KeyName VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ParentSchema VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ParentTable VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ChildColumnNames TEXT COLLATE utf8mb4_bin NOT NULL,
+            ReferencedColumnNames TEXT COLLATE utf8mb4_bin NOT NULL,
+            DeleteRule VARCHAR(64) NOT NULL,
+            UpdateRule VARCHAR(64) NOT NULL,
+            PRIMARY KEY (ChildSchema, ChildTable, KeyName)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         SET v_SavedChecks = @@SESSION.foreign_key_checks;
         SET v_SaId = (SELECT MIN(Id) FROM SchemaSmith_RebuildSetAsideForeignKeys);
         WHILE v_SaId IS NOT NULL DO
-            SELECT ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ReferencedColumns, Definition
-              INTO v_SaChildSchema, v_SaChildTable, v_SaKeyName, v_SaParentSchema, v_SaParentTable, v_SaRefColumns, v_SaDefinition
+            SELECT ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule
+              INTO v_SaChildSchema, v_SaChildTable, v_SaKeyName, v_SaParentSchema, v_SaParentTable, v_SaChildNames, v_SaRefNames,
+                   v_SaDeleteRule, v_SaUpdateRule
               FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
+            -- A key this run set aside is restored from this session's own copy, read from the catalog. Any other row -- left
+            -- by a run that stopped, or written by someone else -- is only ever rebuilt from checked parts, below.
+            SELECT COUNT(*) INTO v_SaThisRun FROM _SchemaSmith_SetAsideThisRun m
+             WHERE CAST(m.ChildSchema AS BINARY) = CAST(v_SaChildSchema AS BINARY) AND CAST(m.ChildTable AS BINARY) = CAST(v_SaChildTable AS BINARY)
+               AND CAST(m.KeyName AS BINARY) = CAST(v_SaKeyName AS BINARY) AND CAST(m.ParentSchema AS BINARY) = CAST(v_SaParentSchema AS BINARY)
+               AND CAST(m.ParentTable AS BINARY) = CAST(v_SaParentTable AS BINARY);
+            IF v_SaThisRun > 0 THEN
+                SELECT m.ChildColumnNames, m.ReferencedColumnNames, m.DeleteRule, m.UpdateRule
+                  INTO v_SaChildNames, v_SaRefNames, v_SaDeleteRule, v_SaUpdateRule
+                  FROM _SchemaSmith_SetAsideThisRun m
+                 WHERE CAST(m.ChildSchema AS BINARY) = CAST(v_SaChildSchema AS BINARY) AND CAST(m.ChildTable AS BINARY) = CAST(v_SaChildTable AS BINARY)
+                   AND CAST(m.KeyName AS BINARY) = CAST(v_SaKeyName AS BINARY);
+            END IF;
             SET v_SaChildCi = v_SaChildSchema;
             SET v_SaParentCi = v_SaParentSchema;
             SET v_SaLabel = CONCAT(v_SaChildSchema, '.', v_SaChildTable, '.', v_SaKeyName);
@@ -479,11 +514,40 @@ BEGIN
             END;
             -- Read before the lock, so the deploy that held it may have cleared it since, a key its product removed among them.
             SELECT COUNT(*) INTO v_SaRecorded FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
-            CALL SchemaSmith_BaseTableExists(v_SaChildSchema, v_SaChildTable, v_SaChildExists);
+            -- A row can name a table in a database that is gone, or one this account may not read: the first is a table that
+            -- no longer exists; the second is named and left, and neither stops the restore of the others.
+            SET v_SaUnreadable = NULL;
+            BEGIN
+                DECLARE EXIT HANDLER FOR 1049 SET v_SaChildExists = 0;
+                DECLARE EXIT HANDLER FOR 1044, 1142, 1143
+                BEGIN
+                    GET DIAGNOSTICS CONDITION 1 v_SaUnreadable = MESSAGE_TEXT;
+                    SET v_SaChildExists = 1;
+                END;
+                CALL SchemaSmith_BaseTableExists(v_SaChildSchema, v_SaChildTable, v_SaChildExists);
+            END;
             SELECT COUNT(*) INTO v_SaKeyExists FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
              WHERE tc.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildSchema, LOWER(v_SaChildSchema)) USING utf8mb3)) */
                AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildTable, LOWER(v_SaChildTable)) USING utf8mb3)) */
                AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY' AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(v_SaKeyName);
+            -- Checked once the child is known to be there and readable: a catalog read of a table another session's DDL holds
+            -- is raised by the existence check above, not read here as a list of columns that do not exist.
+            SET v_SaChildColumns = SchemaSmith_SetAsideColumns(v_SaChildNames, v_SaChildSchema, v_SaChildTable);
+            SET v_SaRefColumns = SchemaSmith_SetAsideColumns(v_SaRefNames, v_SaParentSchema, v_SaParentTable);
+            SET v_SaProblem = CASE
+                WHEN SchemaSmith_IdentifierKey(v_SaParentSchema) <> v_DbKey THEN 'it names a referenced table outside this database'
+                WHEN UPPER(v_SaDeleteRule) NOT IN ('RESTRICT', 'CASCADE', 'SET NULL', 'NO ACTION', 'SET DEFAULT')
+                  OR UPPER(v_SaUpdateRule) NOT IN ('RESTRICT', 'CASCADE', 'SET NULL', 'NO ACTION', 'SET DEFAULT')
+                    THEN 'its ON DELETE or ON UPDATE action is not one a foreign key can have'
+                WHEN v_SaRefColumns IS NULL THEN CONCAT('its referenced columns are not columns of ', v_SaParentSchema, '.', v_SaParentTable)
+                WHEN v_SaChildColumns IS NULL THEN CONCAT('its columns are not columns of ', v_SaChildSchema, '.', v_SaChildTable)
+                WHEN JSON_LENGTH(v_SaChildNames) <> JSON_LENGTH(v_SaRefNames) THEN 'it has a different number of columns and referenced columns'
+                ELSE NULL END;
+            SET v_SaStatement = IF(v_SaChildColumns IS NULL OR v_SaRefColumns IS NULL OR v_SaProblem LIKE 'its ON DELETE%', NULL,
+                CONCAT('ALTER TABLE ', SchemaSmith_SafeBacktickWrap(v_SaChildSchema), '.', SchemaSmith_SafeBacktickWrap(v_SaChildTable),
+                       ' ADD CONSTRAINT ', SchemaSmith_SafeBacktickWrap(v_SaKeyName), ' FOREIGN KEY (', v_SaChildColumns, ') REFERENCES ',
+                       SchemaSmith_SafeBacktickWrap(v_SaParentSchema), '.', SchemaSmith_SafeBacktickWrap(v_SaParentTable), ' (', v_SaRefColumns,
+                       ') ON DELETE ', UPPER(v_SaDeleteRule), ' ON UPDATE ', UPPER(v_SaUpdateRule)));
             SET v_SaRemoved = 0;
             IF p_DropForeignKeysRemovedFromProduct = 1 AND SchemaSmith_IdentifierKey(v_SaChildSchema) = v_DbKey
                AND EXISTS (SELECT 1 FROM SchemaSmith_ProductOwnership po
@@ -518,14 +582,27 @@ BEGIN
                 IF p_WhatIf = 0 THEN
                     DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
                 END IF;
+            ELSEIF v_SaUnreadable IS NOT NULL THEN
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('WARNING: Not restoring foreign key ', v_SaLabel, ' recorded in SchemaSmith_RebuildSetAsideForeignKeys: ',
+                        'this account cannot read its table (', v_SaUnreadable, '). Its row is left in place.'));
+            ELSEIF v_SaProblem IS NOT NULL THEN
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('WARNING: Not restoring foreign key ', v_SaLabel, ' recorded in SchemaSmith_RebuildSetAsideForeignKeys: ',
+                        v_SaProblem, '. Its row is left in place; delete it once reviewed.'));
+            ELSEIF v_SaThisRun = 0 AND SchemaSmith_IdentifierKey(v_SaChildSchema) <> v_DbKey THEN
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('WARNING: Not restoring foreign key ', v_SaLabel, ' recorded in SchemaSmith_RebuildSetAsideForeignKeys by an earlier run: ',
+                        'its table is in another database, so a person should review it. To restore it, run: ', v_SaStatement,
+                        ' -- then delete its row. Its row is left in place.'));
             ELSEIF v_SaParentReady = 0 THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                 VALUES (CONNECTION_ID(), CONCAT('  Foreign key ', v_SaLabel, ' waits: ', v_SaParentSchema, '.', v_SaParentTable,
                         ' has no index for it to reference yet'));
             ELSE
-                SET @exec_sql = CONCAT('ALTER TABLE ', SchemaSmith_SafeBacktickWrap(v_SaChildSchema), '.', SchemaSmith_SafeBacktickWrap(v_SaChildTable),
-                                       ' ADD CONSTRAINT ', SchemaSmith_SafeBacktickWrap(v_SaKeyName), ' ', v_SaDefinition);
-                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), CONCAT('  Restoring foreign key ', v_SaLabel));
+                SET @exec_sql = v_SaStatement;
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('  Restoring foreign key ', v_SaLabel, IF(v_SaThisRun > 0, '', ' (recorded by an earlier run)')));
                 IF p_WhatIf = 1 THEN
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @exec_sql);
                     INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
@@ -547,6 +624,9 @@ BEGIN
                         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
                         VALUES (CONNECTION_ID(), 'foreignKey', CONCAT(v_SaChildTable, '.', v_SaKeyName), 'created');
                         DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
+                        DELETE FROM _SchemaSmith_SetAsideThisRun
+                         WHERE CAST(ChildSchema AS BINARY) = CAST(v_SaChildSchema AS BINARY) AND CAST(ChildTable AS BINARY) = CAST(v_SaChildTable AS BINARY)
+                           AND CAST(KeyName AS BINARY) = CAST(v_SaKeyName AS BINARY);
                     END;
                     -- Another deploy in this database can restore the same key, or drop its table, between the look above
                     -- and the ADD. Either way there is nothing left to restore, and this deploy does not fail for it.

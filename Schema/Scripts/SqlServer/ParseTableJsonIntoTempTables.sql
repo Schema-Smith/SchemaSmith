@@ -118,6 +118,25 @@
     [LedgerOperationTypeDescColumn] NVARCHAR(200) COLLATE DATABASE_DEFAULT NULL
   )
 
+  -- The foreign keys a table rebuild in this run sets aside, as it read them from the catalog: the foreign-key pass restores
+  -- these without question, and checks every other row in SchemaSmith.RebuildSetAsideForeignKeys before restoring it.
+  IF OBJECT_ID('tempdb..#SchemaSmithSetAsideThisRun') IS NOT NULL DROP TABLE #SchemaSmithSetAsideThisRun
+  CREATE TABLE #SchemaSmithSetAsideThisRun
+  (
+    [ChildSchema] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+    [ChildTable] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+    [KeyName] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+    [ParentSchema] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+    [ParentTable] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+    [ChildColumnNames] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NOT NULL,
+    [ReferencedColumnNames] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NOT NULL,
+    [DeleteAction] NVARCHAR(60) COLLATE DATABASE_DEFAULT NOT NULL,
+    [UpdateAction] NVARCHAR(60) COLLATE DATABASE_DEFAULT NOT NULL,
+    [NotForReplication] BIT NOT NULL,
+    [WasTrusted] BIT NOT NULL,
+    [WasEnabled] BIT NOT NULL
+  )
+
   DROP TABLE IF EXISTS #Tables
   -- Shape measured from tempdb against the SELECT INTO this replaces, then round-trip
   -- verified: declaring it explicitly is what lets the INSERT be parameterized later.

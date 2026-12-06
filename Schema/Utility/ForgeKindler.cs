@@ -285,8 +285,11 @@ public static class ForgeKindler
     {
         var existingRoutines = platform.GetBasePlatform() == Platform.MySQL ? ReadMySqlRoutines(command) : null;
         foreach (var s in GetKindlingScripts(platform, encoding))
+        {
+            if (s.FileName == "Kindling_RebuildSetAsideForeignKeys_Table.sql") SetAsideTableShape.RetireOldShape(command, platform);
             KindleOneFile(command, s.FileName, platform, s.ReplaceParseJson, s.ReplaceTableDef, encoding,
                 serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, existingRoutines);
+        }
     }
 
     // One scalar: how many of the routines this build kindles the database lacks. A copy that took the tables without the
@@ -1136,6 +1139,10 @@ public static class ForgeKindler
                 // case-insensitively on every setting.
                 new("SchemaSmith_IdentifierKey.sql"),
                 new("SchemaSmith_NameKeyCI.sql"),
+                // Uses IdentifierKey; the declared-table visibility check reads it.
+                new("SchemaSmith_TableColumnCount.sql"),
+                // Uses IdentifierKey, NameKeyCI and QuoteIdentifier; the foreign-key pass reads it.
+                new("SchemaSmith_SetAsideColumns.sql"),
                 new("SchemaSmith_BootstrapTableQuench.sql"),
                 new("Kindling_KindleStamp_Table.sql", ReplaceTableDef: true),
                 new("Kindling_ScriptStamp_Table.sql", ReplaceTableDef: true),

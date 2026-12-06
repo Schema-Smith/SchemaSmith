@@ -17,6 +17,15 @@ DECLARE
   v_Sql TEXT;
   v_Failed TEXT;
   v_Claimed INT;
+  v_ThisRun RECORD;
+  v_Child TEXT;
+  v_Parent TEXT;
+  v_Problem TEXT;
+  v_ChildNames TEXT[];
+  v_RefNames TEXT[];
+  v_Definition TEXT;
+  v_Recovered TEXT;
+  v_RecordedNotValid BOOLEAN;
 BEGIN
   -- Unsupported-feature policy: ON DELETE SET NULL (columns) is PostgreSQL 15. Below it the key is created with a plain
   -- SET NULL, which sets every key column; 'fail' aborts before anything is created, 'warn' (default) records one
@@ -36,6 +45,12 @@ BEGIN
           WHERE "SetNullColumnsDeclared" <> '';
     END IF;
   END IF;
+
+  -- Same definition as in "SchemaSmith"."RebuildTable", which fills it; empty when no rebuild ran in this session.
+  CREATE TEMPORARY TABLE IF NOT EXISTS temp_setaside_this_run (
+    "ChildSchema" TEXT NOT NULL, "ChildTable" TEXT NOT NULL, "KeyName" TEXT NOT NULL,
+    "ParentSchema" TEXT NOT NULL, "ParentTable" TEXT NOT NULL, "Definition" TEXT NOT NULL, "WasTrusted" BOOLEAN NOT NULL,
+    PRIMARY KEY ("ChildSchema", "ChildTable", "KeyName"));
 
   RAISE NOTICE 'Add Missing Foreign Keys';
   SELECT STRING_AGG('RAISE NOTICE ''  Add missing foreign key %.%.%'', ''' || REPLACE((fk."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((fk."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((fk."Name" || CASE WHEN COALESCE(fk."VariantName", '') <> '' THEN ' (variant: ' || REPLACE(fk."VariantName", '''', '''''') || ')' ELSE '' END ||
@@ -58,7 +73,7 @@ BEGIN
                     -- NOT ENFORCED is PostgreSQL 18 (below it the key deploys enforced, see MissingIndexesAndConstraintsQuench);
                     -- NOT VALID leaves the existing rows unchecked, and a NOT ENFORCED key is not validated by definition.
                     CASE WHEN NOT fk."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18 THEN ' NOT ENFORCED' ELSE '' END ||
-                    CASE WHEN NOT COALESCE(fk."ValidatedDeclared", sa."WasTrusted", TRUE) AND NOT (NOT fk."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18) THEN ' NOT VALID'
+                    CASE WHEN NOT COALESCE(fk."ValidatedDeclared", m."WasTrusted", TRUE) AND NOT (NOT fk."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18) THEN ' NOT VALID'
                          WHEN v."Online" THEN ' NOT VALID' ELSE '' END || ';' || CHR(10) ||
                     CASE WHEN v."Online" AND p_WhatIf THEN v."Validate" || CHR(10)
                          WHEN v."Online" THEN 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating foreign key ' || fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name") || ', ' || quote_literal(v."Validate") || ', NULL, NULL);' || CHR(10)
@@ -67,14 +82,30 @@ BEGIN
                          THEN 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''foreignKey'', ''' || REPLACE((fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name")::TEXT, '''', '''''') || ''', ''created'');'
                          ELSE 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''foreignKey'', ''' || REPLACE((fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name")::TEXT, '''', '''''') || ''', ''created'', ''' || REPLACE((v."Form")::TEXT, '''', '''''') || ''');' END ||
                     CASE WHEN sa."KeyName" IS NOT NULL AND NOT p_WhatIf
-                         THEN CHR(10) || 'EXCEPTION WHEN duplicate_object THEN RAISE NOTICE ''    Already in place: another deploy restored it first'';' || CHR(10) || 'END;'
+                         THEN CHR(10) || 'EXCEPTION WHEN duplicate_object THEN RAISE NOTICE ''    Already in place: another deploy restored it first'';' ||
+                              -- Recorded as not valid by a row this run did not write: added validated, and rows it once
+                              -- tolerated stop it. Say so, with the statement that adds it NOT VALID.
+                              CASE WHEN m."KeyName" IS NULL AND NOT sa."WasTrusted" AND fk."ValidatedDeclared" IS NULL
+                                   THEN CHR(10) || 'WHEN foreign_key_violation THEN RAISE EXCEPTION ''%'', ' || quote_literal(
+                                        'Foreign key ' || fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name" ||
+                                        ' was recorded as not valid in a row of "SchemaSmith"."RebuildSetAsideForeignKeys" that this run did not write and cannot vouch for, so it was added validated, and existing rows violate it. It must be dealt with before any deploy to this database can continue. ' ||
+                                        'To add it NOT VALID, review and run: ALTER TABLE ' || "SchemaSmith"."QuoteName"(fk."TableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."TableName") ||
+                                        ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(fk."Name") || ' FOREIGN KEY (' || "SchemaSmith"."QuoteColumnList"(fk."Columns") || ') REFERENCES ' ||
+                                        "SchemaSmith"."QuoteName"(fk."RelatedTableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."RelatedTable") || ' (' || "SchemaSmith"."QuoteColumnList"(fk."RelatedColumns") || ')' ||
+                                        CASE WHEN NULLIF(fk."DeleteAction", '') IS NOT NULL THEN ' ON DELETE ' || fk."DeleteAction" ELSE '' END ||
+                                        CASE WHEN NULLIF(fk."UpdateAction", '') IS NOT NULL THEN ' ON UPDATE ' || fk."UpdateAction" ELSE '' END ||
+                                        ' NOT VALID; then delete its row. The engine said: ') || ' || SQLERRM;'
+                                   ELSE '' END || CHR(10) || 'END;'
                          ELSE '' END, CHR(10))
     INTO sql_script
     FROM temp_fks fk
-    -- A key a table rebuild set aside (RebuildTable) keeps the trust it had, where the package does not declare Validated.
+    -- A key a table rebuild in this run set aside keeps the trust it had, where the package does not declare Validated; a row
+    -- this run did not write cannot vouch for it, so its key comes back validated.
     LEFT JOIN "SchemaSmith"."RebuildSetAsideForeignKeys" sa ON sa."ChildSchema" = fk."TableSchema" AND sa."ChildTable" = fk."TableName" AND sa."KeyName" = fk."Name"
+    LEFT JOIN pg_temp.temp_setaside_this_run m ON m."ChildSchema" = sa."ChildSchema" AND m."ChildTable" = sa."ChildTable" AND m."KeyName" = sa."KeyName"
+                                              AND m."ParentSchema" = sa."ParentSchema" AND m."ParentTable" = sa."ParentTable"
     -- Online needs a validation to defer: a key declared not validated, or not enforced, is already the light form.
-    CROSS JOIN LATERAL (SELECT f."Form", f."Form" = 'online' AND COALESCE(fk."ValidatedDeclared", sa."WasTrusted", TRUE) AND fk."Enforced" AS "Online",
+    CROSS JOIN LATERAL (SELECT f."Form", f."Form" = 'online' AND COALESCE(fk."ValidatedDeclared", m."WasTrusted", TRUE) AND fk."Enforced" AS "Online",
                                'ALTER TABLE ' || "SchemaSmith"."QuoteName"(fk."TableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."TableName") ||
                                ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(fk."Name") || ';' AS "Validate"
                           FROM (SELECT "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, fk."TableSchema", fk."TableName", 'foreignKey') AS "Form") f) v
@@ -109,9 +140,12 @@ BEGIN
   END IF;
 
   -- The inbound keys a table rebuild set aside (RebuildTable). A key back on its table -- declared and added above, or
-  -- re-created by hand -- is done with; one whose table is gone cannot come back. Every other one is added again from
-  -- its captured definition, NOT VALID if it was. Any run restores any of them, and one that fails stays recorded,
-  -- named in the error, for the next run.
+  -- re-created by hand -- is done with; one whose table is gone cannot come back. Every other one is added again, NOT
+  -- VALID if it was. A key this run set aside comes back as the catalog defined it, from this session's own copy; any
+  -- other row, left by a run that stopped or written by someone else, is rebuilt only from checked parts -- every name
+  -- quoted, each action from a closed list, every column a column of its table -- and one that does not check out is
+  -- named and left in place. Nothing stored in the table is run as text. One that fails stays recorded, named in the
+  -- error, for the next run.
   IF EXISTS (SELECT 1 FROM "SchemaSmith"."RebuildSetAsideForeignKeys") THEN
     RAISE NOTICE 'Restore Foreign Keys Set Aside By A Table Rebuild';
     FOR v_Key IN SELECT * FROM "SchemaSmith"."RebuildSetAsideForeignKeys" ORDER BY "ChildSchema", "ChildTable", "KeyName" LOOP
@@ -128,11 +162,59 @@ BEGIN
         END IF;
         CONTINUE;
       END IF;
-      v_Sql := 'ALTER TABLE ' || quote_ident(v_Key."ChildSchema") || '.' || quote_ident(v_Key."ChildTable") ||
-               ' ADD CONSTRAINT ' || quote_ident(v_Key."KeyName") || ' ' || v_Key."Definition" ||
-               CASE WHEN v_Key."WasTrusted" THEN '' ELSE ' NOT VALID' END || ';';
-      IF p_WhatIf THEN
-        RAISE NOTICE '  Restoring foreign key %.%.%', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName";
+      v_Child := quote_ident(v_Key."ChildSchema") || '.' || quote_ident(v_Key."ChildTable");
+      v_Parent := quote_ident(v_Key."ParentSchema") || '.' || quote_ident(v_Key."ParentTable");
+      SELECT * INTO v_ThisRun FROM pg_temp.temp_setaside_this_run m
+       WHERE m."ChildSchema" = v_Key."ChildSchema" AND m."ChildTable" = v_Key."ChildTable" AND m."KeyName" = v_Key."KeyName"
+         AND m."ParentSchema" = v_Key."ParentSchema" AND m."ParentTable" = v_Key."ParentTable";
+      v_Problem := NULL;
+      IF FOUND THEN
+        v_RecordedNotValid := FALSE;
+        v_Definition := v_ThisRun."Definition";
+        v_Recovered := '';
+        v_Sql := 'ALTER TABLE ' || v_Child || ' ADD CONSTRAINT ' || quote_ident(v_Key."KeyName") || ' ' || v_Definition ||
+                 CASE WHEN v_ThisRun."WasTrusted" THEN '' ELSE ' NOT VALID' END || ';';
+      ELSE
+        v_Recovered := ' (recorded by an earlier run)';
+        -- A row this run did not write cannot vouch for a key being NOT VALID: the key comes back validated.
+        v_RecordedNotValid := NOT v_Key."WasTrusted";
+        BEGIN
+          v_ChildNames := ARRAY(SELECT jsonb_array_elements_text(v_Key."ChildColumnNames"::jsonb));
+          v_RefNames := ARRAY(SELECT jsonb_array_elements_text(v_Key."ReferencedColumnNames"::jsonb));
+        EXCEPTION WHEN OTHERS THEN
+          v_Problem := 'its column lists are not lists of column names';
+        END;
+        IF v_Problem IS NULL AND to_regclass(v_Parent) IS NULL THEN
+          v_Problem := 'the table it references, ' || v_Parent || ', is not a table in this database';
+        ELSIF v_Problem IS NULL AND (upper(v_Key."DeleteAction") NOT IN ('NO ACTION', 'RESTRICT', 'CASCADE', 'SET NULL', 'SET DEFAULT')
+                                     OR upper(v_Key."UpdateAction") NOT IN ('NO ACTION', 'RESTRICT', 'CASCADE', 'SET NULL', 'SET DEFAULT')
+                                     OR upper(v_Key."MatchType") NOT IN ('SIMPLE', 'FULL')) THEN
+          v_Problem := 'its actions or match type are not ones a foreign key can have';
+        ELSIF v_Problem IS NULL AND (COALESCE(cardinality(v_ChildNames), 0) = 0 OR cardinality(v_ChildNames) <> cardinality(v_RefNames)) THEN
+          v_Problem := 'its column lists are not matching lists of column names';
+        ELSIF v_Problem IS NULL AND EXISTS (SELECT 1 FROM unnest(v_ChildNames) n
+                                             WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+                                                                WHERE a.attrelid = to_regclass(v_Child) AND a.attname = n AND a.attnum > 0 AND NOT a.attisdropped)) THEN
+          v_Problem := 'its columns are not columns of ' || v_Child;
+        ELSIF v_Problem IS NULL AND EXISTS (SELECT 1 FROM unnest(v_RefNames) n
+                                             WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+                                                                WHERE a.attrelid = to_regclass(v_Parent) AND a.attname = n AND a.attnum > 0 AND NOT a.attisdropped)) THEN
+          v_Problem := 'its referenced columns are not columns of ' || v_Parent;
+        END IF;
+        IF v_Problem IS NULL THEN
+          v_Sql := 'ALTER TABLE ' || v_Child || ' ADD CONSTRAINT ' || quote_ident(v_Key."KeyName") ||
+                   ' FOREIGN KEY (' || (SELECT string_agg(quote_ident(n), ', ' ORDER BY o) FROM unnest(v_ChildNames) WITH ORDINALITY AS c(n, o)) ||
+                   ') REFERENCES ' || v_Parent ||
+                   ' (' || (SELECT string_agg(quote_ident(n), ', ' ORDER BY o) FROM unnest(v_RefNames) WITH ORDINALITY AS c(n, o)) || ')' ||
+                   ' MATCH ' || upper(v_Key."MatchType") || ' ON DELETE ' || upper(v_Key."DeleteAction") || ' ON UPDATE ' || upper(v_Key."UpdateAction") ||
+                   CASE WHEN v_Key."IsDeferrable" THEN ' DEFERRABLE' || CASE WHEN v_Key."InitiallyDeferred" THEN ' INITIALLY DEFERRED' ELSE '' END ELSE '' END || ';';
+        END IF;
+      END IF;
+      IF v_Problem IS NOT NULL THEN
+        RAISE NOTICE 'WARNING: Not restoring foreign key %.% recorded in "SchemaSmith"."RebuildSetAsideForeignKeys": %. Its row is left in place; delete it once reviewed.',
+          v_Child, quote_ident(v_Key."KeyName"), v_Problem;
+      ELSIF p_WhatIf THEN
+        RAISE NOTICE '  Restoring foreign key %.%.%', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName" || v_Recovered;
         CALL "SchemaSmith"."ExecuteOrDebug"(v_Sql, TRUE);
         INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
           VALUES (pg_backend_pid(), 'foreignKey', v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName", 'wouldCreate');
@@ -144,10 +226,12 @@ BEGIN
            WHERE "ChildSchema" = v_Key."ChildSchema" AND "ChildTable" = v_Key."ChildTable" AND "KeyName" = v_Key."KeyName";
           GET DIAGNOSTICS v_Claimed = ROW_COUNT;
           IF v_Claimed > 0 THEN
-            RAISE NOTICE '  Restoring foreign key %.%.%', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName";
+            RAISE NOTICE '  Restoring foreign key %.%.%', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName" || v_Recovered;
             EXECUTE v_Sql;
             INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
               VALUES (pg_backend_pid(), 'foreignKey', v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName", 'created');
+            DELETE FROM pg_temp.temp_setaside_this_run m
+             WHERE m."ChildSchema" = v_Key."ChildSchema" AND m."ChildTable" = v_Key."ChildTable" AND m."KeyName" = v_Key."KeyName";
           END IF;
         EXCEPTION
           -- The rebuilt table does not have the key this one references yet: the run that set it aside stopped before
@@ -163,6 +247,10 @@ BEGIN
                              AND con.conrelid = to_regclass(quote_ident(v_Key."ChildSchema") || '.' || quote_ident(v_Key."ChildTable"))) THEN
               DELETE FROM "SchemaSmith"."RebuildSetAsideForeignKeys"
                WHERE "ChildSchema" = v_Key."ChildSchema" AND "ChildTable" = v_Key."ChildTable" AND "KeyName" = v_Key."KeyName";
+            ELSIF SQLSTATE = '23503' AND v_RecordedNotValid THEN
+              v_Failed := COALESCE(v_Failed || '; ', '') || v_Child || '.' || quote_ident(v_Key."KeyName")
+                          || ' was recorded as not valid in a row this run did not write and cannot vouch for, so it was added validated, and existing rows violate it. It must be dealt with before any deploy to this database can continue. '
+                          || 'To add it NOT VALID, review and run: ' || rtrim(v_Sql, ';') || ' NOT VALID; then delete its row (' || SQLERRM || ')';
             ELSE
               v_Failed := COALESCE(v_Failed || '; ', '') || v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName" || ' (' || SQLERRM || ')';
             END IF;

@@ -22,6 +22,7 @@ CREATE PROCEDURE SchemaSmith_ExpressionMapAdopt(
     IN p_DatabaseName VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_WhatIf TINYINT
 )
+SQL SECURITY INVOKER
 proc: BEGIN
     DECLARE v_WorkingSetMissing TINYINT DEFAULT 0;
     DECLARE v_Probe INT;
@@ -148,10 +149,19 @@ proc: BEGIN
     SET v_ProbeTable = CONCAT('_schemasmith_probe_', CONNECTION_ID());
     SET @v_eaProbeCi = CONVERT(v_ProbeTable USING utf8mb4) COLLATE utf8mb4_general_ci;
     SET v_Qualified = CONCAT('`', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', SchemaSmith_EscapeBackticks(v_ProbeTable), '`');
-    SET @v_eaSql = CONCAT('DROP TABLE IF EXISTS ', v_Qualified);
-    PREPARE stmt FROM @v_eaSql;
-    EXECUTE stmt;
-    DEALLOCATE PREPARE stmt;
+    -- The probe needs CREATE and DROP on the database. An account without them adopts nothing and the deploy applies those
+    -- objects, as it always has: adopting is an optimisation, never a reason to stop.
+    SET @v_eaProbeAllowed = 1;
+    BEGIN
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET @v_eaProbeAllowed = 0;
+        SET @v_eaSql = CONCAT('DROP TABLE IF EXISTS ', v_Qualified);
+        PREPARE stmt FROM @v_eaSql;
+        EXECUTE stmt;
+        DEALLOCATE PREPARE stmt;
+    END;
+    IF @v_eaProbeAllowed = 0 THEN
+        LEAVE proc;
+    END IF;
 
     OPEN cur;
     probe_loop: LOOP

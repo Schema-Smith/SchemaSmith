@@ -13,7 +13,7 @@ CREATE PROCEDURE SchemaSmith_DestructiveChangeGate(
     IN p_DropTables TINYINT,
     IN p_DropColumns TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 gate: BEGIN
     -- H3. What this step removes -- tables and columns dropped because the package no longer declares them -- with each
     -- table's rows from the catalog (TABLE_ROWS, never COUNT(*), which would scan exactly the big tables this is for),

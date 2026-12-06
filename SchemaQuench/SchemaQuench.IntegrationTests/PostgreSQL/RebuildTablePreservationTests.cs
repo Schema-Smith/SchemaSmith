@@ -331,6 +331,142 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
         });
     }
 
+    // ---- rows the deploy did not write ----------------------------------------------------------------------------------
+    // A role with data rights on the SchemaSmith schema can write "SchemaSmith"."RebuildSetAsideForeignKeys", and the next
+    // deploy runs as whoever deploys. A row this run did not write is rebuilt only from checked parts; one that does not
+    // check out is named and left in place, and nothing in it is run.
+
+    private static string Lit(string value) => "'" + value.Replace("'", "''") + "'";
+
+    private static void Plant(Run r, string key, string parentTable, string childColumns, string referencedColumns, string deleteAction)
+        => r.Exec(@"INSERT INTO ""SchemaSmith"".""RebuildSetAsideForeignKeys"" (""ChildSchema"", ""ChildTable"", ""KeyName"", ""ParentSchema"", ""ParentTable"",
+                      ""ChildColumnNames"", ""ReferencedColumnNames"", ""DeleteAction"", ""UpdateAction"", ""MatchType"", ""IsDeferrable"", ""InitiallyDeferred"", ""WasTrusted"", ""Declared"")
+                    VALUES (" + $"{Lit(r.Other)}, 'C', {Lit(key)}, {Lit(r.Schema)}, {Lit(parentTable)}, {Lit(childColumns)}, {Lit(referencedColumns)}, {Lit(deleteAction)}, "
+                  + "'NO ACTION', 'SIMPLE', FALSE, FALSE, TRUE, FALSE)");
+
+    private string DeployCollectingNotices(Run r, string json)
+    {
+        var lines = new System.Collections.Generic.List<string>();
+        void Collect(object _, NpgsqlNoticeEventArgs e) { lock (lines) lines.Add(e.Notice.MessageText); }
+        var conn = (NpgsqlConnection)r.Conn;
+        conn.Notice += Collect;
+        try { Deploy(r, json); }
+        finally { conn.Notice -= Collect; }
+        return string.Join(" | ", lines);
+    }
+
+    private static string Unrelated(Run r) => $$"""
+[ { "Schema": "{{r.Other}}", "Name": "Unrelated", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false } ] } ]
+""";
+
+    [TestCase("action", "[\"ParentId\"]", "[\"Id\"]", "CASCADE, DROP COLUMN \"Secret\"", "are not ones a foreign key can have")]
+    [TestCase("second", "[\"ParentId\"]", "[\"Id\"]", "NO ACTION; DROP TABLE {canary}", "are not ones a foreign key can have")]
+    [TestCase("columns", "[\"ParentId\\\") REFERENCES {parent} (\\\"Id\\\"), DROP COLUMN \\\"Secret\"]", "[\"Id\"]", "NO ACTION", "are not columns of")]
+    [TestCase("refcols", "[\"ParentId\"]", "[\"Id\\\"), DROP COLUMN \\\"Secret\"]", "NO ACTION", "referenced columns are not columns of")]
+    [TestCase("text", "FOREIGN KEY (\"ParentId\") REFERENCES {parent} (\"Id\"), DROP COLUMN \"Secret\"", "[\"Id\"]", "NO ACTION", "are not lists of column names")]
+    [TestCase("parent", "[\"ParentId\"]", "[\"Id\"]", "NO ACTION", "is not a table in this database")]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing(string shape, string childColumns, string referencedColumns,
+                                                                                    string deleteAction, string expected)
+    {
+        using var r = Seeded();
+        var key = $"fk_{shape}";
+        var canary = $@"""{r.Other}"".""Canary""";
+        r.Exec($@"CREATE TABLE ""{r.Other}"".""C"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL, ""Secret"" INT NULL); CREATE TABLE {canary} (""Id"" INT NULL);");
+        string Fill(string v) => v.Replace("{canary}", canary).Replace("{parent}", $@"\""{r.Schema}\"".\""Parent\""");
+        Plant(r, key, shape == "parent" ? "None" : "Parent", Fill(childColumns), Fill(referencedColumns), Fill(deleteAction));
+
+        var log = DeployCollectingNotices(r, Unrelated(r));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Scalar($@"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = '{r.Other}' AND table_name = 'C' AND column_name = 'Secret'"),
+                Is.EqualTo("1"), "the planted clause ran: the column is gone");
+            Assert.That(r.Scalar($"SELECT to_regclass('{canary.Replace("'", "''")}') IS NOT NULL"), Is.EqualTo("True"), "the planted statement ran: the table is gone");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM pg_constraint WHERE contype = 'f' AND conname = '{key}'"), Is.EqualTo("0"), "a key was added from the planted row");
+            Assert.That(log, Does.Contain("WARNING: Not restoring foreign key").And.Contain(key).And.Contain(expected), "the row is named, with why it is not restored");
+            Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""KeyName"" = '{key}' AND ""ChildSchema"" = '{r.Other}'"),
+                Is.EqualTo("1"), "the row is left for a person to review");
+        });
+    }
+
+    // A row this run did not write cannot vouch for a key being NOT VALID, so it cannot make a declared key that is missing
+    // come back unvalidated.
+    [Test]
+    [NonParallelizable]
+    public void APlantedRow_CannotMakeADeclaredKeyComeBackNotValid()
+    {
+        using var r = Seeded();
+        Deploy(r, r.Json("VARCHAR(50)", child: true, childKey: "fk_decl"));
+        r.Exec($@"ALTER TABLE ""{r.Schema}"".""Child"" DROP CONSTRAINT fk_decl;
+                  INSERT INTO ""SchemaSmith"".""RebuildSetAsideForeignKeys"" (""ChildSchema"", ""ChildTable"", ""KeyName"", ""ParentSchema"", ""ParentTable"", ""ChildColumnNames"",
+                      ""ReferencedColumnNames"", ""DeleteAction"", ""UpdateAction"", ""MatchType"", ""IsDeferrable"", ""InitiallyDeferred"", ""WasTrusted"", ""Declared"")
+                  VALUES ('{r.Schema}', 'Child', 'fk_decl', '{r.Schema}', 'Parent', '[""ParentId""]', '[""Id""]', 'NO ACTION', 'NO ACTION', 'SIMPLE', FALSE, FALSE, FALSE, TRUE);");
+
+        Deploy(r, r.Json("VARCHAR(50)", child: true, childKey: "fk_decl"));
+
+        Assert.That(r.Key("fk_decl"), Is.EqualTo("1|1"), "the declared key is back validated, whatever the planted row said");
+    }
+
+    // A key a stopped run set aside as NOT VALID, over a row that violates it: the next deploy cannot vouch for that row, so
+    // it adds the key validated, which the violating row stops. The deploy stops naming the key, with the statement that adds
+    // it NOT VALID, and changes nothing else.
+    [Test]
+    [NonParallelizable]
+    public void ANotValidKeyLeftByAStoppedRun_OverAViolatingRow_StopsTheDeployNamingIt_AndChangesNothingElse()
+    {
+        using var r = Seeded();
+        Deploy(r, r.Json("VARCHAR(50)", child: true, childKey: "fk_notvalid"));
+        r.Exec($@"ALTER TABLE ""{r.Schema}"".""Child"" DROP CONSTRAINT fk_notvalid;
+                  INSERT INTO ""{r.Schema}"".""Child"" (""Id"", ""ParentId"") VALUES (10, 99);
+                  ALTER TABLE ""{r.Schema}"".""Child"" ADD CONSTRAINT fk_notvalid FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"") NOT VALID;");
+        Assert.That(r.Key("fk_notvalid"), Is.EqualTo("1|0"), "setup: the key is NOT VALID over a row that violates it");
+        using (var stopped = new Run(_connectionString, _mainDb))
+        {
+            var parse = ForgeKindler.GetParseTableJsonScript(Platform.PostgreSQL);
+            stopped.Exec("DO $t$\nDECLARE\n  table_json TEXT = '" + r.Json("VARCHAR(60)", child: true, childKey: "fk_notvalid").Replace("'", "''") + "';\n  sql_script TEXT = '';\n  p_UpdateFillFactor BOOLEAN = FALSE;\nBEGIN\n" + parse + "\nEND $t$;");
+            stopped.Exec($@"CALL ""SchemaSmith"".""RebuildTable""('{r.Schema}', 'Parent', FALSE);");
+        }
+        try
+        {
+            var ex = Assert.Catch(() => Deploy(r, r.Json("VARCHAR(60)", child: true, childKey: "fk_notvalid")));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(ex!.Message, Does.Contain("fk_notvalid").And.Contain("was recorded as not valid").And.Contain("before any deploy to this database can continue").And.Contain("NOT VALID; then delete its row"));
+                Assert.That(r.Scalar("SELECT COUNT(*) FROM pg_constraint WHERE contype = 'f' AND conname = 'fk_notvalid'"), Is.EqualTo("0"), "the key was added anyway");
+                Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""{r.Schema}"".""Child"" WHERE ""Id"" = 10"), Is.EqualTo("1"), "the violating row is untouched");
+                Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Schema}' AND ""KeyName"" = 'fk_notvalid'"),
+                    Is.EqualTo("1"), "the row stays for a person");
+            });
+        }
+        finally
+        {
+            r.Exec($@"DELETE FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Schema}'");
+        }
+    }
+
+    // This run's own keys come back as the catalog defined them, not as the table says by the time the pass reads it.
+    [Test]
+    public void AKeyThisRunSetAside_IsRestoredFromItsOwnCopy_WhateverItsRowSaysByThen()
+    {
+        using var r = Seeded();
+        r.Exec($@"CREATE TABLE ""{r.Other}"".""C"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL CONSTRAINT fk_own REFERENCES ""{r.Schema}"".""Parent"" (""Id"") ON DELETE CASCADE);");
+        var parse = ForgeKindler.GetParseTableJsonScript(Platform.PostgreSQL);
+        r.Exec("DO $t$\nDECLARE\n  table_json TEXT = '" + r.Json("VARCHAR(60)").Replace("'", "''") + "';\n  sql_script TEXT = '';\n  p_UpdateFillFactor BOOLEAN = FALSE;\nBEGIN\n" + parse + "\nEND $t$;");
+        r.Exec($@"CALL ""SchemaSmith"".""RebuildTable""('{r.Schema}', 'Parent', FALSE);");
+        using (var writer = new Run(_connectionString, _mainDb))
+            writer.Exec($@"UPDATE ""SchemaSmith"".""RebuildSetAsideForeignKeys"" SET ""ChildColumnNames"" = '[""Nope""]' WHERE ""ChildSchema"" = '{r.Other}' AND ""KeyName"" = 'fk_own'");
+
+        Deploy(r, r.Json("VARCHAR(60)"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key("fk_own"), Is.EqualTo("1|1"), "the key this run set aside is back");
+            Assert.That(r.Scalar("SELECT confdeltype::text FROM pg_constraint WHERE conname = 'fk_own'"), Is.EqualTo("c"), "as it was captured");
+            Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}'"), Is.EqualTo("0"));
+        });
+    }
+
     // A deploy reads the set-aside records once; another deploy can clear one after that -- restored and then dropped as a
     // key its product removed. The first one then added the key again from its own copy and undid the removal. The other
     // session clears the record and holds the table, so this deploy has read the record and waits to act on it.
@@ -352,8 +488,9 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
         for (var attempt = 0; attempt < 5 && cleared == 0; attempt++)
         {
             r.Exec($@"ALTER TABLE ""{r.Other}"".""C"" DROP CONSTRAINT IF EXISTS fk_cleared;
-                      INSERT INTO ""SchemaSmith"".""RebuildSetAsideForeignKeys"" (""ChildSchema"", ""ChildTable"", ""KeyName"", ""ParentSchema"", ""ParentTable"", ""Definition"", ""WasTrusted"", ""Declared"")
-                      VALUES ('{r.Other}', 'C', 'fk_cleared', '{r.Schema}', 'Parent', 'FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"")', TRUE, FALSE);");
+                      INSERT INTO ""SchemaSmith"".""RebuildSetAsideForeignKeys"" (""ChildSchema"", ""ChildTable"", ""KeyName"", ""ParentSchema"", ""ParentTable"", ""ChildColumnNames"", ""ReferencedColumnNames"",
+                                                                       ""DeleteAction"", ""UpdateAction"", ""MatchType"", ""IsDeferrable"", ""InitiallyDeferred"", ""WasTrusted"", ""Declared"")
+                      VALUES ('{r.Other}', 'C', 'fk_cleared', '{r.Schema}', 'Parent', '[""ParentId""]', '[""Id""]', 'NO ACTION', 'NO ACTION', 'SIMPLE', FALSE, FALSE, TRUE, FALSE);");
             holderCmd.CommandText = "BEGIN";
             holderCmd.ExecuteNonQuery();
             holderCmd.CommandText = $@"DELETE FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}' AND ""KeyName"" = 'fk_cleared'";

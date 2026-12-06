@@ -86,7 +86,7 @@ CREATE PROCEDURE SchemaSmith_RebuildTable(
     IN p_Table VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_WhatIf TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     DECLARE v_SchemaRaw VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_TableRaw VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -707,7 +707,8 @@ BEGIN
         ReferencedColumns TEXT,
         DeleteRule VARCHAR(64),
         UpdateRule VARCHAR(64),
-        Definition TEXT,
+        ChildColumnNames TEXT COLLATE utf8mb4_bin,
+        ReferencedColumnNames TEXT COLLATE utf8mb4_bin,
         Declared TINYINT NOT NULL DEFAULT 0,
         Need VARCHAR(500),
         Stmt TEXT
@@ -738,10 +739,12 @@ BEGIN
     -- in one expression is an illegal-mix error rather than a wrong answer. Every statement below either
     -- reads I_S alone or reads the temp tables alone, so no expression ever spans the two.
     -- MySQL below 8.0.14 gives a foreign key's referenced column in lowercase; its table's own column list keeps the declared spelling.
-    INSERT INTO _SchemaSmith_RebuildInboundFks (ChildSchema, ChildTable, AlterTable, ConstraintName, ChildColumns, ReferencedColumns, DeleteRule, UpdateRule)
+    INSERT INTO _SchemaSmith_RebuildInboundFks (ChildSchema, ChildTable, AlterTable, ConstraintName, ChildColumns, ReferencedColumns, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule)
     SELECT kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.TABLE_NAME, kcu.CONSTRAINT_NAME,
            GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(kcu.COLUMN_NAME), '`') ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','),
            GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(COALESCE(CASE WHEN SchemaSmith_ServerVersionPatchNum() BETWEEN 80000 AND 80013 THEN (SELECT c.COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = kcu.REFERENCED_TABLE_SCHEMA AND c.TABLE_NAME = kcu.REFERENCED_TABLE_NAME AND c.COLUMN_NAME = kcu.REFERENCED_COLUMN_NAME LIMIT 1) END, kcu.REFERENCED_COLUMN_NAME)), '`') ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','),
+           CONCAT('[', GROUP_CONCAT(JSON_QUOTE(kcu.COLUMN_NAME) ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','), ']'),
+           CONCAT('[', GROUP_CONCAT(JSON_QUOTE(COALESCE(CASE WHEN SchemaSmith_ServerVersionPatchNum() BETWEEN 80000 AND 80013 THEN (SELECT c.COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = kcu.REFERENCED_TABLE_SCHEMA AND c.TABLE_NAME = kcu.REFERENCED_TABLE_NAME AND c.COLUMN_NAME = kcu.REFERENCED_COLUMN_NAME LIMIT 1) END, kcu.REFERENCED_COLUMN_NAME)) ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','), ']'),
            MAX(rc.DELETE_RULE), MAX(rc.UPDATE_RULE)
       FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
       JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc
@@ -777,10 +780,7 @@ BEGIN
     UPDATE _SchemaSmith_RebuildInboundFks
        SET Stmt = CONCAT('ALTER TABLE ', SchemaSmith_SafeBacktickWrap(ChildSchema), '.',
                          SchemaSmith_SafeBacktickWrap(AlterTable),
-                         ' DROP FOREIGN KEY ', SchemaSmith_SafeBacktickWrap(ConstraintName)),
-           Definition = CONCAT('FOREIGN KEY (', ChildColumns, ') REFERENCES ', SchemaSmith_SafeBacktickWrap(v_SchemaRaw), '.',
-                               SchemaSmith_SafeBacktickWrap(v_TableRaw), ' (', ReferencedColumns, ') ON DELETE ', DeleteRule,
-                               ' ON UPDATE ', UpdateRule);
+                         ' DROP FOREIGN KEY ', SchemaSmith_SafeBacktickWrap(ConstraintName));
 
     -- Declared: this package defines the key on a table in this database, so the foreign-key pass adds it from that.
     UPDATE _SchemaSmith_RebuildInboundFks f
@@ -989,8 +989,28 @@ BEGIN
             RESIGNAL;
         END;
         REPLACE INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable,
-                                                             ReferencedColumns, Definition, Declared)
-        SELECT f.ChildSchema, f.ChildTable, f.ConstraintName, v_SchemaRaw, v_TableRaw, f.ReferencedColumns, f.Definition, f.Declared
+                                                             ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared)
+        SELECT f.ChildSchema, f.ChildTable, f.ConstraintName, v_SchemaRaw, v_TableRaw,
+               f.ChildColumnNames, f.ReferencedColumnNames, f.DeleteRule, f.UpdateRule, f.Declared
+          FROM _SchemaSmith_RebuildInboundFks f;
+        -- This session's own copy: the foreign-key pass restores these from here, read from the catalog by this run,
+        -- and checks any other row in the table before it restores it. Same definition as in SchemaSmith_ForeignKeyQuench.
+        CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_SetAsideThisRun (
+            ChildSchema VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ChildTable VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            KeyName VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ParentSchema VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ParentTable VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ChildColumnNames TEXT COLLATE utf8mb4_bin NOT NULL,
+            ReferencedColumnNames TEXT COLLATE utf8mb4_bin NOT NULL,
+            DeleteRule VARCHAR(64) NOT NULL,
+            UpdateRule VARCHAR(64) NOT NULL,
+            PRIMARY KEY (ChildSchema, ChildTable, KeyName)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        REPLACE INTO _SchemaSmith_SetAsideThisRun (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable,
+                                                   ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule)
+        SELECT f.ChildSchema, f.ChildTable, f.ConstraintName, v_SchemaRaw, v_TableRaw,
+               f.ChildColumnNames, f.ReferencedColumnNames, f.DeleteRule, f.UpdateRule
           FROM _SchemaSmith_RebuildInboundFks f;
 
         SET @exec_sql = v_SwapSql;

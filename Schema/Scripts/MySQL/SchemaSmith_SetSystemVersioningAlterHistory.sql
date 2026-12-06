@@ -9,7 +9,7 @@ DROP PROCEDURE IF EXISTS SchemaSmith_SetSystemVersioningAlterHistory//
 CREATE PROCEDURE SchemaSmith_SetSystemVersioningAlterHistory(
     IN p_Mode VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- Applies the operator's opt-in for altering a system-versioned table. No-op on MySQL, which has no
     -- system versioning at any version and therefore no such variable.

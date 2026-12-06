@@ -510,10 +510,10 @@ INSERT INTO `{child}` (`Id`, `ParentId`) VALUES (10, 1), (11, 2);");
             // a set-aside key, and the suite deploys concurrently, so by now it is either still recorded or already back
             // on the child against the replacement. The record holds the name as the server reports it, folded to lower
             // case under lower_case_table_names=1, so it is looked up without regard to case.
-            var recorded = Scalar(cmd, "SELECT CONCAT(Declared, '|', Definition) FROM SchemaSmith_RebuildSetAsideForeignKeys "
+            var recorded = Scalar(cmd, "SELECT CONCAT_WS('|', Declared, ChildColumnNames, ReferencedColumnNames, ParentSchema, ParentTable) FROM SchemaSmith_RebuildSetAsideForeignKeys "
                                        + $"WHERE LOWER(ChildTable) = LOWER({Lit(child)}) AND KeyName = {Lit(fkName)}")?.ToString();
             if (recorded != null)
-                Assert.That(recorded, Does.StartWith($"0|FOREIGN KEY (`ParentId`) REFERENCES `{_mainDb}`.`{parent}` (`Id`) ON DELETE "));
+                Assert.That(recorded, Is.EqualTo($"0|[\"ParentId\"]|[\"Id\"]|{_mainDb}|{parent}"), "the key is recorded as its parts, with no definition text");
             else
                 Assert.That(Int(cmd, "SELECT COUNT(*) FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS "
                                      + $"WHERE CONSTRAINT_SCHEMA = {Lit(_mainDb)} AND TABLE_NAME = {Lit(child)} "
@@ -568,9 +568,8 @@ CREATE TABLE `{child}_zPartner` (`Id` INT NOT NULL, PRIMARY KEY (`Id`));");
             {
                 held = hold.IsHeld();
                 // Recorded under the hold, so no other deploy in this database restores the key before the pass under test reads it.
-                Exec(cmd, "REPLACE INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ReferencedColumns, Definition, Declared) "
-                          + $"VALUES ({Lit(_mainDb)}, {Lit(child)}, {Lit(fkName)}, {Lit(_mainDb)}, {Lit(parent)}, '`Id`', "
-                          + $"{Lit($"FOREIGN KEY (`ParentId`) REFERENCES `{_mainDb}`.`{parent}` (`Id`)")}, 0)");
+                Exec(cmd, "REPLACE INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared) "
+                          + $"VALUES ({Lit(_mainDb)}, {Lit(child)}, {Lit(fkName)}, {Lit(_mainDb)}, {Lit(parent)}, '[\"ParentId\"]', '[\"Id\"]', 'RESTRICT', 'RESTRICT', 0)");
                 // MySQL 8 does not skip, so its restore waits on the held child: a short lock wait ends that wait here.
                 Exec(cmd, "SET SESSION lock_wait_timeout = 3");
                 try { Exec(cmd, restore); }

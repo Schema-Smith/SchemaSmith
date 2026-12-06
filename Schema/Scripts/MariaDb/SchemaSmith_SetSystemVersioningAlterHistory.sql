@@ -9,7 +9,7 @@ DROP PROCEDURE IF EXISTS SchemaSmith_SetSystemVersioningAlterHistory//
 CREATE PROCEDURE SchemaSmith_SetSystemVersioningAlterHistory(
     IN p_Mode VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- MariaDb variant override of the shared MySQL no-op. See the MySQL base definition for why the
     -- divergence lives in a separate file rather than a version-gated branch.

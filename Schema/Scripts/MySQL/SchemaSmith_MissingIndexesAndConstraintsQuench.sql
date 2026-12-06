@@ -20,7 +20,7 @@ CREATE PROCEDURE SchemaSmith_MissingIndexesAndConstraintsQuench(
     IN p_WhatIf TINYINT,
     IN p_DropCheckConstraintsRemovedFromProduct TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- Names compare through their keys (SchemaSmith_IdentifierKey for tables, SchemaSmith_NameKeyCI for indexes and
     -- constraints). Every catalog read lands in a snapshot that stores the keys, so no correlated subquery has to

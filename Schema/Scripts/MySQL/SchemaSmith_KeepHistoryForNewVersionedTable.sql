@@ -7,7 +7,7 @@ DELIMITER //
 DROP PROCEDURE IF EXISTS SchemaSmith_KeepHistoryForNewVersionedTable//
 
 CREATE PROCEDURE SchemaSmith_KeepHistoryForNewVersionedTable(IN p_On TINYINT)
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- Sets system_versioning_alter_history to KEEP around the index work on a system-versioned table created in this
     -- run, and puts the session back after. No-op on MySQL, which has no system versioning; the MariaDb override does

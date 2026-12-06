@@ -19,16 +19,18 @@ BEGIN TRY
                                   REPLACE(REPLACE(CASE WHEN EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = f.[Schema] AND t.[Name] = f.[TableName] AND t.[NewTable] = 0 AND COALESCE(t.[OnlineApply], @OnlineApply) <> 'OFF') THEN ' (not covered by OnlineApply)' ELSE '' END, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   -- WITH NOCHECK leaves the existing rows unchecked (Validated false); NOT FOR REPLICATION
                                   -- is part of the definition. Enforced is converged afterwards by ConstraintStateQuench. A key a
-                                  -- table rebuild set aside keeps the trust and the enabled state it had, where they are not declared.
+                                  -- table rebuild in this run set aside keeps the trust and the enabled state it had, where they are
+                                  -- not declared; a row this run did not write cannot vouch for either, so its key comes back
+                                  -- validated and enabled.
                                   -- A key a rebuild set aside can be restored by another deploy between this look and the ADD;
                                   -- that key is the declared one, so an ADD that finds it already there skips its audit row.
                                   CASE WHEN sa.[KeyName] IS NOT NULL AND @WhatIf = 0 THEN 'BEGIN TRY' + CHAR(13) + CHAR(10) ELSE '' END +
-                                  'ALTER TABLE ' + f.[Schema] + '.' + f.[TableName] + CASE WHEN COALESCE(f.[Validated], sa.[WasTrusted], 1) = 0 THEN ' WITH NOCHECK' ELSE '' END + ' ADD CONSTRAINT ' + f.[KeyName] + ' FOREIGN KEY ' +
-                                  '(' + f.[Columns] + ') REFERENCES ' + [RelatedTableSchema] + '.' + f.[RelatedTable] + ' (' + [RelatedColumns] + ')' +
-                                  ' ON DELETE ' + [DeleteAction] +
-                                  ' ON UPDATE ' + [UpdateAction] +
+                                  'ALTER TABLE ' + f.[Schema] + '.' + f.[TableName] + CASE WHEN COALESCE(f.[Validated], m.[WasTrusted], 1) = 0 THEN ' WITH NOCHECK' ELSE '' END + ' ADD CONSTRAINT ' + f.[KeyName] + ' FOREIGN KEY ' +
+                                  '(' + f.[Columns] + ') REFERENCES ' + f.[RelatedTableSchema] + '.' + f.[RelatedTable] + ' (' + f.[RelatedColumns] + ')' +
+                                  ' ON DELETE ' + f.[DeleteAction] +
+                                  ' ON UPDATE ' + f.[UpdateAction] +
                                   CASE WHEN ISNULL(f.[NotForReplication], 0) = 1 THEN ' NOT FOR REPLICATION' ELSE '' END + ';' + CHAR(13) + CHAR(10) +
-                                  CASE WHEN f.[Enforced] IS NULL AND sa.[WasEnabled] = 0
+                                  CASE WHEN f.[Enforced] IS NULL AND m.[WasEnabled] = 0
                                        THEN 'ALTER TABLE ' + f.[Schema] + '.' + f.[TableName] + ' NOCHECK CONSTRAINT ' + f.[KeyName] + ';' + CHAR(13) + CHAR(10) ELSE '' END +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, ''foreignKey'', N''' + REPLACE((f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'', ' +
                                   CASE WHEN EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = f.[Schema] AND t.[Name] = f.[TableName] AND t.[NewTable] = 0 AND COALESCE(t.[OnlineApply], @OnlineApply) <> 'OFF') THEN '''notCovered''' ELSE 'NULL' END + ');' +
@@ -37,12 +39,26 @@ BEGIN TRY
                                             'SET @v_ss_m = ERROR_MESSAGE();' + CHAR(13) + CHAR(10) +
                                             'IF EXISTS (SELECT 1 FROM sys.foreign_keys sf WHERE sf.[parent_object_id] = OBJECT_ID(N''' + REPLACE(f.[Schema] + '.' + f.[TableName], '''', '''''') + ''') AND sf.[name] = N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(f.[KeyName]), '''', '''''') + ''')' + CHAR(13) + CHAR(10) +
                                             '  RAISERROR(''    Already in place: another deploy restored it first'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+                                            -- Recorded as not trusted by a row this run did not write: added validated, and rows it once
+                                            -- tolerated stop it. Say so, with the statement that adds it unvalidated.
+                                            CASE WHEN m.[KeyName] IS NULL AND sa.[WasTrusted] = 0 AND f.[Validated] IS NULL
+                                                 THEN 'ELSE IF ERROR_NUMBER() = 547' + CHAR(13) + CHAR(10) + 'BEGIN' + CHAR(13) + CHAR(10) +
+                                                      'SET @v_ss_m = CONCAT(N''' + REPLACE('Foreign key ' + f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName] +
+                                                          ' was recorded as not trusted in a row of SchemaSmith.RebuildSetAsideForeignKeys that this run did not write and cannot vouch for, so it was added validated, and existing rows violate it. It must be dealt with before any deploy to this database can continue. ' +
+                                                          'To add it unvalidated, review and run: ALTER TABLE ' + f.[Schema] + '.' + f.[TableName] + ' WITH NOCHECK ADD CONSTRAINT ' + f.[KeyName] +
+                                                          ' FOREIGN KEY (' + f.[Columns] + ') REFERENCES ' + f.[RelatedTableSchema] + '.' + f.[RelatedTable] + ' (' + f.[RelatedColumns] + ')' +
+                                                          ' ON DELETE ' + f.[DeleteAction] + ' ON UPDATE ' + f.[UpdateAction] + CASE WHEN ISNULL(f.[NotForReplication], 0) = 1 THEN ' NOT FOR REPLICATION' ELSE '' END +
+                                                          '; then delete its row. The engine said: ', '''', '''''') + ''', @v_ss_m);' + CHAR(13) + CHAR(10) +
+                                                      'RAISERROR(''%s'', 16, 1, @v_ss_m);' + CHAR(13) + CHAR(10) + 'END' + CHAR(13) + CHAR(10)
+                                                 ELSE '' END +
                                             'ELSE RAISERROR(''%s'', 16, 1, @v_ss_m);' + CHAR(13) + CHAR(10) + 'END CATCH;'
                                        ELSE '' END AS NVARCHAR(MAX))
                            FROM #ForeignKeys f WITH (NOLOCK)
                            LEFT JOIN SchemaSmith.RebuildSetAsideForeignKeys sa ON sa.[ChildSchema] = SchemaSmith.fn_StripBracketWrapping(f.[Schema]) COLLATE DATABASE_DEFAULT
                                                                              AND sa.[ChildTable] = SchemaSmith.fn_StripBracketWrapping(f.[TableName]) COLLATE DATABASE_DEFAULT
                                                                              AND sa.[KeyName] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) COLLATE DATABASE_DEFAULT
+                           LEFT JOIN #SchemaSmithSetAsideThisRun m ON m.[ChildSchema] = sa.[ChildSchema] AND m.[ChildTable] = sa.[ChildTable] AND m.[KeyName] = sa.[KeyName]
+                                                                 AND m.[ParentSchema] = sa.[ParentSchema] AND m.[ParentTable] = sa.[ParentTable]
                            WHERE NOT EXISTS (SELECT *
                                                FROM sys.foreign_keys sf
                                                WHERE sf.[parent_object_id] = OBJECT_ID(f.[Schema] + '.' + f.[TableName])
@@ -74,22 +90,43 @@ BEGIN TRY
 
   -- The inbound keys a table rebuild set aside (RebuildTable). A key back on its table -- declared and added above, or
   -- re-created by hand -- is done with; one whose table is gone cannot come back. Every other one is added again as it
-  -- was captured: trusted or not, enabled or not. Any run restores any of them, and one that fails stays recorded,
-  -- named in the error, for the next run.
+  -- was captured: trusted or not, enabled or not. A key this run set aside comes from this session's own copy; any other
+  -- row, left by a run that stopped or written by someone else, is rebuilt only from checked parts -- every name quoted,
+  -- each action from a closed list, every column a column of its table -- and one that does not check out is named and
+  -- left in place. Nothing stored is run as text. One that fails stays recorded, named in the error, for the next run.
   IF EXISTS (SELECT 1 FROM SchemaSmith.RebuildSetAsideForeignKeys)
   BEGIN
     RAISERROR('Restore Foreign Keys Set Aside By A Table Rebuild', 10, 100) WITH NOWAIT
-    DECLARE @v_RsSchema NVARCHAR(128), @v_RsTable NVARCHAR(128), @v_RsKey NVARCHAR(128), @v_RsDefinition NVARCHAR(MAX),
-            @v_RsTrusted BIT, @v_RsEnabled BIT, @v_RsChild NVARCHAR(300), @v_RsSql NVARCHAR(MAX), @v_RsFailed NVARCHAR(MAX)
+    DECLARE @v_RsSchema NVARCHAR(128), @v_RsTable NVARCHAR(128), @v_RsKey NVARCHAR(128), @v_RsParentSchema NVARCHAR(128), @v_RsParentTable NVARCHAR(128),
+            @v_RsChildNames NVARCHAR(MAX), @v_RsRefNames NVARCHAR(MAX), @v_RsDelete NVARCHAR(60), @v_RsUpdate NVARCHAR(60), @v_RsNfr BIT,
+            @v_RsTrusted BIT, @v_RsEnabled BIT, @v_RsChild NVARCHAR(300), @v_RsParent NVARCHAR(300), @v_RsSql NVARCHAR(MAX), @v_RsFailed NVARCHAR(MAX),
+            @v_RsThisRun BIT, @v_RsRecordedUntrusted BIT, @v_RsRecovered NVARCHAR(40), @v_RsProblem NVARCHAR(400), @v_RsChildCols NVARCHAR(MAX), @v_RsRefCols NVARCHAR(MAX), @v_RsLabel NVARCHAR(600)
+    DECLARE @v_RsColumns TABLE ([Side] CHAR(1) NOT NULL, [Ordinal] INT NULL, [Name] NVARCHAR(4000) NULL)
     DECLARE restore_cursor CURSOR LOCAL FAST_FORWARD FOR
-      SELECT [ChildSchema], [ChildTable], [KeyName], [Definition], [WasTrusted], [WasEnabled]
+      SELECT [ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames], [ReferencedColumnNames],
+             [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled]
         FROM SchemaSmith.RebuildSetAsideForeignKeys
        ORDER BY [ChildSchema], [ChildTable], [KeyName]
     OPEN restore_cursor
-    FETCH NEXT FROM restore_cursor INTO @v_RsSchema, @v_RsTable, @v_RsKey, @v_RsDefinition, @v_RsTrusted, @v_RsEnabled
+    FETCH NEXT FROM restore_cursor INTO @v_RsSchema, @v_RsTable, @v_RsKey, @v_RsParentSchema, @v_RsParentTable, @v_RsChildNames, @v_RsRefNames,
+                                        @v_RsDelete, @v_RsUpdate, @v_RsNfr, @v_RsTrusted, @v_RsEnabled
     WHILE @@FETCH_STATUS = 0
     BEGIN
       SET @v_RsChild = QUOTENAME(@v_RsSchema) + '.' + QUOTENAME(@v_RsTable)
+      SET @v_RsParent = QUOTENAME(@v_RsParentSchema) + '.' + QUOTENAME(@v_RsParentTable)
+      SET @v_RsLabel = ISNULL(@v_RsChild, @v_RsSchema + '.' + @v_RsTable) + '.' + ISNULL(QUOTENAME(@v_RsKey), @v_RsKey)
+      SET @v_RsThisRun = 0
+      IF OBJECT_ID('tempdb..#SchemaSmithSetAsideThisRun') IS NOT NULL
+        SELECT TOP (1) @v_RsThisRun = 1, @v_RsChildNames = m.[ChildColumnNames], @v_RsRefNames = m.[ReferencedColumnNames],
+               @v_RsDelete = m.[DeleteAction], @v_RsUpdate = m.[UpdateAction], @v_RsNfr = m.[NotForReplication],
+               @v_RsTrusted = m.[WasTrusted], @v_RsEnabled = m.[WasEnabled]
+          FROM #SchemaSmithSetAsideThisRun m
+         WHERE m.[ChildSchema] = @v_RsSchema AND m.[ChildTable] = @v_RsTable AND m.[KeyName] = @v_RsKey
+           AND m.[ParentSchema] = @v_RsParentSchema AND m.[ParentTable] = @v_RsParentTable
+      -- A row this run did not write cannot vouch for a key's trust or its enabled state: the key comes back as both.
+      SET @v_RsRecordedUntrusted = CASE WHEN @v_RsThisRun = 0 AND @v_RsTrusted = 0 THEN 1 ELSE 0 END
+      IF @v_RsThisRun = 0 SELECT @v_RsTrusted = 1, @v_RsEnabled = 1
+      SET @v_RsRecovered = CASE WHEN @v_RsThisRun = 1 THEN N'' ELSE N' (recorded by an earlier run)' END
       IF OBJECT_ID(@v_RsChild, 'U') IS NULL OR EXISTS (SELECT 1 FROM sys.foreign_keys sf WHERE sf.[parent_object_id] = OBJECT_ID(@v_RsChild) AND sf.[name] = @v_RsKey)
       BEGIN
         IF OBJECT_ID(@v_RsChild, 'U') IS NULL
@@ -99,12 +136,50 @@ BEGIN TRY
       END
       ELSE
       BEGIN
-        SET @v_RsSql = 'ALTER TABLE ' + @v_RsChild + CASE WHEN @v_RsTrusted = 1 THEN ' WITH CHECK' ELSE ' WITH NOCHECK' END +
-                       ' ADD CONSTRAINT ' + QUOTENAME(@v_RsKey) + ' ' + @v_RsDefinition + ';' +
-                       CASE WHEN @v_RsEnabled = 0 THEN ' ALTER TABLE ' + @v_RsChild + ' NOCHECK CONSTRAINT ' + QUOTENAME(@v_RsKey) + ';' ELSE '' END
-        IF @WhatIf = 1
+        -- The parts, checked: the column lists parse, number the same, and name columns of the child and of the table it
+        -- references, both in this database; the actions are ones a foreign key can have.
+        DELETE FROM @v_RsColumns
+        SET @v_RsProblem = NULL
+        BEGIN TRY
+          INSERT INTO @v_RsColumns ([Side], [Ordinal], [Name])
+            SELECT 'C', n.value('@i', 'int'), n.value('.', 'nvarchar(4000)') FROM (SELECT CAST(@v_RsChildNames AS XML) AS x) d CROSS APPLY d.x.nodes('/c') c(n)
+          INSERT INTO @v_RsColumns ([Side], [Ordinal], [Name])
+            SELECT 'R', n.value('@i', 'int'), n.value('.', 'nvarchar(4000)') FROM (SELECT CAST(@v_RsRefNames AS XML) AS x) d CROSS APPLY d.x.nodes('/c') c(n)
+        END TRY
+        BEGIN CATCH
+          SET @v_RsProblem = 'its column lists are not lists of column names'
+        END CATCH
+        IF @v_RsProblem IS NULL AND (@v_RsChild IS NULL OR @v_RsParent IS NULL OR QUOTENAME(@v_RsKey) IS NULL)
+          SET @v_RsProblem = 'a name in it is longer than a name can be'
+        ELSE IF @v_RsProblem IS NULL AND OBJECT_ID(@v_RsParent, 'U') IS NULL
+          SET @v_RsProblem = 'the table it references, ' + @v_RsParent + ', is not a table in this database'
+        ELSE IF @v_RsProblem IS NULL AND (UPPER(@v_RsDelete) NOT IN ('NO ACTION', 'CASCADE', 'SET NULL', 'SET DEFAULT')
+                                          OR UPPER(@v_RsUpdate) NOT IN ('NO ACTION', 'CASCADE', 'SET NULL', 'SET DEFAULT'))
+          SET @v_RsProblem = 'its ON DELETE or ON UPDATE action is not one a foreign key can have'
+        ELSE IF @v_RsProblem IS NULL AND (
+                NOT EXISTS (SELECT 1 FROM @v_RsColumns WHERE [Side] = 'C')
+             OR (SELECT COUNT(*) FROM @v_RsColumns WHERE [Side] = 'C') <> (SELECT COUNT(*) FROM @v_RsColumns WHERE [Side] = 'R')
+             OR EXISTS (SELECT 1 FROM @v_RsColumns GROUP BY [Side] HAVING COUNT(DISTINCT [Ordinal]) <> COUNT(*) OR MIN([Ordinal]) <> 1 OR MAX([Ordinal]) <> COUNT(*)))
+          SET @v_RsProblem = 'its column lists are not matching lists of column names'
+        ELSE IF @v_RsProblem IS NULL AND EXISTS (SELECT 1 FROM @v_RsColumns c WHERE c.[Side] = 'C' AND (LEN(c.[Name]) > 128 OR COL_LENGTH(@v_RsChild, c.[Name]) IS NULL))
+          SET @v_RsProblem = 'its columns are not columns of ' + @v_RsChild
+        ELSE IF @v_RsProblem IS NULL AND EXISTS (SELECT 1 FROM @v_RsColumns c WHERE c.[Side] = 'R' AND (LEN(c.[Name]) > 128 OR COL_LENGTH(@v_RsParent, c.[Name]) IS NULL))
+          SET @v_RsProblem = 'its referenced columns are not columns of ' + @v_RsParent
+        IF @v_RsProblem IS NULL
         BEGIN
-          RAISERROR('  Restoring foreign key %s.%s', 10, 100, @v_RsChild, @v_RsKey) WITH NOWAIT
+          SET @v_RsChildCols = STUFF((SELECT ',' + QUOTENAME(c.[Name]) FROM @v_RsColumns c WHERE c.[Side] = 'C' ORDER BY c.[Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')
+          SET @v_RsRefCols = STUFF((SELECT ',' + QUOTENAME(c.[Name]) FROM @v_RsColumns c WHERE c.[Side] = 'R' ORDER BY c.[Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')
+          SET @v_RsSql = 'ALTER TABLE ' + @v_RsChild + CASE WHEN @v_RsTrusted = 1 THEN ' WITH CHECK' ELSE ' WITH NOCHECK' END +
+                         ' ADD CONSTRAINT ' + QUOTENAME(@v_RsKey) + ' FOREIGN KEY (' + @v_RsChildCols + ') REFERENCES ' + @v_RsParent + ' (' + @v_RsRefCols + ')' +
+                         ' ON DELETE ' + UPPER(@v_RsDelete) + ' ON UPDATE ' + UPPER(@v_RsUpdate) + CASE WHEN @v_RsNfr = 1 THEN ' NOT FOR REPLICATION' ELSE '' END + ';' +
+                         CASE WHEN @v_RsEnabled = 0 THEN ' ALTER TABLE ' + @v_RsChild + ' NOCHECK CONSTRAINT ' + QUOTENAME(@v_RsKey) + ';' ELSE '' END
+        END
+        IF @v_RsProblem IS NOT NULL
+          RAISERROR('WARNING: Not restoring foreign key %s recorded in SchemaSmith.RebuildSetAsideForeignKeys: %s. Its row is left in place; delete it once reviewed.',
+                    10, 100, @v_RsLabel, @v_RsProblem) WITH NOWAIT
+        ELSE IF @WhatIf = 1
+        BEGIN
+          RAISERROR('  Restoring foreign key %s.%s%s', 10, 100, @v_RsChild, @v_RsKey, @v_RsRecovered) WITH NOWAIT
           EXEC SchemaSmith.PrintWithNoWait @v_RsSql
           INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
             VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'wouldCreate')
@@ -118,7 +193,7 @@ BEGIN TRY
             DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [ChildSchema] = @v_RsSchema AND [ChildTable] = @v_RsTable AND [KeyName] = @v_RsKey
             IF @@ROWCOUNT > 0
             BEGIN
-              RAISERROR('  Restoring foreign key %s.%s', 10, 100, @v_RsChild, @v_RsKey) WITH NOWAIT
+              RAISERROR('  Restoring foreign key %s.%s%s', 10, 100, @v_RsChild, @v_RsKey, @v_RsRecovered) WITH NOWAIT
               EXEC(@v_RsSql)
               INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
                 VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'created')
@@ -137,12 +212,17 @@ BEGIN TRY
             ELSE IF OBJECT_ID(@v_RsChild) IS NULL
                  OR EXISTS (SELECT 1 FROM sys.foreign_keys sf WHERE sf.[parent_object_id] = OBJECT_ID(@v_RsChild) AND sf.[name] = @v_RsKey)
               DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [ChildSchema] = @v_RsSchema AND [ChildTable] = @v_RsTable AND [KeyName] = @v_RsKey
+            ELSE IF ERROR_NUMBER() = 547 AND @v_RsRecordedUntrusted = 1
+              SET @v_RsFailed = ISNULL(@v_RsFailed + '; ', '') + @v_RsLabel + ' was recorded as not trusted in a row this run did not write and cannot vouch for, '
+                                + 'so it was added validated, and existing rows violate it. It must be dealt with before any deploy to this database can continue. To add it unvalidated, review and run: '
+                                + REPLACE(@v_RsSql, ' WITH CHECK ADD CONSTRAINT ', ' WITH NOCHECK ADD CONSTRAINT ') + ' then delete its row (' + ERROR_MESSAGE() + ')'
             ELSE
               SET @v_RsFailed = ISNULL(@v_RsFailed + '; ', '') + @v_RsChild + '.' + QUOTENAME(@v_RsKey) + ' (' + ERROR_MESSAGE() + ')'
           END CATCH
         END
       END
-      FETCH NEXT FROM restore_cursor INTO @v_RsSchema, @v_RsTable, @v_RsKey, @v_RsDefinition, @v_RsTrusted, @v_RsEnabled
+      FETCH NEXT FROM restore_cursor INTO @v_RsSchema, @v_RsTable, @v_RsKey, @v_RsParentSchema, @v_RsParentTable, @v_RsChildNames, @v_RsRefNames,
+                                          @v_RsDelete, @v_RsUpdate, @v_RsNfr, @v_RsTrusted, @v_RsEnabled
     END
     CLOSE restore_cursor
     DEALLOCATE restore_cursor

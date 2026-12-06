@@ -14,7 +14,7 @@ CREATE PROCEDURE SchemaSmith_TableQuench(
     IN p_DropUnknownIndexes TINYINT,
     IN p_DropTablesRemovedFromProduct TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- Combined TableQuench procedure for bootstrapping and manual table updates.
     -- Calls the individual procedures in sequence:

@@ -94,6 +94,25 @@
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   EXEC(@v_SQL)
 
+  -- The foreign keys a table rebuild in this run sets aside, as it read them from the catalog: the foreign-key pass restores
+  -- these without question, and checks every other row in SchemaSmith.RebuildSetAsideForeignKeys before restoring it.
+  IF OBJECT_ID('tempdb..#SchemaSmithSetAsideThisRun') IS NOT NULL DROP TABLE #SchemaSmithSetAsideThisRun
+  CREATE TABLE #SchemaSmithSetAsideThisRun
+  (
+    [ChildSchema] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+    [ChildTable] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+    [KeyName] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+    [ParentSchema] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+    [ParentTable] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+    [ChildColumnNames] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NOT NULL,
+    [ReferencedColumnNames] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NOT NULL,
+    [DeleteAction] NVARCHAR(60) COLLATE DATABASE_DEFAULT NOT NULL,
+    [UpdateAction] NVARCHAR(60) COLLATE DATABASE_DEFAULT NOT NULL,
+    [NotForReplication] BIT NOT NULL,
+    [WasTrusted] BIT NOT NULL,
+    [WasEnabled] BIT NOT NULL
+  )
+
   IF OBJECT_ID('tempdb..#Tables') IS NOT NULL DROP TABLE #Tables
   SELECT [Schema], [Name], [CompressionType], [XmlCompression], [IsTemporal], [PeriodStart] = CAST(NULL AS NVARCHAR(200)), [PeriodStartType] = CAST(NULL AS NVARCHAR(100)), [PeriodStartHidden] = CAST(NULL AS BIT), [PeriodEnd] = CAST(NULL AS NVARCHAR(200)), [PeriodEndType] = CAST(NULL AS NVARCHAR(100)), [PeriodEndHidden] = CAST(NULL AS BIT), [HistoryTableSchema], [HistoryTableName], [HistoryRetentionPeriod], [FileGroup], [PartitionScheme], [PartitionColumn], [FileStreamFileGroup], [TextImageFileGroup], [UpdateFillFactor], [EnableCDC], [CdcFilegroup], [CdcSupportsNetChanges], [CdcIndexName], [EnableChangeTracking], [TrackColumnsUpdated], [GraphType], [Ledger], [MemoryOptimized], [Durability], [OldName], [VariantName],
          CONVERT(BIT, CASE WHEN OBJECT_ID([Schema] + '.' + [Name], 'U') IS NULL AND OBJECT_ID([Schema] + '.' + [OldName], 'U') IS NULL THEN 1 ELSE 0 END) AS NewTable,

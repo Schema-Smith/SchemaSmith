@@ -25,7 +25,7 @@ CREATE PROCEDURE SchemaSmith_ModifiedTableQuench(
     IN p_DropUnknownIndexes TINYINT,
     IN p_DropIndexesRemovedFromProduct TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- This procedure modifies existing tables to match the JSON definitions.
     -- It reads from the _SchemaSmith_Tables and _SchemaSmith_Columns temp tables.

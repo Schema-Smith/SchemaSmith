@@ -14,6 +14,7 @@ CREATE PROCEDURE `SchemaSmith_EventQuench`(
     IN p_DropEventsRemovedFromProduct TINYINT,
     IN p_TemplateName VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 )
+SQL SECURITY INVOKER
 BEGIN
     -- Converges declared scheduled events, and RETURNS THE STATEMENTS TO RUN rather than running them.
     --

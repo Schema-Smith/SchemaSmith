@@ -10,7 +10,7 @@ CREATE PROCEDURE SchemaSmith_MissingTableAndColumnQuench(
     IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_WhatIf TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- This procedure creates missing tables and adds missing columns.
     -- It reads from the _SchemaSmith_Tables and _SchemaSmith_Columns temp tables

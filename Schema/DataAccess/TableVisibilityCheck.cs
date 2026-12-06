@@ -15,8 +15,10 @@ namespace Schema.DataAccess;
 /// columns a role holds a privilege on: every column must be one it does. SQL Server hides a table the account has no right on (or is
 /// denied VIEW DEFINITION on) from OBJECT_ID, and with it every column; once any right shows the table, every column shows
 /// (measured), so only a wholly hidden table is looked for, and a plain read tells hidden from absent (208 only when absent).
-/// The MySQL family compares inside routines that run with their definer's rights, so it sees every table whatever the
-/// caller holds.</para>
+/// The MySQL family's catalog lists a table to an account holding a privilege on it, and only the columns it holds one on
+/// (or all of them, for a right on the table or the database): the comparison reads that catalog with the caller's own
+/// rights, so a table whose columns the caller sees fewer of than it has (counted by a helper that runs with the
+/// installer's rights) cannot be compared.</para>
 /// </summary>
 public static class TableVisibilityCheck
 {
@@ -28,6 +30,7 @@ public static class TableVisibilityCheck
         {
             Platform.PostgreSQL => PostgreSqlIncomplete(command, tables),
             Platform.SqlServer => SqlServerHidden(command, tables),
+            Platform.MySQL => MySqlIncomplete(command, tables),
             _ => [],
         };
     }
@@ -39,7 +42,28 @@ public static class TableVisibilityCheck
               + (tables.Count == 1 ? "it" : "them") + "."
             : $"{Describe(tables)} on the target, but this account holds no privilege on {(tables.Count == 1 ? "it" : "them")}, or holds one on only some of the columns, so "
               + $"{(tables.Count == 1 ? "its columns" : "their columns")} cannot be compared with the package. Grant this account a privilege on the whole table (SELECT is enough), "
-              + "or run as its owner.";
+              + (platform.GetBasePlatform() == Platform.MySQL ? "or one on the database." : "or run as its owner.");
+
+    private static List<string> MySqlIncomplete(IDbCommand command, List<(string Schema, string Name)> tables)
+    {
+        // The declared table's columns as this account's catalog lists them, against how many it has. Both read this
+        // database only; a table that does not exist counts 0 on both sides and is left to be created.
+        var values = string.Join(" UNION ALL ", tables.Select(t => $"SELECT {Literal(UnquoteBackticks(t.Name))} AS n"));
+        command.CommandText = $"""
+            SELECT d.n FROM ({values}) d
+             WHERE SchemaSmith_TableColumnCount(d.n) > (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS c
+                                                         WHERE c.TABLE_SCHEMA = DATABASE()
+                                                           AND CAST(SchemaSmith_IdentifierKey(c.TABLE_NAME) AS BINARY) = CAST(SchemaSmith_IdentifierKey(d.n) AS BINARY))
+             ORDER BY d.n
+            """;
+        return Read(command);
+    }
+
+    private static string UnquoteBackticks(string name)
+    {
+        var text = name?.Trim();
+        return !string.IsNullOrEmpty(text) && text.Length >= 2 && text[0] == '`' && text[^1] == '`' ? text[1..^1].Replace("``", "`") : text;
+    }
 
     private static string Describe(IReadOnlyList<string> tables) =>
         tables.Count == 1 ? $"Table {tables[0]} exists" : $"Tables {string.Join(", ", tables)} exist";

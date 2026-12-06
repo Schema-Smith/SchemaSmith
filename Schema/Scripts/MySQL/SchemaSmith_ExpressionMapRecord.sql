@@ -10,6 +10,7 @@ CREATE PROCEDURE SchemaSmith_ExpressionMapRecord(
     IN p_DatabaseName VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_WhatIf TINYINT
 )
+SQL SECURITY INVOKER
 proc: BEGIN
     DECLARE v_WorkingSetMissing TINYINT DEFAULT 0;
     DECLARE v_Probe INT;
