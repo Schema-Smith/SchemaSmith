@@ -95,7 +95,7 @@ Failing here is deliberate. Without the pre-flight, a below-floor source dies de
 
 SchemaTongs reads the source through SchemaSmith's helper routines, which live in the source database ([What SchemaSmith Installs](schemaquench.md#what-schemasmith-installs-in-your-database)). What the account needs depends on whether they are already there.
 
-**Helpers current: read access.** When a run of this SchemaSmith version has already installed the helpers in the source database, extraction only reads them. The account needs read access to the objects it extracts, `EXECUTE` on SchemaSmith's routines and `SELECT` on SchemaSmith's tables there. An account that cannot read SchemaSmith's tables stops before anything is extracted, with exit code `3`:
+**Helpers current: read access.** When a run of this SchemaSmith version has already installed the helpers in the source database, extraction only reads them. The account needs read access to the objects it extracts, `EXECUTE` on SchemaSmith's routines and `SELECT` on SchemaSmith's tables there (on SQL Server, `SELECT` on the `SchemaSmith` schema, which also covers the table-valued functions the helpers use). An account that cannot read SchemaSmith's tables stops before anything is extracted, with exit code `3`:
 
 ```
 SchemaSmith reads its helper routines' stamp in <database> before it uses them, and this account could not: <the engine's message> Grant this account SELECT on SchemaSmith's tables there and EXECUTE on its routines (enough when the helpers are current), or, to install or replace them, see "Installing the helpers" in the SchemaQuench reference.
@@ -117,7 +117,17 @@ Three parts of the MySQL grant need a word of explanation:
 <schema>.<table> was not extracted: this account holds no privilege on it, or one on only some of its columns, so it cannot be read in full. Any file it has in the package is kept as it was, and the package is not up to date for it. Grant this account SELECT on the whole table (and USAGE on its schema).
 ```
 
-The rest of the database extracts, and the run exits `1`. The table's owner, or a member of the owning role, needs no grant on the table, only `USAGE` on its schema.
+The rest of the database extracts, and the run exits `1`. The table's owner, or a member of the owning role, needs no grant on the table, only `USAGE` on its schema. PostgreSQL shows every role its views, triggers and routines, so nothing else can be hidden there.
+
+**MySQL and MariaDB: an object the account cannot see is named.** The catalog lists an account only the tables, views, triggers and events it holds a privilege on. SchemaSmith's helpers list them all by name, so each one the account was not shown is named with the grant it needs, any file it has in the package is kept as it was, and the run exits `1`:
+
+```
+Table <name> was not extracted: this account holds no privilege that lets it see it. Any file it has in the package is kept as it was, and the package is not up to date for it. Grant this account SELECT on the table.
+```
+
+A view needs `SELECT` and `SHOW VIEW` on it, a trigger (named with its table) `TRIGGER` on its table, and an event `EVENT` on the database. A routine whose definition the account cannot read is skipped with its own message, as before.
+
+**SQL Server: a login that cannot see every object is warned.** SQL Server shows a login only the objects it holds a permission on, and SchemaSmith runs nothing there with more than the login's own rights, so a hidden object cannot be named. A login that does not see every object in the database (one that is not `sysadmin`, the owner or a `db_owner` member, and holds no `VIEW DEFINITION` on the database) is told once that objects may be missing, with the grant, and the run exits `1`.
 
 **Hidden objects and orphans.** A file whose object the account cannot see is not treated as an orphan; see [Orphan Detection](#orphan-detection).
 

@@ -1386,6 +1386,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
             ForgeKindler.KindleTheForge(command, _platform, encoding: _ingestEncoding, serverMajorVersion: sourceMajor,
                                         allowReadOnlyTarget: true);
 
+            WarnIfSqlServerHidesObjects(command, targetDb);
             if (_includeTables) ExtractTableDefinitions(command, targetDb);
             // Always Encrypted arrived in 2016 (major 13); below it there are no keys to read.
             if (_includeTables && !_isSchemaTemplate && sourceMajor is 0 or >= 13) ScriptSqlServerAlwaysEncryptedKeys(command, targetDb);
@@ -2838,6 +2839,19 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier
         }
     }
 
+    // SQL Server shows a login only the objects it holds a permission on, and nothing SchemaSmith runs there has more than the
+    // login's own rights to look further, so an object it cannot see cannot be named. A login that does not see every
+    // object is told so once, and the run exits 1 as for a skip.
+    private void WarnIfSqlServerHidesObjects(IDbCommand command, string targetDb)
+    {
+        command.CommandText = CatalogVisibility.SqlServerSeesEveryObject;
+        if (!int.TryParse(Convert.ToString(command.ExecuteScalar(), CultureInfo.InvariantCulture), out var seesEverything) || seesEverything == 1) return;
+        _progressLog.Warn($"  This login cannot see every object in {targetDb}, so tables, views, procedures, functions and triggers may be missing "
+                          + "from this extraction without being named. Any file they have in the package is kept as it was. Grant this login VIEW DEFINITION "
+                          + "on the database, or extract as a login that has it.");
+        _stats.SkippedObjects++;
+    }
+
     private void CastSqlServerIndexedViews(IDbCommand command)
     {
         command.CommandText = @"
@@ -4055,6 +4069,7 @@ SELECT mv.schemaname, mv.matviewname
                 // which creates the procedures under the server's own mode, so both tools stamp the same kindle.
                 using var sqlMode = MySqlSessionSettings.UseParseNeutralSqlMode(command, "PIPES_AS_CONCAT");
 
+                ReportUnseenMySqlObjects(command, targetSchema);
                 if (_includeTables) ExtractMySqlTableDefinitions(command, targetSchema);
                 if (_includeUserDefinedFunctions) ScriptMySqlFunctions(command, targetSchema);
                 if (_includeViews) ScriptMySqlViews(command, targetSchema);
@@ -4162,11 +4177,6 @@ SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTI
                     Convert.ToInt32(reader.GetValue(4), CultureInfo.InvariantCulture)));
         }
 
-        // Without the TRIGGER privilege the catalog does not list the triggers at all, so there is nothing to skip and
-        // warn about one by one; an empty list from an account without the privilege is said once.
-        if (triggers.Count == 0 && !HasMySqlPrivilege(command, "TRIGGER", targetSchema))
-            _progressLog.Warn("  No triggers were listed, and the extracting account has no TRIGGER privilege on this database, so any it has are invisible to it.");
-
         // SHOW CREATE TRIGGER returns the statement as the user wrote it, which never carries FOLLOWS / PRECEDES:
         // the order lives only in ACTION_ORDER, so the clause is rebuilt from the trigger one position earlier in
         // the same table, timing and event.
@@ -4188,20 +4198,58 @@ SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTI
         });
     }
 
-    // Global, database-level or table-level; a privilege held through a role is not seen, so a false "no" is possible
-    // and the warning that uses this is advisory.
-    private static bool HasMySqlPrivilege(IDbCommand command, string privilege, string database)
+    // The catalog lists an account only the tables, views, triggers and events it holds a privilege on, so one it was not
+    // shown would be left out of the package without a word. SchemaSmith_ObjectNames lists them all by name, read with the
+    // installer's rights; each one the account's own catalog did not show is named, its file is kept as it was, and the
+    // run exits 1, as a skip does.
+    private void ReportUnseenMySqlObjects(IDbCommand command, string targetSchema)
     {
-        command.CommandText = $@"
-SELECT COUNT(*)
-  FROM (SELECT GRANTEE, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.USER_PRIVILEGES
-        UNION ALL
-        SELECT GRANTEE, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA = {MySqlLiteral(database)}
-        UNION ALL
-        SELECT GRANTEE, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = {MySqlLiteral(database)}) p
-  WHERE p.PRIVILEGE_TYPE = '{privilege}'
-    AND p.GRANTEE = CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')";
-        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
+        const string objects = @"
+SELECT 'TABLE', CONVERT(TABLE_NAME USING utf8mb4), NULL FROM INFORMATION_SCHEMA.TABLES
+ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED') AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'
+UNION ALL SELECT 'VIEW', CONVERT(TABLE_NAME USING utf8mb4), NULL FROM INFORMATION_SCHEMA.TABLES
+ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'VIEW' AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'
+UNION ALL SELECT 'TRIGGER', CONVERT(TRIGGER_NAME USING utf8mb4), CONVERT(EVENT_OBJECT_TABLE USING utf8mb4) FROM INFORMATION_SCHEMA.TRIGGERS
+ WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME NOT LIKE 'SchemaSmith\_%'
+UNION ALL SELECT 'EVENT', CONVERT(EVENT_NAME USING utf8mb4), NULL FROM INFORMATION_SCHEMA.EVENTS
+ WHERE EVENT_SCHEMA = DATABASE() AND EVENT_NAME NOT LIKE 'SchemaSmith\_%'";
+        var seen = ReadObjectNames(command, objects).Select(o => (o.Kind, o.Name)).ToHashSet();
+        List<(string Kind, string Name, string Table)> all;
+        try
+        {
+            all = ReadObjectNames(command, "CALL SchemaSmith_ObjectNames()");
+        }
+        catch (MySqlException ex) when (ex.Number == 1305)
+        {
+            // A read-only source whose helpers predate it: nothing to compare with, and the run says so.
+            _progressLog.Warn("  Objects this account cannot see could not be listed (SchemaSmith_ObjectNames is not installed here), so any are missing from this extraction without being named.");
+            return;
+        }
+        foreach (var (kind, name, table) in all)
+        {
+            if (seen.Contains((kind, name))) continue;
+            var (included, castPath, schema, what, grant) = kind switch
+            {
+                "TABLE" => (_includeTables, Path.Join(_templatePath, "Tables"), targetSchema, $"Table {name}", "SELECT on the table"),
+                "VIEW" => (_includeViews, GetCastPath(ScriptObjectType.Views, "Views"), null, $"View {name}", "SELECT and SHOW VIEW on the view"),
+                "TRIGGER" => (_includeTableTriggers, GetCastPath(ScriptObjectType.Triggers, "Triggers"), null, $"Trigger {name} on table {table}", "TRIGGER on its table"),
+                _ => (_includeEvents, Path.Join(_templatePath, ResolveFolderName("Events", ScriptObjectType.Events)), null, $"Event {name}", "EVENT on the database"),
+            };
+            if (!included || (kind == "TABLE" ? NotListedToCast(name, targetSchema) : NotListedToCast(name))) continue;
+            AttemptingObject(castPath, schema, name);
+            _progressLog.Warn($"    {what} was not extracted: this account holds no privilege that lets it see it. Any file it has in the package is "
+                              + $"kept as it was, and the package is not up to date for it. Grant this account {grant}.");
+            _stats.SkippedObjects++;
+        }
+    }
+
+    private static List<(string Kind, string Name, string Table)> ReadObjectNames(IDbCommand command, string sql)
+    {
+        var names = new List<(string, string, string)>();
+        command.CommandText = sql;
+        using var reader = command.ExecuteReader();
+        while (reader.Read()) names.Add((reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+        return names;
     }
 
     private static List<string> ReadNames(IDbCommand command)

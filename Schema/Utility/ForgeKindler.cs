@@ -1143,6 +1143,8 @@ public static class ForgeKindler
                 new("SchemaSmith_TableColumnCount.sql"),
                 // Uses IdentifierKey, NameKeyCI and QuoteIdentifier; the foreign-key pass reads it.
                 new("SchemaSmith_SetAsideColumns.sql"),
+                // SchemaTongs compares it with its own catalog to name what the account cannot see.
+                new("SchemaSmith_ObjectNames.sql"),
                 new("SchemaSmith_BootstrapTableQuench.sql"),
                 new("Kindling_KindleStamp_Table.sql", ReplaceTableDef: true),
                 new("Kindling_ScriptStamp_Table.sql", ReplaceTableDef: true),

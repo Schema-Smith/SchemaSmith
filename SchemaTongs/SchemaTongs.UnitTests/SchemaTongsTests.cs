@@ -2022,7 +2022,8 @@ public class SchemaTongsTests
             var reader = Substitute.For<IDataReader>();
             var eventRowsRead = 0;
             reader.Read().Returns(_ =>
-                (_command.CommandText ?? string.Empty).Contains("INFORMATION_SCHEMA.EVENTS") && eventRowsRead++ < 1);
+                // The event listing only: the comparison of every object's name with what the account sees reads EVENTS too.
+                (_command.CommandText ?? string.Empty) is var sql && sql.Contains("INFORMATION_SCHEMA.EVENTS") && !sql.Contains("UNION ALL") && eventRowsRead++ < 1);
             // The event enumeration reads by ORDINAL (GetString(0)), not by name.
             reader.GetString(0).Returns("my_event");
             // NOT StubReaders: that hands the reader back ONCE and an exhausted one forever after, so an

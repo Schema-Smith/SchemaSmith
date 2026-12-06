@@ -575,7 +575,8 @@ public class ForgeKindlerTests
         // +1 on MySQL = Kindling_DeploymentHistory_Table (the deployment record: one row per deployment of a template).
         // +1 = SchemaSmith_TableColumnCount (a declared table's full column count, for the visibility check).
         // +1 = SchemaSmith_SetAsideColumns (a set-aside key's stored column names, checked and quoted for its restore).
-        Assert.That(mysql.Length, Is.EqualTo(122));
+        // +1 = SchemaSmith_ObjectNames (every table, view, trigger and event by name, so an extraction can name what it cannot see).
+        Assert.That(mysql.Length, Is.EqualTo(123));
     }
 
     [Test]

@@ -114,6 +114,12 @@ Each tool exits with a code that indicates the outcome, and automation scripts s
 
 If `KindleTheForge` is already `true` but the helper objects look wrong (someone manually edited one of the `SchemaSmith.*` procedures, for example), set `ForceReKindle: true` once or pass `--ForceReKindle` to re-install the helpers unconditionally on the next run. Once everything is back to a clean state, return the setting to its default.
 
+### Mixed tool builds
+
+**Symptom:** `SchemaSmith installs its helper routines in <database> before it uses them, and the ones there were installed by another SchemaSmith version, or with other settings, and must be replaced; this account could not do that`, exit `3`.
+
+**Fix:** SchemaQuench and SchemaTongs from different releases replace each other's helpers in a database, so an account that may not replace them needs every tool it runs against that database to come from the same release.
+
 ### Dependency failures that don't resolve
 
 **Symptom:** Scripts fail with errors like "Invalid object name", "relation ... does not exist", or "Unknown column" even though the referenced object is in your package. The progress log shows the same scripts failing on every retry pass.
