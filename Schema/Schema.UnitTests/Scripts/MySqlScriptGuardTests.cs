@@ -78,7 +78,8 @@ public class MySqlScriptGuardTests
             {
                 comparisons++;
                 var before = code[Math.Max(0, key.Index - 200)..key.Index];
-                var prefilter = $@"(?<![\w.]){Regex.Escape(key.Groups["col"].Value)}\s*=\s*[^=]+?\s+AND\s*$";
+                // The held-table exclusion (CatalogReads_LeaveOutTheHeldTablesTheDeployCannotActOn) may sit between the two.
+                var prefilter = $@"(?<![\w.]){Regex.Escape(key.Groups["col"].Value)}\s*=\s*[^=]+?\s+AND\s*(?:\(@ss_exempt_held IS NULL OR FIND_IN_SET\(BINARY (?:\w+\.)?TABLE_NAME, @ss_exempt_held\) = 0\)\s+AND\s*)?$";
                 if (!Regex.IsMatch(before, prefilter, RegexOptions.IgnoreCase))
                     offenders.Add($"{name}: {Regex.Replace(code.Substring(key.Index, Math.Min(110, code.Length - key.Index)), @"\s+", " ")}");
             }
@@ -89,6 +90,56 @@ public class MySqlScriptGuardTests
             "A catalog schema is compared only through SchemaSmith_IdentifierKey, which reads every database on the "
             + "server. Put a plain comparison of the same column in front of it (`<column> = v_DbCi AND ...`):\n  "
             + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>
+    /// On MariaDB and MySQL 5.7 a catalog read of the whole target database waits for each table another session's DDL
+    /// holds, or fails on it in strict mode, even one the deploy cannot act on. The deploy names those
+    /// (@ss_exempt_held, SchemaSmith_FirstRelevantSkip), and every read of the target database leaves them out by a
+    /// condition on the table name alone, which the server applies before it opens a table. A new read without it
+    /// waits on an unrelated table again.
+    /// </summary>
+    [Test]
+    public void CatalogReads_LeaveOutTheHeldTablesTheDeployCannotActOn()
+    {
+        const string views = @"INFORMATION_SCHEMA\.(?<view>COLUMNS|STATISTICS|KEY_COLUMN_USAGE|PARTITIONS|TABLE_CONSTRAINTS|CHECK_CONSTRAINTS|REFERENTIAL_CONSTRAINTS|TABLES)\b";
+        var keywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "WHERE", "ON", "JOIN", "LEFT", "INNER", "GROUP", "ORDER", "LIMIT", "UNION", "AND", "USING", "STRAIGHT_JOIN", "CROSS", "RIGHT" };
+        var offenders = new List<string>();
+        var reads = 0;
+        foreach (var (name, sql) in Scripts())
+        {
+            var code = Regex.Replace(sql, @"--[^\r\n]*", string.Empty);
+            foreach (var statement in code.Split(';'))
+            {
+                var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var unaliased = 0;
+                foreach (Match v in Regex.Matches(statement, views + @"(?:\s+(?:AS\s+)?(?<alias>[A-Za-z_]\w*))?", RegexOptions.IgnoreCase))
+                {
+                    var alias = v.Groups["alias"].Success && !keywords.Contains(v.Groups["alias"].Value) ? v.Groups["alias"].Value : null;
+                    if (alias == null) unaliased++;
+                    else aliases[alias] = v.Groups["view"].Value.ToUpperInvariant();
+                }
+                // A read of the target database: its schema column compared with the deploy's own database.
+                foreach (Match s in Regex.Matches(statement,
+                             @"(?<![\w.])(?:(?<alias>\w+)\.)?(?:TABLE_SCHEMA|CONSTRAINT_SCHEMA|REFERENCED_TABLE_SCHEMA)\s*=\s*(?:v_DbCi|p_Schema|p_DatabaseName|DATABASE\(\))",
+                             RegexOptions.IgnoreCase))
+                {
+                    var alias = s.Groups["alias"].Success ? s.Groups["alias"].Value : null;
+                    if (alias != null ? !aliases.TryGetValue(alias, out var view) || view == "CHECK_CONSTRAINTS" : aliases.Count > 0 || unaliased != 1) continue;
+                    reads++;
+                    var exclusion = $@"FIND_IN_SET\(BINARY {(alias == null ? "" : Regex.Escape(alias) + @"\.")}TABLE_NAME, @ss_exempt_held\) = 0";
+                    if (!Regex.IsMatch(statement, exclusion, RegexOptions.IgnoreCase))
+                        offenders.Add($"{name}: {Regex.Replace(s.Value, @"\s+", " ")}");
+                }
+            }
+        }
+
+        Assert.That(reads, Is.GreaterThan(80), "too few catalog reads of the target database found; the scan is broken");
+        Assert.That(offenders, Is.Empty,
+            "A catalog read of the target database does not leave out the held tables the deploy cannot act on, so it waits "
+            + "on them (MariaDB, MySQL 5.7). Add `AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY <alias>.TABLE_NAME, "
+            + "@ss_exempt_held) = 0)` after its schema comparison:\n  " + string.Join("\n  ", offenders));
     }
 
     /// <summary>

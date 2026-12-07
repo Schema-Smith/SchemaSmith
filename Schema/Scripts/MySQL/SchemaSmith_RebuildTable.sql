@@ -258,7 +258,7 @@ BEGIN
        AND t.OldName IS NOT NULL
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.TABLES o
-                    WHERE o.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                    WHERE o.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY o.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(o.TABLE_NAME) = t.OldNameKey
                       AND o.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED'));
 
@@ -280,12 +280,12 @@ BEGIN
        AND c.OldName IS NOT NULL
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.COLUMNS o
-                    WHERE o.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                    WHERE o.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY o.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(o.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                       AND SchemaSmith_NameKeyCI(o.COLUMN_NAME) = c.OldNameKey)
        AND NOT EXISTS (SELECT 1
                          FROM INFORMATION_SCHEMA.COLUMNS n
-                        WHERE n.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(n.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR n.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                        WHERE n.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY n.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(n.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR n.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                           AND SchemaSmith_IdentifierKey(n.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR n.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                           AND SchemaSmith_NameKeyCI(n.COLUMN_NAME) = c.ColumnKey);
 
@@ -345,7 +345,7 @@ BEGIN
 
     SELECT COUNT(*) INTO v_Count
       FROM INFORMATION_SCHEMA.TABLES ist
-     WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+     WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY ist.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) IN (v_ShadowKey, v_OldKey);
 
     IF v_Count > 0 THEN
@@ -415,7 +415,7 @@ BEGIN
     SELECT MAX(ist.AUTO_INCREMENT), MAX(ist.TABLE_COLLATION), MAX(ist.ENGINE), MAX(ist.CREATE_OPTIONS)
       INTO v_CapturedAutoIncrement, v_LiveCollation, v_LiveEngine, v_LiveOptions
       FROM INFORMATION_SCHEMA.TABLES ist
-     WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+     WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY ist.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */;
 
     IF v_StatsExpirySwapped = 1 AND @ss_rebuild_stats_expiry IS NOT NULL THEN
@@ -443,7 +443,7 @@ BEGIN
        AND c.IsAutoIncrement = 1
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.COLUMNS isc
-                    WHERE isc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                    WHERE isc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY isc.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                       AND SchemaSmith_NameKeyCI(isc.COLUMN_NAME) = c.ColumnKey);
 
@@ -504,7 +504,7 @@ BEGIN
        AND (c.GeneratedExpression IS NULL OR TRIM(c.GeneratedExpression) = '')
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.COLUMNS isc
-                    WHERE isc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                    WHERE isc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY isc.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                       AND SchemaSmith_NameKeyCI(isc.COLUMN_NAME) = c.ColumnKey);
 
@@ -753,6 +753,7 @@ BEGIN
     -- in one expression is an illegal-mix error rather than a wrong answer. Every statement below either
     -- reads I_S alone or reads the temp tables alone, so no expression ever spans the two.
     -- MySQL below 8.0.14 gives a foreign key's referenced column in lowercase; its table's own column list keeps the declared spelling.
+    CALL SchemaSmith_ResolveDeferredSkips(p_Schema, CONCAT('the rebuild of ', p_Table));
     INSERT INTO _SchemaSmith_RebuildInboundFks (ChildSchema, ChildTable, AlterTable, ConstraintName, ChildColumns, ReferencedColumns, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule)
     SELECT kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.TABLE_NAME, kcu.CONSTRAINT_NAME,
            GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(kcu.COLUMN_NAME), '`') ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','),
@@ -763,7 +764,7 @@ BEGIN
       FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
       JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc
         ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA AND rc.TABLE_NAME = kcu.TABLE_NAME AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
-     WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+     WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY kcu.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
        AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = v_TableKey
      GROUP BY kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.CONSTRAINT_NAME;
 
@@ -771,13 +772,13 @@ BEGIN
     SELECT kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.CONSTRAINT_NAME,
            COALESCE(CASE WHEN SchemaSmith_ServerVersionPatchNum() BETWEEN 80000 AND 80013 THEN (SELECT c.COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = kcu.REFERENCED_TABLE_SCHEMA AND c.TABLE_NAME = kcu.REFERENCED_TABLE_NAME AND c.COLUMN_NAME = kcu.REFERENCED_COLUMN_NAME LIMIT 1) END, kcu.REFERENCED_COLUMN_NAME)
       FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-     WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+     WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY kcu.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
        AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = v_TableKey;
 
     INSERT INTO _SchemaSmith_RebuildLiveColumns (ColumnKey, COLUMN_TYPE, CHARACTER_SET_NAME, COLLATION_NAME)
     SELECT SchemaSmith_NameKeyCI(isc.COLUMN_NAME), isc.COLUMN_TYPE, isc.CHARACTER_SET_NAME, isc.COLLATION_NAME
       FROM INFORMATION_SCHEMA.COLUMNS isc
-     WHERE isc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+     WHERE isc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY isc.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */;
 
     UPDATE _SchemaSmith_RebuildInboundFkColumns k

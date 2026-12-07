@@ -625,6 +625,17 @@ public partial class DatabaseQuench
         catch (InvalidOperationException) { return null; }
     }
 
+    // Which session holds the lock, so a user whose earlier deploy was stopped mid-wait can end the session it left behind.
+    private string DeployLockHolderSession(IDbCommand command)
+    {
+        try
+        {
+            return DeployLock.HolderSession(command, _product.Platform, DeployLockKey);
+        }
+        catch (DbException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
     // Released before the connection is pooled, so the next unit that borrows it does not inherit it. A connection already gone
     // took the lock with it.
     private void ReleaseDeployLock(IDbCommand command)
@@ -668,6 +679,8 @@ public partial class DatabaseQuench
         {
             using var connection = GetConnection();
             using var mainCommand = CheckServerErrors(Timeouts.NewCommand(connection));
+            // Ended if the deploy is stopped, so its session does not go on holding the deploy lock (Program's cancel handler).
+            using var tracked = LiveDeploySessions.Track(connection);
             var command = _driftHelperDatabase == null ? mainCommand : new HelperQualifyingCommand(mainCommand, _driftHelperDatabase);
             ConnectedAs = SessionLogin.Read(mainCommand, _product.Platform, _server, m => _progressLog.Warn(m));
 
@@ -703,7 +716,7 @@ public partial class DatabaseQuench
                 if (!_whatIfOnly)
                 {
                     if (!DeployLock.TryAcquire(mainCommand, _product.Platform, DeployLockKey))
-                        throw new DeployLockedException(DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(mainCommand)));
+                        throw new DeployLockedException(DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(mainCommand), DeployLockHolderSession(mainCommand)));
                     deployLockHeld = true;
                 }
 
@@ -2382,8 +2395,11 @@ SET NOCOUNT ON
         var tableJson = !string.IsNullOrEmpty(IterationTableSchema)
             ? IterationTableSchema
             : JsonHelper.SerializeAll(_template.Tables);
+        // The scope tells the catalog reads what this deploy declares, so a table another session's DDL holds that the
+        // deploy cannot act on is left out instead of waited for (SchemaSmith_FirstRelevantSkip). Only this caller sets it.
         PrepareParameterizedTableJson(command,
-            $"CALL SchemaSmith_ParseTableJson('{EscapeSqlLiteral(_databaseName)}', @tableJson)",
+            $"SET @ss_skip_scope_product = '{EscapeSqlLiteral(_product.Name)}', @ss_skip_scope_db = '{EscapeSqlLiteral(_databaseName)}'; "
+            + $"CALL SchemaSmith_ParseTableJson('{EscapeSqlLiteral(_databaseName)}', @tableJson)",
             tableJson, "Parse Table Json");
     }
 
@@ -2429,7 +2445,7 @@ SET NOCOUNT ON
         }
     }
 
-    private static void CleanupMySqlTempTables(IDbCommand command)
+    internal static void CleanupMySqlTempTables(IDbCommand command)
     {
         try
         {
@@ -2438,7 +2454,13 @@ SET NOCOUNT ON
                 DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Columns;
                 DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Indexes;
                 DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ForeignKeys;
-                DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CheckConstraints;";
+                DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CheckConstraints;
+                DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DeferredSkips;
+                DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KnownRelevantSkips;
+                SET @ss_skip_scope_product = NULL, @ss_skip_scope_db = NULL, @ss_exempt_held = NULL;";
+            command.ExecuteNonQuery();
+            // The same end the combined SchemaSmith_TableQuench gives its scope, so the two paths cannot drift apart.
+            command.CommandText = "CALL SchemaSmith_ClearSkipScope()";
             command.ExecuteNonQuery();
         }
         catch
@@ -3064,7 +3086,7 @@ SET NOCOUNT ON
                 // The server may still be running the session the client gave up on, and it holds the lock.
                 ? $"This deploy's own earlier session still holds the deploy lock on {_databaseName}: the server is still running the script "
                   + $"'{script.LogPath}', which the client stopped waiting for at the limit (Target:CommandTimeoutSeconds). Wait for that session to end, then re-run with --ResumeQuench."
-                : DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(destCmd)));
+                : DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(destCmd), DeployLockHolderSession(destCmd)));
     }
 
     // On MySQL and MariaDB the deploy lock belongs to the one session the deploy runs on, so a new session has none: the

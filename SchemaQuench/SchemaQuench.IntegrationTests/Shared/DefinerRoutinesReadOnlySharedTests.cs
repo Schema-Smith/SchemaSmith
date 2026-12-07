@@ -27,6 +27,8 @@ public abstract partial class DefinerRoutinesReadOnlySharedTests : ObjectScriptD
         ["GenerateTableJSON"] = "selects a table's check constraints from INFORMATION_SCHEMA with a version-chosen shape; names stay variables",
         ["TableTablespace"] = "selects from INNODB_TABLES / INNODB_TABLESPACES (SYS_ names below 8.0) by version; the name stays a variable",
         ["TableDataDirectory"] = "selects from INNODB_DATAFILES / INNODB_TABLES (SYS_ names below 8.0) by version; the name stays a variable",
+        ["FirstRelevantSkip"] = "copies INNODB_FOREIGN / INNODB_SYS_FOREIGN (by version) into a temporary table; the statement is a constant",
+        ["ResolveDeferredSkips"] = "copies one table's KEY_COLUMN_USAGE rows into a temporary table, opening that table (LIMIT 0) to hold its lock; the names are bound or backtick-wrapped",
     };
 
     // Read with the installer's rights for another database's name, each for a reason: a foreign key's child can live in
@@ -50,6 +52,7 @@ public abstract partial class DefinerRoutinesReadOnlySharedTests : ObjectScriptD
     [GeneratedRegex(@"--[^\n]*")] private static partial Regex LineComment();
     [GeneratedRegex(@"(?m)^\s*--[^\n]*$")] private static partial Regex WholeLineComment();
     [GeneratedRegex(@"\bPREPARE\s+\w+\s+FROM\b", RegexOptions.IgnoreCase)] private static partial Regex Dynamic();
+    [GeneratedRegex(@"\bHANDLER\s+FOR\b[^;]*?\b(SQLEXCEPTION|SQLSTATE\s+'45000')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex HandlerCatchingTheGuard();
     [GeneratedRegex(@"\b(GRANT|REVOKE)\s+\w", RegexOptions.IgnoreCase)] private static partial Regex Grants();
     [GeneratedRegex(@"\b(ALTER\s+TABLE|RENAME\s+TABLE|CREATE\s+(UNIQUE\s+)?(TABLE|INDEX|VIEW|TRIGGER|EVENT|PROCEDURE|FUNCTION)|DROP\s+(TABLE|INDEX|VIEW|TRIGGER|EVENT|PROCEDURE|FUNCTION))\b", RegexOptions.IgnoreCase)] private static partial Regex Ddl();
     [GeneratedRegex(@"\b(?:INSERT\s+(?:IGNORE\s+)?INTO|REPLACE\s+INTO|UPDATE|DELETE\s+(?:\w+\s+)?FROM)\s+`?([A-Za-z_][\w$]*)", RegexOptions.IgnoreCase)] private static partial Regex Dml();
@@ -106,6 +109,11 @@ public abstract partial class DefinerRoutinesReadOnlySharedTests : ObjectScriptD
                                             && !AnswersForAnyDatabase.ContainsKey(r.Name.Replace("SchemaSmith_", ""))
                                             && !r.Body.Contains("SchemaSmith_RequireOwnDatabase", StringComparison.Ordinal))
             .Select(r => r.Name).OrderBy(n => n).ToList();
+        // A handler for SQLEXCEPTION (or the guard's SQLSTATE) declared before the guard call catches its refusal, and the
+        // routine reads anyway: the guard must come first.
+        var swallowed = routines.Where(r => r.Body.Contains("SchemaSmith_RequireOwnDatabase", StringComparison.Ordinal)
+                                            && HandlerCatchingTheGuard().IsMatch(r.Body[..r.Body.IndexOf("SchemaSmith_RequireOwnDatabase", StringComparison.Ordinal)]))
+            .Select(r => r.Name).OrderBy(n => n).ToList();
 
         Assert.Multiple(() =>
         {
@@ -115,6 +123,7 @@ public abstract partial class DefinerRoutinesReadOnlySharedTests : ObjectScriptD
             Assert.That(notInvoker, Is.Empty, "changing routines not kindled as SQL SECURITY INVOKER");
             Assert.That(takesADatabase, Has.Count.GreaterThan(15), "setup: the routines taking a database name were found");
             Assert.That(unguarded, Is.Empty, "routines reading with the installer's rights for any database they are given; call SchemaSmith_RequireOwnDatabase first");
+            Assert.That(swallowed, Is.Empty, "a handler declared before the guard call swallows its refusal; call the guard before it");
         });
     }
 }

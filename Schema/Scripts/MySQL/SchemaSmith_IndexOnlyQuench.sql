@@ -197,7 +197,7 @@ BEGIN
                ),
                CONVERT(MAX(s.INDEX_COMMENT) USING utf8mb4)
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+         WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY s.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
          GROUP BY CAST(s.TABLE_NAME AS BINARY), CAST(s.INDEX_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
     ELSE
         INSERT INTO _SchemaSmith_IdxDetectSnap (TableName, IndexName, NonUnique, IndexType, NormColumns, IndexComment)
@@ -214,7 +214,7 @@ BEGIN
                ),
                CONVERT(MAX(s.INDEX_COMMENT) USING utf8mb4)
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+         WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY s.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
          GROUP BY CAST(s.TABLE_NAME AS BINARY), CAST(s.INDEX_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
     END IF;
 
@@ -420,14 +420,18 @@ BEGIN
                                                        ColumnKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
                                                        PRIMARY KEY (TableKey, ColumnKey)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     IF SchemaSmith_CaseRespellKeepsOldSpelling() = 1 THEN
+        IF EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i JOIN _SchemaSmith_IdxDetectSnap snap ON snap.TableKey = i.TableKey AND snap.IndexKey = i.IndexKey
+                    WHERE i.IsPrimaryKey = 0 AND CAST(snap.IndexName AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(i.IndexName) AS BINARY)) THEN
+            CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'an index respelling');
+        END IF;
         INSERT IGNORE INTO _SchemaSmith_FkKeyedColumns (TableKey, ColumnKey)
         SELECT SchemaSmith_IdentifierKey(TABLE_NAME), SchemaSmith_NameKeyCI(COLUMN_NAME)
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
-         WHERE TABLE_SCHEMA = v_DbCi AND REFERENCED_TABLE_NAME IS NOT NULL;
+         WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND REFERENCED_TABLE_NAME IS NOT NULL;
         INSERT IGNORE INTO _SchemaSmith_FkKeyedColumns (TableKey, ColumnKey)
         SELECT SchemaSmith_IdentifierKey(REFERENCED_TABLE_NAME), SchemaSmith_NameKeyCI(REFERENCED_COLUMN_NAME)
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
-         WHERE REFERENCED_TABLE_SCHEMA = v_DbCi;
+         WHERE REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  WARNING: index ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName,
                       ' keeps its spelling, not ', SchemaSmith_StripBacktickWrapping(i.IndexName),
@@ -591,7 +595,7 @@ BEGIN
         INSERT INTO _SchemaSmith_WouldDropIdxCat (TableName, IndexName)
         SELECT CONVERT(s.TABLE_NAME USING utf8mb4), CONVERT(s.INDEX_NAME USING utf8mb4)
         FROM INFORMATION_SCHEMA.STATISTICS s
-        WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+        WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY s.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND s.SEQ_IN_INDEX = 1;
 
         -- Defined-index snapshot (table.index pairs from the current definition). Mirrors STEP 3's _SchemaSmith_DefinedIndexes.
@@ -703,7 +707,7 @@ BEGIN
         INSERT INTO _SchemaSmith_IdxOnlyIdx (TableName, IndexName, NonUnique)
         SELECT CONVERT(s.TABLE_NAME USING utf8mb4), CONVERT(s.INDEX_NAME USING utf8mb4), s.NON_UNIQUE
         FROM INFORMATION_SCHEMA.STATISTICS s
-        WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+        WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY s.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND s.SEQ_IN_INDEX = 1;
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_IndexesToDrop;

@@ -32,7 +32,7 @@ BEGIN
                                CASE WHEN CAST(s.COLLATION AS BINARY) = CAST('D' AS BINARY) THEN ' DESC' ELSE '' END)
                         ORDER BY s.SEQ_IN_INDEX SEPARATOR ',')
       FROM INFORMATION_SCHEMA.STATISTICS s
-     WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+     WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY s.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND s.INDEX_NAME = 'PRIMARY'
      GROUP BY CAST(s.TABLE_NAME AS BINARY), s.TABLE_NAME;
 
@@ -90,7 +90,7 @@ BEGIN
         INSERT INTO _SchemaSmith_LeadingIndexColumns (TableKey, ColumnKey)
         SELECT SchemaSmith_IdentifierKey(s.TABLE_NAME), SchemaSmith_NameKeyCI(s.COLUMN_NAME)
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+         WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY s.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND s.INDEX_NAME <> 'PRIMARY' AND s.SEQ_IN_INDEX = 1 AND s.COLUMN_NAME IS NOT NULL;
         UPDATE _SchemaSmith_PrimaryKeyStmts p
           JOIN _SchemaSmith_LeadingIndexColumns l ON l.TableKey = p.TableKey AND l.ColumnKey = SchemaSmith_NameKeyCI(p.AutoIncrementColumn)
@@ -116,24 +116,33 @@ BEGIN
         KEY ix_idxcols (TableKey)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     IF EXISTS (SELECT 1 FROM _SchemaSmith_PrimaryKeyStmts WHERE HasKey = 1) THEN
+        -- MySQL refuses the replacement over a key it was not shown (1553, even with foreign_key_checks off; measured on
+        -- 5.7), and the handler below then keeps the key, as it does for one this read finds; so MySQL does not wait for a
+        -- held table's keys. MariaDB 10.6 and later make it (measured), and 10.2 does with checks off, so there they are
+        -- read first; with checks off on MySQL too, as every guard does.
+        IF VERSION() LIKE '%MariaDB%' OR @@SESSION.foreign_key_checks = 0 THEN
+            CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'a primary key change');
+        ELSEIF p_WhatIf = 1 THEN
+            CALL SchemaSmith_NoteDeferredSkips('a primary key change');
+        END IF;
         INSERT INTO _SchemaSmith_PkForeignKeyColumns (TableKey, Cols)
         SELECT SchemaSmith_IdentifierKey(k.REFERENCED_TABLE_NAME),
                LOWER(GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(k.REFERENCED_COLUMN_NAME), '`') ORDER BY k.POSITION_IN_UNIQUE_CONSTRAINT SEPARATOR ','))
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
-         WHERE k.REFERENCED_TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(k.REFERENCED_TABLE_SCHEMA) = v_DbKey
+         WHERE k.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY k.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(k.REFERENCED_TABLE_SCHEMA) = v_DbKey
          GROUP BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.REFERENCED_TABLE_NAME;
         INSERT INTO _SchemaSmith_PkForeignKeyColumns (TableKey, Cols)
         SELECT SchemaSmith_IdentifierKey(k.TABLE_NAME),
                LOWER(GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(k.COLUMN_NAME), '`') ORDER BY k.ORDINAL_POSITION SEPARATOR ','))
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
-         WHERE k.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(k.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR k.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+         WHERE k.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY k.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(k.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR k.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND k.REFERENCED_TABLE_NAME IS NOT NULL
          GROUP BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME;
         INSERT INTO _SchemaSmith_PkOtherIndexColumns (TableKey, Cols)
         SELECT SchemaSmith_IdentifierKey(s.TABLE_NAME),
                LOWER(GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(s.COLUMN_NAME), '`') ORDER BY s.SEQ_IN_INDEX SEPARATOR ','))
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+         WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY s.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND s.INDEX_NAME <> 'PRIMARY'
          GROUP BY CAST(s.TABLE_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
         UPDATE _SchemaSmith_PrimaryKeyStmts p

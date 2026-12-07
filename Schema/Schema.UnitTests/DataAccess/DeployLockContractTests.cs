@@ -69,6 +69,34 @@ public class DeployLockContractTests
         Assert.That(command.CommandText, Is.EqualTo(expected));
     }
 
+    [TestCase(Platform.SqlServer, "KILL 57;")]
+    [TestCase(Platform.PostgreSQL, "SELECT pg_terminate_backend(57);")]
+    [TestCase(Platform.MySQL, "KILL 57;")]
+    public void TheHolder_IsNamedWithTheStatementThatEndsIt(Platform platform, string endIt)
+    {
+        var text = DeployLock.HolderDescription(platform, 57, "deployer", "10.0.0.5", 125);
+
+        Assert.That(text, Is.EqualTo("The lock is held by session 57, deployer from 10.0.0.5, in its current state for 125 s. If no deploy of this product is "
+                                     + "running, that session is left over from one that was stopped while it waited, and ending it releases the lock: " + endIt));
+    }
+
+    [Test]
+    public void AHolderTheAccountCannotSee_IsNamedByItsIdAlone()
+    {
+        Assert.That(DeployLock.HolderDescription(Platform.MySQL, 57, null, null, null),
+            Does.StartWith("The lock is held by session 57. If no deploy").And.EndWith("KILL 57;"));
+    }
+
+    [Test]
+    public void TheRefusal_CarriesTheHoldersSession_OnlyWhenKnown()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(DeployLock.RefusalMessage("Db", "Orders", "Main", null, null, "The lock is held by session 57."), Does.EndWith("run one at a time. The lock is held by session 57."));
+            Assert.That(DeployLock.RefusalMessage("Db", "Orders", "Main", null, null), Does.EndWith("run one at a time."));
+        });
+    }
+
     [TestCase(Platform.SqlServer, -1)]
     [TestCase(Platform.PostgreSQL, false)]
     [TestCase(Platform.MySQL, 0L)]

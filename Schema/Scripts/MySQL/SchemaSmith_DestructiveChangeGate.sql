@@ -107,7 +107,7 @@ gate: BEGIN
                IF(@@SESSION.sql_mode LIKE '%STRICT_ALL_TABLES%'
                   OR (@@SESSION.sql_mode LIKE '%STRICT_TRANS_TABLES%' AND it.ENGINE = 'InnoDB'), 1, 0) AS Strict
           FROM INFORMATION_SCHEMA.TABLES it
-         WHERE it.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
+         WHERE it.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY it.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
     INSERT INTO _SchemaSmith_Destructive (Kind, TableName, ObjectName, TableKey, Detail)
     SELECT IF(ch.Replaced = 1, 'column replaced', 'type change'), ch.TableName, ch.ObjectName, ch.TableKey,
            LEFT(IF(ch.Replaced = 1,
@@ -155,7 +155,7 @@ gate: BEGIN
         SELECT CONVERT(IF(@@lower_case_table_names = 0, it.TABLE_NAME, LOWER(it.TABLE_NAME)) USING utf8mb4) COLLATE utf8mb4_bin AS TableKey,
                CASE WHEN it.ENGINE IN ('InnoDB', 'MyISAM', 'Aria') THEN it.TABLE_ROWS END AS EstimatedRows
           FROM INFORMATION_SCHEMA.TABLES it
-         WHERE it.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
+         WHERE it.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY it.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
     UPDATE _SchemaSmith_Destructive d JOIN _SchemaSmith_GateRows r ON r.TableKey = d.TableKey SET d.EstimatedRows = r.EstimatedRows;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateRows;
 

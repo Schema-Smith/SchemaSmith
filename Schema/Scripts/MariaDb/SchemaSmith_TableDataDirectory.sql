@@ -45,7 +45,7 @@ BEGIN
 
     SELECT t.CREATE_OPTIONS INTO v_options
     FROM INFORMATION_SCHEMA.TABLES t
-    WHERE t.TABLE_SCHEMA = p_Schema AND t.TABLE_NAME = p_Table
+    WHERE t.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY t.TABLE_NAME, @ss_exempt_held) = 0) AND t.TABLE_NAME = p_Table
     LIMIT 1;
 
     IF v_options IS NULL OR v_options = '' THEN

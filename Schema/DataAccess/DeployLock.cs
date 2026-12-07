@@ -70,10 +70,61 @@ public static class DeployLock
 
     // The product's Before scripts run per server ahead of every database, by design on every deploy, so by the time a database's
     // lock is refused they may have run; the message says what this deploy did not change, and no more.
-    public static string RefusalMessage(string database, string product, string template, string schema, string holder) =>
+    public static string RefusalMessage(string database, string product, string template, string schema, string holder, string holderSession = null) =>
         $"Another deploy of product '{product}' (template '{template}'{(string.IsNullOrEmpty(schema) ? "" : $", schema '{schema}'")}) is running " +
         $"against {database}{(holder == null ? "" : $": {holder}")}. This deploy changed nothing in {database}. Two deploys of one product " +
-        "to one database at once can run its migration scripts twice and let an older release undo a newer one, so run one at a time.";
+        "to one database at once can run its migration scripts twice and let an older release undo a newer one, so run one at a time." +
+        (holderSession == null ? "" : " " + holderSession);
+
+    /// <summary>
+    /// The session that holds the lock, and the statement that ends it, for the refusal: a deploy stopped while its statement
+    /// waited on a lock (the process killed, the client gone) leaves its server session holding the lock until that wait ends,
+    /// so a deploy run straight after is refused by a deploy that no longer exists. Null when the engine will not say
+    /// (the account cannot see other sessions, or the lock was released in between).
+    /// </summary>
+    public static string HolderSession(IDbCommand command, Platform platform, string key)
+    {
+        command.Parameters.Clear();
+        var basePlatform = platform.GetBasePlatform();
+        command.CommandText = basePlatform switch
+        {
+            // A session holds an application lock as a lock of its own; reading it needs VIEW SERVER STATE.
+            Platform.SqlServer => "SELECT TOP 1 l.request_session_id, s.login_name, s.host_name, DATEDIFF(SECOND, s.last_request_start_time, SYSDATETIME()) "
+                                  + "FROM sys.dm_tran_locks l JOIN sys.dm_exec_sessions s ON s.session_id = l.request_session_id "
+                                  + "WHERE l.resource_type = 'APPLICATION' AND l.resource_database_id = DB_ID() AND l.request_status = 'GRANT' "
+                                  + $"AND l.resource_description LIKE '%[[]{LockName(key)[..32]}]%' AND l.request_session_id <> @@SPID",
+            // One bigint key is stored as classid (high half) and objid (low half).
+            Platform.PostgreSQL => "SELECT a.pid, a.usename, COALESCE(host(a.client_addr), 'local'), CAST(EXTRACT(EPOCH FROM now() - COALESCE(a.state_change, a.backend_start)) AS bigint) "
+                                   + "FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
+                                   + "WHERE l.locktype = 'advisory' AND l.granted AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+                                   + "AND l.objsubid = 1 AND ((l.classid::bigint << 32) | l.objid::bigint) = "
+                                   + $"hashtext(current_database() || ':{LockName(key)}')::bigint AND a.pid <> pg_backend_pid() LIMIT 1",
+            // PROCESSLIST shows another account's session only with PROCESS; the id alone is always known.
+            _ => "SELECT h.id, p.USER, p.HOST, p.TIME FROM (SELECT IS_USED_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', "
+                 + $"'{LockName(key)}'), 256), 32))) AS id) h LEFT JOIN information_schema.PROCESSLIST p ON p.ID = h.id WHERE h.id IS NOT NULL"
+        };
+        using var reader = command.ExecuteReader();
+        if (!reader.Read() || reader.IsDBNull(0)) return null;
+        var id = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+        var account = reader.IsDBNull(1) ? null : reader.GetString(1);
+        var host = reader.IsDBNull(2) ? null : reader.GetString(2);
+        long? seconds = reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture);
+        return HolderDescription(basePlatform, id, account, host, seconds);
+    }
+
+    internal static string HolderDescription(Platform basePlatform, long id, string account, string host, long? seconds)
+    {
+        var who = account == null ? "" : $", {account}{(string.IsNullOrEmpty(host) ? "" : $" from {host}")}";
+        var since = seconds == null ? "" : $", in its current state for {seconds} s";
+        var kill = basePlatform switch
+        {
+            Platform.SqlServer => $"KILL {id};",
+            Platform.PostgreSQL => $"SELECT pg_terminate_backend({id});",
+            _ => $"KILL {id};"
+        };
+        return $"The lock is held by session {id}{who}{since}. If no deploy of this product is running, that session is left over from one "
+               + $"that was stopped while it waited, and ending it releases the lock: {kill}";
+    }
 
     /// <summary>The lock's name for a key, before an engine folds in the database. Part of the shared contract.</summary>
     // sp_getapplock takes a resource of up to 255 characters; a hash keeps any key inside it.

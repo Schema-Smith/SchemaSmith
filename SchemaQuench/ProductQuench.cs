@@ -148,7 +148,13 @@ public class ProductQuench
     /// True when the run finished but left something the package asked for unapplied: a feature downgraded on a target
     /// that lacks it, including a data delivery the target cannot take. Exit code 1.
     /// </summary>
-    public bool Incomplete => !Failed && _changeAudit.Snapshot().Any(r => r.Action == "downgraded");
+    public bool Incomplete => !Failed && _changeAudit.Snapshot().Any(r => r.Action is "downgraded" or "notChecked");
+
+    /// <summary>
+    /// True when a preview could not check something the deploy would (a foreign key of a table another session's DDL
+    /// held, read only by waiting without PROCESS). Never a clean result, whatever ExitZeroOnDowngrade says.
+    /// </summary>
+    public bool NotChecked => !Failed && _changeAudit.Snapshot().Any(r => r.Action == "notChecked");
 
     public ProductQuench()
     {
@@ -930,7 +936,7 @@ public class ProductQuench
     }
 
     /// <summary>2 a target failed; under --Drift 5 when a target drifted; 1 finished with something left unapplied; 0.</summary>
-    public int ExitCode => _drift ? DriftVerdict.ExitCode(Failed, DriftReport?.Drifted == true, Incomplete) : RunExitCode(Failed, Incomplete, _exitZeroOnDowngrade);
+    public int ExitCode => _drift ? DriftVerdict.ExitCode(Failed, DriftReport?.Drifted == true, Incomplete) : RunExitCode(Failed, Incomplete, _exitZeroOnDowngrade && !NotChecked);
 
     // 1 for a run that finished with a downgrade, unless the pipeline expects downgrades (ExitZeroOnDowngrade, #616): the
     // summary still says Incomplete and lists each one. ExitNonZeroOnWarning is applied after this, so it still wins.

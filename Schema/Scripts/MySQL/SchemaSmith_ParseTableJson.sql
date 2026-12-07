@@ -491,7 +491,7 @@ BEGIN
                                       (SELECT co.CHARACTER_SET_NAME FROM information_schema.COLLATIONS co WHERE co.COLLATION_NAME = TRIM(t.Collation) LIMIT 1),
                                       (SELECT co.CHARACTER_SET_NAME FROM information_schema.TABLES it
                                          JOIN information_schema.COLLATIONS co ON co.COLLATION_NAME = it.TABLE_COLLATION
-                                        WHERE it.TABLE_SCHEMA = p_DatabaseName AND it.TABLE_NAME = SchemaSmith_StripBacktickWrapping(c.TableName) LIMIT 1),
+                                        WHERE it.TABLE_SCHEMA = p_DatabaseName AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY it.TABLE_NAME, @ss_exempt_held) = 0) AND it.TABLE_NAME = SchemaSmith_StripBacktickWrapping(c.TableName) LIMIT 1),
                                       (SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = p_DatabaseName LIMIT 1)),
                              '_bin'),
         c.DataType = TRIM(LEFT(TRIM(c.DataType), CHAR_LENGTH(TRIM(c.DataType)) - CHAR_LENGTH('BINARY')))
@@ -514,7 +514,7 @@ BEGIN
                                       (SELECT co.CHARACTER_SET_NAME FROM information_schema.COLLATIONS co WHERE co.COLLATION_NAME = TRIM(t.Collation) LIMIT 1),
                                       (SELECT co.CHARACTER_SET_NAME FROM information_schema.TABLES it
                                          JOIN information_schema.COLLATIONS co ON co.COLLATION_NAME = it.TABLE_COLLATION
-                                        WHERE it.TABLE_SCHEMA = p_DatabaseName AND it.TABLE_NAME = SchemaSmith_StripBacktickWrapping(c.TableName) LIMIT 1),
+                                        WHERE it.TABLE_SCHEMA = p_DatabaseName AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY it.TABLE_NAME, @ss_exempt_held) = 0) AND it.TABLE_NAME = SchemaSmith_StripBacktickWrapping(c.TableName) LIMIT 1),
                                       (SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = p_DatabaseName LIMIT 1)),
                              '_', TRIM(c.Collation))
     WHERE EXISTS (SELECT 1 FROM information_schema.COLLATIONS co WHERE co.COLLATION_NAME = TRIM(c.Collation) AND co.CHARACTER_SET_NAME IS NULL);
@@ -786,7 +786,7 @@ BEGIN
         UPDATE _SchemaSmith_SystemPeriods sp
            SET sp.LiveEndColumn = (SELECT CONCAT('`', SchemaSmith_EscapeBackticks(c.COLUMN_NAME), '`')
                                      FROM INFORMATION_SCHEMA.COLUMNS c
-                                    WHERE c.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName) /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, p_DatabaseName, LOWER(p_DatabaseName)) USING utf8mb3)) */
+                                    WHERE c.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY c.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName) /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, p_DatabaseName, LOWER(p_DatabaseName)) USING utf8mb3)) */
                                       AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(sp.TableName))
                                       AND c.GENERATION_EXPRESSION = 'ROW END' LIMIT 1);
         -- A table this deploy creates gets its declared ROW END column, and MariaDB adds that to its unique keys, so its

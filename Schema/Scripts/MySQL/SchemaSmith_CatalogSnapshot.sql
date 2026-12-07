@@ -36,6 +36,230 @@ BEGIN
     SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = 1684, MESSAGE_TEXT = @ss_msg;
 END //
 
+-- Which table a whole-database read's skip is raised for, from the names it skipped in _SchemaSmith_SkipCandidates; NULL
+-- when none needs to be waited for. A skipped table the deploy cannot act on is left out instead: one it neither declares
+-- (by name or OldName) nor owns for its product, that has no foreign key into or out of a declared table (existing, in
+-- InnoDB's dictionary, which is read without opening the held table; declared, in the package; or set aside), and that
+-- no declared key references. Only the deploy says what it declares (@ss_skip_scope_product and @ss_skip_scope_db, set
+-- with its parse); for any other caller, a database other than the one it parsed for, or a dictionary in mid-change,
+-- every skip is waited for as before. Names are compared without regard to case, and a name the dictionary would spell
+-- differently (anything but letters, digits, _ and $) is never left out, so a doubtful match waits.
+-- Reading the dictionary needs PROCESS. Without it, whether a held table has a key into a declared one is not known, so
+-- such a table is deferred: left out of the read and recorded in _SchemaSmith_DeferredSkips, for each step that acts on
+-- what a key into a table depends on to settle before it acts (SchemaSmith_ResolveDeferredSkips).
+DROP PROCEDURE IF EXISTS SchemaSmith_FirstRelevantSkip//
+
+CREATE PROCEDURE SchemaSmith_FirstRelevantSkip(IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+                                               OUT p_Skipped VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin)
+SQL SECURITY DEFINER
+proc_body: BEGIN
+    DECLARE v_DictRead TINYINT DEFAULT 1;
+    DECLARE v_Parsed TINYINT DEFAULT 1;
+    DECLARE v_KeysParsed TINYINT DEFAULT 1;
+    DECLARE v_Db VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT LOWER(p_DatabaseName);
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
+
+    SELECT MIN(TABLE_NAME) INTO p_Skipped FROM _SchemaSmith_SkipCandidates;
+    IF p_Skipped IS NULL OR @ss_skip_scope_product IS NULL OR @ss_skip_scope_db IS NULL
+       OR (LOWER(CONVERT(@ss_skip_scope_db USING utf8mb4)) COLLATE utf8mb4_bin) <> v_Db OR v_Db NOT REGEXP '^[a-z0-9_$]+$' THEN
+        LEAVE proc_body;
+    END IF;
+    BEGIN
+        DECLARE CONTINUE HANDLER FOR 1146 SET v_Parsed = 0;
+        SELECT COUNT(*) INTO @ss_skip_parsed FROM _SchemaSmith_Tables;
+    END;
+    -- The parse's own first read (which declared tables are new) comes before the keys are parsed; every later read
+    -- is taken after, and asks again.
+    BEGIN
+        DECLARE CONTINUE HANDLER FOR 1146 SET v_KeysParsed = 0;
+        SELECT COUNT(*) INTO @ss_skip_parsed FROM _SchemaSmith_ForeignKeys;
+    END;
+    IF v_Parsed = 0 THEN
+        LEAVE proc_body;
+    END IF;
+
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipFkDict;
+    CREATE TEMPORARY TABLE _SchemaSmith_SkipFkDict (RowId INT AUTO_INCREMENT PRIMARY KEY, ForName VARCHAR(400) NOT NULL, RefName VARCHAR(400) NOT NULL)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+    BEGIN
+        -- After the guard above: a handler in scope there would swallow its refusal.
+        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_DictRead = 0;
+        SET @ss_fkdict_sql = CONCAT('INSERT INTO _SchemaSmith_SkipFkDict (ForName, RefName) SELECT LOWER(CONVERT(FOR_NAME USING utf8mb4)), LOWER(CONVERT(REF_NAME USING utf8mb4)) FROM INFORMATION_SCHEMA.',
+                                    IF(VERSION() NOT LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 800, 'INNODB_FOREIGN', 'INNODB_SYS_FOREIGN'));
+        PREPARE ss_fkdict FROM @ss_fkdict_sql;
+        EXECUTE ss_fkdict;
+        DEALLOCATE PREPARE ss_fkdict;
+    END;
+    IF v_DictRead = 1
+       AND EXISTS (SELECT 1 FROM _SchemaSmith_SkipFkDict
+                    WHERE (SUBSTRING_INDEX(ForName, '/', 1) = v_Db OR SUBSTRING_INDEX(RefName, '/', 1) = v_Db)
+                      AND (ForName LIKE '%#%' OR RefName LIKE '%#%' OR ForName LIKE '%@%' OR RefName LIKE '%@%')) THEN
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipFkDict;
+        LEAVE proc_body;
+    END IF;
+    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_DeferredSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_KnownRelevantSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+    -- One reference to each temporary table per statement, so each arm is its own statement.
+    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1 WHERE c.TABLE_NAME NOT REGEXP '^[A-Za-z0-9_$]+$';
+    -- Found earlier in this session to have a key into a declared table.
+    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_KnownRelevantSkips k WHERE k.TABLE_NAME = c.TABLE_NAME);
+    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_Tables t WHERE (LOWER(SchemaSmith_StripBacktickWrapping(t.TableName)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME));
+    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_Tables t WHERE (LOWER(SchemaSmith_StripBacktickWrapping(t.OldName)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME));
+    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+     WHERE EXISTS (SELECT 1 FROM SchemaSmith_ProductOwnership po
+                    WHERE CONVERT(po.ProductName USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(@ss_skip_scope_product USING utf8mb4) COLLATE utf8mb4_bin AND po.ObjectType = 'TABLE'
+                      AND (LOWER(CONVERT(po.ObjectSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(po.ObjectName USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME));
+    -- An existing key from the held table into a declared one, and from a declared table into the held one.
+    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_SkipFkDict d JOIN _SchemaSmith_Tables t
+                     ON d.RefName = CONCAT(v_Db, '/', (LOWER(SchemaSmith_StripBacktickWrapping(t.TableName)) COLLATE utf8mb4_bin))
+                    WHERE d.ForName = CONCAT(v_Db, '/', LOWER(c.TABLE_NAME)));
+    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_SkipFkDict d JOIN _SchemaSmith_Tables t
+                     ON d.ForName = CONCAT(v_Db, '/', (LOWER(SchemaSmith_StripBacktickWrapping(t.TableName)) COLLATE utf8mb4_bin))
+                    WHERE d.RefName = CONCAT(v_Db, '/', LOWER(c.TABLE_NAME)));
+    IF v_KeysParsed = 1 THEN
+    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
+                    WHERE (LOWER(SchemaSmith_StripBacktickWrapping(f.RelatedTable)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME)
+                      AND (COALESCE(f.RelatedTableSchema, '') = '' OR (LOWER(SchemaSmith_StripBacktickWrapping(f.RelatedTableSchema)) COLLATE utf8mb4_bin) = v_Db));
+    END IF;
+    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+     WHERE EXISTS (SELECT 1 FROM SchemaSmith_RebuildSetAsideForeignKeys s
+                    WHERE ((LOWER(CONVERT(s.ChildSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(s.ChildTable USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME))
+                       OR ((LOWER(CONVERT(s.ParentSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(s.ParentTable USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME)));
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipFkDict;
+    IF v_DictRead = 0 THEN
+        INSERT IGNORE INTO _SchemaSmith_DeferredSkips (TABLE_NAME) SELECT TABLE_NAME FROM _SchemaSmith_SkipCandidates WHERE Relevant = 0;
+    END IF;
+
+    -- Every later catalog read of the database names these to leave them out, a condition on the name alone, which the
+    -- server applies before it opens a table: without it, a read of the whole database waited for each of them (measured
+    -- on MySQL 5.7 and MariaDB 10.2, 10.6 and 11.4). A name here is letters, digits, _ and $ only, so the list needs no quoting.
+    -- Only once the declared keys are parsed: before that, a table the package's own key references reads as unrelated.
+    IF v_KeysParsed = 1 THEN
+        SET SESSION group_concat_max_len = GREATEST(@@SESSION.group_concat_max_len, 1000000);
+        SELECT GROUP_CONCAT(TABLE_NAME ORDER BY TABLE_NAME) INTO @ss_exempt_new FROM _SchemaSmith_SkipCandidates
+         WHERE Relevant = 0 AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0);
+        IF @ss_exempt_new IS NOT NULL THEN
+            SET @ss_exempt_held = CONCAT_WS(',', @ss_exempt_held, @ss_exempt_new);
+        END IF;
+    END IF;
+
+    SELECT MIN(TABLE_NAME) INTO p_Skipped FROM _SchemaSmith_SkipCandidates WHERE Relevant = 1;
+END //
+
+-- Called by a step just before it acts on something a foreign key into a declared table depends on (a column dropped or
+-- changed, a table dropped or rebuilt, a key or index replaced), and only then. Each table SchemaSmith_FirstRelevantSkip
+-- deferred is read in one statement that opens it, so the read waits for another session's DDL on it as any statement
+-- does (lock_wait_timeout) and then sees it whole. A table with a key into a declared table is waited for from then on
+-- (_SchemaSmith_KnownRelevantSkips) and the skip is raised for it, so the step runs again on a full read; one without is
+-- settled. A table still held past the lock wait refuses the step by name: what it would act on is not checked, in a
+-- preview as in a deploy.
+DROP PROCEDURE IF EXISTS SchemaSmith_ResolveDeferredSkips//
+
+CREATE PROCEDURE SchemaSmith_ResolveDeferredSkips(IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+                                                  IN p_Action VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+SQL SECURITY DEFINER
+proc_body: BEGIN
+    DECLARE v_Name VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    DECLARE v_Outcome TINYINT;
+    DECLARE v_Db VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT LOWER(p_DatabaseName);
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
+
+    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_DeferredSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_KnownRelevantSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    SELECT MIN(TABLE_NAME) INTO v_Name FROM _SchemaSmith_DeferredSkips;
+    WHILE v_Name IS NOT NULL DO
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        VALUES (CONNECTION_ID(), CONCAT('  Reading the foreign keys of ', v_Name, ' before ', p_Action,
+                                        ': another session''s DDL had it, and without PROCESS its keys are read only by waiting for it. ',
+                                        'Granting the account that installed the helpers PROCESS lets the deploy decide without waiting.'));
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DeferredKeys;
+        CREATE TEMPORARY TABLE _SchemaSmith_DeferredKeys (RowId INT AUTO_INCREMENT PRIMARY KEY, RefTable VARCHAR(128) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+        SET v_Outcome = 1;
+        BEGIN
+            -- 1205: still held past the lock wait. 1146: gone, so it has no keys.
+            DECLARE EXIT HANDLER FOR 1205 SET v_Outcome = 2;
+            DECLARE EXIT HANDLER FOR 1146 SET v_Outcome = 0;
+            -- The derived table opens the held table, so the statement holds its metadata lock while the catalog is read.
+            SET @ss_defer_sql = CONCAT('INSERT INTO _SchemaSmith_DeferredKeys (RefTable) SELECT CONVERT(k.REFERENCED_TABLE_NAME USING utf8mb4) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k',
+                                       ' LEFT JOIN (SELECT 1 AS opened FROM ', SchemaSmith_SafeBacktickWrap(p_DatabaseName), '.', SchemaSmith_SafeBacktickWrap(v_Name),
+                                       ' LIMIT 0) h ON 1 = 1 WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_SCHEMA = ?');
+            SET @ss_defer_db = p_DatabaseName, @ss_defer_table = v_Name;
+            PREPARE ss_defer FROM @ss_defer_sql;
+            EXECUTE ss_defer USING @ss_defer_db, @ss_defer_table, @ss_defer_db;
+            DEALLOCATE PREPARE ss_defer;
+        END;
+        IF v_Outcome = 2 THEN
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            VALUES (CONNECTION_ID(), CONCAT('  Could not check ', p_Action, ': ', v_Name, ' was still held by another session''s DDL past the lock wait, so its foreign keys ',
+                                            'could not be read. Granting this account PROCESS lets the deploy read them without waiting.'));
+            SET @ss_msg = LEFT(CONCAT('Could not check ', p_Action, ': ', v_Name, ' is held by another session; PROCESS reads its keys without waiting'), 128);
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+        END IF;
+        DELETE FROM _SchemaSmith_DeferredSkips WHERE TABLE_NAME = v_Name;
+        IF v_Outcome = 1 AND EXISTS (SELECT 1 FROM _SchemaSmith_DeferredKeys k JOIN _SchemaSmith_Tables t
+                                       ON (LOWER(SchemaSmith_StripBacktickWrapping(t.TableName)) COLLATE utf8mb4_bin) = LOWER(k.RefTable)) THEN
+            INSERT IGNORE INTO _SchemaSmith_KnownRelevantSkips (TABLE_NAME) VALUES (v_Name);
+            -- Read from here on: its keys matter.
+            SET @ss_exempt_held = NULLIF(TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @ss_exempt_held, ','), CONCAT(',', v_Name, ','), ',')), '');
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DeferredKeys;
+            CALL SchemaSmith_RaiseSkippedTable(p_DatabaseName, v_Name);
+        END IF;
+        SELECT MIN(TABLE_NAME) INTO v_Name FROM _SchemaSmith_DeferredSkips;
+    END WHILE;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DeferredKeys;
+END //
+
+-- Ends what a caller declared for SchemaSmith_FirstRelevantSkip, and what it found: from here every held table is waited for.
+DROP PROCEDURE IF EXISTS SchemaSmith_ClearSkipScope//
+
+CREATE PROCEDURE SchemaSmith_ClearSkipScope()
+SQL SECURITY INVOKER
+BEGIN
+    SET @ss_skip_scope_product = NULL, @ss_skip_scope_db = NULL, @ss_exempt_held = NULL;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DeferredSkips;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KnownRelevantSkips;
+END //
+
+-- A preview of a step that a deploy runs without first reading a held table's keys (the engine refuses the statement
+-- over one, and the deploy reads them then) says what it did not check, rather than waiting where the deploy would not.
+DROP PROCEDURE IF EXISTS SchemaSmith_NoteDeferredSkips//
+
+CREATE PROCEDURE SchemaSmith_NoteDeferredSkips(IN p_Action VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+SQL SECURITY INVOKER
+BEGIN
+    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_DeferredSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+    SELECT CONNECTION_ID(), CONCAT('  Not checked in this preview: whether ', TABLE_NAME, ', held by another session''s DDL, has a foreign key that ',
+                                   p_Action, ' depends on. The deploy reads it if the engine refuses the change; granting PROCESS lets a preview read it too.')
+      FROM _SchemaSmith_DeferredSkips ORDER BY TABLE_NAME;
+    -- Counted, so the preview is never read as clean (exit code 1, and a notChecked row in the summary).
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'foreign keys', TABLE_NAME, 'notChecked', p_Action FROM _SchemaSmith_DeferredSkips ORDER BY TABLE_NAME;
+END //
+
+-- Fills _SchemaSmith_SkipCandidates for SchemaSmith_FirstRelevantSkip.
+DROP PROCEDURE IF EXISTS SchemaSmith_NewSkipCandidates//
+
+CREATE PROCEDURE SchemaSmith_NewSkipCandidates()
+SQL SECURITY DEFINER
+BEGIN
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipCandidates;
+    CREATE TEMPORARY TABLE _SchemaSmith_SkipCandidates (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, Relevant TINYINT NOT NULL DEFAULT 0)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+END //
+
 -- What the server does with a held table depends on the columns a TABLES read asks for, measured on MariaDB and MySQL 5.7:
 -- names alone it lists without opening anything; a column it reads from the table's definition (TABLE_TYPE, ENGINE,
 -- TABLE_COLLATION, TABLE_COMMENT) drops the held table's row without a word; a column that needs the table open
@@ -43,7 +267,8 @@ END //
 -- found by reading the names and the types separately: a name with no type was skipped.
 
 -- Lists the target schema's tables by name and by type, into _SchemaSmith_SkipNames, and raises for one the type read
--- skipped. Leaves the list for the caller: TABLE_TYPE is NULL only for a table that was raised for.
+-- skipped. Leaves the list for the caller: TABLE_TYPE is NULL only for a table that was raised for, or one the deploy
+-- cannot act on (SchemaSmith_FirstRelevantSkip), which is left out of it.
 DROP PROCEDURE IF EXISTS SchemaSmith_ListTablesOrRaise//
 
 CREATE PROCEDURE SchemaSmith_ListTablesOrRaise(IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
@@ -64,7 +289,7 @@ BEGIN
     INSERT IGNORE INTO _SchemaSmith_SkipNames (TableKey, TABLE_NAME)
     SELECT SchemaSmith_IdentifierKey(TABLE_NAME), TABLE_NAME
       FROM INFORMATION_SCHEMA.TABLES
-     WHERE TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
+     WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipTypes;
     CREATE TEMPORARY TABLE _SchemaSmith_SkipTypes (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, TABLE_TYPE VARCHAR(64) DEFAULT NULL)
@@ -72,15 +297,18 @@ BEGIN
     INSERT IGNORE INTO _SchemaSmith_SkipTypes (TABLE_NAME, TABLE_TYPE)
     SELECT TABLE_NAME, TABLE_TYPE
       FROM INFORMATION_SCHEMA.TABLES
-     WHERE TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
+     WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
 
     UPDATE _SchemaSmith_SkipNames n JOIN _SchemaSmith_SkipTypes t ON t.TABLE_NAME = n.TABLE_NAME SET n.TABLE_TYPE = t.TABLE_TYPE;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipTypes;
     -- A table SchemaQuench found it cannot open at all (a lost tablespace, an engine no longer loaded) is not a skip.
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_UnopenableTables (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-    SELECT MIN(n.TABLE_NAME) INTO v_Skipped FROM _SchemaSmith_SkipNames n
+    CALL SchemaSmith_NewSkipCandidates();
+    INSERT INTO _SchemaSmith_SkipCandidates (TABLE_NAME) SELECT n.TABLE_NAME FROM _SchemaSmith_SkipNames n
      WHERE n.TABLE_TYPE IS NULL AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_UnopenableTables u WHERE u.TABLE_NAME = n.TABLE_NAME);
+    CALL SchemaSmith_FirstRelevantSkip(p_DatabaseName, v_Skipped);
+    DELETE n FROM _SchemaSmith_SkipNames n JOIN _SchemaSmith_SkipCandidates k ON k.TABLE_NAME = n.TABLE_NAME WHERE k.Relevant = 0 AND v_Skipped IS NULL;
     IF v_Skipped IS NOT NULL THEN
         CALL SchemaSmith_RaiseSkippedTable(p_DatabaseName, v_Skipped);
     END IF;
@@ -104,11 +332,14 @@ BEGIN
     IF p_EveryTableHasRows = 1 THEN
         CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_UnopenableTables (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
             ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-        SELECT MIN(k.TABLE_NAME) INTO v_Skipped
+        CALL SchemaSmith_NewSkipCandidates();
+        INSERT INTO _SchemaSmith_SkipCandidates (TABLE_NAME)
+        SELECT k.TABLE_NAME
           FROM _SchemaSmith_SkipNames k
          WHERE k.TABLE_TYPE NOT IN ('VIEW', 'SYSTEM VIEW', 'TEMPORARY')
            AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_SeenTables s WHERE s.TableKey = k.TableKey)
            AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_UnopenableTables u WHERE u.TABLE_NAME = k.TABLE_NAME);
+        CALL SchemaSmith_FirstRelevantSkip(p_DatabaseName, v_Skipped);
     END IF;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipNames;
     IF v_Skipped IS NOT NULL THEN
@@ -140,18 +371,24 @@ BEGIN
         KEY ix_cattables_key (TableKey)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-    INSERT INTO _SchemaSmith_CatTables (TableKey, TABLE_NAME, TABLE_TYPE, ENGINE, ROW_FORMAT, TABLE_COLLATION, CREATE_OPTIONS, TABLE_COMMENT)
+    -- IGNORE: under strict mode a held table's skip (1684, a warning) would abort the whole read; kept a warning, the table
+    -- is found missing below and waited for or left out.
+    INSERT IGNORE INTO _SchemaSmith_CatTables (TableKey, TABLE_NAME, TABLE_TYPE, ENGINE, ROW_FORMAT, TABLE_COLLATION, CREATE_OPTIONS, TABLE_COMMENT)
     SELECT SchemaSmith_IdentifierKey(TABLE_NAME), TABLE_NAME, TABLE_TYPE, ENGINE, ROW_FORMAT, TABLE_COLLATION, CREATE_OPTIONS, TABLE_COMMENT
       FROM INFORMATION_SCHEMA.TABLES
      -- MariaDB 11.2+ also lists the session's own temporary tables here.
-     WHERE TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+     WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND TABLE_TYPE <> 'TEMPORARY';
 
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_UnopenableTables (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-    SELECT MIN(c.TABLE_NAME) INTO v_Skipped FROM _SchemaSmith_CatTables c
+    CALL SchemaSmith_NewSkipCandidates();
+    INSERT INTO _SchemaSmith_SkipCandidates (TABLE_NAME) SELECT c.TABLE_NAME FROM _SchemaSmith_CatTables c
      WHERE c.ENGINE IS NULL AND COALESCE(c.TABLE_TYPE, '') NOT IN ('VIEW', 'SYSTEM VIEW')
        AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_UnopenableTables u WHERE u.TABLE_NAME = c.TABLE_NAME);
+    CALL SchemaSmith_FirstRelevantSkip(p_DatabaseName, v_Skipped);
+    -- A table left out is dropped from the snapshot: its row would read as a table with no engine.
+    DELETE c FROM _SchemaSmith_CatTables c JOIN _SchemaSmith_SkipCandidates k ON k.TABLE_NAME = c.TABLE_NAME WHERE k.Relevant = 0 AND v_Skipped IS NULL;
     IF v_Skipped IS NOT NULL THEN
         CALL SchemaSmith_RaiseSkippedTable(p_DatabaseName, v_Skipped);
     END IF;
@@ -187,14 +424,15 @@ BEGIN
         KEY ix_catcolumns_key (TableKey, ColumnKey)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-    INSERT INTO _SchemaSmith_CatColumns (TableKey, ColumnKey, TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, COLUMN_DEFAULT, IS_NULLABLE,
+    -- IGNORE, as for the TABLES snapshot above: a held table is then found missing by SchemaSmith_RaiseIfTablesSkipped.
+    INSERT IGNORE INTO _SchemaSmith_CatColumns (TableKey, ColumnKey, TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, COLUMN_DEFAULT, IS_NULLABLE,
                                          DATA_TYPE, COLUMN_TYPE, CHARACTER_SET_NAME, COLLATION_NAME, COLUMN_KEY, EXTRA, COLUMN_COMMENT,
                                          GENERATION_EXPRESSION)
     SELECT SchemaSmith_IdentifierKey(TABLE_NAME), SchemaSmith_NameKeyCI(COLUMN_NAME), TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION,
            COLUMN_DEFAULT, IS_NULLABLE, DATA_TYPE, COLUMN_TYPE, CHARACTER_SET_NAME, COLLATION_NAME, COLUMN_KEY, EXTRA, COLUMN_COMMENT,
            GENERATION_EXPRESSION
       FROM INFORMATION_SCHEMA.COLUMNS
-     WHERE TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
+     WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SeenTables;
     CREATE TEMPORARY TABLE _SchemaSmith_SeenTables (TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
@@ -257,7 +495,7 @@ BEGIN
         END IF;
         SELECT MAX(TABLE_TYPE) INTO v_Type
           FROM INFORMATION_SCHEMA.TABLES
-         WHERE TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+         WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */;
         IF v_Type IS NOT NULL THEN
             SET p_Exists = IF(v_Type IN ('BASE TABLE', 'SYSTEM VERSIONED'), 1, 0);
@@ -329,7 +567,7 @@ BEGIN
         INSERT INTO _SchemaSmith_CatPartitioned (TableKey, Partitioned)
         SELECT SchemaSmith_IdentifierKey(ip.TABLE_NAME), MAX(ip.PARTITION_NAME IS NOT NULL)
           FROM INFORMATION_SCHEMA.PARTITIONS ip
-         WHERE ip.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ip.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ip.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+         WHERE ip.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY ip.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ip.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ip.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
          GROUP BY SchemaSmith_IdentifierKey(ip.TABLE_NAME);
         DELETE p FROM _SchemaSmith_CatPartitioned p
          WHERE NOT EXISTS (SELECT 1 FROM _SchemaSmith_LockTables l WHERE SchemaSmith_IdentifierKey(l.TABLE_NAME) = p.TableKey);

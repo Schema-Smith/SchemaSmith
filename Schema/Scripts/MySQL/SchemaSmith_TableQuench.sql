@@ -23,6 +23,17 @@ BEGIN
     -- 3. ModifiedTableQuench - modifies existing columns
     -- 4. (Future) MissingIndexesAndConstraintsQuench - creates indexes and constraints
 
+    -- What this call declares, so a table another session's DDL holds that the call cannot act on is read around rather
+    -- than waited for (SchemaSmith_FirstRelevantSkip). Cleared on the way out, failed or not, so a later caller on this
+    -- session waits for every held table as before.
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        CALL SchemaSmith_ClearSkipScope();
+        RESIGNAL;
+    END;
+    CALL SchemaSmith_ClearSkipScope();
+    SET @ss_skip_scope_product = p_ProductName, @ss_skip_scope_db = p_DatabaseName;
+
     -- Step 1: Parse JSON into temp tables
     CALL SchemaSmith_ParseTableJson(p_DatabaseName, p_TableDefinitions);
 
@@ -54,6 +65,7 @@ BEGIN
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Indexes;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ForeignKeys;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CheckConstraints;
+    CALL SchemaSmith_ClearSkipScope();
 
 END//
 

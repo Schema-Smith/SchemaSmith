@@ -26,7 +26,7 @@ BEGIN
     RETURN COALESCE((
         SELECT CASE c.GENERATION_EXPRESSION WHEN 'ROW START' THEN 1 WHEN 'ROW END' THEN 2 ELSE 0 END
         FROM INFORMATION_SCHEMA.COLUMNS c
-        WHERE c.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+        WHERE c.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY c.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
           AND SchemaSmith_NameKeyCI(c.COLUMN_NAME) = v_ColumnKey
         LIMIT 1), 0);

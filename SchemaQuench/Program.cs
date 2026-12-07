@@ -35,6 +35,10 @@ public static class Program
 
         var skipKindlingForge = SkipsKindling(args);
         AppDomain.CurrentDomain.UnhandledException += UnhandledException;
+        // A deploy stopped with Ctrl-C (or a termination signal) ends its own MySQL and MariaDB sessions on the way out: one
+        // whose statement waits on a lock would otherwise go on holding the deploy lock, refusing the next deploy.
+        Console.CancelKeyPress += (_, _) => Schema.DataAccess.LiveDeploySessions.EndAll();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Schema.DataAccess.LiveDeploySessions.EndAll();
         LogFactory.LogInitializer = ConfigHelper.ConfigureLog4Net;
         var config = ConfigHelper.GetAppSettingsAndUserSecrets("SchemaQuench", LogFactory.GetLogger("ProgressLog").Info);
         try
