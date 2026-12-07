@@ -4,9 +4,10 @@ Goal: start two deployments of the same package against the same database at the
 SchemaQuench does with the second one. It refuses it, changes nothing, and names the deploy that got there first. Then
 you'll prove the part that matters: the run-once migration script ran exactly once.
 
-The package is small on purpose. One `Orders` table, a `MigrationLog` table, and one run-once After script,
-`01 Backfill order totals.sql`, that takes 30 seconds (it sleeps, then writes a row to `MigrationLog`). Those 30
-seconds are the window the second deploy lands in. `deploy.settings.json` targets its own database,
+The package is small on purpose. One `Orders` table, a `MigrationLog` table, a `BackfillGate` table, and one run-once
+After script, `01 Backfill order totals.sql`. It stands in for a long backfill: it waits until you open its gate (a row
+in `BackfillGate`, ten minutes at most), then writes a row to `MigrationLog`. While it waits is the window the second
+deploy lands in, and you decide when it ends, however fast or slow your server is. `deploy.settings.json` targets its own database,
 `orders_twodeploys`, and creates it if it's missing (`TemplateTargets` with `CreateIfMissing`), so this lab needs no
 setup script.
 
@@ -32,15 +33,15 @@ The overlap only happens on a deploy that has work to do, so drop the database i
 ../lab-sql.sh mariadb mysql "DROP DATABASE IF EXISTS orders_twodeploys"
 ```
 
-## Step 2: Two deploys, fifteen seconds apart
+## Step 2: Two deploys, one while the other is busy
 
-Start the first deploy in the background, give it fifteen seconds to create the database and reach the backfill, then
-start the second:
+Start the first deploy in the background and wait until it is inside the backfill ([`wait-for-backfill.sh`](wait-for-backfill.sh)
+watches the server for it), then start the second:
 
 ```bash
 # from course3-module-08/<engine>
 schemaquench --ConfigFile:deploy.settings.json > first-deploy.log 2>&1 &
-sleep 15
+../wait-for-backfill.sh
 schemaquench --ConfigFile:deploy.settings.json        # exit 2
 ```
 
@@ -69,8 +70,11 @@ deploy is running there.
 
 ## Step 4: Let the first one finish, and count
 
+Open the backfill's gate, the way a real backfill would come to the end of its work, and wait for the first deploy:
+
 ```bash
 # from course3-module-08/<engine>
+../release-backfill.sh
 wait
 ```
 

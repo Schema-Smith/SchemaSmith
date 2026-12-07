@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../.json-schemas/tables.postgresql.schema",
+  "Schema": "public",
+  "Name": "backfillgate",
+  "Columns": [
+    {
+      "Name": "opened_at",
+      "DataType": "timestamp",
+      "Nullable": false,
+      "Default": "CURRENT_TIMESTAMP"
+    }
+  ]
+}
