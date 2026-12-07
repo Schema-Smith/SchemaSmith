@@ -419,16 +419,18 @@ Add an index on `Status` to each `change` package:
 ```
 
 (`ix_orders_status` on `status` in PostgreSQL; `` `Status` `` with backticks on MySQL and MariaDB.) Now play the other
-session. [`hold-lock.sh`](hold-lock.sh) opens a transaction that updates one row of `Orders` and keeps it open for the
-seconds you give it, in the background. Hold a lock for 30 seconds on each engine and deploy while it's held:
+session. [`hold-lock.sh`](hold-lock.sh) opens a transaction that updates one row of `Orders` and keeps it open in the
+background until you let it go with [`release-lock.sh`](release-lock.sh), however long the deploy takes to get there.
+Hold a lock on each engine and deploy while it's held:
 
 ```bash
 # from course6-module-07
-for e in sqlserver postgres mysql mariadb; do ./hold-lock.sh $e 30; (cd $e && schemaquench --ConfigFile:quench.settings.locktimeout.json); done
+for e in sqlserver postgres mysql mariadb; do ./hold-lock.sh $e; (cd $e && schemaquench --ConfigFile:quench.settings.locktimeout.json); done
 # exit 2, each
 ```
 
-Each deploy stops after about seven seconds, names the setting it hit, and says what to do:
+Each deploy reaches the new index, waits its three seconds for the lock, stops, names the setting it hit, and says what
+to do:
 
 ```
 ERROR: [localhost,11433].[online_m7] gave up waiting for a lock after 3 s (Target:LockTimeoutSeconds) in step IndexesAndConstraints, after 1 attempt. Another session holds a lock on the object being changed; re-run with --ResumeQuench when it is free.
@@ -436,12 +438,12 @@ ERROR: [localhost,11433].[online_m7] gave up waiting for a lock after 3 s (Targe
 
 The engine's own error follows it (`Msg 1222` on SQL Server, `55P03` on PostgreSQL, `Lock wait timeout exceeded` on
 MySQL and MariaDB). The deployment summary records it twice over: `failures[].kind` is `lockTimeout`, and `lockWaits`
-lists the target, the step, the attempts and how long it waited. Give the locks time to go, then do what the message
-says:
+lists the target, the step, the attempts and how long it waited. Let the locks go, the way the other session would
+finish its work, then do what the message says:
 
 ```bash
 # from course6-module-07
-sleep 30
+for e in sqlserver postgres mysql mariadb; do ./release-lock.sh $e; done
 for e in sqlserver postgres mysql mariadb; do (cd $e && schemaquench --ConfigFile:quench.settings.locktimeout.json --ResumeQuench); done
 # exit 0, each
 ```
