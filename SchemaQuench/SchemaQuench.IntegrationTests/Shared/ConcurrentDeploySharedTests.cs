@@ -58,6 +58,44 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
         Assert.That(after.Log, Has.Some.Contains("001_seed.sql"), "with the lock free, the deploy runs the script");
     }
 
+    // A run that is not resuming starts its target's checkpoint fresh, deleting the file, and it did so before taking the
+    // deploy lock: a second deploy the lock refused deleted the resume point of the deploy that held it.
+    [Test]
+    public void ASecondDeploy_TheLockRefuses_LeavesTheCheckpointOfTheDeployThatHoldsIt()
+    {
+        WritePackage("""{ "FolderPath": "After", "QuenchSlot": "After" }""", "After");
+        WriteFile("After", "001_seed.sql", "SELECT 1;");
+        var checkpointDir = System.IO.Path.Join(System.IO.Path.GetTempPath(), $"Checkpoint_{System.Guid.NewGuid():N}");
+        new Schema.Checkpointing.FileCheckpointManager(checkpointDir).MarkStepCompleted(new Schema.Checkpointing.TrackingScope
+        {
+            ProductName = ProductName, TemplateName = "Main", Server = "127.0.0.1", DatabaseName = MainDb, SchemaName = ""
+        }, "MissingTablesAndColumns");
+        var before = System.IO.Directory.GetFiles(checkpointDir, "*", System.IO.SearchOption.AllDirectories);
+
+        using var holder = DbConnectionFactory.ForPlatform(Platform)
+            .GetDbConnection(ConnectionString.RetargetDatabase(MainConnectionString, MainDb, Platform));
+        holder.Open();
+        using var holderCommand = holder.CreateCommand();
+        var key = DeployLock.Key(ProductName, "Main", null);
+        Assert.That(DeployLock.TryAcquire(holderCommand, Platform, key), Is.True, "the stand-in for the first deploy takes the lock");
+        try
+        {
+            var refused = Deploy(expectSuccess: false, checkpointDir: checkpointDir);
+            Assert.Multiple(() =>
+            {
+                Assert.That(before, Has.Length.EqualTo(1), "setup: the holder's checkpoint was written");
+                Assert.That(refused.Failure?.Kind, Is.EqualTo("deployLocked"), "setup: the second deploy was refused by the lock");
+                Assert.That(System.IO.Directory.GetFiles(checkpointDir, "*", System.IO.SearchOption.AllDirectories), Is.EquivalentTo(before),
+                    "the refused deploy deleted the checkpoint of the deploy holding the lock");
+            });
+        }
+        finally
+        {
+            DeployLock.Release(holderCommand, Platform, key);
+            if (System.IO.Directory.Exists(checkpointDir)) System.IO.Directory.Delete(checkpointDir, true);
+        }
+    }
+
     // A deploy stopped while its statement runs (Ctrl-C) ends its own sessions on the way out: a session whose client has
     // gone lives on until its statement ends, on MySQL and MariaDB holding the deploy lock (the next deploy was refused as a
     // second one), on PostgreSQL going on to make its change after the deploy had gone. SQL Server ends it itself.

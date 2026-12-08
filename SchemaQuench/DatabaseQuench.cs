@@ -704,11 +704,6 @@ public partial class DatabaseQuench
             o.Product == _product.Name && o.Server == _server && o.Database == _databaseName
             && o.Schema == (_schemaName ?? "") && o.Run != ResolvedSqlArtifactWriter.RunId);
 
-        var checkpointSummary = _checkpointing.GetDatabaseCheckpointSummary(DbScope) ?? DatabaseCheckpointSummary.Empty;
-        _resumedFromCheckpoint = checkpointSummary.HasAnyCompleted;
-        if (checkpointSummary.HasAnyCompleted)
-            SafeProgressLog($"  [{_databaseName}] Resuming from checkpoint (Completed Steps: {checkpointSummary.CompletedSteps}, Completed Scripts: {checkpointSummary.TotalCompletedScripts})");
-
         // Schema templates clone their script collections per iteration so {{SchemaName}}-substituted
         // batches don't pollute sibling iterations of the same template that share the in-memory
         // Template instance. Regular templates point straight at _template's collections (no clone) —
@@ -761,6 +756,13 @@ public partial class DatabaseQuench
                     _deployLockCommand = mainCommand;
                     _mainSessionId = DeployLock.SessionId(mainCommand, _product.Platform);
                 }
+
+                // Read once the lock is held: a run that is not resuming starts its checkpoint fresh by deleting the file, and
+                // a deploy the lock refuses must not delete the checkpoint of the one that holds it.
+                var checkpointSummary = _checkpointing.GetDatabaseCheckpointSummary(DbScope) ?? DatabaseCheckpointSummary.Empty;
+                _resumedFromCheckpoint = checkpointSummary.HasAnyCompleted;
+                if (checkpointSummary.HasAnyCompleted)
+                    SafeProgressLog($"  [{_databaseName}] Resuming from checkpoint (Completed Steps: {checkpointSummary.CompletedSteps}, Completed Scripts: {checkpointSummary.TotalCompletedScripts})");
 
                 // Opened inside the try, so the finally closes whatever opened before one that failed.
                 if (_driftHelperDatabase != null)

@@ -704,6 +704,25 @@ public class SqlServerScriptGuardTests
             + string.Join("\n  ", offenders));
     }
 
+    // A command the client's timeout stops ends its batch but, without XACT_ABORT, leaves its transaction open, holding
+    // its locks until the connection closes. Every script that opens a transaction of its own sets XACT_ABORT ON first;
+    // a savepoint inside a caller's transaction is the caller's to set.
+    [Test]
+    public void EveryScriptThatOpensATransaction_SetsXactAbortFirst()
+    {
+        var missing = new List<string>();
+        var opening = 0;
+        foreach (var (name, sql) in SqlServerScripts())
+            foreach (Match m in Regex.Matches(sql, @"\bBEGIN\s+TRAN(SACTION)?\b", RegexOptions.IgnoreCase))
+            {
+                opening++;
+                if (!Regex.IsMatch(sql[..m.Index], @"\bSET\s+XACT_ABORT\s+ON\b", RegexOptions.IgnoreCase))
+                    missing.Add(name.Split('.').Reverse().Skip(1).First());
+            }
+        Assert.That(opening, Is.GreaterThan(0), "setup: no script opens a transaction");
+        Assert.That(missing.Distinct(), Is.Empty, "scripts that open a transaction without setting XACT_ABORT ON before it");
+    }
+
     [Test]
     public void NoCatalogReadCarriesTheNolockHint()
     {

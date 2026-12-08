@@ -186,6 +186,10 @@ BEGIN TRY
         END
         ELSE
         BEGIN
+          -- XACT_ABORT for the claim and the ADD: a command stopped by the client's timeout then rolls the transaction back,
+          -- where without it the transaction stayed open, holding its locks, until the connection closed.
+          DECLARE @v_RsXactAbort BIT = CASE WHEN (@@OPTIONS & 16384) = 16384 THEN 1 ELSE 0 END
+          SET XACT_ABORT ON
           BEGIN TRY
             -- Claimed before the ADD: the records were read once, and another deploy may have cleared this one since -- a key
             -- its product removed among them. A failed ADD rolls the claim back, so the record stays for the next run.
@@ -199,9 +203,11 @@ BEGIN TRY
                 VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'created')
             END
             COMMIT TRANSACTION
+            IF @v_RsXactAbort = 0 SET XACT_ABORT OFF
           END TRY
           BEGIN CATCH
             IF XACT_STATE() <> 0 ROLLBACK TRANSACTION
+            IF @v_RsXactAbort = 0 SET XACT_ABORT OFF
             -- The rebuilt table does not have the key this one references yet (1776, often with 1750): the run that set
             -- it aside stopped before its index pass, and this may be another product's deploy. The record waits for the
             -- run that puts that key back.
