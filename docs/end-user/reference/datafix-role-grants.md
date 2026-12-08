@@ -233,16 +233,15 @@ ordinary deploying account.
 ### After a deploy that re-installs SchemaSmith's helpers
 
 On SQL Server, MySQL and MariaDB, re-installing the helpers drops and recreates SchemaSmith's routines, and a grant on a
-routine by name goes with it. That happens on a deploy with `KindleTheForge` on when the installed helpers do not match:
-a new SchemaSmith version, `--ForceReKindle`, a different server major version, and on SQL Server a change to
-`Target:UnsupportedFeaturePolicy` or to how the schema model is read (`Target:CompatEncoding`, or the database's
-compatibility level crossing 130); on MySQL and MariaDB a change to the server's `sql_mode`. The deploy log says
+routine by name goes with it. That happens on a deploy with `KindleTheForge` on when the installed helpers do not match
+what this run would install. The causes include a new SchemaSmith version, `--ForceReKindle`, a different server major
+version, and on SQL Server a change to `Target:UnsupportedFeaturePolicy` or to how the schema model is read
+(`Target:CompatEncoding`, or the database's compatibility level crossing 130); on MySQL and MariaDB a change to the
+server's `sql_mode`. The deploy log says
 `Kindling the forge` when it re-installs, and `Kindle stamp current … skipping kindle` when it does not. Until the grants
 are back, the datafix account's object scripts are refused before anything changes, naming the routine.
 
 Keep the grants as a script and run it after any deploy that logs `Kindling the forge`.
-
-<!-- PLACEHOLDER (pending the maintainer's decision on how this is presented; the grant statements themselves are measured) -->
 
 SQL Server, in each tenant database:
 
