@@ -49,6 +49,8 @@ public abstract class ModuleCaptureSharedTests : ObjectScriptDeployFixture
     /// missing SELECT right would; <see cref="MendTheAuditRead"/> puts it back.</summary>
     protected abstract string BreakTheAuditRead { get; }
     protected abstract string MendTheAuditRead { get; }
+    /// <summary>The remedy a refused dropping script names, where the engine's is pinned here; null where another test pins it.</summary>
+    protected virtual string CaptureRemedy => null;
 
     [SetUp]
     public void APackageWithAProcedure()
@@ -95,6 +97,8 @@ public abstract class ModuleCaptureSharedTests : ObjectScriptDeployFixture
             Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
             Assert.That(run.Log, Has.Some.Contains("Could not read the grants on").And.Some.Contains("so the script was not run"), run.Describe());
             Assert.That(run.SummaryJson, Does.Contain("Could not read the grants on"), "the summary carries the reason");
+            if (CaptureRemedy != null)
+                Assert.That(run.Log, Has.Some.Contains(CaptureRemedy), "the remedy names SchemaSmith's routines, not the database: " + run.Describe());
             Assert.That(Definition(), Does.Contain("101").And.Not.Contain("202"), "the script did not run: the procedure is the one deployed before");
             Assert.That(GrantCount(), Is.EqualTo(1), "and its grant is still there");
         });

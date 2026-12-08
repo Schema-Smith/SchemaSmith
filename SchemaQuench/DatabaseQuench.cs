@@ -3708,7 +3708,7 @@ SET NOCOUNT ON
             {
                 Platform.SqlServer => $"Grant the deploy login EXECUTE on SchemaSmith's routines and VIEW DEFINITION on {objectName}.",
                 Platform.PostgreSQL => "Grant the deploy login USAGE on the \"SchemaSmith\" schema.",
-                _ => $"Grant the deploy login EXECUTE on {_databaseName}."
+                _ => $"Grant the deploy login EXECUTE on the procedures SchemaSmith_CapturePermissions and SchemaSmith_ReapplyPermissions in {_databaseName}."
             };
         var reason = $"Could not read the {what} on {objectName} {when} ({ex.Message.Trim()}), so the script was not run: {objectName} {consequence}.";
         // Only the grants are taken by a DROP; an in-place change still strips a SQL Server module's signatures.

@@ -34,6 +34,7 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
     protected override IEnumerable<string> BreakExpressionMapRecord => ModuleCaptureMySqlFamily.BreakExpressionMapRecord(MainDb);
     protected override string BreakTheAuditRead => ModuleCaptureMySqlFamily.BreakTheAuditRead;
     protected override string MendTheAuditRead => ModuleCaptureMySqlFamily.MendTheAuditRead;
+    protected override string CaptureRemedy => ModuleCaptureMySqlFamily.CaptureRemedy(MainDb);
 }
 
 /// <summary>What the MySQL and MariaDB module-capture fixtures share.</summary>
@@ -49,6 +50,9 @@ internal static class ModuleCaptureMySqlFamily
     ];
 
     internal const string DropGrantee = "DROP USER IF EXISTS 'cap_user'@'%'";
+
+    internal static string CaptureRemedy(string db) =>
+        $"Grant the deploy login EXECUTE on the procedures SchemaSmith_CapturePermissions and SchemaSmith_ReapplyPermissions in {db}.";
 
     internal static string GrantCount(string db, string procedure) =>
         $"SELECT COUNT(*) FROM mysql.procs_priv WHERE CONVERT(Db USING utf8mb4) COLLATE utf8mb4_general_ci = '{db}' AND User = 'cap_user' AND Routine_name = '{procedure}' AND FIND_IN_SET('Execute', Proc_priv) > 0";
