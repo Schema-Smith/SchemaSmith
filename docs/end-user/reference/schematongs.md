@@ -107,7 +107,7 @@ On MySQL and MariaDB, reading the definitions of views, routines, triggers and e
 
 Three parts of the MySQL grant need a word of explanation:
 
-- **`PROCESS`.** The helpers are `SQL SECURITY DEFINER` routines owned by the account that installs them, so they run with that account's rights whoever calls them. They read InnoDB's own catalog views (`INFORMATION_SCHEMA.INNODB_TABLES` and its neighbours), which MySQL shows only to an account holding `PROCESS`. The installing account needs it; an account that only calls the helpers later does not.
+- **`PROCESS`.** The helpers are `SQL SECURITY DEFINER` routines owned by the account that installs them, so they run with that account's rights whoever calls them. They read InnoDB's own catalog views (`INFORMATION_SCHEMA.INNODB_TABLES` and its neighbours), which MySQL shows only to an account holding `PROCESS`. The installing account needs it; an account that only calls the helpers later does not. Helpers installed by an account without it extract no table on MySQL: each one fails with `MySQL error extracting <table>: Access denied; you need (at least one of) the PROCESS privilege(s) for this operation`, and the run exits `2`. Grant `PROCESS` to the account that installed them and run again.
 - **`SYSTEM_USER` (MySQL 8.0 and later).** MySQL lets only an account holding `SYSTEM_USER` replace a routine whose definer holds it. Helpers installed by such an account (`root`, for one) can therefore be replaced, when a run of another SchemaSmith version arrives, only by an account that also holds it. Either grant `SYSTEM_USER` to the account for the update, or have an account that holds it run once to replace the helpers. The second way leaves the helpers owned by that account again, so the next version's update meets the same rule; installing with the account that will keep running SchemaSmith avoids it.
 - **Binary logging.** With binary logging on, the server's rule for who may create a stored function applies, on MariaDB as well: the installing account also needs `SUPER`, or the server needs `log_bin_trust_function_creators=1`.
 
@@ -188,6 +188,7 @@ For the full explanation of configuration loading, environment variable mapping,
     "Platform": "",
     "CompatEncoding": "",              // auto (blank), legacy or modern
     "CommandTimeoutSeconds": 0,        // how long one extraction command may run; 0 (default) = no limit
+    "LockTimeoutSeconds": 30,          // MySQL / MariaDB: how long to wait for a table another session's DDL holds
     "ConnectionProperties": {
       "TrustServerCertificate": "True"
     }
@@ -264,7 +265,7 @@ For the full explanation of configuration loading, environment variable mapping,
 }
 ```
 
-The platform-specific `ShouldCast` flags are simply ignored when they don't apply to the configured `Source:Platform`. You can leave the full set in place across all your environments. Every `ShouldCast` object flag defaults to `true` when it is left out; `ValidateScripts`, the deprecated `ScriptDynamicDependencyRemovalForFunctions` and the [settings and server-object switches](#server-and-database-settings) default to `false`. In the MySQL family, `Sequences` and `Packages` act on MariaDB only -- MySQL has neither object, so the flags mean nothing there whatever they say. `Source:CompatEncoding` takes `auto` (the default when blank), `legacy` or `modern`, choosing the payload encoding SchemaTongs uses against a SQL Server source; `auto` picks the legacy form when the database's compatibility level is below 130 or the server is older than SQL Server 2017. `Source:CommandTimeoutSeconds` is how long one extraction command may run, `0` (the default) for no limit; a command timeout set in `ConnectionProperties` or a `--ConnectionString` takes precedence.
+The platform-specific `ShouldCast` flags are simply ignored when they don't apply to the configured `Source:Platform`. You can leave the full set in place across all your environments. Every `ShouldCast` object flag defaults to `true` when it is left out; `ValidateScripts`, the deprecated `ScriptDynamicDependencyRemovalForFunctions` and the [settings and server-object switches](#server-and-database-settings) default to `false`. In the MySQL family, `Sequences` and `Packages` act on MariaDB only -- MySQL has neither object, so the flags mean nothing there whatever they say. `Source:CompatEncoding` takes `auto` (the default when blank), `legacy` or `modern`, choosing the payload encoding SchemaTongs uses against a SQL Server source; `auto` picks the legacy form when the database's compatibility level is below 130 or the server is older than SQL Server 2017. `Source:CommandTimeoutSeconds` is how long one extraction command may run, `0` (the default) for no limit; a command timeout set in `ConnectionProperties` or a `--ConnectionString` takes precedence. `Source:LockTimeoutSeconds` is how long extraction waits for a table another session holds, 30 seconds unless set ([A table another session holds](#a-table-another-session-holds)).
 
 ### Source connection
 
@@ -277,6 +278,23 @@ The platform-specific `ShouldCast` flags are simply ignored when they don't appl
 | `Source:Password` | string | _(empty)_ | Login password. |
 | `Source:Database` | string | _(required)_ | Name of the database to extract from. |
 | `Source:ConnectionProperties` | object | `{}` | Arbitrary key-value pairs appended to the connection string. Platform-specific keys -- see the [Configuration Reference](configuration.md#connection-configuration). |
+| `Source:CommandTimeoutSeconds` | int | `0` | How long one extraction command may run; `0` is no limit. A command timeout set in `ConnectionProperties` or a `--ConnectionString` takes precedence. |
+| `Source:LockTimeoutSeconds` | int | `30` | How long extraction waits for a table another session holds, 1--86400. See [A table another session holds](#a-table-another-session-holds). |
+
+#### A table another session holds
+
+A table another session is changing (its DDL), or has locked, cannot be read until that session lets go. SchemaTongs waits
+up to `Source:LockTimeoutSeconds` for it, then stops with exit code `2`, writes nothing it could not read in full, and
+says which table it could, and why:
+
+```
+<database>.<table> is held by another session (its DDL, or a lock it took), so it could not be read in full while <what it was reading> (SchemaTongs waits up to 30 seconds for it, Source:LockTimeoutSeconds). Extraction stopped, and nothing it could not read in full was written. Run again once that DDL has finished, or wait longer with that setting.
+```
+
+When the table cannot be named, the message begins `A table in <database>`. Tables read in full before the stop may
+already have been written; the held table's file, and every object after it, is left as it was. On MySQL 5.7 and
+MariaDB a held table reads past the wait as if it were missing or had no columns; SchemaTongs checks for that rather
+than write a table short of its columns.
 
 Each connection key falls back to its `Target:` twin when the `Source:` key is absent -- `Platform`, `Server`, `Port`, `User`, `Password`, `IntegratedSecurity`, and `ConnectionProperties` -- so one settings file can point SchemaQuench and SchemaTongs at the same server.
 

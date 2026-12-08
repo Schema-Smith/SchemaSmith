@@ -2,6 +2,7 @@
 
 using System;
 using System.Data;
+using System.Data.Common;
 using System.Linq;
 using Schema.DataAccess;
 using NUnit.Framework;
@@ -341,5 +342,93 @@ public abstract class GenerateTableJsonSharedTests
             Assert.That(table.Name, Does.Contain(tableName), $"Table name should match for {tableName}");
             Assert.That(table.Columns, Is.Not.Null.And.Count.GreaterThan(0), $"Table {tableName} should have columns");
         }
+    }
+
+    // A table another session's DDL holds reads short past the lock wait, with only a warning on MariaDB and none the
+    // caller can see on MySQL 5.7. The procedure refuses it with the lock-wait error instead of returning part of the
+    // table. Its own database, so no read of MainDb meets the held table.
+    [Test]
+    [NonParallelizable]
+    public void GenerateTableJSON_ATableAnotherSessionsDdlHolds_IsRefusedWithTheLockWaitError_NotReturnedShort()
+    {
+        var db = $"gtj_held_{Guid.NewGuid():N}"[..20];
+        Exec(_connection, $"CREATE DATABASE `{db}`");
+        try
+        {
+            using (var setup = OpenIn(db))
+            {
+                using (var kindle = setup.CreateCommand()) { kindle.CommandTimeout = 300; ForgeKindler.KindleTheForge(kindle, Platform); }
+                Exec(setup, "CREATE TABLE busy_t (id INT PRIMARY KEY, w INT, x INT)");
+                Exec(setup, "CREATE TABLE busy_t_zp (id INT PRIMARY KEY, y INT)");
+            }
+
+            using var locker = OpenIn(db);
+            Exec(locker, "LOCK TABLES busy_t_zp WRITE");
+            var renamer = OpenIn(db);
+            var rename = System.Threading.Tasks.Task.Run(() => Exec(renamer, "RENAME TABLE busy_t TO busy_t_old, busy_t_zp TO busy_t"));
+            try
+            {
+                for (var waited = System.Diagnostics.Stopwatch.StartNew(); ; System.Threading.Thread.Sleep(200))
+                {
+                    using var check = locker.CreateCommand();
+                    check.CommandText = "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE 'RENAME TABLE busy_t TO busy_t_old%' AND STATE LIKE 'Waiting for table metadata lock'";
+                    if (Convert.ToInt32(check.ExecuteScalar()) > 0) break;
+                    if (waited.Elapsed > TimeSpan.FromSeconds(30)) Assert.Fail("setup: the RENAME never waited on the held table");
+                }
+
+                using var reader = OpenIn(db);
+                Exec(reader, "SET SESSION lock_wait_timeout = 2");
+                var json = "";
+                Exception refused = null;
+                try
+                {
+                    using var command = reader.CreateCommand();
+                    command.CommandTimeout = 60;
+                    command.CommandText = $"CALL SchemaSmith_GenerateTableJSON('{db}', 'busy_t')";
+                    using var rows = command.ExecuteReader();
+                    var set = 0;
+                    do
+                    {
+                        json += $"[set {set++}, {rows.FieldCount} fields] ";
+                        while (rows.Read()) json += rows[0] + " ";
+                    } while (rows.NextResult());
+                }
+                catch (DbException ex)
+                {
+                    refused = ex;
+                }
+                // MySQL 8.0's data dictionary reads it in full past the hold; MariaDB and 5.7 read it short, which is refused.
+                if (refused == null)
+                    Assert.That(json, Does.Contain("`id`").And.Contain("`w`").And.Contain("`x`"), "the held table was returned short, not refused");
+                else
+                    Assert.That(refused.Message, Does.Contain("Lock wait timeout exceeded"), "the refusal is the lock-wait error, which extraction turns into its held-table stop");
+            }
+            finally
+            {
+                Exec(locker, "UNLOCK TABLES");
+                rename.Wait(TimeSpan.FromSeconds(30));
+                renamer.Dispose();
+            }
+        }
+        finally
+        {
+            Exec(_connection, $"DROP DATABASE IF EXISTS `{db}`");
+        }
+    }
+
+    private IDbConnection OpenIn(string database)
+    {
+        var connection = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
+        connection.Open();
+        Exec(connection, $"USE `{database}`");
+        return connection;
+    }
+
+    private static void Exec(IDbConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandTimeout = 120;
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
     }
 }

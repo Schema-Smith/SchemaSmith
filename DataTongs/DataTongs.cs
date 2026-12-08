@@ -89,6 +89,7 @@ public class DataTongs
             var overrideConnection = overrideFactory.GetDbConnection(
                 ConnectionString.WithSourceCommandTimeout(connectionStringOverride, _platform, FactoryContainer.ResolveOrCreate<IConfigurationRoot>()));
             overrideConnection.Open();
+            SourceLockTimeout.Apply(overrideConnection, _platform, FactoryContainer.ResolveOrCreate<IConfigurationRoot>());
             return overrideConnection;
         }
 
@@ -108,6 +109,8 @@ public class DataTongs
         var connectionFactory = GetConnectionFactory();
         var connection = connectionFactory.GetDbConnection(connectionString);
         connection.Open();
+        // A table another session's DDL holds would otherwise keep a read waiting as long as the server's lock wait.
+        SourceLockTimeout.Apply(connection, _platform, config);
         return connection;
     }
 
@@ -201,13 +204,48 @@ public class DataTongs
             {
                 errors++;
                 Failed = true;
-                _progressLog.Error($"  Error processing table {table.TableName}: {ex.Message}");
+                var held = IsLockTimeout(ex)
+                    ? $" Another session holds the table, and DataTongs waited {SourceLockTimeout.Seconds(FactoryContainer.ResolveOrCreate<IConfigurationRoot>()).ToString(CultureInfo.InvariantCulture)} seconds for it ({SettingsKeys.SourceLockTimeoutSeconds}). Run again once it lets go, or wait longer with that setting."
+                    : "";
+                _progressLog.Error($"  Error processing table {table.TableName}: {ex.Message}{held}");
                 _errorLog.Error($"Error processing table {table.TableName}", ex);
             }
         }
 
         sourceConnection.Close();
         LogSummary(tablesProcessed, errors);
+    }
+
+    // On MySQL 5.7 and MariaDB the catalog reads a table another session's DDL holds as absent, or with no columns or keys,
+    // past the lock wait (5.7 without even a warning). Opening the table tells them apart: a held one raises the lock-wait
+    // error, which the table's error reports; any other answer leaves the catalog's verdict standing.
+    private void StopIfHeld(IDbCommand cmd, string database, string table)
+    {
+        if (_platform.GetBasePlatform() != Platform.MySQL) return;
+        var previous = cmd.CommandText;
+        try
+        {
+            cmd.CommandText = $"SELECT 1 FROM `{database.Replace("`", "``")}`.`{table.Replace("`", "``")}` LIMIT 0";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) { }
+        }
+        catch (MySqlConnector.MySqlException ex) when (ex.Number != 1205)
+        {
+            // Not held: the catalog's verdict stands.
+        }
+        finally
+        {
+            cmd.CommandText = previous;
+        }
+    }
+
+    // Source:LockTimeoutSeconds ran out on a lock another session holds: SQL Server 1222, PostgreSQL 55P03, MySQL family 1205.
+    private static bool IsLockTimeout(Exception ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+            if (e is Microsoft.Data.SqlClient.SqlException { Number: 1222 } or Npgsql.PostgresException { SqlState: "55P03" } or MySqlConnector.MySqlException { Number: 1205 })
+                return true;
+        return false;
     }
 
     private CastRun ReadCastSettings(IConfigurationRoot config)
@@ -399,6 +437,7 @@ public class DataTongs
         var (exists, isGraphEdge) = SourceTableState(cmd, querySchema, tableName);
         if (!exists)
         {
+            StopIfHeld(cmd, querySchema, tableName);
             SkipTable($"  Table {displayName} does not exist in source database. Skipping table.");
             return false;
         }
@@ -417,6 +456,7 @@ public class DataTongs
 
         if (string.IsNullOrWhiteSpace(keyColumns))
         {
+            StopIfHeld(cmd, querySchema, tableName);
             SkipTable($"  No match columns found for {displayName}. Skipping table.");
             return false;
         }

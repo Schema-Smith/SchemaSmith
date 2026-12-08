@@ -34,12 +34,13 @@ public abstract class UnopenableTableSharedTests : ObjectScriptDeployFixture
         Exec($"DROP TABLE IF EXISTS `{MainDb}`.uo_broken");
         Exec($"DROP TABLE IF EXISTS `{MainDb}`.uo_part");
         Exec($"DROP TABLE IF EXISTS `{MainDb}`.uo_other");
+        Exec($"DELETE FROM `{MainDb}`.SchemaSmith_ProductOwnership WHERE ProductName = '{ProductName}' AND ObjectName LIKE 'uo\\_%'");
     }
 
     private static IEnumerable<string> Lines(DeployResult r, string text) => r.Log.Where(l => l != null && l.Contains(text));
 
     [Test]
-    public void ABrokenTableTheDeployDoesNotActOn_IsNamedOnce_AndTheDeployGoesOn()
+    public void ABrokenTableTheDeployDoesNotActOn_IsLeftAlone_AndTheDeployGoesOn()
     {
         WritePackage("");
         WriteFile(Tables, "uo_other.json", """{ "Name": "uo_other", "Columns": [ { "Name": "id", "DataType": "int", "Nullable": false } ] }""");
@@ -73,6 +74,28 @@ public abstract class UnopenableTableSharedTests : ObjectScriptDeployFixture
                 .And.Contain("Unable to open underlying table"));
             Assert.That(Lines(result, "is being changed by another session"), Is.Empty, "a broken table was announced as one another session is changing");
             Assert.That(Lines(result, "CREATE TABLE"), Is.Empty, "the broken table was taken as absent");
+        });
+    }
+
+    // A broken table the product owns but no longer declares is one a drop by absence acts on, so it is not read past.
+    [Test]
+    public void ABrokenTableTheProductOwnsAndNoLongerDeclares_IsNotReadPast()
+    {
+        if (!SkipsUnderDdl)
+            Assert.Ignore("This engine opens the table to compare it and reports its error as any failed step; the skip this test is about is MariaDB's and MySQL 5.7's.");
+        WritePackage("");
+        WriteFile(Tables, "uo_other.json", """{ "Name": "uo_other", "Columns": [ { "Name": "id", "DataType": "int", "Nullable": false } ] }""");
+        Exec($"INSERT INTO `{MainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName) VALUES ('{ProductName}', 'Main', '{MainDb}', 'TABLE', 'uo_broken')");
+
+        var result = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Failure?.Error ?? "(the target did not stop)", Does.Contain("uo_broken cannot be opened").And.Contain("This product deployed it")
+                .And.Contain("Unable to open underlying table"));
+            Assert.That(Lines(result, "is being changed by another session"), Is.Empty, "a broken table was announced as one another session is changing");
+            Assert.That(Count($"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = 'uo_broken'"), Is.EqualTo(1),
+                "the broken table was dropped without being read");
         });
     }
 

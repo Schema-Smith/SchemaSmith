@@ -13,6 +13,7 @@
         // "CompatEncoding": "", // Override the payload encoding chosen for the source server
                                  // auto | legacy (XML) | modern (JSON). Blank = auto.
         // "CommandTimeoutSeconds": 0, // How long one extraction command may run. 0 (default) = no limit.
+        // "LockTimeoutSeconds": 30, // How long to wait for a table another session holds, 1-86400 (default 30).
         "ConnectionProperties": {
             // Extra connection-string properties, and they are PER ENGINE -- a key one engine does not know
             // is rejected outright, so this ships empty rather than pre-filled. SQL Server against a

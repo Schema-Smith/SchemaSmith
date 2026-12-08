@@ -1030,7 +1030,7 @@ waiting `ALTER TABLE` is worse than slow -- every new query on that table queues
 
 | Setting | Default | Effect |
 |---|---|---|
-| `Target:LockTimeoutSeconds` | _(engine default)_ | How long one statement waits for a lock another session holds, 1--86400. Set on every connection the deploy opens, so it covers SchemaSmith's procedures, your scripts and data delivery alike. |
+| `Target:LockTimeoutSeconds` | _(engine default)_ | How long one statement waits for a lock another session holds, 1--86400. Set on every connection the deploy opens, so it covers SchemaSmith's procedures, your scripts and data delivery alike. On MySQL 5.7 and MariaDB a read of the catalog that meets a table another session's DDL holds waits it twice. |
 | `Target:ContentionRetryAttempts` | `20` | How many times a statement that timed out waiting for a lock, lost a deadlock, or (MySQL and MariaDB) found a table being changed by another session's DDL (error 1684) is run, 1--100 (`1` = no retry). |
 | `Target:CommandTimeoutSeconds` | `0` | How long any one command the deploy sends may run, SchemaSmith's own steps included; `0` for no limit. The client stops a command that runs longer, so leave room for the slowest of them on a busy server (SchemaSmith's own table step has taken 15-29 seconds on MySQL and MariaDB under load). How a script is stopped on MySQL and MariaDB is below. |
 
@@ -1044,7 +1044,8 @@ What each engine is told:
 
 **What is retried.** Only work that is safe to run again: SchemaSmith's own table, index, constraint, foreign-key and
 view steps, and the kindle. Each retry waits a little longer than the last (full jitter, at most 2 s), so the longest a
-statement can spend waiting is about `ContentionRetryAttempts x (LockTimeoutSeconds + 2)` seconds. Your scripts
+statement can spend waiting is about `ContentionRetryAttempts x (LockTimeoutSeconds + 2)` seconds, and on MySQL 5.7
+and MariaDB, for a step whose catalog read meets a held table, about `ContentionRetryAttempts x (2 x LockTimeoutSeconds + 2)`. Your scripts
 (object, migration, setup, product) and data delivery are never retried: they stop at the first timeout, and
 `--ResumeQuench` continues from there once the other session lets go.
 

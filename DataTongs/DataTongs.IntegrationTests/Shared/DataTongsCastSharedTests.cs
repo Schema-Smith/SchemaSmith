@@ -98,6 +98,73 @@ public abstract class DataTongsCastSharedTests
         });
     }
 
+    // Extraction commands have no time limit by default, so a table another session holds kept the run waiting as long as
+    // the server's lock wait, a year unless changed. Source:LockTimeoutSeconds bounds it, and the table's error says so.
+    [Test]
+    public void ATableAnotherSessionHolds_FailsWithinTheSetting_NamingIt_AndWritesNothingForIt()
+    {
+        CreateTable(withKey: true);
+        using var holder = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(DatabaseConnectionString);
+        holder.Open();
+        using (var lockIt = holder.CreateCommand()) { lockIt.CommandText = $"LOCK TABLES `{Table}` WRITE"; lockIt.ExecuteNonQuery(); }
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        List<string> progressErrors;
+        int exitCode;
+        try
+        {
+            (exitCode, _, progressErrors) = CastWith(outputScripts: false, lockTimeoutSeconds: "4");
+        }
+        finally
+        {
+            clock.Stop();
+            using var unlock = holder.CreateCommand();
+            unlock.CommandText = "UNLOCK TABLES";
+            unlock.ExecuteNonQuery();
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exitCode, Is.EqualTo(2));
+            Assert.That(progressErrors, Has.Some.Contains($"Error processing table {Table}").And.Contains("Source:LockTimeoutSeconds"), string.Join(" | ", progressErrors));
+            Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(30)), "the run waited well past Source:LockTimeoutSeconds (4)");
+            Assert.That(Directory.GetFiles(_outputDir), Is.Empty, "a file was written for the held table");
+        });
+    }
+
+    // A RENAME waiting on another table holds this one: on MySQL 5.7 and MariaDB its catalog rows read short past the lock
+    // wait, and the run said the table had no key to match on. It now reports the table as held.
+    [Test]
+    public void ATableAPendingRenameHolds_IsReportedAsHeld_NotAsHavingNoKey()
+    {
+        CreateTable(withKey: true);
+        Exec($"DROP TABLE IF EXISTS `{Table}_zp`");
+        Exec($"CREATE TABLE `{Table}_zp` (`Id` INT NOT NULL PRIMARY KEY)");
+        using var holder = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(DatabaseConnectionString);
+        holder.Open();
+        using (var lockIt = holder.CreateCommand()) { lockIt.CommandText = $"LOCK TABLES `{Table}_zp` WRITE"; lockIt.ExecuteNonQuery(); }
+        var renamer = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(DatabaseConnectionString);
+        renamer.Open();
+        var rename = System.Threading.Tasks.Task.Run(() => { using var c = renamer.CreateCommand(); c.CommandTimeout = 120; c.CommandText = $"RENAME TABLE `{Table}` TO `{Table}_old`, `{Table}_zp` TO `{Table}`"; c.ExecuteNonQuery(); });
+        System.Threading.Thread.Sleep(3000);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var (exitCode, errors, progressErrors) = CastWith(outputScripts: false, lockTimeoutSeconds: "4");
+        clock.Stop();
+        using (var unlock = holder.CreateCommand()) { unlock.CommandText = "UNLOCK TABLES"; unlock.ExecuteNonQuery(); }
+        rename.Wait(TimeSpan.FromSeconds(30));
+        renamer.Dispose();
+        Exec($"DROP TABLE IF EXISTS `{Table}_old`");
+        Exec($"DROP TABLE IF EXISTS `{Table}_zp`");
+        var said = errors.Concat(progressErrors).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(exitCode, Is.EqualTo(2), string.Join(" | ", said));
+            Assert.That(said, Has.Some.Contains($"Error processing table {Table}").And.Contains("Source:LockTimeoutSeconds"), string.Join(" | ", said));
+            Assert.That(said, Has.None.Contains("No match columns").And.None.Contains("does not exist"), "the held table was blamed on the table");
+            Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(30)), "the run waited well past Source:LockTimeoutSeconds (4)");
+            Assert.That(Directory.GetFiles(_outputDir), Is.Empty, "a file was written for the held table");
+        });
+    }
+
     private bool WritesScripts()
     {
         using var probe = _connection.CreateCommand();
@@ -112,13 +179,22 @@ public abstract class DataTongsCastSharedTests
 
     private (int ExitCode, List<string> Errors) Cast(bool outputScripts)
     {
+        var (exitCode, errors, _) = CastWith(outputScripts, lockTimeoutSeconds: null);
+        return (exitCode, errors);
+    }
+
+    private (int ExitCode, List<string> Errors, List<string> ProgressErrors) CastWith(bool outputScripts, string lockTimeoutSeconds)
+    {
         var errors = new List<string>();
+        var progressErrors = new List<string>();
         var errorLog = Substitute.For<ILog>();
         errorLog.When(l => l.Error(Arg.Any<object>())).Do(ci => errors.Add(ci.ArgAt<object>(0)?.ToString() ?? ""));
+        var progressLog = Substitute.For<ILog>();
+        progressLog.When(l => l.Error(Arg.Any<object>())).Do(ci => progressErrors.Add(ci.ArgAt<object>(0)?.ToString() ?? ""));
         lock (FactoryContainer.SharedLockObject)
         {
             LogFactory.Register("ErrorLog", errorLog);
-            LogFactory.Register("ProgressLog", Substitute.For<ILog>());
+            LogFactory.Register("ProgressLog", progressLog);
             ConfigHelper.GetAppSettingsAndUserSecrets("test", null);
             using var scope = IsolatedConfigScope.Create();
             var config = scope.Config;
@@ -135,11 +211,12 @@ public abstract class DataTongsCastSharedTests
             config["ShouldCast:TokenizeScripts"] = "false";
             config["ContentPath"] = _outputDir;
             config["ScriptPath"] = _outputDir;
+            config["Source:LockTimeoutSeconds"] = lockTimeoutSeconds;
             try
             {
                 var tongs = new global::DataTongs.DataTongs(Platform);
                 tongs.CastData();
-                return (tongs.ExitCode, errors);
+                return (tongs.ExitCode, errors, progressErrors);
             }
             finally
             {

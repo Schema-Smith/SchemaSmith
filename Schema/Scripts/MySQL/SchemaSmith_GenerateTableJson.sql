@@ -22,6 +22,12 @@ BEGIN
     DECLARE v_fulltext_indexes LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_tablespace VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_datadirectory VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_held INT DEFAULT 0;
+    -- A table another session's DDL holds past the lock wait reads short on MySQL 5.7 and MariaDB, with only a warning
+    -- (5.7 leaves none for the caller to see), so the read is refused below rather than returned as the whole table.
+    -- The handler has its own block so that the refusal, raised outside it, is not caught by it.
+    reading: BEGIN
+    DECLARE EXIT HANDLER FOR 1205, 1684 SET v_held = 1;
     CALL SchemaSmith_RequireOwnDatabase(p_Schema);
 
     -- Set session variables for proper GROUP_CONCAT handling
@@ -533,7 +539,11 @@ WHERE tc.TABLE_SCHEMA = @v_ccSchema
         -- JSON_EXTRACT yields as a JSON null value -- so JSON_TYPE, not IS NULL, is what detects it.
         CASE WHEN COALESCE(JSON_TYPE(JSON_EXTRACT(v_json, '$.Partitioning')), 'NULL') = 'NULL' THEN '$.Partitioning' ELSE '$.___dummy___' END
     );
+    END reading;
 
+    IF v_held = 1 THEN
+        SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = 1205, MESSAGE_TEXT = 'Lock wait timeout exceeded: the table is held by another session''s DDL and could not be read in full';
+    END IF;
     SELECT v_json AS TableJson;
 END //
 

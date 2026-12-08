@@ -27,15 +27,20 @@ internal static class ReaderStubExtensions
     internal static void StubReaders(this IDbCommand command, params IDataReader[] readers)
     {
         var queue = new Queue<IDataReader>(readers);
-        // The MySQL extraction first compares every object's name with what the account can see; these tests are about
-        // the objects themselves, so that comparison finds nothing and takes none of the readers they stub.
-        command.ExecuteReader().Returns(_ => IsObjectNameComparison(command.CommandText) ? Exhausted()
+        // The MySQL extraction first compares every object's name with what the account can see, and checks that no table
+        // is held by another session's DDL; these tests are about the objects themselves, so those reads find nothing and
+        // take none of the readers they stub.
+        command.ExecuteReader().Returns(_ => IsObjectNameComparison(command.CommandText) || IsHeldTableCheck(command.CommandText) ? Exhausted()
             : queue.Count > 0 ? queue.Dequeue() : Exhausted());
     }
 
     private static bool IsObjectNameComparison(string sql) =>
         sql != null && (sql.Contains("SchemaSmith_ObjectNames", StringComparison.Ordinal)
                         || sql.Contains("UNION ALL SELECT 'EVENT'", StringComparison.Ordinal));
+
+    private static bool IsHeldTableCheck(string sql) =>
+        sql != null && (sql == "SHOW WARNINGS"
+                        || sql.Contains(@"TABLE_SCHEMA = DATABASE() AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'", StringComparison.Ordinal));
 
     /// <summary>A reader with no rows, whose indexer answers rather than returning null.</summary>
     internal static IDataReader Exhausted()

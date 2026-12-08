@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -301,6 +302,9 @@ public class SchemaTongs
             jitOff.CommandText = "SET jit = off";
             jitOff.ExecuteNonQuery();
         }
+        // An extraction command has no time limit by default, so a read of a table another session's DDL holds would wait
+        // as long as the server's lock wait: a year, unless it was changed.
+        SourceLockTimeout.Apply(connection, _platform, FactoryContainer.ResolveOrCreate<IConfigurationRoot>());
         return connection;
     }
 
@@ -1333,21 +1337,36 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
 
     private void CastDatabaseObjects(string targetDb)
     {
-        switch (_platform.GetBasePlatform())
+        try
         {
-            case Platform.SqlServer:
-                CastSqlServerObjects(targetDb);
-                break;
-            case Platform.PostgreSQL:
-                CastPostgreSqlObjects(targetDb);
-                break;
-            case Platform.MySQL:
-                CastMySqlObjects(targetDb);
-                break;
-            default:
-                throw new Exception($"Unsupported platform: {_platform}");
+            switch (_platform.GetBasePlatform())
+            {
+                case Platform.SqlServer:
+                    CastSqlServerObjects(targetDb);
+                    break;
+                case Platform.PostgreSQL:
+                    CastPostgreSqlObjects(targetDb);
+                    break;
+                case Platform.MySQL:
+                    CastMySqlObjects(targetDb);
+                    break;
+                default:
+                    throw new Exception($"Unsupported platform: {_platform}");
+            }
+        }
+        catch (DbException ex) when (IsLockTimeout(ex))
+        {
+            throw HeldTableStop(targetDb, null, "reading its objects", ex);
         }
     }
+
+    // SQL Server's lock timeout (1222) and PostgreSQL's (55P03): Source:LockTimeoutSeconds ran out on a lock another
+    // session holds. The MySQL family's 1205 is handled where its reads are, since it also arrives as a warning.
+    private const int SqlServerLockTimeout = 1222;
+    private const string PostgreSqlLockTimeout = "55P03";
+
+    private static bool IsLockTimeout(DbException ex) =>
+        ex is SqlException { Number: SqlServerLockTimeout } || ex is PostgresException { SqlState: PostgreSqlLockTimeout };
 
     #region SQL Server Extraction
 
@@ -3219,6 +3238,10 @@ SELECT con.conname AS ""Name"",
                 WritePackageObject(tableFile, tableObj, "tables");
                 _stats.Tables++;
             }
+            catch (NpgsqlException ex) when (IsLockTimeout(ex))
+            {
+                throw HeldTableStop(targetDb, $"{schema}.{table}", $"extracting {schema}.{table}", ex);
+            }
             catch (NpgsqlException ex)
             {
                 _progressLog.Error($"    PostgreSQL error extracting {schema}.{table}: {ex.Message}");
@@ -4069,6 +4092,7 @@ SELECT mv.schemaname, mv.matviewname
                 // which creates the procedures under the server's own mode, so both tools stamp the same kindle.
                 using var sqlMode = MySqlSessionSettings.UseParseNeutralSqlMode(command, "PIPES_AS_CONCAT");
 
+                StopIfATableIsHeld(command, targetSchema);
                 ReportUnseenMySqlObjects(command, targetSchema);
                 if (_includeTables) ExtractMySqlTableDefinitions(command, targetSchema);
                 if (_includeUserDefinedFunctions) ScriptMySqlFunctions(command, targetSchema);
@@ -4084,10 +4108,95 @@ SELECT mv.schemaname, mv.matviewname
                 connection.Close();
             }
         }
+        catch (MySqlException ex) when (ex.Number == LockWaitTimeout)
+        {
+            throw HeldTableStop(targetSchema, null, "reading its objects", ex);
+        }
         catch (MySqlException ex)
         {
             _progressLog.Error($"MySQL Error: {ex.Message}");
             throw new RunFailedException($"Database connection or query failed: {ex.Message}", ex);
+        }
+    }
+
+    private const int LockWaitTimeout = 1205;
+    private const int SkippedUnderDdl = 1684;
+
+    // A table another session's DDL holds cannot be read in full: past the lock wait the catalog leaves it out, or lists it
+    // with no type and no columns, with only a warning. So extraction stops at the first sign of one rather than write a
+    // package short of it.
+    private RunFailedException HeldTableStop(string database, string table, string reading, Exception inner = null)
+    {
+        var seconds = SourceLockTimeout.Seconds(FactoryContainer.ResolveOrCreate<IConfigurationRoot>());
+        var which = string.IsNullOrEmpty(table) ? $"A table in {database}" : $"{database}.{table}";
+        return new RunFailedException($"{which} is held by another session (its DDL, or a lock it took), so it could not be read in full while {reading} "
+            + $"(SchemaTongs waits up to {seconds.ToString(CultureInfo.InvariantCulture)} seconds for it, {SettingsKeys.SourceLockTimeoutSeconds}). "
+            + "Extraction stopped, and nothing it could not read in full was written. Run again once that DDL has finished, or wait longer with that setting.", inner);
+    }
+
+    // True when the last read on the session warned that a table was held past the lock wait or skipped under DDL; the
+    // name, when the warning gives one.
+    private static (bool Held, string Table) HeldTableWarning(IDbCommand command)
+    {
+        command.CommandText = "SHOW WARNINGS";
+        using var reader = command.ExecuteReader();
+        var held = false;
+        string table = null;
+        while (reader.Read())
+        {
+            var code = Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture);
+            if (code is not (LockWaitTimeout or SkippedUnderDdl)) continue;
+            held = true;
+            var named = Regex.Match(reader.GetString(2), @"Table '[^']*'\.'(?<t>[^']*)'", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            if (named.Success) table ??= named.Groups["t"].Value;
+        }
+        return (held, table);
+    }
+
+    private void StopIfShortened(IDbCommand command, string database, string reading)
+    {
+        var (held, table) = HeldTableWarning(command);
+        if (held) throw HeldTableStop(database, table, reading);
+    }
+
+    // Before anything is written: a table listed by name but missing from the read of types and engines, or with no
+    // columns, was not read. Past a lock-wait warning that is enough; otherwise each one is opened, and one that is held
+    // stops the run, while one that fails to open for another reason (a broken table) is left to its own extraction.
+    private void StopIfATableIsHeld(IDbCommand command, string targetSchema)
+    {
+        command.CommandText = @"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'";
+        var named = ReadNames(command);
+        // Warnings belong to the last statement only, so each read is checked before the next one waits again.
+        StopIfShortened(command, targetSchema, "listing its tables");
+        command.CommandText = @"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'
+   AND (TABLE_TYPE = 'VIEW' OR (TABLE_TYPE IS NOT NULL AND ENGINE IS NOT NULL))";
+        var typed = ReadNames(command).ToHashSet(StringComparer.Ordinal);
+        var (warned, warnedTable) = HeldTableWarning(command);
+        var unread = named.Where(n => !typed.Contains(n)).ToList();
+        if (warned)
+        {
+            if (warnedTable != null || unread.Count > 0) throw HeldTableStop(targetSchema, warnedTable ?? unread[0], "listing its tables");
+            return;
+        }
+        command.CommandText = @"SELECT DISTINCT TABLE_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'";
+        var columned = ReadNames(command).ToHashSet(StringComparer.Ordinal);
+        StopIfShortened(command, targetSchema, "listing its tables");
+        foreach (var name in named.Where(n => !typed.Contains(n) || !columned.Contains(n)))
+        {
+            try
+            {
+                command.CommandText = $"SHOW CREATE TABLE `{name.Replace("`", "``")}`";
+                using var reader = command.ExecuteReader();
+                while (reader.Read()) { }
+            }
+            catch (MySqlException ex) when (ex.Number == LockWaitTimeout)
+            {
+                throw HeldTableStop(targetSchema, name, "listing its tables", ex);
+            }
+            catch (MySqlException ex)
+            {
+                _progressLog.Warn($"  {name} could not be opened ({ex.Message.TrimEnd('.')}); its own extraction reports it.");
+            }
         }
     }
 
@@ -4150,7 +4259,9 @@ SELECT TABLE_NAME
   ORDER BY TABLE_NAME";
         // CREATE OR REPLACE: no window with the view missing, and a failed replace leaves the old view in place.
         // A view stores no sql_mode, so there is nothing to pin.
-        _stats.Views = ScriptMySqlShowCreateObjects(command, ReadNames(command), "Views", ScriptObjectType.Views, name =>
+        var views = ReadNames(command);
+        StopIfShortened(command, targetSchema, "listing its views");
+        _stats.Views = ScriptMySqlShowCreateObjects(command, views, "Views", ScriptObjectType.Views, name =>
         {
             var shown = ShowCreate(command, "VIEW", targetSchema, name, "Create View");
             if (shown == null) return null;
@@ -4176,6 +4287,7 @@ SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTI
                     reader.GetString(3).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
                     Convert.ToInt32(reader.GetValue(4), CultureInfo.InvariantCulture)));
         }
+        StopIfShortened(command, targetSchema, "listing its triggers");
 
         // SHOW CREATE TRIGGER returns the statement as the user wrote it, which never carries FOLLOWS / PRECEDES:
         // the order lives only in ACTION_ORDER, so the clause is rebuilt from the trigger one position earlier in
@@ -4214,6 +4326,7 @@ UNION ALL SELECT 'TRIGGER', CONVERT(TRIGGER_NAME USING utf8mb4), CONVERT(EVENT_O
 UNION ALL SELECT 'EVENT', CONVERT(EVENT_NAME USING utf8mb4), NULL FROM INFORMATION_SCHEMA.EVENTS
  WHERE EVENT_SCHEMA = DATABASE() AND EVENT_NAME NOT LIKE 'SchemaSmith\_%'";
         var seen = ReadObjectNames(command, objects).Select(o => (o.Kind, o.Name)).ToHashSet();
+        StopIfShortened(command, targetSchema, "listing its objects");
         List<(string Kind, string Name, string Table)> all;
         try
         {
@@ -4643,6 +4756,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     tables.Add(($"{reader["TABLE_SCHEMA"]}", $"{reader["TABLE_NAME"]}"));
                 }
             }
+            StopIfShortened(command, targetSchema, "listing its tables");
 
             TableFileResolver.RefuseCaseOnlyNames(tables.Where(t => !NotListedToCast(t.Table, t.Schema)).Select(t => (t.Schema, t.Table)), _isSchemaTemplate);
             var totalTables = tables.Count;
@@ -4693,6 +4807,14 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     if (tableObj == null)
                     {
                         _progressLog.Error($"    Failed to deserialize json for {table}");
+                        _stats.TableErrors++;
+                        continue;
+                    }
+
+                    // Every table has a column; a table read with none was not read (one another session's DDL holds reads so).
+                    if (tableObj.Columns is not { Count: > 0 })
+                    {
+                        _progressLog.Error($"    {table} was not extracted: none of its columns could be read. Any file it has in the package is kept as it was.");
                         _stats.TableErrors++;
                         continue;
                     }
@@ -4751,6 +4873,10 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     WritePackageObject(filename, tableObj, "tables");
                     extracted.Add(tableObj);
                     _stats.Tables++;
+                }
+                catch (MySqlException ex) when (ex.Number == LockWaitTimeout)
+                {
+                    throw HeldTableStop(targetSchema, null, $"extracting {table}", ex);
                 }
                 catch (MySqlException ex)
                 {
@@ -4923,6 +5049,10 @@ SELECT cc.name AS [Name],
                     WritePackageObject(filename, tableObj, "tables");
                     _stats.Tables++;
                     WarnIndexesNotExtracted(commandJson, tableSchema, tableName);
+                }
+                catch (SqlException ex) when (IsLockTimeout(ex))
+                {
+                    throw HeldTableStop(targetDb, $"{tableSchema}.{tableName}", $"extracting {tableSchema}.{tableName}", ex);
                 }
                 catch (SqlException ex)
                 {
