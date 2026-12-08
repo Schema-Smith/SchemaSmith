@@ -84,7 +84,7 @@ public abstract class HiddenObjectExtractionSharedTests
             + $"GRANT SELECT ON `{_db}`.`SchemaSmith_KindleStamp` TO '{Account}'@'%'{extraGrants}");
     }
 
-    private (List<string> Warnings, int ExitCode) Extract(string user = null, string password = null)
+    private (List<string> Warnings, int ExitCode) Extract(string user = null, string password = null, bool castRoutines = false)
     {
         var warnings = new List<string>();
         var progress = Substitute.For<ILog>();
@@ -107,8 +107,8 @@ public abstract class HiddenObjectExtractionSharedTests
                 [SettingsKeys.ShouldCast.Views] = "true",
                 [SettingsKeys.ShouldCast.TableTriggers] = "true",
                 [SettingsKeys.ShouldCast.Events] = "true",
-                [SettingsKeys.ShouldCast.Functions] = "false",
-                [SettingsKeys.ShouldCast.Procedures] = "false",
+                [SettingsKeys.ShouldCast.Functions] = castRoutines ? "true" : "false",
+                [SettingsKeys.ShouldCast.Procedures] = castRoutines ? "true" : "false",
                 [SettingsKeys.ShouldCast.Sequences] = "false",
                 [SettingsKeys.ShouldCast.Packages] = "false",
                 [SettingsKeys.ShouldCast.ValidateScripts] = "false",
@@ -150,6 +150,47 @@ public abstract class HiddenObjectExtractionSharedTests
             Assert.That(exitCode, Is.EqualTo(1), "an object left out is a skip: the run exits 1");
             Assert.That(PackageFiles(), Is.EqualTo(filesBefore), "the object's file is kept as it was");
         });
+    }
+
+    // A routine is listed to an account with a privilege on it or on its database; one granted EXECUTE on SchemaSmith's
+    // routines by name sees no other, and every routine it was not shown was left out without a word, exit 0.
+    [TestCase("PROCEDURE", "Procedure hidden_p was not extracted", "Grant this account EXECUTE on the procedure")]
+    [TestCase("FUNCTION", "Function hidden_f was not extracted", "Grant this account EXECUTE on the function")]
+    public void ARoutineTheAccountCannotSee_IsNamed_ItsFileKept_AndTheRunExitsOne(string kind, string named, string grant)
+    {
+        Run(kind == "PROCEDURE"
+            ? $"CREATE PROCEDURE `{_db}`.`hidden_p`() SELECT 1"
+            : $"CREATE FUNCTION `{_db}`.`hidden_f`() RETURNS INT DETERMINISTIC RETURN 1");
+        var (_, setupExit) = Extract(castRoutines: true);
+        var filesBefore = PackageFiles();
+        Assert.That(setupExit, Is.Zero, "setup: a privileged extraction writes everything");
+        Assert.That(filesBefore, Has.Count.EqualTo(1), $"setup: the {kind} has a file in the package");
+        Run($"CREATE USER '{Account}'@'%' IDENTIFIED BY '{_password}'");
+        Run($"GRANT SELECT ON `{_db}`.`seen` TO '{Account}'@'%'; GRANT SELECT ON `{_db}`.`SchemaSmith_KindleStamp` TO '{Account}'@'%'");
+        foreach (var (type, name) in SchemaSmithRoutines())
+            Run($"GRANT EXECUTE ON {type} `{_db}`.`{name}` TO '{Account}'@'%'");
+
+        var (warnings, exitCode) = Extract(Account, _password, castRoutines: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(warnings, Has.Some.Contains(named).And.Contain("Any file it has in the package is kept as it was").And.Contain(grant),
+                "warnings: " + string.Join(" | ", warnings));
+            Assert.That(exitCode, Is.EqualTo(1), "a routine left out is a skip: the run exits 1");
+            Assert.That(PackageFiles(), Is.EqualTo(filesBefore), "the routine's file is kept as it was");
+        });
+    }
+
+    private List<(string Type, string Name)> SchemaSmithRoutines()
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(Connection("mysql"));
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT ROUTINE_TYPE, ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '{_db}' AND ROUTINE_NAME LIKE 'SchemaSmith\\_%'";
+        var routines = new List<(string, string)>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read()) routines.Add((reader.GetString(0), reader.GetString(1)));
+        return routines;
     }
 
     [Test]

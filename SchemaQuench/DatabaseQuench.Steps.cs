@@ -279,8 +279,10 @@ public partial class DatabaseQuench
             // #242: after the create passes, so an object created on this run is recorded on this run. A preview records
             // nothing and puts back what the #508 scratch-copy check verified.
             // A drift check's transaction is rolled back, taking the map's preview writes with it, so it has nothing to
-            // record or undo; a --WhatIf still calls it, to undo what the adopt step wrote for the preview (#508).
-            new("RecordExpressionMap", null, () => _updateTables && !IsDrift, () => RecordExpressionMap(tableCmd), StepPreview.SameCall),
+            // record or undo; a --WhatIf, and a drift check on the helpers already there (no transaction), still call it, to
+            // undo what the adopt step wrote for the preview (#508).
+            new("RecordExpressionMap", null, () => _updateTables && (!IsDrift || (_driftTransaction == null && _driftHelperConnection == null)),
+                () => RecordExpressionMap(tableCmd), StepPreview.SameCall),
 
             new("AfterTableScripts", null, () => true, () =>
             {

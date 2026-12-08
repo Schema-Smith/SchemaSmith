@@ -32,6 +32,17 @@ public class TargetResultTests
         Assert.That(TargetResult.DeriveOutcome(quenchSuccessful: false, wasSkipped: true), Is.EqualTo(TargetOutcome.Failed));
     }
 
+    // A target that ended with a downgrade or a notChecked row exits 1; its outcome said Success beside it.
+    [Test]
+    public void DeriveOutcome_SuccessfulButIncomplete_ReturnsIncomplete_AndFailureStillDominates()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(TargetResult.DeriveOutcome(quenchSuccessful: true, wasSkipped: false, incomplete: true), Is.EqualTo(TargetOutcome.Incomplete));
+            Assert.That(TargetResult.DeriveOutcome(quenchSuccessful: false, wasSkipped: false, incomplete: true), Is.EqualTo(TargetOutcome.Failed));
+        });
+    }
+
     [Test]
     public void TargetResult_RoundTripsConstructorArguments()
     {

@@ -355,17 +355,18 @@ public class QuenchStepOrderTests
         return quench.QuenchSteps(new QuenchLanes(cmd, cmd, cmd, cmd)).Single(s => s.Name == "RecordExpressionMap");
     }
 
-    // A drift check's transaction is rolled back, taking the expression map's preview writes with it, so it records and
-    // undoes nothing (and an account that may only preview needs no right on the map). A --WhatIf still calls it: on SQL
-    // Server and PostgreSQL its preview branch undoes what the adopt step wrote for the preview (#508).
+    // A drift check in a transaction has its expression map's preview writes rolled back with it, so it skips this step;
+    // one on the helpers already there (no transaction, as here) left the adopt step's preview writes in the map, so it
+    // runs the step's preview branch to put them back, as a --WhatIf does (#508). The in-transaction skip is the drift
+    // integration tests' to show: these steps are built without one.
     [TestCase(Platform.SqlServer)]
     [TestCase(Platform.PostgreSQL)]
     [TestCase(Platform.MySQL)]
-    public void TheExpressionMapRecord_IsSkippedByADriftCheck_AndRunByAWhatIf(Platform platform)
+    public void TheExpressionMapRecord_PutsBackADriftChecksPreviewWrites_AndRunsForAWhatIf(Platform platform)
     {
         Assert.Multiple(() =>
         {
-            Assert.That(RecordExpressionMapStep(platform, drift: true, whatIf: false).Applies(), Is.False, "a drift check records the expression map");
+            Assert.That(RecordExpressionMapStep(platform, drift: true, whatIf: false).Applies(), Is.True, "a drift check outside a transaction left the adopt step's preview writes in the map");
             Assert.That(RecordExpressionMapStep(platform, drift: false, whatIf: true).Applies(), Is.True, "a --WhatIf no longer undoes the adopt step's preview writes");
             Assert.That(RecordExpressionMapStep(platform, drift: false, whatIf: false).Applies(), Is.True, "a deploy no longer records the expression map");
         });

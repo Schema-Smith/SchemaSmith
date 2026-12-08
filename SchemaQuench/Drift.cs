@@ -134,7 +134,8 @@ public sealed record DriftUnit(string Server, string Database, string Schema, st
 }
 
 /// <summary>
-/// Status: drifted, clean, unverifiable (nothing counted, something could not be compared) or failed. Changes are the
+/// Status: drifted, clean, unverifiable (nothing counted, but a module could not be compared or a check could not be made)
+/// or failed. Changes are the
 /// counted ones, each with its action class (create, modify, drop).
 /// </summary>
 public sealed record DriftTargetReport(string Server, string Database, string Schema, string Template, string Status, int Counted, string Plan,
@@ -199,7 +200,8 @@ public static class DriftVerdict
                 else if (ActionClass(row.Action) is { } cls && failOn.Counts(cls, row.ObjectType))
                     counted.Add((row.ObjectType, row.ObjectName, cls));
             }
-            var unitUnverifiable = 0;
+            // A check the preview could not make (notChecked): nothing counted there is not the same as nothing to change.
+            var unitUnverifiable = audit.Count(r => r.Target == target && r.Action == "notChecked");
             foreach (var module in capture.Modules.Where(m => m.Target == target))
             {
                 if (module.State == DriftModuleState.Unverifiable)
@@ -268,7 +270,7 @@ public static class DriftVerdict
             {
                 var these = template.Where(t => t.Status == status).Select(Display).ToList();
                 if (these.Count == 0) continue;
-                var word = status == "failed" ? "could not be checked" : "nothing counted, but some modules cannot be compared";
+                var word = status == "failed" ? "could not be checked" : "nothing counted, but something could not be compared or checked";
                 yield return (status == "unverifiable" ? UnverifiableMark : "")
                              + $"  {template.Key}: {word} on {these.Count} of {total} target(s): {string.Join(", ", these.Take(5))}{(these.Count > 5 ? ", ..." : "")}";
             }
@@ -283,7 +285,9 @@ public static class DriftVerdict
             ? $"Drift found on {driftedTargets} of {report.Targets.Count} target(s)"
             : report.Targets.Any(t => t.Status == "failed")
                 ? $"No drift found on the targets that could be checked; {report.Targets.Count(t => t.Status == "failed")} could not be"
-                : $"No drift on {report.Targets.Count} target(s)";
+                : report.Targets.Any(t => t.Status == "unverifiable")
+                    ? $"No drift counted on {report.Targets.Count} target(s), but {report.Targets.Count(t => t.Status == "unverifiable")} could not be checked in full"
+                    : $"No drift on {report.Targets.Count} target(s)";
     }
 
     private static string Display(DriftTargetReport t) =>

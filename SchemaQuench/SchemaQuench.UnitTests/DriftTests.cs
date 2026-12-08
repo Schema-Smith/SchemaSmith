@@ -150,6 +150,24 @@ public class DriftTests
         });
     }
 
+    // A check the preview could not make (notChecked, such as a held table's foreign keys without PROCESS) left the target
+    // "clean" and the run printed "No drift" beside its exit code 1. The target is unverifiable, warned, and the last line
+    // says not every target could be checked in full.
+    [Test]
+    public void ATargetWithACheckThePreviewCouldNotMake_IsUnverifiable_AndTheVerdictSaysSo()
+    {
+        var report = Decide([Unit()], [Row("foreign keys", "dbo.Orders", "notChecked")]);
+        var lines = DriftVerdict.ConsoleLines(report).ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.Drifted, Is.False);
+            Assert.That(report.Targets.Single().Status, Is.EqualTo("unverifiable"), "a target with a check it could not make was reported clean");
+            Assert.That(lines.Where(l => l.Warn).Select(l => l.Line), Has.Some.Contains("could not be compared or checked"));
+            Assert.That(lines.Last().Line, Is.EqualTo("No drift counted on 1 target(s), but 1 could not be checked in full"));
+        });
+    }
+
     // Nothing counted is not "matches": a target whose modules cannot be compared is reported as a warning, so it exits 1
     // under ExitNonZeroOnWarning and 0 otherwise. A clean target's lines are not warnings.
     [Test]
@@ -162,7 +180,7 @@ public class DriftTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(unverifiable.Where(l => l.Warn).Select(l => l.Line), Has.Some.Contains("cannot be compared"));
+            Assert.That(unverifiable.Where(l => l.Warn).Select(l => l.Line), Has.Some.Contains("could not be compared or checked"));
             Assert.That(clean.Where(l => l.Warn), Is.Empty);
         });
     }

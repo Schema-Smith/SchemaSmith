@@ -119,13 +119,13 @@ Three parts of the MySQL grant need a word of explanation:
 
 The rest of the database extracts, and the run exits `1`. The table's owner, or a member of the owning role, needs no grant on the table, only `USAGE` on its schema. PostgreSQL shows every role its views, triggers and routines, so nothing else can be hidden there.
 
-**MySQL and MariaDB: an object the account cannot see is named.** The catalog lists an account only the tables, views, triggers and events it holds a privilege on. SchemaSmith's helpers list them all by name, so each one the account was not shown is named with the grant it needs, any file it has in the package is kept as it was, and the run exits `1`:
+**MySQL and MariaDB: an object the account cannot see is named.** The catalog lists an account only the tables, views, triggers, events, routines and (MariaDB) sequences and packages it holds a privilege on. SchemaSmith's helpers list them all by name, so each one the account was not shown is named with the grant it needs, any file it has in the package is kept as it was, and the run exits `1`:
 
 ```
 Table <name> was not extracted: this account holds no privilege that lets it see it. Any file it has in the package is kept as it was, and the package is not up to date for it. Grant this account SELECT on the table.
 ```
 
-A view needs `SELECT` and `SHOW VIEW` on it, a trigger (named with its table) `TRIGGER` on its table, and an event `EVENT` on the database. A routine whose definition the account cannot read is skipped with its own message, as before.
+A view needs `SELECT` and `SHOW VIEW` on it, a trigger (named with its table) `TRIGGER` on its table, an event `EVENT` on the database, a procedure, function or package `EXECUTE` on it, and a sequence `SELECT` on it. A privilege on the database shows every routine in it, so a routine is hidden only from an account granted routines one by one. A routine the account can see but whose definition it cannot read is skipped with its own message.
 
 **SQL Server: a login that cannot see every object is warned.** SQL Server shows a login only the objects it holds a permission on, and SchemaSmith runs nothing there with more than the login's own rights, so a hidden object cannot be named. A login that does not see every object in the database (one that is not `sysadmin`, the owner or a `db_owner` member, and holds no `VIEW DEFINITION` on the database) is told once that objects may be missing, with the grant, and the run exits `1`.
 

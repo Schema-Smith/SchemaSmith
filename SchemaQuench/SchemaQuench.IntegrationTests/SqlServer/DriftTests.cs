@@ -94,4 +94,35 @@ public class DriftTests : DriftSharedTests
             Deploy();
         }
     }
+
+    // As on PostgreSQL: a drift check on the helpers already there runs in no transaction, so the expression map's
+    // preview writes are put back, not left.
+    [Test]
+    public void ADriftCheckOnTheHelpersAlreadyThere_LeavesTheExpressionMapAsItWas()
+    {
+        const string t = "drift_adopt";
+        Exec($"DROP TABLE IF EXISTS dbo.[{t}]");
+        Exec($"CREATE TABLE dbo.[{t}] ([Id] INT NOT NULL, [ParkedReason] VARCHAR(40) NULL, CONSTRAINT [CK_{t}_Parked] CHECK ([ParkedReason] IN ('A', 'B')))");
+        try
+        {
+            WriteFile("Tables", $"dbo.{t}.json", $$"""
+                { "Schema": "[dbo]", "Name": "[{{t}}]",
+                  "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[ParkedReason]", "DataType": "VARCHAR(40)", "Nullable": true } ],
+                  "CheckConstraints": [ { "Name": "[CK_{{t}}_Parked]", "Expression": "[ParkedReason] IN ('A', 'B')" } ] }
+                """);
+
+            var run = RunDrift(settings: NoKindle);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(run.Log, Has.Some.Contains("on a scratch copy"), "setup: the check verified the expression, so it wrote for the preview; " + run.Describe());
+                Assert.That(Count($"SELECT COUNT(*) FROM SchemaSmith.ExpressionMap WHERE ObjectTable = '{t}'"), Is.Zero, "the drift check left rows in the expression map");
+            });
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS dbo.[{t}]");
+            Exec($"DELETE FROM SchemaSmith.ExpressionMap WHERE ObjectTable = '{t}'");
+        }
+    }
 }

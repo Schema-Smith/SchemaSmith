@@ -606,9 +606,9 @@ SchemaQuench --Drift
 |---|---|
 | `0` | No drift: a deploy with these settings would change nothing on any target. |
 | `5` | Drift: a deploy would change something on at least one target. |
-| `2` | A target failed or could not be checked, which wins over `5`. |
+| `2` | A target failed, so it could not be checked at all, which wins over `5`. |
 
-`1` still means a target lacks a feature the package declares, and `--ExitNonZeroOnWarning` still turns only a `0` into
+`1` still means a target lacks a feature the package declares, or that a check the preview needed could not be made on a target (a `notChecked` row): nothing counted there is not a clean answer, so that target's `status` is `unverifiable`, the last line says how many targets could not be checked in full, and the run does not exit `0` (drift on another target still exits `5`). `--ExitNonZeroOnWarning` still turns only a `0` into
 a `1`, so a pipeline can tell drift from a warning. `--Drift` with `--WhatIf` (or `WhatIfONLY`) is refused: they ask
 different questions.
 
@@ -1714,11 +1714,11 @@ A pipeline reads one number from SchemaQuench, so each code means one kind of ou
 | Code | Meaning |
 |------|---------|
 | 0 | Successful quench, or a passing `--TestConnection`, `--PreviewTargets` or `--Validate` (warnings alone from `--Validate` still exit `0`). All databases quenched, logs backed up. Also a run with no arguments on an install nobody has configured, which prints what to fill in and runs nothing. |
-| 1 | Finished, but not everything the package declares is in place: a feature the target lacks was downgraded under `UnsupportedFeaturePolicy: warn`, and the deployment summary lists each one (`--ExitZeroOnDowngrade`, or the setting, makes that `0`); or a `--WhatIf` preview could not check something the deploy would, a `notChecked` row in the summary (a foreign key of a table another session's DDL holds, on MariaDB or MySQL 5.7 without `PROCESS`), which `--ExitZeroOnDowngrade` does not turn into `0`. With `--ExitNonZeroOnWarning` (or the setting), also any run that would have exited `0` but logged a warning; the log then says so and lists them. |
+| 1 | Finished, but not everything the package declares is in place: a feature the target lacks was downgraded under `UnsupportedFeaturePolicy: warn`, and the deployment summary lists each one (`--ExitZeroOnDowngrade`, or the setting, makes that `0`); or a `--WhatIf` preview could not check something the deploy would, a `notChecked` row in the summary (a foreign key of a table another session's DDL holds, on MariaDB or MySQL 5.7 without `PROCESS`); or a deploy could not read SchemaSmith's change audit, so whether a feature was downgraded is unknown (`notChecked` on `change audit`, and a warning). `--ExitZeroOnDowngrade` does not turn a `notChecked` into `0`. A `--WhatIf` preview that cannot read the change audit fails the target (exit code `2`): what it would change or refuse is read from there. With `--ExitNonZeroOnWarning` (or the setting), also any run that would have exited `0` but logged a warning; the log then says so and lists them. |
 | 2 | Failed for a reason you can fix. A command-line argument was not recognized (nothing runs); a required setting is missing (the product has no `Platform`); the package could not be loaded; a validation script, product script or version check failed, a target was refused or a `TemplateTargets` rule was broken; one or more database quenches failed, in continue mode or not; the connection to the target was lost mid-deploy; another deploy of the same product held the target ([Overlapping Deploys](#overlapping-deploys)); with `KindleTheForge` false, a target's helpers were missing, out of date or unreadable (no object in it was changed; see [When to set false](#kindletheforge)); a `--TestConnection` / `--PreviewTargets` pre-flight found a connection error, version violation or required-template target miss; or a `--Validate` pass found an Error-severity finding. |
 | 3 | Unhandled exception -- a defect in the tool. The exception is in both logs; please report it with them. |
 | 4 | Unable to back up log files. The quench itself finished successfully; check permissions and disk space in the log directory. A run that did not succeed keeps its own code when its logs cannot be archived. |
-| 5 | `--Drift` only: a deploy would change at least one target. A target that failed or could not be checked exits `2` instead. See [Drift Checks](#drift-checks). |
+| 5 | `--Drift` only: a deploy would change at least one target. A target that failed, so it could not be checked at all, exits `2` instead. See [Drift Checks](#drift-checks). |
 
 ---
 

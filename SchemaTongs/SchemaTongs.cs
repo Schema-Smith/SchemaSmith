@@ -4310,7 +4310,7 @@ SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTI
         });
     }
 
-    // The catalog lists an account only the tables, views, triggers and events it holds a privilege on, so one it was not
+    // The catalog lists an account only the tables, views, triggers, events, routines and sequences it holds a privilege on, so one it was not
     // shown would be left out of the package without a word. SchemaSmith_ObjectNames lists them all by name, read with the
     // installer's rights; each one the account's own catalog did not show is named, its file is kept as it was, and the
     // run exits 1, as a skip does.
@@ -4324,7 +4324,11 @@ UNION ALL SELECT 'VIEW', CONVERT(TABLE_NAME USING utf8mb4), NULL FROM INFORMATIO
 UNION ALL SELECT 'TRIGGER', CONVERT(TRIGGER_NAME USING utf8mb4), CONVERT(EVENT_OBJECT_TABLE USING utf8mb4) FROM INFORMATION_SCHEMA.TRIGGERS
  WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME NOT LIKE 'SchemaSmith\_%'
 UNION ALL SELECT 'EVENT', CONVERT(EVENT_NAME USING utf8mb4), NULL FROM INFORMATION_SCHEMA.EVENTS
- WHERE EVENT_SCHEMA = DATABASE() AND EVENT_NAME NOT LIKE 'SchemaSmith\_%'";
+ WHERE EVENT_SCHEMA = DATABASE() AND EVENT_NAME NOT LIKE 'SchemaSmith\_%'
+UNION ALL SELECT CONVERT(ROUTINE_TYPE USING utf8mb4), CONVERT(ROUTINE_NAME USING utf8mb4), NULL FROM INFORMATION_SCHEMA.ROUTINES
+ WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE IN ('PROCEDURE', 'FUNCTION', 'PACKAGE') AND ROUTINE_NAME NOT LIKE 'SchemaSmith\_%'
+UNION ALL SELECT 'SEQUENCE', CONVERT(TABLE_NAME USING utf8mb4), NULL FROM INFORMATION_SCHEMA.TABLES
+ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'SEQUENCE' AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'";
         var seen = ReadObjectNames(command, objects).Select(o => (o.Kind, o.Name)).ToHashSet();
         StopIfShortened(command, targetSchema, "listing its objects");
         List<(string Kind, string Name, string Table)> all;
@@ -4346,6 +4350,10 @@ UNION ALL SELECT 'EVENT', CONVERT(EVENT_NAME USING utf8mb4), NULL FROM INFORMATI
                 "TABLE" => (_includeTables, Path.Join(_templatePath, "Tables"), targetSchema, $"Table {name}", "SELECT on the table"),
                 "VIEW" => (_includeViews, GetCastPath(ScriptObjectType.Views, "Views"), null, $"View {name}", "SELECT and SHOW VIEW on the view"),
                 "TRIGGER" => (_includeTableTriggers, GetCastPath(ScriptObjectType.Triggers, "Triggers"), null, $"Trigger {name} on table {table}", "TRIGGER on its table"),
+                "PROCEDURE" => (_includeStoredProcedures, GetCastPath(ScriptObjectType.Procedures, "Procedures"), null, $"Procedure {name}", "EXECUTE on the procedure"),
+                "FUNCTION" => (_includeUserDefinedFunctions, GetCastPath(ScriptObjectType.Functions, "Functions"), null, $"Function {name}", "EXECUTE on the function"),
+                "PACKAGE" => (_includePackages, GetCastPath(ScriptObjectType.Packages, "Packages"), null, $"Package {name}", "EXECUTE on the package"),
+                "SEQUENCE" => (_includeSequences, GetCastPath(ScriptObjectType.Sequences, "Sequences"), null, $"Sequence {name}", "SELECT on the sequence"),
                 _ => (_includeEvents, Path.Join(_templatePath, ResolveFolderName("Events", ScriptObjectType.Events)), null, $"Event {name}", "EVENT on the database"),
             };
             if (!included || (kind == "TABLE" ? NotListedToCast(name, targetSchema) : NotListedToCast(name))) continue;

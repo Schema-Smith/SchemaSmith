@@ -248,5 +248,7 @@ public enum TargetOutcome
 {
     Success,
     Failed,
-    Skipped
+    Skipped,
+    // Finished, but a feature was downgraded on it, or something the run needed could not be checked (notChecked).
+    Incomplete
 }

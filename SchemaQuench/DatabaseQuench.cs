@@ -242,7 +242,7 @@ public partial class DatabaseQuench
     // Kindling's messages are not the deploy's; a tier-1 drift check kindles on the shared connection with them muted.
     private bool _muteServerMessages;
     // A drift check whose change audit could not be read cannot say "no drift" (H1).
-    private bool _driftAuditUnread;
+    private bool _auditUnread;
     // The audit's highest Id when the work unit started: this run's rows are the ones above it in its own session.
     private long? _auditWatermark;
     private readonly bool _runScriptsTwice;
@@ -588,11 +588,15 @@ public partial class DatabaseQuench
 
     // A fresh connection, so a target whose working connection broke still records how it ended; if even that fails, the
     // row stays Started, which is still true. The record is evidence, never a reason to fail the deploy.
+    // A feature downgraded on this target, or something its run needed that could not be checked: the run's exit is 1, so
+    // the target's outcome, in the summary and in its deployment record, says the same.
+    internal bool EndedIncomplete => ChangeAudit?.Snapshot().Any(r => r.Target == AuditTarget && r.Action is "downgraded" or "notChecked") == true;
+
     private void FinishDeploymentRecord()
     {
         if (_deploymentRecordId is not { } id) return;
         var audit = ChangeAudit?.Snapshot().Where(r => r.Target == AuditTarget).ToList();
-        var outcome = !QuenchSuccessful ? "Failed" : audit?.Any(r => r.Action == "downgraded") == true ? "Incomplete" : "Success";
+        var outcome = !QuenchSuccessful ? "Failed" : EndedIncomplete ? "Incomplete" : "Success";
         try
         {
             using var connection = OpenRecordConnection();
@@ -920,8 +924,18 @@ public partial class DatabaseQuench
                 lanes?.DeliveryConnection?.Dispose();
             }
 
-            if (IsDrift && _driftAuditUnread)
+            if (IsDrift && _auditUnread)
                 throw new RunFailedException("The change audit could not be read, so whether this target drifted is unknown.");
+            // What a preview would change, refuse or downgrade is read from the audit, so one that cannot read it says nothing.
+            if (IsWhatIf && _auditUnread)
+                throw new RunFailedException("The change audit could not be read, so this preview cannot say what the deploy would change, refuse or "
+                                             + "downgrade. Grant this account SELECT on SchemaSmith's ChangeAudit table.");
+            // A deploy's downgrades are read from the audit, so one that cannot read it is not known to be complete.
+            if (_auditUnread)
+            {
+                lock (_lockObject) _progressLog.Warn($"{LogPrefix} The change audit could not be read, so whether a feature this target lacks was downgraded is unknown. Grant this account SELECT on SchemaSmith's ChangeAudit table.");
+                ChangeAudit?.Record("change audit", _databaseName, "notChecked", target: AuditTarget);
+            }
 
             // A preview under DestructiveChangePolicy fail lists every change it would refuse and then fails the target, so a
             // WhatIf run is a CI gate that changes nothing. A drift check counts the change instead.
@@ -3100,7 +3114,7 @@ SET NOCOUNT ON
         var read = ChangeAuditReader.ReadAndDrain(_product.Platform, auditCmd, _auditWatermark, drain: !IsDrift);
         if (read == null)
         {
-            _driftAuditUnread = IsDrift;
+            _auditUnread = true;
             return;
         }
         // One spelling of objectName in every section, the package's, whichever procedure wrote the row.

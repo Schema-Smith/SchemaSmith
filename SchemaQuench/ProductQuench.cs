@@ -2588,7 +2588,7 @@ public class ProductQuench
         workUnitStopwatch.Stop();
         _targetResults.Add(new TargetResult(
             quench.LogPrefix, unit.Server, unit.DatabaseName, unit.SchemaName ?? "", unit.TemplateName,
-            TargetResult.DeriveOutcome(quench.QuenchSuccessful, quench.WasSkipped), workUnitStopwatch.ElapsedMilliseconds,
+            TargetResult.DeriveOutcome(quench.QuenchSuccessful, quench.WasSkipped, quench.EndedIncomplete), workUnitStopwatch.ElapsedMilliseconds,
             // Source disclosure rides the record that already has one row per work unit, so the report
             // carries the audit trail the progress log used to repeat per unit.
             unit.DatabaseSource, unit.SchemaSource, quench.ConnectedAs,

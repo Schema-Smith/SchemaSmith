@@ -1515,7 +1515,8 @@
           "enum": [
             "Success",
             "Failed",
-            "Skipped"
+            "Skipped",
+            "Incomplete"
           ]
         },
         "durationMs": {
