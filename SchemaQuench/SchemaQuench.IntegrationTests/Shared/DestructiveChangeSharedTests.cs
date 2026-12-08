@@ -177,7 +177,8 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
         Assert.That(reported, Is.Not.Null, "the deploy was refused");
         var engineText = Platform.GetBasePlatform() == Schema.Domain.Platform.MySQL
             ? string.Join("\n", result.Log.Where(l => l != null && l.Contains("  Destructive change refused: ")))
-            : result.Log.Where(l => l != null && l.StartsWith("ERROR " + reported + " ")).Select(l => l["ERROR ".Length..][(reported.Length + 1)..]).FirstOrDefault();
+            : result.Log.Where(l => l != null && l.StartsWith(ErrorLogMark + reported + " ")).Select(l => l[(ErrorLogMark.Length + reported.Length + 1)..]).FirstOrDefault();
+        Assert.That(engineText, Is.Not.Null, "the engine's refusal does not follow the run's report on the error-log line");
         Assert.Multiple(() =>
         {
             Assert.That(reported, Does.Match(grouped), "the table's rows, grouped, in the run's report");

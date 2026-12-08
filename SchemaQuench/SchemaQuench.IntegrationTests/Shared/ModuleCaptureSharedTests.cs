@@ -45,6 +45,10 @@ public abstract class ModuleCaptureSharedTests : ObjectScriptDeployFixture
     protected abstract IEnumerable<string> BreakReapplyPermissions { get; }
     /// <summary>Statements that replace the expression map record with one that raises, keeping its name and parameters.</summary>
     protected abstract IEnumerable<string> BreakExpressionMapRecord { get; }
+    /// <summary>Renames a column the change audit's read selects and the re-apply does not write, failing the read as a
+    /// missing SELECT right would; <see cref="MendTheAuditRead"/> puts it back.</summary>
+    protected abstract string BreakTheAuditRead { get; }
+    protected abstract string MendTheAuditRead { get; }
 
     [SetUp]
     public void APackageWithAProcedure()
@@ -93,6 +97,27 @@ public abstract class ModuleCaptureSharedTests : ObjectScriptDeployFixture
             Assert.That(run.SummaryJson, Does.Contain("Could not read the grants on"), "the summary carries the reason");
             Assert.That(Definition(), Does.Contain("101").And.Not.Contain("202"), "the script did not run: the procedure is the one deployed before");
             Assert.That(GrantCount(), Is.EqualTo(1), "and its grant is still there");
+        });
+    }
+
+    // A data fix (UpdateTables off) reads the change audit only for the record a re-apply writes, and the data-fix account
+    // needs no read on it. Failing that read leaves the re-apply out of the summary; it does not make the run Incomplete
+    // with a reason about downgrades, which a re-apply never makes.
+    [Test]
+    public void ADataFixThatCannotReadTheAudit_PutsTheGrantBack_AndEndsComplete()
+    {
+        WriteFile("Procedures", $"{Procedure}.sql", DroppingScript(808));
+        Exec(BreakTheAuditRead);
+        DriftRun run;
+        try { run = RunDrift("", new Dictionary<string, string>(NoKindle) { ["UpdateTables"] = "false" }); }
+        finally { Exec(MendTheAuditRead); }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
+            Assert.That(run.Log, Has.None.Contains("The change audit could not be read"), run.Describe());
+            Assert.That(Definition(), Does.Contain("808"), "the script ran");
+            Assert.That(GrantCount(), Is.EqualTo(1), "and the grant its DROP took away was put back");
         });
     }
 

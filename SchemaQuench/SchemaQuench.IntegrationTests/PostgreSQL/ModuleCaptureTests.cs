@@ -49,6 +49,8 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
         ["CREATE OR REPLACE PROCEDURE \"SchemaSmith\".\"ReapplyPermissions\"(p_Script TEXT, p_ObjectType TEXT, p_ObjectName TEXT, p_WhatIf BOOLEAN) LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'reapply broken on purpose'; END $$"];
     protected override IEnumerable<string> BreakExpressionMapRecord =>
         ["CREATE OR REPLACE PROCEDURE \"SchemaSmith\".\"ExpressionMapRecord\"(p_WhatIf BOOLEAN DEFAULT FALSE) LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'expression map broken on purpose'; END $$"];
+    protected override string BreakTheAuditRead => "ALTER TABLE \"SchemaSmith\".\"ChangeAudit\" RENAME COLUMN \"Mode\" TO \"Mode_unreadable\"";
+    protected override string MendTheAuditRead => "ALTER TABLE \"SchemaSmith\".\"ChangeAudit\" RENAME COLUMN \"Mode_unreadable\" TO \"Mode\"";
 
     // A script whose grants could not be put back has already run. A later pass of the slot (made because another script
     // that waited on a dependency went through) must not run it again: it would drop the module a second time, with nothing

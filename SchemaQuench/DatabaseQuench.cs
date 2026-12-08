@@ -3116,7 +3116,9 @@ SET NOCOUNT ON
         var read = ChangeAuditReader.ReadAndDrain(_product.Platform, auditCmd, _auditWatermark, drain: !IsDrift);
         if (read == null)
         {
-            _auditUnread = true;
+            // A run that does not read the audit after its table work (a data fix) reads it here only for a re-apply's
+            // record, which downgrades nothing: failing to read it leaves that object out of the summary, nothing more.
+            if (AuditIsRead) _auditUnread = true;
             return;
         }
         // One spelling of objectName in every section, the package's, whichever procedure wrote the row.

@@ -33,4 +33,6 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
     protected override IEnumerable<string> BreakCapturePermissions => ModuleCaptureMySqlFamily.BreakCapturePermissions(MainDb);
     protected override IEnumerable<string> BreakReapplyPermissions => ModuleCaptureMySqlFamily.BreakReapplyPermissions(MainDb);
     protected override IEnumerable<string> BreakExpressionMapRecord => ModuleCaptureMySqlFamily.BreakExpressionMapRecord(MainDb);
+    protected override string BreakTheAuditRead => ModuleCaptureMySqlFamily.BreakTheAuditRead;
+    protected override string MendTheAuditRead => ModuleCaptureMySqlFamily.MendTheAuditRead;
 }

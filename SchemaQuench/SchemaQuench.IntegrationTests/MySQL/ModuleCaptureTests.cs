@@ -32,6 +32,8 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
     protected override IEnumerable<string> BreakCapturePermissions => ModuleCaptureMySqlFamily.BreakCapturePermissions(MainDb);
     protected override IEnumerable<string> BreakReapplyPermissions => ModuleCaptureMySqlFamily.BreakReapplyPermissions(MainDb);
     protected override IEnumerable<string> BreakExpressionMapRecord => ModuleCaptureMySqlFamily.BreakExpressionMapRecord(MainDb);
+    protected override string BreakTheAuditRead => ModuleCaptureMySqlFamily.BreakTheAuditRead;
+    protected override string MendTheAuditRead => ModuleCaptureMySqlFamily.MendTheAuditRead;
 }
 
 /// <summary>What the MySQL and MariaDB module-capture fixtures share.</summary>
@@ -65,6 +67,9 @@ internal static class ModuleCaptureMySqlFamily
         $"DROP PROCEDURE IF EXISTS `{db}`.SchemaSmith_ReapplyPermissions",
         $"CREATE PROCEDURE `{db}`.SchemaSmith_ReapplyPermissions(IN p_Script TEXT, IN p_ObjectType VARCHAR(64), IN p_ObjectName VARCHAR(512), IN p_WhatIf TINYINT) SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'reapply broken on purpose'"
     ];
+
+    internal const string BreakTheAuditRead = "ALTER TABLE SchemaSmith_ChangeAudit CHANGE COLUMN Mode Mode_unreadable VARCHAR(16) NULL";
+    internal const string MendTheAuditRead = "ALTER TABLE SchemaSmith_ChangeAudit CHANGE COLUMN Mode_unreadable Mode VARCHAR(16) NULL";
 
     internal static IEnumerable<string> BreakExpressionMapRecord(string db) =>
     [

@@ -43,6 +43,8 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
         ["ALTER PROCEDURE SchemaSmith.ReapplyPermissions @Script NVARCHAR(MAX), @ObjectType NVARCHAR(64), @ObjectName NVARCHAR(512), @WhatIf BIT = 0 AS RAISERROR(N'reapply broken on purpose', 16, 1)"];
     protected override IEnumerable<string> BreakExpressionMapRecord =>
         ["ALTER PROCEDURE SchemaSmith.ExpressionMapRecord @WhatIf BIT = 0 AS RAISERROR(N'expression map broken on purpose', 16, 1)"];
+    protected override string BreakTheAuditRead => $"EXEC [{MainDb}].sys.sp_rename N'SchemaSmith.ChangeAudit.Id', N'Id_unreadable', N'COLUMN'";
+    protected override string MendTheAuditRead => $"EXEC [{MainDb}].sys.sp_rename N'SchemaSmith.ChangeAudit.Id_unreadable', N'Id', N'COLUMN'";
 
     private const string Cert = "cap_sign_cert";
     private string SignatureCount => $"SELECT COUNT(*) FROM sys.crypt_properties WHERE class = 1 AND major_id = OBJECT_ID('[dbo].[{Procedure}]')";
