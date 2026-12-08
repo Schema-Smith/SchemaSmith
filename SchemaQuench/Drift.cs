@@ -279,7 +279,7 @@ public static class DriftVerdict
             yield return $"  {report.PendingMigrations.Count} run-once migration script(s) not yet run"
                          + (report.FailOn.Contains(DriftFailOn.Migrations) ? "" : " (not counted; --DriftFailOn:migrations counts them)");
         if (report.Unverifiable.Count > 0)
-            yield return UnverifiableMark + $"  {report.Unverifiable.Count} module script(s) were never stamped, so whether they changed cannot be said; the summary lists them";
+            yield return UnverifiableMark + $"  {report.Unverifiable.Count} module script(s) cannot be compared (never stamped, or their stamp could not be read); the summary lists each with its reason";
         var driftedTargets = report.Targets.Count(t => t.Status == "drifted");
         yield return driftedTargets > 0
             ? $"Drift found on {driftedTargets} of {report.Targets.Count} target(s)"

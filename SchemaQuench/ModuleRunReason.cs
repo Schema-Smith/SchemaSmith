@@ -21,6 +21,8 @@ public static class ModuleRunReason
     public const string UnresolvedToken = "unresolvedToken";
     /// <summary>The module is on the target but no deploy has stamped the script yet, so it cannot be compared.</summary>
     public const string NotStamped = "notStamped";
+    /// <summary>The stamps could not be read (no SELECT on the stamp table, or a read that failed), so it cannot be compared.</summary>
+    public const string StampUnreadable = "stampUnreadable";
     /// <summary>The script's name ends in <c>[ALWAYS]</c>.</summary>
     public const string AlwaysName = "alwaysName";
     /// <summary>The script carries a <c>-- SchemaSmith: AlwaysRun</c> comment.</summary>

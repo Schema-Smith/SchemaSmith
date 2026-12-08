@@ -3900,12 +3900,16 @@ SET NOCOUNT ON
             }
             return new ScriptStampProbe(pathHash, scriptPath, textHash, identity, unchanged, stamped, reason);
         }
-        catch (System.Data.Common.DbException)
+        catch (System.Data.Common.DbException e)
         {
-            // No stamp table (kindling suppressed on a database that never had one): the script runs as before.
+            // The script runs as if never stamped; said once, so an unreadable stamp is not read as one never written.
+            if (Interlocked.CompareExchange(ref _stampReadError, e.Message, null) == null)
+                lock (_lockObject) _progressLog.Warn($"{LogPrefix} The script stamps could not be read ({e.Message.TrimEnd('.')}), so whether an object script changed cannot be said: each runs as if never stamped. Grant this account SELECT on SchemaSmith's ScriptStamp table.");
             return null;
         }
     }
+
+    private string _stampReadError;
 
     /// <summary>Why an object script runs: its probe's answer, or, with no probe, why it has none.</summary>
     private string RunReason(SqlScript script, DatabaseScriptSlot slot, ScriptStampProbe probe)
@@ -3915,7 +3919,8 @@ SET NOCOUNT ON
         if (HasAlwaysRunSentinel(script)) return ModuleRunReason.AlwaysRunComment;
         if (NeverStamped(script, slot)) return ModuleRunReason.NotAModule;
         if (!_skipUnchangedObjects) return ModuleRunReason.SkipUnchangedOff;
-        return _runScriptsTwice ? ModuleRunReason.RunScriptsTwice : ModuleRunReason.NotStamped;
+        if (_runScriptsTwice) return ModuleRunReason.RunScriptsTwice;
+        return _stampReadError != null ? ModuleRunReason.StampUnreadable : ModuleRunReason.NotStamped;
     }
 
     private void RecordScriptStamp(IDbCommand destCmd, ScriptStampProbe stamp)

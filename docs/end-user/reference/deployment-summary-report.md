@@ -355,7 +355,7 @@ section says that it removed data.
 | `targets[]` | One per target: `server`, `database`, `schema`, `template`, `status` (`drifted`, `clean`, `unverifiable` -- nothing counted, but an object script cannot be compared, a check the preview needed could not be made (a `notChecked` row), or the target was skipped because its `TemplateTargets` database or schema does not exist -- or `failed`), `counted`, `plan` and `changes[]`, each counted change with its `objectType`, `objectName` and `action` (`create`, `modify` or `drop`), and for an object script (`modules`) its `reason`. |
 | `planGroups[]` | Targets of one template that need the same changes, schema name set aside: `template`, `plan`, `targets` (how many) and `sample` (one of them). |
 | `pendingMigrations[]` | Run-once scripts the target has not run: reported, and counted only under `--DriftFailOn:migrations`. |
-| `unverifiable[]` | Object scripts never stamped, so whether they changed cannot be said, each with its `reason` (`notStamped`, or `notAModule` and the others that keep a script from being stamped). Never counted. |
+| `unverifiable[]` | Object scripts that cannot be compared, so whether they changed cannot be said, each with its `reason` (`notStamped`, `stampUnreadable`, or `notAModule` and the others that keep a script from being stamped). Never counted. |
 | `extra[]` | Drops `PreventDrop` kept: a deploy would not make them, so they are not drift. |
 
 The changes themselves are in `objectChanges` too, with their `would*` actions, as on a `WhatIf` run; `whatIf` lists the
@@ -484,6 +484,7 @@ an object script, and on a drift check's module rows:
 | `tableChanged` | A view over a table this run changed, created again to take the table's new shape. |
 | `unresolvedToken` | `WhatIf` only: the script holds a template query token, which resolves only when a real run reaches it, so its text cannot be compared yet. |
 | `notStamped` | The module is there, but no deploy has stamped the script yet, so it cannot be compared. |
+| `stampUnreadable` | The script stamps could not be read (the account has no `SELECT` on SchemaSmith's `ScriptStamp` table, or the read failed), so the script cannot be compared; the run warns once with the engine's message. |
 | `alwaysName` | The script's name ends in `[ALWAYS]`. |
 | `alwaysRunComment` | The script carries a `-- SchemaSmith: AlwaysRun` comment. |
 | `notAModule` | The script creates no single module SchemaQuench can name, or its folder is declared without an `ObjectType`. |
