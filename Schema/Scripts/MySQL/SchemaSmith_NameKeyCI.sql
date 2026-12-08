@@ -26,6 +26,7 @@ CREATE FUNCTION `SchemaSmith_NameKeyCI`(identifier VARCHAR(260) CHARACTER SET ut
 RETURNS VARCHAR(260) CHARSET utf8mb4 COLLATE utf8mb4_bin
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     RETURN LOWER(identifier);
 END //
@@ -43,6 +44,7 @@ RETURNS TINYINT
 -- Not deterministic: the table half depends on lower_case_table_names (see SchemaSmith_IdentifierKey).
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     RETURN COALESCE(CHAR_LENGTH(ownedName) > CHAR_LENGTH(tableName) + 1
        AND SchemaSmith_IdentifierKey(LEFT(ownedName, CHAR_LENGTH(tableName))) = SchemaSmith_IdentifierKey(tableName)
@@ -62,6 +64,7 @@ CREATE FUNCTION `SchemaSmith_OwnedKeyMatches`(ownedName VARCHAR(520) CHARACTER S
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     RETURN COALESCE(CHAR_LENGTH(ownedName) > CHAR_LENGTH(tableKey) + 1
        AND SchemaSmith_IdentifierKey(LEFT(ownedName, CHAR_LENGTH(tableKey))) = tableKey

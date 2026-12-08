@@ -11,6 +11,7 @@ DELIMITER //
 -- IndexOnlyQuench: the index is taken out of the working set, so nothing creates or compares it. Such an engine cannot hold one,
 -- so there is no live vector index to leave alone.
 CREATE PROCEDURE `SchemaSmith_DegradeVectorIndexes`()
+SQL SECURITY DEFINER
 BEGIN
   DECLARE v_List TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
 

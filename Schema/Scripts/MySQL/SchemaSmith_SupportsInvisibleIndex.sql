@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_SupportsInvisibleIndex`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when the target supports hiding an index from the optimizer:
   --   * MySQL: INVISIBLE keyword, since 8.0.0 -> major >= 8 (ServerVersionNum() >= 800).

@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_SupportsDefaultExpression`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when the target accepts a non-literal expression in a column DEFAULT (extraction already
   -- recognises this stored form -- COLUMN_DEFAULT LIKE '(%' -- see GenerateTableJson):

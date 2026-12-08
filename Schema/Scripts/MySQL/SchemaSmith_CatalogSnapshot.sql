@@ -743,6 +743,7 @@ CREATE FUNCTION SchemaSmith_RenameInList(p_List TEXT CHARACTER SET utf8mb4 COLLA
                                          p_To VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
 RETURNS TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC
+SQL SECURITY DEFINER
 BEGIN
     DECLARE v_Rest TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT p_List;
     DECLARE v_Out TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;

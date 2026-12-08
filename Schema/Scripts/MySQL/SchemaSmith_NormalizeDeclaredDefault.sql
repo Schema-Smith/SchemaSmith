@@ -11,6 +11,7 @@ CREATE FUNCTION SchemaSmith_NormalizeDeclaredDefault(
 ) RETURNS TEXT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     -- The DESIRED-side twin of SchemaSmith_NormalizeColumnDefault, so both sides of the default
     -- comparison are folded the same way.

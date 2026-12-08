@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_SupportsRenameIndex`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when the target supports the `ALTER TABLE ... RENAME INDEX old TO new` syntax:
   --   * MySQL: since 5.7.0 -> at/above our 5.7 floor, always yes.

@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_CheckTableJoin`()
 RETURNS VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- The predicate that pairs a CHECK_CONSTRAINTS row (alias cc) with its TABLE_CONSTRAINTS row (alias tc) by table,
   -- spliced into the dynamic SQL that joins them. MariaDB names CHECK constraints per table, so schema and name alone

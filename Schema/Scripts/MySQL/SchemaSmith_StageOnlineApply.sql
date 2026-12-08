@@ -13,6 +13,7 @@ DELIMITER //
 -- adds goes: AFTER the declared column before it that is already there (or is added ahead of it), else FIRST, so it
 -- lands in its declared place instead of last (MY-#8). Same column predicate as MissingTableAndColumnQuench's adds.
 CREATE PROCEDURE `SchemaSmith_StageOnlineApply`()
+SQL SECURITY DEFINER
 BEGIN
     UPDATE _SchemaSmith_Tables t
        SET t.OnlineMode = CASE WHEN t.NewTable = 1 THEN 'OFF'

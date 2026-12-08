@@ -13,6 +13,7 @@ CREATE PROCEDURE `SchemaSmith_GenerateTableJSON`(
     IN p_Schema VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_Table VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 )
+SQL SECURITY DEFINER
 BEGIN
     DECLARE v_json LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_columns LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

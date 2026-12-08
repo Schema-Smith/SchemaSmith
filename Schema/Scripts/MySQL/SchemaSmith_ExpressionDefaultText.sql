@@ -8,6 +8,7 @@ CREATE FUNCTION SchemaSmith_ExpressionDefaultText(
 ) RETURNS TEXT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     -- The SQL of a live expression default (#520). MariaDB reports SQL as written. MySQL reports the expression with
     -- every string literal carrying the introducer of the client character set that CREATED the column

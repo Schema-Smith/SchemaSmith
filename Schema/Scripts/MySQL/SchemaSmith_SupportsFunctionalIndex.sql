@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_SupportsFunctionalIndex`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when the target supports an index on an expression (a functional/expression key part): the key part
   -- has no COLUMN_NAME and instead reports its text via INFORMATION_SCHEMA.STATISTICS.EXPRESSION, which is

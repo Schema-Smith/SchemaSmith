@@ -9,6 +9,7 @@ CREATE FUNCTION `SchemaSmith_SupportsWithoutOverlaps`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   RETURN IF(VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionPatchNum() >= 100503, 1, 0);
 END //

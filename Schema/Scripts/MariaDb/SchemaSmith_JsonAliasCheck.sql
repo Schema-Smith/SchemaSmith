@@ -11,6 +11,7 @@ CREATE FUNCTION SchemaSmith_JsonAliasCheck(
 ) RETURNS TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     IF SchemaSmith_ServerVersionPatchNum() < 100403 THEN
         RETURN NULL;

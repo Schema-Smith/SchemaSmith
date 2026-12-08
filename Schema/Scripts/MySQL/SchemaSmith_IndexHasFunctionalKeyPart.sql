@@ -11,6 +11,7 @@ CREATE FUNCTION `SchemaSmith_IndexHasFunctionalKeyPart`(
 ) RETURNS TINYINT
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when a DECLARED index's column list has at least one functional/expression key part -- the same
   -- discriminator SchemaSmith_NormalizeIndexColumns uses per key part: a key part starting with '(' rather

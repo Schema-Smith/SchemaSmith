@@ -336,7 +336,7 @@ Releases are now numbered by date: the year and month of the release, then a cou
 
 ### Security
 
-- **Least-privilege accounts can no longer change a database through SchemaSmith's helper routines.** On MySQL and MariaDB, the routines that change a database now run with the caller's rights, and the routines that read the catalog with the installer's rights answer only for the database they are installed in. See the security advisory.
+- **Least-privilege accounts can no longer change a database through SchemaSmith's helper routines.** On MySQL and MariaDB, the routines that change a database now run with the caller's rights, and the routines that read the catalog with the installer's rights answer only for the database they are installed in, apart from two that say only whether a named table exists, in any database. See the security advisory.
 - **Names are quoted in the statements a deploy generates.** On MySQL and MariaDB, a name a deploy builds into a statement is now quoted wherever it is used. See the security advisory.
 
 ## [v2.8.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2.8.0) — 2026-11-01

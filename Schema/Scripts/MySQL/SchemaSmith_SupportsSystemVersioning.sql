@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_SupportsSystemVersioning`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when the target understands system versioning, and therefore the per-column
   -- `WITHOUT SYSTEM VERSIONING` clause that excludes a column from a versioned table's row history.

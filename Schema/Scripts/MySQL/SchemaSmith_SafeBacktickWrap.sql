@@ -13,6 +13,7 @@ CREATE FUNCTION `SchemaSmith_SafeBacktickWrap`(identifier VARCHAR(255) CHARACTER
 RETURNS VARCHAR(260) CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     RETURN `SchemaSmith_QuoteIdentifier`(TRIM(identifier));
 END //

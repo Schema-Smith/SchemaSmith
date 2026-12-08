@@ -16,6 +16,7 @@ CREATE FUNCTION SchemaSmith_ExpressionMapUnchanged(
     p_LiveCanonical TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 ) RETURNS TINYINT
 READS SQL DATA
+SQL SECURITY DEFINER
 BEGIN
     -- #242. Answers one question: does SchemaSmith already know that this expression is unchanged?
     --

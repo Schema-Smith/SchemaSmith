@@ -9,6 +9,7 @@ CREATE FUNCTION SchemaSmith_IsExpressionDefault(
 ) RETURNS TINYINT
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     -- Is this live column default an EXPRESSION, by the catalog's own account (#520)? MySQL flags one with
     -- EXTRA = DEFAULT_GENERATED and renders a literal unquoted; MariaDB quotes a literal and writes an expression bare.

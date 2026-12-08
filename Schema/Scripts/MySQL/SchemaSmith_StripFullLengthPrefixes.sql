@@ -16,6 +16,7 @@ CREATE FUNCTION `SchemaSmith_StripFullLengthPrefixes`(
     p_TableName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
 ) RETURNS TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 READS SQL DATA
+SQL SECURITY DEFINER
 BEGIN
   DECLARE v_rest TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT p_IndexColumns;
   DECLARE v_part TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

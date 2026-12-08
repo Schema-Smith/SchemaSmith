@@ -52,6 +52,28 @@ public class MySqlRoutineSecurityTests
         Assert.That(ForgeKindler.ResolveKindleScript("SchemaSmith_RequireOwnDatabase.sql", platform, false, false), Does.Contain("IF 1 = 1"));
     }
 
+    // A routine with no SQL SECURITY clause runs with its definer's rights, so whose rights a routine runs with is said in
+    // every routine rather than left to the default; the routines that change a database say INVOKER.
+    [TestCase(Platform.MySQL)]
+    [TestCase(Platform.MariaDb)]
+    public void EveryKindledRoutine_SaysWhoseRightsItRunsWith(Platform platform)
+    {
+        var missing = new System.Collections.Generic.List<string>();
+        var routines = 0;
+        foreach (var s in ForgeKindler.GetKindlingScripts(platform, IngestEncoding.Json))
+        {
+            var text = ForgeKindler.ResolveKindleScript(s.FileName, platform, s.ReplaceParseJson, s.ReplaceTableDef);
+            foreach (Match m in Regex.Matches(text, @"\bCREATE\s+(?:PROCEDURE|FUNCTION)\s+`?(SchemaSmith_\w+)`?[^\n]*\n(?<header>(?:(?!\n\s*(?:BEGIN|RETURN)\b).)*)", RegexOptions.Singleline | RegexOptions.IgnoreCase))
+            {
+                routines++;
+                if (!Regex.IsMatch(m.Groups["header"].Value, @"\bSQL\s+SECURITY\s+(DEFINER|INVOKER)\b", RegexOptions.IgnoreCase))
+                    missing.Add($"{s.FileName}: {m.Groups[1].Value}");
+            }
+        }
+        Assert.That(routines, Is.GreaterThan(100), "setup: the routines were found");
+        Assert.That(missing, Is.Empty, $"{missing.Count} routines with no SQL SECURITY clause, which run with the definer's rights by default: {string.Join("; ", missing)}");
+    }
+
     [Test]
     public void TheStamp_DiffersByMode()
     {

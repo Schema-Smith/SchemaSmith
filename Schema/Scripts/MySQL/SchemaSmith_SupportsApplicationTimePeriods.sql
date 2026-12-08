@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_SupportsApplicationTimePeriods`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when the target can declare an application-time period -- `PERIOD FOR validity(s, e)` in a
   -- CREATE TABLE, or `ALTER TABLE ... ADD PERIOD FOR`.

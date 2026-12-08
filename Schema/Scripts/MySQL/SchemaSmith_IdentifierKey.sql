@@ -32,6 +32,7 @@ RETURNS VARCHAR(260) CHARSET utf8mb4 COLLATE utf8mb4_bin
 -- fold one call's result across rows read on a differently configured connection.
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     RETURN IF(@@lower_case_table_names = 0, identifier, LOWER(identifier));
 END //

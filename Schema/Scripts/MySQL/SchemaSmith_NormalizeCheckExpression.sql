@@ -11,6 +11,7 @@ CREATE FUNCTION SchemaSmith_NormalizeCheckExpression(
 ) RETURNS TEXT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     -- Normalizes a CHECK expression for desired-vs-live comparison so an unchanged check
     -- is not phantom-dropped/recreated on every run (the MySQL idempotency hazard).
