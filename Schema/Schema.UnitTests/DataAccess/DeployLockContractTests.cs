@@ -38,9 +38,18 @@ public class DeployLockContractTests
     }
 
     private const string Name = "SchemaSmith_Deploy:E5579275F55510B8192DB8D2BE7BF5D2";
+    // PostgreSQL's work lock, held shared by every working session of a deploy.
+    private const string Work = "hashtext(current_database() || ':" + Name + ":work')";
 
-    [TestCase(Platform.SqlServer, "DECLARE @r INT; EXEC @r = sp_getapplock @Resource = N'" + Name + "', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; SELECT @r;", 0)]
-    [TestCase(Platform.PostgreSQL, "SELECT pg_try_advisory_lock(hashtext(current_database() || ':" + Name + "'))", true)]
+    [TestCase(Platform.SqlServer, "DECLARE @r INT, @w INT; EXEC @r = sp_getapplock @Resource = N'" + Name + "', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; "
+                                   + "IF @r >= 0 BEGIN EXEC @w = sp_getapplock @Resource = N'" + Name + ":work', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; "
+                                  + "IF @w >= 0 BEGIN EXEC sp_releaseapplock @Resource = N'" + Name + ":work', @LockOwner = 'Session'; "
+                                  + "EXEC @w = sp_getapplock @Resource = N'" + Name + ":work', @LockMode = 'Shared', @LockOwner = 'Session', @LockTimeout = 0; END "
+                                  + "ELSE BEGIN EXEC sp_releaseapplock @Resource = N'" + Name + "', @LockOwner = 'Session'; SET @r = -1; END END; SELECT @r;", 0)]
+    [TestCase(Platform.PostgreSQL, "SELECT CASE WHEN pg_try_advisory_lock(hashtext(current_database() || ':" + Name + "')) THEN "
+                                   + "CASE WHEN pg_try_advisory_lock(" + Work + ") THEN "
+                                   + "CASE WHEN pg_advisory_unlock(" + Work + ") THEN pg_try_advisory_lock_shared(" + Work + ") ELSE false END "
+                                   + "WHEN pg_advisory_unlock(hashtext(current_database() || ':" + Name + "')) THEN false ELSE false END ELSE false END", true)]
     [TestCase(Platform.MySQL, "SELECT GET_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '" + Name + "'), 256), 32)), 0)", 1L)]
     [TestCase(Platform.MariaDb, "SELECT GET_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '" + Name + "'), 256), 32)), 0)", 1L)]
     public void TheAcquireStatement_FoldsInTheDatabaseTheSameWayOnEverySide(Platform platform, string expected, object free)
@@ -57,8 +66,9 @@ public class DeployLockContractTests
         });
     }
 
-    [TestCase(Platform.SqlServer, "EXEC sp_releaseapplock @Resource = N'" + Name + "', @LockOwner = 'Session';")]
-    [TestCase(Platform.PostgreSQL, "SELECT pg_advisory_unlock(hashtext(current_database() || ':" + Name + "'))")]
+    [TestCase(Platform.SqlServer, "EXEC sp_releaseapplock @Resource = N'" + Name + "', @LockOwner = 'Session'; "
+                                  + "IF APPLOCK_MODE('public', N'" + Name + ":work', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'" + Name + ":work', @LockOwner = 'Session';")]
+    [TestCase(Platform.PostgreSQL, "SELECT pg_advisory_unlock(hashtext(current_database() || ':" + Name + "')), pg_advisory_unlock_shared(" + Work + ")")]
     [TestCase(Platform.MySQL, "SELECT RELEASE_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '" + Name + "'), 256), 32)))")]
     public void TheReleaseStatement_NamesTheSameLock(Platform platform, string expected)
     {
@@ -94,6 +104,27 @@ public class DeployLockContractTests
         {
             Assert.That(DeployLock.RefusalMessage("Db", "Orders", "Main", null, null, "The lock is held by session 57."), Does.EndWith("run one at a time. The lock is held by session 57."));
             Assert.That(DeployLock.RefusalMessage("Db", "Orders", "Main", null, null), Does.EndWith("run one at a time."));
+        });
+    }
+
+    [TestCase(Platform.PostgreSQL, "SELECT pg_advisory_lock_shared(" + Work + ")", "SELECT pg_advisory_unlock_shared(" + Work + ")")]
+    [TestCase(Platform.SqlServer, "DECLARE @w INT; EXEC @w = sp_getapplock @Resource = N'" + Name + ":work', @LockMode = 'Shared', @LockOwner = 'Session', @LockTimeout = 0; "
+                                  + "IF @w < 0 THROW 50000, 'The deploy''s work lock could not be joined', 1;",
+              "IF APPLOCK_MODE('public', N'" + Name + ":work', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'" + Name + ":work', @LockOwner = 'Session';")]
+    [TestCase(Platform.MySQL, null, null)]
+    public void TheWorkLock_IsHeldOnSqlServerAndPostgreSql_NotOnTheMySqlFamily(Platform platform, string join, string leave)
+    {
+        var joining = Substitute.For<IDbCommand>();
+        var leaving = Substitute.For<IDbCommand>();
+
+        DeployLock.JoinWork(joining, platform, "Orders|Main|sales");
+        DeployLock.LeaveWork(leaving, platform, "Orders|Main|sales");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(join == null ? joining.ReceivedCalls() : null, join == null ? Is.Empty : Is.Null, "a statement was sent on an engine with no work lock");
+            if (join != null) Assert.That(joining.CommandText, Is.EqualTo(join));
+            if (leave != null) Assert.That(leaving.CommandText, Is.EqualTo(leave));
         });
     }
 

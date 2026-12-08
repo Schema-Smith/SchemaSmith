@@ -636,6 +636,42 @@ public partial class DatabaseQuench
         catch (InvalidOperationException) { return null; }
     }
 
+    private readonly List<(IDbCommand Command, IDisposable Tracked)> _workSessions = [];
+
+    // PostgreSQL: a working session of this deploy holds the work lock while it works, so one left running after the
+    // deploy is killed keeps the next deploy out until its statement ends (DeployLock.JoinWork); and it is ended if the
+    // deploy is stopped.
+    private void JoinDeployWork(IDbCommand command)
+    {
+        if (command == null || _whatIfOnly || _product.Platform.GetBasePlatform() is not (Platform.PostgreSQL or Platform.SqlServer)) return;
+        DeployLock.JoinWork(command, _product.Platform, DeployLockKey);
+        _workSessions.Add((command, LiveDeploySessions.Track(command.Connection)));
+    }
+
+    // Before the sessions go back to the pool, where a lock held on one would outlive this deploy. One that cannot be released
+    // is not returned to the pool at all.
+    private void LeaveDeployWork()
+    {
+        foreach (var (command, tracked) in _workSessions)
+        {
+            tracked?.Dispose();
+            try
+            {
+                DeployLock.LeaveWork(command, _product.Platform, DeployLockKey);
+            }
+            catch (DbException) { DropFromPool(command.Connection); }
+            catch (InvalidOperationException) { DropFromPool(command.Connection); }
+        }
+        _workSessions.Clear();
+    }
+
+    // A session whose work lock could not be released is not handed back to the pool, where it would keep the lock.
+    private static void DropFromPool(IDbConnection connection)
+    {
+        if (connection is Npgsql.NpgsqlConnection npgsql) Npgsql.NpgsqlConnection.ClearPool(npgsql);
+        else if (connection is Microsoft.Data.SqlClient.SqlConnection sql) Microsoft.Data.SqlClient.SqlConnection.ClearPool(sql);
+    }
+
     // Released before the connection is pooled, so the next unit that borrows it does not inherit it. A connection already gone
     // took the lock with it.
     private void ReleaseDeployLock(IDbCommand command)
@@ -718,6 +754,8 @@ public partial class DatabaseQuench
                     if (!DeployLock.TryAcquire(mainCommand, _product.Platform, DeployLockKey))
                         throw new DeployLockedException(DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(mainCommand), DeployLockHolderSession(mainCommand)));
                     deployLockHeld = true;
+                    _deployLockCommand = mainCommand;
+                    _mainSessionId = DeployLock.SessionId(mainCommand, _product.Platform);
                 }
 
                 // Opened inside the try, so the finally closes whatever opened before one that failed.
@@ -755,6 +793,12 @@ public partial class DatabaseQuench
                     objectsCommand = Timeouts.NewCommand(objectsConnection);
                     silentConnection = GetConnection(ignoreInfoMessages: true);
                     silentCommand = Timeouts.NewCommand(silentConnection);
+                    if (deployLockHeld)
+                    {
+                        JoinDeployWork(tableCommand);
+                        JoinDeployWork(objectsCommand);
+                        JoinDeployWork(silentCommand);
+                    }
                 }
 
                 // Schema-template existence check: run before slot 1 (kindling) so a missing
@@ -866,6 +910,7 @@ public partial class DatabaseQuench
                 // pooled connection can never carry one unit's model into the next.
                 if (_product.Platform.GetBasePlatform() == Platform.MySQL)
                     CleanupMySqlTempTables(command);
+                LeaveDeployWork();
                 if (deployLockHeld) ReleaseDeployLock(mainCommand);
                 connection.Close();
                 _driftHelperConnection?.Dispose();
@@ -1656,7 +1701,7 @@ CALL ""SchemaSmith"".""ExpressionMapAdopt""(p_WhatIf := {SqlFlag(_whatIfOnly)});
                 var whatIf = _whatIfOnly ? 1 : 0;
                 // Ownership first, so a refusal leaves another product's table as it was. #508: adoption before any table or
                 // column is created (skipped under WhatIf inside the procedure: its copy is a real table).
-                tableCommand.CommandText = $"CALL SchemaSmith_ValidateTableOwnership('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}'); CALL SchemaSmith_ExpressionMapAdopt('{EscapeSqlLiteral(_databaseName)}', {whatIf}); CALL SchemaSmith_MissingTableAndColumnQuench('{EscapeSqlLiteral(_databaseName)}', {whatIf})";
+                tableCommand.CommandText = $"CALL SchemaSmith_ValidateTableOwnership('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}'); CALL SchemaSmith_ExpressionMapAdopt('{EscapeMySqlLiteral(_databaseName)}', {whatIf}); CALL SchemaSmith_MissingTableAndColumnQuench('{EscapeMySqlLiteral(_databaseName)}', {whatIf})";
                 break;
             }
         }
@@ -1698,6 +1743,7 @@ CALL ""SchemaSmith"".""ModifiedTableQuench""(p_DropUnknownIndexes := {SqlFlag(_d
                 if (!MySqlTempTablesExist(tableCommand))
                     ParseMySqlTableJson(tableCommand);
                 SetMySqlTablesDeclaredElsewhere(tableCommand);
+                CaptureLivePlacement(tableCommand);
                 // The #270 index no-drop-protection capture moved into ModifiedTableQuench with STEP 8,
                 // and it gates on the @ss_capture_would_drop SESSION variable rather than a parameter
                 // (it was written for a proc that had none). This branch never set it, so after the move
@@ -1718,7 +1764,7 @@ CALL ""SchemaSmith"".""ModifiedTableQuench""(p_DropUnknownIndexes := {SqlFlag(_d
                 var dropRemovedIndexes = _dropRemovedIndexes ? 1 : 0;
                 // H3's destructive policy rides with the rebuild policy: every session variable the procedure reads, set at once.
                 SetMySqlRebuildPolicy(tableCommand);
-                tableCommand.CommandText = $"CALL SchemaSmith_ModifiedTableQuench('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}', {whatIf}, {dropRemoved}, {dropRemovedCols}, {dropRemovedChecks}, {dropRemovedExcludes}, {dropRemovedStats}, {captureWouldDrop}, {dropUnknown}, {dropRemovedIndexes})";
+                tableCommand.CommandText = $"CALL SchemaSmith_ModifiedTableQuench('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}', {whatIf}, {dropRemoved}, {dropRemovedCols}, {dropRemovedChecks}, {dropRemovedExcludes}, {dropRemovedStats}, {captureWouldDrop}, {dropUnknown}, {dropRemovedIndexes})";
                 break;
             }
         }
@@ -1855,7 +1901,7 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
         try
         {
             tableCommand.CommandText = _product.Platform.GetBasePlatform() == Platform.MySQL
-                ? $"CALL SchemaSmith_ExpressionMapRecord('{EscapeSqlLiteral(_databaseName)}', {SqlFlag(_whatIfOnly)})"
+                ? $"CALL SchemaSmith_ExpressionMapRecord('{EscapeMySqlLiteral(_databaseName)}', {SqlFlag(_whatIfOnly)})"
                 : _product.Platform == Platform.PostgreSQL
                 ? $"CALL \"SchemaSmith\".\"ExpressionMapRecord\"(p_WhatIf := {SqlFlag(_whatIfOnly)})"
                 : $"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].SchemaSmith.ExpressionMapRecord @WhatIf = {SqlFlag(_whatIfOnly)}";
@@ -1983,8 +2029,8 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
                 // do not infer from a signature that an engine cannot do the thing.
                 var dropRemovedIndexes = _dropRemovedIndexes ? 1 : 0;
                 tableCommand.CommandText = _template.IndexOnlyTableQuenches
-                    ? $"CALL SchemaSmith_IndexOnlyQuench('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}', {whatIf}, {dropUnknown}, {dropRemovedIndexes})"
-                    : $"CALL SchemaSmith_MissingIndexesAndConstraintsQuench('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}', {whatIf}, {dropRemovedChecks})";
+                    ? $"CALL SchemaSmith_IndexOnlyQuench('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}', {whatIf}, {dropUnknown}, {dropRemovedIndexes})"
+                    : $"CALL SchemaSmith_MissingIndexesAndConstraintsQuench('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}', {whatIf}, {dropRemovedChecks})";
                 break;
             }
         }
@@ -2025,6 +2071,56 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
         if (TablesDeclaredElsewhere.Count == 0) return;
         tableCommand.CommandText = "INSERT INTO _SchemaSmith_TablesDeclaredElsewhere (TableName) VALUES " +
                                    string.Join(", ", TablesDeclaredElsewhere.Select(t => $"('{EscapeMySqlLiteral(t.Name)}')"));
+        tableCommand.ExecuteNonQuery();
+    }
+
+    private static readonly Regex ShownTablespace = new(@"\bTABLESPACE\s+`((?:[^`]|``)+)`", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    private static readonly Regex ShownDataDirectory = new(@"\bDATA\s+DIRECTORY\s*=\s*'((?:[^'\\]|''|\\.)*)'", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    // MySQL: where each existing declared table lives, as SHOW CREATE TABLE shows it (a table right is enough), for the
+    // placement helpers to answer from. InnoDB's catalog needs PROCESS on the account that installed them, and reading it
+    // waits on every table another session's DDL holds, related or not; SHOW CREATE TABLE waits only on the table it names.
+    internal void CaptureLivePlacement(IDbCommand tableCommand)
+    {
+        if (_product.Platform != Platform.MySQL) return;
+        // A table to be renamed is read under its current name and recorded under the declared one too: the rebuild after
+        // the rename asks for it by the new name.
+        var declared = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in _template.Tables)
+        {
+            var name = t.Name.Trim('`');
+            foreach (var live in new[] { name, t.OldName?.Trim('`') }.Where(n => !string.IsNullOrEmpty(n)))
+            {
+                if (!declared.TryGetValue(live, out var recordAs)) declared[live] = recordAs = [];
+                if (!recordAs.Contains(name, StringComparer.OrdinalIgnoreCase)) recordAs.Add(name);
+                if (!recordAs.Contains(live, StringComparer.OrdinalIgnoreCase)) recordAs.Add(live);
+            }
+        }
+        var existing = new List<string>();
+        tableCommand.CommandText = "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' "
+                                   + "AND (@ss_exempt_held IS NULL OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0)";
+        using (var reader = tableCommand.ExecuteReader())
+            while (reader.Read())
+                if (declared.ContainsKey(reader.GetString(0))) existing.Add(reader.GetString(0));
+        if (existing.Count == 0) return;
+        var rows = new List<string>();
+        foreach (var table in existing)
+        {
+            tableCommand.CommandText = $"SHOW CREATE TABLE `{table.Replace("`", "``")}`";
+            string definition;
+            using (var reader = tableCommand.ExecuteReader())
+                definition = reader.Read() && reader.FieldCount > 1 && !reader.IsDBNull(1) ? reader.GetString(1) : null;
+            if (definition == null) continue;
+            var space = ShownTablespace.Match(definition) is { Success: true } s ? s.Groups[1].Value.Replace("``", "`") : null;
+            if (string.Equals(space, "innodb_file_per_table", StringComparison.OrdinalIgnoreCase)) space = null;
+            var directory = ShownDataDirectory.Match(definition) is { Success: true } d ? d.Groups[1].Value.Replace("''", "'").TrimEnd('/') : null;
+            foreach (var recordAs in declared[table])
+                rows.Add($"('{EscapeMySqlLiteral(recordAs)}', {(space == null ? "NULL" : $"'{EscapeMySqlLiteral(space)}'")}, {(directory == null ? "NULL" : $"'{EscapeMySqlLiteral(directory)}'")})");
+        }
+        tableCommand.CommandText = "DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LivePlacement; CREATE TEMPORARY TABLE _SchemaSmith_LivePlacement "
+                                   + "(TableName VARCHAR(64) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, Tablespace VARCHAR(64) NULL, DataDirectory VARCHAR(512) NULL) "
+                                   + "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+                                   + (rows.Count == 0 ? "" : "; INSERT IGNORE INTO _SchemaSmith_LivePlacement (TableName, Tablespace, DataDirectory) VALUES " + string.Join(", ", rows));
         tableCommand.ExecuteNonQuery();
     }
 
@@ -2087,7 +2183,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
                 var whatIf = _whatIfOnly ? 1 : 0;
                 var dropUnknown = _dropUnknownIndexes ? 1 : 0;
                 var dropRemovedFks = _dropRemovedForeignKeys ? 1 : 0;
-                tableCommand.CommandText = $"CALL SchemaSmith_ForeignKeyQuench('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}', {whatIf}, {dropUnknown}, {dropRemovedFks})";
+                tableCommand.CommandText = $"CALL SchemaSmith_ForeignKeyQuench('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}', {whatIf}, {dropUnknown}, {dropRemovedFks})";
                 break;
             }
         }
@@ -2188,8 +2284,8 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         var whatIf = _whatIfOnly ? 1 : 0;
         var dropRemoved = DropRemovedEvents ? 1 : 0;
         tableCommand.CommandText =
-            $"CALL SchemaSmith_EventQuench('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}', "
-            + $"'{EscapeSqlLiteral(events)}', {whatIf}, {dropRemoved}, '{EscapeSqlLiteral(_template.Name)}')";
+            $"CALL SchemaSmith_EventQuench('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}', "
+            + $"'{EscapeSqlLiteral(events)}', {whatIf}, {dropRemoved}, '{EscapeMySqlLiteral(_template.Name)}')";
         _debugFileLocation = LogSqlScript(GetDebugFileName("Quench Events"), tableCommand.CommandText);
 
         // Read the whole list BEFORE executing any of it: the reader holds the connection, and the
@@ -2398,8 +2494,8 @@ SET NOCOUNT ON
         // The scope tells the catalog reads what this deploy declares, so a table another session's DDL holds that the
         // deploy cannot act on is left out instead of waited for (SchemaSmith_FirstRelevantSkip). Only this caller sets it.
         PrepareParameterizedTableJson(command,
-            $"SET @ss_skip_scope_product = '{EscapeSqlLiteral(_product.Name)}', @ss_skip_scope_db = '{EscapeSqlLiteral(_databaseName)}'; "
-            + $"CALL SchemaSmith_ParseTableJson('{EscapeSqlLiteral(_databaseName)}', @tableJson)",
+            $"SET @ss_skip_scope_product = '{EscapeMySqlLiteral(_product.Name)}', @ss_skip_scope_db = '{EscapeMySqlLiteral(_databaseName)}'; "
+            + $"CALL SchemaSmith_ParseTableJson('{EscapeMySqlLiteral(_databaseName)}', @tableJson)",
             tableJson, "Parse Table Json");
     }
 
@@ -2457,6 +2553,7 @@ SET NOCOUNT ON
                 DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CheckConstraints;
                 DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DeferredSkips;
                 DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KnownRelevantSkips;
+                DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LivePlacement;
                 SET @ss_skip_scope_product = NULL, @ss_skip_scope_db = NULL, @ss_exempt_held = NULL;";
             command.ExecuteNonQuery();
             // The same end the combined SchemaSmith_TableQuench gives its scope, so the two paths cannot drift apart.
@@ -2676,6 +2773,7 @@ SET NOCOUNT ON
             _statusMonitor = null;
         }
         PrepareSession(connection, _statusMonitorConnectionString, FactoryContainer.ResolveOrCreate<IConfigurationRoot>(), hadMonitor);
+        LiveDeploySessions.Refresh(connection);
     }
 
     // Bounded retry policy for deadlock victims — defense-in-depth. Internal (not const) so tests
@@ -3086,16 +3184,58 @@ SET NOCOUNT ON
                 // The server may still be running the session the client gave up on, and it holds the lock.
                 ? $"This deploy's own earlier session still holds the deploy lock on {_databaseName}: the server is still running the script "
                   + $"'{script.LogPath}', which the client stopped waiting for at the limit (Target:CommandTimeoutSeconds). Wait for that session to end, then re-run with --ResumeQuench."
-                : DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(destCmd), DeployLockHolderSession(destCmd)));
+                : LockLostMidRunMessage(destCmd));
     }
 
     // On MySQL and MariaDB the deploy lock belongs to the one session the deploy runs on, so a new session has none: the
     // target goes on only once it holds the lock again, and stops if another deploy took it in the gap.
-    private bool RetookDeployLock(IDbCommand command) =>
-        _whatIfOnly || _product.Platform.GetBasePlatform() != Platform.MySQL || DeployLock.TryAcquire(command, _product.Platform, DeployLockKey);
+    private IDbCommand _deployLockCommand;
+    private long _mainSessionId;
+
+    // A reopened session takes back what it held before it sends anything. The main session retakes the deploy lock. A
+    // working session (SQL Server, PostgreSQL) joins the work lock again only while its own deploy's main session still holds
+    // the deploy lock: with the main gone, another deploy may hold it, and joining would work beside that one.
+    private bool RetookDeployLock(IDbCommand command)
+    {
+        if (_whatIfOnly) return true;
+        if (LiveDeploySessions.CancelRequested) return false;
+        if (_product.Platform.GetBasePlatform() == Platform.MySQL) return DeployLock.TryAcquire(command, _product.Platform, DeployLockKey);
+        if (_deployLockCommand == null) return true;
+        if (ReferenceEquals(command.Connection, _deployLockCommand.Connection))
+        {
+            if (!DeployLock.TryAcquire(_deployLockCommand, _product.Platform, DeployLockKey)) return false;
+            _mainSessionId = DeployLock.SessionId(_deployLockCommand, _product.Platform);
+            return true;
+        }
+        if (DeployLock.LockHolder(command, _product.Platform, DeployLockKey) != _mainSessionId) return false;
+        DeployLock.JoinWork(command, _product.Platform, DeployLockKey);
+        return true;
+    }
+
+    // At each step and once the steps are done: a main session that was replaced or ended mid-run has lost the deploy lock
+    // while the other sessions went on. It takes the lock back, or the target stops; it is never reported successful unchecked.
+    private void ConfirmDeployLock()
+    {
+        if (LiveDeploySessions.CancelRequested) throw new RunFailedException("The deploy was stopped (Ctrl-C); nothing more was sent.");
+        if (_deployLockCommand == null || _whatIfOnly) return;
+        if (DeployLock.StillHeld(_deployLockCommand, _product.Platform, DeployLockKey)) return;
+        if (RetookDeployLock(_deployLockCommand))
+        {
+            SafeProgressLog("  Took the deploy lock back: this deploy's main session had lost it");
+            return;
+        }
+        throw new DeployLockedException(LockLostMidRunMessage(_deployLockCommand));
+    }
+
+    private string LockLostMidRunMessage(IDbCommand command) =>
+        $"This deploy lost its deploy lock on {_databaseName} part-way through (its main session was replaced or ended) and could not take it back, so it stopped. "
+        + "What it had already applied stays applied; the deployment summary lists it. Re-run with --ResumeQuench once no other deploy is running."
+        + (DeployLockHolderSession(command) is { } holder ? " " + holder : "");
 
     private bool Reopen(IDbConnection connection)
     {
+        // Stopped with Ctrl-C: nothing more is sent on a session of its own.
+        if (LiveDeploySessions.CancelRequested) return false;
         try
         {
             connection.Close();
@@ -3873,9 +4013,21 @@ SET NOCOUNT ON
         {
             destCmd.CommandText = GetDeleteCompletedScriptSql(
                 _product.Name, slot, obsoleteScript, _template.Name, DbScope.SchemaName ?? "");
-            destCmd.ExecuteNonQuery();
+            try
+            {
+                destCmd.ExecuteNonQuery();
+            }
+            catch (DbException ex) when (!IsMissingTable(ex))
+            {
+                throw new RunFailedException(RunOncePruneFailure(slot, TrackingTableName(), TrackingTableGrants(), ex.Message));
+            }
         }
     }
+
+    internal static string RunOncePruneFailure(string slot, string trackingTable, string grantsNeeded, string engineError) =>
+        $"The {slot} scripts ran and were recorded, but the run-once records of scripts no longer in the package could not be "
+        + $"removed from {trackingTable}. Grant the deploy login SELECT, INSERT and DELETE on {grantsNeeded}.{Environment.NewLine}"
+        + $"  {engineError.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0)}";
 
     // D13: always run, so no run-once tracking; a resumed run skips the scripts that succeeded in it. Stops at the first
     // failure and reports that script alone -- the scripts after it did not run, and did not fail.

@@ -95,7 +95,7 @@ proc: BEGIN
         SET @v_emSql = CONCAT('INSERT INTO SchemaSmith_ExpressionMap
             (ObjectSchema, ObjectTable, ObjectKind, ObjectName, Slot, AuthoredText, CanonicalText,
              PlatformName, EngineVersion, CompatLevel, UpdatedUtc)
-        SELECT ''', p_DatabaseName, ''',
+        SELECT ', QUOTE(p_DatabaseName), ',
                SchemaSmith_StripBacktickWrapping(c.TableName),
                ''CHECK'',
                SchemaSmith_StripBacktickWrapping(c.ConstraintName),

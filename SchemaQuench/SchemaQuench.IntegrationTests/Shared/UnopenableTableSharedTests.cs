@@ -11,7 +11,7 @@ namespace SchemaQuench.IntegrationTests.Shared;
 /// A table that cannot be opened (here a MERGE table whose underlying table is gone; a lost tablespace or an engine no
 /// longer loaded behaves the same) reads on MariaDB and MySQL 5.7 like a table another session's DDL holds. The deploy
 /// waited for it as "being changed by another session" and then failed on its open error, where released versions read
-/// past it. Now a table the deploy does not act on is named in one warning and left alone, and one it does act on stops
+/// past it. Now a table the deploy does not act on is left alone and read past, and one it does act on stops
 /// the target, named with the engine's error. It is never taken as absent.
 /// </summary>
 [NonParallelizable]
@@ -51,8 +51,9 @@ public abstract class UnopenableTableSharedTests : ObjectScriptDeployFixture
             Assert.That(result.Failure?.Error, Is.Null, "the deploy stopped on a table it does not act on");
             Assert.That(Lines(result, "is being changed by another session"), Is.Empty, "a broken table was announced as one another session is changing");
             Assert.That(Count($"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = 'uo_other'"), Is.EqualTo(1), "the declared table was deployed");
-            if (SkipsUnderDdl)
-                Assert.That(Lines(result, "uo_broken cannot be opened").Count(), Is.EqualTo(1), "one warning names the broken table");
+            // No key joins it to a declared table, so it is left out of the reads like a held table the deploy cannot act on.
+            Assert.That(Count($"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = 'uo_broken'"), Is.EqualTo(1),
+                "the broken table was left as it was");
         });
     }
 

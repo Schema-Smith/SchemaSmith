@@ -193,8 +193,8 @@ BEGIN
                     v_schema, v_name, v_expected_sig;
             END IF;
             RAISE NOTICE '  Rebuilding PRIMARY KEY %.%: the deployed key does not match its declaration', v_schema, v_name;
-            EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_name || '" DROP CONSTRAINT "' || v_pk_name ||
-                    '", ADD CONSTRAINT "' || v_idx_name || '" PRIMARY KEY (' || (v_idx->>'IndexColumns') || ')';
+            EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_name || '" DROP CONSTRAINT ' || quote_ident(v_pk_name) ||
+                    ', ADD CONSTRAINT "' || v_idx_name || '" PRIMARY KEY (' || (v_idx->>'IndexColumns') || ')';
         END IF;
     END LOOP;
 
@@ -281,7 +281,7 @@ BEGIN
               FROM pg_constraint con
              WHERE con.conindid = v_oid AND con.contype IN ('p', 'u', 'x');
             IF v_conname IS NOT NULL THEN
-                EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_name || '" DROP CONSTRAINT "' || v_conname || '"';
+                EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_name || '" DROP CONSTRAINT ' || quote_ident(v_conname);
             ELSE
                 EXECUTE 'DROP INDEX "' || v_schema || '"."' || v_idx_name || '"';
             END IF;

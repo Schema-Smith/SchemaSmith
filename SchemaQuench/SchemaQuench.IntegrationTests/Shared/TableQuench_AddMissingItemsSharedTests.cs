@@ -34,7 +34,7 @@ public abstract class TableQuench_AddMissingItemsSharedTests : BaseTableQuenchTe
 
         // Make sure the index ownership is recorded
         cmd.CommandText = $@"
-            SELECT ProductName FROM `{_mainDb}`.SchemaSmith_ProductOwnership
+            SELECT ProductName FROM `{TestSchema}`.SchemaSmith_ProductOwnership
             WHERE ObjectSchema = '{TestSchema}'
               AND ObjectName = 'AddMyIndex.IDX_NewIndex'
               AND ObjectType = 'INDEX'";
@@ -59,7 +59,7 @@ public abstract class TableQuench_AddMissingItemsSharedTests : BaseTableQuenchTe
 
         // Make sure the index ownership is recorded
         cmd.CommandText = $@"
-            SELECT ProductName FROM `{_mainDb}`.SchemaSmith_ProductOwnership
+            SELECT ProductName FROM `{TestSchema}`.SchemaSmith_ProductOwnership
             WHERE ObjectSchema = '{TestSchema}'
               AND ObjectName = 'AddMyIndexIO.IDX_NewIndexIO'
               AND ObjectType = 'INDEX'";
@@ -335,29 +335,29 @@ public abstract class TableQuench_AddMissingItemsSharedTests : BaseTableQuenchTe
 
         try
         {
-            cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+            cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
             TransientRetry.Run(() => cmd.ExecuteNonQuery());
             // Index rename/modify/removal live in ModifiedTableQuench; the create half stays below.
             // Every non-index drop flag is 0 so this call cannot drop the table or any column the
             // test did not previously drop, and DropIndexesRemovedFromProduct carries over the 1 the
             // MissingIndexesAndConstraintsQuench call used to pass.
-            cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 0, 1, 1, 1, 0, 0, 1)";
+            cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 0, 1, 1, 1, 0, 0, 1)";
             TransientRetry.Run(() => cmd.ExecuteNonQuery());
-            cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
+            cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
             TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
             // SchemaSmith_StatusMessages is keyed by CONNECTION_ID(); query on the SAME connection.
-            cmd.CommandText = "SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%(variant: Modern engines)%'";
+            cmd.CommandText = $"SELECT COUNT(*) FROM `{TestSchema}`.SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%(variant: Modern engines)%'";
             Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.GreaterThanOrEqualTo(1));
 
-            cmd.CommandText = "SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%Legacy engines%'";
+            cmd.CommandText = $"SELECT COUNT(*) FROM `{TestSchema}`.SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%Legacy engines%'";
             Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(0));
         }
         finally
         {
             cmd.CommandText = $"DROP TABLE IF EXISTS `{TestSchema}`.`VariantLogTest`";
             cmd.ExecuteNonQuery();
-            cmd.CommandText = "DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()";
+            cmd.CommandText = $"DELETE FROM `{TestSchema}`.SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()";
             cmd.ExecuteNonQuery();
         }
         conn.Close();
@@ -464,6 +464,7 @@ public abstract class TableQuench_AddMissingItemsSharedTests : BaseTableQuenchTe
 
         cmd.CommandText = $"CREATE DATABASE `{TestSchema}`";
         cmd.ExecuteNonQuery();
+        ScratchDatabaseHelpers.KindleInto(cmd, Platform, TestSchema);
 
         cmd.CommandTimeout = 300;
         cmd.CommandText = $@"
@@ -673,21 +674,21 @@ CREATE TABLE IF NOT EXISTS `{TestSchema}`.`AddMyIndexIO` (`Id` INT NOT NULL);
             ]
             """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Trailing 0, 1 are DropUnknownIndexes and DropIndexesRemovedFromProduct: index removal now
         // happens here, and the 1 carries over from the MissingIndexesAndConstraintsQuench call below.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ForeignKeyQuench('{_productName}', '{TestSchema}', 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ForeignKeyQuench('{_productName}', '{TestSchema}', 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Index Only
@@ -702,10 +703,10 @@ CREATE TABLE IF NOT EXISTS `{TestSchema}`.`AddMyIndexIO` (`Id` INT NOT NULL);
             ]
             """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{jsonIO.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{jsonIO.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_IndexOnlyQuench('{_productName}', '{TestSchema}', 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_IndexOnlyQuench('{_productName}', '{TestSchema}', 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         conn.Close();

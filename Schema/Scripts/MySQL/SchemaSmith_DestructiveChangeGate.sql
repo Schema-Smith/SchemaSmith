@@ -107,7 +107,7 @@ gate: BEGIN
                IF(@@SESSION.sql_mode LIKE '%STRICT_ALL_TABLES%'
                   OR (@@SESSION.sql_mode LIKE '%STRICT_TRANS_TABLES%' AND it.ENGINE = 'InnoDB'), 1, 0) AS Strict
           FROM INFORMATION_SCHEMA.TABLES it
-         WHERE it.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY it.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
+         WHERE it.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR it.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(it.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
     INSERT INTO _SchemaSmith_Destructive (Kind, TableName, ObjectName, TableKey, Detail)
     SELECT IF(ch.Replaced = 1, 'column replaced', 'type change'), ch.TableName, ch.ObjectName, ch.TableKey,
            LEFT(IF(ch.Replaced = 1,
@@ -151,11 +151,32 @@ gate: BEGIN
         DEALLOCATE PREPARE ss_gate_stmt;
     END IF;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateRows;
-    CREATE TEMPORARY TABLE _SchemaSmith_GateRows (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB
-        SELECT CONVERT(IF(@@lower_case_table_names = 0, it.TABLE_NAME, LOWER(it.TABLE_NAME)) USING utf8mb4) COLLATE utf8mb4_bin AS TableKey,
-               CASE WHEN it.ENGINE IN ('InnoDB', 'MyISAM', 'Aria') THEN it.TABLE_ROWS END AS EstimatedRows
-          FROM INFORMATION_SCHEMA.TABLES it
-         WHERE it.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY it.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
+    CREATE TEMPORARY TABLE _SchemaSmith_GateRows (RowId INT AUTO_INCREMENT PRIMARY KEY,
+        TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL, EstimatedRows BIGINT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    -- One table at a time, by its exact name. With fresh statistics the catalog opens every table it reports on, and a
+    -- read of the whole database would wait on any table another session's DDL holds, whether this deploy changes it or not.
+    gate_rows: BEGIN
+        DECLARE v_GrDone TINYINT DEFAULT 0;
+        DECLARE v_GrKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+        DECLARE v_GrName VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+        DECLARE cur_GateTables CURSOR FOR SELECT DISTINCT TableKey FROM _SchemaSmith_Destructive;
+        DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_GrDone = 1;
+        OPEN cur_GateTables;
+        gate_rows_loop: LOOP
+            FETCH cur_GateTables INTO v_GrKey;
+            IF v_GrDone = 1 THEN
+                LEAVE gate_rows_loop;
+            END IF;
+            SET v_GrName = v_GrKey;
+            INSERT INTO _SchemaSmith_GateRows (TableKey, EstimatedRows)
+            SELECT v_GrKey, CASE WHEN it.ENGINE IN ('InnoDB', 'MyISAM', 'Aria') THEN it.TABLE_ROWS END
+              FROM INFORMATION_SCHEMA.TABLES it
+             WHERE it.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR it.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(it.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+               AND it.TABLE_NAME = v_GrName
+               AND CONVERT(IF(@@lower_case_table_names = 0, it.TABLE_NAME, LOWER(it.TABLE_NAME)) USING utf8mb4) COLLATE utf8mb4_bin = v_GrKey;
+        END LOOP;
+        CLOSE cur_GateTables;
+    END gate_rows;
     UPDATE _SchemaSmith_Destructive d JOIN _SchemaSmith_GateRows r ON r.TableKey = d.TableKey SET d.EstimatedRows = r.EstimatedRows;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateRows;
 

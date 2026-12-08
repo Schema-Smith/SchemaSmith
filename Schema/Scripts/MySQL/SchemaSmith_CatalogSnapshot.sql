@@ -47,6 +47,32 @@ END //
 -- Reading the dictionary needs PROCESS. Without it, whether a held table has a key into a declared one is not known, so
 -- such a table is deferred: left out of the read and recorded in _SchemaSmith_DeferredSkips, for each step that acts on
 -- what a key into a table depends on to settle before it acts (SchemaSmith_ResolveDeferredSkips).
+-- The tables a key to or from decides whether a held table matters: every table the deploy can act on in this database.
+-- The declared ones, a rename's source (its key points at a declared table once renamed) and every table the product owns
+-- here, still declared or not (a drop by absence acts on it). Into _SchemaSmith_ProductTables, by lowercase name.
+DROP PROCEDURE IF EXISTS SchemaSmith_FillProductTables//
+
+CREATE PROCEDURE SchemaSmith_FillProductTables(IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+SQL SECURITY DEFINER
+BEGIN
+    DECLARE v_Db VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT LOWER(p_DatabaseName);
+    CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ProductTables;
+    CREATE TEMPORARY TABLE _SchemaSmith_ProductTables (Name VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    BEGIN
+        -- No parse yet: only what the product owns.
+        DECLARE CONTINUE HANDLER FOR 1146 BEGIN END;
+        INSERT IGNORE INTO _SchemaSmith_ProductTables (Name)
+        SELECT LOWER(SchemaSmith_StripBacktickWrapping(TableName)) FROM _SchemaSmith_Tables;
+        INSERT IGNORE INTO _SchemaSmith_ProductTables (Name)
+        SELECT LOWER(SchemaSmith_StripBacktickWrapping(OldName)) FROM _SchemaSmith_Tables WHERE COALESCE(OldName, '') <> '';
+    END;
+    INSERT IGNORE INTO _SchemaSmith_ProductTables (Name)
+    SELECT LOWER(CONVERT(po.ObjectName USING utf8mb4)) FROM SchemaSmith_ProductOwnership po
+     WHERE CONVERT(po.ProductName USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(@ss_skip_scope_product USING utf8mb4) COLLATE utf8mb4_bin
+       AND po.ObjectType = 'TABLE' AND (LOWER(CONVERT(po.ObjectSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db;
+END //
+
 DROP PROCEDURE IF EXISTS SchemaSmith_FirstRelevantSkip//
 
 CREATE PROCEDURE SchemaSmith_FirstRelevantSkip(IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
@@ -61,7 +87,7 @@ proc_body: BEGIN
 
     SELECT MIN(TABLE_NAME) INTO p_Skipped FROM _SchemaSmith_SkipCandidates;
     IF p_Skipped IS NULL OR @ss_skip_scope_product IS NULL OR @ss_skip_scope_db IS NULL
-       OR (LOWER(CONVERT(@ss_skip_scope_db USING utf8mb4)) COLLATE utf8mb4_bin) <> v_Db OR v_Db NOT REGEXP '^[a-z0-9_$]+$' THEN
+       OR (LOWER(CONVERT(@ss_skip_scope_db USING utf8mb4)) COLLATE utf8mb4_bin) <> v_Db OR v_Db NOT REGEXP '^[a-z0-9_]+$' THEN
         LEAVE proc_body;
     END IF;
     BEGIN
@@ -78,63 +104,76 @@ proc_body: BEGIN
         LEAVE proc_body;
     END IF;
 
-    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipFkDict;
-    CREATE TEMPORARY TABLE _SchemaSmith_SkipFkDict (RowId INT AUTO_INCREMENT PRIMARY KEY, ForName VARCHAR(400) NOT NULL, RefName VARCHAR(400) NOT NULL)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-    BEGIN
-        -- After the guard above: a handler in scope there would swallow its refusal.
-        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_DictRead = 0;
-        SET @ss_fkdict_sql = CONCAT('INSERT INTO _SchemaSmith_SkipFkDict (ForName, RefName) SELECT LOWER(CONVERT(FOR_NAME USING utf8mb4)), LOWER(CONVERT(REF_NAME USING utf8mb4)) FROM INFORMATION_SCHEMA.',
-                                    IF(VERSION() NOT LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 800, 'INNODB_FOREIGN', 'INNODB_SYS_FOREIGN'));
-        PREPARE ss_fkdict FROM @ss_fkdict_sql;
-        EXECUTE ss_fkdict;
-        DEALLOCATE PREPARE ss_fkdict;
-    END;
-    IF v_DictRead = 1
-       AND EXISTS (SELECT 1 FROM _SchemaSmith_SkipFkDict
-                    WHERE (SUBSTRING_INDEX(ForName, '/', 1) = v_Db OR SUBSTRING_INDEX(RefName, '/', 1) = v_Db)
-                      AND (ForName LIKE '%#%' OR RefName LIKE '%#%' OR ForName LIKE '%@%' OR RefName LIKE '%@%')) THEN
+    -- The dictionary lists every database's keys and is read with the installer's rights: only rows of this database
+    -- are copied, and the working table goes on every way out, an error included, so the caller is left nothing of it.
+    dict_block: BEGIN
+        DECLARE EXIT HANDLER FOR SQLEXCEPTION
+        BEGIN
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipFkDict;
+            RESIGNAL;
+        END;
+        CALL SchemaSmith_FillProductTables(p_DatabaseName);
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipFkDict;
-        LEAVE proc_body;
-    END IF;
-    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_DeferredSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_KnownRelevantSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        CREATE TEMPORARY TABLE _SchemaSmith_SkipFkDict (RowId INT AUTO_INCREMENT PRIMARY KEY, ForName VARCHAR(400) NOT NULL, RefName VARCHAR(400) NOT NULL)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+        BEGIN
+            -- After the guard above: a handler in scope there would swallow its refusal.
+            DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_DictRead = 0;
+            SET @ss_fkdict_sql = CONCAT('INSERT INTO _SchemaSmith_SkipFkDict (ForName, RefName) SELECT LOWER(CONVERT(FOR_NAME USING utf8mb4)), LOWER(CONVERT(REF_NAME USING utf8mb4)) FROM INFORMATION_SCHEMA.',
+                                        IF(VERSION() NOT LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 800, 'INNODB_FOREIGN', 'INNODB_SYS_FOREIGN'),
+                                        ' WHERE LOWER(SUBSTRING_INDEX(FOR_NAME, ''/'', 1)) = ', QUOTE(v_Db), ' OR LOWER(SUBSTRING_INDEX(REF_NAME, ''/'', 1)) = ', QUOTE(v_Db));
+            PREPARE ss_fkdict FROM @ss_fkdict_sql;
+            EXECUTE ss_fkdict;
+            DEALLOCATE PREPARE ss_fkdict;
+        END;
+        IF v_DictRead = 1
+           AND EXISTS (SELECT 1 FROM _SchemaSmith_SkipFkDict
+                        WHERE (SUBSTRING_INDEX(ForName, '/', 1) = v_Db OR SUBSTRING_INDEX(RefName, '/', 1) = v_Db)
+                          AND (ForName LIKE '%#%' OR RefName LIKE '%#%' OR ForName LIKE '%@%' OR RefName LIKE '%@%')) THEN
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipFkDict;
+            LEAVE proc_body;
+        END IF;
+        CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_DeferredSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_KnownRelevantSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-    -- One reference to each temporary table per statement, so each arm is its own statement.
-    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1 WHERE c.TABLE_NAME NOT REGEXP '^[A-Za-z0-9_$]+$';
-    -- Found earlier in this session to have a key into a declared table.
-    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
-     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_KnownRelevantSkips k WHERE k.TABLE_NAME = c.TABLE_NAME);
-    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
-     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_Tables t WHERE (LOWER(SchemaSmith_StripBacktickWrapping(t.TableName)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME));
-    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
-     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_Tables t WHERE (LOWER(SchemaSmith_StripBacktickWrapping(t.OldName)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME));
-    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
-     WHERE EXISTS (SELECT 1 FROM SchemaSmith_ProductOwnership po
-                    WHERE CONVERT(po.ProductName USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(@ss_skip_scope_product USING utf8mb4) COLLATE utf8mb4_bin AND po.ObjectType = 'TABLE'
-                      AND (LOWER(CONVERT(po.ObjectSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(po.ObjectName USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME));
-    -- An existing key from the held table into a declared one, and from a declared table into the held one.
-    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
-     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_SkipFkDict d JOIN _SchemaSmith_Tables t
-                     ON d.RefName = CONCAT(v_Db, '/', (LOWER(SchemaSmith_StripBacktickWrapping(t.TableName)) COLLATE utf8mb4_bin))
-                    WHERE d.ForName = CONCAT(v_Db, '/', LOWER(c.TABLE_NAME)));
-    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
-     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_SkipFkDict d JOIN _SchemaSmith_Tables t
-                     ON d.ForName = CONCAT(v_Db, '/', (LOWER(SchemaSmith_StripBacktickWrapping(t.TableName)) COLLATE utf8mb4_bin))
-                    WHERE d.RefName = CONCAT(v_Db, '/', LOWER(c.TABLE_NAME)));
-    IF v_KeysParsed = 1 THEN
-    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
-     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
-                    WHERE (LOWER(SchemaSmith_StripBacktickWrapping(f.RelatedTable)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME)
-                      AND (COALESCE(f.RelatedTableSchema, '') = '' OR (LOWER(SchemaSmith_StripBacktickWrapping(f.RelatedTableSchema)) COLLATE utf8mb4_bin) = v_Db));
-    END IF;
-    UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
-     WHERE EXISTS (SELECT 1 FROM SchemaSmith_RebuildSetAsideForeignKeys s
-                    WHERE ((LOWER(CONVERT(s.ChildSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(s.ChildTable USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME))
-                       OR ((LOWER(CONVERT(s.ParentSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(s.ParentTable USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME)));
-    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipFkDict;
+        -- One reference to each temporary table per statement, so each arm is its own statement.
+        UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1 WHERE c.TABLE_NAME NOT REGEXP '^[A-Za-z0-9_$]+$';
+        -- Found earlier in this session to have a key into a declared table.
+        UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+         WHERE EXISTS (SELECT 1 FROM _SchemaSmith_KnownRelevantSkips k WHERE k.TABLE_NAME = c.TABLE_NAME);
+        UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+         WHERE EXISTS (SELECT 1 FROM _SchemaSmith_Tables t WHERE (LOWER(SchemaSmith_StripBacktickWrapping(t.TableName)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME));
+        UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+         WHERE EXISTS (SELECT 1 FROM _SchemaSmith_Tables t WHERE (LOWER(SchemaSmith_StripBacktickWrapping(t.OldName)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME));
+        UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+         WHERE EXISTS (SELECT 1 FROM SchemaSmith_ProductOwnership po
+                        WHERE CONVERT(po.ProductName USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(@ss_skip_scope_product USING utf8mb4) COLLATE utf8mb4_bin AND po.ObjectType = 'TABLE'
+                          AND (LOWER(CONVERT(po.ObjectSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(po.ObjectName USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME));
+        -- An existing key from the held table into a declared one, and from a declared table into the held one.
+        UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+         WHERE EXISTS (SELECT 1 FROM _SchemaSmith_SkipFkDict d JOIN _SchemaSmith_ProductTables t
+                         ON d.RefName = CONCAT(v_Db, '/', t.Name)
+                        WHERE d.ForName = CONCAT(v_Db, '/', LOWER(c.TABLE_NAME)));
+        UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+         WHERE EXISTS (SELECT 1 FROM _SchemaSmith_SkipFkDict d JOIN _SchemaSmith_ProductTables t
+                         ON d.ForName = CONCAT(v_Db, '/', t.Name)
+                        WHERE d.RefName = CONCAT(v_Db, '/', LOWER(c.TABLE_NAME)));
+        IF v_KeysParsed = 1 THEN
+        UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+         WHERE EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
+                        WHERE (LOWER(SchemaSmith_StripBacktickWrapping(f.RelatedTable)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME)
+                          AND (COALESCE(f.RelatedTableSchema, '') = '' OR (LOWER(SchemaSmith_StripBacktickWrapping(f.RelatedTableSchema)) COLLATE utf8mb4_bin) = v_Db));
+        END IF;
+        UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
+         WHERE EXISTS (SELECT 1 FROM SchemaSmith_RebuildSetAsideForeignKeys s
+                        WHERE ((LOWER(CONVERT(s.ChildSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(s.ChildTable USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME))
+                           OR ((LOWER(CONVERT(s.ParentSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(s.ParentTable USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME)));
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipFkDict;
+    END dict_block;
+    -- A table deferred by an earlier read (before the declared keys were parsed) that matters now is waited for, not deferred.
+    DELETE d FROM _SchemaSmith_DeferredSkips d JOIN _SchemaSmith_SkipCandidates c ON c.TABLE_NAME = d.TABLE_NAME WHERE c.Relevant = 1;
     IF v_DictRead = 0 THEN
         INSERT IGNORE INTO _SchemaSmith_DeferredSkips (TABLE_NAME) SELECT TABLE_NAME FROM _SchemaSmith_SkipCandidates WHERE Relevant = 0;
     END IF;
@@ -144,10 +183,13 @@ proc_body: BEGIN
     -- on MySQL 5.7 and MariaDB 10.2, 10.6 and 11.4). A name here is letters, digits, _ and $ only, so the list needs no quoting.
     -- Only once the declared keys are parsed: before that, a table the package's own key references reads as unrelated.
     IF v_KeysParsed = 1 THEN
-        SET SESSION group_concat_max_len = GREATEST(@@SESSION.group_concat_max_len, 1000000);
-        SELECT GROUP_CONCAT(TABLE_NAME ORDER BY TABLE_NAME) INTO @ss_exempt_new FROM _SchemaSmith_SkipCandidates
-         WHERE Relevant = 0 AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0);
-        IF @ss_exempt_new IS NOT NULL THEN
+        SET SESSION group_concat_max_len = CAST(GREATEST(@@SESSION.group_concat_max_len, 1000000) AS UNSIGNED);
+        SELECT GROUP_CONCAT(TABLE_NAME ORDER BY TABLE_NAME), COUNT(*) INTO @ss_exempt_new, @ss_exempt_count FROM _SchemaSmith_SkipCandidates
+         WHERE Relevant = 0 AND (@ss_exempt_held IS NULL OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0);
+        -- A list cut short (past group_concat_max_len) could end in part of a name, which would leave out another table:
+        -- then none of these is added, and each is waited for. A list past max_allowed_packet reads as NULL, the same.
+        IF @ss_exempt_new IS NOT NULL
+           AND CHAR_LENGTH(@ss_exempt_new) - CHAR_LENGTH(REPLACE(@ss_exempt_new, ',', '')) + 1 = @ss_exempt_count THEN
             SET @ss_exempt_held = CONCAT_WS(',', @ss_exempt_held, @ss_exempt_new);
         END IF;
     END IF;
@@ -177,6 +219,7 @@ proc_body: BEGIN
         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_KnownRelevantSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    CALL SchemaSmith_FillProductTables(p_DatabaseName);
     SELECT MIN(TABLE_NAME) INTO v_Name FROM _SchemaSmith_DeferredSkips;
     WHILE v_Name IS NOT NULL DO
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -207,8 +250,8 @@ proc_body: BEGIN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
         END IF;
         DELETE FROM _SchemaSmith_DeferredSkips WHERE TABLE_NAME = v_Name;
-        IF v_Outcome = 1 AND EXISTS (SELECT 1 FROM _SchemaSmith_DeferredKeys k JOIN _SchemaSmith_Tables t
-                                       ON (LOWER(SchemaSmith_StripBacktickWrapping(t.TableName)) COLLATE utf8mb4_bin) = LOWER(k.RefTable)) THEN
+        IF v_Outcome = 1 AND EXISTS (SELECT 1 FROM _SchemaSmith_DeferredKeys k JOIN _SchemaSmith_ProductTables t
+                                       ON t.Name = LOWER(k.RefTable)) THEN
             INSERT IGNORE INTO _SchemaSmith_KnownRelevantSkips (TABLE_NAME) VALUES (v_Name);
             -- Read from here on: its keys matter.
             SET @ss_exempt_held = NULLIF(TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @ss_exempt_held, ','), CONCAT(',', v_Name, ','), ',')), '');
@@ -289,7 +332,7 @@ BEGIN
     INSERT IGNORE INTO _SchemaSmith_SkipNames (TableKey, TABLE_NAME)
     SELECT SchemaSmith_IdentifierKey(TABLE_NAME), TABLE_NAME
       FROM INFORMATION_SCHEMA.TABLES
-     WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
+     WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipTypes;
     CREATE TEMPORARY TABLE _SchemaSmith_SkipTypes (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, TABLE_TYPE VARCHAR(64) DEFAULT NULL)
@@ -297,7 +340,7 @@ BEGIN
     INSERT IGNORE INTO _SchemaSmith_SkipTypes (TABLE_NAME, TABLE_TYPE)
     SELECT TABLE_NAME, TABLE_TYPE
       FROM INFORMATION_SCHEMA.TABLES
-     WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
+     WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
 
     UPDATE _SchemaSmith_SkipNames n JOIN _SchemaSmith_SkipTypes t ON t.TABLE_NAME = n.TABLE_NAME SET n.TABLE_TYPE = t.TABLE_TYPE;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipTypes;
@@ -377,7 +420,7 @@ BEGIN
     SELECT SchemaSmith_IdentifierKey(TABLE_NAME), TABLE_NAME, TABLE_TYPE, ENGINE, ROW_FORMAT, TABLE_COLLATION, CREATE_OPTIONS, TABLE_COMMENT
       FROM INFORMATION_SCHEMA.TABLES
      -- MariaDB 11.2+ also lists the session's own temporary tables here.
-     WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+     WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND TABLE_TYPE <> 'TEMPORARY';
 
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_UnopenableTables (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
@@ -432,7 +475,7 @@ BEGIN
            COLUMN_DEFAULT, IS_NULLABLE, DATA_TYPE, COLUMN_TYPE, CHARACTER_SET_NAME, COLLATION_NAME, COLUMN_KEY, EXTRA, COLUMN_COMMENT,
            GENERATION_EXPRESSION
       FROM INFORMATION_SCHEMA.COLUMNS
-     WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
+     WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SeenTables;
     CREATE TEMPORARY TABLE _SchemaSmith_SeenTables (TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
@@ -495,7 +538,7 @@ BEGIN
         END IF;
         SELECT MAX(TABLE_TYPE) INTO v_Type
           FROM INFORMATION_SCHEMA.TABLES
-         WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+         WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */;
         IF v_Type IS NOT NULL THEN
             SET p_Exists = IF(v_Type IN ('BASE TABLE', 'SYSTEM VERSIONED'), 1, 0);
@@ -567,7 +610,7 @@ BEGIN
         INSERT INTO _SchemaSmith_CatPartitioned (TableKey, Partitioned)
         SELECT SchemaSmith_IdentifierKey(ip.TABLE_NAME), MAX(ip.PARTITION_NAME IS NOT NULL)
           FROM INFORMATION_SCHEMA.PARTITIONS ip
-         WHERE ip.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY ip.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ip.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ip.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+         WHERE ip.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR ip.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(ip.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ip.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ip.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
          GROUP BY SchemaSmith_IdentifierKey(ip.TABLE_NAME);
         DELETE p FROM _SchemaSmith_CatPartitioned p
          WHERE NOT EXISTS (SELECT 1 FROM _SchemaSmith_LockTables l WHERE SchemaSmith_IdentifierKey(l.TABLE_NAME) = p.TableKey);

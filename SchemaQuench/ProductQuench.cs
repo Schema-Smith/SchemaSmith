@@ -894,6 +894,8 @@ public class ProductQuench
 
     public void QuenchProduct(bool suppressKindlingForTesting = false)
     {
+        // A stop ends the process; one set by an earlier run in this process (an in-process caller) does not carry over.
+        Schema.DataAccess.LiveDeploySessions.BeginRun();
         _startedUtc = DateTime.UtcNow;
         _checkpointing.StampRunId(_runId);
         // A package with table data can be large; the hash is only needed when the summary is written.

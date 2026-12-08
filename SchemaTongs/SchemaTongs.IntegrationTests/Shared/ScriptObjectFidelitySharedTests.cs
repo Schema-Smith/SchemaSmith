@@ -486,8 +486,9 @@ public abstract class ScriptObjectFidelitySharedTests
                 "nothing may be written for a definition the account cannot see: " + string.Join(", ", written));
             foreach (var name in new[] { "p_full", "f_full", "v_unq" })
                 Assert.That(warnings.Any(w => w.Contains(name)), Is.True, $"{name} must be reported as skipped; warnings: {string.Join(" | ", warnings)}");
-            // Without the TRIGGER privilege the catalog lists no triggers at all, so the gap is reported once.
-            Assert.That(warnings.Any(w => w.Contains("TRIGGER privilege")), Is.True, $"the invisible triggers must be reported; warnings: {string.Join(" | ", warnings)}");
+            foreach (var trigger in new[] { "tr1", "tr2" })
+                Assert.That(warnings.Any(w => w.Contains($"Trigger {trigger} on table t was not extracted") && w.Contains("Grant this account TRIGGER on its table")), Is.True,
+                    $"the invisible trigger {trigger} must be named with the grant that shows it; warnings: {string.Join(" | ", warnings)}");
         }
         finally
         {

@@ -54,6 +54,8 @@ public abstract partial class DefinerRoutinesReadOnlySharedTests : ObjectScriptD
     [GeneratedRegex(@"\bPREPARE\s+\w+\s+FROM\b", RegexOptions.IgnoreCase)] private static partial Regex Dynamic();
     [GeneratedRegex(@"\bHANDLER\s+FOR\b[^;]*?\b(SQLEXCEPTION|SQLSTATE\s+'45000')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex HandlerCatchingTheGuard();
     [GeneratedRegex(@"\b(GRANT|REVOKE)\s+\w", RegexOptions.IgnoreCase)] private static partial Regex Grants();
+    // A copy into a working table whose statement names an InnoDB catalog view within the next few hundred characters.
+    [GeneratedRegex(@"INSERT\s+(?:IGNORE\s+)?INTO\s+(_SchemaSmith_\w+)[\s\S]{0,700}?INNODB_\w+[\s\S]{0,160}", RegexOptions.IgnoreCase)] private static partial Regex InnodbCopy();
     [GeneratedRegex(@"\b(ALTER\s+TABLE|RENAME\s+TABLE|CREATE\s+(UNIQUE\s+)?(TABLE|INDEX|VIEW|TRIGGER|EVENT|PROCEDURE|FUNCTION)|DROP\s+(TABLE|INDEX|VIEW|TRIGGER|EVENT|PROCEDURE|FUNCTION))\b", RegexOptions.IgnoreCase)] private static partial Regex Ddl();
     [GeneratedRegex(@"\b(?:INSERT\s+(?:IGNORE\s+)?INTO|REPLACE\s+INTO|UPDATE|DELETE\s+(?:\w+\s+)?FROM)\s+`?([A-Za-z_][\w$]*)", RegexOptions.IgnoreCase)] private static partial Regex Dml();
 
@@ -114,10 +116,20 @@ public abstract partial class DefinerRoutinesReadOnlySharedTests : ObjectScriptD
         var swallowed = routines.Where(r => r.Body.Contains("SchemaSmith_RequireOwnDatabase", StringComparison.Ordinal)
                                             && HandlerCatchingTheGuard().IsMatch(r.Body[..r.Body.IndexOf("SchemaSmith_RequireOwnDatabase", StringComparison.Ordinal)]))
             .Select(r => r.Name).OrderBy(n => n).ToList();
+        // InnoDB's own catalog views list every database. A DEFINER routine that copies one into a working table keeps only
+        // its own database's rows and drops the table on an error path too, or a caller who makes it fail part-way reads
+        // other databases' rows with the installer's rights.
+        var catalogLeaks = routines.Where(r => r.Security == "DEFINER")
+            .SelectMany(r => InnodbCopy().Matches(r.Body).Select(m => (r.Name, r.Body, Table: m.Groups[1].Value, Window: m.Value)))
+            .Where(c => !Regex.IsMatch(c.Window, @"\bWHERE\b", RegexOptions.IgnoreCase)
+                        || !Regex.IsMatch(c.Body, @"EXIT\s+HANDLER\s+FOR\s+SQLEXCEPTION\s+BEGIN\s+DROP\s+TEMPORARY\s+TABLE\s+IF\s+EXISTS\s+" + Regex.Escape(c.Table) + @"\b", RegexOptions.IgnoreCase))
+            .Select(c => $"{c.Name}: {c.Table}").OrderBy(n => n).ToList();
 
         Assert.Multiple(() =>
         {
             Assert.That(routines.Count, Is.GreaterThan(100), "setup: the helpers were kindled");
+            Assert.That(catalogLeaks, Is.Empty, "a DEFINER routine copies InnoDB's server-wide catalog into a working table without keeping only its own "
+                                                + "database's rows and dropping the table on an error path");
             Assert.That(offenders, Is.Empty, "DEFINER routines that change something; make them SQL SECURITY INVOKER");
             Assert.That(allowedButChanging, Is.Empty, "a routine listed as read-only dynamic SQL also changes something");
             Assert.That(notInvoker, Is.Empty, "changing routines not kindled as SQL SECURITY INVOKER");

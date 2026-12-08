@@ -251,6 +251,7 @@ public abstract class TableQuench_AlterColumnSharedTests : BaseTableQuenchTests
 
         cmd.CommandText = $"CREATE DATABASE `{TestSchema}`";
         cmd.ExecuteNonQuery();
+        ScratchDatabaseHelpers.KindleInto(cmd, Platform, TestSchema);
 
         cmd.CommandText = $"USE `{TestSchema}`";
         cmd.ExecuteNonQuery();
@@ -386,18 +387,18 @@ CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyColumnCollation` (`Column1` VAR
         """;
 
         // Use direct procedure calls for alter column tests
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Trailing 0, 1 are DropUnknownIndexes and DropIndexesRemovedFromProduct: index removal now
         // happens here, and the 1 carries over from the MissingIndexesAndConstraintsQuench call below.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         conn.Close();
@@ -452,13 +453,13 @@ CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyColumnCollation` (`Column1` VAR
 
             for (var pass = 2; pass <= 3; pass++)
             {
-                cmd.CommandText = $"DELETE FROM `{_mainDb}`.SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()";
+                cmd.CommandText = $"DELETE FROM `{TestSchema}`.SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()";
                 cmd.ExecuteNonQuery();
 
                 Deploy(cmd, json);
 
                 cmd.CommandText = $@"SELECT COALESCE(GROUP_CONCAT(CONCAT(ObjectType, '/', ActionType, ' ', ObjectName)), '')
-                                       FROM `{_mainDb}`.SchemaSmith_ChangeAudit
+                                       FROM `{TestSchema}`.SchemaSmith_ChangeAudit
                                       WHERE SessionId = CONNECTION_ID() AND ObjectName LIKE '%{table}%'";
                 var changed = Convert.ToString(cmd.ExecuteScalar());
                 Assert.That(changed, Is.Empty,
@@ -475,14 +476,14 @@ CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyColumnCollation` (`Column1` VAR
 
     private void Deploy(System.Data.IDbCommand cmd, string json)
     {
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
         // Trailing 0, 0 are DropUnknownIndexes and DropIndexesRemovedFromProduct. Index removal lives
         // in this procedure now, but nothing here recreates an index, so both stay off — and the
         // deployed definition declares no indexes at all, so there is nothing to reconcile.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
 

@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using NUnit.Framework;
 using Schema.DataAccess;
 using Schema.Domain;
+using Schema.Utility;
 
 namespace Schema.IntegrationTests.Shared;
 
@@ -23,7 +24,6 @@ namespace Schema.IntegrationTests.Shared;
 public abstract class SkippedCatalogReadSharedTests
 {
     protected abstract Platform Platform { get; }
-    protected abstract string MainDb { get; }
     protected abstract string MainConnectionString { get; }
 
     private const int SkippedTable = 1684;
@@ -38,6 +38,13 @@ public abstract class SkippedCatalogReadSharedTests
         _connection.Open();
         _skipsUnderDdl = Platform == Platform.MariaDb || Convert.ToString(Scalar(_connection, "SELECT VERSION()"))!.StartsWith("5.", StringComparison.Ordinal);
         Exec(_connection, $"CREATE DATABASE `{_database}`");
+        // The helpers answer only for the database they are kindled in, so this one gets its own, as a target does.
+        Exec(_connection, $"USE `{_database}`");
+        using (var kindle = _connection.CreateCommand())
+        {
+            kindle.CommandTimeout = 300;
+            ForgeKindler.KindleTheForge(kindle, Platform);
+        }
         Exec(_connection, $"CREATE TABLE `{_database}`.`Held` (id INT PRIMARY KEY) ENGINE=InnoDB PARTITION BY HASH(id) PARTITIONS 2");
         Exec(_connection, $"CREATE TABLE `{_database}`.`Held_zPartner` (id INT PRIMARY KEY) ENGINE=InnoDB");
         // Every other kind of object a schema holds, so a quiet read is shown never to raise for one of them.
@@ -395,12 +402,12 @@ public abstract class SkippedCatalogReadSharedTests
             read++;
             var partitions = Convert.ToString(Scalar(_connection,
                 $"SELECT CAST(CONCAT(COUNT(*), '/', IFNULL(SUM(PARTITION_NAME IS NULL), 0)) AS CHAR) FROM INFORMATION_SCHEMA.PARTITIONS "
-                + $"WHERE TABLE_SCHEMA = '{_database}' AND `{MainDb}`.SchemaSmith_IdentifierKey(TABLE_SCHEMA) = `{MainDb}`.SchemaSmith_IdentifierKey('{_database}') "
-                + $"AND `{MainDb}`.SchemaSmith_IdentifierKey(TABLE_NAME) = `{MainDb}`.SchemaSmith_IdentifierKey('Held')"));
+                + $"WHERE TABLE_SCHEMA = '{_database}' AND `{_database}`.SchemaSmith_IdentifierKey(TABLE_SCHEMA) = `{_database}`.SchemaSmith_IdentifierKey('{_database}') "
+                + $"AND `{_database}`.SchemaSmith_IdentifierKey(TABLE_NAME) = `{_database}`.SchemaSmith_IdentifierKey('Held')"));
             var type = Convert.ToString(Scalar(_connection,
                 $"SELECT IFNULL(MAX(TABLE_TYPE), '-') FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_database}' "
-                + $"AND `{MainDb}`.SchemaSmith_IdentifierKey(TABLE_SCHEMA) = `{MainDb}`.SchemaSmith_IdentifierKey('{_database}') "
-                + $"AND TABLE_NAME = 'Held' AND `{MainDb}`.SchemaSmith_IdentifierKey(TABLE_NAME) = `{MainDb}`.SchemaSmith_IdentifierKey('Held')"));
+                + $"AND `{_database}`.SchemaSmith_IdentifierKey(TABLE_SCHEMA) = `{_database}`.SchemaSmith_IdentifierKey('{_database}') "
+                + $"AND TABLE_NAME = 'Held' AND `{_database}`.SchemaSmith_IdentifierKey(TABLE_NAME) = `{_database}`.SchemaSmith_IdentifierKey('Held')"));
             if (partitions == "0/0") absent++;
             else if (partitions != "2/0") wrong.Add($"{when}: PARTITIONS rows/unnamed {partitions}");
             if (type == "-") absent++;
@@ -445,17 +452,17 @@ public abstract class SkippedCatalogReadSharedTests
         Exec(connection, "DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LockTables");
         Exec(connection, "CREATE TEMPORARY TABLE _SchemaSmith_LockTables (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
         foreach (var table in tables) Exec(connection, $"INSERT INTO _SchemaSmith_LockTables (TABLE_NAME) VALUES ('{table}')");
-        Exec(connection, $"CALL `{MainDb}`.SchemaSmith_PartitionedAfterWait('{_database}')");
+        Exec(connection, $"CALL `{_database}`.SchemaSmith_PartitionedAfterWait('{_database}')");
         var flags = new List<string>();
         foreach (var table in tables.OrderBy(t => t, StringComparer.Ordinal))
-            flags.Add($"{table}:{Convert.ToInt32(Scalar(connection, $"SELECT IFNULL(MAX(Partitioned), -1) FROM _SchemaSmith_CatPartitioned WHERE TableKey = `{MainDb}`.SchemaSmith_IdentifierKey('{table}')"))}");
+            flags.Add($"{table}:{Convert.ToInt32(Scalar(connection, $"SELECT IFNULL(MAX(Partitioned), -1) FROM _SchemaSmith_CatPartitioned WHERE TableKey = `{_database}`.SchemaSmith_IdentifierKey('{table}')"))}");
         return string.Join(",", flags);
     }
 
     private IEnumerable<(string Label, string Sql)> Snapshots()
     {
-        yield return ("TABLES", $"CALL `{MainDb}`.SchemaSmith_SnapshotCatalogTables('{_database}')");
-        yield return ("COLUMNS", $"CALL `{MainDb}`.SchemaSmith_SnapshotCatalogColumns('{_database}')");
+        yield return ("TABLES", $"CALL `{_database}`.SchemaSmith_SnapshotCatalogTables('{_database}')");
+        yield return ("COLUMNS", $"CALL `{_database}`.SchemaSmith_SnapshotCatalogColumns('{_database}')");
     }
 
     // "answered N" when the read completed (with what it says of Held), "raised 1684 naming Held" when it raised the skip.
@@ -482,7 +489,7 @@ public abstract class SkippedCatalogReadSharedTests
 
     private int BaseTableExists(IDbConnection connection, string table)
     {
-        Exec(connection, $"CALL `{MainDb}`.SchemaSmith_BaseTableExists('{_database}', '{table}', @ss_exists)");
+        Exec(connection, $"CALL `{_database}`.SchemaSmith_BaseTableExists('{_database}', '{table}', @ss_exists)");
         return Convert.ToInt32(Scalar(connection, "SELECT @ss_exists"));
     }
 
@@ -547,6 +554,8 @@ public abstract class SkippedCatalogReadSharedTests
     {
         var connection = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
         connection.Open();
+        // The helpers' temporary tables are in the session's current database, so it works in this one, as a deploy does.
+        Exec(connection, $"USE `{_database}`");
         return connection;
     }
 

@@ -42,6 +42,18 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         Exec("SET GLOBAL log_bin_trust_function_creators = 1");
         Exec($"DROP USER IF EXISTS '{Installer}'@'%'");
         Exec($"CREATE USER '{Installer}'@'%' IDENTIFIED BY '{InstallerPassword}'; GRANT ALL ON `{MainDb}`.* TO '{Installer}'@'%'");
+        // MySQL 8.0 lets no account without SYSTEM_USER replace a routine another account created there (root's, from the
+        // suite's own kindle), so the admin clears them first and the restricted account installs them fresh.
+        var routines = new List<(string Name, string Type)>();
+        using (var connection = Open())
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = $"SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '{MainDb}' AND ROUTINE_NAME LIKE 'SchemaSmith\\_%'";
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) routines.Add((reader.GetString(0), reader.GetString(1)));
+        }
+        foreach (var (name, type) in routines)
+            Exec($"DROP {type} IF EXISTS `{MainDb}`.`{name}`");
         Kindle(new MySqlConnectionStringBuilder(MainConnectionString) { UserID = Installer, Password = InstallerPassword, Pooling = false }.ConnectionString);
         Assert.That(Scalar($"SELECT DEFINER FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '{MainDb}' AND ROUTINE_NAME = 'SchemaSmith_FirstRelevantSkip'")?.ToString(),
             Does.StartWith(Installer + "@"), "setup: the helpers run as the installer without PROCESS");
@@ -75,7 +87,6 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
     [Test]
     public void AColumnDropWhileAnUnrelatedTableIsHeld_IsMadeWithoutWaiting()
     {
-        if (!SkipsUnderDdl) Assert.Ignore("MySQL 8.0 reads through another session's DDL: nothing is skipped.");
         Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, v INT)");
         WriteFile("Tables", "ut_t.json", TableJson("varchar(20)", withPid: false));
         DeployResult result;
@@ -105,7 +116,6 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
     [Test]
     public void AColumnDropOverAKeyFromAHeldTable_EndsAsItDoesWithTheKeySeen()
     {
-        if (!SkipsUnderDdl) Assert.Ignore("MySQL 8.0 reads through another session's DDL: nothing is skipped.");
         KeyFromBusyIntoPid();
         WriteFile("Tables", "ut_t.json", TableJson("varchar(20)", withPid: false));
         DeployResult result;
@@ -125,7 +135,8 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
             Assert.That(held, Is.True, "the RENAME did not hold its lock; the test proved nothing");
             Assert.That(finishedWhileHeld, Is.False, "the drop went ahead over a key it had not read");
             Assert.That(result.Failure?.Error, Is.Null, "the deploy failed: an engine error instead of the handled key");
-            Assert.That(result.Log, Has.Some.Contains("Reading the foreign keys of ut_busy before a column drop"), "the wait was not said");
+            if (SkipsUnderDdl)
+                Assert.That(result.Log, Has.Some.Contains("Reading the foreign keys of ut_busy before a column drop"), "the wait was not said");
             Assert.That(PidColumns(), Is.Zero, "the column was not dropped");
             Assert.That(BusyKeys(), Is.Zero, "the key into the dropped column was not handled as a seen one is");
         });
@@ -136,21 +147,32 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
     [Test]
     public void AColumnDropOverAKeyFromATableThatStaysHeld_IsRefusedByName()
     {
-        if (!SkipsUnderDdl) Assert.Ignore("MySQL 8.0 reads through another session's DDL: nothing is skipped.");
         KeyFromBusyIntoPid();
         WriteFile("Tables", "ut_t.json", TableJson("varchar(20)", withPid: false));
         DeployResult result;
         using (var hold = Hold("ut_busy"))
         {
-            var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:LockTimeoutSeconds"] = "3" }));
+            // Each lock-wait timeout is retried up to Target:ContentionRetryAttempts times (20 by default, about two minutes
+            // at a 3-second wait with backoff); two keep the run short and still show where it stops.
+            var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string>
+                { ["Target:LockTimeoutSeconds"] = "3", ["Target:ContentionRetryAttempts"] = "2" }));
             Assert.That(deploy.Wait(TimeSpan.FromMinutes(2)), Is.True, "the deploy did not end while the table stayed held");
             result = deploy.Result;
         }
 
         Assert.Multiple(() =>
         {
-            Assert.That(result.Failure?.Error, Does.Contain("ut_busy").And.Contain("PROCESS"), "the refusal names the held table and the grant");
-            Assert.That(result.Log, Has.Some.Contains("Could not check a column drop: ut_busy"), "the step that was not checked is named");
+            if (SkipsUnderDdl)
+            {
+                Assert.That(result.Failure?.Error, Does.Contain("ut_busy").And.Contain("PROCESS"), "the refusal names the held table and the grant");
+                Assert.That(result.Log, Has.Some.Contains("Could not check a column drop: ut_busy"), "the step that was not checked is named");
+            }
+            else
+            {
+                // MySQL 8.0 locks a table a key links to for the ALTER itself, so the drop waits there and gives up at the
+                // lock timeout like any other held object.
+                Assert.That(result.Failure?.Error, Does.Contain("Target:LockTimeoutSeconds"), "the deploy did not stop at the lock timeout");
+            }
             Assert.That(PidColumns(), Is.EqualTo(1), "the column was dropped");
             Assert.That(BusyKeys(), Is.EqualTo(1), "the key was dropped");
         });
@@ -200,7 +222,6 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
     [Test]
     public void AColumnTypeChangeOverAKeyFromAHeldTable_EndsAsItDoesWithTheKeySeen()
     {
-        if (!SkipsUnderDdl) Assert.Ignore("MySQL 8.0 reads through another session's DDL: nothing is skipped.");
         var (seen, seenFailure, held, result) = SeenAndHeld(() =>
         {
             Exec($"CREATE INDEX ix_note ON `{MainDb}`.ut_t (note)");
@@ -221,7 +242,6 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
     [Test]
     public void APrimaryKeyChangeOverAKeyFromAHeldTable_EndsAsItDoesWithTheKeySeen()
     {
-        if (!SkipsUnderDdl) Assert.Ignore("MySQL 8.0 reads through another session's DDL: nothing is skipped.");
         var (seen, seenFailure, held, result) = SeenAndHeld(() =>
         {
             Exec($"ALTER TABLE `{MainDb}`.ut_t MODIFY note VARCHAR(20) NOT NULL DEFAULT ''");
@@ -242,7 +262,6 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
     [Test]
     public void AColumnTypeChangeWhileAnUnrelatedTableIsHeld_IsMadeWithoutWaiting()
     {
-        if (!SkipsUnderDdl) Assert.Ignore("MySQL 8.0 reads through another session's DDL: nothing is skipped.");
         Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, v INT)");
         WriteFile("Tables", "ut_t.json", TableJson("varchar(10)"));
         bool finishedWhileHeld, held;
@@ -271,7 +290,6 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
     [Test]
     public void APrimaryKeyChangeWhileAnUnrelatedTableIsHeld_IsMadeWithoutWaitingOnMySql()
     {
-        if (!SkipsUnderDdl) Assert.Ignore("MySQL 8.0 reads through another session's DDL: nothing is skipped.");
         if (Platform == Platform.MariaDb) Assert.Ignore("MariaDB makes a primary key change over a key it was not shown, so the keys are read first.");
         Exec($"ALTER TABLE `{MainDb}`.ut_t MODIFY note VARCHAR(20) NOT NULL DEFAULT ''");
         Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, v INT)");
@@ -295,12 +313,67 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         });
     }
 
+    // A rebuild keeps a table where it lives. Its tablespace is read from InnoDB's catalog, which an installer without
+    // PROCESS cannot read; SHOW CREATE TABLE shows it with a table right, so the deploy reads it from there and the rebuilt
+    // table stays in its tablespace (it had moved to the default location without a word).
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ARebuildOfATableInATablespace_KeepsIt_WhenTheInstallerCannotReadTheCatalog(bool whatIf)
+    {
+        if (Platform != Platform.MySQL) Assert.Ignore("General tablespaces are MySQL's.");
+        var sys = (Scalar("SELECT VERSION()")?.ToString() ?? "").StartsWith("5.", StringComparison.Ordinal) ? "SYS_" : "";
+        Exec($"DROP TABLE IF EXISTS `{MainDb}`.ut_t");
+        Exec("CREATE TABLESPACE ss_np_ts ADD DATAFILE 'ss_np_ts.ibd'");
+        try
+        {
+            Exec($"CREATE TABLE `{MainDb}`.ut_t (id INT NOT NULL PRIMARY KEY, note VARCHAR(30) NULL, pid INT NULL) TABLESPACE ss_np_ts");
+            WriteFile("Tables", "ut_t.json", TableJson("varchar(20)", extra: """ "RebuildPolicy": { "Mode": "ALWAYS" }, """));
+            var result = Deploy(whatIf: whatIf, expectSuccess: false);
+            var inItsSpace = Count($"SELECT COUNT(*) FROM information_schema.INNODB_{sys}TABLES t JOIN information_schema.INNODB_{sys}TABLESPACES s ON s.SPACE = t.SPACE "
+                                   + $"WHERE t.NAME = '{MainDb.ToLowerInvariant()}/ut_t' AND s.NAME = 'ss_np_ts'");
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Failure, Is.Null, "the rebuild was refused although SHOW CREATE TABLE shows where the table lives");
+                Assert.That(result.Audit.Any(r => r.Action == (whatIf ? "wouldRebuild" : "rebuilt")), Is.True, "the table was not rebuilt: " + result.DescribeAudit());
+                Assert.That(result.Audit.Any(r => r.Action == "notChecked"), Is.False, "the placement was counted as not checked: " + result.DescribeAudit());
+                Assert.That(inItsSpace, Is.EqualTo(1), "the table was moved out of its tablespace");
+            });
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS `{MainDb}`.ut_t");
+            Exec("DROP TABLESPACE ss_np_ts");
+        }
+    }
+
+    // The placement helpers, at their own layer, as the installer without PROCESS: with nothing read from SHOW CREATE TABLE
+    // they refuse (1227), which a deploy turns into a refusal by name and a preview into a not-checked row; with it they
+    // answer from it.
+    [Test]
+    public void ThePlacementHelpers_AnswerFromWhatShowCreateTableShowed_AndRefuseWithoutIt()
+    {
+        if (Platform != Platform.MySQL) Assert.Ignore("MariaDB reads a table's data directory from INFORMATION_SCHEMA without PROCESS.");
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"CALL SchemaSmith_TableTablespace('{MainDb}', 'ut_t', @ss_t)";
+        var refused = Assert.Throws<MySqlException>(() => command.ExecuteNonQuery());
+        command.CommandText = "CREATE TEMPORARY TABLE _SchemaSmith_LivePlacement (TableName VARCHAR(64) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, Tablespace VARCHAR(64) NULL, "
+                              + "DataDirectory VARCHAR(512) NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4; INSERT INTO _SchemaSmith_LivePlacement VALUES ('UT_T', 'some_space', '/data/dir'); "
+                              + $"CALL SchemaSmith_TableTablespace('{MainDb}', 'ut_t', @ss_t); CALL SchemaSmith_TableDataDirectory('{MainDb}', 'ut_t', @ss_d); "
+                              + "SELECT CONCAT(COALESCE(@ss_t, '-'), '|', COALESCE(@ss_d, '-'))";
+        var answer = command.ExecuteScalar()?.ToString();
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused?.Number, Is.EqualTo(1227), "without what SHOW CREATE TABLE showed, the helper did not refuse");
+            Assert.That(answer, Is.EqualTo("some_space|/data/dir"), "the helpers did not answer from what SHOW CREATE TABLE showed");
+        });
+    }
+
     // A preview runs no statement for the engine to refuse: it does not wait, and it says what it did not check, counted
     // so the preview is not read as clean.
     [Test]
     public void APreviewOfAColumnDropWhileATableIsHeld_SaysWhatItDidNotCheck()
     {
-        if (!SkipsUnderDdl) Assert.Ignore("MySQL 8.0 reads through another session's DDL: nothing is skipped.");
         Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, v INT)");
         WriteFile("Tables", "ut_t.json", TableJson("varchar(20)", withPid: false));
         DeployResult result;
@@ -318,9 +391,14 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         {
             Assert.That(finishedWhileHeld, Is.True, "the preview waited for the held table");
             Assert.That(result.Failure?.Error, Is.Null, "the preview failed");
-            Assert.That(result.Log, Has.Some.Contains("Not checked in this preview: whether ut_busy"), "the preview did not say what it did not check");
-            Assert.That(result.Audit.Any(r => r.Action == "notChecked" && r.ObjectName == "ut_busy"), Is.True,
-                "the unchecked key was not counted, so the preview reads as clean: " + result.DescribeAudit());
+            // Where the read skipped the held table the preview says what it did not check; MySQL 8.0 read its keys.
+            if (SkipsUnderDdl)
+                Assert.That(result.Log, Has.Some.Contains("Not checked in this preview: whether ut_busy"), "the preview did not say what it did not check");
+            else
+                Assert.That(result.Log, Has.None.Contains("Not checked in this preview"), "the preview claimed it could not check what it read");
+            Assert.That(result.Audit.Any(r => r.Action == "notChecked" && r.ObjectName == "ut_busy"), Is.EqualTo(SkipsUnderDdl),
+                (SkipsUnderDdl ? "the unchecked key was not counted, so the preview reads as clean: " : "a key the preview read was counted as unchecked: ")
+                + result.DescribeAudit());
             Assert.That(PidColumns(), Is.EqualTo(1), "a preview changed the table");
         });
     }

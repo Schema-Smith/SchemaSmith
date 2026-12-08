@@ -45,7 +45,7 @@ BEGIN
     SELECT p.PARTITION_METHOD, p.PARTITION_EXPRESSION, p.SUBPARTITION_METHOD, p.SUBPARTITION_EXPRESSION
       INTO v_Method, v_Expression, v_SubMethod, v_SubExpression
       FROM INFORMATION_SCHEMA.PARTITIONS p
-     WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY p.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+     WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR p.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(p.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(p.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
        AND p.PARTITION_NAME IS NOT NULL
      ORDER BY p.PARTITION_ORDINAL_POSITION, p.SUBPARTITION_ORDINAL_POSITION
@@ -61,7 +61,7 @@ BEGIN
            SUM(p.PARTITION_NAME <> CONCAT('p', p.PARTITION_ORDINAL_POSITION - 1) OR COALESCE(p.PARTITION_COMMENT, '') <> '')
       INTO v_Count, v_Named
       FROM INFORMATION_SCHEMA.PARTITIONS p
-     WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY p.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+     WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR p.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(p.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(p.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
        AND p.PARTITION_NAME IS NOT NULL
        AND COALESCE(p.SUBPARTITION_ORDINAL_POSITION, 1) = 1;
@@ -69,7 +69,7 @@ BEGIN
     IF v_SubMethod IS NOT NULL THEN
         SELECT COUNT(*) INTO v_SubCount
           FROM INFORMATION_SCHEMA.PARTITIONS p
-         WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY p.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+         WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR p.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(p.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(p.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
            AND p.PARTITION_ORDINAL_POSITION = 1
            AND p.SUBPARTITION_NAME IS NOT NULL;
@@ -86,7 +86,7 @@ BEGIN
                         ELSE p.PARTITION_NAME <> CONCAT('p', p.PARTITION_ORDINAL_POSITION - 1) END)
           INTO v_Named
           FROM INFORMATION_SCHEMA.PARTITIONS p
-         WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY p.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+         WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR p.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(p.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(p.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
            AND p.PARTITION_NAME IS NOT NULL;
         IF COALESCE(v_Named, 0) = 0 THEN
@@ -98,7 +98,7 @@ BEGIN
                    ORDER BY p.PARTITION_ORDINAL_POSITION SEPARATOR ',')
           INTO v_Partitions
           FROM INFORMATION_SCHEMA.PARTITIONS p
-         WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY p.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+         WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR p.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(p.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(p.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
            AND p.PARTITION_NAME IS NOT NULL;
         RETURN CONCAT('{"Method":', JSON_QUOTE(v_Method), ',"Partitions":[', COALESCE(v_Partitions, ''), ']}');
@@ -128,7 +128,7 @@ BEGIN
                ORDER BY p.PARTITION_ORDINAL_POSITION SEPARATOR ',')
       INTO v_Partitions
       FROM INFORMATION_SCHEMA.PARTITIONS p
-     WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY p.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+     WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR p.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(p.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(p.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
        AND p.PARTITION_NAME IS NOT NULL
        AND COALESCE(p.SUBPARTITION_ORDINAL_POSITION, 1) = 1;

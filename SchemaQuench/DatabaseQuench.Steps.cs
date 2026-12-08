@@ -408,6 +408,7 @@ public partial class DatabaseQuench
         foreach (var step in QuenchSteps(lanes))
         {
             if (!step.Applies() || (IsDrift && DriftExcludedSteps.Contains(step.Name)) || (_tableScoped && !TableScopeSteps.Contains(step.Name))) continue;
+            ConfirmDeployLock();
             _currentStep = step.Name;
             var sw = Stopwatch.StartNew();
             if (IsWhatIf)
@@ -427,6 +428,7 @@ public partial class DatabaseQuench
             if (step.CheckpointName != null && (!IsWhatIf || step.Preview == StepPreview.SameCall))
                 RunTiming?.Record(LogPrefix, _databaseName, step.Name, sw.ElapsedMilliseconds, 0);
         }
+        ConfirmDeployLock();
     }
 
     private void QuenchDatabaseSettings(IDbCommand command)
@@ -505,6 +507,7 @@ public partial class DatabaseQuench
         {
             lanes.DeliveryConnection = GetConnection(fireInfoMessageEventOnUserErrors: false);
             deliveryCmd = Timeouts.NewCommand(lanes.DeliveryConnection);
+            JoinDeployWork(deliveryCmd);
         }
         RegisterMergeScriptHelper();
 

@@ -13,6 +13,5 @@ namespace Schema.IntegrationTests.MySQL;
 public class SkippedCatalogReadTests : SkippedCatalogReadSharedTests
 {
     protected override Platform Platform => Platform.MySQL;
-    protected override string MainDb => FixtureSetup.MainDb;
     protected override string MainConnectionString => FixtureSetup.GetMainDbConnectionString();
 }

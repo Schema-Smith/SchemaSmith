@@ -30,7 +30,7 @@ BEGIN
     -- never appears below 10.3, where system versioning arrived.
     SELECT COUNT(*) INTO v_Count
     FROM INFORMATION_SCHEMA.TABLES t
-    WHERE t.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY t.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR t.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+    WHERE t.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR t.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(t.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR t.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
       AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = v_TableKey AND (@@lower_case_table_names = 2 OR t.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3))
       AND t.TABLE_TYPE = 'SYSTEM VERSIONED';
 
@@ -71,7 +71,7 @@ BEGIN
     -- floor on both engines (verified on MySQL 5.7 and MariaDB 10.2), so it is read statically.
     SELECT COUNT(*) INTO v_Count
     FROM INFORMATION_SCHEMA.PARTITIONS pt
-    WHERE pt.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY pt.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(pt.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR pt.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+    WHERE pt.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR pt.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(pt.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(pt.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR pt.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
       AND SchemaSmith_IdentifierKey(pt.TABLE_NAME) = v_TableKey AND (@@lower_case_table_names = 2 OR pt.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3))
       AND pt.PARTITION_NAME IS NOT NULL;
 

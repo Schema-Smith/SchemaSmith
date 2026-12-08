@@ -82,6 +82,42 @@ public class TableQuench_ExpressionMapAdoptTests : BaseTableQuenchTests
         finally { Drop(); }
     }
 
+    // A recorded text is only ever compared here, never run. SQL Server needs no separator to start a second statement,
+    // so the planted text closes the expression and starts one without it. Marker: a sequence, whose values a rollback
+    // does not give back.
+    [Test]
+    public void ARecordedTextThatWouldStartAnotherStatement_NeverRuns()
+    {
+        var t = $"Adoptinj_{Guid.NewGuid():N}"[..20];
+        var seq = $"Sq_{t}";
+        WithTable(t, (cmd, _) =>
+        {
+            try
+            {
+                Exec(cmd, $"CREATE SEQUENCE dbo.[{seq}] START WITH 1");
+                Exec(cmd, Create(t));
+                RunTableQuenchProc(cmd, Json(t));
+                Exec(cmd, $"ALTER TABLE dbo.[{t}] DROP CONSTRAINT [CK_{t}_Parked]; ALTER TABLE dbo.[{t}] ADD CONSTRAINT [CK_{t}_Parked] CHECK ([ParkedReason] IN ('Other'))");
+                Exec(cmd, $"UPDATE SchemaSmith.ExpressionMap SET [CanonicalText] = '1=1) SELECT NEXT VALUE FOR dbo.[{seq}] --' WHERE [ObjectTable] = '{t}'");
+
+                RunTableQuenchProc(cmd, Json(t));
+
+                Assert.That(Scalar(cmd, $"SELECT CAST(last_used_value AS VARCHAR(20)) FROM sys.sequences WHERE [name] = '{seq}'"),
+                    Is.Empty, "a recorded expression text ran as a statement of its own");
+            }
+            finally
+            {
+                Exec(cmd, $"DROP SEQUENCE IF EXISTS dbo.[{seq}]");
+            }
+        });
+    }
+
+    private static void Exec(IDbCommand cmd, string sql)
+    {
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
     [Test]
     public void ADatabaseBuiltElsewhere_HasNothingReApplied_OnItsFirstDeploy_AndTheSecondIsANoOp()
     {

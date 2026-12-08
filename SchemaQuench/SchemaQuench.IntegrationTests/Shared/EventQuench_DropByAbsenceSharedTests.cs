@@ -31,6 +31,91 @@ namespace SchemaQuench.IntegrationTests.Shared;
 [Category("Integration")]
 public abstract class EventQuench_DropByAbsenceSharedTests : BaseTableQuenchTests
 {
+    // Names are data in the statements the procedure generates: an apostrophe in an event's name, or in a
+    // name recorded in the ownership table, is a character of that name and never ends the literal it sits in.
+    [Test]
+    public void EventQuench_AnEventWhoseNameHasAnApostrophe_IsCreatedAndDroppedByAbsence()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var product = $"EvtQuoteProduct_{uid}";
+        var evt = $"evt_o'q_{uid}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+
+        try
+        {
+            RunEventQuench(cmd, OneEvent(evt), product, dropRemoved: true);
+            Assert.That(LiveEventExists(cmd, evt.Replace("'", "''")), Is.True, "Setup: the declared event must deploy.");
+
+            RunEventQuench(cmd, "[]", product, dropRemoved: true);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(LiveEventExists(cmd, evt.Replace("'", "''")), Is.False, "the event whose name holds an apostrophe was not dropped");
+                Assert.That(OwnershipRows(cmd, product), Is.Zero, "its ownership row was not removed");
+            });
+        }
+        finally
+        {
+            DropEvent(cmd, evt);
+            DeleteOwnership(cmd, product);
+        }
+        conn.Close();
+    }
+
+    [Test]
+    public void EventQuench_ANameRecordedInTheOwnershipTable_NeverRunsAsAStatement()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var product = $"EvtPlantProduct_{uid}";
+        var marker = $"evm_{uid}";
+        var planted = $"x'; CREATE TABLE {marker} (i INT); #";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+
+        try
+        {
+            cmd.CommandText = "INSERT INTO SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectType, ObjectSchema, ObjectName) "
+                              + $"VALUES ('{product}', 'Main', 'EVENT', '{_mainDb}', '{planted.Replace("'", "''")}')";
+            cmd.ExecuteNonQuery();
+
+            RunEventQuench(cmd, "[]", product, dropRemoved: true);
+
+            cmd.CommandText = $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME = '{marker}'";
+            var markerTables = Convert.ToInt32(cmd.ExecuteScalar());
+            Assert.Multiple(() =>
+            {
+                Assert.That(markerTables, Is.Zero, "a name recorded in the ownership table ran as a statement of its own");
+                Assert.That(OwnershipRows(cmd, product), Is.Zero, "the row for the absent name was not removed");
+            });
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS `{_mainDb}`.`{marker}`";
+            cmd.ExecuteNonQuery();
+            DeleteOwnership(cmd, product);
+        }
+        conn.Close();
+    }
+
+    private static int OwnershipRows(IDbCommand cmd, string product)
+    {
+        cmd.CommandText = $"SELECT COUNT(*) FROM SchemaSmith_ProductOwnership WHERE ProductName = '{product}'";
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    private static void DeleteOwnership(IDbCommand cmd, string product)
+    {
+        cmd.CommandText = $"DELETE FROM SchemaSmith_ProductOwnership WHERE ProductName = '{product}'";
+        cmd.ExecuteNonQuery();
+    }
+
     [Test]
     public void EventQuench_RemovingTheLastDeclaredEvent_StillDropsIt()
     {

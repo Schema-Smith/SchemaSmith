@@ -1108,7 +1108,8 @@ public class DatabaseQuenchTests
         mockCmd.ExecuteScalar().Returns(_ => sent[^1].Contains("GET_LOCK") ? 0L : null);
 
         var refused = Assert.Throws<DeployLockedException>(() => quench.QuenchOneScript(mockCmd, script, false, false));
-        Assert.That(refused!.Message, Does.Contain("Another deploy of product 'Test'"));
+        // Part-way through, the deploy has changed things: it says it lost its lock and stopped, never "changed nothing".
+        Assert.That(refused!.Message, Does.Contain("lost its deploy lock on db part-way through").And.Not.Contain("changed nothing"));
     }
 
     [Test]
@@ -2750,7 +2751,14 @@ public class DatabaseQuenchTests
             var mockConn = Substitute.For<System.Data.IDbConnection>();
             var mockCmd = CreateMockCommand();
             // PG version detection (D3: TargetVersionDetector), and the deploy lock, free.
-            mockCmd.ExecuteScalar().Returns(_ => (mockCmd.CommandText ?? "").Contains("pg_try_advisory_lock") ? "true" : "160000");
+            mockCmd.ExecuteScalar().Returns(_ => (mockCmd.CommandText ?? "") switch
+            {
+                var t when t.Contains("pg_try_advisory_lock") => "true",
+                // The deploy lock is still this session's; its session id.
+                var t when t.Contains("pg_locks") && t.Contains("pg_backend_pid()") => 1L,
+                var t when t.Contains("SELECT pg_backend_pid()") => 4242L,
+                _ => "160000"
+            });
             // The per-connection session GUCs (SET schemasmith.unsupported_policy / version_override) run
             // on this same mock during connection setup; on a real server they succeed. Only the
             // generated-SQL step should fail here, so let the SET statements through.
@@ -2758,6 +2766,7 @@ public class DatabaseQuenchTests
             {
                 // The working-table check succeeds for an account that may create temporary tables, as this one may.
                 if (mockCmd.CommandText?.StartsWith("SET schemasmith") == true || mockCmd.CommandText?.Contains("pg_advisory_unlock") == true
+                    || mockCmd.CommandText?.Contains("pg_advisory_lock_shared") == true
                     || mockCmd.CommandText?.Contains("schemasmith_working_table_check") == true) return;
                 throw new Exception("simulated generated-SQL failure");
             });
@@ -2835,6 +2844,23 @@ public class DatabaseQuenchTests
         quench.QuenchModifiedTables(mockCmd);
 
         Assert.That(mockCmd.CommandText, Does.Contain("p_DropColumnsRemovedFromProduct := true"));
+    }
+
+    // The deploy session reads a backslash in a literal as an escape, so a name ending in a backslash before a quote
+    // must reach the procedure as written, not end the literal early.
+    [Test]
+    public void QuenchModifiedTables_MySQL_PassesNamesWithABackslashAndAQuote_AsWritten()
+    {
+        RegisterMockFileWrapper();
+        var product = new Product { Name = @"P\'x", Platform = Platform.MySQL };
+        var template = new Template { Name = "T" };
+        template.Tables.Add(new Schema.Domain.Table { Name = "[T1]" });
+        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = @"a\'b", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, null);
+
+        var mockCmd = CreateMockCommand();
+        quench.QuenchModifiedTables(mockCmd);
+
+        Assert.That(mockCmd.CommandText, Does.StartWith(@"CALL SchemaSmith_ModifiedTableQuench('P\\''x', 'a\\''b', "));
     }
 
     [Test]
@@ -3330,6 +3356,20 @@ public class DatabaseQuenchTests
             "Cannot read which Before scripts have already run from \"SchemaSmith\".\"CompletedMigrationScripts\". Nothing in the slot was " +
             "run, because a run-once script would run again. Grant the deploy login SELECT, INSERT and DELETE on \"SchemaSmith\".\"CompletedMigrationScripts\" (and USAGE on the schema).",
             "  42501: permission denied for schema SchemaSmith"
+        }));
+    }
+
+    [Test]
+    public void RunOncePruneFailure_SaysTheScriptsRanAndNamesTheGrant_ThenTheEngineError()
+    {
+        var lines = DatabaseQuench.RunOncePruneFailure("Before", "SchemaSmith_CompletedMigrationScripts",
+            "SchemaSmith_CompletedMigrationScripts", "DELETE command denied to user 'df'@'h' for table 'SchemaSmith_CompletedMigrationScripts'").Split(Environment.NewLine);
+
+        Assert.That(lines, Is.EqualTo(new[]
+        {
+            "The Before scripts ran and were recorded, but the run-once records of scripts no longer in the package could not be " +
+            "removed from SchemaSmith_CompletedMigrationScripts. Grant the deploy login SELECT, INSERT and DELETE on SchemaSmith_CompletedMigrationScripts.",
+            "  DELETE command denied to user 'df'@'h' for table 'SchemaSmith_CompletedMigrationScripts'"
         }));
     }
 

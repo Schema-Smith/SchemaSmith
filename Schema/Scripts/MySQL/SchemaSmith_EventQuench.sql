@@ -264,7 +264,7 @@ BEGIN
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
             SELECT Id * 100 + 60,
                    CONCAT('INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) ',
-                          'VALUES (CONNECTION_ID(), ''event'', ''', p_DatabaseName, '.', Name, ''', ''created'')')
+                          'VALUES (CONNECTION_ID(), ''event'', ', QUOTE(CONCAT(p_DatabaseName, '.', Name)), ', ''created'')')
               FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1;
     END IF;
 
@@ -314,14 +314,14 @@ BEGIN
             INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
                 SELECT @ss_ev_base + Id * 10 + 2,
                        CONCAT('DELETE FROM SchemaSmith_ProductOwnership WHERE ObjectType = ''EVENT'' ',
-                              'AND CONVERT(ObjectSchema USING utf8mb4) COLLATE utf8mb4_general_ci = ''', p_DatabaseName, ''' ',
-                              'AND CONVERT(ObjectName USING utf8mb4) COLLATE utf8mb4_general_ci = ''', Name, '''')
+                              'AND CONVERT(ObjectSchema USING utf8mb4) COLLATE utf8mb4_general_ci = ', QUOTE(p_DatabaseName), ' ',
+                              'AND CONVERT(ObjectName USING utf8mb4) COLLATE utf8mb4_general_ci = ', QUOTE(Name))
                   FROM _SchemaSmith_EventsToDrop;
 
             INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
                 SELECT @ss_ev_base + Id * 10 + 3,
                        CONCAT('INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) ',
-                              'VALUES (CONNECTION_ID(), ''event'', ''', p_DatabaseName, '.', Name, ''', ''dropped'')')
+                              'VALUES (CONNECTION_ID(), ''event'', ', QUOTE(CONCAT(p_DatabaseName, '.', Name)), ', ''dropped'')')
                   FROM _SchemaSmith_EventsToDrop;
         END IF;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_EventsToDrop;

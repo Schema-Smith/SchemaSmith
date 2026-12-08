@@ -16,7 +16,7 @@ READS SQL DATA
 SQL SECURITY DEFINER
 BEGIN
     RETURN (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS c
-             WHERE c.TABLE_SCHEMA = DATABASE() AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY c.TABLE_NAME, @ss_exempt_held) = 0)
+             WHERE c.TABLE_SCHEMA = DATABASE() AND (@ss_exempt_held IS NULL OR c.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(c.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
                AND CAST(SchemaSmith_IdentifierKey(c.TABLE_NAME) AS BINARY) = CAST(SchemaSmith_IdentifierKey(p_TableName) AS BINARY)
                -- A name MariaDB can look up, so it opens this table only and not every table in the database.
                /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_NAME = CONVERT(SchemaSmith_IdentifierKey(p_TableName) USING utf8mb3)) */);

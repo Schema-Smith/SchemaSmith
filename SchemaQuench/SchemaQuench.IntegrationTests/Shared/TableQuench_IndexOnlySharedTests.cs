@@ -908,7 +908,10 @@ public abstract class TableQuench_IndexOnlySharedTests
     private string CreateScratchDb(IDbCommand cmd, string ddl)
     {
         var db = $"IdxOnlyFk_{Guid.NewGuid():N}"[..22];
-        cmd.CommandText = $"CREATE DATABASE `{db}`; {ddl.Replace("{db}", db)}";
+        cmd.CommandText = $"CREATE DATABASE `{db}`";
+        cmd.ExecuteNonQuery();
+        ScratchDatabaseHelpers.KindleInto(cmd, Platform, db);
+        cmd.CommandText = ddl.Replace("{db}", db);
         cmd.ExecuteNonQuery();
         return db;
     }
@@ -916,8 +919,8 @@ public abstract class TableQuench_IndexOnlySharedTests
     private void RunIndexOnly(IDbCommand cmd, string db, string json, bool whatIf = false)
     {
         cmd.CommandTimeout = 300;
-        cmd.CommandText = $"CALL `{MainDb}`.SchemaSmith_ParseTableJson('{db}', '{json.Replace("'", "''")}'); " +
-                          $"CALL `{MainDb}`.SchemaSmith_IndexOnlyQuench('IdxOnlyFkProduct', '{db}', {(whatIf ? 1 : 0)}, 1, 1);";
+        cmd.CommandText = $"CALL `{db}`.SchemaSmith_ParseTableJson('{db}', '{json.Replace("'", "''")}'); " +
+                          $"CALL `{db}`.SchemaSmith_IndexOnlyQuench('IdxOnlyFkProduct', '{db}', {(whatIf ? 1 : 0)}, 1, 1);";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
 
@@ -927,13 +930,13 @@ public abstract class TableQuench_IndexOnlySharedTests
         return cmd.ExecuteScalar()?.ToString();
     }
 
-    private string IndexAudit(IDbCommand cmd) => Scalar(cmd,
-        $"SELECT GROUP_CONCAT(CONCAT(ObjectName, ' ', ActionType) ORDER BY ObjectName, ActionType SEPARATOR '; ') FROM `{MainDb}`.SchemaSmith_ChangeAudit " +
+    private static string IndexAudit(IDbCommand cmd, string db) => Scalar(cmd,
+        $"SELECT GROUP_CONCAT(CONCAT(ObjectName, ' ', ActionType) ORDER BY ObjectName, ActionType SEPARATOR '; ') FROM `{db}`.SchemaSmith_ChangeAudit " +
         "WHERE SessionId = CONNECTION_ID() AND ObjectType = 'index'") ?? "";
 
     private void DropScratchDb(IDbCommand cmd, string db)
     {
-        cmd.CommandText = $"DROP DATABASE IF EXISTS `{db}`; DELETE FROM `{MainDb}`.SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID();";
+        cmd.CommandText = $"DROP DATABASE IF EXISTS `{db}`";
         cmd.ExecuteNonQuery();
     }
 
@@ -1043,8 +1046,6 @@ public abstract class TableQuench_IndexOnlySharedTests
             """);
         try
         {
-            cmd.CommandText = $"DELETE FROM `{MainDb}`.SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()";
-            cmd.ExecuteNonQuery();
             RunIndexOnly(cmd, db, """
                 [ { "Name": "T", "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "IndexColumns": "Id" },
                                               { "Name": "idx_old", "IndexColumns": "B" },
@@ -1052,7 +1053,7 @@ public abstract class TableQuench_IndexOnlySharedTests
                 """, whatIf);
 
             // An index the package does not declare is named as the server spells its table: `t` under lower_case_table_names=1.
-            Assert.That(IndexAudit(cmd), Is.EqualTo(expected).IgnoreCase);
+            Assert.That(IndexAudit(cmd, db), Is.EqualTo(expected).IgnoreCase);
         }
         finally
         {

@@ -79,7 +79,7 @@ public class MySqlScriptGuardTests
                 comparisons++;
                 var before = code[Math.Max(0, key.Index - 200)..key.Index];
                 // The held-table exclusion (CatalogReads_LeaveOutTheHeldTablesTheDeployCannotActOn) may sit between the two.
-                var prefilter = $@"(?<![\w.]){Regex.Escape(key.Groups["col"].Value)}\s*=\s*[^=]+?\s+AND\s*(?:\(@ss_exempt_held IS NULL OR FIND_IN_SET\(BINARY (?:\w+\.)?TABLE_NAME, @ss_exempt_held\) = 0\)\s+AND\s*)?$";
+                var prefilter = $@"(?<![\w.]){Regex.Escape(key.Groups["col"].Value)}\s*=\s*[^=]+?\s+AND\s*(?:\(@ss_exempt_held IS NULL OR (?:\w+\.)?\w+ <> @ss_skip_scope_db OR FIND_IN_SET\(CAST\((?:\w+\.)?TABLE_NAME AS BINARY\), @ss_exempt_held\) = 0\)\s+AND\s*)?$";
                 if (!Regex.IsMatch(before, prefilter, RegexOptions.IgnoreCase))
                     offenders.Add($"{name}: {Regex.Replace(code.Substring(key.Index, Math.Min(110, code.Length - key.Index)), @"\s+", " ")}");
             }
@@ -128,7 +128,9 @@ public class MySqlScriptGuardTests
                     var alias = s.Groups["alias"].Success ? s.Groups["alias"].Value : null;
                     if (alias != null ? !aliases.TryGetValue(alias, out var view) || view == "CHECK_CONSTRAINTS" : aliases.Count > 0 || unaliased != 1) continue;
                     reads++;
-                    var exclusion = $@"FIND_IN_SET\(BINARY {(alias == null ? "" : Regex.Escape(alias) + @"\.")}TABLE_NAME, @ss_exempt_held\) = 0";
+                    // By name within the deploy's own database only: a table of that name in another database is read.
+                    var prefix = alias == null ? "" : Regex.Escape(alias) + @"\.";
+                    var exclusion = $@"\(@ss_exempt_held IS NULL OR {prefix}(?:TABLE_SCHEMA|CONSTRAINT_SCHEMA) <> @ss_skip_scope_db OR FIND_IN_SET\(CAST\({prefix}TABLE_NAME AS BINARY\), @ss_exempt_held\) = 0\)";
                     if (!Regex.IsMatch(statement, exclusion, RegexOptions.IgnoreCase))
                         offenders.Add($"{name}: {Regex.Replace(s.Value, @"\s+", " ")}");
                 }
@@ -138,8 +140,8 @@ public class MySqlScriptGuardTests
         Assert.That(reads, Is.GreaterThan(80), "too few catalog reads of the target database found; the scan is broken");
         Assert.That(offenders, Is.Empty,
             "A catalog read of the target database does not leave out the held tables the deploy cannot act on, so it waits "
-            + "on them (MariaDB, MySQL 5.7). Add `AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY <alias>.TABLE_NAME, "
-            + "@ss_exempt_held) = 0)` after its schema comparison:\n  " + string.Join("\n  ", offenders));
+            + "on them (MariaDB, MySQL 5.7). Add `AND (@ss_exempt_held IS NULL OR <alias>.TABLE_SCHEMA <> @ss_skip_scope_db OR "
+            + "FIND_IN_SET(CAST(<alias>.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)` after its schema comparison:\n  " + string.Join("\n  ", offenders));
     }
 
     /// <summary>

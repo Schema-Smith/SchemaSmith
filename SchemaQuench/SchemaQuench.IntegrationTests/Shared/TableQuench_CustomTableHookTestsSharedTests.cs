@@ -29,6 +29,44 @@ public abstract class TableQuench_CustomTableHookTestsSharedTests
 
     private const string Product = "Custom Hook Tests";
 
+    // The table's name is data in the hook's CALL: an apostrophe in it reaches the hook as part of the name.
+    [Test]
+    public void ModifiedTableQuench_HandsTheHookANameWithAnApostrophe_Intact()
+    {
+        var db = UniqueDb("hookquote");
+        using var conn = OpenServerConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        try
+        {
+            CreateAndKindle(conn, cmd, db);
+            Exec(cmd, $"CREATE TABLE `{db}`.`HookLog` (Action VARCHAR(20), ObjName VARCHAR(128))");
+            Exec(cmd, $@"
+CREATE PROCEDURE `{db}`.`SchemaSmith_CustomTableDrop`(IN p_DatabaseName VARCHAR(128), IN p_TableName VARCHAR(128))
+BEGIN
+    INSERT INTO HookLog (Action, ObjName) VALUES ('DROP', p_TableName);
+    SET @s = CONCAT('DROP TABLE `', REPLACE(p_DatabaseName, '`', '``'), '`.`', REPLACE(p_TableName, '`', '``'), '`');
+    PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
+END");
+
+            Quench(cmd, db, "[{\"Name\":\"Gad'get\",\"Columns\":[{\"Name\":\"`Id`\",\"DataType\":\"int\",\"Nullable\":false}],\"Indexes\":[{\"Name\":\"PRIMARY\",\"PrimaryKey\":true,\"Unique\":true,\"IndexColumns\":\"`Id`\"}]}]", false);
+            Assert.That(TableExists(cmd, db, "Gad''get"), Is.True, "Setup: the table must deploy.");
+            Quench(cmd, db, "[{\"Name\":\"Keeper\",\"Columns\":[{\"Name\":\"`Id`\",\"DataType\":\"int\",\"Nullable\":false}],\"Indexes\":[{\"Name\":\"PRIMARY\",\"PrimaryKey\":true,\"Unique\":true,\"IndexColumns\":\"`Id`\"}]}]", true);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(ScalarInt(cmd, $"SELECT COUNT(*) FROM `{db}`.`HookLog` WHERE Action='DROP' AND ObjName='Gad''get'"), Is.EqualTo(1),
+                    "the hook did not receive the name as it is spelled");
+                Assert.That(TableExists(cmd, db, "Gad''get"), Is.False, "the removed table is still there");
+            });
+        }
+        finally
+        {
+            DropDb(cmd, db);
+        }
+        conn.Close();
+    }
+
     [Test]
     public void ModifiedTableQuench_RoutesRemovedTableThroughCustomTableDropHook()
     {

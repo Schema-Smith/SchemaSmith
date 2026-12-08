@@ -126,9 +126,9 @@ BEGIN
         -- Existence reads carry no table-name lookup: on MariaDB a name lookup opens the table, so a table under another
         -- session's DDL is skipped and reads as absent, where the name-only scan still lists it.
         SELECT COUNT(*) INTO v_TableRenameOldExists FROM information_schema.tables
-         WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_OldTableKey;
+         WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_OldTableKey;
         SELECT COUNT(*) INTO v_TableRenameNewExists FROM information_schema.tables
-         WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey;
+         WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey;
 
         IF v_TableRenameOldExists > 0 AND v_TableRenameNewExists > 0 THEN
             -- MESSAGE_TEXT has a hard 128-char limit; a message that exceeds it is replaced by MySQL's
@@ -139,17 +139,17 @@ BEGIN
             -- SchemaSmith_StatusMessages, which reaches the run log. That table is created by this
             -- very proc, so on a fresh database it may not exist yet -- guarded rather than assumed,
             -- since a failing INSERT here would replace a clear refusal with a confusing one.
-            SET v_ClashDetail = CONCAT('BootstrapTableQuench: both `', v_Db, '`.`', v_OldTableName,
-                                       '` (OldName) and `', v_Db, '`.`', v_TableName,
+            SET v_ClashDetail = CONCAT('BootstrapTableQuench: both `', REPLACE(v_Db, '`', '``'), '`.`', v_OldTableName,
+                                       '` (OldName) and `', REPLACE(v_Db, '`', '``'), '`.`', v_TableName,
                                        '` already exist; resolve manually before bootstrap can rename.');
             SELECT COUNT(*) INTO v_HasStatusTable FROM information_schema.tables
-             WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_StatusTableKey;
+             WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_StatusTableKey;
             IF v_HasStatusTable > 0 THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_ClashDetail);
             END IF;
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'BootstrapTableQuench: OldName and current table already exist; rename manually.';
         ELSEIF v_TableRenameOldExists > 0 AND v_TableRenameNewExists = 0 THEN
-            SET @v_stmt = CONCAT('RENAME TABLE `', v_Db, '`.`', v_OldTableName, '` TO `', v_Db, '`.`', v_TableName, '`');
+            SET @v_stmt = CONCAT('RENAME TABLE `', REPLACE(v_Db, '`', '``'), '`.`', REPLACE(v_OldTableName, '`', '``'), '` TO `', REPLACE(v_Db, '`', '``'), '`.`', v_TableName, '`');
             PREPARE stmt FROM @v_stmt;
             EXECUTE stmt;
             DEALLOCATE PREPARE stmt;
@@ -227,7 +227,7 @@ BEGIN
     DEALLOCATE PREPARE stmt;
 
     IF EXISTS (SELECT 1 FROM information_schema.tables
-                WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */
+                WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */
                   AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */
                   AND UPPER(row_format) IN ('COMPACT', 'REDUNDANT')) THEN
         SET @v_stmt = CONCAT('ALTER TABLE `', v_TableName, '` ROW_FORMAT=DYNAMIC');
@@ -266,16 +266,16 @@ BEGIN
         -- from whatever spelling the table holds, and only when that differs from the declared one.
         IF v_RenOldName IS NOT NULL AND SchemaSmith_NameKeyCI(v_RenOldName) = SchemaSmith_NameKeyCI(v_RenNewName) THEN
             SET v_RenOldName = (SELECT MIN(column_name) FROM information_schema.columns
-                                 WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */
+                                 WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */
                                    AND SchemaSmith_NameKeyCI(column_name) = SchemaSmith_NameKeyCI(v_RenNewName)
                                    AND CAST(column_name AS BINARY) <> CAST(v_RenNewName AS BINARY));
             SET v_RenOldExists = IF(v_RenOldName IS NULL, 0, 1);
             SET v_RenNewExists = 0;
         ELSEIF v_RenOldName IS NOT NULL THEN
             SELECT COUNT(*) INTO v_RenOldExists FROM information_schema.columns
-             WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */ AND SchemaSmith_NameKeyCI(column_name) = SchemaSmith_NameKeyCI(v_RenOldName);
+             WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */ AND SchemaSmith_NameKeyCI(column_name) = SchemaSmith_NameKeyCI(v_RenOldName);
             SELECT COUNT(*) INTO v_RenNewExists FROM information_schema.columns
-             WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */ AND SchemaSmith_NameKeyCI(column_name) = SchemaSmith_NameKeyCI(v_RenNewName);
+             WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */ AND SchemaSmith_NameKeyCI(column_name) = SchemaSmith_NameKeyCI(v_RenNewName);
         END IF;
 
         IF v_RenOldName IS NOT NULL THEN
@@ -283,18 +283,18 @@ BEGIN
                 -- Same MESSAGE_TEXT 128-char limit as the table-rename SIGNAL above -- kept short with
                 -- real headroom, not trimmed to exactly fit.
                 -- Same 128-char cap and the same existence guard as the table clash above.
-                SET v_ClashDetail = CONCAT('BootstrapTableQuench: both `', v_Db, '`.`', v_TableName, '`.`',
+                SET v_ClashDetail = CONCAT('BootstrapTableQuench: both `', REPLACE(v_Db, '`', '``'), '`.`', v_TableName, '`.`',
                                            v_RenOldName, '` (OldName) and `', v_RenNewName,
                                            '` already exist; resolve manually before bootstrap can rename.');
                 SELECT COUNT(*) INTO v_HasStatusTable FROM information_schema.tables
-                 WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_StatusTableKey;
+                 WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_StatusTableKey;
                 IF v_HasStatusTable > 0 THEN
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_ClashDetail);
                 END IF;
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'BootstrapTableQuench: OldName and current column already exist; rename manually.';
             ELSEIF v_RenOldExists > 0 AND v_RenNewExists = 0 THEN
                 IF v_SupportsRenameColumn = 1 THEN
-                    SET @v_stmt = CONCAT('ALTER TABLE `', v_TableName, '` RENAME COLUMN `', v_RenOldName, '` TO `', v_RenNewName, '`');
+                    SET @v_stmt = CONCAT('ALTER TABLE `', v_TableName, '` RENAME COLUMN `', REPLACE(v_RenOldName, '`', '``'), '` TO `', v_RenNewName, '`');
                 ELSE
                     -- Below MySQL 8.0 / MariaDB 10.6: CHANGE COLUMN restating the column's desired
                     -- definition. Uses the JSON's OWN DataType/Nullable/Default (the same source the
@@ -308,7 +308,7 @@ BEGIN
                     SET v_RenDataType = SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$.Columns[', v_RenIdx, '].DataType')));
                     SET v_RenNullable = COALESCE((JSON_UNQUOTE(JSON_EXTRACT(p_TableDefinitions, CONCAT('$.Columns[', v_RenIdx, '].Nullable'))) IN ('true','1')), 0);
                     SET v_RenDefault = SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$.Columns[', v_RenIdx, '].Default')));
-                    SET @v_stmt = CONCAT('ALTER TABLE `', v_TableName, '` CHANGE COLUMN `', v_RenOldName, '` `', v_RenNewName, '` ', v_RenDataType,
+                    SET @v_stmt = CONCAT('ALTER TABLE `', v_TableName, '` CHANGE COLUMN `', REPLACE(v_RenOldName, '`', '``'), '` `', v_RenNewName, '` ', v_RenDataType,
                         CASE WHEN v_RenNullable = 1 THEN ' NULL' ELSE ' NOT NULL' END,
                         CASE WHEN v_RenDefault IS NOT NULL AND TRIM(v_RenDefault) <> '' THEN CONCAT(' DEFAULT ', v_RenDefault) ELSE '' END);
                 END IF;
@@ -334,7 +334,7 @@ BEGIN
     -- version and by lower_case_table_names) never meets a proc variable's in a bare '='.
     INSERT INTO _SchemaSmith_BootstrapExistingCols (ColumnName)
     SELECT column_name FROM information_schema.columns
-    WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */;
+    WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_BootstrapAddColStmts;
     CREATE TEMPORARY TABLE _SchemaSmith_BootstrapAddColStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
@@ -411,7 +411,7 @@ BEGIN
             SET v_LiveLength = NULL;
             SELECT collation_name, character_maximum_length INTO v_LiveCollation, v_LiveLength
             FROM information_schema.columns
-            WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */
+            WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */
               AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */
               AND SchemaSmith_NameKeyCI(column_name) = SchemaSmith_NameKeyCI(v_AcColName)
             LIMIT 1;
@@ -458,7 +458,7 @@ BEGIN
             SET v_ShapeKeys = NULL;
             SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ',') INTO v_ShapeKeys
               FROM information_schema.statistics
-             WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */
+             WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */
                AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */
                AND index_name = 'PRIMARY';
 
@@ -482,7 +482,7 @@ BEGIN
                 SET v_GroupCols = CONCAT(v_GroupCols, IF(v_GroupCols = '', '', ','), v_GroupPart);
                 SET v_GroupIdx = v_GroupIdx + 1;
             END WHILE;
-                SET @exec_sql = CONCAT('SELECT COUNT(*) INTO @v_dupes FROM (SELECT 1 FROM `', v_Db, '`.`', v_TableName,
+                SET @exec_sql = CONCAT('SELECT COUNT(*) INTO @v_dupes FROM (SELECT 1 FROM `', REPLACE(v_Db, '`', '``'), '`.`', v_TableName,
                                        '` GROUP BY ', v_GroupCols, ' HAVING COUNT(*) > 1) d');
                 PREPARE stmt FROM @exec_sql;
                 EXECUTE stmt;
@@ -497,11 +497,11 @@ BEGIN
                 SET v_PkReplacedIndex = NULL;
                 SELECT MIN(index_name) INTO v_PkReplacedIndex
                   FROM information_schema.statistics
-                 WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */
+                 WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */
                    AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */
                    AND index_name <> 'PRIMARY'
                    AND SchemaSmith_NameKeyCI(index_name) = SchemaSmith_NameKeyCI(v_AiIndexName);
-                SET @exec_sql = CONCAT('ALTER TABLE `', v_Db, '`.`', v_TableName, '` ',
+                SET @exec_sql = CONCAT('ALTER TABLE `', REPLACE(v_Db, '`', '``'), '`.`', v_TableName, '` ',
                                        IF(v_ShapeKeys IS NULL, '', 'DROP PRIMARY KEY, '),
                                        'ADD PRIMARY KEY (', v_AiIndexColumns, ')',
                                        IF(v_PkReplacedIndex IS NULL, '', CONCAT(', DROP INDEX `', v_PkReplacedIndex, '`')));
@@ -530,7 +530,7 @@ BEGIN
                    SUM(column_name IS NULL)
               INTO v_ShapeUnique, v_ShapeKeys, v_ShapeParts, v_ShapeExprParts
               FROM information_schema.statistics
-             WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */
+             WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */
                AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */
                AND SchemaSmith_NameKeyCI(index_name) = SchemaSmith_NameKeyCI(v_AiIndexName);
 
@@ -568,7 +568,7 @@ BEGIN
                         SET v_GroupCols = CONCAT(v_GroupCols, IF(v_GroupCols = '', '', ','), v_GroupPart);
                         SET v_GroupIdx = v_GroupIdx + 1;
                     END WHILE;
-                        SET @exec_sql = CONCAT('SELECT COUNT(*) INTO @v_dupes FROM (SELECT 1 FROM `', v_Db, '`.`', v_TableName,
+                        SET @exec_sql = CONCAT('SELECT COUNT(*) INTO @v_dupes FROM (SELECT 1 FROM `', REPLACE(v_Db, '`', '``'), '`.`', v_TableName,
                                                '` GROUP BY ', v_GroupCols, ' HAVING COUNT(*) > 1) d');
                         PREPARE stmt FROM @exec_sql;
                         EXECUTE stmt;
@@ -581,7 +581,7 @@ BEGIN
                             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_bootstrap_msg;
                         END IF;
                     END IF;
-                    SET @exec_sql = CONCAT('ALTER TABLE `', v_Db, '`.`', v_TableName, '` DROP INDEX `', v_AiIndexName, '`');
+                    SET @exec_sql = CONCAT('ALTER TABLE `', REPLACE(v_Db, '`', '``'), '`.`', v_TableName, '` DROP INDEX `', REPLACE(v_AiIndexName, '`', '``'), '`');
                     PREPARE stmt FROM @exec_sql;
                     EXECUTE stmt;
                     DEALLOCATE PREPARE stmt;
@@ -602,7 +602,7 @@ BEGIN
         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT IGNORE INTO _SchemaSmith_BootstrapExistingIdxs (IndexName)
     SELECT index_name FROM information_schema.statistics
-    WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */;
+    WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_BootstrapAddIdxStmts;
     CREATE TEMPORARY TABLE _SchemaSmith_BootstrapAddIdxStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
@@ -629,7 +629,7 @@ BEGIN
         IF COALESCE(v_AiPrimaryKey, 0) = 0 AND v_IdxExists = 0 THEN
             SET v_AiClauses = CONCAT(v_AiClauses, IF(v_AiClauses = '', '', ', '),
                 'ADD ', CASE WHEN v_AiUnique = 1 THEN 'UNIQUE ' ELSE '' END,
-                'INDEX `', v_AiIndexName, '` (', v_AiIndexColumns, ')');
+                'INDEX `', REPLACE(v_AiIndexName, '`', '``'), '` (', v_AiIndexColumns, ')');
         END IF;
         SET v_AiIdx = v_AiIdx + 1;
     END WHILE;

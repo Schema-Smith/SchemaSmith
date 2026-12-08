@@ -79,7 +79,8 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
     [TestCase("addColumn")]
     public void AnUnrelatedTableHeldByAnotherSession_IsNotWaitedFor_AndTheDeployFinishesWhileItIsStillHeld(string change)
     {
-        if (!SkipsUnderDdl) Assert.Ignore("MySQL 8.0 reads through another session's DDL: nothing is skipped.");
+        // Runs on MySQL 8.0 too, where the catalog reads through another session's DDL and nothing is skipped: a read
+        // that is not filtered (InnoDB's own catalog) still waits there, which is what this catches.
         Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, v INT)");
         WriteFile("Tables", Table + ".json", change == "widen" ? TableJson("varchar(50)")
             : TableJson("varchar(20)", moreColumns: """, { "Name": "added", "DataType": "int", "Nullable": true }"""));
@@ -105,12 +106,146 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // SchemaSmith_FirstRelevantSkip, at the layer it lives: the deploy's scope, the package parsed, the given names as the
+    // held tables a read skipped. Returns the table it says to wait for (null for none) and the names it leaves out.
+    private (string WaitFor, string[] LeftOut) Relevance(IReadOnlyList<string> heldNames, string tablesJson = null)
+    {
+        Exec($"DELETE FROM `{MainDb}`.SchemaSmith_ProductOwnership WHERE ObjectName = '{Table}'");
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandTimeout = 300;
+        command.CommandText = $"SET @ss_skip_scope_product = '{ProductName}', @ss_skip_scope_db = '{MainDb}', @ss_exempt_held = NULL; "
+                              + $"CALL SchemaSmith_ParseTableJson('{MainDb}', '{(tablesJson ?? "[" + TableJson("varchar(20)") + "]").Replace("'", "''")}'); CALL SchemaSmith_NewSkipCandidates()";
+        command.ExecuteNonQuery();
+        foreach (var batch in heldNames.Chunk(2000))
+        {
+            command.CommandText = "INSERT INTO _SchemaSmith_SkipCandidates (TABLE_NAME) VALUES " + string.Join(", ", batch.Select(n => $"('{n}')"));
+            command.ExecuteNonQuery();
+        }
+        command.CommandText = $"CALL SchemaSmith_FirstRelevantSkip('{MainDb}', @ss_test_skip); SELECT CAST(@ss_test_skip AS CHAR), CAST(@ss_exempt_held AS CHAR)";
+        using var reader = command.ExecuteReader();
+        while (reader.FieldCount < 2 && reader.NextResult()) { }
+        Assert.That(reader.Read(), Is.True, "setup: the routine returned no answer");
+        var waitFor = reader.IsDBNull(0) ? null : reader.GetString(0);
+        var leftOut = reader.IsDBNull(1) ? Array.Empty<string>() : reader.GetString(1).Split(',');
+        return (waitFor, leftOut);
+    }
+
+    // A held table the package declares is waited for on that alone, owned or not: a declared table left out of a read
+    // would read as missing. (The visibility check also waits for one first, so this arm is tested here, where it lives.)
+    [Test]
+    public void TheRelevanceCheck_WaitsForAHeldDeclaredTable_OwnedOrNot()
+    {
+        var (waitFor, leftOut) = Relevance([Table]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(waitFor, Is.EqualTo(Table), "a held declared table was not waited for");
+            Assert.That(leftOut, Does.Not.Contain(Table), "a held declared table was left out of the reads");
+        });
+    }
+
+    // The list of left-out names is comma-separated, so a name with a comma (or anything but letters, digits, _ and $)
+    // is never put on it: it is waited for instead.
+    [Test]
+    public void TheRelevanceCheck_WaitsForAHeldTableWhoseNameTheListCannotCarry()
+    {
+        var (waitFor, leftOut) = Relevance(["ut,comma"]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(waitFor, Is.EqualTo("ut,comma"), "a name the list cannot carry was not waited for");
+            Assert.That(leftOut, Is.Empty, "a name the list cannot carry was put on it");
+        });
+    }
+
+    // A few hundred unrelated held tables are all left out, each by its whole name.
+    [Test]
+    public void TheRelevanceCheck_LeavesOutAFewHundredUnrelatedHeldTables()
+    {
+        var names = Enumerable.Range(1, 400).Select(i => $"ut_many_{i:D4}").ToList();
+        var (waitFor, leftOut) = Relevance(names);
+        Assert.Multiple(() =>
+        {
+            Assert.That(waitFor, Is.Null, "an unrelated held table was waited for");
+            Assert.That(leftOut, Is.EquivalentTo(names), "not every unrelated held table was left out, by its whole name");
+        });
+    }
+
+    // Past what one list carries (group_concat_max_len, raised to at least 1,000,000 characters; MariaDB's default is
+    // 1,048,576) the list would end in part of a name, which would leave out another table: none is added, so each is
+    // waited for and nothing is read wrongly.
+    [Test]
+    public void AListOfLeftOutTablesTooLongToCarry_LeavesNoneOut()
+    {
+        var limit = Math.Max(1_000_000L, Convert.ToInt64(Scalar("SELECT @@GLOBAL.group_concat_max_len")));
+        var names = Enumerable.Range(1, (int)(limit / 65) + 2000).Select(i => $"ut_many_{i:D6}_" + new string('x', 49)).ToList();
+        Assert.That(names.Sum(n => n.Length + 1), Is.GreaterThan(limit), "setup: the names fit in one list");
+        var (waitFor, leftOut) = Relevance(names);
+        Assert.Multiple(() =>
+        {
+            Assert.That(waitFor, Is.Null, "an unrelated held table was waited for at this read");
+            Assert.That(leftOut, Is.Empty, "a list cut short was used: its last name may be part of another");
+        });
+    }
+
+    // A held table with a key into a table the product owns but no longer declares: a drop by absence acts on that table,
+    // so the held table matters to the deploy (it was judged unrelated: the key arms joined declared names only).
+    [Test]
+    public void TheRelevanceCheck_WaitsForAHeldTableWithAKeyIntoAnOwnedTableThePackageDropped()
+    {
+        if (!InstallerHasProcess) Assert.Ignore("Without PROCESS a held table's keys are deferred to the step that acts.");
+        Exec($"CREATE TABLE `{MainDb}`.ut_own (id INT PRIMARY KEY)");
+        Exec($"INSERT INTO `{MainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName) VALUES ('{ProductName}', 'Main', '{MainDb}', 'TABLE', 'ut_own')");
+        Exec($"CREATE TABLE `{MainDb}`.ut_child (id INT PRIMARY KEY, o INT, CONSTRAINT fk_ut_child_own FOREIGN KEY (o) REFERENCES `{MainDb}`.ut_own (id))");
+        var (waitFor, leftOut) = Relevance(["ut_child"]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(waitFor, Is.EqualTo("ut_child"), "a held table with a key into a table the deploy drops by absence was judged unrelated");
+            Assert.That(leftOut, Does.Not.Contain("ut_child"), "it was left out of the reads");
+        });
+    }
+
+    // A held table with a key into a rename's source: after the rename the key points at a declared table.
+    [Test]
+    public void TheRelevanceCheck_WaitsForAHeldTableWithAKeyIntoARenamesSource()
+    {
+        if (!InstallerHasProcess) Assert.Ignore("Without PROCESS a held table's keys are deferred to the step that acts.");
+        Exec($"CREATE TABLE `{MainDb}`.ut_old (id INT PRIMARY KEY, note VARCHAR(20), pid INT)");
+        Exec($"CREATE TABLE `{MainDb}`.ut_child (id INT PRIMARY KEY, o INT, CONSTRAINT fk_ut_child_old FOREIGN KEY (o) REFERENCES `{MainDb}`.ut_old (id))");
+        var json = "[" + TableJson("varchar(20)") + ", " + TableJson("varchar(20)", "ut_new", "\"OldName\": \"ut_old\",") + "]";
+        var (waitFor, leftOut) = Relevance(["ut_child"], json);
+        Assert.Multiple(() =>
+        {
+            Assert.That(waitFor, Is.EqualTo("ut_child"), "a held table with a key into a rename's source was judged unrelated");
+            Assert.That(leftOut, Does.Not.Contain("ut_child"), "it was left out of the reads");
+        });
+    }
+
+    // The list of left-out tables names tables of the deploy's own database: a table of the same name in another database
+    // is not left out of a read that reaches it (it was, by name alone).
+    [Test]
+    public void ALeftOutName_LeavesOutOnlyTheDeploysOwnTable_NotOneOfTheSameNameElsewhere()
+    {
+        if (!InstallerHasProcess) Assert.Ignore("The installer here holds rights on its own database only, so it cannot read another.");
+        var other = $"ut_other_{Guid.NewGuid():N}"[..20];
+        Exec($"CREATE DATABASE `{other}`; CREATE TABLE `{other}`.ut_busy (id INT PRIMARY KEY)");
+        try
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"SET @ss_skip_scope_db = '{MainDb}', @ss_exempt_held = 'ut_busy'; CALL SchemaSmith_BaseTableExists('{other}', 'ut_busy', @ss_e); SELECT CAST(COALESCE(@ss_e, -1) AS CHAR)";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo("1"), "a table in another database was read as absent because a table of its name here was left out");
+        }
+        finally
+        {
+            Exec($"DROP DATABASE IF EXISTS `{other}`");
+        }
+    }
+
     // The combined SchemaSmith_TableQuench, called on its own by an in-process caller, says what it declares as the deploy
     // does: an unrelated held table does not hold it up, and it leaves its session with no scope, failed or not.
     [Test]
     public void TheCombinedTableQuench_DoesNotWaitForAnUnrelatedHeldTable_AndLeavesNoScope()
     {
-        if (!SkipsUnderDdl) Assert.Ignore("MySQL 8.0 reads through another session's DDL: nothing is skipped.");
         Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, v INT)");
         var json = ("[" + TableJson("varchar(50)") + "]").Replace("'", "''");
         string scopeAfter = null;
@@ -186,7 +321,6 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
     [Test]
     public void APreviewAndADriftCheck_NeitherWaitForNorReportAnUnrelatedHeldTable()
     {
-        if (!SkipsUnderDdl) Assert.Ignore("MySQL 8.0 reads through another session's DDL: nothing is skipped.");
         Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, v INT)");
         WriteFile("Tables", Table + ".json", TableJson("varchar(50)"));
         using var hold = Hold("ut_busy");
@@ -220,7 +354,6 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
     [TestCase("declaredKeyOut")]
     public void AHeldTableTheDeployCanActOn_IsWaitedFor(string how)
     {
-        if (!SkipsUnderDdl) Assert.Ignore("MySQL 8.0 reads through another session's DDL: nothing is skipped.");
         string held;
         switch (how)
         {
@@ -275,7 +408,8 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
             if (deferred)
                 Assert.That(result.Log, Has.None.Contains($"{held} is being changed by another session; waiting"),
                     "a deferred table was waited for");
-            else
+            // The wait is said where a read skipped the held table; MySQL 8.0 reads through the DDL and simply waits.
+            else if (SkipsUnderDdl)
                 Assert.That(result.Log, Has.Some.Contains($"{held} is being changed by another session; waiting"), $"the held table ({how}) was not waited for");
             Assert.That(result.Failure?.Error, Is.Null, "the deploy failed");
         });

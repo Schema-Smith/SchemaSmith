@@ -698,8 +698,10 @@ whoever kindled it, so the check reads only what that account may read. It must 
 full: when the target has helpers of this build, they count each table's columns; otherwise the account must hold `SELECT`
 on the target database (or wider, directly or through a role) or on each declared table, and a grant on some columns does
 not count. A target where that cannot be shown is not reported as matching: the check stops, naming the tables and the
-grant. A table that declares a tablespace or a data directory needs `PROCESS` on the server for that to be compared;
-without it the check stops, naming the table, rather than compare what it could not read.
+grant. A table's tablespace and data directory are read from InnoDB's own catalog, which needs `PROCESS`; on MySQL,
+without it, they are read from `SHOW CREATE TABLE`, which needs only a right on the table (MariaDB lists the data directory
+in `INFORMATION_SCHEMA` and has no general tablespaces). A table whose placement neither can show stops the check, naming
+the table, rather than compare what it could not read.
 
 **Locks.** A tier-1 check kindles inside the transaction it rolls back, so it holds SchemaSmith's own helpers and
 tracking tables until then, and tier-1 targets of one database run one at a time. What it can wait on is those same
@@ -1712,7 +1714,7 @@ A pipeline reads one number from SchemaQuench, so each code means one kind of ou
 | Code | Meaning |
 |------|---------|
 | 0 | Successful quench, or a passing `--TestConnection`, `--PreviewTargets` or `--Validate` (warnings alone from `--Validate` still exit `0`). All databases quenched, logs backed up. Also a run with no arguments on an install nobody has configured, which prints what to fill in and runs nothing. |
-| 1 | Finished, but not everything the package declares is in place: a feature the target lacks was downgraded under `UnsupportedFeaturePolicy: warn`, and the deployment summary lists each one (`--ExitZeroOnDowngrade`, or the setting, makes that `0`). With `--ExitNonZeroOnWarning` (or the setting), also any run that would have exited `0` but logged a warning; the log then says so and lists them. |
+| 1 | Finished, but not everything the package declares is in place: a feature the target lacks was downgraded under `UnsupportedFeaturePolicy: warn`, and the deployment summary lists each one (`--ExitZeroOnDowngrade`, or the setting, makes that `0`); or a `--WhatIf` preview could not check something the deploy would, a `notChecked` row in the summary (a foreign key of a table another session's DDL holds, on MariaDB or MySQL 5.7 without `PROCESS`), which `--ExitZeroOnDowngrade` does not turn into `0`. With `--ExitNonZeroOnWarning` (or the setting), also any run that would have exited `0` but logged a warning; the log then says so and lists them. |
 | 2 | Failed for a reason you can fix. A command-line argument was not recognized (nothing runs); a required setting is missing (the product has no `Platform`); the package could not be loaded; a validation script, product script or version check failed, a target was refused or a `TemplateTargets` rule was broken; one or more database quenches failed, in continue mode or not; the connection to the target was lost mid-deploy; another deploy of the same product held the target ([Overlapping Deploys](#overlapping-deploys)); with `KindleTheForge` false, a target's helpers were missing, out of date or unreadable (no object in it was changed; see [When to set false](#kindletheforge)); a `--TestConnection` / `--PreviewTargets` pre-flight found a connection error, version violation or required-template target miss; or a `--Validate` pass found an Error-severity finding. |
 | 3 | Unhandled exception -- a defect in the tool. The exception is in both logs; please report it with them. |
 | 4 | Unable to back up log files. The quench itself finished successfully; check permissions and disk space in the log directory. A run that did not succeed keeps its own code when its logs cannot be archived. |

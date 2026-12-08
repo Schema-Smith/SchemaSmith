@@ -40,7 +40,7 @@ BEGIN
     RETURN (
         SELECT CASE WHEN MAX(s.IS_VISIBLE) = 'YES' THEN 1 ELSE 0 END
         FROM INFORMATION_SCHEMA.STATISTICS s
-        WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY s.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+        WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
           AND SchemaSmith_NameKeyCI(s.INDEX_NAME) = v_IndexKey
     );

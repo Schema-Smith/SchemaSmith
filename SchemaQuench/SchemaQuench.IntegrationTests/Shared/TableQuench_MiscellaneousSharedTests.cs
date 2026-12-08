@@ -144,12 +144,12 @@ public abstract class TableQuench_MiscellaneousSharedTests : BaseTableQuenchTest
             }]
             """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         var ex = Assert.Throws<MySqlException>(() =>
         {
-            cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ValidateTableOwnership('{_productName}', '{TestSchema}')";
+            cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ValidateTableOwnership('{_productName}', '{TestSchema}')";
             TransientRetry.Run(() => cmd.ExecuteNonQuery());
         });
         Assert.That(ex!.Message, Does.Contain("already owned by another product").IgnoreCase);
@@ -214,7 +214,7 @@ public abstract class TableQuench_MiscellaneousSharedTests : BaseTableQuenchTest
         // Create a table and register it with the unique product
         cmd.CommandText = $@"
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`TableToBeDropped` (`Column1` INT NOT NULL);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{uniqueProductName}', '', '{TestSchema}', 'TABLE', 'TableToBeDropped');
 ";
         cmd.ExecuteNonQuery();
@@ -229,15 +229,15 @@ VALUES ('{uniqueProductName}', '', '{TestSchema}', 'TABLE', 'TableToBeDropped');
             }]
             """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // DropTables=1; index-drop flags (trailing 0, 0) off — this test is about table removal, and
         // nothing here recreates an index.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{uniqueProductName}', '{TestSchema}', 0, 1, 1, 1, 1, 1, 0, 0, 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{uniqueProductName}', '{TestSchema}', 0, 1, 1, 1, 1, 1, 0, 0, 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Table should be dropped
@@ -263,61 +263,62 @@ VALUES ('{uniqueProductName}', '', '{TestSchema}', 'TABLE', 'TableToBeDropped');
 
         cmd.CommandText = $"CREATE DATABASE `{TestSchema}`";
         cmd.ExecuteNonQuery();
+        ScratchDatabaseHelpers.KindleInto(cmd, Platform, TestSchema);
 
         cmd.CommandTimeout = 300;
         cmd.CommandText = $@"
 -- TableQuench_ShouldRenameIndex
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`DebugRename` (`Id` INT NOT NULL);
 CREATE INDEX `IDX_WrongName` ON `{TestSchema}`.`DebugRename` (`Id`) COMMENT 'kept on rename';
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'DebugRename');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'DebugRename.IDX_WrongName');
 -- TableQuench_ShouldRenameUniqueConstraint
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`RenameMyUniqueConstraint` (`Id` INT NOT NULL);
 CREATE UNIQUE INDEX `UQ_OldName` ON `{TestSchema}`.`RenameMyUniqueConstraint` (`Id`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'RenameMyUniqueConstraint');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'RenameMyUniqueConstraint.UQ_OldName');
 -- TableQuench_ShouldHandleRemovingForeignKey
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`DropFK` (`Column1` INT NOT NULL PRIMARY KEY, `Column2` INT NOT NULL);
 CREATE UNIQUE INDEX `UQ_Column2` ON `{TestSchema}`.`DropFK` (`Column2`);
 ALTER TABLE `{TestSchema}`.`DropFK` ADD CONSTRAINT `FK_DropFK_SelfRef` FOREIGN KEY (`Column2`) REFERENCES `{TestSchema}`.`DropFK` (`Column1`);
 ALTER TABLE `{TestSchema}`.`DropFK` ADD CONSTRAINT `FK_DropFK_SelfRef2` FOREIGN KEY (`Column2`) REFERENCES `{TestSchema}`.`DropFK` (`Column1`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'DropFK');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'DropFK.FK_DropFK_SelfRef');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'DropFK.FK_DropFK_SelfRef2');
 -- ShouldDropIndexNoLongerPartOfProduct
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`IndexNoLongerInProduct` (`Column1` INT NOT NULL);
 CREATE INDEX `IDX_DropMe` ON `{TestSchema}`.`IndexNoLongerInProduct` (`Column1`);
 CREATE INDEX `IDX_Custom` ON `{TestSchema}`.`IndexNoLongerInProduct` (`Column1`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'IndexNoLongerInProduct');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'IndexNoLongerInProduct.IDX_DropMe');
 
 -- Index Only
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`DebugRenameIO` (`Id` INT NOT NULL);
 CREATE INDEX `IDX_WrongNameIO` ON `{TestSchema}`.`DebugRenameIO` (`Id`) COMMENT 'kept on rename';
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'DebugRenameIO');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'DebugRenameIO.IDX_WrongNameIO');
 -- ShouldDropIndexNoLongerPartOfProductIndexOnly
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`IndexNoLongerInProductIO` (`Column1` INT NOT NULL);
 CREATE INDEX `IDX_DropMeIO` ON `{TestSchema}`.`IndexNoLongerInProductIO` (`Column1`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'IndexNoLongerInProductIO');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'IndexNoLongerInProductIO.IDX_DropMeIO');
 
 -- Exception Cases
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`TableOwnedByOtherProduct` (`Column1` INT NOT NULL);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('OtherProduct', '', '{TestSchema}', 'TABLE', 'TableOwnedByOtherProduct');
 ";
         cmd.ExecuteNonQuery();
@@ -369,23 +370,23 @@ VALUES ('OtherProduct', '', '{TestSchema}', 'TABLE', 'TableOwnedByOtherProduct')
             ]
             """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Trailing 1, 1 are DropUnknownIndexes and DropIndexesRemovedFromProduct — the flags
         // MissingIndexesAndConstraintsQuench used to carry. Index removal happens HERE, so this is the
         // call that drops IDX_DropMe (owned, removed from the definition) and IDX_Custom (out-of-band)
         // for ShouldDropIndexNoLongerPartOfProduct, and that renames IDX_WrongName / UQ_OldName.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 1, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 1, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ForeignKeyQuench('{_productName}', '{TestSchema}', 0, 1, 1)"; // DropUnknown=1
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ForeignKeyQuench('{_productName}', '{TestSchema}', 0, 1, 1)"; // DropUnknown=1
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Index Only
@@ -403,10 +404,10 @@ VALUES ('OtherProduct', '', '{TestSchema}', 'TABLE', 'TableOwnedByOtherProduct')
             ]
             """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{jsonIO.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{jsonIO.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_IndexOnlyQuench('{_productName}', '{TestSchema}', 0, 1, 1)"; // DropUnknown=1
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_IndexOnlyQuench('{_productName}', '{TestSchema}', 0, 1, 1)"; // DropUnknown=1
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         conn.Close();

@@ -131,6 +131,8 @@ BEGIN
     DECLARE v_DirectoryAt INT DEFAULT 0;
     DECLARE v_LiveTablespace VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_LiveDataDirectory VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    -- What could not be read of where the table lives: a rebuild would move it to the default location.
+    DECLARE v_PlacementUnread VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
     DECLARE v_NeedSchema VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_NeedTable VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_NeedKey VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -258,7 +260,7 @@ BEGIN
        AND t.OldName IS NOT NULL
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.TABLES o
-                    WHERE o.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY o.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                    WHERE o.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR o.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(o.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(o.TABLE_NAME) = t.OldNameKey
                       AND o.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED'));
 
@@ -280,12 +282,12 @@ BEGIN
        AND c.OldName IS NOT NULL
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.COLUMNS o
-                    WHERE o.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY o.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                    WHERE o.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR o.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(o.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(o.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                       AND SchemaSmith_NameKeyCI(o.COLUMN_NAME) = c.OldNameKey)
        AND NOT EXISTS (SELECT 1
                          FROM INFORMATION_SCHEMA.COLUMNS n
-                        WHERE n.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY n.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(n.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR n.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                        WHERE n.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR n.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(n.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(n.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR n.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                           AND SchemaSmith_IdentifierKey(n.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR n.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                           AND SchemaSmith_NameKeyCI(n.COLUMN_NAME) = c.ColumnKey);
 
@@ -345,7 +347,7 @@ BEGIN
 
     SELECT COUNT(*) INTO v_Count
       FROM INFORMATION_SCHEMA.TABLES ist
-     WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY ist.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+     WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR ist.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(ist.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) IN (v_ShadowKey, v_OldKey);
 
     IF v_Count > 0 THEN
@@ -415,7 +417,7 @@ BEGIN
     SELECT MAX(ist.AUTO_INCREMENT), MAX(ist.TABLE_COLLATION), MAX(ist.ENGINE), MAX(ist.CREATE_OPTIONS)
       INTO v_CapturedAutoIncrement, v_LiveCollation, v_LiveEngine, v_LiveOptions
       FROM INFORMATION_SCHEMA.TABLES ist
-     WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY ist.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+     WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR ist.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(ist.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */;
 
     IF v_StatsExpirySwapped = 1 AND @ss_rebuild_stats_expiry IS NOT NULL THEN
@@ -443,7 +445,7 @@ BEGIN
        AND c.IsAutoIncrement = 1
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.COLUMNS isc
-                    WHERE isc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY isc.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                    WHERE isc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR isc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(isc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                       AND SchemaSmith_NameKeyCI(isc.COLUMN_NAME) = c.ColumnKey);
 
@@ -504,7 +506,7 @@ BEGIN
        AND (c.GeneratedExpression IS NULL OR TRIM(c.GeneratedExpression) = '')
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.COLUMNS isc
-                    WHERE isc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY isc.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                    WHERE isc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR isc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(isc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                       AND SchemaSmith_NameKeyCI(isc.COLUMN_NAME) = c.ColumnKey);
 
@@ -610,12 +612,9 @@ BEGIN
         END IF;
     END WHILE;
     IF v_OwnsTablespace = 0 THEN
-        -- In a drift helper database this reads with the caller's rights, and the InnoDB catalog needs PROCESS: unread, the
-        -- tablespace is left off the statement a preview shows, and the preview says so.
+        -- The InnoDB catalog needs PROCESS (on the account that installed the helpers; in a drift helper database, the caller).
         BEGIN
-            DECLARE CONTINUE HANDLER FOR 1227
-                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(),
-                    CONCAT('  The rebuild of ', v_TableRaw, ' is shown without the table''s tablespace, which this account cannot read without PROCESS'));
+            DECLARE CONTINUE HANDLER FOR 1227 SET v_PlacementUnread = 'tablespace';
             CALL SchemaSmith_TableTablespace(v_SchemaRaw, v_TableRaw, v_LiveTablespace);
         END;
         IF COALESCE(v_LiveTablespace, '') != '' THEN
@@ -623,16 +622,27 @@ BEGIN
         END IF;
     END IF;
     IF v_OwnsDataDirectory = 0 THEN
-        -- In a drift helper database this reads with the caller's rights, and the InnoDB catalog needs PROCESS: unread, the
-        -- data directory is left off the statement a preview shows, and the preview says so.
         BEGIN
-            DECLARE CONTINUE HANDLER FOR 1227
-                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(),
-                    CONCAT('  The rebuild of ', v_TableRaw, ' is shown without the table''s data directory, which this account cannot read without PROCESS'));
+            DECLARE CONTINUE HANDLER FOR 1227 SET v_PlacementUnread = COALESCE(v_PlacementUnread, 'data directory');
             CALL SchemaSmith_TableDataDirectory(v_SchemaRaw, v_TableRaw, v_LiveDataDirectory);
         END;
         IF COALESCE(v_LiveDataDirectory, '') != '' THEN
             SET v_KeptOptions = CONCAT(v_KeptOptions, ' DATA DIRECTORY=', QUOTE(v_LiveDataDirectory));
+        END IF;
+    END IF;
+    -- Unread, the replacement would be created in the default location and the table would move without a word: a deploy
+    -- refuses the rebuild by name; a preview shows it without the placement and counts what it could not check.
+    IF v_PlacementUnread IS NOT NULL THEN
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(),
+            CONCAT('  The ', v_PlacementUnread, ' of ', v_TableRaw, ' could not be read: neither InnoDB''s catalog (PROCESS on the account that installed ',
+                   'SchemaSmith''s helpers; for a drift check in a helper database, on the account running it) nor SHOW CREATE TABLE showed it. ',
+                   'A rebuild without it would move the table to the default location.'));
+        IF p_WhatIf = 1 THEN
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            VALUES (CONNECTION_ID(), v_PlacementUnread, v_TableRaw, 'notChecked', 'the rebuild');
+        ELSE
+            SET @ss_msg = LEFT(CONCAT('Rebuild of ', v_TableRaw, ' refused: its ', v_PlacementUnread, ' cannot be read without PROCESS. See the deploy log.'), 128);
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
         END IF;
     END IF;
 
@@ -764,7 +774,7 @@ BEGIN
       FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
       JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc
         ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA AND rc.TABLE_NAME = kcu.TABLE_NAME AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
-     WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY kcu.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+     WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
        AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = v_TableKey
      GROUP BY kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.CONSTRAINT_NAME;
 
@@ -772,13 +782,13 @@ BEGIN
     SELECT kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.CONSTRAINT_NAME,
            COALESCE(CASE WHEN SchemaSmith_ServerVersionPatchNum() BETWEEN 80000 AND 80013 THEN (SELECT c.COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = kcu.REFERENCED_TABLE_SCHEMA AND c.TABLE_NAME = kcu.REFERENCED_TABLE_NAME AND c.COLUMN_NAME = kcu.REFERENCED_COLUMN_NAME LIMIT 1) END, kcu.REFERENCED_COLUMN_NAME)
       FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-     WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY kcu.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+     WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
        AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = v_TableKey;
 
     INSERT INTO _SchemaSmith_RebuildLiveColumns (ColumnKey, COLUMN_TYPE, CHARACTER_SET_NAME, COLLATION_NAME)
     SELECT SchemaSmith_NameKeyCI(isc.COLUMN_NAME), isc.COLUMN_TYPE, isc.CHARACTER_SET_NAME, isc.COLLATION_NAME
       FROM INFORMATION_SCHEMA.COLUMNS isc
-     WHERE isc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR FIND_IN_SET(BINARY isc.TABLE_NAME, @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+     WHERE isc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR isc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(isc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */;
 
     UPDATE _SchemaSmith_RebuildInboundFkColumns k

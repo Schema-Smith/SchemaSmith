@@ -41,12 +41,26 @@ public static class DeployLock
         switch (platform.GetBasePlatform())
         {
             case Platform.SqlServer:
-                // An application lock is scoped to the current database by the engine. Session-owned, no wait.
-                command.CommandText = $"DECLARE @r INT; EXEC @r = sp_getapplock @Resource = N'{LockName(key)}', @LockMode = 'Exclusive', " +
-                                      "@LockOwner = 'Session', @LockTimeout = 0; SELECT @r;";
+                // An application lock is scoped to the current database by the engine. Session-owned, no wait. Then the work lock,
+                // as on PostgreSQL: exclusive for an instant to prove no session of another deploy is still working, then shared.
+                command.CommandText = $"DECLARE @r INT, @w INT; EXEC @r = sp_getapplock @Resource = N'{LockName(key)}', @LockMode = 'Exclusive', " +
+                                      "@LockOwner = 'Session', @LockTimeout = 0; " +
+                                      $"IF @r >= 0 BEGIN EXEC @w = sp_getapplock @Resource = N'{WorkLockName(key)}', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; " +
+                                      $"IF @w >= 0 BEGIN EXEC sp_releaseapplock @Resource = N'{WorkLockName(key)}', @LockOwner = 'Session'; " +
+                                      $"EXEC @w = sp_getapplock @Resource = N'{WorkLockName(key)}', @LockMode = 'Shared', @LockOwner = 'Session', @LockTimeout = 0; END " +
+                                      $"ELSE BEGIN EXEC sp_releaseapplock @Resource = N'{LockName(key)}', @LockOwner = 'Session'; SET @r = -1; END END; SELECT @r;";
                 return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) >= 0;
             case Platform.PostgreSQL:
-                command.CommandText = $"SELECT pg_try_advisory_lock(hashtext(current_database() || ':{LockName(key)}'))";
+                // The deploy lock, then the work lock exclusively for an instant: a session another deploy left behind still
+                // holds the work lock (shared) while its statement runs, so this deploy is refused until it ends. Then the work
+                // lock is held shared, as every working session of this deploy holds it (JoinWork). The deploy lock's own
+                // statement is unchanged, so an older caller that takes only it still excludes this one.
+                // CASE, never AND: PostgreSQL folds "unlock() AND false" to false without calling the unlock, which left the
+                // deploy lock on the refused deploy's pooled session.
+                command.CommandText = $"SELECT CASE WHEN pg_try_advisory_lock(hashtext(current_database() || ':{LockName(key)}')) THEN "
+                                      + $"CASE WHEN pg_try_advisory_lock({WorkLock(key)}) THEN "
+                                      + $"CASE WHEN pg_advisory_unlock({WorkLock(key)}) THEN pg_try_advisory_lock_shared({WorkLock(key)}) ELSE false END "
+                                      + $"WHEN pg_advisory_unlock(hashtext(current_database() || ':{LockName(key)}')) THEN false ELSE false END ELSE false END";
                 return Convert.ToBoolean(command.ExecuteScalar(), CultureInfo.InvariantCulture);
             default:
                 // A named lock is server-wide on MySQL and MariaDB, and its name is limited to 64 characters, so the database is
@@ -61,8 +75,9 @@ public static class DeployLock
         command.Parameters.Clear();
         command.CommandText = platform.GetBasePlatform() switch
         {
-            Platform.SqlServer => $"EXEC sp_releaseapplock @Resource = N'{LockName(key)}', @LockOwner = 'Session';",
-            Platform.PostgreSQL => $"SELECT pg_advisory_unlock(hashtext(current_database() || ':{LockName(key)}'))",
+            Platform.SqlServer => $"EXEC sp_releaseapplock @Resource = N'{LockName(key)}', @LockOwner = 'Session'; " +
+                                  $"IF APPLOCK_MODE('public', N'{WorkLockName(key)}', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'{WorkLockName(key)}', @LockOwner = 'Session';",
+            Platform.PostgreSQL => $"SELECT pg_advisory_unlock(hashtext(current_database() || ':{LockName(key)}')), pg_advisory_unlock_shared({WorkLock(key)})",
             _ => $"SELECT RELEASE_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32)))"
         };
         command.ExecuteNonQuery();
@@ -97,8 +112,9 @@ public static class DeployLock
             Platform.PostgreSQL => "SELECT a.pid, a.usename, COALESCE(host(a.client_addr), 'local'), CAST(EXTRACT(EPOCH FROM now() - COALESCE(a.state_change, a.backend_start)) AS bigint) "
                                    + "FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
                                    + "WHERE l.locktype = 'advisory' AND l.granted AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
-                                   + "AND l.objsubid = 1 AND ((l.classid::bigint << 32) | l.objid::bigint) = "
-                                   + $"hashtext(current_database() || ':{LockName(key)}')::bigint AND a.pid <> pg_backend_pid() LIMIT 1",
+                                   + "AND l.objsubid = 1 AND ((l.classid::bigint << 32) | l.objid::bigint) IN "
+                                   + $"(hashtext(current_database() || ':{LockName(key)}')::bigint, {WorkLock(key)}::bigint) AND a.pid <> pg_backend_pid() "
+                                   + $"ORDER BY (((l.classid::bigint << 32) | l.objid::bigint) = hashtext(current_database() || ':{LockName(key)}')::bigint) DESC LIMIT 1",
             // PROCESSLIST shows another account's session only with PROCESS; the id alone is always known.
             _ => "SELECT h.id, p.USER, p.HOST, p.TIME FROM (SELECT IS_USED_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', "
                  + $"'{LockName(key)}'), 256), 32))) AS id) h LEFT JOIN information_schema.PROCESSLIST p ON p.ID = h.id WHERE h.id IS NOT NULL"
@@ -125,6 +141,89 @@ public static class DeployLock
         return $"The lock is held by session {id}{who}{since}. If no deploy of this product is running, that session is left over from one "
                + $"that was stopped while it waited, and ending it releases the lock: {kill}";
     }
+
+    /// <summary>
+    /// PostgreSQL: a working session of the deploy holds the work lock (shared) for as long as it works, and releases it with
+    /// <see cref="LeaveWork"/> before it goes back to the pool. A deploy killed while one of those sessions runs a statement
+    /// leaves that session running; until its statement ends, the next deploy is refused, naming it. The other engines run a
+    /// deploy's work on the session that holds the deploy lock (MySQL, MariaDB) or end a killed client's sessions (SQL Server).
+    /// </summary>
+    public static void JoinWork(IDbCommand command, Platform platform, string key)
+    {
+        var basePlatform = platform.GetBasePlatform();
+        if (basePlatform is not (Platform.PostgreSQL or Platform.SqlServer)) return;
+        command.Parameters.Clear();
+        command.CommandText = basePlatform == Platform.PostgreSQL
+            ? $"SELECT pg_advisory_lock_shared({WorkLock(key)})"
+            : $"DECLARE @w INT; EXEC @w = sp_getapplock @Resource = N'{WorkLockName(key)}', @LockMode = 'Shared', @LockOwner = 'Session', @LockTimeout = 0; " +
+              "IF @w < 0 THROW 50000, 'The deploy''s work lock could not be joined', 1;";
+        command.ExecuteNonQuery();
+    }
+
+    public static void LeaveWork(IDbCommand command, Platform platform, string key)
+    {
+        var basePlatform = platform.GetBasePlatform();
+        if (basePlatform is not (Platform.PostgreSQL or Platform.SqlServer)) return;
+        command.Parameters.Clear();
+        command.CommandText = basePlatform == Platform.PostgreSQL
+            ? $"SELECT pg_advisory_unlock_shared({WorkLock(key)})"
+            : $"IF APPLOCK_MODE('public', N'{WorkLockName(key)}', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'{WorkLockName(key)}', @LockOwner = 'Session';";
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// Whether this session still holds the deploy lock: a main session that was replaced, or ended by someone else, has lost
+    /// it while the deploy's other sessions went on working.
+    /// </summary>
+    public static bool StillHeld(IDbCommand command, Platform platform, string key)
+    {
+        command.Parameters.Clear();
+        command.CommandText = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => $"SELECT CASE WHEN APPLOCK_MODE('public', N'{LockName(key)}', 'Session') = 'Exclusive' THEN 1 ELSE 0 END",
+            Platform.PostgreSQL => "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid = pg_backend_pid() AND mode = 'ExclusiveLock' "
+                                   + $"AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = hashtext(current_database() || ':{LockName(key)}')::bigint) THEN 1 ELSE 0 END",
+            _ => $"SELECT CASE WHEN IS_USED_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32))) = CONNECTION_ID() THEN 1 ELSE 0 END"
+        };
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
+    }
+
+    /// <summary>
+    /// The session that holds the deploy lock, or null when none does. A working session that had to reopen checks that it
+    /// is still its own deploy's main session before it joins the work lock again: if another deploy holds it, its own main
+    /// is gone and it must stop rather than work beside the other deploy.
+    /// </summary>
+    public static long? LockHolder(IDbCommand command, Platform platform, string key)
+    {
+        command.Parameters.Clear();
+        command.CommandText = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => "SELECT TOP 1 l.request_session_id FROM sys.dm_tran_locks l WHERE l.resource_type = 'APPLICATION' AND l.resource_database_id = DB_ID() "
+                                  + $"AND l.request_status = 'GRANT' AND l.request_mode = 'X' AND l.resource_description LIKE '%[[]{LockName(key)[..32]}]%'",
+            Platform.PostgreSQL => "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND mode = 'ExclusiveLock' AND objsubid = 1 "
+                                   + $"AND ((classid::bigint << 32) | objid::bigint) = hashtext(current_database() || ':{LockName(key)}')::bigint LIMIT 1",
+            _ => $"SELECT IS_USED_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32)))"
+        };
+        var value = command.ExecuteScalar();
+        return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>This session's id, as the engine's lock views name it.</summary>
+    public static long SessionId(IDbCommand command, Platform platform)
+    {
+        command.Parameters.Clear();
+        command.CommandText = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => "SELECT @@SPID",
+            Platform.PostgreSQL => "SELECT pg_backend_pid()",
+            _ => "SELECT CONNECTION_ID()"
+        };
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    private static string WorkLockName(string key) => LockName(key) + ":work";
+
+    private static string WorkLock(string key) => $"hashtext(current_database() || ':{LockName(key)}:work')";
 
     /// <summary>The lock's name for a key, before an engine folds in the database. Part of the shared contract.</summary>
     // sp_getapplock takes a resource of up to 255 characters; a hash keeps any key inside it.

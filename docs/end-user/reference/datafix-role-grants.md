@@ -38,13 +38,19 @@ is left depends on what the package carries:
   `SchemaSmith_DeploymentHistory`) — written by default for every run, a data fix included: a row when the run starts,
   finished when it ends, and this product's rows older than
   [`DeploymentHistoryRetentionDays`](schemaquench.md#deployment-record) removed. The account needs `SELECT`, `INSERT`,
-  `UPDATE` and `DELETE` on it (MySQL and MariaDB: `DELETE` on the table; the tenant-wide grant covers the rest). Without
+  `UPDATE` and `DELETE` on it. Without
   them the fix still runs and the record is not kept, which a data fix (`KindleTheForge` and `UpdateTables` off) says in
   one Info line (`The deployment record could not be started …`), never a warning, so `--ExitNonZeroOnWarning` does not
   fail it. The same happens on a database whose helpers an earlier release kindled, which has no such table until a deploy
   with kindling on creates it (so until then the grant itself fails, the engine saying the table does not exist). Any other run warns.
-- **MySQL and MariaDB progress** — the status-message poller reads `SchemaSmith_StatusMessages` through the tenant-wide
-  `SELECT` below; nothing more is needed.
+- **MySQL and MariaDB progress** — the status-message poller reads `SchemaSmith_StatusMessages`, so the account needs
+  `SELECT` on it. Without it the fix still runs and its messages are logged after each step instead of as they happen
+  (`Live progress from the database is unavailable …`).
+
+**Write access to SchemaSmith's other tables is deploy-level authority.** What the ownership and expression-map tables
+hold decides what a deploy drops and what it treats as unchanged, so only accounts that deploy should be able to write
+them. The grant sets below name each SchemaSmith table a datafix account needs, and on MySQL and MariaDB grant nothing
+database-wide, since a database-wide grant includes those tables.
 
 The sets below assume the lab's shape: migration scripts with tracking on, no object scripts.
 
@@ -130,30 +136,36 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON "SchemaSmith"."DeploymentHistory" TO dat
 
 ## MySQL
 
-In MySQL a schema and a database are the same construct, so there is no separate schema-level grant layer. Tenant isolation maps directly to per-database grants on `shop_tenant_a.*`, `shop_tenant_b.*`, and `shop_tenant_c.*`. The `CREATE` privilege in the `.*` wildcard covers both `CREATE TABLE` (permanent tables) and is paired with `CREATE TEMPORARY TABLES` as a separate privilege for temporary tables.
+In MySQL a schema and a database are the same construct, so there is no schema-level grant layer, and a grant on
+`shop_tenant_a.*` reaches every table in the database, SchemaSmith's own included. So the account is granted table by
+table: the tables the fix changes, the backup table it creates, and the SchemaSmith tables a datafix run uses. MySQL
+accepts a grant on a table that does not exist yet, so `CREATE` on the backup table's name lets the fix create that
+table and no other. MariaDB takes the same grants.
 
 ```sql
 -- User account (% means any host; tighten the host specifier in production)
 CREATE USER IF NOT EXISTS 'datafix_user'@'%' IDENTIFIED BY 'DataFix!Demo123';
 
 -- Repeat for each tenant database: shop_tenant_a, shop_tenant_b, shop_tenant_c
-GRANT SELECT, INSERT, UPDATE, CREATE ON `shop_tenant_a`.* TO 'datafix_user'@'%';
--- SELECT / INSERT / UPDATE: reader/writer on existing data
--- CREATE: backup table creation (schema==database, so no separate schema-level grant needed)
+-- The tables the fix reads and changes, by name
+GRANT SELECT, UPDATE ON `shop_tenant_a`.`OrderItem` TO 'datafix_user'@'%';
+GRANT SELECT ON `shop_tenant_a`.`SalesOrder` TO 'datafix_user'@'%';
+GRANT SELECT ON `shop_tenant_a`.`Product` TO 'datafix_user'@'%';
 
-GRANT CREATE TEMPORARY TABLES ON `shop_tenant_a`.* TO 'datafix_user'@'%';
--- Temp space: CREATE TEMPORARY TABLES is a distinct privilege from CREATE in MySQL
+-- The backup table the fix creates: CREATE on this one name, not on the database
+GRANT SELECT, INSERT, CREATE ON `shop_tenant_a`.`OrderItem_PriceFix_Backup` TO 'datafix_user'@'%';
 
-GRANT EXECUTE ON `shop_tenant_a`.* TO 'datafix_user'@'%';
--- Ancillary stored procedures and functions the fix may call, and SchemaSmith's CapturePermissions and
--- ReapplyPermissions when an object script recreates a module; a fix needs no EXECUTE for SchemaSmith otherwise
-GRANT DELETE ON `shop_tenant_a`.`SchemaSmith_CompletedMigrationScripts` TO 'datafix_user'@'%';
--- SchemaSmith's run-once record: SELECT and INSERT come with the grant above
-GRANT DELETE ON `shop_tenant_a`.`SchemaSmith_DeploymentHistory` TO 'datafix_user'@'%';
--- SchemaSmith's deployment record: SELECT, INSERT and UPDATE come with the grant above
+-- SchemaSmith's run-once record, deployment record and progress messages
+GRANT SELECT, INSERT, DELETE ON `shop_tenant_a`.`SchemaSmith_CompletedMigrationScripts` TO 'datafix_user'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `shop_tenant_a`.`SchemaSmith_DeploymentHistory` TO 'datafix_user'@'%';
+GRANT SELECT ON `shop_tenant_a`.`SchemaSmith_StatusMessages` TO 'datafix_user'@'%';
 
-FLUSH PRIVILEGES;
+-- Only if the fix scripts use temporary tables; the run itself does not need it
+-- GRANT CREATE TEMPORARY TABLES ON `shop_tenant_a`.* TO 'datafix_user'@'%';
 ```
+
+No `EXECUTE` on the database: a datafix run does not call SchemaSmith's routines. If a fix script calls routines of
+your own, grant `EXECUTE` on those routines by name (`GRANT EXECUTE ON PROCEDURE shop_tenant_a.your_procedure TO …`).
 
 ---
 
@@ -163,10 +175,11 @@ The same capabilities, side by side, so you can hand a DBA one row per engine an
 
 | Capability | SQL Server | PostgreSQL | MySQL | MariaDB |
 |---|---|---|---|---|
-| Reader/writer on data | `GRANT SELECT, INSERT, UPDATE ON SCHEMA::dbo` | `GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public` | `GRANT SELECT, INSERT, UPDATE ON db.*` | `GRANT SELECT, INSERT, UPDATE ON db.*` |
-| Backup table creation | `GRANT CREATE TABLE` + `CREATE SCHEMA datafix AUTHORIZATION datafix_user` (owns the schema) | `CREATE SCHEMA datafix AUTHORIZATION datafix_user` (owns it; no `CREATE` on `public`) | `GRANT CREATE ON db.*` | `GRANT CREATE ON db.*` |
-| Temp space | Implicit for authenticated logins | `GRANT TEMPORARY ON DATABASE` | `GRANT CREATE TEMPORARY TABLES ON db.*` | `GRANT CREATE TEMPORARY TABLES ON db.*` |
-| Execute ancillary routines | `GRANT EXECUTE ON SCHEMA::dbo` | `GRANT EXECUTE ON ALL FUNCTIONS/PROCEDURES IN SCHEMA public` | `GRANT EXECUTE ON db.*` | `GRANT EXECUTE ON db.*` |
-| Run-once record (`TrackRunOnceMigrations: true`) | `GRANT SELECT, INSERT, DELETE ON SchemaSmith.CompletedMigrationScripts` | `GRANT USAGE ON SCHEMA "SchemaSmith"` + `GRANT SELECT, INSERT, DELETE ON "SchemaSmith"."CompletedMigrationScripts"` | `GRANT DELETE ON db.SchemaSmith_CompletedMigrationScripts` (with the reader/writer grant) | as MySQL |
-| Deployment record | `GRANT SELECT, INSERT, UPDATE, DELETE ON SchemaSmith.DeploymentHistory` | `GRANT SELECT, INSERT, UPDATE, DELETE ON "SchemaSmith"."DeploymentHistory"` (with the schema `USAGE` above) | `GRANT DELETE ON db.SchemaSmith_DeploymentHistory` (with the reader/writer grant) | as MySQL |
-| Unchanged-object stamp (object scripts only) | `GRANT SELECT, INSERT, DELETE ON SchemaSmith.ScriptStamp` | `GRANT USAGE ON SCHEMA "SchemaSmith"` + `GRANT SELECT, INSERT, DELETE ON "SchemaSmith"."ScriptStamp"` | `GRANT DELETE ON db.SchemaSmith_ScriptStamp` (with the reader/writer grant) | as MySQL |
+| Reader/writer on data | `GRANT SELECT, INSERT, UPDATE ON SCHEMA::dbo` | `GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public` | `GRANT SELECT, INSERT, UPDATE ON db.<table>`, each table the fix changes, by name | as MySQL |
+| Backup table creation | `GRANT CREATE TABLE` + `CREATE SCHEMA datafix AUTHORIZATION datafix_user` (owns the schema) | `CREATE SCHEMA datafix AUTHORIZATION datafix_user` (owns it; no `CREATE` on `public`) | `GRANT SELECT, INSERT, CREATE ON db.<backup table>` (that one name; no `CREATE` on the database) | as MySQL |
+| Temp space | Implicit for authenticated logins | `GRANT TEMPORARY ON DATABASE` | `GRANT CREATE TEMPORARY TABLES ON db.*`, only if the fix scripts use temporary tables | as MySQL |
+| Execute ancillary routines | `GRANT EXECUTE ON SCHEMA::dbo` | `GRANT EXECUTE ON ALL FUNCTIONS/PROCEDURES IN SCHEMA public` | `GRANT EXECUTE ON PROCEDURE db.<routine>`, each of your routines the fix calls, by name | as MySQL |
+| Run-once record (`TrackRunOnceMigrations: true`) | `GRANT SELECT, INSERT, DELETE ON SchemaSmith.CompletedMigrationScripts` | `GRANT USAGE ON SCHEMA "SchemaSmith"` + `GRANT SELECT, INSERT, DELETE ON "SchemaSmith"."CompletedMigrationScripts"` | `GRANT SELECT, INSERT, DELETE ON db.SchemaSmith_CompletedMigrationScripts` | as MySQL |
+| Deployment record | `GRANT SELECT, INSERT, UPDATE, DELETE ON SchemaSmith.DeploymentHistory` | `GRANT SELECT, INSERT, UPDATE, DELETE ON "SchemaSmith"."DeploymentHistory"` (with the schema `USAGE` above) | `GRANT SELECT, INSERT, UPDATE, DELETE ON db.SchemaSmith_DeploymentHistory` | as MySQL |
+| Progress messages | not used | not used | `GRANT SELECT ON db.SchemaSmith_StatusMessages` | as MySQL |
+| Unchanged-object stamp (object scripts only) | `GRANT SELECT, INSERT, DELETE ON SchemaSmith.ScriptStamp` | `GRANT USAGE ON SCHEMA "SchemaSmith"` + `GRANT SELECT, INSERT, DELETE ON "SchemaSmith"."ScriptStamp"` | `GRANT SELECT, INSERT, DELETE ON db.SchemaSmith_ScriptStamp` | as MySQL |

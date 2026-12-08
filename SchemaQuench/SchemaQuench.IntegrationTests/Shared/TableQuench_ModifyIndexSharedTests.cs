@@ -167,13 +167,15 @@ public abstract class TableQuench_ModifyIndexSharedTests : BaseTableQuenchTests
 
         try
         {
+            cmd.CommandText = $"CREATE DATABASE `{db}`";
+            cmd.ExecuteNonQuery();
+            ScratchDatabaseHelpers.KindleInto(cmd, Platform, db);
             cmd.CommandText = $@"
-CREATE DATABASE `{db}`;
 CREATE TABLE `{db}`.`Parent` (`Id` INT NOT NULL PRIMARY KEY);
 CREATE TABLE `{db}`.`Child` (`Id` INT NOT NULL PRIMARY KEY, `ParentId` INT NOT NULL,
   INDEX `IX_Child_ParentId` (`ParentId`),
   CONSTRAINT `FK_Child_Parent` FOREIGN KEY (`ParentId`) REFERENCES `{db}`.`Parent` (`Id`));
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{db}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{db}', 'TABLE', 'Parent'), ('{_productName}', '', '{db}', 'TABLE', 'Child'),
        ('{_productName}', '', '{db}', 'INDEX', 'Child.IX_Child_ParentId'),
        ('{_productName}', '', '{db}', 'FOREIGN KEY', 'Child.FK_Child_Parent');";
@@ -205,7 +207,7 @@ VALUES ('{_productName}', '', '{db}', 'TABLE', 'Parent'), ('{_productName}', '',
                              $"SchemaSmith_ForeignKeyQuench('{_productName}', '{db}', 0, 1, 1)"
                          })
                 {
-                    cmd.CommandText = $"CALL `{_mainDb}`.{call}";
+                    cmd.CommandText = $"CALL `{db}`.{call}";
                     TransientRetry.Run(() => cmd.ExecuteNonQuery());
                 }
             }, "changing an index a foreign key uses must not stop the deploy");
@@ -221,8 +223,7 @@ VALUES ('{_productName}', '', '{db}', 'TABLE', 'Parent'), ('{_productName}', '',
         }
         finally
         {
-            cmd.CommandText = $@"DROP DATABASE IF EXISTS `{db}`;
-DELETE FROM `{_mainDb}`.SchemaSmith_ProductOwnership WHERE ObjectType IN ('TABLE', 'INDEX', 'EVENT') AND ObjectSchema = '{db}';";
+            cmd.CommandText = $"DROP DATABASE IF EXISTS `{db}`";
             TransientRetry.Run(() => cmd.ExecuteNonQuery());
             conn.Close();
         }
@@ -241,51 +242,52 @@ DELETE FROM `{_mainDb}`.SchemaSmith_ProductOwnership WHERE ObjectType IN ('TABLE
 
         cmd.CommandText = $"CREATE DATABASE `{TestSchema}`";
         cmd.ExecuteNonQuery();
+        ScratchDatabaseHelpers.KindleInto(cmd, Platform, TestSchema);
 
         cmd.CommandTimeout = 300;
         cmd.CommandText = $@"
 -- ShouldModifyIndexWhenSortColumnListChanges
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyIndexColumnList` (`Column1` INT NOT NULL, `Column2` INT NOT NULL);
 CREATE INDEX `IDX_ColumnList` ON `{TestSchema}`.`ModifyIndexColumnList` (`Column1`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyIndexColumnList');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'ModifyIndexColumnList.IDX_ColumnList');
 -- ShouldModifyIndexWhenSortColumnListOrderChanges
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyIndexColumnListOrder` (`Column1` INT NOT NULL, `Column2` INT NOT NULL);
 CREATE INDEX `IDX_ColumnList2` ON `{TestSchema}`.`ModifyIndexColumnListOrder` (`Column1`, `Column2`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyIndexColumnListOrder');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'ModifyIndexColumnListOrder.IDX_ColumnList2');
 -- ShouldModifyIndexWhenItBecomesUnique
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyIndexBecomesUnique` (`Column1` INT NOT NULL);
 CREATE INDEX `IDX_BecomesUnique` ON `{TestSchema}`.`ModifyIndexBecomesUnique` (`Column1`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyIndexBecomesUnique');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'ModifyIndexBecomesUnique.IDX_BecomesUnique');
 -- ShouldModifyIndexWhenItBecomesNonUnique
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyIndexBecomesNonUnique` (`Column1` INT NOT NULL);
 CREATE UNIQUE INDEX `IDX_BecomesNonUnique` ON `{TestSchema}`.`ModifyIndexBecomesNonUnique` (`Column1`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyIndexBecomesNonUnique');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'ModifyIndexBecomesNonUnique.IDX_BecomesNonUnique');
 -- ShouldModifyIndexWhenDescendingChanges
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyIndexDescending` (`Column1` INT NOT NULL);
 CREATE INDEX `IDX_Descending` ON `{TestSchema}`.`ModifyIndexDescending` (`Column1` ASC);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyIndexDescending');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'ModifyIndexDescending.IDX_Descending');
 
 -- Index Only Tests
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyIndexColumnListIO` (`Column1` INT NOT NULL, `Column2` INT NOT NULL);
 CREATE INDEX `IDX_ColumnListIO` ON `{TestSchema}`.`ModifyIndexColumnListIO` (`Column1`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyIndexColumnListIO');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'ModifyIndexColumnListIO.IDX_ColumnListIO');
 ";
         cmd.ExecuteNonQuery();
@@ -344,20 +346,20 @@ VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'ModifyIndexColumnListIO.
         ]
         """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Modified-index detection and the DROP half of a modified-index drop-and-recreate live in
         // ModifiedTableQuench; MissingIndexesAndConstraintsQuench does the CREATE half. Both calls are
         // required for this fixture. Trailing 0, 1 are DropUnknownIndexes and
         // DropIndexesRemovedFromProduct, the flags the second call used to carry.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Index Only test
@@ -372,10 +374,10 @@ VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'ModifyIndexColumnListIO.
         ]
         """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{jsonIO.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{jsonIO.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_IndexOnlyQuench('{_productName}', '{TestSchema}', 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_IndexOnlyQuench('{_productName}', '{TestSchema}', 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         conn.Close();

@@ -102,6 +102,40 @@ public abstract class ReadGuardSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // A routine reading with the installer's rights must leave nothing of another database with its caller, on an error path
+    // too. The relevance check reads InnoDB's foreign-key dictionary into a working table in the caller's session; a caller
+    // who makes it fail part-way (its own working tables, one missing a column) must not find that table afterwards holding
+    // keys of a database it cannot read.
+    [Test]
+    public void AHelperMadeToFailPartWay_LeavesTheCallerNoKeysOfAnotherDatabase()
+    {
+        Exec($"CREATE TABLE `{_other}`.`parent` (id INT PRIMARY KEY); CREATE TABLE `{_other}`.`child` (id INT PRIMARY KEY, p INT, CONSTRAINT fk_secret FOREIGN KEY (p) REFERENCES `{_other}`.`parent` (id))");
+        Exec($"GRANT CREATE TEMPORARY TABLES ON `{MainDb}`.* TO '{Reader}'@'%'");
+        var builder = new MySqlConnectionStringBuilder(MainConnectionString) { Database = MainDb, Pooling = false, UserID = Reader, Password = ReaderPassword };
+        using var connection = new MySqlConnection(builder.ConnectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SET @ss_skip_scope_product = 'p', @ss_skip_scope_db = '{MainDb}'; "
+                              + "CREATE TEMPORARY TABLE _SchemaSmith_Tables (TableName VARCHAR(100) PRIMARY KEY, OldName VARCHAR(100)) DEFAULT CHARSET=utf8mb4; "
+                              + "CREATE TEMPORARY TABLE _SchemaSmith_SkipCandidates (TABLE_NAME VARCHAR(128) PRIMARY KEY) DEFAULT CHARSET=utf8mb4; "
+                              + "INSERT INTO _SchemaSmith_SkipCandidates VALUES ('x')";
+        command.ExecuteNonQuery();
+        command.CommandText = $"CALL SchemaSmith_FirstRelevantSkip('{MainDb}', @s)";
+        var failed = false;
+        try { command.ExecuteNonQuery(); }
+        catch (MySqlException) { failed = true; }
+        string left;
+        command.CommandText = $"SELECT COUNT(*) FROM _SchemaSmith_SkipFkDict WHERE ForName LIKE '{_other.ToLowerInvariant()}/%' OR RefName LIKE '{_other.ToLowerInvariant()}/%'";
+        try { left = Convert.ToString(command.ExecuteScalar()); }
+        catch (MySqlException e) when (e.Number == 1146) { left = "no table"; }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(failed, Is.True, "setup: the routine did not fail part-way");
+            Assert.That(left, Is.EqualTo("no table"), "the routine left its copy of the foreign-key dictionary with the caller, read with the installer's rights");
+        });
+    }
+
     private Dictionary<string, string> AsTheDriftAccount() => new()
     {
         ["Target:DriftHelperDatabase"] = _helper, ["Target:User"] = DriftAccount, ["Target:Password"] = DriftPassword,
@@ -177,10 +211,11 @@ public abstract class ReadGuardSharedTests : ObjectScriptDeployFixture
         });
     }
 
-    // MySQL: the tablespace a table declares is read from the InnoDB catalog, which needs PROCESS. A drift account without
-    // it cannot read the attribute, so the target is stopped naming the table and the grant, never reported as matching.
+    // A declared tablespace is read from InnoDB's catalog, which needs PROCESS; without it, SHOW CREATE TABLE shows it with a
+    // table right. So a drift account that can read the table has its tablespace checked: no stop, and a matching target
+    // is clean (it had stopped the target as one that could not be checked).
     [Test]
-    public void Tier2_ADeclaredTablespaceTheDriftAccountCannotRead_StopsTheTarget_NamingTheTableAndProcess()
+    public void Tier2_ADeclaredTablespace_IsCheckedWithoutProcess_ThroughShowCreateTable()
     {
         if (Platform != Schema.Domain.Platform.MySQL) Assert.Ignore("MariaDB has no general tablespaces.");
         var tablespace = $"rg_ts_{Guid.NewGuid():N}"[..14];
@@ -188,7 +223,6 @@ public abstract class ReadGuardSharedTests : ObjectScriptDeployFixture
         try
         {
             WriteFile("Tables", $"{Seen}.json", $$"""{ "Name": "{{Seen}}", "Tablespace": "{{tablespace}}", "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false } ] }""");
-            File.Delete(System.IO.Path.Join(TemplateDir, "Tables", $"{Hidden}.json"));
             // Created in the tablespace: a deploy refuses to move an existing table between tablespaces.
             Exec($"DROP TABLE IF EXISTS `{MainDb}`.`{Seen}`");
             Deploy();
@@ -198,10 +232,9 @@ public abstract class ReadGuardSharedTests : ObjectScriptDeployFixture
 
             Assert.Multiple(() =>
             {
-                Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
-                Assert.That(run.Report?.Drifted ?? false, Is.False, "a target whose tablespace was not read is not reported");
-                Assert.That(run.Log, Has.Some.Contains($"Could not check the tablespace of {Seen}").Or.Some.Contains($"The tablespace of {Seen} could not be read"), run.Describe());
-                Assert.That(run.Log, Has.Some.Contains("PROCESS"), run.Describe());
+                Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
+                Assert.That(run.Log, Has.None.Contains($"Could not check the tablespace of {Seen}").And.None.Contains($"The tablespace of {Seen} could not be read"),
+                    "the tablespace was not read through SHOW CREATE TABLE");
             });
         }
         finally

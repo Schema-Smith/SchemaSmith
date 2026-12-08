@@ -154,6 +154,35 @@ public abstract class TableQuench_ExpressionMapAdoptSharedTests : BaseTableQuenc
     // A row recorded under another rendering of the same declaration: a 2.7.x session with ANSI_QUOTES had MariaDB report
     // "Id" where SchemaSmith's own sessions now read `Id` (SP-5 finding 9). The live text no longer matches the row, which
     // reads as drift; the declared text renders to the live text on the copy, so the row is re-recorded, not re-applied.
+    // A recorded text is only ever compared here, never run: a row planted to end the probe's statement and start
+    // another changes nothing but the comparison. Marker: a table, which DDL on these engines cannot roll back.
+    [Test]
+    public void ARecordedTextThatWouldEndTheStatement_NeverRuns()
+    {
+        var t = $"adoptinj_{Guid.NewGuid():N}"[..20];
+        var marker = $"mk_{t}";
+        WithTable(t, cmd =>
+        {
+            try
+            {
+                Exec(cmd, Create(t));
+                RunTableQuenchProc(cmd, Json(t));
+                Exec(cmd, $"ALTER TABLE `{_mainDb}`.`{t}` DROP {(Platform == Platform.MariaDb ? "CONSTRAINT" : "CHECK")} `ck_{t}`");
+                Exec(cmd, $"ALTER TABLE `{_mainDb}`.`{t}` ADD CONSTRAINT `ck_{t}` CHECK (`Id` > 7)");
+                Exec(cmd, $"UPDATE SchemaSmith_ExpressionMap SET CanonicalText = '1); CREATE TABLE `{marker}` (i INT); #' WHERE ObjectTable = '{t}'");
+
+                RunTableQuenchProc(cmd, Json(t));
+
+                Assert.That(Scalar(cmd, $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME = '{marker}'"),
+                    Is.EqualTo("0"), "a recorded expression text ran as a statement of its own");
+            }
+            finally
+            {
+                Exec(cmd, $"DROP TABLE IF EXISTS `{_mainDb}`.`{marker}`");
+            }
+        });
+    }
+
     [Test]
     public void ARowRecordedUnderAnotherRendering_IsReRecorded_NotReApplied()
     {

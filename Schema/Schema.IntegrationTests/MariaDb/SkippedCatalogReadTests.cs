@@ -13,6 +13,5 @@ namespace Schema.IntegrationTests.MariaDb;
 public class SkippedCatalogReadTests : SkippedCatalogReadSharedTests
 {
     protected override Platform Platform => Platform.MariaDb;
-    protected override string MainDb => FixtureSetup.MainDb;
     protected override string MainConnectionString => FixtureSetup.GetMainDbConnectionString();
 }

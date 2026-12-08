@@ -58,28 +58,33 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
         Assert.That(after.Log, Has.Some.Contains("001_seed.sql"), "with the lock free, the deploy runs the script");
     }
 
-    // A deploy stopped while its statement runs (Ctrl-C) ends its own session on the way out, so the deploy lock goes with
-    // it at once: on MySQL and MariaDB a session whose client has gone lives on until its statement ends, holding the lock,
-    // and the next deploy was refused as a second one. SQL Server and PostgreSQL release it already (measured).
+    // A deploy stopped while its statement runs (Ctrl-C) ends its own sessions on the way out: a session whose client has
+    // gone lives on until its statement ends, on MySQL and MariaDB holding the deploy lock (the next deploy was refused as a
+    // second one), on PostgreSQL going on to make its change after the deploy had gone. SQL Server ends it itself.
     [Test]
     public void AStoppedDeploy_EndsItsOwnSession_SoTheNextDeployIsNotLockedOut()
     {
-        if (Platform.GetBasePlatform() != Platform.MySQL) Assert.Ignore("SQL Server and PostgreSQL release the lock when the client goes.");
+        if (Platform.GetBasePlatform() == Platform.SqlServer) Assert.Ignore("SQL Server ends a gone client's session itself.");
+        var postgres = Platform.GetBasePlatform() == Platform.PostgreSQL;
         WritePackage("""{ "FolderPath": "Before Scripts", "QuenchSlot": "Before" }""", "Before Scripts");
-        WriteFile("Before Scripts", "001_wait.sql", "SELECT SLEEP(120);");
+        WriteFile("Before Scripts", "001_wait.sql", postgres ? "SELECT pg_sleep(120);" : "SELECT SLEEP(120);");
         var deploy = System.Threading.Tasks.Task.Run(() => Deploy(expectSuccess: false));
 
         using var watcher = DbConnectionFactory.ForPlatform(Platform)
             .GetDbConnection(ConnectionString.RetargetDatabase(MainConnectionString, MainDb, Platform) + ";Pooling=false");
         watcher.Open();
         using var watch = watcher.CreateCommand();
-        watch.CommandText = "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT SLEEP(120)%'";
+        watch.CommandText = postgres
+            ? "SELECT COUNT(*) FROM pg_stat_activity WHERE query LIKE 'SELECT pg_sleep(120)%' AND state = 'active'"
+            : "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT SLEEP(120)%'";
         var waiting = System.Diagnostics.Stopwatch.StartNew();
         while (System.Convert.ToInt64(watch.ExecuteScalar()) == 0 && waiting.Elapsed < System.TimeSpan.FromSeconds(60) && !deploy.IsCompleted)
             System.Threading.Thread.Sleep(200);
         Assert.That(System.Convert.ToInt64(watch.ExecuteScalar()), Is.EqualTo(1), "setup: the deploy is running its waiting script");
 
         var ended = LiveDeploySessions.EndAll();
+        // A stop holds for the rest of its run; this process runs further tests, so the next one starts unstopped.
+        LiveDeploySessions.BeginRun();
 
         var key = DeployLock.Key(ProductName, "Main", null);
         var free = false;
@@ -93,6 +98,42 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
             Assert.That(ended, Is.GreaterThanOrEqualTo(1), "no session of the deploy was ended");
             Assert.That(free, Is.True, "the stopped deploy's session still holds the deploy lock");
             Assert.That(deploy.Wait(System.TimeSpan.FromSeconds(30)), Is.True, "the stopped deploy did not end");
+        });
+    }
+
+    // SQL Server and PostgreSQL run a deploy on several sessions, and the deploy lock is on one of them: with that one gone
+    // (killed, ended by an admin, a dropped connection), the deploy's other sessions go on running their statements. Each
+    // holds the work lock while it works, so until such a session ends the next deploy is refused, naming it and the
+    // statement that ends it.
+    [Test]
+    public void ASessionAnotherDeployLeftWorking_KeepsTheNextDeployOut_NamingIt()
+    {
+        if (Platform.GetBasePlatform() == Platform.MySQL) Assert.Ignore("MySQL and MariaDB run a deploy's work on the one session that holds its lock.");
+        var postgres = Platform.GetBasePlatform() == Platform.PostgreSQL;
+        using var orphan = DbConnectionFactory.ForPlatform(Platform)
+            .GetDbConnection(ConnectionString.RetargetDatabase(MainConnectionString, MainDb, Platform) + ";Pooling=false");
+        orphan.Open();
+        using var orphanCommand = orphan.CreateCommand();
+        var key = DeployLock.Key(ProductName, "Main", null);
+        DeployLock.JoinWork(orphanCommand, Platform, key);
+        var pid = DeployLock.SessionId(orphanCommand, Platform);
+        DeployResult refused;
+        try
+        {
+            refused = Deploy(expectSuccess: false);
+        }
+        finally
+        {
+            DeployLock.LeaveWork(orphanCommand, Platform, key);
+        }
+        var after = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Failure?.Kind, Is.EqualTo("deployLocked"), "a deploy ran while another deploy's session was still working");
+            Assert.That(refused.Failure?.Error, Does.Contain($"The lock is held by session {pid}").And.Contain(postgres ? $"SELECT pg_terminate_backend({pid});" : $"KILL {pid};"),
+                "the refusal did not name the working session and the statement that ends it");
+            Assert.That(after.Failure, Is.Null, "with the session gone the next deploy was still refused: the deploy's own sessions keep the work lock past it");
         });
     }
 
