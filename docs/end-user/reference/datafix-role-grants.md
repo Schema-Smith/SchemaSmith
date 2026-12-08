@@ -24,10 +24,11 @@ is left depends on what the package carries:
 - **The unchanged-object stamp** (`SchemaSmith.ScriptStamp`, `"SchemaSmith"."ScriptStamp"`, `SchemaSmith_ScriptStamp`) — only
   when the package carries object scripts (a folder declared with an `ObjectType`, such as `Procedures/`) and
   `Target:SkipUnchangedObjects` is on (the default). Each such script reads its stamp before it runs and rewrites it after it
-  applies, so the account needs `SELECT`, `INSERT` and `DELETE` on the table. Without them the scripts still run every time:
-  SQL Server logs each denied statement as an error; PostgreSQL, MySQL and MariaDB say nothing when the read is denied; and
-  every engine logs one `Could not record the script stamp` line per target when only the write is. A script that drops and
-  recreates a procedure, function or view also calls SchemaSmith's `CapturePermissions` and `ReapplyPermissions` routines to
+  applies, so the account needs `SELECT`, `INSERT` and `DELETE` on the table. Without them the scripts still run every time.
+  On every engine, a denied read is said once per target (`The script stamps could not be read`, with the grant to add): in a
+  data fix as an information line, so `ExitNonZeroOnWarning` does not fail it, and in a `--WhatIf` or `--Drift` run as a
+  warning. Every engine logs one `Could not record the script stamp` line per target when only the write is denied. A
+  script that drops and recreates a procedure, function or view also calls SchemaSmith's `CapturePermissions` and `ReapplyPermissions` routines to
   carry the module's grants across the drop (SQL Server: `EXECUTE` on them; PostgreSQL: `USAGE` on the `"SchemaSmith"`
   schema, routines being executable by default; MySQL and MariaDB: the `EXECUTE ON db.*` below covers them); without that,
   the recreated module comes back with no grants. On MySQL and MariaDB these routines run with the account's own rights, so

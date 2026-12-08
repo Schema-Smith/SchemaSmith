@@ -21,4 +21,5 @@ public class UnreadableScriptStampTests : UnreadableScriptStampSharedTests
     protected override string BreakTheStamp => "ALTER TABLE SchemaSmith_ScriptStamp CHANGE COLUMN TextHash TextHash_unreadable VARCHAR(64) NOT NULL";
     protected override string MendTheStamp => "ALTER TABLE SchemaSmith_ScriptStamp CHANGE COLUMN TextHash_unreadable TextHash VARCHAR(64) NOT NULL";
     protected override string ProcedureAuditName => "p_stamp";
+    protected override string ProcedureCount => $"SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '{MainDb}' AND ROUTINE_NAME = 'p_stamp'";
 }

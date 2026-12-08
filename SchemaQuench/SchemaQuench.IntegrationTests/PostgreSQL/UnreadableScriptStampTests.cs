@@ -21,4 +21,5 @@ public class UnreadableScriptStampTests : UnreadableScriptStampSharedTests
     protected override string BreakTheStamp => "ALTER TABLE \"SchemaSmith\".\"ScriptStamp\" RENAME COLUMN \"TextHash\" TO \"TextHash_unreadable\"";
     protected override string MendTheStamp => "ALTER TABLE \"SchemaSmith\".\"ScriptStamp\" RENAME COLUMN \"TextHash_unreadable\" TO \"TextHash\"";
     protected override string ProcedureAuditName => "p_stamp";
+    protected override string ProcedureCount => "SELECT COUNT(*) FROM pg_proc WHERE proname = 'p_stamp' AND pronamespace = 'public'::regnamespace";
 }

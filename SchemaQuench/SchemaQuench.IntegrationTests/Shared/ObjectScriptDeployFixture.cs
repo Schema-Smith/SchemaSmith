@@ -196,6 +196,11 @@ public abstract class ObjectScriptDeployFixture
     /// Runs the whole product through ProductQuench with <paramref name="switches"/> on the command line (--Drift by default),
     /// as SchemaQuench.exe would, and returns the exit code it would end with and the drift verdict.
     /// </summary>
+    private static bool WarningsFailTheRun(string switches, IReadOnlyDictionary<string, string> settings) =>
+        switches.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(s => s.Equals("--ExitNonZeroOnWarning", StringComparison.OrdinalIgnoreCase)
+                                                                          || s.Equals("--ExitNonZeroOnWarning:true", StringComparison.OrdinalIgnoreCase))
+        || (settings.TryGetValue(SettingsKeys.ExitNonZeroOnWarning, out var on) && string.Equals(on, "true", StringComparison.OrdinalIgnoreCase));
+
     private static string SummaryText(string reportBase) => File.Exists(reportBase + ".json") ? File.ReadAllText(reportBase + ".json") : null;
 
     protected DriftRun RunDrift(string switches = "--Drift", IReadOnlyDictionary<string, string> settings = null)
@@ -263,7 +268,12 @@ public abstract class ObjectScriptDeployFixture
                     return new DriftRun(2, product.DriftReport, log, e.Message, product.DriftTier, SummaryText(reportBase));
                 }
                 SummaryConformance.AssertConforms(reportBase + ".json");
-                return new DriftRun(exited ?? product.ExitCode, product.DriftReport, log, null, product.DriftTier, SummaryText(reportBase));
+                var exitCode = exited ?? product.ExitCode;
+                // The process turns exit 0 into 1 from the warnings a log4net appender counts; these loggers are substitutes,
+                // so the same rule is applied here to what they took, or a warning would pass a test that says it fails the run.
+                if (exitCode == 0 && WarningsFailTheRun(switches, values) && log.Any(l => l != null && (l.StartsWith("WARN ") || l.StartsWith("ERROR "))))
+                    exitCode = 1;
+                return new DriftRun(exitCode, product.DriftReport, log, null, product.DriftTier, SummaryText(reportBase));
             }
             finally
             {

@@ -3692,10 +3692,6 @@ SET NOCOUNT ON
         }
     }
 
-    // One place for what a capture that could not read is: refusing the script (the default: running it would take away what
-    // could not be read) or warning and running it.
-    private static readonly bool RefuseScriptWhenCaptureFails = true;
-
     private sealed class CaptureUnreadableException(string message, Exception inner, string reason, string remedy) : Exception(message, inner)
     {
         public string Reason => reason;
@@ -3717,23 +3713,19 @@ SET NOCOUNT ON
         var reason = $"Could not read the {what} on {objectName} {when} ({ex.Message.Trim()}), so the script was not run: {objectName} {consequence}.";
         // Only the grants are taken by a DROP; an in-place change still strips a SQL Server module's signatures.
         var message = $"{reason} {remedy}" + (inPlaceAvoidsIt ? $" Or change the script so it alters {objectName} in place instead of dropping it." : "");
-        if (RefuseScriptWhenCaptureFails)
+        // Running the script would take away what could not be read, so it is refused.
+        script.HasBeenQuenched = false;
+        // On SQL Server both reads run. When both fail, both reasons are said, a remedy they share once, and not the
+        // in-place way round, which does not avoid the signatures read.
+        if (script.Error is CaptureUnreadableException grants)
         {
-            script.HasBeenQuenched = false;
-            // On SQL Server both reads run. When both fail, both reasons are said, a remedy they share once, and not the
-            // in-place way round, which does not avoid the signatures read.
-            if (script.Error is CaptureUnreadableException grants)
-            {
-                var reasons = $"{grants.Reason} {reason}";
-                var remedies = grants.Remedy == remedy ? remedy : $"{grants.Remedy} {remedy}";
-                script.Error = new CaptureUnreadableException($"{reasons} {remedies}", new AggregateException(grants.InnerException, ex), reasons, remedies);
-            }
-            else
-                script.Error = new CaptureUnreadableException(message, ex, reason, remedy);
-            _refused.Add(script);
+            var reasons = $"{grants.Reason} {reason}";
+            var remedies = grants.Remedy == remedy ? remedy : $"{grants.Remedy} {remedy}";
+            script.Error = new CaptureUnreadableException($"{reasons} {remedies}", new AggregateException(grants.InnerException, ex), reasons, remedies);
         }
         else
-            SafeProgressLogWarn(message.Replace(", so the script was not run:", ";", StringComparison.Ordinal));
+            script.Error = new CaptureUnreadableException(message, ex, reason, remedy);
+        _refused.Add(script);
     }
 
     private void ReapplyModuleSignatures(IDbCommand destCmd, SqlScript script, ModuleSignatures signatures)
@@ -3908,7 +3900,13 @@ SET NOCOUNT ON
         {
             // The script runs as if never stamped; said once, so an unreadable stamp is not read as one never written.
             if (Interlocked.CompareExchange(ref _stampReadError, e.Message, null) == null)
-                lock (_lockObject) _progressLog.Warn($"{LogPrefix} The script stamps could not be read ({e.Message.TrimEnd('.')}), so whether an object script changed cannot be said: each runs as if never stamped. Grant this account SELECT on SchemaSmith's ScriptStamp table.");
+            {
+                var line = $"The script stamps could not be read ({e.Message.TrimEnd('.')}), so whether an object script changed cannot be said: each runs as if never stamped. Grant this account SELECT on SchemaSmith's ScriptStamp table.";
+                // A data fix loses nothing but the skip, so --ExitNonZeroOnWarning does not fail it; a preview or drift check
+                // reports every script as changed, which is worth the warning.
+                if (IsDataFix && !IsWhatIf && !IsDrift) SafeProgressLog(line);
+                else SafeProgressLogWarn(line);
+            }
             return null;
         }
     }
