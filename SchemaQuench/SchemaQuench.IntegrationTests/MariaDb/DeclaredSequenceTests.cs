@@ -111,4 +111,45 @@ public class DeclaredSequenceTests : ObjectScriptDeployFixture
             Assert.That(second.Audit.Any(r => r.ObjectType == "sequence" && r.Action is "created" or "modified"), Is.False, "integer and int are one type; audit: " + second.DescribeAudit());
         });
     }
+
+    // A sequence another session's DDL holds is skipped by the catalog read, so the step took it for absent: a deploy
+    // tried to create it again and a preview said it would. The step opens it to be sure and waits on it instead.
+    [Test]
+    public void ASequenceAnotherSessionsDdlHolds_IsNotTakenForAbsent()
+    {
+        WriteSequencePackage(start: 500);
+        Deploy();
+        Exec("DROP TABLE IF EXISTS `order_seq_zpartner`");
+        Exec("CREATE TABLE `order_seq_zpartner` (id INT PRIMARY KEY)");
+        try
+        {
+            System.Data.IDbConnection Open()
+            {
+                var c = Schema.DataAccess.DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
+                c.Open();
+                return c;
+            }
+            DeployResult held;
+            bool wasHeld;
+            using (var hold = new MetadataLockHold(Open, MainDb, "order_seq", "order_seq_zpartner"))
+            {
+                wasHeld = hold.IsHeld();
+                held = Deploy(whatIf: true, expectSuccess: false, settings: new System.Collections.Generic.Dictionary<string, string>
+                {
+                    ["Target:LockTimeoutSeconds"] = "2", ["Target:ContentionRetryAttempts"] = "1"
+                });
+                wasHeld = wasHeld && hold.IsHeld();
+            }
+            Assert.Multiple(() =>
+            {
+                Assert.That(wasHeld, Is.True, "setup: the RENAME did not hold the sequence through the preview");
+                Assert.That(held.Audit.Where(r => r.ObjectType == "sequence" && r.Action == "wouldCreate"), Is.Empty,
+                    "a held sequence was taken for absent; audit: " + held.DescribeAudit());
+            });
+        }
+        finally
+        {
+            Exec("DROP TABLE IF EXISTS `order_seq_zpartner`");
+        }
+    }
 }

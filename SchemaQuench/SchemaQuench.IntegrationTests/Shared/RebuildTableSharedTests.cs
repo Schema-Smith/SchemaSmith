@@ -604,6 +604,80 @@ CREATE TABLE `{child}_zPartner` (`Id` INT NOT NULL, PRIMARY KEY (`Id`));");
         }
     }
 
+    [Test]
+    public void ASetAsideKeyWhoseParentAnotherSessionsDdlHolds_IsWaitedFor_NotReportedAsNamingMissingColumns()
+    {
+        // The same for the referenced table: on MariaDB and MySQL 5.7 a held parent reads as having no columns, so the pass
+        // reported the key as naming columns its table does not have ("delete it once reviewed") instead of waiting.
+        // It must raise the skip on the parent, keep the record, and restore the key once the DDL ends.
+        var uid = Uid();
+        var parent = $"SaParent_{uid}";
+        var child = $"SaChild_{uid}";
+        var fkName = $"fk_sachild_{uid}";
+        using var conn = OpenMainDb();
+        using var cmd = conn.CreateCommand();
+        var recordCount = "SELECT COUNT(*) FROM SchemaSmith_RebuildSetAsideForeignKeys "
+                          + $"WHERE LOWER(ChildTable) = LOWER({Lit(child)}) AND KeyName = {Lit(fkName)}";
+        var keyCount = "SELECT COUNT(*) FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS "
+                       + $"WHERE CONSTRAINT_SCHEMA = {Lit(_mainDb)} AND TABLE_NAME = {Lit(child)} AND CONSTRAINT_NAME = {Lit(fkName)}";
+        var restore = $"CALL SchemaSmith_ForeignKeyQuench({Lit("SetAside_" + uid)}, {Lit(_mainDb)}, 0, 0, 1)";
+        try
+        {
+            Exec(cmd, $@"
+CREATE TABLE `{parent}` (`Id` INT NOT NULL, PRIMARY KEY (`Id`));
+CREATE TABLE `{child}` (`Id` INT NOT NULL, `ParentId` INT NOT NULL, PRIMARY KEY (`Id`), KEY `ix_parent` (`ParentId`));
+CREATE TABLE `{parent}_zPartner` (`Id` INT NOT NULL, PRIMARY KEY (`Id`));");
+            // The pass runs on a parsed working set, as in a deploy; the key is not in it, so it is restored as set aside.
+            var json = $$"""
+                [{ "Name": "{{parent}}", "Columns": [ {"Name": "Id", "DataType": "INT", "Nullable": false} ],
+                   "Indexes": [ {"Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "Id"} ] }]
+                """;
+            cmd.CommandText = $"CALL SchemaSmith_ParseTableJson({Lit(_mainDb)}, {Lit(json)})";
+            TransientRetry.Run(() => cmd.ExecuteNonQuery());
+
+            string? error = null;
+            bool held;
+            int recordsUnderHold;
+            using (var hold = new MetadataLockHold(OpenMainDb, _mainDb, parent, $"{parent}_zPartner"))
+            {
+                held = hold.IsHeld();
+                // Recorded under the hold, so no other deploy in this database restores the key before the pass under test reads it.
+                Exec(cmd, "REPLACE INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared) "
+                          + $"VALUES ({Lit(_mainDb)}, {Lit(child)}, {Lit(fkName)}, {Lit(_mainDb)}, {Lit(parent)}, '[\"ParentId\"]', '[\"Id\"]', 'RESTRICT', 'RESTRICT', 0)");
+                // MySQL 8 does not skip, so its restore waits on the held child: a short lock wait ends that wait here.
+                Exec(cmd, "SET SESSION lock_wait_timeout = 3");
+                try { Exec(cmd, restore); }
+                catch (DbException e) { error = e.Message; }
+                finally { Exec(cmd, "SET SESSION lock_wait_timeout = DEFAULT"); }
+                Exec(cmd, "SET @ss_skipped_database = NULL, @ss_skipped_table = NULL");
+                recordsUnderHold = Int(cmd, recordCount);
+                held = held && hold.IsHeld();
+            }
+
+            Assert.That(held, Is.True, "the RENAME did not hold its lock on the parent through the pass; the test proved nothing");
+            Assert.That(recordsUnderHold, Is.EqualTo(1),
+                $"the set-aside key's record was deleted while another session's DDL held its parent (the pass said: {error ?? "nothing"})");
+            // And the pass stopped on the held parent for the right reason, not some other failure: the skip, naming the child,
+            // where the engine skips it, or the lock wait where it reads through the lock (which one varies by version).
+            Assert.That(error ?? "(the pass under the hold raised nothing)",
+                Does.Contain("was skipped since its definition is being modified").And.Contain(parent).IgnoreCase
+                    .Or.Contain("Lock wait timeout").IgnoreCase);
+
+            TransientRetry.Run(() => Exec(cmd, restore));
+            Assert.Multiple(() =>
+            {
+                Assert.That(Int(cmd, keyCount), Is.EqualTo(1), "once the DDL ended, the key is back on the child");
+                Assert.That(Int(cmd, recordCount), Is.EqualTo(0), "and its record is cleared");
+            });
+        }
+        finally
+        {
+            Exec(cmd, $"DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE LOWER(ChildTable) = LOWER({Lit(child)})");
+            Exec(cmd, $"DROP TABLE IF EXISTS `{child}`, `{parent}_zPartner`, `{parent}`");
+            conn.Close();
+        }
+    }
+
     // ---- refusal ------------------------------------------------------------
 
     [Test]

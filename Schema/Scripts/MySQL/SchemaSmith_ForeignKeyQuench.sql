@@ -51,6 +51,7 @@ BEGIN
     DECLARE v_SaError VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_SaFailed TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
     DECLARE v_SaChildExists INT DEFAULT 0;
+    DECLARE v_SaParentExists INT DEFAULT 0;
     DECLARE v_SaKeyExists INT DEFAULT 0;
     DECLARE v_SaParentReady INT DEFAULT 0;
     DECLARE v_SaRemoved TINYINT DEFAULT 0;
@@ -530,12 +531,22 @@ BEGIN
              WHERE tc.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildSchema, LOWER(v_SaChildSchema)) USING utf8mb3)) */
                AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildTable, LOWER(v_SaChildTable)) USING utf8mb3)) */
                AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY' AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(v_SaKeyName);
+            -- The referenced table too, when it is in this database: one another session's DDL holds reads as having no
+            -- columns, so its existence check raises the skip (the deploy waits and runs the step again) before its columns
+            -- are read, rather than the key being reported as naming columns its table does not have.
+            IF SchemaSmith_IdentifierKey(v_SaParentSchema) = v_DbKey THEN
+                BEGIN
+                    DECLARE EXIT HANDLER FOR 1049, 1044, 1142, 1143 SET v_SaParentExists = 0;
+                    CALL SchemaSmith_BaseTableExists(v_SaParentSchema, v_SaParentTable, v_SaParentExists);
+                END;
+            END IF;
             -- Checked once the child is known to be there and readable: a catalog read of a table another session's DDL holds
             -- is raised by the existence check above, not read here as a list of columns that do not exist.
             SET v_SaChildColumns = SchemaSmith_SetAsideColumns(v_SaChildNames, v_SaChildSchema, v_SaChildTable);
             SET v_SaRefColumns = SchemaSmith_SetAsideColumns(v_SaRefNames, v_SaParentSchema, v_SaParentTable);
             SET v_SaProblem = CASE
                 WHEN SchemaSmith_IdentifierKey(v_SaParentSchema) <> v_DbKey THEN 'it names a referenced table outside this database'
+                WHEN v_SaParentExists = 0 THEN CONCAT('its referenced table ', v_SaParentSchema, '.', v_SaParentTable, ' no longer exists')
                 WHEN UPPER(v_SaDeleteRule) NOT IN ('RESTRICT', 'CASCADE', 'SET NULL', 'NO ACTION', 'SET DEFAULT')
                   OR UPPER(v_SaUpdateRule) NOT IN ('RESTRICT', 'CASCADE', 'SET NULL', 'NO ACTION', 'SET DEFAULT')
                     THEN 'its ON DELETE or ON UPDATE action is not one a foreign key can have'

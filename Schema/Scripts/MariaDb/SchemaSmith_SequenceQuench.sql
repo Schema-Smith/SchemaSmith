@@ -36,6 +36,7 @@ BEGIN
     DECLARE v_LiveComment TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_CommentSql TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_Exists INT;
+    DECLARE v_Found TINYINT;
     DECLARE v_Qualified VARCHAR(140) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_TypeClause VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_Clauses TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -105,6 +106,22 @@ BEGIN
                  WHERE CONVERT(TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_general_ci
                    AND CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(v_Name USING utf8mb4) COLLATE utf8mb4_general_ci
                    AND TABLE_TYPE = 'SEQUENCE';
+                -- A sequence another session's DDL holds is skipped by that read, so "absent" is opened to be sure: one that is
+                -- there after all is read again, and raises the skip (the deploy waits and runs the step again) if the read still
+                -- misses it, rather than being created a second time.
+                IF v_Exists = 0 THEN
+                    CALL SchemaSmith_WaitForTable(p_DatabaseName, v_Name, v_Found);
+                    IF v_Found <> 0 THEN
+                        SELECT COUNT(*), MAX(TABLE_COMMENT) INTO v_Exists, v_LiveComment
+                          FROM INFORMATION_SCHEMA.TABLES
+                         WHERE CONVERT(TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_general_ci
+                           AND CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(v_Name USING utf8mb4) COLLATE utf8mb4_general_ci
+                           AND TABLE_TYPE = 'SEQUENCE';
+                        IF v_Exists = 0 THEN
+                            CALL SchemaSmith_RaiseSkippedTable(p_DatabaseName, v_Name);
+                        END IF;
+                    END IF;
+                END IF;
 
                 IF v_Exists = 0 THEN
                     SET v_Sql = CONCAT('CREATE SEQUENCE ', v_Qualified, v_TypeClause,
