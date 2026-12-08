@@ -173,13 +173,17 @@ BEGIN TRY
   -- OBJECT_ID returns NULL for a table hidden from this account (a DENY of VIEW DEFINITION, or no right on it) as well as
   -- for one that does not exist. A hidden OldName would be planned as a new, empty table under the new name with the data
   -- left in the old one, so a plain read tells the two apart (208 only when it does not exist) and a hidden one is refused.
+  -- The cursor reads a table variable, not the caller's #Tables: a cursor over the caller's temp table made SQL Server
+  -- recompile every statement that reads the caller's temp tables, here and in the steps after, on every deploy.
   DECLARE @v_OldTable NVARCHAR(600), @v_NewTable NVARCHAR(600), @v_Probe NVARCHAR(MAX)
-  DECLARE old_names CURSOR LOCAL FAST_FORWARD FOR
+  DECLARE @v_UnseenOldNames TABLE (OldTable NVARCHAR(600) NOT NULL, NewTable NVARCHAR(600) NOT NULL)
+  INSERT @v_UnseenOldNames (OldTable, NewTable)
     SELECT t.[Schema] + '.' + t.[OldName], t.[Schema] + '.' + t.[Name]
       FROM #Tables t WITH (NOLOCK)
       WHERE ISNULL(SchemaSmith.fn_StripBracketWrapping(t.[OldName]), '') <> ''
         AND OBJECT_ID(t.[Schema] + '.' + t.[OldName]) IS NULL
         AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL
+  DECLARE old_names CURSOR LOCAL FAST_FORWARD FOR SELECT OldTable, NewTable FROM @v_UnseenOldNames
   OPEN old_names
   FETCH NEXT FROM old_names INTO @v_OldTable, @v_NewTable
   WHILE @@FETCH_STATUS = 0
