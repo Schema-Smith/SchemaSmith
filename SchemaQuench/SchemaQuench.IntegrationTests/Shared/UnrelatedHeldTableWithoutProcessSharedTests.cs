@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using MySqlConnector;
@@ -139,6 +140,41 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
                 Assert.That(result.Log, Has.Some.Contains("Reading the foreign keys of ut_busy before a column drop"), "the wait was not said");
             Assert.That(PidColumns(), Is.Zero, "the column was not dropped");
             Assert.That(BusyKeys(), Is.Zero, "the key into the dropped column was not handled as a seen one is");
+        });
+    }
+
+    // A table removed from the package with a key from the held table into it: the engine refuses the drop (MariaDB 1451,
+    // MySQL 5.7 1217), the deploy reads the held table's keys and ends as it does with the key seen: the key goes, then the
+    // table, and the held table stays.
+    [Test]
+    public void ATableDropOverAKeyFromAHeldTable_EndsAsItDoesWithTheKeySeen()
+    {
+        KeyFromBusyIntoPid();
+        File.Delete(Path.Join(TemplateDir, "Tables", "ut_t.json"));
+        // A package with no tables left skips the table step altogether, so one other table keeps it running.
+        WriteFile("Tables", "ut_new.json", TableJson("varchar(20)", "ut_new", withPid: false));
+        DeployResult result;
+        bool finishedWhileHeld, held;
+        using (var hold = Hold("ut_busy"))
+        {
+            held = hold.IsHeld();
+            var deploy = Task.Run(() => Deploy(expectSuccess: false, dropRemovedTables: true));
+            finishedWhileHeld = deploy.Wait(TimeSpan.FromSeconds(10));
+            hold.Dispose();
+            Assert.That(deploy.Wait(TimeSpan.FromMinutes(3)), Is.True, "the deploy did not finish once the DDL ended");
+            result = deploy.Result;
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(held, Is.True, "the RENAME did not hold its lock; the test proved nothing");
+            Assert.That(finishedWhileHeld, Is.False, "the drop went ahead over a key it had not read");
+            Assert.That(result.Failure?.Error, Is.Null, "the deploy failed: an engine error instead of the handled key");
+            if (SkipsUnderDdl)
+                Assert.That(result.Log, Has.Some.Contains("Reading the foreign keys of ut_busy before a table drop"), "the wait was not said");
+            Assert.That(Count($"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = 'ut_t'"), Is.Zero, "the table was not dropped");
+            Assert.That(BusyKeys(), Is.Zero, "the key into the dropped table was not handled as a seen one is");
+            Assert.That(Count($"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = 'ut_busy'"), Is.EqualTo(1), "the held table was dropped");
         });
     }
 
