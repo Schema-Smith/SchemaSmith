@@ -56,6 +56,11 @@ public class SessionTimeoutsTests
         Assert.That(ex!.Message, Does.Contain(key).And.Contain(value));
     }
 
+    // The top of the range is a limit, as 2000001 is not.
+    [Test]
+    public void TheLargestCommandLimit_IsAccepted() =>
+        Assert.That(SessionTimeouts.Read(Config(new() { ["Target:CommandTimeoutSeconds"] = "2000000" })).CommandTimeoutSeconds, Is.EqualTo(2000000));
+
     // A command limit past what the clients take in milliseconds failed with the client's own error, naming no setting.
     [TestCase("Target:CommandTimeoutSeconds", "-1", "it must be a whole number from 0 to 2000000.")]
     [TestCase("Target:CommandTimeoutSeconds", "4294968", "it must be a whole number from 0 to 2000000.")]
