@@ -68,7 +68,7 @@ public class DeployLockContractTests
         });
     }
 
-    [TestCase(Platform.SqlServer, "EXEC sp_releaseapplock @Resource = N'" + Name + "', @LockOwner = 'Session'; "
+    [TestCase(Platform.SqlServer, "IF APPLOCK_MODE('public', N'" + Name + "', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'" + Name + "', @LockOwner = 'Session'; "
                                   + "IF APPLOCK_MODE('public', N'" + Name + ":work', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'" + Name + ":work', @LockOwner = 'Session';")]
     [TestCase(Platform.PostgreSQL, "SELECT pg_advisory_unlock(hashtext(current_database() || ':" + Name + "')), pg_advisory_unlock_shared(" + Work + ")")]
     [TestCase(Platform.MySQL, "SELECT RELEASE_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '" + Name + "'), 256), 32)))")]

@@ -630,11 +630,11 @@ public partial class DatabaseQuench
     }
 
     // Which session holds the lock, so a user whose earlier deploy was stopped mid-wait can end the session it left behind.
-    private string DeployLockHolderSession(IDbCommand command)
+    private string DeployLockHolderSession(IDbCommand command, IReadOnlyCollection<long> notThese = null)
     {
         try
         {
-            return DeployLock.HolderSession(command, _product.Platform, DeployLockKey);
+            return DeployLock.HolderSession(command, _product.Platform, DeployLockKey, notThese);
         }
         catch (DbException) { return null; }
         catch (InvalidOperationException) { return null; }
@@ -650,6 +650,22 @@ public partial class DatabaseQuench
         if (command == null || _whatIfOnly || _product.Platform.GetBasePlatform() is not (Platform.PostgreSQL or Platform.SqlServer)) return;
         DeployLock.JoinWork(command, _product.Platform, DeployLockKey);
         _workSessions.Add((command, LiveDeploySessions.Track(command.Connection)));
+        RecordOwnSession(command);
+    }
+
+    // The server session of each of this deploy's working sessions, by connection: a main session that takes the deploy lock
+    // back tells these from another deploy's. A working session that reopens records its new session in place of the old.
+    private readonly Dictionary<IDbConnection, long> _ownSessionIds = new(ReferenceEqualityComparer.Instance);
+
+    private void RecordOwnSession(IDbCommand command)
+    {
+        var id = DeployLock.SessionId(command, _product.Platform);
+        lock (_ownSessionIds) _ownSessionIds[command.Connection] = id;
+    }
+
+    internal IReadOnlyCollection<long> OwnSessionIds()
+    {
+        lock (_ownSessionIds) return _ownSessionIds.Values.ToList();
     }
 
     // Before the sessions go back to the pool, where a lock held on one would outlive this deploy. One that cannot be released
@@ -667,6 +683,7 @@ public partial class DatabaseQuench
             catch (InvalidOperationException) { DropFromPool(command.Connection); }
         }
         _workSessions.Clear();
+        lock (_ownSessionIds) _ownSessionIds.Clear();
     }
 
     // A session whose work lock could not be released is not handed back to the pool, where it would keep the lock.
@@ -1024,6 +1041,17 @@ public partial class DatabaseQuench
                 return;
             }
 
+            // Ahead of the lost-connection check, which reads the message: a lock message quotes the failed script's error, and
+            // a session ended under the deploy reads as a lost connection.
+            if (e is DeployLockedException locked)
+            {
+                _errorLog.Error($"{LogPrefix} {locked.Message}");
+                SafeProgressLogError(locked.Message);
+                LastFailure = FailureCtx.ToRecord(locked.Message, null, "deployLocked");
+                LogTargetFailed();
+                return;
+            }
+
             if (ConnectionLostClassifier.IsConnectionLost(e))
             {
                 var phase = _template?.Name is { } tn ? $"Template:{tn}" : null;
@@ -1031,15 +1059,6 @@ public partial class DatabaseQuench
                 _errorLog.Error($"Lost connection during {phase ?? "deployment"}", e);
                 SafeProgressLogError(lost);
                 LastFailure = FailureCtx.ToRecord(lost, null);
-                LogTargetFailed();
-                return;
-            }
-
-            if (e is DeployLockedException locked)
-            {
-                _errorLog.Error($"{LogPrefix} {locked.Message}");
-                SafeProgressLogError(locked.Message);
-                LastFailure = FailureCtx.ToRecord(locked.Message, null, "deployLocked");
                 LogTargetFailed();
                 return;
             }
@@ -3248,7 +3267,7 @@ SET NOCOUNT ON
                 // The server may still be running the session the client gave up on, and it holds the lock.
                 ? $"This deploy's own earlier session still holds the deploy lock on {_databaseName}: the server is still running the script "
                   + $"'{script.LogPath}', which the client stopped waiting for at the limit (Target:CommandTimeoutSeconds). Wait for that session to end, then re-run with --ResumeQuench."
-                : LockLostMidRunMessage(destCmd));
+                : LockLostMidRunMessage(destCmd, script));
     }
 
     // On MySQL and MariaDB the deploy lock belongs to the one session the deploy runs on, so a new session has none: the
@@ -3267,13 +3286,41 @@ SET NOCOUNT ON
         if (_deployLockCommand == null) return true;
         if (ReferenceEquals(command.Connection, _deployLockCommand.Connection))
         {
-            if (!DeployLock.TryAcquire(_deployLockCommand, _product.Platform, DeployLockKey)) return false;
+            _lastRetake = DeployLock.Retake(_deployLockCommand, _product.Platform, DeployLockKey, OwnSessionIds());
+            if (_lastRetake.Outcome != RetakeOutcome.Retaken) return false;
             _mainSessionId = DeployLock.SessionId(_deployLockCommand, _product.Platform);
             return true;
         }
-        if (DeployLock.LockHolder(command, _product.Platform, DeployLockKey) != _mainSessionId) return false;
+        long? holder;
+        try
+        {
+            holder = DeployLock.LockHolder(command, _product.Platform, DeployLockKey);
+        }
+        catch (DbException)
+        {
+            return NotChecked();
+        }
+        catch (LockListNotReadableException)
+        {
+            return NotChecked();
+        }
+        if (holder != _mainSessionId)
+        {
+            _lastRetake = new RetakeResult(RetakeOutcome.HeldByAnother, holder);
+            return false;
+        }
         DeployLock.JoinWork(command, _product.Platform, DeployLockKey);
+        RecordOwnSession(command);
         return true;
+    }
+
+    // What the last failed retake found, for the message: another deploy's session, or that the holders could not be read.
+    private RetakeResult _lastRetake;
+
+    private bool NotChecked()
+    {
+        _lastRetake = new RetakeResult(RetakeOutcome.NotChecked, null);
+        return false;
     }
 
     // At each step and once the steps are done: a main session that was replaced or ended mid-run has lost the deploy lock
@@ -3291,10 +3338,24 @@ SET NOCOUNT ON
         throw new DeployLockedException(LockLostMidRunMessage(_deployLockCommand));
     }
 
-    private string LockLostMidRunMessage(IDbCommand command) =>
-        $"This deploy lost its deploy lock on {_databaseName} part-way through (its main session was replaced or ended) and could not take it back, so it stopped. "
-        + "What it had already applied stays applied; the deployment summary lists it. Re-run with --ResumeQuench once no other deploy is running."
-        + (DeployLockHolderSession(command) is { } holder ? " " + holder : "");
+    // The failed script's own error comes first when there is one: it is what went wrong, and the lock is what stopped the
+    // target after it. A session of this deploy is never named as the holder, and none is named when the holders could not
+    // be read.
+    private string LockLostMidRunMessage(IDbCommand command, SqlScript failedScript = null)
+    {
+        var first = failedScript is { Error: { } error }
+            ? $"Unable to quench '{failedScript.LogPath}': {error.Message.TrimEnd()} Its session ended with it, and the deploy lock went with that session. "
+            : "";
+        var lost = first.Length == 0
+            ? $"This deploy lost its deploy lock on {_databaseName} part-way through (its main session was replaced or ended) and could not take it back, so it stopped. "
+            : $"This deploy could not take its deploy lock on {_databaseName} back, so it stopped. ";
+        var notChecked = _lastRetake is { Outcome: RetakeOutcome.NotChecked };
+        var why = notChecked ? "Whether another deploy holds it could not be checked: this account cannot read the server's list of locks. " : "";
+        var holder = notChecked ? null : DeployLockHolderSession(command, OwnSessionIds());
+        return first + lost + why
+               + "What it had already applied stays applied; the deployment summary lists it. Re-run with --ResumeQuench once no other deploy is running."
+               + (holder == null ? "" : " " + holder);
+    }
 
     private bool Reopen(IDbConnection connection)
     {

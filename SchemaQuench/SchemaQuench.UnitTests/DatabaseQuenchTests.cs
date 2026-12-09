@@ -1108,8 +1108,9 @@ public class DatabaseQuenchTests
         mockCmd.ExecuteScalar().Returns(_ => sent[^1].Contains("GET_LOCK") ? 0L : null);
 
         var refused = Assert.Throws<DeployLockedException>(() => quench.QuenchOneScript(mockCmd, script, false, false));
-        // Part-way through, the deploy has changed things: it says it lost its lock and stopped, never "changed nothing".
-        Assert.That(refused!.Message, Does.Contain("lost its deploy lock on db part-way through").And.Not.Contain("changed nothing"));
+        // The script's own error comes first; then that the deploy could not take its lock back, never "changed nothing".
+        Assert.That(refused!.Message, Does.StartWith("Unable to quench '").And.Contain("Referenced trigger 'z'")
+            .And.Contain("This deploy could not take its deploy lock on db back, so it stopped.").And.Not.Contain("changed nothing"));
     }
 
     [Test]

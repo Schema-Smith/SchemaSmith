@@ -2,7 +2,10 @@
 
 using System.Globalization;
 using System;
+using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using Schema.Domain;
@@ -77,7 +80,8 @@ public static class DeployLock
         command.Parameters.Clear();
         command.CommandText = platform.GetBasePlatform() switch
         {
-            Platform.SqlServer => $"EXEC sp_releaseapplock @Resource = N'{LockName(key)}', @LockOwner = 'Session'; " +
+            // Only where this session holds it: a session reopened under the deploy holds nothing, and the release would fail.
+            Platform.SqlServer => $"IF APPLOCK_MODE('public', N'{LockName(key)}', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'{LockName(key)}', @LockOwner = 'Session'; " +
                                   $"IF APPLOCK_MODE('public', N'{WorkLockName(key)}', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'{WorkLockName(key)}', @LockOwner = 'Session';",
             Platform.PostgreSQL => $"SELECT pg_advisory_unlock(hashtext(current_database() || ':{LockName(key)}')), pg_advisory_unlock_shared({WorkLock(key)})",
             _ => $"SELECT RELEASE_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32)))"
@@ -99,23 +103,26 @@ public static class DeployLock
     /// so a deploy run straight after is refused by a deploy that no longer exists. Null when the engine will not say
     /// (the account cannot see other sessions, or the lock was released in between).
     /// </summary>
-    public static string HolderSession(IDbCommand command, Platform platform, string key)
+    public static string HolderSession(IDbCommand command, Platform platform, string key, IReadOnlyCollection<long> notThese = null)
     {
         command.Parameters.Clear();
         var basePlatform = platform.GetBasePlatform();
+        var excluded = notThese is { Count: > 0 } ? string.Join(", ", notThese.Select(id => id.ToString(CultureInfo.InvariantCulture))) : null;
         command.CommandText = basePlatform switch
         {
             // A session holds an application lock as a lock of its own; reading it needs VIEW SERVER STATE.
             Platform.SqlServer => "SELECT TOP 1 l.request_session_id, s.login_name, s.host_name, DATEDIFF(SECOND, s.last_request_start_time, SYSDATETIME()) "
                                   + "FROM sys.dm_tran_locks l JOIN sys.dm_exec_sessions s ON s.session_id = l.request_session_id "
                                   + "WHERE l.resource_type = 'APPLICATION' AND l.resource_database_id = DB_ID() AND l.request_status = 'GRANT' "
-                                  + $"AND l.resource_description LIKE '%[[]{LockName(key)[..32]}]%' AND l.request_session_id <> @@SPID",
+                                  + $"AND l.resource_description LIKE '%[[]{LockName(key)[..32]}]%' AND l.request_session_id <> @@SPID"
+                                  + (excluded == null ? "" : $" AND l.request_session_id NOT IN ({excluded})"),
             // One bigint key is stored as classid (high half) and objid (low half).
             Platform.PostgreSQL => "SELECT a.pid, a.usename, COALESCE(host(a.client_addr), 'local'), CAST(EXTRACT(EPOCH FROM now() - COALESCE(a.state_change, a.backend_start)) AS bigint) "
                                    + "FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
                                    + "WHERE l.locktype = 'advisory' AND l.granted AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
                                    + "AND l.objsubid = 1 AND ((l.classid::bigint << 32) | l.objid::bigint) IN "
                                    + $"(hashtext(current_database() || ':{LockName(key)}')::bigint, {WorkLock(key)}::bigint) AND a.pid <> pg_backend_pid() "
+                                   + (excluded == null ? "" : $"AND a.pid NOT IN ({excluded}) ")
                                    + $"ORDER BY (((l.classid::bigint << 32) | l.objid::bigint) = hashtext(current_database() || ':{LockName(key)}')::bigint) DESC LIMIT 1",
             // PROCESSLIST shows another account's session only with PROCESS; the id alone is always known.
             _ => "SELECT h.id, p.USER, p.HOST, p.TIME FROM (SELECT IS_USED_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', "
@@ -143,6 +150,73 @@ public static class DeployLock
         return $"The lock is held by session {id}{who}{since}. If no deploy of this product is running, that session is left over from one "
                + $"that was stopped while it waited, and ending it releases the lock: {kill}";
     }
+
+    /// <summary>
+    /// A deploy's main session, reopened mid-run, taking the deploy lock back. Its own working sessions still hold the work lock
+    /// (shared), so the proof <see cref="TryAcquire"/> makes, that no session holds it, cannot hold here: instead every session
+    /// holding the deploy lock or the work lock must be one of <paramref name="ownSessions"/>, the deploy's working sessions.
+    /// Where the engine will not list the holders (SQL Server without VIEW SERVER STATE), nothing is taken and the answer says so.
+    /// MySQL and MariaDB have no work lock: the deploy lock is taken as at the start.
+    /// </summary>
+    public static RetakeResult Retake(IDbCommand command, Platform platform, string key, IReadOnlyCollection<long> ownSessions)
+    {
+        var basePlatform = platform.GetBasePlatform();
+        if (basePlatform is not (Platform.SqlServer or Platform.PostgreSQL))
+            return new RetakeResult(TryAcquire(command, platform, key) ? RetakeOutcome.Retaken : RetakeOutcome.HeldByAnother, null);
+        command.Parameters.Clear();
+        command.CommandText = basePlatform == Platform.SqlServer
+            ? $"DECLARE @r INT; EXEC @r = sp_getapplock @Resource = N'{LockName(key)}', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; SELECT @r;"
+            : $"SELECT pg_try_advisory_lock(hashtext(current_database() || ':{LockName(key)}'))";
+        var taken = basePlatform == Platform.SqlServer
+            ? Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) >= 0
+            : Convert.ToBoolean(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+        if (!taken) return new RetakeResult(RetakeOutcome.HeldByAnother, null);
+        List<long> holders;
+        try
+        {
+            holders = Holders(command, basePlatform, key);
+        }
+        catch (DbException)
+        {
+            holders = null;
+        }
+        if (holders == null)
+        {
+            Release(command, platform, key);
+            return new RetakeResult(RetakeOutcome.NotChecked, null);
+        }
+        var other = holders.Where(id => !ownSessions.Contains(id)).Cast<long?>().FirstOrDefault();
+        if (other != null)
+        {
+            Release(command, platform, key);
+            return new RetakeResult(RetakeOutcome.HeldByAnother, other);
+        }
+        JoinWork(command, platform, key);
+        return new RetakeResult(RetakeOutcome.Retaken, null);
+    }
+
+    // Every other session holding the deploy lock or the work lock. On SQL Server both names begin alike, and the view keeps
+    // only 32 characters of a name, so a session holding either is listed.
+    private static List<long> Holders(IDbCommand command, Platform basePlatform, string key)
+    {
+        command.Parameters.Clear();
+        command.CommandText = basePlatform == Platform.SqlServer
+            ? UnlessDenied("SELECT DISTINCT CAST(l.request_session_id AS BIGINT) FROM sys.dm_tran_locks l WHERE l.resource_type = 'APPLICATION' AND l.resource_database_id = DB_ID() "
+              + $"AND l.request_status = 'GRANT' AND l.resource_description LIKE '%[[]{LockName(key)[..32]}]%' AND l.request_session_id <> @@SPID")
+            : "SELECT DISTINCT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+              + $"AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) IN (hashtext(current_database() || ':{LockName(key)}')::bigint, {WorkLock(key)}::bigint) "
+              + "AND pid <> pg_backend_pid()";
+        var ids = new List<long>();
+        using var reader = command.ExecuteReader();
+        while (reader.Read()) ids.Add(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture));
+        return ids.Contains(NotReadable) ? null : ids;
+    }
+
+    private const long NotReadable = -1;
+
+    // SQL Server: the lock list needs VIEW SERVER STATE (VIEW SERVER PERFORMANCE STATE from 2022). A deploy's connection logs
+    // each error the server sends as it arrives, so a denied read is caught in the batch and answers -1 instead.
+    private static string UnlessDenied(string select) => $"BEGIN TRY {select}; END TRY BEGIN CATCH SELECT CAST({NotReadable} AS BIGINT); END CATCH";
 
     /// <summary>
     /// PostgreSQL: a working session of the deploy holds the work lock (shared) for as long as it works, and releases it with
@@ -200,14 +274,16 @@ public static class DeployLock
         command.Parameters.Clear();
         command.CommandText = platform.GetBasePlatform() switch
         {
-            Platform.SqlServer => "SELECT TOP 1 l.request_session_id FROM sys.dm_tran_locks l WHERE l.resource_type = 'APPLICATION' AND l.resource_database_id = DB_ID() "
-                                  + $"AND l.request_status = 'GRANT' AND l.request_mode = 'X' AND l.resource_description LIKE '%[[]{LockName(key)[..32]}]%'",
+            Platform.SqlServer => UnlessDenied("SELECT TOP 1 CAST(l.request_session_id AS BIGINT) FROM sys.dm_tran_locks l WHERE l.resource_type = 'APPLICATION' AND l.resource_database_id = DB_ID() "
+                                  + $"AND l.request_status = 'GRANT' AND l.request_mode = 'X' AND l.resource_description LIKE '%[[]{LockName(key)[..32]}]%'"),
             Platform.PostgreSQL => "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND mode = 'ExclusiveLock' AND objsubid = 1 "
                                    + $"AND ((classid::bigint << 32) | objid::bigint) = hashtext(current_database() || ':{LockName(key)}')::bigint LIMIT 1",
             _ => $"SELECT IS_USED_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32)))"
         };
         var value = command.ExecuteScalar();
-        return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+        if (value is null or DBNull) return null;
+        var id = Convert.ToInt64(value, CultureInfo.InvariantCulture);
+        return id == NotReadable ? throw new LockListNotReadableException() : id;
     }
 
     /// <summary>This session's id, as the engine's lock views name it.</summary>
@@ -234,3 +310,11 @@ public static class DeployLock
     // Hex only, so the key needs no escaping in any engine's string literal.
     private static string Hash(string key) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..32];
 }
+
+public enum RetakeOutcome { Retaken, HeldByAnother, NotChecked }
+
+/// <summary>What a main session's <see cref="DeployLock.Retake"/> found; <see cref="Holder"/> is the other deploy's session, when known.</summary>
+public sealed record RetakeResult(RetakeOutcome Outcome, long? Holder);
+
+/// <summary>SQL Server: the account may not read the server's lock list (VIEW SERVER STATE), so who holds a lock is unknown.</summary>
+public sealed class LockListNotReadableException() : Exception("This account cannot read the server's list of locks.");
