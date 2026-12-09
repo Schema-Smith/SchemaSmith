@@ -270,7 +270,7 @@ Exit code `0`.
 ## Step 6: A bad value stops before anything connects
 
 The ranges: `LockTimeoutSeconds` 1–86400, `ContentionRetryAttempts` 1–100 (`1` means no retry), `CommandTimeoutSeconds`
-0 or more. Anything else stops the run with one line, before it opens a connection:
+0–2000000 (`0` means no limit). Anything else stops the run with one line, before it opens a connection:
 
 ```bash
 # from course6-module-09/<engine>
@@ -282,7 +282,7 @@ SmithySettings_Target__CommandTimeoutSeconds=-1 schemaquench --ConfigFile:quench
 ```
 FAILED: Target:LockTimeoutSeconds is '0'; it must be a whole number from 1 to 86400.
 FAILED: Target:ContentionRetryAttempts is '101'; it must be a whole number from 1 to 100.
-FAILED: Target:CommandTimeoutSeconds is '-1'; it must be a whole number, 0 or more.
+FAILED: Target:CommandTimeoutSeconds is '-1'; it must be a whole number from 0 to 2000000.
 ```
 
 The `SmithySettings_` prefix sets any setting from the environment, which is how a pipeline would set these per
