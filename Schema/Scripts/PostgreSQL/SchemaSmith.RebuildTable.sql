@@ -574,10 +574,12 @@ BEGIN
     RETURN;
   END IF;
 
-  -- Taken before the table's lock and before the keys are recorded, and held until this session's foreign-key pass ends
-  -- (ForeignKeyQuench releases it): while it is held, another deploy's foreign-key pass leaves the records to this one,
+  -- Taken before this table's own lock and before the keys are recorded, and held until this session's foreign-key pass
+  -- ends (ForeignKeyQuench releases it): while it is held, another deploy's foreign-key pass leaves the records to this one,
   -- which it could not otherwise tell from records a stopped run left. A deploy putting back a stopped run's records holds
-  -- it exclusively while it does; this waits for that, up to the session's lock_timeout, and is refused past it.
+  -- it exclusively while it does; this waits for that, up to the session's lock_timeout, and is refused past it. The wait
+  -- is inside ModifiedTableQuench's transaction, which may already hold tables its earlier changes touched: if that deploy
+  -- needs one of them, the engine ends one of the two with a deadlock, and SchemaQuench runs that step again.
   IF EXISTS (SELECT 1 FROM temp_rebuild_inbound_keys)
      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_locks l
                       WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.mode = 'ShareLock' AND l.objsubid = 2

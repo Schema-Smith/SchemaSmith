@@ -105,26 +105,12 @@ BEGIN TRY
     -- A record this run did not write may be another deploy's that is still running: every deploy that sets keys aside holds
     -- a shared lock from before it records them until its own foreign-key pass ends (RebuildTable), and puts them back
     -- itself. Its records cannot be told from a stopped run's, so while any such deploy holds that lock, records this run
-    -- did not write are left to it, named, and recorded as waiting. Taken exclusively and without waiting, so a deploy
-    -- putting back a stopped run's records holds out a rebuild that would record more while it does; a preview only tests it.
-    DECLARE @v_RsOthersLive BIT = 0, @v_RsLock INT, @v_RsForeign BIT = 1
-    -- Two statements: one naming the temp table is compiled only once it is known to exist.
-    IF OBJECT_ID('tempdb..#SchemaSmithSetAsideThisRun') IS NOT NULL
-      SET @v_RsForeign = CASE WHEN EXISTS (SELECT 1 FROM SchemaSmith.RebuildSetAsideForeignKeys s
-                                            WHERE NOT EXISTS (SELECT 1 FROM #SchemaSmithSetAsideThisRun m
-                                                               WHERE m.[ChildSchema] = s.[ChildSchema] COLLATE DATABASE_DEFAULT
-                                                                 AND m.[ChildTable] = s.[ChildTable] COLLATE DATABASE_DEFAULT
-                                                                 AND m.[KeyName] = s.[KeyName] COLLATE DATABASE_DEFAULT)) THEN 1 ELSE 0 END
-    IF @v_RsForeign = 1
-    BEGIN
-      IF @WhatIf = 1
-        SET @v_RsOthersLive = CASE WHEN APPLOCK_TEST('public', N'SchemaSmith_RebuildSetAside', 'Exclusive', 'Session') = 1 THEN 0 ELSE 1 END
-      ELSE
-      BEGIN
-        EXEC @v_RsLock = sp_getapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0
-        IF @v_RsLock < 0 SET @v_RsOthersLive = 1
-      END
-    END
+    -- did not write are left to it, named, and recorded as waiting. Decided at the first such record the loop reaches, not
+    -- before it: a record another deploy commits after a look taken earlier was written under that deploy's lock, so trying
+    -- the lock when the record is in hand is what tells a running deploy's records from a stopped run's. Taken exclusively
+    -- and without waiting, so once held no deploy can take the shared lock and record more; either answer holds for the
+    -- rest of the loop. A preview only tests it.
+    DECLARE @v_RsOthersLive BIT = 0, @v_RsLock INT, @v_RsDecided BIT = 0
     DECLARE restore_cursor CURSOR LOCAL FAST_FORWARD FOR
       SELECT [ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames], [ReferencedColumnNames],
              [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled]
@@ -150,6 +136,17 @@ BEGIN TRY
       SET @v_RsRecordedUntrusted = CASE WHEN @v_RsThisRun = 0 AND @v_RsTrusted = 0 THEN 1 ELSE 0 END
       IF @v_RsThisRun = 0 SELECT @v_RsTrusted = 1, @v_RsEnabled = 1
       SET @v_RsRecovered = CASE WHEN @v_RsThisRun = 1 THEN N'' ELSE N' (recorded by an earlier run)' END
+      IF @v_RsThisRun = 0 AND @v_RsDecided = 0
+      BEGIN
+        SET @v_RsDecided = 1
+        IF @WhatIf = 1
+          SET @v_RsOthersLive = CASE WHEN APPLOCK_TEST('public', N'SchemaSmith_RebuildSetAside', 'Exclusive', 'Session') = 1 THEN 0 ELSE 1 END
+        ELSE
+        BEGIN
+          EXEC @v_RsLock = sp_getapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0
+          IF @v_RsLock < 0 SET @v_RsOthersLive = 1
+        END
+      END
       IF @v_RsThisRun = 0 AND @v_RsOthersLive = 1
       BEGIN
         RAISERROR('  Foreign key %s waits: the deploy that set it aside while rebuilding a table is still running, and puts it back itself; if that deploy stops first, the next deploy does', 10, 100, @v_RsLabel) WITH NOWAIT

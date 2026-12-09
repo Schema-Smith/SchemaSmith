@@ -416,6 +416,51 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         });
     }
 
+    // The pass decided once, before its loop, whether there were records it did not write, and read the records again in the
+    // loop: a record another deploy committed in between was put back as a stopped run's, trusted and enabled. Here this
+    // deploy's foreign-key pass has started, with only its own record, and waits on that key's table; another deploy then
+    // records a disabled key, under its lock. It is that deploy's to put back.
+    [Test]
+    [NonParallelizable]
+    public void ARecordAnotherDeployMakesAfterThePassHasStarted_IsLeftToThatDeploy()
+    {
+        SqlConnection.ClearAllPools();
+        using var r = Seeded();
+        r.Exec($"CREATE TABLE dbo.[{r.Token}_C] (Id INT NOT NULL, ParentId INT NULL CONSTRAINT [{r.Token}_FKC] REFERENCES dbo.[{r.Parent}] (Id)); " +
+               $"CREATE TABLE dbo.[{r.Token}_Z] (Id INT NOT NULL, ParentId INT NULL); INSERT INTO dbo.[{r.Token}_Z] VALUES (1, 1);");
+        r.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, foreignKeys: false);
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{r.Token}%'"), Is.EqualTo("1"), "setup: only this deploy's own record");
+        var spid = r.Scalar("SELECT @@SPID");
+
+        using var blocker = new Run(_connectionString, _mainDb);
+        blocker.Exec($"BEGIN TRAN; SELECT TOP (0) * FROM dbo.[{r.Token}_C] WITH (TABLOCKX, HOLDLOCK);");
+        var pass = Task.Run(() => r.Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = '{_productName}', @WhatIf = 0"));
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (blocker.Scalar($"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {spid} AND wait_type LIKE 'LCK_M_SCH_M%'") == "0"
+               && !pass.IsCompleted && waited.Elapsed < TimeSpan.FromSeconds(60))
+            Thread.Sleep(50);
+        Assert.That(pass.IsCompleted, Is.False, "setup: the pass waits at its own key" + (pass.Exception == null ? "" : ": " + pass.Exception.GetBaseException().Message));
+
+        // Another deploy, running: it holds the shared lock and records a key it set aside, disabled.
+        using var other = new Run(_connectionString, _mainDb);
+        other.Exec("EXEC sp_getapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockMode = 'Shared', @LockOwner = 'Session'");
+        other.Exec($@"INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames], [ReferencedColumnNames], [DeleteAction], [UpdateAction], [WasTrusted], [WasEnabled], [Declared])
+                      VALUES ('dbo', '{r.Token}_Z', '{r.Token}_FKZ', 'dbo', '{r.Parent}', '<c i=""1"">ParentId</c>', '<c i=""1"">Id</c>', 'NO ACTION', 'NO ACTION', 0, 0, 0)");
+        blocker.Exec("COMMIT");
+
+        Exception failure = null;
+        try { pass.Wait(TimeSpan.FromMinutes(2)); }
+        catch (AggregateException ex) { failure = ex; }
+        Assert.That(failure, Is.Null, () => "the pass does not fail: " + failure?.GetBaseException().Message);
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM sys.foreign_keys WHERE [name] = '{r.Token}_FKZ'"), Is.EqualTo("0"), "the other deploy's key is not put back by this one");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{r.Token}_FKZ'"), Is.EqualTo("1"), "its record stays for it");
+            Assert.That(Waiting(r, spid, r.Token), Is.EqualTo($"[dbo].[{r.Token}_Z].[{r.Token}_FKZ]"), "it is recorded as waiting");
+            Assert.That(r.Key($"{r.Token}_FKC", "ParentId"), Is.EqualTo("1|0|0"), "this deploy's own key is back");
+        });
+    }
+
     // A deploy killed between its rebuild and its foreign-key pass: its session, and the lock with it, are gone, so the next
     // deploy puts its keys back. A record it did not write comes back trusted and enabled, as any such record does.
     [Test]

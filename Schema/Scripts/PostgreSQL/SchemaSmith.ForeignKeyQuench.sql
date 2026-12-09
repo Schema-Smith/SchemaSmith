@@ -27,6 +27,8 @@ DECLARE
   v_Recovered TEXT;
   v_RecordedNotValid BOOLEAN;
   v_OthersLive BOOLEAN := FALSE;
+  v_Decided BOOLEAN := FALSE;
+  v_Foreign BOOLEAN;
 BEGIN
   -- Unsupported-feature policy: ON DELETE SET NULL (columns) is PostgreSQL 15. Below it the key is created with a plain
   -- SET NULL, which sets every key column; 'fail' aborts before anything is created, 'warn' (default) records one
@@ -152,24 +154,26 @@ BEGIN
     -- A record this run did not write may be another deploy's that is still running: every deploy that sets keys aside
     -- holds a shared lock from before it records them until its own foreign-key pass ends (RebuildTable), and puts them
     -- back itself. Its records cannot be told from a stopped run's, so while any such deploy holds that lock, records this
-    -- run did not write are left to it, named, and recorded as waiting. Taken exclusively and without waiting, so a deploy
-    -- putting back a stopped run's records holds out a rebuild that would record more while it does; a preview only reads
-    -- pg_locks, and takes nothing.
-    IF EXISTS (SELECT 1 FROM "SchemaSmith"."RebuildSetAsideForeignKeys" s
-                WHERE NOT EXISTS (SELECT 1 FROM pg_temp.temp_setaside_this_run m
-                                   WHERE m."ChildSchema" = s."ChildSchema" AND m."ChildTable" = s."ChildTable" AND m."KeyName" = s."KeyName")) THEN
-      IF p_WhatIf THEN
-        v_OthersLive := EXISTS (SELECT 1 FROM pg_catalog.pg_locks l
-                                 WHERE l.locktype = 'advisory' AND l.granted AND l.pid <> pg_backend_pid() AND l.objsubid = 2
-                                   AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
-                                   AND l.classid::int = hashtext('SchemaSmith:RebuildSetAside') AND l.objid::int = 0);
-      ELSE
-        v_OthersLive := NOT pg_try_advisory_lock(hashtext('SchemaSmith:RebuildSetAside'), 0);
-      END IF;
-    END IF;
+    -- run did not write are left to it, named, and recorded as waiting. Decided at the first such record the loop reaches,
+    -- not before it: a record another deploy commits after a look taken earlier was written under that deploy's lock, so
+    -- trying the lock when the record is in hand is what tells a running deploy's records from a stopped run's. Taken
+    -- exclusively and without waiting, so once held no deploy can take the shared lock and record more; either answer
+    -- holds for the rest of the loop. A preview only reads pg_locks, and takes nothing.
     FOR v_Key IN SELECT * FROM "SchemaSmith"."RebuildSetAsideForeignKeys" ORDER BY "ChildSchema", "ChildTable", "KeyName" LOOP
-      IF v_OthersLive AND NOT EXISTS (SELECT 1 FROM pg_temp.temp_setaside_this_run m
-                                       WHERE m."ChildSchema" = v_Key."ChildSchema" AND m."ChildTable" = v_Key."ChildTable" AND m."KeyName" = v_Key."KeyName") THEN
+      v_Foreign := NOT EXISTS (SELECT 1 FROM pg_temp.temp_setaside_this_run m
+                                WHERE m."ChildSchema" = v_Key."ChildSchema" AND m."ChildTable" = v_Key."ChildTable" AND m."KeyName" = v_Key."KeyName");
+      IF v_Foreign AND NOT v_Decided THEN
+        v_Decided := TRUE;
+        IF p_WhatIf THEN
+          v_OthersLive := EXISTS (SELECT 1 FROM pg_catalog.pg_locks l
+                                   WHERE l.locktype = 'advisory' AND l.granted AND l.pid <> pg_backend_pid() AND l.objsubid = 2
+                                     AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+                                     AND l.classid::int = hashtext('SchemaSmith:RebuildSetAside') AND l.objid::int = 0);
+        ELSE
+          v_OthersLive := NOT pg_try_advisory_lock(hashtext('SchemaSmith:RebuildSetAside'), 0);
+        END IF;
+      END IF;
+      IF v_Foreign AND v_OthersLive THEN
         RAISE NOTICE '  Foreign key %.%.% waits: the deploy that set it aside while rebuilding a table is still running, and puts it back itself; if that deploy stops first, the next deploy does',
           v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName";
         INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
@@ -294,18 +298,18 @@ BEGIN
       END IF;
     END LOOP;
     IF v_Failed IS NOT NULL THEN
-    -- This session's foreign-key pass is over: what it set aside is back, or stays recorded for the next run, so the lock
-    -- RebuildTable took for it goes, with any this pass took. Each acquisition counts, so each is released.
-    IF NOT p_WhatIf THEN
-      WHILE EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.mode = 'ExclusiveLock'
-                     AND l.objsubid = 2 AND l.classid::int = hashtext('SchemaSmith:RebuildSetAside') AND l.objid::int = 0) LOOP
-        PERFORM pg_advisory_unlock(hashtext('SchemaSmith:RebuildSetAside'), 0);
-      END LOOP;
-      WHILE EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.mode = 'ShareLock'
-                     AND l.objsubid = 2 AND l.classid::int = hashtext('SchemaSmith:RebuildSetAside') AND l.objid::int = 0) LOOP
-        PERFORM pg_advisory_unlock_shared(hashtext('SchemaSmith:RebuildSetAside'), 0);
-      END LOOP;
-    END IF;
+      -- This session's foreign-key pass is over: what it set aside is back, or stays recorded for the next run, so the lock
+      -- RebuildTable took for it goes, with any this pass took. Each acquisition counts, so each is released.
+      IF NOT p_WhatIf THEN
+        WHILE EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.mode = 'ExclusiveLock'
+                       AND l.objsubid = 2 AND l.classid::int = hashtext('SchemaSmith:RebuildSetAside') AND l.objid::int = 0) LOOP
+          PERFORM pg_advisory_unlock(hashtext('SchemaSmith:RebuildSetAside'), 0);
+        END LOOP;
+        WHILE EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.mode = 'ShareLock'
+                       AND l.objsubid = 2 AND l.classid::int = hashtext('SchemaSmith:RebuildSetAside') AND l.objid::int = 0) LOOP
+          PERFORM pg_advisory_unlock_shared(hashtext('SchemaSmith:RebuildSetAside'), 0);
+        END LOOP;
+      END IF;
       RAISE EXCEPTION 'Foreign keys set aside by a table rebuild could not be restored, and stay recorded for the next run: %. To give one up, delete its row from "SchemaSmith"."RebuildSetAsideForeignKeys".', v_Failed;
     END IF;
   END IF;
