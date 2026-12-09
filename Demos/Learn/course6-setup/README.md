@@ -10,7 +10,8 @@ The three tenant databases start equal so that Course 6 labs can canary the fix 
 first before rolling it out to `shop_tenant_b` and `shop_tenant_c`.
 
 The setup also creates a scoped **`datafix_user`** account on each engine — a least-privilege login
-that owns a dedicated `datafix` schema for its backup tables but has no power to alter or drop the
+that owns a dedicated `datafix` schema for its backup tables (on MySQL and MariaDB, where a schema is
+the database, it holds rights on named tables only) but has no power to alter or drop the
 product's own tables. The Module 1 lab deploys *as* this account. The grant scripts live in
 [`seed/<engine>/datafix_role.sql`](seed/) and are explained in the
 [datafix-role grants reference](../../../docs/end-user/reference/datafix-role-grants.md).

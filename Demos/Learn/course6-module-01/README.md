@@ -36,7 +36,7 @@ Confirm the defect is present in the canary tenant — each line prints `10` (10
 schemaquench --ConfigFile:quench.settings.kindle.json
 ```
 
-Each tenant logs `Kindling the forge` and then `Successfully Quenched`; nothing else runs. Among what the kindle creates is SchemaSmith's **run-once record** — `SchemaSmith.CompletedMigrationScripts` (`SchemaSmith_CompletedMigrationScripts` on MySQL and MariaDB) — where a deploy notes each migration script it has run — and its **deployment record**, `SchemaSmith.DeploymentHistory` (`SchemaSmith_DeploymentHistory`), a row for every deployment. The datafix account needs those two tables, so the admin grants them in each tenant with [`<engine>/grant_run_once.sql`](sqlserver/grant_run_once.sql), the run-once and deployment-record rows of the [datafix-role grants reference](../../../docs/end-user/reference/datafix-role-grants.md):
+Each tenant logs `Kindling the forge` and then `Successfully Quenched`; nothing else runs. Among what the kindle creates is SchemaSmith's **run-once record** — `SchemaSmith.CompletedMigrationScripts` (`SchemaSmith_CompletedMigrationScripts` on MySQL and MariaDB) — where a deploy notes each migration script it has run — and its **deployment record**, `SchemaSmith.DeploymentHistory` (`SchemaSmith_DeploymentHistory`), a row for every deployment. The datafix account needs those two tables and nothing else of SchemaSmith's (on MySQL and MariaDB, read-only on `SchemaSmith_StatusMessages` too, below), so the admin grants them in each tenant with [`<engine>/grant_run_once.sql`](sqlserver/grant_run_once.sql), the run-once and deployment-record rows of the [datafix-role grants reference](../../../docs/end-user/reference/datafix-role-grants.md):
 
 ```bash
 # from course6-module-01
@@ -54,7 +54,7 @@ Each tenant logs `Kindling the forge` and then `Successfully Quenched`; nothing 
 ../lab-sql.sh mariadb shop_tenant_c --file mariadb/grant_run_once.sql
 ```
 
-`SELECT` and `INSERT` let a deploy check for the fix and note it; `DELETE` lets it forget a script you later remove from the package. On MySQL and MariaDB the tenant-wide `SELECT, INSERT` that `course6-setup` granted already cover the record, so only `DELETE` is added.
+`SELECT` and `INSERT` let a deploy check for the fix and note it; `DELETE` lets it forget a script you later remove from the package. `UPDATE` on the deployment record lets the deploy close its row. On MySQL and MariaDB the account also gets `SELECT` on `SchemaSmith_StatusMessages`, the table a deploy reports its progress through; without it the deploy still runs, but warns that live progress is unavailable and logs the messages after each step instead.
 
 Skip the grant on SQL Server or PostgreSQL and the datafix deploy stops before the slot runs, exit `2`, naming what is missing (SQL Server's wording; PostgreSQL's names `"SchemaSmith"."CompletedMigrationScripts"` and the schema's `USAGE`):
 
@@ -149,7 +149,7 @@ Two layers held the line, and you can demonstrate both:
 ../lab-sql.sh mariadb information_schema "SHOW GRANTS FOR 'datafix_user'@'%'"
 ```
 
-The SQL Server line fails with `Msg 3701: ... you do not have permission` and the PostgreSQL line with `ERROR:  must be owner of table orderitem`; that failure is the proof. (The MySQL and MariaDB lists end with Step 2's `DELETE` on `SchemaSmith_CompletedMigrationScripts`, one line per tenant.) Denied. The account can back up and fix data; it cannot alter or drop the product schema. The boundary doesn't depend on remembering to set a flag — it's enforced by what the account *can't do*.
+The SQL Server line fails with `Msg 3701: ... you do not have permission` and the PostgreSQL line with `ERROR:  must be owner of table orderitem`; that failure is the proof. (The MySQL and MariaDB lists name a table in every line: the three product tables the fix reads or updates, its backup table, and Step 2's three SchemaSmith tables, in each tenant.) Denied. The account can back up and fix data; it cannot alter or drop the product schema. The boundary doesn't depend on remembering to set a flag — it's enforced by what the account *can't do*.
 
 ## Per-engine notes
 
@@ -158,8 +158,8 @@ The SQL Server line fails with `Msg 3701: ... you do not have permission` and th
 | Product schema | `dbo` (PascalCase) | `public` (lowercase) | the tenant database |
 | Backup table | `datafix.OrderItem_PriceFix_Backup` | `datafix.orderitem_pricefix_backup` | `OrderItem_PriceFix_Backup` (in the db) |
 | Why the account can't drop | no `ALTER ON SCHEMA::dbo` (owns `datafix` instead) | not the owner of `public` tables; no `CREATE` on `public` | no `DROP` privilege granted |
-| Run-once record grant | `SELECT, INSERT, DELETE` on `SchemaSmith.CompletedMigrationScripts` | `USAGE` on `"SchemaSmith"`, plus `SELECT, INSERT, DELETE` on its `"CompletedMigrationScripts"` | `DELETE` on `SchemaSmith_CompletedMigrationScripts` |
-| Deployment record grant | `SELECT, INSERT, UPDATE, DELETE` on `SchemaSmith.DeploymentHistory` | `SELECT, INSERT, UPDATE, DELETE` on `"SchemaSmith"."DeploymentHistory"` | `DELETE` on `SchemaSmith_DeploymentHistory` |
+| Run-once record grant | `SELECT, INSERT, DELETE` on `SchemaSmith.CompletedMigrationScripts` | `USAGE` on `"SchemaSmith"`, plus `SELECT, INSERT, DELETE` on its `"CompletedMigrationScripts"` | `SELECT, INSERT, DELETE` on `SchemaSmith_CompletedMigrationScripts`, plus `SELECT` on `SchemaSmith_StatusMessages` |
+| Deployment record grant | `SELECT, INSERT, UPDATE, DELETE` on `SchemaSmith.DeploymentHistory` | `SELECT, INSERT, UPDATE, DELETE` on `"SchemaSmith"."DeploymentHistory"` | `SELECT, INSERT, UPDATE, DELETE` on `SchemaSmith_DeploymentHistory` |
 | Connection | `localhost,11433` | `localhost:15432` | `localhost:13306` |
 
 > *MariaDB is a fourth platform in the MySQL family — its own `Platform: MariaDb` selection and native package, not the MySQL package retargeted. Its dialect matches MySQL except for a few DDL specifics (invisible indexes, check-constraint drops, column-default reporting) that SchemaSmith handles for you.*

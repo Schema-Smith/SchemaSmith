@@ -1,4 +1,5 @@
 -- Run as an admin in each tenant, after the kindle has created SchemaSmith's run-once record and deployment record.
--- SELECT, INSERT and UPDATE come with the tenant-wide grant course6-setup made; DELETE is the one to add.
-GRANT DELETE ON SchemaSmith_CompletedMigrationScripts TO 'datafix_user'@'%';
-GRANT DELETE ON SchemaSmith_DeploymentHistory TO 'datafix_user'@'%';
+-- The run-once and deployment records, plus read-only on the status messages a deploy reports progress through.
+GRANT SELECT, INSERT, DELETE ON SchemaSmith_CompletedMigrationScripts TO 'datafix_user'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON SchemaSmith_DeploymentHistory TO 'datafix_user'@'%';
+GRANT SELECT ON SchemaSmith_StatusMessages TO 'datafix_user'@'%';
