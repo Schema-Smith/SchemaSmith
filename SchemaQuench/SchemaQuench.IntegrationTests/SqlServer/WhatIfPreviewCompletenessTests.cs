@@ -480,6 +480,54 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             indexOnly: true, xmlTier: xmlTier, exactDeploy: [$"index | [dbo].[{t}].[IX_WPC_IO12] | modified"]);
     }
 
+    // The XML-ingest index-only procedure builds a table's XML compression change online, as the JSON one does.
+    [Test]
+    public void AnXmlCompressionChange_IsRebuiltOnline_ByTheXmlIndexOnlyQuench()
+    {
+        const string t = "WPC_IO12X";
+        using var cmd = Open(xmlTier: true);
+        cmd.CommandText = "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'";
+        if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
+        static string Json(bool on) => Table(t, Cols("[A]", "[B]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
+            $$""", "XmlCompression": {{(on ? "true" : "false")}}, "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[Id]" } ]""");
+        DropTable(cmd, t);
+        try
+        {
+            Quench(cmd, Json(false), whatIf: false, indexOnly: false, xmlTier: true);
+            string Run(bool whatIf)
+            {
+                var printed = new System.Text.StringBuilder();
+                var conn = (SqlConnection)cmd.Connection;
+                SqlInfoMessageEventHandler handler = (_, e) => printed.AppendLine(e.Message);
+                conn.InfoMessage += handler;
+                try
+                {
+                    cmd.CommandText = $"EXEC SchemaSmith.IndexOnlyQuench @ProductName = '{Product}', @TableDefinitions = N'{ModelXmlSerializer.ToIngestXml(Json(true), "Tables", "Table").Replace("'", "''")}', " +
+                                      $"@WhatIf = {(whatIf ? 1 : 0)}, @OnlineApply = 'PREFER'";
+                    TransientRetry.Run(() => cmd.ExecuteNonQuery());
+                }
+                finally
+                {
+                    conn.InfoMessage -= handler;
+                }
+                return printed.ToString();
+            }
+            var preview = Run(whatIf: true);
+            Run(whatIf: false);
+            cmd.CommandText = $"EXEC('SELECT CAST(MAX(CAST(xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions WHERE [object_id] = OBJECT_ID(''dbo.{t}'') AND index_id = 1')";
+            var after = Convert.ToString(cmd.ExecuteScalar());
+            Assert.Multiple(() =>
+            {
+                Assert.That(preview, Does.Contain("WITH (XML_COMPRESSION=ON, ONLINE = ON)"));
+                Assert.That(after, Is.EqualTo("1"));
+            });
+        }
+        finally
+        {
+            DropTable(cmd, t);
+        }
+    }
+
     // IO9
     [TestCase(false, TestName = "AFullTextIndexColumnChange_IsListedByTheIndexOnlyPreview")]
     [TestCase(true, TestName = "AFullTextIndexColumnChange_IsListedByTheXmlIndexOnlyPreview")]

@@ -382,6 +382,36 @@ public class TableQuench_OnlineApplyTests : BaseTableQuenchTests
         });
     }
 
+    // An XML compression change, the table's (its clustered index's) or an index's, is rebuilt online like any other rebuild.
+    [TestCase("PREFER", false)]
+    [TestCase("PREFER", true)]
+    [TestCase("REQUIRE", false)]
+    [TestCase("REQUIRE", true)]
+    public void AnXmlCompressionChange_IsRebuiltOnline(string online, bool indexOnly)
+    {
+        var t = Unique("OnXml");
+        WithTable(t, (conn, cmd) =>
+        {
+            if (Convert.ToInt32(Scalar(cmd, "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'")) == 0)
+                Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
+            string Version(bool on) =>
+                Json(t, Pk(t) + "," + Index($"IX_{t}", "[V]", $", \"XmlCompression\": {(on ? "true" : "false")}"), ", { \"Name\": \"[Doc]\", \"DataType\": \"XML\", \"Nullable\": true }")
+                    .Replace($"\"Name\": \"[{t}]\",", $"\"Name\": \"[{t}]\", \"XmlCompression\": {(on ? "true" : "false")},");
+            Quench(cmd, Version(false));
+            var printed = Printed(conn, cmd, Version(true), online, indexOnly: indexOnly);
+            Quench(cmd, Version(true), online, indexOnly: indexOnly);
+            Assert.Multiple(() =>
+            {
+                Assert.That(printed, Does.Contain("WITH (XML_COMPRESSION=ON, ONLINE = ON)"));
+                Assert.That(printed, Does.Not.Contain("WITH (XML_COMPRESSION=ON)"));
+                Assert.That(Scalar(cmd, $"EXEC('SELECT CAST(MAX(CAST(xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions WHERE [object_id] = OBJECT_ID(''dbo.{t}'') AND index_id = 1')"),
+                    Is.EqualTo("1"), "the table");
+                Assert.That(Scalar(cmd, $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions p JOIN sys.indexes i ON i.[object_id] = p.[object_id] AND i.index_id = p.index_id WHERE i.[object_id] = OBJECT_ID(''dbo.{t}'') AND i.[name] = ''IX_{t}''')"),
+                    Is.EqualTo("1"), "the index");
+            });
+        });
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public void AConstraintsIgnoreDupKeyChange_IsStillDroppedAndCreated(bool indexOnly)
