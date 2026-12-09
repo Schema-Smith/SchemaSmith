@@ -1769,7 +1769,8 @@ public static class ForgeKindler
     /// </summary>
     internal static string GetMySqlKindleLockName(IDbCommand command)
     {
-        var dbName = command.Connection?.Database ?? "";
+        // Lower-cased: a server that folds names takes two spellings as one database, and both must wait on one lock.
+        var dbName = (command.Connection?.Database ?? "").ToLowerInvariant();
         var dbHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dbName)))[..16].ToLowerInvariant();
         return $"{KindleLockResource}_{dbHash}"; // 19 + 1 + 16 = 36 chars, well under MySQL's 64
     }

@@ -1178,6 +1178,24 @@ public class ForgeKindlerTests
             "Key must keep the SchemaSmith_Kindle_ prefix for diagnosability.");
     }
 
+    // A server that folds names (lower_case_table_names 1 or 2) treats ShopDb and shopdb as one database, so two deploys
+    // spelling it differently must contend for one kindle lock rather than kindle it at once.
+    [Test]
+    public void GetMySqlKindleLockName_IsTheSameForOneDatabaseSpelledInDifferentCase()
+    {
+        static string NameFor(string db)
+        {
+            var cmd = Substitute.For<IDbCommand>();
+            var conn = Substitute.For<IDbConnection>();
+            conn.Database.Returns(db);
+            cmd.Connection.Returns(conn);
+            return ForgeKindler.GetMySqlKindleLockName(cmd);
+        }
+
+        Assert.That(NameFor("ShopDb"), Is.EqualTo(NameFor("shopdb")), "two spellings of one database got different kindle locks");
+        Assert.That(NameFor("ShopDb"), Is.Not.EqualTo(NameFor("OtherDb")), "two databases share one kindle lock");
+    }
+
     // Every overload of a routine the kindle creates is dropped first, so a helper that gains a parameter never leaves the
     // earlier build's signature as an ambiguous second overload. The names come from the scripts, not from a list.
     [Test]
