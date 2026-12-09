@@ -338,8 +338,18 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
         {
             Assert.That(previewFinished, Is.True, "the preview waited for a table it does not touch");
             Assert.That(preview.Result.Failure?.Error, Is.Null, "the preview failed");
-            Assert.That(preview.Result.DescribeAudit(), Does.Contain(Table).And.Not.Contain("ut_busy"), "the preview showed its change and nothing of the unrelated table");
-            Assert.That(Mentions(preview.Result.Log, "ut_busy"), Is.Empty, "the preview mentioned the unrelated table");
+            if (!InstallerHasProcess && SkipsUnderDdl)
+            {
+                // Without PROCESS the hold cannot be told apart from one with a key into the changed column, which the
+                // engine refuses to change (MariaDB, widening included): the preview says so rather than reading as clean.
+                Assert.That(preview.Result.DescribeAudit(), Does.Contain(Table).And.Contain("ut_busy notChecked"), "the preview did not count what it could not check");
+                Assert.That(Mentions(preview.Result.Log, "ut_busy"), Has.Some.Contains("Not checked in this preview"), "the preview did not say what it did not check");
+            }
+            else
+            {
+                Assert.That(preview.Result.DescribeAudit(), Does.Contain(Table).And.Not.Contain("ut_busy"), "the preview showed its change and nothing of the unrelated table");
+                Assert.That(Mentions(preview.Result.Log, "ut_busy"), Is.Empty, "the preview mentioned the unrelated table");
+            }
             Assert.That(driftFinished, Is.True, "the drift check waited for a table it does not touch");
             Assert.That(drift.Result.ExitCode, Is.EqualTo(0), drift.Result.Describe());
             Assert.That(Mentions(drift.Result.Log, "ut_busy"), Is.Empty, "the drift check mentioned the unrelated table");

@@ -402,4 +402,37 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
             Assert.That(PidColumns(), Is.EqualTo(1), "a preview changed the table");
         });
     }
+
+    // The same for a narrowed column, which the engine would refuse over a key into it: the preview said nothing of the held
+    // table it could not read, and read as clean.
+    [Test]
+    public void APreviewOfAColumnTypeChangeWhileATableIsHeld_SaysWhatItDidNotCheck()
+    {
+        Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, v INT)");
+        WriteFile("Tables", "ut_t.json", TableJson("varchar(10)"));
+        DeployResult result;
+        bool finishedWhileHeld;
+        using (var hold = Hold("ut_busy"))
+        {
+            var preview = Task.Run(() => Deploy(whatIf: true, expectSuccess: false));
+            finishedWhileHeld = preview.Wait(TimeSpan.FromSeconds(90));
+            hold.Dispose();
+            preview.Wait(TimeSpan.FromMinutes(3));
+            result = preview.Result;
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(finishedWhileHeld, Is.True, "the preview waited for the held table");
+            Assert.That(result.Failure?.Error, Is.Null, "the preview failed");
+            if (SkipsUnderDdl)
+                Assert.That(result.Log, Has.Some.Contains("Not checked in this preview: whether ut_busy"), "the preview did not say what it did not check");
+            else
+                Assert.That(result.Log, Has.None.Contains("Not checked in this preview"), "the preview claimed it could not check what it read");
+            Assert.That(result.Audit.Any(r => r.Action == "notChecked" && r.ObjectName == "ut_busy"), Is.EqualTo(SkipsUnderDdl),
+                (SkipsUnderDdl ? "the unchecked key was not counted, so the preview reads as clean: " : "a key the preview read was counted as unchecked: ")
+                + result.DescribeAudit());
+            Assert.That(EndState(), Does.Not.StartWith("varchar(10)"), "a preview changed the column");
+        });
+    }
 }

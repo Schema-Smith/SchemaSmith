@@ -1544,6 +1544,25 @@ BEGIN
             END LOOP;
             CLOSE cur_ColCollFks;
         END;
+    ELSE
+        -- A preview runs no statement for the engine to refuse, so it says what it did not check: a key from a held table
+        -- it could not read, into a column whose type or collation changes here.
+        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
+        IF EXISTS (SELECT 1 FROM _SchemaSmith_Columns c
+                     INNER JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey
+             WHERE c.NewColumn = 0
+               AND ((c.Collation IS NOT NULL AND isc.COLLATION_NAME != c.Collation)
+                    OR (c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != '' AND isc.CHARACTER_SET_NAME IS NOT NULL
+                        AND CAST(IF(LOWER(TRIM(isc.CHARACTER_SET_NAME)) = 'utf8', 'utf8mb3', LOWER(TRIM(isc.CHARACTER_SET_NAME))) AS BINARY)
+                            != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
+                    OR (SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
+                        AND SchemaSmith_TypeChangeKeepsForeignKey(isc.COLUMN_TYPE, c.CompareDataType, isc.CHARACTER_SET_NAME, c.CharacterSet) = 0))) THEN
+            IF @@SESSION.foreign_key_checks = 0 THEN
+                CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'a column type or collation change');
+            ELSE
+                CALL SchemaSmith_NoteDeferredSkips('a column type or collation change');
+            END IF;
+        END IF;
     END IF;
 
     -- =======================
