@@ -46,6 +46,12 @@ public class ObjectNameSpellingTests
     public void PostgreSql_QuotesNothing(string type, string written, string expected) =>
         Assert.That(ObjectNameSpelling.ForPackage(Platform.PostgreSQL, type, written, "wouldModify", "app"), Is.EqualTo(expected));
 
+    // A foreign key left to the deploy that set it aside is named as the package names it, as its restore would be.
+    [TestCase("waiting")]
+    [TestCase("created")]
+    public void AForeignKeyRow_IsNamedAsThePackageNamesIt(string action) =>
+        Assert.That(ObjectNameSpelling.ForPackage(Platform.PostgreSQL, "foreignKey", "\"app\".\"Lines\".\"FK_Lines\"", action, "app"), Is.EqualTo("app.Lines.FK_Lines"));
+
     [TestCase("table drop", "shop.Plans", "destructive", "the AcceptDestructive key is db.table")]
     [TestCase("column", "Plans.c (MySQL 8.0.13 expression default)", "downgraded", "a downgrade carries prose")]
     [TestCase("database", "shop", "wouldModify", "a database has no path to respell")]

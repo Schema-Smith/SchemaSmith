@@ -640,4 +640,25 @@ public class DeploymentSummaryAssemblerTests
 
         Assert.That(details.Select(d => $"{d.Server}/{d.Database}/{d.Schema}"), Is.EqualTo(new[] { "srv/dbA/sales", "srv/dbB/" }));
     }
+
+    // A foreign key left to the deploy that set it aside is not a change this run made or would make: listed, with why,
+    // and counted nowhere.
+    [TestCase("waiting")]
+    public void Assemble_AForeignKeyWaitingOnADeployStillRunning_IsListedWithItsReason_AndNotCounted(string action)
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("foreignKey", "[dbo].[Lines].[FK_Lines_Orders]", action, reason: ModuleRunReason.SetAsideByARunningDeploy);
+        cap.MarkInstrumented();
+
+        var oc = AssembleWith(changeAudit: cap, protectedModeEnabled: false).ObjectChanges;
+
+        Assert.Multiple(() =>
+        {
+            var detail = oc.Details.Single();
+            Assert.That(detail.Action, Is.EqualTo("waiting"));
+            Assert.That(detail.Reason, Is.EqualTo("setAsideByARunningDeploy"));
+            Assert.That(oc.Created.ForeignKeys, Is.Zero);
+            Assert.That(oc.Dropped.ForeignKeys, Is.Zero);
+        });
+    }
 }

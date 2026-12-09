@@ -171,4 +171,11 @@ public class ChangeAuditReaderTests
     {
         public TestDbException(string message) : base(message) { }
     }
+
+    // A foreign key another deploy set aside, and still has to put back, is recorded only as waiting; the reason says why.
+    [TestCase("waiting", "setAsideByARunningDeploy")]
+    [TestCase("created", null)]
+    [TestCase("wouldCreate", null)]
+    public void AWaitingRow_CarriesWhyItWaits(string action, string reason) =>
+        Assert.That(ChangeAuditReader.ReasonFor(action), Is.EqualTo(reason));
 }

@@ -343,6 +343,14 @@ The other run is named from the [deployment record](../reference/schemaquench.md
 
 Different products deployed to one database never share migration scripts, because each product's run-once record is its own, so the lock does not hold one back for the other. They can still change the same objects if their packages overlap, which is a reason to keep each object in one product.
 
+**Foreign keys a rebuild set aside.** A [table rebuild](../reference/configuration.md#rebuildpolicy) sets aside the foreign keys other tables hold against the table, and the same deploy puts them back later in its run. On SQL Server and PostgreSQL, another product's deploy into the same database in the meantime leaves them alone, prints a line for each, and lists it in its [summary](../reference/deployment-summary-report.md#objectchanges--what-actually-changed) as `waiting`, which is not a change and not drift:
+
+```
+  Foreign key [dbo].[OrderLines].[FK_OrderLines_Orders] waits: the deploy that set it aside while rebuilding a table is still running, and puts it back itself; if that deploy stops first, the next deploy does
+```
+
+A deploy that stops before putting its keys back leaves nothing waiting: the next deploy into that database puts them back. While one deploy does that, a rebuild in another waits for it, up to `Target:LockTimeoutSeconds`, and past it stops before changing anything, saying what it waited for. On PostgreSQL the two can each be holding what the other needs; the engine stops one, and SchemaQuench runs that step again, as it does for any deadlock. MySQL and MariaDB have no trusted or validated state for a key to lose, so there a key is put back as it was whichever deploy does it.
+
 ---
 
 Power workflows for the common path. Escape hatches for the exceptions. You've got everything you need. If something goes wrong, the next chapter helps you diagnose it. [Troubleshooting](12-troubleshooting.md)

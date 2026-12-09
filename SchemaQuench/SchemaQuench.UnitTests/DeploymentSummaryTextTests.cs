@@ -624,6 +624,20 @@ public class DeploymentSummaryTextTests
             "- data `[dbo].[Lookup]` delivered")));
     }
 
+    // A foreign key left to the deploy that set it aside is that deploy's change, not this one's.
+    [Test]
+    public void Render_AForeignKeyWaitingOnADeployStillRunning_IsNotListedAsAChange()
+    {
+        var section = ChangesSection(Succeeded(
+            new ObjectChangeDetail("column", "[dbo].[Orders].[Region]", "created", Server: "db01", Database: "Shop"),
+            new ObjectChangeDetail("foreignKey", "[dbo].[Lines].[FK_Lines_Orders]", "waiting", Server: "db01", Database: "Shop", Reason: "setAsideByARunningDeploy")));
+
+        Assert.That(section, Is.EqualTo(string.Join("\n",
+            "## Changes (1)",
+            "### db01 / Shop",
+            "- column `[dbo].[Orders].[Region]` created")));
+    }
+
     [Test]
     public void Render_AWhatIfRun_NamesWhatItWouldChange()
     {

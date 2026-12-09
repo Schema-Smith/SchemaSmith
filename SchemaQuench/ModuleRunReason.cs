@@ -37,4 +37,9 @@ public static class ModuleRunReason
     public const string RunScriptsTwice = "runScriptsTwice";
     /// <summary>The run dropped the module to change one it depends on, and created it again.</summary>
     public const string DependencyDropped = "dependencyDropped";
+    /// <summary>
+    /// Not a module: the reason on a foreign key's <c>waiting</c> row. Another deploy set the key aside while it rebuilt a table
+    /// and is still running; it puts the key back itself, and if it stops first the next deploy does.
+    /// </summary>
+    public const string SetAsideByARunningDeploy = "setAsideByARunningDeploy";
 }

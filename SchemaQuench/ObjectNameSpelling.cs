@@ -21,7 +21,7 @@ internal static class ObjectNameSpelling
     // destructive change is named as AcceptDestructive takes it.
     private static readonly HashSet<string> ChangeActions = new(StringComparer.Ordinal)
     {
-        "created", "modified", "dropped", "renamed", "rebuilt", "reapplied", "changed", "dropSuppressed",
+        "created", "modified", "dropped", "renamed", "rebuilt", "reapplied", "changed", "dropSuppressed", "waiting",
         "wouldCreate", "wouldModify", "wouldDrop", "wouldRename", "wouldRebuild", "wouldReapply", "wouldChange",
     };
 

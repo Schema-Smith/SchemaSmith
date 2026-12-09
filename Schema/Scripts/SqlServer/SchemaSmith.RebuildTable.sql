@@ -605,6 +605,21 @@ BEGIN
   ----------------------------------------------------------------------------------------------------
   SET XACT_ABORT ON
 
+  -- Taken before the keys are recorded and held until this session's foreign-key pass ends (ForeignKeyQuench releases it):
+  -- while it is held, another deploy's foreign-key pass leaves the records to this one, which it could not otherwise tell
+  -- from records a stopped run left. A deploy putting back a stopped run's records holds it exclusively while it does;
+  -- this waits for that, up to the session's lock timeout, and is refused past it before anything changes.
+  IF EXISTS (SELECT 1 FROM #RebuildInboundKeys) AND APPLOCK_MODE('public', N'SchemaSmith_RebuildSetAside', 'Session') = 'NoLock'
+  BEGIN
+    DECLARE @v_SetAsideLock INT
+    EXEC @v_SetAsideLock = sp_getapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockMode = 'Shared', @LockOwner = 'Session'
+    IF @v_SetAsideLock < 0
+    BEGIN
+      RAISERROR('Rebuild of %s stopped before anything changed: it waited for another deploy in this database that was putting back foreign keys a table rebuild had set aside, until its lock timeout ran out. Run again once that deploy has finished.', 16, 1, @v_Qualified)
+      RETURN
+    END
+  END
+
   BEGIN TRY
     BEGIN TRANSACTION
 

@@ -965,7 +965,9 @@ guessing:
   the same deploy's foreign-key step as it was — trusted or untrusted and enabled or disabled on SQL Server,
   `NOT VALID` on PostgreSQL if it was, and over the rows it had on MySQL and MariaDB — including keys your
   package does not declare, such as another product's, or one from another database on MySQL and MariaDB.
-  If a deploy stops before that step, the next one puts them back. A key your package does not declare can
+  If a deploy stops before that step, the next one puts them back. While a deploy that set keys aside is still
+  running, on SQL Server and PostgreSQL another deploy into the same database — another product's — leaves them to it,
+  printing a line for each and listing it in its summary as `waiting`. A key your package does not declare can
   only be put back when the rebuilt table still has what it references (the same columns, unchanged, under a
   declared primary key or unique constraint); otherwise the rebuild is refused and names the key.
 - The rebuilt table is created with the table's storage, so it is written once. On SQL Server that is its

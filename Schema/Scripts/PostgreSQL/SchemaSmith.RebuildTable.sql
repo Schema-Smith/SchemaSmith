@@ -574,6 +574,27 @@ BEGIN
     RETURN;
   END IF;
 
+  -- Taken before the table's lock and before the keys are recorded, and held until this session's foreign-key pass ends
+  -- (ForeignKeyQuench releases it): while it is held, another deploy's foreign-key pass leaves the records to this one,
+  -- which it could not otherwise tell from records a stopped run left. A deploy putting back a stopped run's records holds
+  -- it exclusively while it does; this waits for that, up to the session's lock_timeout, and is refused past it.
+  IF EXISTS (SELECT 1 FROM temp_rebuild_inbound_keys)
+     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_locks l
+                      WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.mode = 'ShareLock' AND l.objsubid = 2
+                        AND l.classid::int = hashtext('SchemaSmith:RebuildSetAside') AND l.objid::int = 0) THEN
+    BEGIN
+      PERFORM pg_advisory_lock_shared(hashtext('SchemaSmith:RebuildSetAside'), 0);
+    EXCEPTION
+      WHEN lock_not_available THEN
+        RAISE EXCEPTION 'Rebuild of % stopped before anything changed: it waited for another deploy in this database that was putting back foreign keys a table rebuild had set aside, until its lock timeout ran out. Run again once that deploy has finished.', v_ObjectName;
+      -- That deploy needed a table this deploy's earlier table changes hold, and the engine ended this one: the whole table
+      -- pass rolls back, so running again is safe.
+      WHEN deadlock_detected THEN
+        RAISE EXCEPTION 'Rebuild of % stopped before anything changed: another deploy in this database was putting back foreign keys a table rebuild had set aside, and needed a table this deploy had already changed, so the engine stopped this one. Run again.', v_ObjectName
+          USING ERRCODE = 'deadlock_detected';
+    END;
+  END IF;
+
   ----------------------------------------------------------------------------------------------------
   -- 8. THE DESTRUCTIVE SEQUENCE -- see the ATOMICITY note at the top of this file for what a failure at any
   -- point below leaves behind. Nothing here is wrapped in an EXCEPTION block, on purpose.

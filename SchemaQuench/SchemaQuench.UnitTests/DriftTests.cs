@@ -344,4 +344,22 @@ public class DriftTests
             Assert.Throws<RunFailedException>(() => DriftTiers.Choose(Schema.Domain.Platform.MariaDb, kindlingOff: false, " "));
         });
     }
+
+    // A foreign key another deploy set aside, and still has to put back, is that deploy's change, not one this one would
+    // make: the target is clean and the exit code stays 0, whatever --DriftFailOn names.
+    [TestCase(null)]
+    [TestCase("create,modify,drop")]
+    [TestCase("create")]
+    public void AForeignKeyWaitingOnADeployStillRunning_IsNotDrift(string failOn)
+    {
+        var report = Decide([Unit()], [Row("foreignKey", "[dbo].[Lines].[FK_Lines_Orders]", "waiting")], failOn: failOn);
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.Drifted, Is.False);
+            Assert.That(report.Targets.Single().Status, Is.EqualTo("clean"));
+            Assert.That(report.Targets.Single().Changes, Is.Empty, "not among the target's changes");
+            Assert.That(report.Extra, Is.Empty);
+            Assert.That(DriftVerdict.ExitCode(anyFailed: false, report.Drifted, incomplete: false), Is.Zero);
+        });
+    }
 }

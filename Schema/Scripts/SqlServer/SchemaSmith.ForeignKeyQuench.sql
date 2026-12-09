@@ -102,6 +102,29 @@ BEGIN TRY
             @v_RsTrusted BIT, @v_RsEnabled BIT, @v_RsChild NVARCHAR(300), @v_RsParent NVARCHAR(300), @v_RsSql NVARCHAR(MAX), @v_RsFailed NVARCHAR(MAX),
             @v_RsThisRun BIT, @v_RsRecordedUntrusted BIT, @v_RsRecovered NVARCHAR(40), @v_RsProblem NVARCHAR(400), @v_RsChildCols NVARCHAR(MAX), @v_RsRefCols NVARCHAR(MAX), @v_RsLabel NVARCHAR(600)
     DECLARE @v_RsColumns TABLE ([Side] CHAR(1) NOT NULL, [Ordinal] INT NULL, [Name] NVARCHAR(4000) NULL)
+    -- A record this run did not write may be another deploy's that is still running: every deploy that sets keys aside holds
+    -- a shared lock from before it records them until its own foreign-key pass ends (RebuildTable), and puts them back
+    -- itself. Its records cannot be told from a stopped run's, so while any such deploy holds that lock, records this run
+    -- did not write are left to it, named, and recorded as waiting. Taken exclusively and without waiting, so a deploy
+    -- putting back a stopped run's records holds out a rebuild that would record more while it does; a preview only tests it.
+    DECLARE @v_RsOthersLive BIT = 0, @v_RsLock INT, @v_RsForeign BIT = 1
+    -- Two statements: one naming the temp table is compiled only once it is known to exist.
+    IF OBJECT_ID('tempdb..#SchemaSmithSetAsideThisRun') IS NOT NULL
+      SET @v_RsForeign = CASE WHEN EXISTS (SELECT 1 FROM SchemaSmith.RebuildSetAsideForeignKeys s
+                                            WHERE NOT EXISTS (SELECT 1 FROM #SchemaSmithSetAsideThisRun m
+                                                               WHERE m.[ChildSchema] = s.[ChildSchema] COLLATE DATABASE_DEFAULT
+                                                                 AND m.[ChildTable] = s.[ChildTable] COLLATE DATABASE_DEFAULT
+                                                                 AND m.[KeyName] = s.[KeyName] COLLATE DATABASE_DEFAULT)) THEN 1 ELSE 0 END
+    IF @v_RsForeign = 1
+    BEGIN
+      IF @WhatIf = 1
+        SET @v_RsOthersLive = CASE WHEN APPLOCK_TEST('public', N'SchemaSmith_RebuildSetAside', 'Exclusive', 'Session') = 1 THEN 0 ELSE 1 END
+      ELSE
+      BEGIN
+        EXEC @v_RsLock = sp_getapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0
+        IF @v_RsLock < 0 SET @v_RsOthersLive = 1
+      END
+    END
     DECLARE restore_cursor CURSOR LOCAL FAST_FORWARD FOR
       SELECT [ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames], [ReferencedColumnNames],
              [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled]
@@ -127,7 +150,13 @@ BEGIN TRY
       SET @v_RsRecordedUntrusted = CASE WHEN @v_RsThisRun = 0 AND @v_RsTrusted = 0 THEN 1 ELSE 0 END
       IF @v_RsThisRun = 0 SELECT @v_RsTrusted = 1, @v_RsEnabled = 1
       SET @v_RsRecovered = CASE WHEN @v_RsThisRun = 1 THEN N'' ELSE N' (recorded by an earlier run)' END
-      IF OBJECT_ID(@v_RsChild, 'U') IS NULL OR EXISTS (SELECT 1 FROM sys.foreign_keys sf WHERE sf.[parent_object_id] = OBJECT_ID(@v_RsChild) AND sf.[name] = @v_RsKey)
+      IF @v_RsThisRun = 0 AND @v_RsOthersLive = 1
+      BEGIN
+        RAISERROR('  Foreign key %s waits: the deploy that set it aside while rebuilding a table is still running, and puts it back itself; if that deploy stops first, the next deploy does', 10, 100, @v_RsLabel) WITH NOWAIT
+        INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+          VALUES (@@SPID, 'foreignKey', @v_RsLabel, 'waiting')
+      END
+      ELSE IF OBJECT_ID(@v_RsChild, 'U') IS NULL OR EXISTS (SELECT 1 FROM sys.foreign_keys sf WHERE sf.[parent_object_id] = OBJECT_ID(@v_RsChild) AND sf.[name] = @v_RsKey)
       BEGIN
         IF OBJECT_ID(@v_RsChild, 'U') IS NULL
           RAISERROR('  Not restoring foreign key %s on %s: the table no longer exists', 10, 100, @v_RsKey, @v_RsChild) WITH NOWAIT
@@ -236,9 +265,29 @@ BEGIN TRY
       RAISERROR('Foreign keys set aside by a table rebuild could not be restored, and stay recorded for the next run: %s. To give one up, delete its row from SchemaSmith.RebuildSetAsideForeignKeys.', 16, 1, @v_RsFailed)
   END
 
+  -- This session's foreign-key pass is over: what it set aside is back, or stays recorded for the next run, so the lock
+  -- RebuildTable took for it goes, with any this pass took. Each acquisition counts, so each is released. Also on failure.
+  IF @WhatIf = 0
+  BEGIN
+    DECLARE @v_RsRelease INT = 0
+    WHILE APPLOCK_MODE('public', N'SchemaSmith_RebuildSetAside', 'Session') <> 'NoLock' AND @v_RsRelease < 100
+    BEGIN
+      EXEC sp_releaseapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockOwner = 'Session'
+      SET @v_RsRelease += 1
+    END
+  END
   SET NOCOUNT OFF
 END TRY
 BEGIN CATCH
+  IF @WhatIf = 0
+  BEGIN
+    DECLARE @v_RsReleaseOnError INT = 0
+    WHILE APPLOCK_MODE('public', N'SchemaSmith_RebuildSetAside', 'Session') <> 'NoLock' AND @v_RsReleaseOnError < 100
+    BEGIN
+      EXEC sp_releaseapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockOwner = 'Session'
+      SET @v_RsReleaseOnError += 1
+    END
+  END
   DECLARE @v_RethrowMsg NVARCHAR(4000) = CASE WHEN ERROR_NUMBER() = 50000 THEN ERROR_MESSAGE() ELSE N'Msg ' + CAST(ERROR_NUMBER() AS NVARCHAR(10)) + N', Line ' + CAST(ERROR_LINE() AS NVARCHAR(10)) + ISNULL(N', Procedure ' + ERROR_PROCEDURE(), N'') + N': ' + ERROR_MESSAGE() END;
   RAISERROR('%s', 16, 1, @v_RethrowMsg);
 END CATCH

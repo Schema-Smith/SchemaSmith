@@ -2,6 +2,7 @@
 
 using System;
 using System.Data;
+using System.Linq;
 using Npgsql;
 using Schema.DataAccess;
 using Schema.Domain;
@@ -66,8 +67,43 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
         public void Dispose()
         {
             Exec($@"DROP SCHEMA IF EXISTS ""{Other}"" CASCADE; DROP SCHEMA IF EXISTS ""{Schema}"" CASCADE;
-                    DELETE FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" IN ('{Schema}', '{Other}');");
+                    DELETE FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" IN ('{Schema}', '{Other}');
+                    {RebuildSetAsideLock.ReleaseSql(Platform.PostgreSQL)}");
             Conn.Dispose();
+        }
+
+        // A session ended under the deploy, as a killed deploy's is: whatever it held goes with it, and the pool forgets it.
+        public void Abandon()
+        {
+            NpgsqlConnection.ClearPool((NpgsqlConnection)Conn);
+            try { Conn.Dispose(); } catch (NpgsqlException) { /* already ended */ }
+        }
+
+        // The set-aside lock modes this session holds.
+        public string LockModes() => Scalar("SELECT COALESCE(string_agg(mode, ',' ORDER BY mode), 'none') FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() " +
+                                            "AND objsubid = 2 AND classid::int = hashtext('SchemaSmith:RebuildSetAside') AND objid::int = 0");
+
+        // The deploy's table passes up to and through the index pass, as SchemaQuench runs them, and not the foreign-key pass.
+        // The deploy's foreign-key pass alone, over the package's parsed tables, as SchemaQuench runs it.
+        public void ForeignKeyPass(string json, bool whatIf) =>
+            Exec("DO $t$\nDECLARE\n  table_json TEXT = '" + json.Replace("'", "''") + "';\n  sql_script TEXT = '';\n  p_UpdateFillFactor BOOLEAN = FALSE;\nBEGIN\n" +
+                 ForgeKindler.GetParseTableJsonScript(Platform.PostgreSQL) + "\n  CALL \"SchemaSmith\".\"ForeignKeyQuench\"(" + (whatIf ? "TRUE" : "FALSE") + ", 'OFF');\nEND $t$;");
+
+        // The whole table deploy, in this session's open transaction.
+        public void ForeignKeyPassAfterRebuild(string json, string productName) =>
+            Exec($"CALL \"SchemaSmith\".\"TableQuench\"(p_ProductName := '{productName}', p_TableDefinitions := '{json.Replace("'", "''")}')");
+
+        public void DeployShortOfTheForeignKeyPass(string json, string productName)
+        {
+            var parse = ForgeKindler.GetParseTableJsonScript(Platform.PostgreSQL);
+            Exec("DO $t$\nDECLARE\n  table_json TEXT = '" + json.Replace("'", "''") + "';\n  sql_script TEXT = '';\n  p_UpdateFillFactor BOOLEAN = FALSE;\nBEGIN\n" + parse + @"
+  CALL ""SchemaSmith"".""ValidateTableOwnership""('" + productName + @"', FALSE);
+  CALL ""SchemaSmith"".""ExpressionMapAdopt""(FALSE);
+  CALL ""SchemaSmith"".""PartitionVerify""(FALSE);
+  CALL ""SchemaSmith"".""MissingTableAndColumnQuench""(FALSE, 'OFF');
+  CALL ""SchemaSmith"".""ModifiedTableQuench""(p_DestructiveChangePolicy := 'allow', p_WhatIf := FALSE, p_DropUnknownIndexes := FALSE, p_DropTablesRemovedFromProduct := FALSE);
+  CALL ""SchemaSmith"".""MissingIndexesAndConstraintsQuench""(FALSE, 'OFF');
+END $t$;");
         }
     }
 
@@ -337,6 +373,253 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
         });
     }
 
+    // ---- a deploy still running ---------------------------------------------------------------------------------------
+    // Between a rebuild and its own foreign-key pass, the keys it set aside are in the shared table. Another product's deploy
+    // into the same database read them as a stopped run's: it put them back validated, since it could not vouch for the row,
+    // or stopped on a row the key does not hold for, and the deploy that set them aside then found them there and said
+    // nothing. They are now that deploy's to put back.
+
+    private static string Notices(IDbConnection conn, Action act)
+    {
+        var lines = new System.Collections.Generic.List<string>();
+        void Collect(object _, NpgsqlNoticeEventArgs e) { lock (lines) lines.Add(e.Notice.MessageText); }
+        var npgsql = (NpgsqlConnection)conn;
+        npgsql.Notice += Collect;
+        try { act(); }
+        finally { npgsql.Notice -= Collect; }
+        return string.Join(" | ", lines);
+    }
+
+    private static string Waiting(Run r, string pid, string token) => Sorted(r.Scalar(
+        $@"SELECT string_agg(""ObjectName"", ',' ORDER BY ""ObjectName"") FROM ""SchemaSmith"".""ChangeAudit"" WHERE ""SessionId"" = {pid} AND ""ActionType"" = 'waiting' AND ""ObjectName"" LIKE '%{token}%'"));
+
+    // In ordinal order, whatever the database's collation.
+    private static string Sorted(string list) => list == null ? null : string.Join(",", list.Split(',').OrderBy(n => n, StringComparer.Ordinal));
+
+    private static string OtherProductsTable(Run r) => $$"""
+[ { "Schema": "{{r.Other}}", "Name": "Unrelated", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false } ] } ]
+""";
+
+    [NonParallelizable]
+    [TestCase(true, TestName = "KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(a row the key does not hold for)")]
+    [TestCase(false, TestName = "KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(rows the key holds for)")]
+    public void KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(bool violatingRow)
+    {
+        NpgsqlConnection.ClearAllPools(); // no idle session of another test holds the lock
+        using var r = Seeded();
+        Deploy(r, r.Json("VARCHAR(50)", child: true));
+        r.Exec($@"ALTER TABLE ""{r.Schema}"".""Child"" DROP CONSTRAINT fk_child;
+                  INSERT INTO ""{r.Schema}"".""Child"" VALUES (10, {(violatingRow ? 99 : 1)});
+                  ALTER TABLE ""{r.Schema}"".""Child"" ADD CONSTRAINT fk_child FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"") NOT VALID;
+                  CREATE TABLE ""{r.Other}"".""Y"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL); INSERT INTO ""{r.Other}"".""Y"" VALUES (1, 2);
+                  ALTER TABLE ""{r.Other}"".""Y"" ADD CONSTRAINT fk_y FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"") NOT VALID;");
+        // This deploy rebuilds the table and is still running: past its index pass, short of its foreign-key pass.
+        r.DeployShortOfTheForeignKeyPass(r.Json("VARCHAR(60)", child: true), _productName);
+        Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" IN ('{r.Schema}', '{r.Other}')"), Is.EqualTo("2"), "setup: two keys set aside");
+        Assert.That(r.LockModes(), Is.EqualTo("ShareLock"), "setup: the deploy holds the lock until its foreign-key pass");
+
+        var expectedWaiting = Sorted($"{r.Other}.Y.fk_y,{r.Schema}.Child.fk_child");
+        using (var other = new Run(_connectionString, _mainDb))
+        {
+            var otherPid = other.Scalar("SELECT pg_backend_pid()");
+            // A preview of another product sees what the deploy would do, and takes nothing.
+            var preview = Notices(other.Conn, () => other.ForeignKeyPass(OtherProductsTable(other), whatIf: true));
+            Assert.Multiple(() =>
+            {
+                Assert.That(preview, Does.Contain($"Foreign key {r.Other}.Y.fk_y waits: the deploy that set it aside while rebuilding a table is still running"));
+                Assert.That(Waiting(other, otherPid, r.Schema), Is.EqualTo(expectedWaiting), "the preview records each key as waiting");
+                Assert.That(other.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""ChangeAudit"" WHERE ""SessionId"" = {otherPid} AND ""ActionType"" = 'wouldCreate' AND ""ObjectName"" LIKE '%{r.Schema}%'"),
+                    Is.EqualTo("0"), "and as nothing it would put back");
+                Assert.That(other.LockModes(), Is.EqualTo("none"), "a preview takes no lock");
+            });
+            other.Exec($@"DELETE FROM ""SchemaSmith"".""ChangeAudit"" WHERE ""SessionId"" = {otherPid}");
+
+            string log = null;
+            Assert.DoesNotThrow(() => log = Notices(other.Conn, () => RunTableQuenchProc(other.Conn.CreateCommand(), OtherProductsTable(other), productName: $"Unrelated_{r.Schema}")),
+                "another product's deploy does not stop on keys a deploy still running set aside");
+            Assert.Multiple(() =>
+            {
+                Assert.That(log, Does.Contain($"Foreign key {r.Schema}.Child.fk_child waits: the deploy that set it aside while rebuilding a table is still running, and puts it back itself; if that deploy stops first, the next deploy does"));
+                Assert.That(Waiting(other, otherPid, r.Schema), Is.EqualTo(expectedWaiting), "each key it left is recorded as waiting, for the run's summary");
+                Assert.That(r.Scalar("SELECT COUNT(*) FROM pg_constraint WHERE contype = 'f' AND conname IN ('fk_child', 'fk_y') AND connamespace IN " +
+                                     $"('\"{r.Schema}\"'::regnamespace, '\"{r.Other}\"'::regnamespace)"), Is.EqualTo("0"), "it put none of them back");
+                Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" IN ('{r.Schema}', '{r.Other}')"), Is.EqualTo("2"), "and their records are untouched");
+                Assert.That(other.LockModes(), Is.EqualTo("none"), "its foreign-key pass released what it tried");
+            });
+        }
+
+        r.ForeignKeyPass(r.Json("VARCHAR(60)", child: true), whatIf: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key("fk_child"), Is.EqualTo("1|0"), "the declared key is back NOT VALID, as it was");
+            Assert.That(r.Key("fk_y"), Is.EqualTo("1|0"), "the DBA's key is back NOT VALID, as it was");
+            Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" IN ('{r.Schema}', '{r.Other}')"), Is.EqualTo("0"));
+            Assert.That(r.LockModes(), Is.EqualTo("none"), "the deploy's foreign-key pass released its lock");
+        });
+    }
+
+    // A deploy killed between its rebuild and its foreign-key pass: its session, and the lock with it, are gone, so the next
+    // deploy puts its keys back. A record it did not write comes back validated, as any such record does.
+    [Test]
+    [NonParallelizable]
+    public void KeysADeployKilledBeforeItsForeignKeyPassSetAside_AreRestoredByTheNextDeploy()
+    {
+        NpgsqlConnection.ClearAllPools();
+        using var r = Seeded();
+        r.Exec($@"CREATE TABLE ""{r.Other}"".""Y"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL CONSTRAINT fk_y REFERENCES ""{r.Schema}"".""Parent"" (""Id"") ON DELETE CASCADE);
+                  INSERT INTO ""{r.Other}"".""Y"" VALUES (1, 2);");
+        var killed = new Run(_connectionString, _mainDb);
+        var pid = killed.Scalar("SELECT pg_backend_pid()");
+        killed.DeployShortOfTheForeignKeyPass(r.Json("VARCHAR(60)"), _productName);
+        Assert.That(killed.LockModes(), Is.EqualTo("ShareLock"), "setup: the deploy holds the lock");
+        r.Exec($"SELECT pg_terminate_backend({pid})");
+        killed.Abandon();
+        // The killed session's own schemas go with the test; they are not this run's.
+        r.Exec($@"DROP SCHEMA IF EXISTS ""{killed.Other}"" CASCADE; DROP SCHEMA IF EXISTS ""{killed.Schema}"" CASCADE;");
+
+        using (var other = new Run(_connectionString, _mainDb))
+        {
+            var otherPid = other.Scalar("SELECT pg_backend_pid()");
+            var log = Notices(other.Conn, () => RunTableQuenchProc(other.Conn.CreateCommand(), OtherProductsTable(other), productName: $"Unrelated_{r.Schema}"));
+            Assert.Multiple(() =>
+            {
+                Assert.That(log, Does.Contain($"Restoring foreign key {r.Other}.Y.fk_y (recorded by an earlier run)"));
+                Assert.That(Waiting(other, otherPid, r.Schema), Is.Null, "nothing waits on a deploy that has ended");
+            });
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key("fk_y"), Is.EqualTo("1|1"), "the key is back");
+            Assert.That(r.Scalar("SELECT confdeltype::text FROM pg_constraint WHERE conname = 'fk_y'"), Is.EqualTo("c"), "as it was recorded");
+            Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}'"), Is.EqualTo("0"));
+        });
+    }
+
+    // A deploy putting back a stopped run's keys holds the lock exclusively while it does, so a rebuild that would record
+    // more waits for it; past its lock timeout it is refused before anything changes, naming what it waited for.
+    [Test]
+    [NonParallelizable]
+    public void ARebuildThatCannotTakeTheLockInItsTimeout_IsRefusedBeforeAnythingChanges_NamingWhatItWaitedFor()
+    {
+        NpgsqlConnection.ClearAllPools();
+        using var r = Seeded();
+        r.Exec($@"CREATE TABLE ""{r.Other}"".""Y"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL CONSTRAINT fk_y REFERENCES ""{r.Schema}"".""Parent"" (""Id""));");
+        var before = Oid(r);
+        using var holder = new Run(_connectionString, _mainDb);
+        holder.Exec("SELECT pg_advisory_lock(hashtext('SchemaSmith:RebuildSetAside'), 0)");
+
+        r.Exec("SET lock_timeout = '1s'");
+        var ex = Assert.Catch(() => Deploy(r, r.Json("VARCHAR(60)")));
+        r.Exec("RESET lock_timeout");
+        holder.Exec("SELECT pg_advisory_unlock(hashtext('SchemaSmith:RebuildSetAside'), 0)");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain("stopped before anything changed")
+                .And.Contain("another deploy in this database that was putting back foreign keys a table rebuild had set aside"));
+            Assert.That(Oid(r), Is.EqualTo(before), "the table was not rebuilt");
+            Assert.That(r.Key("fk_y"), Is.EqualTo("1|1"), "and its key is where it was");
+            Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}'"), Is.EqualTo("0"));
+        });
+    }
+
+
+    // A deploy putting back a stopped run's keys holds the lock exclusively and adds a key to a table another deploy's
+    // table pass already holds, while that deploy's rebuild waits for the lock: each waits for the other, and the engine
+    // stops one. Whichever it is, it is stopped with the engine's deadlock code, which SchemaQuench runs again, and the
+    // other goes on.
+    private static string Holding(Run r, string table) => r.Scalar($@"
+        SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}' AND ""ChildTable"" = '{table}'");
+
+    [Test]
+    [NonParallelizable]
+    public void ARestoreStoppedForADeadlockWithARebuild_LetsTheRebuildGoOn_AndIsRunAgain()
+    {
+        NpgsqlConnection.ClearAllPools();
+        using var r = Seeded();
+        r.Exec($@"CREATE TABLE ""{r.Other}"".""Y"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL CONSTRAINT fk_y REFERENCES ""{r.Schema}"".""Parent"" (""Id""));
+                  CREATE TABLE ""{r.Other}"".""Z"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL);
+                  INSERT INTO ""SchemaSmith"".""RebuildSetAsideForeignKeys"" (""ChildSchema"", ""ChildTable"", ""KeyName"", ""ParentSchema"", ""ParentTable"", ""ChildColumnNames"", ""ReferencedColumnNames"",
+                     ""DeleteAction"", ""UpdateAction"", ""MatchType"", ""IsDeferrable"", ""InitiallyDeferred"", ""WasTrusted"", ""Declared"")
+                  VALUES ('{r.Other}', 'Z', 'fk_z', '{r.Schema}', 'Parent', '[""ParentId""]', '[""Id""]', 'NO ACTION', 'NO ACTION', 'SIMPLE', FALSE, FALSE, TRUE, FALSE);");
+        using var restorer = new Run(_connectionString, _mainDb);
+        var restorerPid = restorer.Scalar("SELECT pg_backend_pid()");
+        // The rebuilding deploy's table pass has already changed table Z, and holds it.
+        r.Exec("BEGIN");
+        r.Exec($@"LOCK TABLE ""{r.Other}"".""Z"" IN ACCESS EXCLUSIVE MODE");
+        PostgresException stopped = null;
+        var restore = System.Threading.Tasks.Task.Run(() =>
+        {
+            try { restorer.ForeignKeyPass(OtherProductsTable(restorer), whatIf: false); }
+            catch (PostgresException e) { stopped = e; }
+        });
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (r.Scalar($"SELECT COUNT(*) FROM pg_stat_activity WHERE pid = {restorerPid} AND wait_event_type = 'Lock'") == "0" && waited.Elapsed < TimeSpan.FromSeconds(30))
+            System.Threading.Thread.Sleep(50);
+        Assert.That(restore.IsCompleted, Is.False, "setup: the restore waits for table Z");
+
+        Assert.DoesNotThrow(() => r.ForeignKeyPassAfterRebuild(r.Json("VARCHAR(60)"), _productName), "the rebuild goes on");
+        r.Exec("COMMIT");
+        Assert.That(restore.Wait(TimeSpan.FromSeconds(60)), Is.True);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stopped?.SqlState, Is.EqualTo(PostgresErrorCodes.DeadlockDetected), "the restore is stopped with the code SchemaQuench runs again on");
+            Assert.That(restorer.LockModes(), Is.EqualTo("none"), "having let the lock go");
+            Assert.That(Holding(r, "Z"), Is.EqualTo("0"), "the deploy that went on put back the key the restore was stopped on");
+            Assert.That(r.Key("fk_z"), Is.EqualTo("1|1"));
+            Assert.That(r.Key("fk_y"), Is.EqualTo("1|1"), "the rebuild put its own key back");
+        });
+    }
+
+    [Test]
+    [NonParallelizable]
+    public void ARebuildStoppedForADeadlockWithARestore_SaysToRunAgain_WithTheCodeSchemaQuenchRunsAgainOn()
+    {
+        NpgsqlConnection.ClearAllPools();
+        using var r = Seeded();
+        r.Exec($@"CREATE TABLE ""{r.Other}"".""Y"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL CONSTRAINT fk_y REFERENCES ""{r.Schema}"".""Parent"" (""Id""));
+                  CREATE TABLE ""{r.Other}"".""Z"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL);");
+        var before = Oid(r);
+        var rebuildPid = r.Scalar("SELECT pg_backend_pid()");
+        using var restorer = new Run(_connectionString, _mainDb);
+        // The restore holds the lock exclusively; the rebuilding deploy's table pass holds table Z and waits for the lock.
+        restorer.Exec("SELECT pg_try_advisory_lock(hashtext('SchemaSmith:RebuildSetAside'), 0)");
+        r.Exec("BEGIN");
+        r.Exec($@"LOCK TABLE ""{r.Other}"".""Z"" IN ACCESS EXCLUSIVE MODE");
+        var json = r.Json("VARCHAR(60)").Replace("'", "''");
+        PostgresException stopped = null;
+        var rebuild = System.Threading.Tasks.Task.Run(() =>
+        {
+            try { r.Exec($"CALL \"SchemaSmith\".\"TableQuench\"(p_ProductName := '{_productName}', p_TableDefinitions := '{json}')"); }
+            catch (PostgresException e) { stopped = e; }
+        });
+        using (var watch = new Run(_connectionString, _mainDb))
+        {
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.Scalar($"SELECT COUNT(*) FROM pg_stat_activity WHERE pid = {rebuildPid} AND wait_event_type = 'Lock'") == "0" && waited.Elapsed < TimeSpan.FromSeconds(30))
+                System.Threading.Thread.Sleep(50);
+        }
+        Assert.That(rebuild.IsCompleted, Is.False, "setup: the rebuild waits for the lock");
+
+        Assert.DoesNotThrow(() => restorer.Exec($@"ALTER TABLE ""{r.Other}"".""Z"" ADD CONSTRAINT fk_z FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"")"),
+            "the restore goes on");
+        Assert.That(rebuild.Wait(TimeSpan.FromSeconds(60)), Is.True);
+        r.Exec("ROLLBACK");
+        restorer.Exec("SELECT pg_advisory_unlock(hashtext('SchemaSmith:RebuildSetAside'), 0)");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stopped?.SqlState, Is.EqualTo(PostgresErrorCodes.DeadlockDetected), "stopped with the code SchemaQuench runs again on");
+            Assert.That(stopped?.MessageText, Does.Contain($"Rebuild of {r.Schema}.Parent stopped before anything changed")
+                .And.Contain("needed a table this deploy had already changed").And.EndWith("Run again."));
+            Assert.That(Oid(r), Is.EqualTo(before), "the table was not rebuilt");
+            Assert.That(r.Key("fk_y"), Is.EqualTo("1|1"), "and its key is where it was");
+        });
+    }
+
     // ---- rows the deploy did not write ----------------------------------------------------------------------------------
     // A role with data rights on the SchemaSmith schema can write "SchemaSmith"."RebuildSetAsideForeignKeys", and the next
     // deploy runs as whoever deploys. A row this run did not write is rebuilt only from checked parts; one that does not
@@ -365,6 +648,7 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
 [ { "Schema": "{{r.Other}}", "Name": "Unrelated", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false } ] } ]
 """;
 
+    [NonParallelizable]
     [TestCase("action", "[\"ParentId\"]", "[\"Id\"]", "CASCADE, DROP COLUMN \"Secret\"", "are not ones a foreign key can have")]
     [TestCase("second", "[\"ParentId\"]", "[\"Id\"]", "NO ACTION; DROP TABLE {canary}", "are not ones a foreign key can have")]
     [TestCase("columns", "[\"ParentId\\\") REFERENCES {parent} (\\\"Id\\\"), DROP COLUMN \\\"Secret\"]", "[\"Id\"]", "NO ACTION", "are not columns of")]
@@ -477,6 +761,7 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
     // key its product removed. The first one then added the key again from its own copy and undid the removal. The other
     // session clears the record and holds the table, so this deploy has read the record and waits to act on it.
     [Test]
+    [NonParallelizable]
     public void ARecordClearedWhileAnotherDeployWaitsToActOnIt_IsNotRestoredByThatDeploy()
     {
         using var r = Seeded();

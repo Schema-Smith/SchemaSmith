@@ -119,6 +119,9 @@ public static class ChangeAuditReader
         // version): the four columns it has.
         ?? TryReadRows(command, selectSql.Replace(", Detail, EstimatedRows", "").Replace(", \"Detail\", \"EstimatedRows\"", ""), deleteSql);
 
+    // The procedures record why only where the action alone does not say it: a foreign key left to the deploy that set it aside.
+    internal static string ReasonFor(string action) => action == "waiting" ? ModuleRunReason.SetAsideByARunningDeploy : null;
+
     private static IReadOnlyList<ChangeAuditRow> TryReadRows(IDbCommand command, string selectSql, string deleteSql)
     {
         try
@@ -132,7 +135,8 @@ public static class ChangeAuditReader
                     rows.Add(new ChangeAuditRow(reader.GetString(0), reader.GetString(1), reader.GetString(2),
                         reader.IsDBNull(3) ? null : reader.GetString(3),
                         Detail: reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : null,
-                        EstimatedRows: reader.FieldCount > 5 && !reader.IsDBNull(5) ? System.Convert.ToInt64(reader.GetValue(5), CultureInfo.InvariantCulture) : null));
+                        EstimatedRows: reader.FieldCount > 5 && !reader.IsDBNull(5) ? System.Convert.ToInt64(reader.GetValue(5), CultureInfo.InvariantCulture) : null,
+                        Reason: ReasonFor(reader.GetString(2))));
             }
 
             if (deleteSql != null) TryDelete(command, deleteSql);

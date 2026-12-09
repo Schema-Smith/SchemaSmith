@@ -676,6 +676,19 @@ public partial class DatabaseQuench
         else if (connection is Microsoft.Data.SqlClient.SqlConnection sql) Microsoft.Data.SqlClient.SqlConnection.ClearPool(sql);
     }
 
+    // A session that could not release it is not handed back to the pool, where it would keep every other deploy from putting
+    // back what a stopped run set aside. A connection already gone took the lock with it.
+    private void ReleaseRebuildSetAsideLock(IDbCommand tableCommand)
+    {
+        if (tableCommand is not { Connection: { State: ConnectionState.Open } connection }) return;
+        try
+        {
+            RebuildSetAsideLock.Release(tableCommand, _product.Platform);
+        }
+        catch (DbException) { DropFromPool(connection); }
+        catch (InvalidOperationException) { DropFromPool(connection); }
+    }
+
     // Released before the connection is pooled, so the next unit that borrows it does not inherit it. A connection already gone
     // took the lock with it.
     private void ReleaseDeployLock(IDbCommand command)
@@ -916,6 +929,8 @@ public partial class DatabaseQuench
                 // pooled connection can never carry one unit's model into the next.
                 if (_product.Platform.GetBasePlatform() == Platform.MySQL)
                     CleanupMySqlTempTables(command);
+                // The foreign-key pass releases it; a unit that ended before that pass must not leave it on a pooled session.
+                if (tableConnection != null && !_whatIfOnly) ReleaseRebuildSetAsideLock(tableCommand);
                 LeaveDeployWork();
                 if (deployLockHeld) ReleaseDeployLock(mainCommand);
                 connection.Close();

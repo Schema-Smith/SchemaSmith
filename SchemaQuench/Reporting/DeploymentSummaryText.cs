@@ -160,7 +160,7 @@ public static class DeploymentSummaryText
 
     // Nothing is rolled back when a run fails, so a failed run says what it had already applied: the scripts that
     // ran, the schema changes made and the data delivered. Resume continues from there.
-    private static readonly HashSet<string> NotAChange = new(StringComparer.Ordinal) { "unchanged", "skipped", "downgraded", "dropSuppressed" };
+    private static readonly HashSet<string> NotAChange = new(StringComparer.Ordinal) { "unchanged", "skipped", "downgraded", "dropSuppressed", "waiting" };
 
     private static void RenderAppliedBeforeTheFailure(DeploymentSummary summary, List<string> lines)
     {
