@@ -152,7 +152,10 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
         });
     }
 
+    // NonParallelizable: between its rebuild and its foreign-key pass its NOT VALID row sits in the shared table over an
+    // orphan row, and another fixture's deploy into the same database would read it as left by a stopped run.
     [Test]
+    [NonParallelizable]
     public void ANotValidKey_ComesBackNotValid()
     {
         using var r = Seeded();
@@ -165,7 +168,10 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
         Assert.That(r.Key("fk_nv"), Is.EqualTo("1|0"), "the key created over an orphan row comes back NOT VALID");
     }
 
+    // NonParallelizable: between its rebuild and its foreign-key pass its NOT VALID row sits in the shared table over an
+    // orphan row, and another fixture's deploy into the same database would read it as left by a stopped run.
     [Test]
+    [NonParallelizable]
     public void ADeclaredKeyLeftNotValid_IsRestoredNotValid_OverTheOrphanRowsItHad()
     {
         using var r = Seeded();

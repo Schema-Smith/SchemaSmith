@@ -251,7 +251,10 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         });
     }
 
+    // NonParallelizable for the same reason as the test below: its untrusted and disabled rows sit in the shared table until
+    // its foreign-key pass.
     [Test]
+    [NonParallelizable]
     public void UntrustedAndDisabledKeys_KeepTheirState()
     {
         using var r = Seeded();
@@ -269,7 +272,10 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         });
     }
 
+    // NonParallelizable: between its rebuild and its foreign-key pass this key's row sits in the shared table as untrusted
+    // over an orphan row, and another fixture's deploy into the same database would read it as left by a stopped run.
     [Test]
+    [NonParallelizable]
     public void ADeclaredKeyLeftUntrusted_IsRestoredUntrusted_OverTheOrphanRowsItHad()
     {
         using var r = Seeded();
