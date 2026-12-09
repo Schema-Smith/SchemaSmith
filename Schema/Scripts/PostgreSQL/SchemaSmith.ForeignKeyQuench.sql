@@ -57,18 +57,34 @@ BEGIN
 
   RAISE NOTICE 'Add Missing Foreign Keys';
   -- A declared key that is missing because another deploy's rebuild set it aside, while that deploy is still running, is
-  -- that deploy's to put back, as it was: it is not added here, and the restore below names it as waiting. Whether such a
-  -- deploy is running is decided once, with the record in hand, the same way the restore decides it (see there), and the
-  -- answer holds for the rest of the pass.
-  IF EXISTS (SELECT 1
-               FROM temp_fks fk
-               JOIN "SchemaSmith"."RebuildSetAsideForeignKeys" sa ON sa."ChildSchema" = fk."TableSchema" AND sa."ChildTable" = fk."TableName" AND sa."KeyName" = fk."Name"
-               WHERE NOT EXISTS (SELECT 1 FROM pg_temp.temp_setaside_this_run m
-                                  WHERE m."ChildSchema" = sa."ChildSchema" AND m."ChildTable" = sa."ChildTable" AND m."KeyName" = sa."KeyName")
-                 AND NOT EXISTS (SELECT 1 FROM pg_constraint con
-                                   JOIN pg_class rel ON rel.oid = con.conrelid
-                                   JOIN pg_namespace nsp ON nsp.oid = con.connamespace AND nsp.nspname = fk."TableSchema" AND rel.relname = fk."TableName"
-                                  WHERE con.contype = 'f' AND con.conname = fk."Name")) THEN
+  -- that deploy's to put back, as it was: it is not added here, and the restore below names it as waiting. The keys to add
+  -- are read once, in one statement, with what the set-aside records say of each: whether a key is missing, whether a
+  -- record this run did not write stands for it, and how it was recorded. Whether a deploy that set keys aside is still
+  -- running is decided from that read, the same way the restore decides it (see there), and the ADD and the preview's rows
+  -- are built from it, without reading the records again. A record committed after the read belongs to a key that was
+  -- still on its table at the read, so that key is not among those to add.
+  DROP TABLE IF EXISTS pg_temp.temp_fk_to_add;
+  CREATE TEMPORARY TABLE temp_fk_to_add AS
+    SELECT fk.*, sa."KeyName" AS "SaKeyName", sa."WasTrusted" AS "SaWasTrusted", m."KeyName" AS "MKeyName", m."WasTrusted" AS "MWasTrusted",
+           (sa."KeyName" IS NOT NULL AND m."KeyName" IS NULL) AS "OthersRecord", c."Missing"
+      FROM temp_fks fk
+      LEFT JOIN "SchemaSmith"."RebuildSetAsideForeignKeys" sa ON sa."ChildSchema" = fk."TableSchema" AND sa."ChildTable" = fk."TableName" AND sa."KeyName" = fk."Name"
+      LEFT JOIN pg_temp.temp_setaside_this_run m ON m."ChildSchema" = sa."ChildSchema" AND m."ChildTable" = sa."ChildTable" AND m."KeyName" = sa."KeyName"
+                                                AND m."ParentSchema" = sa."ParentSchema" AND m."ParentTable" = sa."ParentTable"
+      CROSS JOIN LATERAL (SELECT NOT EXISTS (SELECT 1
+                                               FROM pg_constraint con
+                                               JOIN pg_class rel ON rel.oid = con.conrelid
+                                               JOIN pg_namespace nsp ON nsp.oid = con.connamespace
+                                                                    AND nsp.nspname = fk."TableSchema"
+                                                                    AND rel.relname = fk."TableName"
+                                               WHERE con.contype = 'f'
+                                                 AND con.conname = fk."Name") AS "Missing") c
+      WHERE c."Missing"
+         -- Under WhatIf a modified key was not really dropped, but the real run re-creates it.
+         OR (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                                   WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'foreignKey'
+                                     AND a."ObjectName" = fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name"));
+  IF EXISTS (SELECT 1 FROM pg_temp.temp_fk_to_add WHERE "OthersRecord") THEN
     v_Decided := TRUE;
     IF p_WhatIf THEN
       v_OthersLive := EXISTS (SELECT 1 FROM pg_catalog.pg_locks l
@@ -85,7 +101,7 @@ BEGIN
                          ELSE '' END)::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     -- A key a rebuild set aside can be restored by another deploy between this look and the ADD; that key
                     -- is the declared one, so an ADD that finds it already there skips the rest of its statements.
-                    CASE WHEN sa."KeyName" IS NOT NULL AND NOT p_WhatIf THEN 'BEGIN' || CHR(10) ELSE '' END ||
+                    CASE WHEN fk."SaKeyName" IS NOT NULL AND NOT p_WhatIf THEN 'BEGIN' || CHR(10) ELSE '' END ||
                     'ALTER TABLE  ' || "SchemaSmith"."QuoteName"(fk."TableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."TableName") || ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(fk."Name") || ' FOREIGN KEY (' || "SchemaSmith"."QuoteColumnList"(fk."Columns") || ')' ||
                     ' REFERENCES ' || "SchemaSmith"."QuoteName"(fk."RelatedTableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."RelatedTable") || ' (' || "SchemaSmith"."QuoteColumnList"(fk."RelatedColumns") || ')' ||
                     CASE WHEN NULLIF(fk."MatchType", '') IS NOT NULL THEN ' MATCH ' || fk."MatchType" ELSE '' END ||
@@ -99,7 +115,7 @@ BEGIN
                     -- NOT ENFORCED is PostgreSQL 18 (below it the key deploys enforced, see MissingIndexesAndConstraintsQuench);
                     -- NOT VALID leaves the existing rows unchecked, and a NOT ENFORCED key is not validated by definition.
                     CASE WHEN NOT fk."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18 THEN ' NOT ENFORCED' ELSE '' END ||
-                    CASE WHEN NOT COALESCE(fk."ValidatedDeclared", m."WasTrusted", TRUE) AND NOT (NOT fk."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18) THEN ' NOT VALID'
+                    CASE WHEN NOT COALESCE(fk."ValidatedDeclared", fk."MWasTrusted", TRUE) AND NOT (NOT fk."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18) THEN ' NOT VALID'
                          WHEN v."Online" THEN ' NOT VALID' ELSE '' END || ';' || CHR(10) ||
                     CASE WHEN v."Online" AND p_WhatIf THEN v."Validate" || CHR(10)
                          WHEN v."Online" THEN 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating foreign key ' || fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name") || ', ' || quote_literal(v."Validate") || ', NULL, NULL);' || CHR(10)
@@ -107,11 +123,11 @@ BEGIN
                     CASE WHEN v."Form" IS NULL
                          THEN 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''foreignKey'', ''' || REPLACE((fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name")::TEXT, '''', '''''') || ''', ''created'');'
                          ELSE 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''foreignKey'', ''' || REPLACE((fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name")::TEXT, '''', '''''') || ''', ''created'', ''' || REPLACE((v."Form")::TEXT, '''', '''''') || ''');' END ||
-                    CASE WHEN sa."KeyName" IS NOT NULL AND NOT p_WhatIf
+                    CASE WHEN fk."SaKeyName" IS NOT NULL AND NOT p_WhatIf
                          THEN CHR(10) || 'EXCEPTION WHEN duplicate_object THEN RAISE NOTICE ''    Already in place: another deploy restored it first'';' ||
                               -- Recorded as not valid by a row this run did not write: added validated, and rows it once
                               -- tolerated stop it. Say so, with the statement that adds it NOT VALID.
-                              CASE WHEN m."KeyName" IS NULL AND NOT sa."WasTrusted" AND fk."ValidatedDeclared" IS NULL
+                              CASE WHEN fk."MKeyName" IS NULL AND NOT fk."SaWasTrusted" AND fk."ValidatedDeclared" IS NULL
                                    THEN CHR(10) || 'WHEN foreign_key_violation THEN RAISE EXCEPTION ''%'', ' || quote_literal(
                                         'Foreign key ' || fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name" ||
                                         ' was recorded as not valid in a row of "SchemaSmith"."RebuildSetAsideForeignKeys" that this run did not write and cannot vouch for, so it was added validated, and existing rows violate it. It must be dealt with before any deploy to this database can continue. ' ||
@@ -124,28 +140,15 @@ BEGIN
                                    ELSE '' END || CHR(10) || 'END;'
                          ELSE '' END, CHR(10))
     INTO sql_script
-    FROM temp_fks fk
+    FROM pg_temp.temp_fk_to_add fk
     -- A key a table rebuild in this run set aside keeps the trust it had, where the package does not declare Validated; a row
     -- this run did not write cannot vouch for it, so its key comes back validated.
-    LEFT JOIN "SchemaSmith"."RebuildSetAsideForeignKeys" sa ON sa."ChildSchema" = fk."TableSchema" AND sa."ChildTable" = fk."TableName" AND sa."KeyName" = fk."Name"
-    LEFT JOIN pg_temp.temp_setaside_this_run m ON m."ChildSchema" = sa."ChildSchema" AND m."ChildTable" = sa."ChildTable" AND m."KeyName" = sa."KeyName"
-                                              AND m."ParentSchema" = sa."ParentSchema" AND m."ParentTable" = sa."ParentTable"
     -- Online needs a validation to defer: a key declared not validated, or not enforced, is already the light form.
-    CROSS JOIN LATERAL (SELECT f."Form", f."Form" = 'online' AND COALESCE(fk."ValidatedDeclared", m."WasTrusted", TRUE) AND fk."Enforced" AS "Online",
+    CROSS JOIN LATERAL (SELECT f."Form", f."Form" = 'online' AND COALESCE(fk."ValidatedDeclared", fk."MWasTrusted", TRUE) AND fk."Enforced" AS "Online",
                                'ALTER TABLE ' || "SchemaSmith"."QuoteName"(fk."TableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."TableName") ||
                                ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(fk."Name") || ';' AS "Validate"
                           FROM (SELECT "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, fk."TableSchema", fk."TableName", 'foreignKey') AS "Form") f) v
-    WHERE NOT (v_OthersLive AND sa."KeyName" IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM pg_temp.temp_setaside_this_run t
-                                WHERE t."ChildSchema" = sa."ChildSchema" AND t."ChildTable" = sa."ChildTable" AND t."KeyName" = sa."KeyName"))
-      AND NOT EXISTS (SELECT 1
-                        FROM pg_constraint con
-                        JOIN pg_class rel ON rel.oid = con.conrelid
-                        JOIN pg_namespace nsp ON nsp.oid = con.connamespace
-                                             AND nsp.nspname = fk."TableSchema"
-                                             AND rel.relname = fk."TableName"
-                        WHERE con.contype = 'f'
-                          AND con.conname = fk."Name");
+    WHERE fk."Missing" AND NOT (v_OthersLive AND fk."OthersRecord");
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   -- #363: WhatIf twin of the embedded 'foreignKey'/'created' audit above; same predicate.
@@ -153,24 +156,8 @@ BEGIN
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode")
       SELECT pg_backend_pid(), 'foreignKey', fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name", 'wouldCreate',
              "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, fk."TableSchema", fk."TableName", 'foreignKey')
-        FROM temp_fks fk
-        WHERE NOT (v_OthersLive
-                   AND EXISTS (SELECT 1 FROM "SchemaSmith"."RebuildSetAsideForeignKeys" sa
-                                WHERE sa."ChildSchema" = fk."TableSchema" AND sa."ChildTable" = fk."TableName" AND sa."KeyName" = fk."Name"
-                                  AND NOT EXISTS (SELECT 1 FROM pg_temp.temp_setaside_this_run t
-                                                   WHERE t."ChildSchema" = sa."ChildSchema" AND t."ChildTable" = sa."ChildTable" AND t."KeyName" = sa."KeyName")))
-          AND (NOT EXISTS (SELECT 1
-                            FROM pg_constraint con
-                            JOIN pg_class rel ON rel.oid = con.conrelid
-                            JOIN pg_namespace nsp ON nsp.oid = con.connamespace
-                                                 AND nsp.nspname = fk."TableSchema"
-                                                 AND rel.relname = fk."TableName"
-                            WHERE con.contype = 'f'
-                              AND con.conname = fk."Name")
-           -- Under WhatIf a modified key was not really dropped, but the real run re-creates it.
-           OR EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
-                       WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'foreignKey'
-                         AND a."ObjectName" = fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name"));
+        FROM pg_temp.temp_fk_to_add fk
+        WHERE NOT (v_OthersLive AND fk."OthersRecord");
   END IF;
 
   -- The inbound keys a table rebuild set aside (RebuildTable). A key back on its table -- declared and added above, or

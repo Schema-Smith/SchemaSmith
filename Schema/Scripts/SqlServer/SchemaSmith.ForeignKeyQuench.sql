@@ -16,21 +16,34 @@ BEGIN TRY
 
   RAISERROR('Add Missing Foreign Keys', 10, 100) WITH NOWAIT
   -- A declared key that is missing because another deploy's rebuild set it aside, while that deploy is still running, is
-  -- that deploy's to put back, as it was: it is not added here, and the restore below names it as waiting. Whether such a
-  -- deploy is running is decided once, with the record in hand, the same way the restore decides it (see there), and the
-  -- answer holds for the rest of the pass.
+  -- that deploy's to put back, as it was: it is not added here, and the restore below names it as waiting. The keys to add
+  -- are read once, in one statement, with what the set-aside records say of each: whether a key is missing, whether a
+  -- record this run did not write stands for it, and how it was recorded. Whether a deploy that set keys aside is still
+  -- running is decided from that read, the same way the restore decides it (see there), and the ADD and the preview's rows
+  -- are built from it, without reading the records again. A record committed after the read belongs to a key that was
+  -- still on its table at the read, so that key is not among those to add.
+  IF OBJECT_ID('tempdb..#SchemaSmithFkToAdd') IS NOT NULL DROP TABLE #SchemaSmithFkToAdd
+  SELECT f.*, [SaKeyName] = sa.[KeyName], [SaWasTrusted] = sa.[WasTrusted], [MKeyName] = m.[KeyName], [MWasTrusted] = m.[WasTrusted], [MWasEnabled] = m.[WasEnabled],
+         [OthersRecord] = CAST(CASE WHEN sa.[KeyName] IS NOT NULL AND m.[KeyName] IS NULL THEN 1 ELSE 0 END AS BIT)
+    INTO #SchemaSmithFkToAdd
+    FROM #ForeignKeys f WITH (NOLOCK)
+    LEFT JOIN SchemaSmith.RebuildSetAsideForeignKeys sa ON sa.[ChildSchema] = SchemaSmith.fn_StripBracketWrapping(f.[Schema]) COLLATE DATABASE_DEFAULT
+                                                      AND sa.[ChildTable] = SchemaSmith.fn_StripBracketWrapping(f.[TableName]) COLLATE DATABASE_DEFAULT
+                                                      AND sa.[KeyName] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) COLLATE DATABASE_DEFAULT
+    LEFT JOIN #SchemaSmithSetAsideThisRun m ON m.[ChildSchema] = sa.[ChildSchema] AND m.[ChildTable] = sa.[ChildTable] AND m.[KeyName] = sa.[KeyName]
+                                          AND m.[ParentSchema] = sa.[ParentSchema] AND m.[ParentTable] = sa.[ParentTable]
+    WHERE NOT EXISTS (SELECT *
+                        FROM sys.foreign_keys sf
+                        WHERE sf.[parent_object_id] = OBJECT_ID(f.[Schema] + '.' + f.[TableName])
+                          AND sf.[name] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]))
+       -- Under WhatIf a changed key was not really dropped, but the real run adds it back. The drop passes
+       -- spell the name more than one way, so the brackets are not compared.
+       OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                    WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'foreignKey'
+                                      AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
+                                        = REPLACE(REPLACE(f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT))
   DECLARE @v_RsOthersLive BIT = 0, @v_RsLock INT, @v_RsDecided BIT = 0
-  IF EXISTS (SELECT 1
-               FROM #ForeignKeys f WITH (NOLOCK)
-               JOIN SchemaSmith.RebuildSetAsideForeignKeys sa ON sa.[ChildSchema] = SchemaSmith.fn_StripBracketWrapping(f.[Schema]) COLLATE DATABASE_DEFAULT
-                                                             AND sa.[ChildTable] = SchemaSmith.fn_StripBracketWrapping(f.[TableName]) COLLATE DATABASE_DEFAULT
-                                                             AND sa.[KeyName] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) COLLATE DATABASE_DEFAULT
-               WHERE NOT EXISTS (SELECT 1 FROM #SchemaSmithSetAsideThisRun m
-                                  WHERE m.[ChildSchema] = sa.[ChildSchema] AND m.[ChildTable] = sa.[ChildTable] AND m.[KeyName] = sa.[KeyName]
-                                    AND m.[ParentSchema] = sa.[ParentSchema] AND m.[ParentTable] = sa.[ParentTable])
-                 AND NOT EXISTS (SELECT 1 FROM sys.foreign_keys sf
-                                  WHERE sf.[parent_object_id] = OBJECT_ID(f.[Schema] + '.' + f.[TableName])
-                                    AND sf.[name] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName])))
+  IF EXISTS (SELECT 1 FROM #SchemaSmithFkToAdd WHERE [OthersRecord] = 1)
   BEGIN
     SET @v_RsDecided = 1
     IF @WhatIf = 1
@@ -50,24 +63,24 @@ BEGIN TRY
                                   -- validated and enabled.
                                   -- A key a rebuild set aside can be restored by another deploy between this look and the ADD;
                                   -- that key is the declared one, so an ADD that finds it already there skips its audit row.
-                                  CASE WHEN sa.[KeyName] IS NOT NULL AND @WhatIf = 0 THEN 'BEGIN TRY' + CHAR(13) + CHAR(10) ELSE '' END +
-                                  'ALTER TABLE ' + f.[Schema] + '.' + f.[TableName] + CASE WHEN COALESCE(f.[Validated], m.[WasTrusted], 1) = 0 THEN ' WITH NOCHECK' ELSE '' END + ' ADD CONSTRAINT ' + f.[KeyName] + ' FOREIGN KEY ' +
+                                  CASE WHEN f.[SaKeyName] IS NOT NULL AND @WhatIf = 0 THEN 'BEGIN TRY' + CHAR(13) + CHAR(10) ELSE '' END +
+                                  'ALTER TABLE ' + f.[Schema] + '.' + f.[TableName] + CASE WHEN COALESCE(f.[Validated], f.[MWasTrusted], 1) = 0 THEN ' WITH NOCHECK' ELSE '' END + ' ADD CONSTRAINT ' + f.[KeyName] + ' FOREIGN KEY ' +
                                   '(' + f.[Columns] + ') REFERENCES ' + f.[RelatedTableSchema] + '.' + f.[RelatedTable] + ' (' + f.[RelatedColumns] + ')' +
                                   ' ON DELETE ' + f.[DeleteAction] +
                                   ' ON UPDATE ' + f.[UpdateAction] +
                                   CASE WHEN ISNULL(f.[NotForReplication], 0) = 1 THEN ' NOT FOR REPLICATION' ELSE '' END + ';' + CHAR(13) + CHAR(10) +
-                                  CASE WHEN f.[Enforced] IS NULL AND m.[WasEnabled] = 0
+                                  CASE WHEN f.[Enforced] IS NULL AND f.[MWasEnabled] = 0
                                        THEN 'ALTER TABLE ' + f.[Schema] + '.' + f.[TableName] + ' NOCHECK CONSTRAINT ' + f.[KeyName] + ';' + CHAR(13) + CHAR(10) ELSE '' END +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, ''foreignKey'', N''' + REPLACE((f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'', ' +
                                   CASE WHEN EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = f.[Schema] AND t.[Name] = f.[TableName] AND t.[NewTable] = 0 AND COALESCE(t.[OnlineApply], @OnlineApply) <> 'OFF') THEN '''notCovered''' ELSE 'NULL' END + ');' +
-                                  CASE WHEN sa.[KeyName] IS NOT NULL AND @WhatIf = 0
+                                  CASE WHEN f.[SaKeyName] IS NOT NULL AND @WhatIf = 0
                                        THEN CHAR(13) + CHAR(10) + 'END TRY' + CHAR(13) + CHAR(10) + 'BEGIN CATCH' + CHAR(13) + CHAR(10) +
                                             'SET @v_ss_m = ERROR_MESSAGE();' + CHAR(13) + CHAR(10) +
                                             'IF EXISTS (SELECT 1 FROM sys.foreign_keys sf WHERE sf.[parent_object_id] = OBJECT_ID(N''' + REPLACE(f.[Schema] + '.' + f.[TableName], '''', '''''') + ''') AND sf.[name] = N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(f.[KeyName]), '''', '''''') + ''')' + CHAR(13) + CHAR(10) +
                                             '  RAISERROR(''    Already in place: another deploy restored it first'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                             -- Recorded as not trusted by a row this run did not write: added validated, and rows it once
                                             -- tolerated stop it. Say so, with the statement that adds it unvalidated.
-                                            CASE WHEN m.[KeyName] IS NULL AND sa.[WasTrusted] = 0 AND f.[Validated] IS NULL
+                                            CASE WHEN f.[MKeyName] IS NULL AND f.[SaWasTrusted] = 0 AND f.[Validated] IS NULL
                                                  THEN 'ELSE IF ERROR_NUMBER() = 547' + CHAR(13) + CHAR(10) + 'BEGIN' + CHAR(13) + CHAR(10) +
                                                       'SET @v_ss_m = CONCAT(N''' + REPLACE('Foreign key ' + f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName] +
                                                           ' was recorded as not trusted in a row of SchemaSmith.RebuildSetAsideForeignKeys that this run did not write and cannot vouch for, so it was added validated, and existing rows violate it. It must be dealt with before any deploy to this database can continue. ' +
@@ -79,23 +92,8 @@ BEGIN TRY
                                                  ELSE '' END +
                                             'ELSE RAISERROR(''%s'', 16, 1, @v_ss_m);' + CHAR(13) + CHAR(10) + 'END CATCH;'
                                        ELSE '' END AS NVARCHAR(MAX))
-                           FROM #ForeignKeys f WITH (NOLOCK)
-                           LEFT JOIN SchemaSmith.RebuildSetAsideForeignKeys sa ON sa.[ChildSchema] = SchemaSmith.fn_StripBracketWrapping(f.[Schema]) COLLATE DATABASE_DEFAULT
-                                                                             AND sa.[ChildTable] = SchemaSmith.fn_StripBracketWrapping(f.[TableName]) COLLATE DATABASE_DEFAULT
-                                                                             AND sa.[KeyName] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) COLLATE DATABASE_DEFAULT
-                           LEFT JOIN #SchemaSmithSetAsideThisRun m ON m.[ChildSchema] = sa.[ChildSchema] AND m.[ChildTable] = sa.[ChildTable] AND m.[KeyName] = sa.[KeyName]
-                                                                 AND m.[ParentSchema] = sa.[ParentSchema] AND m.[ParentTable] = sa.[ParentTable]
-                           WHERE NOT (@v_RsOthersLive = 1 AND sa.[KeyName] IS NOT NULL AND m.[KeyName] IS NULL)
-                             AND (NOT EXISTS (SELECT *
-                                               FROM sys.foreign_keys sf
-                                               WHERE sf.[parent_object_id] = OBJECT_ID(f.[Schema] + '.' + f.[TableName])
-                                                 AND sf.[name] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]))
-                              -- Under WhatIf a changed key was not really dropped, but the real run adds it back. The drop passes
-                              -- spell the name more than one way, so the brackets are not compared.
-                              OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
-                                                           WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'foreignKey'
-                                                             AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
-                                                               = REPLACE(REPLACE(f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT)))
+                           FROM #SchemaSmithFkToAdd f
+                           WHERE NOT (@v_RsOthersLive = 1 AND f.[OthersRecord] = 1)
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF CHARINDEX('@v_ss_m', @v_SQL) > 0 SET @v_SQL = 'DECLARE @v_ss_m NVARCHAR(2048);' + CHAR(13) + CHAR(10) + @v_SQL
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
@@ -105,23 +103,8 @@ BEGIN TRY
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode)
       SELECT @@SPID, 'foreignKey', f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], 'wouldCreate',
              CASE WHEN EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = f.[Schema] AND t.[Name] = f.[TableName] AND t.[NewTable] = 0 AND COALESCE(t.[OnlineApply], @OnlineApply) <> 'OFF') THEN 'notCovered' END
-        FROM #ForeignKeys f WITH (NOLOCK)
-        WHERE NOT (@v_RsOthersLive = 1
-                   AND EXISTS (SELECT 1 FROM SchemaSmith.RebuildSetAsideForeignKeys sa
-                                WHERE sa.[ChildSchema] = SchemaSmith.fn_StripBracketWrapping(f.[Schema]) COLLATE DATABASE_DEFAULT
-                                  AND sa.[ChildTable] = SchemaSmith.fn_StripBracketWrapping(f.[TableName]) COLLATE DATABASE_DEFAULT
-                                  AND sa.[KeyName] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) COLLATE DATABASE_DEFAULT
-                                  AND NOT EXISTS (SELECT 1 FROM #SchemaSmithSetAsideThisRun m
-                                                   WHERE m.[ChildSchema] = sa.[ChildSchema] AND m.[ChildTable] = sa.[ChildTable] AND m.[KeyName] = sa.[KeyName]
-                                                     AND m.[ParentSchema] = sa.[ParentSchema] AND m.[ParentTable] = sa.[ParentTable])))
-          AND (NOT EXISTS (SELECT *
-                            FROM sys.foreign_keys sf
-                            WHERE sf.[parent_object_id] = OBJECT_ID(f.[Schema] + '.' + f.[TableName])
-                              AND sf.[name] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]))
-           OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
-                       WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'foreignKey'
-                         AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
-                           = REPLACE(REPLACE(f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT))
+        FROM #SchemaSmithFkToAdd f
+        WHERE NOT (@v_RsOthersLive = 1 AND f.[OthersRecord] = 1)
 
   -- The inbound keys a table rebuild set aside (RebuildTable). A key back on its table -- declared and added above, or
   -- re-created by hand -- is done with; one whose table is gone cannot come back. Every other one is added again as it
