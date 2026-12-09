@@ -1567,12 +1567,17 @@ BEGIN TRY
   
   -- Handle table compression changes
   RAISERROR('Fixup Table Compression', 10, 100) WITH NOWAIT
-  -- One rebuild per table, of only the partitions that differ, as the index fixup below does.
+  -- One rebuild per table, of only the partitions that differ, as the index fixup below does. Online as the table's own
+  -- OnlineApply says, in every statement (whole below 2014, where an online rebuild cannot name one partition).
   IF OBJECT_ID('tempdb..#TableCompressionFixups') IS NOT NULL DROP TABLE #TableCompressionFixups
-  SELECT t.[Schema], t.[Name], t.[CompressionType], dr.[Total], dr.[List], [Whole] = CASE WHEN dr.[Differing] = dr.[Total] THEN 1 ELSE 0 END
+  SELECT t.[Schema], t.[Name], t.[CompressionType], dr.[Total], dr.[List],
+         [Whole] = CASE WHEN dr.[Differing] = dr.[Total] OR (ol.[Online] = 1 AND SchemaSmith.fn_ServerMajorVersion() < 12) THEN 1 ELSE 0 END,
+         [With] = ' WITH (DATA_COMPRESSION=' + t.[CompressionType] + CASE WHEN ol.[Online] = 1 THEN ', ONLINE = ON' ELSE '' END + ')'
     INTO #TableCompressionFixups
     FROM #Tables t WITH (NOLOCK)
     JOIN sys.indexes hx ON hx.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) AND hx.index_id < 2
+    JOIN #OnlineTables ot WITH (NOLOCK) ON ot.[Schema] = t.[Schema] AND ot.[Name] = t.[Name]
+    CROSS APPLY (SELECT [Online] = CASE WHEN ot.[Mode] <> 'OFF' AND SchemaSmith.fn_OnlineOperationsAvailable() = 1 AND hx.[type] IN (0, 1) THEN 1 ELSE 0 END) ol
     CROSS APPLY SchemaSmith.fn_PartitionCompressionDrift(hx.[object_id], hx.index_id, t.[CompressionType]) dr
     WHERE t.NewTable = 0
       AND t.[CompressionType] IN ('NONE', 'ROW', 'PAGE')
@@ -1582,8 +1587,8 @@ BEGIN TRY
                                   REPLACE(REPLACE(CASE WHEN f.[Whole] = 1 THEN '' ELSE ' (partitions ' + f.[List] + ' of ' + CAST(f.[Total] AS NVARCHAR(10)) + ')' END, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'ALTER TABLE ' + f.[Schema] + '.' + f.[Name] + ' REBUILD PARTITION=' +
                                   CASE WHEN f.[Whole] = 1 THEN 'ALL'
-                                       ELSE REPLACE(f.[List], ', ', ' WITH (DATA_COMPRESSION=' + f.[CompressionType] + ');' + CHAR(13) + CHAR(10) + 'ALTER TABLE ' + f.[Schema] + '.' + f.[Name] + ' REBUILD PARTITION=') END +
-                                  ' WITH (DATA_COMPRESSION=' + f.[CompressionType] + ');' + CHAR(13) + CHAR(10) +
+                                       ELSE REPLACE(f.[List], ', ', f.[With] + ';' + CHAR(13) + CHAR(10) + 'ALTER TABLE ' + f.[Schema] + '.' + f.[Name] + ' REBUILD PARTITION=') END +
+                                  f.[With] + ';' + CHAR(13) + CHAR(10) +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''table'', N''' + REPLACE((f.[Schema] + '.' + f.[Name]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'');' AS NVARCHAR(MAX))
                            FROM #TableCompressionFixups f WITH (NOLOCK)
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')

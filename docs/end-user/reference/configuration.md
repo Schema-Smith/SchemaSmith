@@ -1126,7 +1126,7 @@ statements, and `Require` is refused at the start of the deploy, naming the tabl
 | Change on an existing table | Under `Prefer` or `Require` |
 |---|---|
 | A new index, primary key or unique constraint, or one built again because it changed | `WITH (ONLINE = ON)` |
-| A compression or fill-factor rebuild | `ALTER INDEX … REBUILD WITH (…, ONLINE = ON)` |
+| A compression or fill-factor rebuild, including an XML compression change | `ALTER INDEX … REBUILD WITH (…, ONLINE = ON)`; for a table's own compression or XML compression (its heap or its clustered index), `ALTER TABLE … REBUILD WITH (…, ONLINE = ON)` |
 | A changed clustered index or primary key, dropped to be built again | dropped `WITH (ONLINE = ON)` |
 | A column whose type, length, nullability or collation changes (SQL Server 2016+) | `ALTER COLUMN … WITH (ONLINE = ON)` |
 | A columnstore, XML, spatial or JSON index | built the plain way: none has an online build here |
