@@ -416,6 +416,55 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         });
     }
 
+    // SchemaQuench runs the foreign-key pass again after a lock timeout or a deadlock. The pass gave up the deploy's lock on
+    // any error, so in the gap before the retry another deploy took its records for a stopped run's and put them back
+    // trusted and enabled. On those two errors the lock now stays with the deploy until the retry ends the pass.
+    [Test]
+    [NonParallelizable]
+    public void APassStoppedByALockTimeout_KeepsTheDeploysLock_SoItsRetryPutsTheKeysBackAsTheyWere()
+    {
+        SqlConnection.ClearAllPools(); // no idle session of another test holds the lock
+        using var r = Seeded();
+        var child = $"{r.Token}_C";
+        var key = $"{r.Token}_FK";
+        r.Deploy(r.ParentJson("NVARCHAR(50)", child, key), _productName);
+        InboundKeys(r, child, key, violatingRow: false);
+        r.Deploy(r.ParentJson("NVARCHAR(60)", child, key), _productName, foreignKeys: false);
+        Assert.That(r.LockMode(), Is.EqualTo("Shared"), "setup: the deploy holds the lock until its foreign-key pass");
+
+        using (var holder = new Run(_connectionString, _mainDb))
+        {
+            holder.Exec($"BEGIN TRANSACTION; SELECT TOP (0) * FROM dbo.[{r.Token}_X] WITH (TABLOCKX, HOLDLOCK);");
+            var ex = Assert.Catch(() => r.Exec($"SET LOCK_TIMEOUT 1000; EXEC SchemaSmith.ForeignKeyQuench @ProductName = '{_productName}', @WhatIf = 0"));
+            Assert.Multiple(() =>
+            {
+                Assert.That(ex!.Message, Does.Contain("Lock request time out period exceeded"), "the pass stopped on the lock timeout");
+                Assert.That(r.LockMode(), Is.EqualTo("Shared"), "and the deploy still holds its lock for the retry");
+            });
+            holder.Exec("ROLLBACK");
+        }
+
+        // Before the retry, another product's deploy runs its foreign-key pass: the key is still this deploy's.
+        using (var other = new Run(_connectionString, _mainDb))
+        {
+            string log = null;
+            Assert.DoesNotThrow(() => log = Messages(other.Conn, () => other.Deploy(OtherProductsTable(other), $"Unrelated_{r.Token}")));
+            Assert.Multiple(() =>
+            {
+                Assert.That(log, Does.Contain($"Foreign key [dbo].[{r.Token}_X].[{r.Token}_FKX] waits: the deploy that set it aside while rebuilding a table is still running"));
+                Assert.That(r.Key($"{r.Token}_FKX", "ParentId"), Is.Null, "the other deploy did not put it back");
+            });
+        }
+
+        r.Exec($"SET LOCK_TIMEOUT -1; EXEC SchemaSmith.ForeignKeyQuench @ProductName = '{_productName}', @WhatIf = 0");
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key($"{r.Token}_FKX", "ParentId"), Is.EqualTo("1|1|1"), "the disabled key is back disabled");
+            Assert.That(r.Key($"{r.Token}_FKY", "ParentId"), Is.EqualTo("1|1|0"), "the untrusted key is back untrusted");
+            Assert.That(r.LockMode(), Is.EqualTo("NoLock"), "the retried pass released the lock");
+        });
+    }
+
     // The pass decided once, before its loop, whether there were records it did not write, and read the records again in the
     // loop: a record another deploy committed in between was put back as a stopped run's, trusted and enabled. Here this
     // deploy's foreign-key pass has started, with only its own record, and waits on that key's table; another deploy then

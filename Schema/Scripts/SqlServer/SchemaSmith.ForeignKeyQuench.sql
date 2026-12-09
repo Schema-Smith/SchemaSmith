@@ -276,7 +276,11 @@ BEGIN TRY
   SET NOCOUNT OFF
 END TRY
 BEGIN CATCH
-  IF @WhatIf = 0
+  -- SchemaQuench runs the pass again after a deadlock or a lock timeout, the number or its text (DeadlockClassifier). The
+  -- deploy's records are still its own until that retry ends the pass, so the lock stays; SchemaQuench releases it when
+  -- the work unit ends if the retries run out. Any other error ends the pass, and the lock goes with it.
+  IF @WhatIf = 0 AND NOT (ERROR_NUMBER() IN (1205, 1222) OR ERROR_MESSAGE() LIKE N'%deadlock%'
+                         OR ERROR_MESSAGE() LIKE N'%Lock request time out period exceeded%')
   BEGIN
     DECLARE @v_RsReleaseOnError INT = 0
     WHILE APPLOCK_MODE('public', N'SchemaSmith_RebuildSetAside', 'Session') <> 'NoLock' AND @v_RsReleaseOnError < 100
