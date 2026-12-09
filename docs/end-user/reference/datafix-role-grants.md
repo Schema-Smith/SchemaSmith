@@ -279,9 +279,10 @@ PostgreSQL is not affected: its helpers are replaced in place, which keeps their
    (PostgreSQL: `"SchemaSmith"."DeploymentHistory"`; MySQL and MariaDB: `SchemaSmith_DeploymentHistory`).
 3. **On MySQL and MariaDB, replace a database-wide grant with the table-by-table set above.** Adding the table grants
    leaves an earlier database-wide grant in force, write access to SchemaSmith's ownership and expression-map tables
-   included. Revoke it, naming what it held (for example `REVOKE SELECT, INSERT, UPDATE, CREATE TEMPORARY TABLES ON
-   shop_tenant_a.* FROM 'datafix_user'@'%'`), or drop the account and create it again, then check that
-   `SHOW GRANTS FOR 'datafix_user'@'%'` lists no `ON shop_tenant_a.*` line. Include the progress messages' `SELECT`:
+   included. Revoke what it held (for the set the earlier version of this page gave,
+   `REVOKE SELECT, INSERT, UPDATE, CREATE, CREATE TEMPORARY TABLES, EXECUTE ON shop_tenant_a.* FROM 'datafix_user'@'%'`),
+   or drop the account and create it again, then check that `SHOW GRANTS FOR 'datafix_user'@'%'` lists no
+   `ON shop_tenant_a.*` line. Give `CREATE TEMPORARY TABLES` back only if the fix scripts use temporary tables. Include the progress messages' `SELECT`:
    without it a run warns that live progress is unavailable, which `ExitNonZeroOnWarning` turns into
    a failure. On SQL Server and PostgreSQL, the schema-wide `EXECUTE` an earlier version of this page gave can go.
 4. **An account that runs object scripts:** run the re-grant script from
