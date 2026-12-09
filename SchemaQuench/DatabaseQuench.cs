@@ -1910,6 +1910,37 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
             throw new RunFailedException($"SchemaSmith works in temporary tables while it compares and changes tables, and this account may not create them: "
                                          + $"{e.Message.Trim().TrimEnd('.')}. Grant this account {right}.", e);
         }
+        if (mySql && !_whatIfOnly) CheckSchemaSmithTableWrites(tableCommand);
+    }
+
+    // The table procedures run with the caller's rights on MySQL and MariaDB, so an account that may not write these tables
+    // would otherwise be refused after a table has changed. A statement that touches no row still checks the right.
+    private void CheckSchemaSmithTableWrites(IDbCommand tableCommand)
+    {
+        (string Table, string Purpose, string Rights, string Sql)[] checks =
+        [
+            ("SchemaSmith_ProductOwnership", "records which tables this product owns in", "INSERT, UPDATE and DELETE",
+                "INSERT INTO SchemaSmith_ProductOwnership SELECT * FROM SchemaSmith_ProductOwnership WHERE 1 = 0; "
+                + "UPDATE SchemaSmith_ProductOwnership SET ProductName = ProductName WHERE 1 = 0; "
+                + "DELETE FROM SchemaSmith_ProductOwnership WHERE 1 = 0"),
+            ("SchemaSmith_ChangeAudit", "records each change it makes in", "INSERT",
+                "INSERT INTO SchemaSmith_ChangeAudit SELECT * FROM SchemaSmith_ChangeAudit WHERE 1 = 0"),
+            ("SchemaSmith_StatusMessages", "reports its progress through", "INSERT",
+                "INSERT INTO SchemaSmith_StatusMessages SELECT * FROM SchemaSmith_StatusMessages WHERE 1 = 0")
+        ];
+        foreach (var (table, purpose, rights, sql) in checks)
+        {
+            try
+            {
+                tableCommand.CommandText = sql;
+                tableCommand.ExecuteNonQuery();
+            }
+            catch (MySqlConnector.MySqlException e) when (e.Number == 1142)
+            {
+                throw new RunFailedException($"SchemaSmith {purpose} {table}, and this account may not write it: {e.Message.Trim().TrimEnd('.')}. "
+                                             + $"Grant this account {rights} on {_databaseName}.{table}.", e);
+            }
+        }
     }
 
     private void RecordExpressionMap(IDbCommand tableCommand)

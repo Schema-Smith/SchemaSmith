@@ -16,7 +16,7 @@ Releases are now numbered by date: the year and month of the release, then a cou
 
 ### Security
 
-- **Least-privilege accounts can no longer change a database through SchemaSmith's helper routines.** On MySQL and MariaDB, the routines that change a database now run with the caller's rights, and the routines that read the catalog with the installer's rights answer only for the database they are installed in, apart from two that say only whether a named table exists, in any database. See the security advisory.
+- **Least-privilege accounts can no longer change a database through SchemaSmith's helper routines.** On MySQL and MariaDB, the routines that change a database now run with the caller's rights, so an account whose script drops and recreates a routine needs the grant option on the database (`GRANT GRANT OPTION ON db.*`) for the routine's grants to be put back, a deploy account needs its documented rights on SchemaSmith's own tables (earlier helpers wrote them with the installer's rights; a deploy without them is refused before it changes anything, naming the grant), and the routines that read the catalog with the installer's rights answer only for the database they are installed in, apart from two that say only whether a named table exists, in any database. See the security advisory.
 - **Names are quoted in the statements a deploy generates.** On MySQL and MariaDB, a name a deploy builds into a statement is now quoted wherever it is used. See the security advisory.
 
 ### Breaking Changes
