@@ -681,12 +681,10 @@ CREATE TABLE `{parent}_zPartner` (`Id` INT NOT NULL, PRIMARY KEY (`Id`));");
     // ---- refusal ------------------------------------------------------------
 
     [Test]
-    public void Rebuild_WorkingNameAlreadyInUse_IsRefused_AndTheErrorNamesTheTable()
+    public void Rebuild_ParkedOldTableInTheWay_IsRefused_AndTheErrorNamesTheTable()
     {
-        // The leftover-shadow refusal, which on this engine is load-bearing in a way it is not on the other
-        // two: MySQL DDL is not transactional, so a rebuild that dies between the shadow CREATE and the swap
-        // strands that shadow. There is no rollback to clean it up, and this refusal is what stops the next
-        // run overwriting whatever it holds -- it forces a human to look at it instead.
+        // A parked old table is what a rebuild stopped after its swap leaves: it holds the pre-rebuild rows, so
+        // it is the operator's to inspect, and this refusal stops the next run overwriting it.
         var table = $"RbCollide_{Uid()}";
         using var conn = OpenMainDb();
         using var cmd = conn.CreateCommand();
@@ -696,10 +694,10 @@ CREATE TABLE `{parent}_zPartner` (`Id` INT NOT NULL, PRIMARY KEY (`Id`));");
             Exec(cmd, $@"
 CREATE TABLE `{table}` (`Id` INT NOT NULL, `Val` VARCHAR(50) NULL, KEY `{MarkerIndex}` (`Val`));
 INSERT INTO `{table}` (`Id`, `Val`) VALUES (1, 'one'), (2, 'two');
-CREATE TABLE `{table}_SchemaSmithRebuild` (`Id` INT NOT NULL);");
+CREATE TABLE `{table}_SchemaSmithOld` (`Id` INT NOT NULL);");
 
-            Assert.That(TableCount(cmd, $"{table}_SchemaSmithRebuild"), Is.EqualTo(1),
-                "Setup precondition: the leftover shadow must exist, or the refusal below is not being tested.");
+            Assert.That(TableCount(cmd, $"{table}_SchemaSmithOld"), Is.EqualTo(1),
+                "Setup precondition: the parked old table must exist, or the refusal below is not being tested.");
 
             var json = $$"""
                 [{
@@ -729,10 +727,8 @@ CREATE TABLE `{table}_SchemaSmithRebuild` (`Id` INT NOT NULL);");
                 "The refusal must fire BEFORE any DDL -- the table and its rows must be exactly as they were.");
             Assert.That(MarkerIndexCount(cmd, table), Is.EqualTo(1),
                 "And the table object itself must be the original one, not a replacement built anyway.");
-            Assert.That(ColumnCount(cmd, $"{table}_SchemaSmithRebuild", "Val"), Is.EqualTo(0),
-                "The leftover must be left exactly as found. The declaration has a Val column and the "
-                + "leftover does not, so a Val appearing here would mean the run rebuilt over the top of "
-                + "it -- which is the one thing this refusal exists to prevent.");
+            Assert.That(TableCount(cmd, $"{table}_SchemaSmithOld"), Is.EqualTo(1),
+                "The parked old table must be left where it is: it holds the pre-rebuild rows.");
 
             // A preview that hid the refusal would tell the operator a rebuild is available where it is not.
             var whatIfEx = Assert.Throws<MySqlException>(() => Rebuild(cmd, json, table, whatIf: true));
@@ -743,6 +739,144 @@ CREATE TABLE `{table}_SchemaSmithRebuild` (`Id` INT NOT NULL);");
         }
         finally
         {
+            Exec(cmd, $"DROP TABLE IF EXISTS `{table}`, `{table}_SchemaSmithRebuild`, `{table}_SchemaSmithOld`");
+            ClearStatusLog(cmd);
+            conn.Close();
+        }
+    }
+
+    // ---- a shadow stranded before the swap ------------------------------------
+
+    private static string TwoColumnJson(string table, string? alsoDeclared = null)
+    {
+        var declared = "{\"Name\": \"" + table + "\", \"Columns\": [{\"Name\": \"Id\", \"DataType\": \"INT\", \"Nullable\": false}, "
+                       + "{\"Name\": \"Val\", \"DataType\": \"VARCHAR(50)\", \"Nullable\": true}]}";
+        if (alsoDeclared != null)
+            declared += ", {\"Name\": \"" + alsoDeclared + "\", \"Columns\": [{\"Name\": \"Id\", \"DataType\": \"INT\", \"Nullable\": false}]}";
+        return "[" + declared + "]";
+    }
+
+    // The live table with two rows and the marker, and the shadow a stopped rebuild left (a row of its own, so a copy
+    // that took anything from it shows).
+    private void LiveTableAndStrandedShadow(IDbCommand cmd, string table) => Exec(cmd, $@"
+CREATE TABLE `{table}` (`Id` INT NOT NULL PRIMARY KEY, `Val` VARCHAR(50) NULL, KEY `{MarkerIndex}` (`Val`));
+INSERT INTO `{table}` (`Id`, `Val`) VALUES (1, 'one'), (2, 'two');
+CREATE TABLE `{table}_SchemaSmithRebuild` (`Id` INT NOT NULL PRIMARY KEY);
+INSERT INTO `{table}_SchemaSmithRebuild` (`Id`) VALUES (99);");
+
+    [Test]
+    public void Rebuild_ShadowStrandedBeforeTheSwap_IsDropped_AndTheRebuildCompletes()
+    {
+        // What a deploy stopped mid-rebuild (Ctrl-C ends its session) leaves on this engine, where DDL cannot be rolled
+        // back. The swap never happened, so the live table is the one in use and the shadow holds nothing it does not.
+        var table = $"RbStrand_{Uid()}";
+        using var conn = OpenMainDb();
+        using var cmd = conn.CreateCommand();
+
+        try
+        {
+            LiveTableAndStrandedShadow(cmd, table);
+            ClearStatusLog(cmd);
+
+            Rebuild(cmd, TwoColumnJson(table), table);
+
+            Assert.That(MarkerIndexCount(cmd, table), Is.EqualTo(0),
+                "The rebuild must have run: the marker index survives only on the original table object.");
+            Assert.That(Strings(cmd, $"SELECT CONCAT(`Id`, ':', COALESCE(`Val`, '<null>')) FROM `{table}` ORDER BY `Id`"),
+                Is.EqualTo(new List<string> { "1:one", "2:two" }),
+                "The live table's rows must come through whole, and nothing from the stranded copy (its row 99) with them.");
+            Assert.That(TableCount(cmd, $"{table}_SchemaSmithRebuild"), Is.EqualTo(0),
+                "Neither the stranded copy nor this run's shadow may be left behind.");
+            Assert.That(TableCount(cmd, $"{table}_SchemaSmithOld"), Is.EqualTo(0),
+                "The renamed-out original must not survive the swap.");
+
+            var log = StatusLog(cmd);
+            Assert.That(log, Does.Contain($"Dropping `{_mainDb}`.`{table}_SchemaSmithRebuild`, left by an interrupted rebuild"),
+                $"The run must say what it dropped and why. Log: {log}");
+            Assert.That(log, Does.Not.Contain("WARNING"),
+                $"Healing the leftover is information, not a warning: it must not turn the run into exit 1. Log: {log}");
+            Assert.That(AuditCount(cmd, $"{table}_SchemaSmithRebuild", "dropped"), Is.EqualTo(1),
+                "The drop must be in the run's audit, so the deployment summary counts the table it removed.");
+            Assert.That(AuditCount(cmd, table, "rebuilt"), Is.EqualTo(1), "And the rebuild itself is audited as usual.");
+        }
+        finally
+        {
+            Exec(cmd, $"DROP TABLE IF EXISTS `{table}`, `{table}_SchemaSmithRebuild`, `{table}_SchemaSmithOld`");
+            ClearStatusLog(cmd);
+            conn.Close();
+        }
+    }
+
+    [Test]
+    public void Rebuild_WhatIf_WithAShadowStrandedBeforeTheSwap_DropsNothing_AndSaysItWould()
+    {
+        var table = $"RbStrandWi_{Uid()}";
+        using var conn = OpenMainDb();
+        using var cmd = conn.CreateCommand();
+
+        try
+        {
+            LiveTableAndStrandedShadow(cmd, table);
+            ClearStatusLog(cmd);
+
+            Rebuild(cmd, TwoColumnJson(table), table, whatIf: true);
+
+            Assert.That(Int(cmd, $"SELECT COUNT(*) FROM `{table}_SchemaSmithRebuild` WHERE `Id` = 99"), Is.EqualTo(1),
+                "A preview must not drop the stranded copy.");
+            Assert.That(MarkerIndexCount(cmd, table), Is.EqualTo(1), "Nor touch the live table.");
+            var log = StatusLog(cmd);
+            Assert.That(log, Does.Contain($"Would drop `{_mainDb}`.`{table}_SchemaSmithRebuild`"),
+                $"The preview must say the leftover would be dropped. Log: {log}");
+            Assert.That(AuditCount(cmd, $"{table}_SchemaSmithRebuild", "wouldDrop"), Is.EqualTo(1),
+                "The preview's manifest must list the drop, so a drift check reports it.");
+            Assert.That(AuditCount(cmd, table, "wouldRebuild"), Is.EqualTo(1), "And the rebuild it would then run.");
+            Assert.That(AuditCount(cmd, $"{table}_SchemaSmithRebuild", "dropped"), Is.EqualTo(0),
+                "A preview must never be recorded as work that happened.");
+        }
+        finally
+        {
+            Exec(cmd, $"DROP TABLE IF EXISTS `{table}`, `{table}_SchemaSmithRebuild`, `{table}_SchemaSmithOld`");
+            ClearStatusLog(cmd);
+            conn.Close();
+        }
+    }
+
+    [TestCase("parkedOld")]
+    [TestCase("declared")]
+    [TestCase("referenced")]
+    public void Rebuild_StrandedShadowThatMayNotBeSchemaSmiths_IsStillRefused(string why)
+    {
+        // Only a shadow alone beside its live table is dropped. Beside a parked old table the state is not a stop before
+        // the swap; a name the package declares is the user's table; a table another one references was not built by a
+        // rebuild. Each keeps the refusal, and the leftover is left exactly as found.
+        var table = $"RbStrandNo_{Uid()}";
+        var child = $"{table}_child";
+        using var conn = OpenMainDb();
+        using var cmd = conn.CreateCommand();
+
+        try
+        {
+            LiveTableAndStrandedShadow(cmd, table);
+            if (why == "parkedOld") Exec(cmd, $"CREATE TABLE `{table}_SchemaSmithOld` (`Id` INT NOT NULL)");
+            if (why == "referenced")
+                Exec(cmd, $"CREATE TABLE `{child}` (`Pid` INT NULL, CONSTRAINT `fk_{Uid()}` FOREIGN KEY (`Pid`) REFERENCES `{table}_SchemaSmithRebuild` (`Id`))");
+            ClearStatusLog(cmd);
+
+            var json = TwoColumnJson(table, why == "declared" ? $"{table}_SchemaSmithRebuild" : null);
+            var ex = Assert.Throws<MySqlException>(() => Rebuild(cmd, json, table));
+
+            Assert.That(ex, Is.Not.Null);
+            Assert.That(ex!.Message, Does.Contain(table), $"The refusal must name the table. Got: '{ex.Message}'.");
+            var log = StatusLog(cmd);
+            Assert.That(log, Does.Contain("already in use"), $"The log must say what is in the way. Log: {log}");
+            Assert.That(Int(cmd, $"SELECT COUNT(*) FROM `{table}_SchemaSmithRebuild` WHERE `Id` = 99"), Is.EqualTo(1),
+                $"The leftover must be left exactly as found ({why}).");
+            Assert.That(MarkerIndexCount(cmd, table), Is.EqualTo(1), "And the live table untouched.");
+            Assert.That(AuditCount(cmd, $"{table}_SchemaSmithRebuild", "dropped"), Is.EqualTo(0), "Nothing recorded as dropped.");
+        }
+        finally
+        {
+            Exec(cmd, $"DROP TABLE IF EXISTS `{child}`");
             Exec(cmd, $"DROP TABLE IF EXISTS `{table}`, `{table}_SchemaSmithRebuild`, `{table}_SchemaSmithOld`");
             ClearStatusLog(cmd);
             conn.Close();

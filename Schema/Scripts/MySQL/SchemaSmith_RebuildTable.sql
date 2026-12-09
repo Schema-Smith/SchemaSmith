@@ -57,9 +57,9 @@ DELIMITER //
 --
 --   Step 1 (create shadow / copy / reseed) -- FULLY REVERSIBLE. A failure strands the shadow table and
 --     nothing else. The original is untouched under its own name with all of its rows, its inbound
---     foreign keys, its indexes and its constraints. The stranded shadow is NOT auto-dropped: the
---     shadow/old name-collision refusal below catches it on the next run and makes a human look at it,
---     which is the same judgement the collision refusal already makes about any leftover.
+--     foreign keys, its indexes and its constraints. The next rebuild of the table drops the stranded
+--     shadow and says so (section 3): it never went live, so it holds nothing the original does not. A
+--     deploy stopped here (Ctrl-C ends its session) must not leave the product unable to deploy.
 --
 --   Step 2 (RENAME TABLE t TO t_old, t_shadow TO t) -- ATOMIC. It either happens or it does not.
 --
@@ -99,6 +99,8 @@ BEGIN
     DECLARE v_WorkingSetMissing TINYINT DEFAULT 0;
     DECLARE v_Probe INT DEFAULT 0;
     DECLARE v_Count INT DEFAULT 0;
+    DECLARE v_ShadowCount INT DEFAULT 0;
+    DECLARE v_OldCount INT DEFAULT 0;
     DECLARE v_ShadowColumnList LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_CopyColumnList LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_LiveCollation VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -334,9 +336,13 @@ BEGIN
     --
     -- MySQL and MariaDB cap an identifier at 64 CHARACTERS (not bytes -- which is why this needs no
     -- equivalent of the PostgreSQL twin's 63-byte refusal: LEFT(name, 45) plus the longest suffix is 64
-    -- characters exactly, on any alphabet). Both names are refused if already taken -- a leftover from an
-    -- interrupted rebuild is an operator decision, not something to overwrite, and on this engine that
-    -- refusal is doing double duty: it is also what surfaces a shadow stranded by a step-1 failure.
+    -- characters exactly, on any alphabet).
+    --
+    -- A shadow stranded by a step-1 stop, with no parked old table beside it, is dropped and the rebuild
+    -- goes on: the swap never happened, so the live table is the one in use and the shadow holds nothing it
+    -- does not. Anything else in the way is refused for an operator to inspect: a parked old table (it
+    -- holds the pre-rebuild rows), a working name the package itself declares, or a shadow another table's
+    -- foreign key references (nothing SchemaSmith built would be).
     -- ================================================================================================
     SET v_ShadowRaw = CONCAT(LEFT(v_TableRaw, 45), '_SchemaSmithRebuild');
     SET v_OldRaw = CONCAT(LEFT(v_TableRaw, 45), '_SchemaSmithOld');
@@ -345,12 +351,50 @@ BEGIN
     SET v_ShadowQualified = CONCAT(SchemaSmith_SafeBacktickWrap(v_SchemaRaw), '.', SchemaSmith_SafeBacktickWrap(v_ShadowRaw));
     SET v_OldQualified = CONCAT(SchemaSmith_SafeBacktickWrap(v_SchemaRaw), '.', SchemaSmith_SafeBacktickWrap(v_OldRaw));
 
-    SELECT COUNT(*) INTO v_Count
+    SELECT COALESCE(SUM(SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_ShadowKey), 0),
+           COALESCE(SUM(SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_OldKey), 0)
+      INTO v_ShadowCount, v_OldCount
       FROM INFORMATION_SCHEMA.TABLES ist
      WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR ist.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(ist.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) IN (v_ShadowKey, v_OldKey);
 
-    IF v_Count > 0 THEN
+    IF v_ShadowCount > 0 AND v_OldCount = 0 THEN
+        SELECT COUNT(*) INTO v_Count FROM _SchemaSmith_Tables t WHERE t.TableKey = v_ShadowKey;
+        IF v_Count = 0 THEN
+            BEGIN
+                -- Present only when ModifiedTableQuench called this; a direct call has no other templates.
+                DECLARE CONTINUE HANDLER FOR 1146 SET v_Count = 0;
+                SELECT COUNT(*) INTO v_Count FROM _SchemaSmith_TablesDeclaredElsewhere e
+                 WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = v_ShadowKey;
+            END;
+        END IF;
+        IF v_Count = 0 THEN
+            SELECT COUNT(*) INTO v_Count
+              FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+             WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+               AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = v_ShadowKey;
+        END IF;
+        IF v_Count = 0 THEN
+            IF p_WhatIf = 1 THEN
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('  Would drop ', v_ShadowQualified, ', left by an interrupted rebuild of ', v_Qualified,
+                        ' before its swap, then rebuild it: ', v_Qualified, ' is the table in use and the copy holds nothing it does not.'));
+            ELSE
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('  Dropping ', v_ShadowQualified, ', left by an interrupted rebuild of ', v_Qualified,
+                        ' before its swap: ', v_Qualified, ' is the table in use and the copy holds nothing it does not.'));
+                SET @exec_sql = CONCAT('DROP TABLE ', v_ShadowQualified);
+                PREPARE stmt FROM @exec_sql;
+                EXECUTE stmt;
+                DEALLOCATE PREPARE stmt;
+            END IF;
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+            VALUES (CONNECTION_ID(), 'table', v_ShadowRaw, IF(p_WhatIf = 1, 'wouldDrop', 'dropped'));
+            SET v_ShadowCount = 0;
+        END IF;
+    END IF;
+
+    IF v_ShadowCount + v_OldCount > 0 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         VALUES (CONNECTION_ID(), CONCAT('  Table rebuild refused for ', v_Qualified, ': the working names ',
                 v_ShadowQualified, ' / ', v_OldQualified,
@@ -963,7 +1007,7 @@ BEGIN
                 VALUES (CONNECTION_ID(), CONCAT('  Table rebuild aborted for ', v_Qualified, ': the replacement holds ',
                         v_RowsAfter, ' rows but the original holds ', v_RowsBefore,
                         '. Nothing has been swapped -- the original table is untouched under its own name; the shadow ',
-                        v_ShadowQualified, ' is left in place for inspection and must be dropped deliberately.'));
+                        v_ShadowQualified, ' is left in place for inspection; the next rebuild of this table drops it.'));
                 SET @ss_msg = CONCAT('Table rebuild aborted for ', v_TableRaw, ': row count mismatch. See the deploy log.');
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
             END IF;
@@ -992,7 +1036,7 @@ BEGIN
             VALUES (CONNECTION_ID(), CONCAT('  Table rebuild aborted for ', v_Qualified, ': the original held ',
                     v_RowsBefore, ' rows when the copy started and holds ', v_RowsFinal,
                     ' now, so another session wrote to it mid-rebuild and those rows are not in the replacement. Nothing has been swapped -- the original table is untouched under its own name; the shadow ',
-                    v_ShadowQualified, ' is left in place for inspection and must be dropped deliberately. Re-run against a quiesced target.'));
+                    v_ShadowQualified, ' is left in place for inspection; the next rebuild of this table drops it. Re-run against a quiesced target.'));
             SET @ss_msg = CONCAT('Table rebuild aborted for ', v_TableRaw, ': the source changed mid-rebuild. See the deploy log.');
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
         END IF;
