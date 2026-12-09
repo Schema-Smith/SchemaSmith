@@ -22,8 +22,10 @@ public sealed record SessionTimeouts(int CommandTimeoutSeconds, int? LockTimeout
 
     public static SessionTimeouts Default { get; } = new(0, null, DefaultContentionRetryAttempts);
 
+    // The clients, and the timer that stops a MySQL-family script, take the limit in milliseconds as a 32-bit number, so a
+    // larger one failed with the client's own error, naming no setting.
     public static SessionTimeouts Read(IConfigurationRoot config) => new(
-        WholeNumber(config, SettingsKeys.CommandTimeoutSeconds, min: 0, max: int.MaxValue) ?? 0,
+        WholeNumber(config, SettingsKeys.CommandTimeoutSeconds, min: 0, max: ConnectionString.MaxCommandTimeoutSeconds) ?? 0,
         WholeNumber(config, SettingsKeys.LockTimeoutSeconds, min: 1, max: 86400),
         WholeNumber(config, SettingsKeys.ContentionRetryAttempts, min: 1, max: 100) ?? DefaultContentionRetryAttempts);
 
@@ -32,9 +34,7 @@ public sealed record SessionTimeouts(int CommandTimeoutSeconds, int? LockTimeout
         var raw = config?[key];
         if (string.IsNullOrWhiteSpace(raw)) return null;
         if (!int.TryParse(raw.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value < min || value > max)
-            throw new RunFailedException(max == int.MaxValue
-                ? $"{key} is '{raw}'; it must be a whole number, {min} or more."
-                : $"{key} is '{raw}'; it must be a whole number from {min} to {max.ToString(CultureInfo.InvariantCulture)}.");
+            throw new RunFailedException($"{key} is '{raw}'; it must be a whole number from {min} to {max.ToString(CultureInfo.InvariantCulture)}.");
         return value;
     }
 

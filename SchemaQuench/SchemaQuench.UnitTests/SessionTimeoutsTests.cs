@@ -44,6 +44,8 @@ public class SessionTimeoutsTests
 
     [TestCase("Target:CommandTimeoutSeconds", "-1")]
     [TestCase("Target:CommandTimeoutSeconds", "ten")]
+    [TestCase("Target:CommandTimeoutSeconds", "2000001")]
+    [TestCase("Target:CommandTimeoutSeconds", "4294968")]
     [TestCase("Target:LockTimeoutSeconds", "0")]
     [TestCase("Target:LockTimeoutSeconds", "1.5")]
     [TestCase("Target:ContentionRetryAttempts", "0")]
@@ -54,8 +56,9 @@ public class SessionTimeoutsTests
         Assert.That(ex!.Message, Does.Contain(key).And.Contain(value));
     }
 
-    // A setting with no upper bound said "a whole number from 0 to any".
-    [TestCase("Target:CommandTimeoutSeconds", "-1", "it must be a whole number, 0 or more.")]
+    // A command limit past what the clients take in milliseconds failed with the client's own error, naming no setting.
+    [TestCase("Target:CommandTimeoutSeconds", "-1", "it must be a whole number from 0 to 2000000.")]
+    [TestCase("Target:CommandTimeoutSeconds", "4294968", "it must be a whole number from 0 to 2000000.")]
     [TestCase("Target:ContentionRetryAttempts", "101", "it must be a whole number from 1 to 100.")]
     public void TheRefusal_StatesTheRangeInWords(string key, string value, string expected)
     {

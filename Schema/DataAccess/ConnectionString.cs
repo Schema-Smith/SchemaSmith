@@ -32,13 +32,17 @@ public static class ConnectionString
     /// for no limit. Unset, every command took the client library's 30 seconds, so extracting a large table's data failed.
     /// A command timeout already in the connection properties or a --ConnectionString wins.
     /// </summary>
+    public const int MaxCommandTimeoutSeconds = 2_000_000;
+
     public static string WithSourceCommandTimeout(string connectionString, Platform platform, IConfigurationRoot config)
     {
         var raw = config?[Configuration.SettingsKeys.SourceCommandTimeoutSeconds];
         var seconds = 0;
+        // The clients take the limit in milliseconds as a 32-bit number; a larger one failed with the client's own error.
         if (!string.IsNullOrWhiteSpace(raw) && (!int.TryParse(raw.Trim(), System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out seconds)))
-            throw new Utility.RunFailedException($"{Configuration.SettingsKeys.SourceCommandTimeoutSeconds} is '{raw}'; it must be a whole number of seconds, 0 for no limit.");
+                System.Globalization.CultureInfo.InvariantCulture, out seconds) || seconds > MaxCommandTimeoutSeconds))
+            throw new Utility.RunFailedException($"{Configuration.SettingsKeys.SourceCommandTimeoutSeconds} is '{raw}'; it must be a whole number of seconds "
+                                                 + $"from 0 to {MaxCommandTimeoutSeconds}, 0 for no limit.");
         return WithCommandTimeout(connectionString, platform, seconds);
     }
 

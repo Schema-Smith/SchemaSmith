@@ -278,7 +278,7 @@ The platform-specific `ShouldCast` flags are simply ignored when they don't appl
 | `Source:Password` | string | _(empty)_ | Login password. |
 | `Source:Database` | string | _(required)_ | Name of the database to extract from. |
 | `Source:ConnectionProperties` | object | `{}` | Arbitrary key-value pairs appended to the connection string. Platform-specific keys -- see the [Configuration Reference](configuration.md#connection-configuration). |
-| `Source:CommandTimeoutSeconds` | int | `0` | How long one extraction command may run; `0` is no limit. A command timeout set in `ConnectionProperties` or a `--ConnectionString` takes precedence. |
+| `Source:CommandTimeoutSeconds` | int | `0` | How long one extraction command may run; `0` is no limit, and at most `2000000` (about 23 days). A command timeout set in `ConnectionProperties` or a `--ConnectionString` takes precedence. |
 | `Source:LockTimeoutSeconds` | int | `30` | How long extraction waits for a table another session holds, 1--86400. See [A table another session holds](#a-table-another-session-holds). |
 
 #### A table another session holds

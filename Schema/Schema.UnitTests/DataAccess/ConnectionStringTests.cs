@@ -447,10 +447,12 @@ public class ConnectionStringTests
 
     [TestCase("-1")]
     [TestCase("ten")]
+    [TestCase("2000001")]
+    [TestCase("4294968")]
     public void WithSourceCommandTimeout_RefusesAValueThatIsNotWholeSeconds(string setting)
     {
         var ex = Assert.Throws<Schema.Utility.RunFailedException>(() =>
             ConnectionString.WithSourceCommandTimeout("Server=s", Platform.SqlServer, Config(setting)));
-        Assert.That(ex!.Message, Does.Contain("Source:CommandTimeoutSeconds").And.Contain(setting));
+        Assert.That(ex!.Message, Does.Contain("Source:CommandTimeoutSeconds").And.Contain(setting).And.Contain("0 to 2000000"));
     }
 }
