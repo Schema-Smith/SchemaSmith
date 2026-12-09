@@ -400,10 +400,17 @@ END $t$;");
 [ { "Schema": "{{r.Other}}", "Name": "Unrelated", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false } ] } ]
 """;
 
+    // Plain tests over one body rather than test cases: [NonParallelizable] on a parameterized method did not keep its cases
+    // out of the parallel group, and another fixture's deploy into the same database could act on the records first.
+    [Test]
     [NonParallelizable]
-    [TestCase(true, TestName = "KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(a row the key does not hold for)")]
-    [TestCase(false, TestName = "KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(rows the key holds for)")]
-    public void KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(bool violatingRow)
+    public void KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere_OverARowTheKeyDoesNotHoldFor() => KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(true);
+
+    [Test]
+    [NonParallelizable]
+    public void KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere_OverRowsTheKeyHoldsFor() => KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(false);
+
+    private void KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(bool violatingRow)
     {
         NpgsqlConnection.ClearAllPools(); // no idle session of another test holds the lock
         using var r = Seeded();
@@ -463,10 +470,17 @@ END $t$;");
     // was still running, the other product's deploy found its declared key missing and added it: validated whatever it had
     // been, or, over a row the key had tolerated, stopping on a false "cannot vouch" error, while this deploy went on to put
     // it back itself. The declared key is now left to the deploy that set it aside, as the records are.
+    // Plain tests over one body rather than test cases: [NonParallelizable] on a parameterized method did not keep its cases
+    // out of the parallel group, and another fixture's deploy into the same database could act on the records first.
+    [Test]
     [NonParallelizable]
-    [TestCase(false, TestName = "ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(a validated key)")]
-    [TestCase(true, TestName = "ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(a NOT VALID key over a row it does not hold for)")]
-    public void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(bool notValid)
+    public void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt_AValidatedKey() => ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(false);
+
+    [Test]
+    [NonParallelizable]
+    public void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt_ANotValidKeyOverARowItDoesNotHoldFor() => ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(true);
+
+    private void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(bool notValid)
     {
         NpgsqlConnection.ClearAllPools(); // no idle session of another test holds the lock
         using var r = Seeded();
@@ -810,14 +824,33 @@ END $t$;");
 [ { "Schema": "{{r.Other}}", "Name": "Unrelated", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false } ] } ]
 """;
 
+    // Plain tests over one body rather than test cases: [NonParallelizable] on a parameterized method did not keep its cases
+    // out of the parallel group, and another fixture's deploy into the same database could act on the records first.
+    [Test]
     [NonParallelizable]
-    [TestCase("action", "[\"ParentId\"]", "[\"Id\"]", "CASCADE, DROP COLUMN \"Secret\"", "are not ones a foreign key can have")]
-    [TestCase("second", "[\"ParentId\"]", "[\"Id\"]", "NO ACTION; DROP TABLE {canary}", "are not ones a foreign key can have")]
-    [TestCase("columns", "[\"ParentId\\\") REFERENCES {parent} (\\\"Id\\\"), DROP COLUMN \\\"Secret\"]", "[\"Id\"]", "NO ACTION", "are not columns of")]
-    [TestCase("refcols", "[\"ParentId\"]", "[\"Id\\\"), DROP COLUMN \\\"Secret\"]", "NO ACTION", "referenced columns are not columns of")]
-    [TestCase("text", "FOREIGN KEY (\"ParentId\") REFERENCES {parent} (\"Id\"), DROP COLUMN \"Secret\"", "[\"Id\"]", "NO ACTION", "are not lists of column names")]
-    [TestCase("parent", "[\"ParentId\"]", "[\"Id\"]", "NO ACTION", "is not a table in this database")]
-    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing(string shape, string childColumns, string referencedColumns,
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Action() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("action", "[\"ParentId\"]", "[\"Id\"]", "CASCADE, DROP COLUMN \"Secret\"", "are not ones a foreign key can have");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Second() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("second", "[\"ParentId\"]", "[\"Id\"]", "NO ACTION; DROP TABLE {canary}", "are not ones a foreign key can have");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Columns() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("columns", "[\"ParentId\\\") REFERENCES {parent} (\\\"Id\\\"), DROP COLUMN \\\"Secret\"]", "[\"Id\"]", "NO ACTION", "are not columns of");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Refcols() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("refcols", "[\"ParentId\"]", "[\"Id\\\"), DROP COLUMN \\\"Secret\"]", "NO ACTION", "referenced columns are not columns of");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Text() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("text", "FOREIGN KEY (\"ParentId\") REFERENCES {parent} (\"Id\"), DROP COLUMN \"Secret\"", "[\"Id\"]", "NO ACTION", "are not lists of column names");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Parent() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("parent", "[\"ParentId\"]", "[\"Id\"]", "NO ACTION", "is not a table in this database");
+
+    private void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing(string shape, string childColumns, string referencedColumns,
                                                                                     string deleteAction, string expected)
     {
         using var r = Seeded();

@@ -358,10 +358,17 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
     private static string Waiting(Run r, string spid, string token) => r.Scalar(
         $"SELECT STRING_AGG(ObjectName, ',') WITHIN GROUP (ORDER BY ObjectName) FROM SchemaSmith.ChangeAudit WHERE SessionId = {spid} AND ActionType = 'waiting' AND ObjectName LIKE '%{token}%'");
 
+    // Plain tests over one body rather than test cases: [NonParallelizable] on a parameterized method did not keep its cases
+    // out of the parallel group, and another fixture's deploy into the same database could act on the records first.
+    [Test]
     [NonParallelizable]
-    [TestCase(true, TestName = "KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(a row the key does not hold for)")]
-    [TestCase(false, TestName = "KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(rows the key holds for)")]
-    public void KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(bool violatingRow)
+    public void KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere_OverARowTheKeyDoesNotHoldFor() => KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(true);
+
+    [Test]
+    [NonParallelizable]
+    public void KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere_OverRowsTheKeyHoldsFor() => KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(false);
+
+    private void KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(bool violatingRow)
     {
         SqlConnection.ClearAllPools(); // no idle session of another test holds the lock
         using var r = Seeded();
@@ -420,10 +427,17 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
     // was still running, the other product's deploy found its declared key missing and added it: validated and trusted
     // whatever it had been, or, over a row the key had tolerated, stopping on a false "cannot vouch" error, while this deploy
     // went on to put it back itself. The declared key is now left to the deploy that set it aside, as the records are.
+    // Plain tests over one body rather than test cases: [NonParallelizable] on a parameterized method did not keep its cases
+    // out of the parallel group, and another fixture's deploy into the same database could act on the records first.
+    [Test]
     [NonParallelizable]
-    [TestCase(false, TestName = "ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(a trusted key)")]
-    [TestCase(true, TestName = "ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(an untrusted key over a row it does not hold for)")]
-    public void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(bool untrusted)
+    public void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt_ATrustedKey() => ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(false);
+
+    [Test]
+    [NonParallelizable]
+    public void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt_AnUntrustedKeyOverARowItDoesNotHoldFor() => ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(true);
+
+    private void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(bool untrusted)
     {
         SqlConnection.ClearAllPools(); // no idle session of another test holds the lock
         using var r = Seeded();
@@ -747,13 +761,29 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         return string.Join(" | ", lines);
     }
 
+    // Plain tests over one body rather than test cases: [NonParallelizable] on a parameterized method did not keep its cases
+    // out of the parallel group, and another fixture's deploy into the same database could act on the records first.
+    [Test]
     [NonParallelizable]
-    [TestCase("second", "<c i=\"1\">ParentId</c>", "<c i=\"1\">Id</c>", "NO ACTION; DROP TABLE dbo.[{canary}]", "is not one a foreign key can have")]
-    [TestCase("columns", "<c i=\"1\">ParentId]) REFERENCES [dbo].[{parent}] ([Id]); DROP TABLE dbo.[{canary}]; --</c>", "<c i=\"1\">Id</c>", "NO ACTION", "are not columns of")]
-    [TestCase("refcols", "<c i=\"1\">ParentId</c>", "<c i=\"1\">Id]); DROP TABLE dbo.[{canary}]; --</c>", "NO ACTION", "referenced columns are not columns of")]
-    [TestCase("text", "FOREIGN KEY ([ParentId]) REFERENCES [dbo].[{parent}] ([Id]); DROP TABLE dbo.[{canary}]", "<c i=\"1\">Id</c>", "NO ACTION", "column lists are not")]
-    [TestCase("parent", "<c i=\"1\">ParentId</c>", "<c i=\"1\">Id</c>", "NO ACTION", "is not a table in this database")]
-    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing(string shape, string childColumns, string referencedColumns,
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Second() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("second", "<c i=\"1\">ParentId</c>", "<c i=\"1\">Id</c>", "NO ACTION; DROP TABLE dbo.[{canary}]", "is not one a foreign key can have");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Columns() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("columns", "<c i=\"1\">ParentId]) REFERENCES [dbo].[{parent}] ([Id]); DROP TABLE dbo.[{canary}]; --</c>", "<c i=\"1\">Id</c>", "NO ACTION", "are not columns of");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Refcols() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("refcols", "<c i=\"1\">ParentId</c>", "<c i=\"1\">Id]); DROP TABLE dbo.[{canary}]; --</c>", "NO ACTION", "referenced columns are not columns of");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Text() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("text", "FOREIGN KEY ([ParentId]) REFERENCES [dbo].[{parent}] ([Id]); DROP TABLE dbo.[{canary}]", "<c i=\"1\">Id</c>", "NO ACTION", "column lists are not");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Parent() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("parent", "<c i=\"1\">ParentId</c>", "<c i=\"1\">Id</c>", "NO ACTION", "is not a table in this database");
+
+    private void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing(string shape, string childColumns, string referencedColumns,
                                                                                     string deleteAction, string expected)
     {
         using var r = Seeded();
