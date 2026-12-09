@@ -416,6 +416,58 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         });
     }
 
+    // Another product declares the key, on its own table, that references the table this deploy rebuilds. While this deploy
+    // was still running, the other product's deploy found its declared key missing and added it: validated and trusted
+    // whatever it had been, or, over a row the key had tolerated, stopping on a false "cannot vouch" error, while this deploy
+    // went on to put it back itself. The declared key is now left to the deploy that set it aside, as the records are.
+    [NonParallelizable]
+    [TestCase(false, TestName = "ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(a trusted key)")]
+    [TestCase(true, TestName = "ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(an untrusted key over a row it does not hold for)")]
+    public void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(bool untrusted)
+    {
+        SqlConnection.ClearAllPools(); // no idle session of another test holds the lock
+        using var r = Seeded();
+        var child = $"{r.Token}_C";
+        var key = $"{r.Token}_FK";
+        var owner = $"Owner_{r.Token}";
+        var childJson = $$"""
+[ { "Schema": "[dbo]", "Name": "[{{child}}]",
+    "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[ParentId]", "DataType": "INT", "Nullable": true } ],
+    "ForeignKeys": [ { "Name": "[{{key}}]", "Columns": "[ParentId]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[{{r.Parent}}]", "RelatedColumns": "[Id]" } ] } ]
+""";
+        using var other = new Run(_connectionString, _mainDb);
+        other.Deploy(childJson, owner);
+        r.Exec($"INSERT INTO dbo.[{child}] VALUES (1, 1)");
+        if (untrusted)
+            r.Exec($"ALTER TABLE dbo.[{child}] NOCHECK CONSTRAINT [{key}]; INSERT INTO dbo.[{child}] VALUES (2, 99); ALTER TABLE dbo.[{child}] CHECK CONSTRAINT [{key}]");
+        var before = r.Key(key, "ParentId");
+        Assert.That(before, Is.EqualTo(untrusted ? "1|1|0" : "1|0|0"), "setup: the key's state");
+
+        // This deploy rebuilds the parent and is still running: past its index pass, short of its foreign-key pass.
+        r.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, foreignKeys: false);
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("1"), "setup: the key is set aside");
+        Assert.That(r.LockMode(), Is.EqualTo("Shared"), "setup: the deploy holds the lock until its foreign-key pass");
+
+        string log = null;
+        Assert.DoesNotThrow(() => log = Messages(other.Conn, () => other.Deploy(childJson, owner)), "the product that declares the key does not stop on it");
+        Assert.Multiple(() =>
+        {
+            Assert.That(log, Does.Contain($"Foreign key [dbo].[{child}].[{key}] waits: the deploy that set it aside while rebuilding a table is still running"));
+            Assert.That(log, Does.Not.Contain($"Adding foreign key [dbo].[{child}].[{key}]"));
+            Assert.That(r.Key(key, "ParentId"), Is.Null, "the declaring deploy did not add it");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("1"), "its record is untouched");
+            Assert.That(other.LockMode(), Is.EqualTo("NoLock"));
+        });
+
+        r.Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = '{_productName}', @WhatIf = 0");
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key(key, "ParentId"), Is.EqualTo(before), "the deploy that set it aside put it back as it was");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("0"));
+            Assert.That(r.LockMode(), Is.EqualTo("NoLock"));
+        });
+    }
+
     // SchemaQuench runs the foreign-key pass again after a lock timeout or a deadlock. The pass gave up the deploy's lock on
     // any error, so in the gap before the retry another deploy took its records for a stopped run's and put them back
     // trusted and enabled. On those two errors the lock now stays with the deploy until the retry ends the pass.

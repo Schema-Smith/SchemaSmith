@@ -15,6 +15,32 @@ BEGIN TRY
   SET NOCOUNT ON
 
   RAISERROR('Add Missing Foreign Keys', 10, 100) WITH NOWAIT
+  -- A declared key that is missing because another deploy's rebuild set it aside, while that deploy is still running, is
+  -- that deploy's to put back, as it was: it is not added here, and the restore below names it as waiting. Whether such a
+  -- deploy is running is decided once, with the record in hand, the same way the restore decides it (see there), and the
+  -- answer holds for the rest of the pass.
+  DECLARE @v_RsOthersLive BIT = 0, @v_RsLock INT, @v_RsDecided BIT = 0
+  IF EXISTS (SELECT 1
+               FROM #ForeignKeys f WITH (NOLOCK)
+               JOIN SchemaSmith.RebuildSetAsideForeignKeys sa ON sa.[ChildSchema] = SchemaSmith.fn_StripBracketWrapping(f.[Schema]) COLLATE DATABASE_DEFAULT
+                                                             AND sa.[ChildTable] = SchemaSmith.fn_StripBracketWrapping(f.[TableName]) COLLATE DATABASE_DEFAULT
+                                                             AND sa.[KeyName] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) COLLATE DATABASE_DEFAULT
+               WHERE NOT EXISTS (SELECT 1 FROM #SchemaSmithSetAsideThisRun m
+                                  WHERE m.[ChildSchema] = sa.[ChildSchema] AND m.[ChildTable] = sa.[ChildTable] AND m.[KeyName] = sa.[KeyName]
+                                    AND m.[ParentSchema] = sa.[ParentSchema] AND m.[ParentTable] = sa.[ParentTable])
+                 AND NOT EXISTS (SELECT 1 FROM sys.foreign_keys sf
+                                  WHERE sf.[parent_object_id] = OBJECT_ID(f.[Schema] + '.' + f.[TableName])
+                                    AND sf.[name] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName])))
+  BEGIN
+    SET @v_RsDecided = 1
+    IF @WhatIf = 1
+      SET @v_RsOthersLive = CASE WHEN APPLOCK_TEST('public', N'SchemaSmith_RebuildSetAside', 'Exclusive', 'Session') = 1 THEN 0 ELSE 1 END
+    ELSE
+    BEGIN
+      EXEC @v_RsLock = sp_getapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0
+      IF @v_RsLock < 0 SET @v_RsOthersLive = 1
+    END
+  END
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Adding foreign key ' + REPLACE(REPLACE(f.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(f.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(f.[KeyName], '''', ''''''), '%', '%%') + REPLACE(CASE WHEN RTRIM(ISNULL(f.[VariantName], '')) <> '' THEN ' (variant: ' + REPLACE(RTRIM(f.[VariantName]), '''', '''''') + ')' ELSE '' END, '%', '%%') +
                                   REPLACE(REPLACE(CASE WHEN EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = f.[Schema] AND t.[Name] = f.[TableName] AND t.[NewTable] = 0 AND COALESCE(t.[OnlineApply], @OnlineApply) <> 'OFF') THEN ' (not covered by OnlineApply)' ELSE '' END, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   -- WITH NOCHECK leaves the existing rows unchecked (Validated false); NOT FOR REPLICATION
@@ -59,7 +85,8 @@ BEGIN TRY
                                                                              AND sa.[KeyName] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) COLLATE DATABASE_DEFAULT
                            LEFT JOIN #SchemaSmithSetAsideThisRun m ON m.[ChildSchema] = sa.[ChildSchema] AND m.[ChildTable] = sa.[ChildTable] AND m.[KeyName] = sa.[KeyName]
                                                                  AND m.[ParentSchema] = sa.[ParentSchema] AND m.[ParentTable] = sa.[ParentTable]
-                           WHERE NOT EXISTS (SELECT *
+                           WHERE NOT (@v_RsOthersLive = 1 AND sa.[KeyName] IS NOT NULL AND m.[KeyName] IS NULL)
+                             AND (NOT EXISTS (SELECT *
                                                FROM sys.foreign_keys sf
                                                WHERE sf.[parent_object_id] = OBJECT_ID(f.[Schema] + '.' + f.[TableName])
                                                  AND sf.[name] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]))
@@ -68,7 +95,7 @@ BEGIN TRY
                               OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
                                                            WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'foreignKey'
                                                              AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
-                                                               = REPLACE(REPLACE(f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT))
+                                                               = REPLACE(REPLACE(f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT)))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF CHARINDEX('@v_ss_m', @v_SQL) > 0 SET @v_SQL = 'DECLARE @v_ss_m NVARCHAR(2048);' + CHAR(13) + CHAR(10) + @v_SQL
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
@@ -79,14 +106,22 @@ BEGIN TRY
       SELECT @@SPID, 'foreignKey', f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], 'wouldCreate',
              CASE WHEN EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = f.[Schema] AND t.[Name] = f.[TableName] AND t.[NewTable] = 0 AND COALESCE(t.[OnlineApply], @OnlineApply) <> 'OFF') THEN 'notCovered' END
         FROM #ForeignKeys f WITH (NOLOCK)
-        WHERE NOT EXISTS (SELECT *
+        WHERE NOT (@v_RsOthersLive = 1
+                   AND EXISTS (SELECT 1 FROM SchemaSmith.RebuildSetAsideForeignKeys sa
+                                WHERE sa.[ChildSchema] = SchemaSmith.fn_StripBracketWrapping(f.[Schema]) COLLATE DATABASE_DEFAULT
+                                  AND sa.[ChildTable] = SchemaSmith.fn_StripBracketWrapping(f.[TableName]) COLLATE DATABASE_DEFAULT
+                                  AND sa.[KeyName] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) COLLATE DATABASE_DEFAULT
+                                  AND NOT EXISTS (SELECT 1 FROM #SchemaSmithSetAsideThisRun m
+                                                   WHERE m.[ChildSchema] = sa.[ChildSchema] AND m.[ChildTable] = sa.[ChildTable] AND m.[KeyName] = sa.[KeyName]
+                                                     AND m.[ParentSchema] = sa.[ParentSchema] AND m.[ParentTable] = sa.[ParentTable])))
+          AND (NOT EXISTS (SELECT *
                             FROM sys.foreign_keys sf
                             WHERE sf.[parent_object_id] = OBJECT_ID(f.[Schema] + '.' + f.[TableName])
                               AND sf.[name] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName]))
            OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
                        WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'foreignKey'
                          AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
-                           = REPLACE(REPLACE(f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT)
+                           = REPLACE(REPLACE(f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT))
 
   -- The inbound keys a table rebuild set aside (RebuildTable). A key back on its table -- declared and added above, or
   -- re-created by hand -- is done with; one whose table is gone cannot come back. Every other one is added again as it
@@ -105,12 +140,11 @@ BEGIN TRY
     -- A record this run did not write may be another deploy's that is still running: every deploy that sets keys aside holds
     -- a shared lock from before it records them until its own foreign-key pass ends (RebuildTable), and puts them back
     -- itself. Its records cannot be told from a stopped run's, so while any such deploy holds that lock, records this run
-    -- did not write are left to it, named, and recorded as waiting. Decided at the first such record the loop reaches, not
-    -- before it: a record another deploy commits after a look taken earlier was written under that deploy's lock, so trying
+    -- did not write are left to it, named, and recorded as waiting. Decided at the first such record in hand (at the declared
+    -- add above, or in this loop), not before it: a record another deploy commits after a look taken earlier was written under that deploy's lock, so trying
     -- the lock when the record is in hand is what tells a running deploy's records from a stopped run's. Taken exclusively
     -- and without waiting, so once held no deploy can take the shared lock and record more; either answer holds for the
     -- rest of the loop. A preview only tests it.
-    DECLARE @v_RsOthersLive BIT = 0, @v_RsLock INT, @v_RsDecided BIT = 0
     DECLARE restore_cursor CURSOR LOCAL FAST_FORWARD FOR
       SELECT [ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames], [ReferencedColumnNames],
              [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled]

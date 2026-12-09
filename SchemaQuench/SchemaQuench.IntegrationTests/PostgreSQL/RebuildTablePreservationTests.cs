@@ -459,6 +459,58 @@ END $t$;");
         });
     }
 
+    // Another product declares the key, on its own table, that references the table this deploy rebuilds. While this deploy
+    // was still running, the other product's deploy found its declared key missing and added it: validated whatever it had
+    // been, or, over a row the key had tolerated, stopping on a false "cannot vouch" error, while this deploy went on to put
+    // it back itself. The declared key is now left to the deploy that set it aside, as the records are.
+    [NonParallelizable]
+    [TestCase(false, TestName = "ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(a validated key)")]
+    [TestCase(true, TestName = "ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(a NOT VALID key over a row it does not hold for)")]
+    public void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(bool notValid)
+    {
+        NpgsqlConnection.ClearAllPools(); // no idle session of another test holds the lock
+        using var r = Seeded();
+        var owner = $"Owner_{r.Schema}";
+        var childJson = $$"""
+[ { "Schema": "{{r.Other}}", "Name": "C",
+    "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false }, { "Name": "ParentId", "DataType": "INT", "Nullable": true } ],
+    "ForeignKeys": [ { "Name": "fk_other", "Columns": "ParentId", "RelatedTableSchema": "{{r.Schema}}", "RelatedTable": "Parent", "RelatedColumns": "Id" } ] } ]
+""";
+        using var other = new Run(_connectionString, _mainDb);
+        RunTableQuenchProc(other.Conn.CreateCommand(), childJson, productName: owner);
+        r.Exec($@"INSERT INTO ""{r.Other}"".""C"" VALUES (1, 1);");
+        if (notValid)
+            r.Exec($@"ALTER TABLE ""{r.Other}"".""C"" DROP CONSTRAINT fk_other; INSERT INTO ""{r.Other}"".""C"" VALUES (2, 99);
+                      ALTER TABLE ""{r.Other}"".""C"" ADD CONSTRAINT fk_other FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"") NOT VALID;");
+        var before = r.Key("fk_other");
+        Assert.That(before, Is.EqualTo(notValid ? "1|0" : "1|1"), "setup: the key's state");
+
+        // This deploy rebuilds the parent and is still running: past its index pass, short of its foreign-key pass.
+        r.DeployShortOfTheForeignKeyPass(r.Json("VARCHAR(60)"), _productName);
+        Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}'"), Is.EqualTo("1"), "setup: the key is set aside");
+        Assert.That(r.LockModes(), Is.EqualTo("ShareLock"), "setup: the deploy holds the lock until its foreign-key pass");
+
+        string log = null;
+        Assert.DoesNotThrow(() => log = Notices(other.Conn, () => RunTableQuenchProc(other.Conn.CreateCommand(), childJson, productName: owner)),
+            "the product that declares the key does not stop on it");
+        Assert.Multiple(() =>
+        {
+            Assert.That(log, Does.Contain($"Foreign key {r.Other}.C.fk_other waits: the deploy that set it aside while rebuilding a table is still running"));
+            Assert.That(log, Does.Not.Contain($"Add missing foreign key {r.Other}.C.fk_other"));
+            Assert.That(r.Key("fk_other"), Is.Null, "the declaring deploy did not add it");
+            Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}'"), Is.EqualTo("1"), "its record is untouched");
+            Assert.That(other.LockModes(), Is.EqualTo("none"));
+        });
+
+        r.ForeignKeyPass(r.Json("VARCHAR(60)"), whatIf: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key("fk_other"), Is.EqualTo(before), "the deploy that set it aside put it back as it was");
+            Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}'"), Is.EqualTo("0"));
+            Assert.That(r.LockModes(), Is.EqualTo("none"));
+        });
+    }
+
     // A deploy killed between its rebuild and its foreign-key pass: its session, and the lock with it, are gone, so the next
     // deploy puts its keys back. A record it did not write comes back validated, as any such record does.
     [Test]

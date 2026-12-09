@@ -56,6 +56,29 @@ BEGIN
     PRIMARY KEY ("ChildSchema", "ChildTable", "KeyName"));
 
   RAISE NOTICE 'Add Missing Foreign Keys';
+  -- A declared key that is missing because another deploy's rebuild set it aside, while that deploy is still running, is
+  -- that deploy's to put back, as it was: it is not added here, and the restore below names it as waiting. Whether such a
+  -- deploy is running is decided once, with the record in hand, the same way the restore decides it (see there), and the
+  -- answer holds for the rest of the pass.
+  IF EXISTS (SELECT 1
+               FROM temp_fks fk
+               JOIN "SchemaSmith"."RebuildSetAsideForeignKeys" sa ON sa."ChildSchema" = fk."TableSchema" AND sa."ChildTable" = fk."TableName" AND sa."KeyName" = fk."Name"
+               WHERE NOT EXISTS (SELECT 1 FROM pg_temp.temp_setaside_this_run m
+                                  WHERE m."ChildSchema" = sa."ChildSchema" AND m."ChildTable" = sa."ChildTable" AND m."KeyName" = sa."KeyName")
+                 AND NOT EXISTS (SELECT 1 FROM pg_constraint con
+                                   JOIN pg_class rel ON rel.oid = con.conrelid
+                                   JOIN pg_namespace nsp ON nsp.oid = con.connamespace AND nsp.nspname = fk."TableSchema" AND rel.relname = fk."TableName"
+                                  WHERE con.contype = 'f' AND con.conname = fk."Name")) THEN
+    v_Decided := TRUE;
+    IF p_WhatIf THEN
+      v_OthersLive := EXISTS (SELECT 1 FROM pg_catalog.pg_locks l
+                               WHERE l.locktype = 'advisory' AND l.granted AND l.pid <> pg_backend_pid() AND l.objsubid = 2
+                                 AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+                                 AND l.classid::int = hashtext('SchemaSmith:RebuildSetAside') AND l.objid::int = 0);
+    ELSE
+      v_OthersLive := NOT pg_try_advisory_lock(hashtext('SchemaSmith:RebuildSetAside'), 0);
+    END IF;
+  END IF;
   SELECT STRING_AGG('RAISE NOTICE ''  Add missing foreign key %.%.%'', ''' || REPLACE((fk."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((fk."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((fk."Name" || CASE WHEN COALESCE(fk."VariantName", '') <> '' THEN ' (variant: ' || REPLACE(fk."VariantName", '''', '''''') || ')' ELSE '' END ||
                     CASE WHEN v."Online" THEN ' (online, validated after this pass)'
                          WHEN v."Form" = 'unavailable' THEN ' (online unavailable: ' || "SchemaSmith"."OnlineUnavailableReason"(fk."TableSchema", fk."TableName", 'foreignKey') || ')'
@@ -112,7 +135,10 @@ BEGIN
                                'ALTER TABLE ' || "SchemaSmith"."QuoteName"(fk."TableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."TableName") ||
                                ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(fk."Name") || ';' AS "Validate"
                           FROM (SELECT "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, fk."TableSchema", fk."TableName", 'foreignKey') AS "Form") f) v
-    WHERE NOT EXISTS (SELECT 1
+    WHERE NOT (v_OthersLive AND sa."KeyName" IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM pg_temp.temp_setaside_this_run t
+                                WHERE t."ChildSchema" = sa."ChildSchema" AND t."ChildTable" = sa."ChildTable" AND t."KeyName" = sa."KeyName"))
+      AND NOT EXISTS (SELECT 1
                         FROM pg_constraint con
                         JOIN pg_class rel ON rel.oid = con.conrelid
                         JOIN pg_namespace nsp ON nsp.oid = con.connamespace
@@ -128,7 +154,12 @@ BEGIN
       SELECT pg_backend_pid(), 'foreignKey', fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name", 'wouldCreate',
              "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, fk."TableSchema", fk."TableName", 'foreignKey')
         FROM temp_fks fk
-        WHERE NOT EXISTS (SELECT 1
+        WHERE NOT (v_OthersLive
+                   AND EXISTS (SELECT 1 FROM "SchemaSmith"."RebuildSetAsideForeignKeys" sa
+                                WHERE sa."ChildSchema" = fk."TableSchema" AND sa."ChildTable" = fk."TableName" AND sa."KeyName" = fk."Name"
+                                  AND NOT EXISTS (SELECT 1 FROM pg_temp.temp_setaside_this_run t
+                                                   WHERE t."ChildSchema" = sa."ChildSchema" AND t."ChildTable" = sa."ChildTable" AND t."KeyName" = sa."KeyName")))
+          AND (NOT EXISTS (SELECT 1
                             FROM pg_constraint con
                             JOIN pg_class rel ON rel.oid = con.conrelid
                             JOIN pg_namespace nsp ON nsp.oid = con.connamespace
@@ -139,7 +170,7 @@ BEGIN
            -- Under WhatIf a modified key was not really dropped, but the real run re-creates it.
            OR EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                        WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'foreignKey'
-                         AND a."ObjectName" = fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name");
+                         AND a."ObjectName" = fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name"));
   END IF;
 
   -- The inbound keys a table rebuild set aside (RebuildTable). A key back on its table -- declared and added above, or
@@ -154,8 +185,8 @@ BEGIN
     -- A record this run did not write may be another deploy's that is still running: every deploy that sets keys aside
     -- holds a shared lock from before it records them until its own foreign-key pass ends (RebuildTable), and puts them
     -- back itself. Its records cannot be told from a stopped run's, so while any such deploy holds that lock, records this
-    -- run did not write are left to it, named, and recorded as waiting. Decided at the first such record the loop reaches,
-    -- not before it: a record another deploy commits after a look taken earlier was written under that deploy's lock, so
+    -- run did not write are left to it, named, and recorded as waiting. Decided at the first such record in hand (at the declared
+    -- add above, or in this loop), not before it: a record another deploy commits after a look taken earlier was written under that deploy's lock, so
     -- trying the lock when the record is in hand is what tells a running deploy's records from a stopped run's. Taken
     -- exclusively and without waiting, so once held no deploy can take the shared lock and record more; either answer
     -- holds for the rest of the loop. A preview only reads pg_locks, and takes nothing.
