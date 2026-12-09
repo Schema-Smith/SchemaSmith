@@ -31,6 +31,7 @@ public class HiddenRenameTests : ObjectScriptDeployFixture
     private const string HostileSchema = "h r]'.s";
     private const string PlainOld = "hr_client";
     private const string HostileOld = "o]l'd. n";
+    private const string ViewOld = "hr_client_v";
     private readonly string _password = "Hr!" + Guid.NewGuid().ToString("N")[..20];
 
     private static string Q(string name) => "[" + name.Replace("]", "]]") + "]";
@@ -38,6 +39,14 @@ public class HiddenRenameTests : ObjectScriptDeployFixture
     private void DropAll()
     {
         Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
+        foreach (var schema in new[] { PlainSchema, HostileSchema })
+        foreach (var name in new[] { "hr_customer", ViewOld })
+        {
+            // A rename that went wrong leaves the view or sequence under either name.
+            var target = $"{Q(schema)}.{Q(name)}".Replace("'", "''");
+            Exec($"IF OBJECT_ID(N'{target}', 'V') IS NOT NULL DROP VIEW {Q(schema)}.{Q(name)}");
+            Exec($"IF OBJECT_ID(N'{target}', 'SO') IS NOT NULL DROP SEQUENCE {Q(schema)}.{Q(name)}");
+        }
         foreach (var schema in new[] { PlainSchema, HostileSchema })
         foreach (var table in new[] { "hr_customer", PlainOld, HostileOld })
             Exec($"DROP TABLE IF EXISTS {Q(schema)}.{Q(table)}");
@@ -166,5 +175,35 @@ public class HiddenRenameTests : ObjectScriptDeployFixture
         Deploy();
 
         Assert.That(Tables(schema, "hr_customer"), Is.EqualTo(1));
+    }
+
+    // An old name that is not a table (a view or a sequence of that name) was renamed to the declared table's name and
+    // recorded as a table rename, and the deploy went on to treat the view as the table. It is refused, naming what the
+    // old name is, and nothing is renamed or created.
+    [TestCase("VIEW", false)]
+    [TestCase("VIEW", true)]
+    [TestCase("SEQUENCE", false)]
+    public void ARename_WhoseOldNameIsNotATable_IsRefused_AndRenamesNothing(string kind, bool whatIf)
+    {
+        Exec(kind == "VIEW" ? $"CREATE VIEW [dbo].{Q(ViewOld)} AS SELECT 1 AS id" : $"CREATE SEQUENCE [dbo].{Q(ViewOld)} AS INT START WITH 1");
+        WritePackage("");
+        WriteFile("Tables", "hr_customer.json", $$"""
+            { "Name": "[hr_customer]", "Schema": "[dbo]", "OldName": "{{Q(ViewOld)}}",
+              "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "[PK_hr_customer]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ] }
+            """);
+
+        var result = Deploy(whatIf: whatIf, expectSuccess: false);
+
+        var what = kind == "VIEW" ? "a view" : "a sequence";
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Failure, Is.Not.Null, "the deploy is refused");
+            Assert.That(result.Audit.Where(r => r.ObjectType == "table" && r.Action is "renamed" or "wouldRename"), Is.Empty, "no table rename is recorded");
+            Assert.That(Tables(PlainSchema, "hr_customer"), Is.EqualTo(0), "nothing is created or renamed under the new name");
+            Assert.That(Count($"SELECT COUNT(*) FROM sys.objects WHERE name = N'{ViewOld}' AND schema_id = SCHEMA_ID(N'dbo')"), Is.EqualTo(1), "the old name keeps its object");
+            Assert.That(result.Log.Any(l => l != null && l.Contains($"[dbo].[hr_customer] declares OldName [dbo].{Q(ViewOld)}, which is {what}, not a table")), Is.True,
+                "the refusal names the old object and what it is; log: " + string.Join(" | ", result.Log.Where(l => l != null && l.StartsWith("ERROR"))));
+        });
     }
 }

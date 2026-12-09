@@ -202,18 +202,35 @@ BEGIN TRY
   CLOSE old_names
   DEALLOCATE old_names
 
+  -- An old name held by something other than a table (a view, a sequence, a procedure) is not this table under its old
+  -- name: renaming it would give the view the declared table's name and record a table rename. Refused, naming what it is.
+  DECLARE @v_NotATable NVARCHAR(600), @v_NotATableNew NVARCHAR(600), @v_NotATableKind NVARCHAR(120)
+  SELECT TOP 1 @v_NotATable = t.[Schema] + '.' + t.[OldName], @v_NotATableNew = t.[Schema] + '.' + t.[Name],
+               @v_NotATableKind = LOWER(REPLACE(o.[type_desc], '_', ' '))
+    FROM #Tables t WITH (NOLOCK)
+    JOIN sys.objects o ON o.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[OldName])
+    WHERE ISNULL(SchemaSmith.fn_StripBracketWrapping(t.[OldName]), '') <> ''
+      AND o.[type] <> 'U'
+      AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL
+  IF @v_NotATable IS NOT NULL
+  BEGIN
+    SET @v_NotATableKind = CASE @v_NotATableKind WHEN 'view' THEN 'a view' WHEN 'sequence object' THEN 'a sequence'
+                                                 ELSE 'a ' + REPLACE(@v_NotATableKind, 'sql ', '') END
+    RAISERROR('Table %s declares OldName %s, which is %s, not a table, so it cannot be renamed. Remove the OldName, or rename or drop that object first.', 16, 1, @v_NotATableNew, @v_NotATable, @v_NotATableKind)
+  END
+
   RAISERROR('Handle Table Renames', 10, 100) WITH NOWAIT
   -- #781: the renames this step makes, recorded once it has made them (or, under WhatIf, would make them).
   IF OBJECT_ID('tempdb..#RenamedTables') IS NOT NULL DROP TABLE #RenamedTables
   SELECT t.[Schema], t.[OldName], t.[Name]
     INTO #RenamedTables
     FROM #Tables t WITH (NOLOCK)
-    WHERE OBJECT_ID(t.[Schema] + '.' + t.[OldName]) IS NOT NULL
+    WHERE OBJECT_ID(t.[Schema] + '.' + t.[OldName], 'U') IS NOT NULL
       AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Rename ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[OldName], '''', ''''''), '%', '%%') + ' to ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'EXEC sp_rename N''' + REPLACE((t.[Schema] + '.' + t.[OldName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(t.[Name]), '''', '''''') + ''';' + CHAR(13) + CHAR(10) AS NVARCHAR(MAX))
                            FROM #Tables t WITH (NOLOCK)
-                           WHERE OBJECT_ID(t.[Schema] + '.' + t.[OldName]) IS NOT NULL
+                           WHERE OBJECT_ID(t.[Schema] + '.' + t.[OldName], 'U') IS NOT NULL
                              AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
