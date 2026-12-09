@@ -1649,14 +1649,16 @@ BEGIN TRY
   BEGIN
     RAISERROR('Fixup Table XML Compression', 10, 100) WITH NOWAIT
     SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Altering table XML compression for ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                    'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' REBUILD PARTITION=ALL WITH (XML_COMPRESSION=' + CASE WHEN w.[XmlCompression] = 1 THEN 'ON' ELSE 'OFF' END + CASE WHEN ol.[Form] IN ('online', 'resumable') THEN ', ONLINE = ON' ELSE '' END + ');' + CHAR(13) + CHAR(10) +
+                                    'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' REBUILD PARTITION=ALL WITH (XML_COMPRESSION=' + CASE WHEN w.[XmlCompression] = 1 THEN 'ON' ELSE 'OFF' END + CASE WHEN ot.[Mode] <> 'OFF' AND SchemaSmith.fn_OnlineOperationsAvailable() = 1 THEN ', ONLINE = ON' ELSE '' END + ');' + CHAR(13) + CHAR(10) +
                                     'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''table'', N''' + REPLACE((t.[Schema] + '.' + t.[Name]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'');' AS NVARCHAR(MAX))
                              FROM #Tables t WITH (NOLOCK)
                              CROSS APPLY (SELECT [XmlCompression] = CONVERT(TINYINT, CASE WHEN ISNULL(t.[XmlCompression], 0) = 1 OR EXISTS (SELECT 1 FROM #Indexes ci WITH (NOLOCK) WHERE ci.[Schema] = t.[Schema] AND ci.[TableName] = t.[Name] AND ci.[Clustered] = 1 AND ISNULL(ci.[XmlCompression], 0) = 1) THEN 1 ELSE 0 END)) w
-                             -- The rebuild is the clustered index's (or the heap's): built as that index would be.
-                             OUTER APPLY (SELECT TOP (1) f.[Form] FROM #OnlineForms f WITH (NOLOCK) JOIN #Indexes ci WITH (NOLOCK) ON ci.[Schema] = f.[Schema] AND ci.[TableName] = f.[TableName] AND SchemaSmith.fn_StripBracketWrapping(ci.[IndexName]) = f.[IndexName] AND ci.[Clustered] = 1
-                                           WHERE f.[Kind] = 'index' AND f.[Schema] = t.[Schema] AND f.[TableName] = t.[Name]) ol
+                             -- The rebuild is the table's own, its heap or its clustered index, so it is built as the table's OnlineApply says.
+                             JOIN #OnlineTables ot WITH (NOLOCK) ON ot.[Schema] = t.[Schema] AND ot.[Name] = t.[Name]
                              WHERE t.NewTable = 0
+                               -- A columnstore table has no XML compression (16210), and a memory-optimized one is never rebuilt.
+                               AND NOT EXISTS (SELECT 1 FROM sys.indexes cx WHERE cx.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) AND cx.[type] = 5)
+                               AND ISNULL(OBJECTPROPERTY(OBJECT_ID(t.[Schema] + '.' + t.[Name]), 'TableIsMemoryOptimized'), 0) = 0
                                -- Once per table, not once per partition.
                                AND EXISTS (SELECT 1 FROM sys.partitions p
                                             WHERE p.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) AND p.index_id < 2
@@ -1670,6 +1672,9 @@ BEGIN TRY
           FROM #Tables t WITH (NOLOCK)
           CROSS APPLY (SELECT [XmlCompression] = CONVERT(TINYINT, CASE WHEN ISNULL(t.[XmlCompression], 0) = 1 OR EXISTS (SELECT 1 FROM #Indexes ci WITH (NOLOCK) WHERE ci.[Schema] = t.[Schema] AND ci.[TableName] = t.[Name] AND ci.[Clustered] = 1 AND ISNULL(ci.[XmlCompression], 0) = 1) THEN 1 ELSE 0 END)) w
           WHERE t.NewTable = 0
+            -- A columnstore table has no XML compression (16210), and a memory-optimized one is never rebuilt.
+            AND NOT EXISTS (SELECT 1 FROM sys.indexes cx WHERE cx.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) AND cx.[type] = 5)
+            AND ISNULL(OBJECTPROPERTY(OBJECT_ID(t.[Schema] + '.' + t.[Name]), 'TableIsMemoryOptimized'), 0) = 0
             AND EXISTS (SELECT 1 FROM sys.partitions p
                          WHERE p.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) AND p.index_id < 2
                            AND COALESCE(CONVERT(TINYINT, {{XmlCompressionRead}}), 0) <> w.[XmlCompression])
@@ -1692,6 +1697,8 @@ BEGIN TRY
                              WHERE EXISTS (SELECT 1 FROM sys.partitions p
                                             WHERE p.[object_id] = si.[object_id] AND p.index_id = si.index_id
                                               AND COALESCE(CONVERT(TINYINT, {{XmlCompressionRead}}), 0) <> w.[XmlCompression])
+                               -- A columnstore index has no XML compression (16210), and a memory-optimized table's indexes are never rebuilt.
+                               AND si.[type] NOT IN (5, 6) AND ISNULL(OBJECTPROPERTY(si.[object_id], 'TableIsMemoryOptimized'), 0) = 0
                                -- The table pass above compares the clustered index's partitions against the same setting and,
                                -- on a real run, rebuilds them; a preview has not, so it would list the clustered index twice.
                                AND NOT (@WhatIf = 1 AND si.[index_id] = 1 AND t.NewTable = 0)

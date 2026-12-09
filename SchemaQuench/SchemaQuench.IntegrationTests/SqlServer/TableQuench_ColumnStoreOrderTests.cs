@@ -281,6 +281,26 @@ public class TableQuench_ColumnStoreOrderTests : BaseTableQuenchTests
         });
     }
 
+    // A columnstore table has no XML compression to set: a table declaring XmlCompression failed every deploy with 16210.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AClusteredColumnstoreTableDeclaringXmlCompression_Deploys_AndRedeploysAsANoOp(bool indexOnly)
+    {
+        var table = indexOnly ? "CsXmlCompI" : "CsXmlCompF";
+        var json = Json(table, null).Replace($"\"Name\": \"{table}\",", $"\"Name\": \"{table}\", \"XmlCompression\": true,");
+        WithTable(table, cmd =>
+        {
+            cmd.CommandText = "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'";
+            if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
+            RunTableQuenchProc(cmd, Json(table, null));
+            ClearAudit(cmd);
+            Assert.DoesNotThrow(() => RunTableQuenchProc(cmd, json, indexOnly: indexOnly), "the first deploy declaring it");
+            Assert.DoesNotThrow(() => RunTableQuenchProc(cmd, json, indexOnly: indexOnly), "the next deploy");
+            Assert.That(Audit(cmd, $"[dbo].[{table}]", "modified") + Audit(cmd, $"[dbo].[{table}].[CCI_{table}]", "modified"), Is.Empty,
+                "nothing is rebuilt for it");
+        });
+    }
+
     // 35343 and 35307 on SQL Server 2016.
     [Test]
     public void AClusteredColumnstoreOverAMaxColumn_IsSkippedBelow2017()

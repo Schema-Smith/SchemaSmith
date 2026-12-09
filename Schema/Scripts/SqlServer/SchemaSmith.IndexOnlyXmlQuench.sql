@@ -443,6 +443,8 @@ BEGIN TRY
                              WHERE EXISTS (SELECT 1 FROM sys.partitions p
                                             WHERE p.[object_id] = si.[object_id] AND p.index_id = si.index_id
                                               AND COALESCE(CONVERT(TINYINT, {{XmlCompressionRead}}), 0) <> w.[XmlCompression])
+                               -- A columnstore index has no XML compression (16210), and a memory-optimized table's indexes are never rebuilt.
+                               AND si.[type] NOT IN (5, 6) AND ISNULL(OBJECTPROPERTY(si.[object_id], 'TableIsMemoryOptimized'), 0) = 0
                              FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
     IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   END

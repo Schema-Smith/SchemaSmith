@@ -412,6 +412,31 @@ public class TableQuench_OnlineApplyTests : BaseTableQuenchTests
         });
     }
 
+    // A heap has no index to take a form from: its rebuild is the table's, and is online as the table's setting says.
+    [TestCase("PREFER")]
+    [TestCase("REQUIRE")]
+    public void AHeapsXmlCompressionChange_IsRebuiltOnline(string online)
+    {
+        var t = Unique("OnXmlHeap");
+        WithTable(t, (conn, cmd) =>
+        {
+            if (Convert.ToInt32(Scalar(cmd, "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'")) == 0)
+                Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
+            string Version(bool on) =>
+                Json(t, Index($"IX_{t}", "[V]"), ", { \"Name\": \"[Doc]\", \"DataType\": \"XML\", \"Nullable\": true }")
+                    .Replace($"\"Name\": \"[{t}]\",", $"\"Name\": \"[{t}]\", \"XmlCompression\": {(on ? "true" : "false")},");
+            Quench(cmd, Version(false));
+            var printed = Printed(conn, cmd, Version(true), online);
+            Quench(cmd, Version(true), online);
+            Assert.Multiple(() =>
+            {
+                Assert.That(printed, Does.Contain($"ALTER TABLE [dbo].[{t}] REBUILD PARTITION=ALL WITH (XML_COMPRESSION=ON, ONLINE = ON)"));
+                Assert.That(Scalar(cmd, $"EXEC('SELECT CAST(MAX(CAST(xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions WHERE [object_id] = OBJECT_ID(''dbo.{t}'') AND index_id = 0')"),
+                    Is.EqualTo("1"), "the heap");
+            });
+        });
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public void AConstraintsIgnoreDupKeyChange_IsStillDroppedAndCreated(bool indexOnly)
