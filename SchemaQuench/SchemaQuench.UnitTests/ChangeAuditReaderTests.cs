@@ -173,9 +173,13 @@ public class ChangeAuditReaderTests
     }
 
     // A foreign key another deploy set aside, and still has to put back, is recorded only as waiting; the reason says why.
-    [TestCase("waiting", "setAsideByARunningDeploy")]
-    [TestCase("created", null)]
-    [TestCase("wouldCreate", null)]
-    public void AWaitingRow_CarriesWhyItWaits(string action, string reason) =>
-        Assert.That(ChangeAuditReader.ReasonFor(action), Is.EqualTo(reason));
+    [TestCase("waiting", null, "setAsideByARunningDeploy")]
+    [TestCase("created", null, null)]
+    [TestCase("wouldCreate", null, null)]
+    // A foreign key a stopped run recorded disabled or not trusted (not validated, not enforced) comes back stronger than it was.
+    [TestCase("created", "restoredStrongerThanRecorded", "restoredStrongerThanRecorded")]
+    [TestCase("wouldCreate", "restoredStrongerThanRecorded", "restoredStrongerThanRecorded")]
+    [TestCase("created", "something else", null)]
+    public void AForeignKeyRow_CarriesItsReason(string action, string detail, string reason) =>
+        Assert.That(ChangeAuditReader.ReasonFor(action, detail), Is.EqualTo(reason));
 }

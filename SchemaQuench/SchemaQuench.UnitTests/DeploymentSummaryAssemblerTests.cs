@@ -661,4 +661,24 @@ public class DeploymentSummaryAssemblerTests
             Assert.That(oc.Dropped.ForeignKeys, Is.Zero);
         });
     }
+
+    // A foreign key a stopped run recorded disabled or not trusted, put back enabled and trusted, was created by this run: it is
+    // counted, and its row says why it is not as it was.
+    [Test]
+    public void Assemble_AForeignKeyRestoredStrongerThanRecorded_IsCounted_AndCarriesItsReason()
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("foreignKey", "[dbo].[Lines].[FK_Lines_Orders]", "created", reason: ModuleRunReason.RestoredStrongerThanRecorded);
+        cap.MarkInstrumented();
+
+        var oc = AssembleWith(changeAudit: cap, protectedModeEnabled: false).ObjectChanges;
+
+        Assert.Multiple(() =>
+        {
+            var detail = oc.Details.Single();
+            Assert.That(detail.Action, Is.EqualTo("created"));
+            Assert.That(detail.Reason, Is.EqualTo("restoredStrongerThanRecorded"));
+            Assert.That(oc.Created.ForeignKeys, Is.EqualTo(1));
+        });
+    }
 }

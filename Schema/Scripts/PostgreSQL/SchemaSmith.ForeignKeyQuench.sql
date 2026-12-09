@@ -26,6 +26,7 @@ DECLARE
   v_Definition TEXT;
   v_Recovered TEXT;
   v_RecordedNotValid BOOLEAN;
+  v_Stronger TEXT;
   v_OthersLive BOOLEAN := FALSE;
   v_Decided BOOLEAN := FALSE;
   v_Foreign BOOLEAN;
@@ -66,7 +67,15 @@ BEGIN
   DROP TABLE IF EXISTS pg_temp.temp_fk_to_add;
   CREATE TEMPORARY TABLE temp_fk_to_add AS
     SELECT fk.*, sa."KeyName" AS "SaKeyName", sa."WasTrusted" AS "SaWasTrusted", m."KeyName" AS "MKeyName", m."WasTrusted" AS "MWasTrusted",
-           (sa."KeyName" IS NOT NULL AND m."KeyName" IS NULL) AS "OthersRecord", c."Missing"
+           (sa."KeyName" IS NOT NULL AND m."KeyName" IS NULL) AS "OthersRecord", c."Missing",
+           -- Recorded NOT VALID (or NOT ENFORCED, which is not validated either) by a run that stopped before putting it back,
+           -- where the package does not declare Validated: the key comes back validated and enforced, and the run says so.
+           CASE WHEN sa."KeyName" IS NOT NULL AND m."KeyName" IS NULL AND NOT sa."WasTrusted" AND fk."ValidatedDeclared" IS NULL AND COALESCE(fk."Enforced", TRUE)
+                THEN 'WARNING: Foreign key ' || fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name" || ' was NOT VALID' ||
+                     CASE WHEN "SchemaSmith"."ServerVersionNum"() >= 18 THEN ' or NOT ENFORCED' ELSE '' END ||
+                     ' when a run that stopped before putting it back set it aside; it is ' || CASE WHEN p_WhatIf THEN 'to be ' ELSE '' END ||
+                     'restored validated and enforced. To have it NOT VALID again, declare it with Validated false' ||
+                     CASE WHEN "SchemaSmith"."ServerVersionNum"() >= 18 THEN '; to have it NOT ENFORCED, with Enforced false' ELSE '' END || '.' END AS "StrongerWarning"
       FROM temp_fks fk
       LEFT JOIN "SchemaSmith"."RebuildSetAsideForeignKeys" sa ON sa."ChildSchema" = fk."TableSchema" AND sa."ChildTable" = fk."TableName" AND sa."KeyName" = fk."Name"
       LEFT JOIN pg_temp.temp_setaside_this_run m ON m."ChildSchema" = sa."ChildSchema" AND m."ChildTable" = sa."ChildTable" AND m."KeyName" = sa."KeyName"
@@ -117,12 +126,15 @@ BEGIN
                     CASE WHEN NOT fk."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18 THEN ' NOT ENFORCED' ELSE '' END ||
                     CASE WHEN NOT COALESCE(fk."ValidatedDeclared", fk."MWasTrusted", TRUE) AND NOT (NOT fk."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18) THEN ' NOT VALID'
                          WHEN v."Online" THEN ' NOT VALID' ELSE '' END || ';' || CHR(10) ||
+                    CASE WHEN fk."StrongerWarning" IS NOT NULL AND NOT p_WhatIf THEN 'RAISE NOTICE ''%'', ' || quote_literal(fk."StrongerWarning") || ';' || CHR(10) ELSE '' END ||
                     CASE WHEN v."Online" AND p_WhatIf THEN v."Validate" || CHR(10)
                          WHEN v."Online" THEN 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating foreign key ' || fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name") || ', ' || quote_literal(v."Validate") || ', NULL, NULL);' || CHR(10)
                          ELSE '' END ||
                     CASE WHEN v."Form" IS NULL
-                         THEN 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''foreignKey'', ''' || REPLACE((fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name")::TEXT, '''', '''''') || ''', ''created'');'
-                         ELSE 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''foreignKey'', ''' || REPLACE((fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name")::TEXT, '''', '''''') || ''', ''created'', ''' || REPLACE((v."Form")::TEXT, '''', '''''') || ''');' END ||
+                         THEN 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail") VALUES (pg_backend_pid(), ''foreignKey'', ''' || REPLACE((fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name")::TEXT, '''', '''''') || ''', ''created'', ' ||
+                              CASE WHEN fk."StrongerWarning" IS NOT NULL THEN '''restoredStrongerThanRecorded''' ELSE 'NULL' END || ');'
+                         ELSE 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode", "Detail") VALUES (pg_backend_pid(), ''foreignKey'', ''' || REPLACE((fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name")::TEXT, '''', '''''') || ''', ''created'', ''' || REPLACE((v."Form")::TEXT, '''', '''''') || ''', ' ||
+                              CASE WHEN fk."StrongerWarning" IS NOT NULL THEN '''restoredStrongerThanRecorded''' ELSE 'NULL' END || ');' END ||
                     CASE WHEN fk."SaKeyName" IS NOT NULL AND NOT p_WhatIf
                          THEN CHR(10) || 'EXCEPTION WHEN duplicate_object THEN RAISE NOTICE ''    Already in place: another deploy restored it first'';' ||
                               -- Recorded as not valid by a row this run did not write: added validated, and rows it once
@@ -130,7 +142,7 @@ BEGIN
                               CASE WHEN fk."MKeyName" IS NULL AND NOT fk."SaWasTrusted" AND fk."ValidatedDeclared" IS NULL
                                    THEN CHR(10) || 'WHEN foreign_key_violation THEN RAISE EXCEPTION ''%'', ' || quote_literal(
                                         'Foreign key ' || fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name" ||
-                                        ' was recorded as not valid in a row of "SchemaSmith"."RebuildSetAsideForeignKeys" that this run did not write and cannot vouch for, so it was added validated, and existing rows violate it. It must be dealt with before any deploy to this database can continue. ' ||
+                                        ' was NOT VALID when a run that stopped before putting it back set it aside. It was added validated, and existing rows violate it. It must be dealt with before any deploy to this database can continue. ' ||
                                         'To add it NOT VALID, review and run: ALTER TABLE ' || "SchemaSmith"."QuoteName"(fk."TableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."TableName") ||
                                         ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(fk."Name") || ' FOREIGN KEY (' || "SchemaSmith"."QuoteColumnList"(fk."Columns") || ') REFERENCES ' ||
                                         "SchemaSmith"."QuoteName"(fk."RelatedTableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."RelatedTable") || ' (' || "SchemaSmith"."QuoteColumnList"(fk."RelatedColumns") || ')' ||
@@ -153,9 +165,15 @@ BEGIN
 
   -- #363: WhatIf twin of the embedded 'foreignKey'/'created' audit above; same predicate.
   IF p_WhatIf THEN
-    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode")
+    SELECT string_agg(fk."StrongerWarning", CHR(10)) INTO v_Stronger FROM pg_temp.temp_fk_to_add fk
+     WHERE fk."StrongerWarning" IS NOT NULL AND NOT (v_OthersLive AND fk."OthersRecord");
+    IF v_Stronger IS NOT NULL THEN
+      RAISE NOTICE '%', v_Stronger;
+    END IF;
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode", "Detail")
       SELECT pg_backend_pid(), 'foreignKey', fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name", 'wouldCreate',
-             "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, fk."TableSchema", fk."TableName", 'foreignKey')
+             "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, fk."TableSchema", fk."TableName", 'foreignKey'),
+             CASE WHEN fk."StrongerWarning" IS NOT NULL THEN 'restoredStrongerThanRecorded' END
         FROM pg_temp.temp_fk_to_add fk
         WHERE NOT (v_OthersLive AND fk."OthersRecord");
   END IF;
@@ -259,14 +277,31 @@ BEGIN
                    CASE WHEN v_Key."IsDeferrable" THEN ' DEFERRABLE' || CASE WHEN v_Key."InitiallyDeferred" THEN ' INITIALLY DEFERRED' ELSE '' END ELSE '' END || ';';
         END IF;
       END IF;
+      -- Recorded NOT VALID (or NOT ENFORCED, which is not validated either) by a run that stopped before putting it back: it
+      -- comes back validated and enforced. Say so, with the state it had, the state it has now, and how to have it again.
+      v_Stronger := CASE WHEN v_Problem IS NULL AND v_RecordedNotValid
+                         THEN 'WARNING: Foreign key ' || v_Child || '.' || quote_ident(v_Key."KeyName") || ' was NOT VALID' ||
+                              CASE WHEN "SchemaSmith"."ServerVersionNum"() >= 18 THEN ' or NOT ENFORCED' ELSE '' END ||
+                              ' when a run that stopped before putting it back set it aside; it is ' || CASE WHEN p_WhatIf THEN 'to be ' ELSE '' END ||
+                              'restored validated and enforced. To have it NOT VALID again: ALTER TABLE ' || v_Child || ' DROP CONSTRAINT ' ||
+                              quote_ident(v_Key."KeyName") || '; ' || rtrim(v_Sql, ';') || ' NOT VALID;' ||
+                              CASE WHEN "SchemaSmith"."ServerVersionNum"() >= 18
+                                   THEN ' To have it NOT ENFORCED: ALTER TABLE ' || v_Child || ' ALTER CONSTRAINT ' || quote_ident(v_Key."KeyName") || ' NOT ENFORCED;'
+                                   ELSE '' END END;
       IF v_Problem IS NOT NULL THEN
         RAISE NOTICE 'WARNING: Not restoring foreign key %.% recorded in "SchemaSmith"."RebuildSetAsideForeignKeys": %. Its row is left in place; delete it once reviewed.',
           v_Child, quote_ident(v_Key."KeyName"), v_Problem;
       ELSIF p_WhatIf THEN
-        RAISE NOTICE '  Restoring foreign key %.%.%', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName" || v_Recovered;
+        IF v_Stronger IS NULL THEN
+          RAISE NOTICE '  Restoring foreign key %.%.%', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName" || v_Recovered;
+        END IF;
         CALL "SchemaSmith"."ExecuteOrDebug"(v_Sql, TRUE);
-        INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
-          VALUES (pg_backend_pid(), 'foreignKey', v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName", 'wouldCreate');
+        IF v_Stronger IS NOT NULL THEN
+          RAISE NOTICE '%', v_Stronger;
+        END IF;
+        INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+          VALUES (pg_backend_pid(), 'foreignKey', v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName", 'wouldCreate',
+                  CASE WHEN v_Stronger IS NOT NULL THEN 'restoredStrongerThanRecorded' END);
       ELSE
         BEGIN
           -- Claimed before the ADD: the records were read once, and another deploy may have cleared this one since -- a key
@@ -275,10 +310,16 @@ BEGIN
            WHERE "ChildSchema" = v_Key."ChildSchema" AND "ChildTable" = v_Key."ChildTable" AND "KeyName" = v_Key."KeyName";
           GET DIAGNOSTICS v_Claimed = ROW_COUNT;
           IF v_Claimed > 0 THEN
-            RAISE NOTICE '  Restoring foreign key %.%.%', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName" || v_Recovered;
+            IF v_Stronger IS NULL THEN
+              RAISE NOTICE '  Restoring foreign key %.%.%', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName" || v_Recovered;
+            END IF;
             EXECUTE v_Sql;
-            INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
-              VALUES (pg_backend_pid(), 'foreignKey', v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName", 'created');
+            IF v_Stronger IS NOT NULL THEN
+              RAISE NOTICE '%', v_Stronger;
+            END IF;
+            INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+              VALUES (pg_backend_pid(), 'foreignKey', v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName", 'created',
+                      CASE WHEN v_Stronger IS NOT NULL THEN 'restoredStrongerThanRecorded' END);
             DELETE FROM pg_temp.temp_setaside_this_run m
              WHERE m."ChildSchema" = v_Key."ChildSchema" AND m."ChildTable" = v_Key."ChildTable" AND m."KeyName" = v_Key."KeyName";
           END IF;
@@ -307,7 +348,7 @@ BEGIN
               RAISE;
             ELSIF SQLSTATE = '23503' AND v_RecordedNotValid THEN
               v_Failed := COALESCE(v_Failed || '; ', '') || v_Child || '.' || quote_ident(v_Key."KeyName")
-                          || ' was recorded as not valid in a row this run did not write and cannot vouch for, so it was added validated, and existing rows violate it. It must be dealt with before any deploy to this database can continue. '
+                          || ' was NOT VALID when a run that stopped before putting it back set it aside. It was added validated, and existing rows violate it. It must be dealt with before any deploy to this database can continue. '
                           || 'To add it NOT VALID, review and run: ' || rtrim(v_Sql, ';') || ' NOT VALID; then delete its row (' || SQLERRM || ')';
             ELSE
               v_Failed := COALESCE(v_Failed || '; ', '') || v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName" || ' (' || SQLERRM || ')';

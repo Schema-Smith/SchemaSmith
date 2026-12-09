@@ -24,6 +24,16 @@ BEGIN TRY
   -- still on its table at the read, so that key is not among those to add.
   IF OBJECT_ID('tempdb..#SchemaSmithFkToAdd') IS NOT NULL DROP TABLE #SchemaSmithFkToAdd
   SELECT f.*, [SaKeyName] = sa.[KeyName], [SaWasTrusted] = sa.[WasTrusted], [MKeyName] = m.[KeyName], [MWasTrusted] = m.[WasTrusted], [MWasEnabled] = m.[WasEnabled],
+         -- Recorded disabled or not trusted by a run that stopped before putting it back, where the package does not declare
+         -- that state: the key comes back enabled and trusted, and the run says so.
+         [StrongerWarning] = CASE WHEN sa.[KeyName] IS NOT NULL AND m.[KeyName] IS NULL
+                                       AND ((sa.[WasEnabled] = 0 AND f.[Enforced] IS NULL) OR (sa.[WasTrusted] = 0 AND f.[Validated] IS NULL))
+                                  THEN 'WARNING: Foreign key ' + f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName] + ' was ' +
+                                       CASE WHEN sa.[WasEnabled] = 0 THEN 'disabled' ELSE 'enabled and not trusted' END +
+                                       ' when a run that stopped before putting it back set it aside; it is ' + CASE WHEN @WhatIf = 1 THEN 'to be ' ELSE '' END +
+                                       'restored enabled and trusted. ' +
+                                       CASE WHEN sa.[WasEnabled] = 0 THEN 'To have it disabled again, declare it with Enforced false.'
+                                            ELSE 'To have it not trusted again, declare it with Validated false.' END END,
          [OthersRecord] = CAST(CASE WHEN sa.[KeyName] IS NOT NULL AND m.[KeyName] IS NULL THEN 1 ELSE 0 END AS BIT)
     INTO #SchemaSmithFkToAdd
     FROM #ForeignKeys f WITH (NOLOCK)
@@ -71,8 +81,11 @@ BEGIN TRY
                                   CASE WHEN ISNULL(f.[NotForReplication], 0) = 1 THEN ' NOT FOR REPLICATION' ELSE '' END + ';' + CHAR(13) + CHAR(10) +
                                   CASE WHEN f.[Enforced] IS NULL AND f.[MWasEnabled] = 0
                                        THEN 'ALTER TABLE ' + f.[Schema] + '.' + f.[TableName] + ' NOCHECK CONSTRAINT ' + f.[KeyName] + ';' + CHAR(13) + CHAR(10) ELSE '' END +
-                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, ''foreignKey'', N''' + REPLACE((f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'', ' +
-                                  CASE WHEN EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = f.[Schema] AND t.[Name] = f.[TableName] AND t.[NewTable] = 0 AND COALESCE(t.[OnlineApply], @OnlineApply) <> 'OFF') THEN '''notCovered''' ELSE 'NULL' END + ');' +
+                                  CASE WHEN f.[StrongerWarning] IS NOT NULL
+                                       THEN 'RAISERROR(''%s'', 10, 100, N''' + REPLACE(f.[StrongerWarning] COLLATE DATABASE_DEFAULT, '''', '''''') + ''') WITH NOWAIT;' + CHAR(13) + CHAR(10) ELSE '' END +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode, Detail) VALUES (@@SPID, ''foreignKey'', N''' + REPLACE((f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'', ' +
+                                  CASE WHEN EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = f.[Schema] AND t.[Name] = f.[TableName] AND t.[NewTable] = 0 AND COALESCE(t.[OnlineApply], @OnlineApply) <> 'OFF') THEN '''notCovered''' ELSE 'NULL' END +
+                                  CASE WHEN f.[StrongerWarning] IS NOT NULL THEN ', ''restoredStrongerThanRecorded''' ELSE ', NULL' END + ');' +
                                   CASE WHEN f.[SaKeyName] IS NOT NULL AND @WhatIf = 0
                                        THEN CHAR(13) + CHAR(10) + 'END TRY' + CHAR(13) + CHAR(10) + 'BEGIN CATCH' + CHAR(13) + CHAR(10) +
                                             'SET @v_ss_m = ERROR_MESSAGE();' + CHAR(13) + CHAR(10) +
@@ -83,7 +96,7 @@ BEGIN TRY
                                             CASE WHEN f.[MKeyName] IS NULL AND f.[SaWasTrusted] = 0 AND f.[Validated] IS NULL
                                                  THEN 'ELSE IF ERROR_NUMBER() = 547' + CHAR(13) + CHAR(10) + 'BEGIN' + CHAR(13) + CHAR(10) +
                                                       'SET @v_ss_m = CONCAT(N''' + REPLACE('Foreign key ' + f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName] +
-                                                          ' was recorded as not trusted in a row of SchemaSmith.RebuildSetAsideForeignKeys that this run did not write and cannot vouch for, so it was added validated, and existing rows violate it. It must be dealt with before any deploy to this database can continue. ' +
+                                                          ' was not trusted when a run that stopped before putting it back set it aside. It was added trusted, and existing rows violate it. It must be dealt with before any deploy to this database can continue. ' +
                                                           'To add it unvalidated, review and run: ALTER TABLE ' + f.[Schema] + '.' + f.[TableName] + ' WITH NOCHECK ADD CONSTRAINT ' + f.[KeyName] +
                                                           ' FOREIGN KEY (' + f.[Columns] + ') REFERENCES ' + f.[RelatedTableSchema] + '.' + f.[RelatedTable] + ' (' + f.[RelatedColumns] + ')' +
                                                           ' ON DELETE ' + f.[DeleteAction] + ' ON UPDATE ' + f.[UpdateAction] + CASE WHEN ISNULL(f.[NotForReplication], 0) = 1 THEN ' NOT FOR REPLICATION' ELSE '' END +
@@ -97,12 +110,20 @@ BEGIN TRY
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF CHARINDEX('@v_ss_m', @v_SQL) > 0 SET @v_SQL = 'DECLARE @v_ss_m NVARCHAR(2048);' + CHAR(13) + CHAR(10) + @v_SQL
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1
+  BEGIN
+    DECLARE @v_StrongerPreview NVARCHAR(MAX) = STUFF((SELECT CHAR(13) + CHAR(10) + f.[StrongerWarning] FROM #SchemaSmithFkToAdd f
+                                                      WHERE f.[StrongerWarning] IS NOT NULL AND NOT (@v_RsOthersLive = 1 AND f.[OthersRecord] = 1)
+                                                      FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+    IF @v_StrongerPreview IS NOT NULL EXEC SchemaSmith.PrintWithNoWait @v_StrongerPreview
+  END
 
   -- #363: WhatIf twin of the embedded 'foreignKey'/'created' audit above; same predicate.
   IF @WhatIf = 1
-    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode)
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode, Detail)
       SELECT @@SPID, 'foreignKey', f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], 'wouldCreate',
-             CASE WHEN EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = f.[Schema] AND t.[Name] = f.[TableName] AND t.[NewTable] = 0 AND COALESCE(t.[OnlineApply], @OnlineApply) <> 'OFF') THEN 'notCovered' END
+             CASE WHEN EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = f.[Schema] AND t.[Name] = f.[TableName] AND t.[NewTable] = 0 AND COALESCE(t.[OnlineApply], @OnlineApply) <> 'OFF') THEN 'notCovered' END,
+             CASE WHEN f.[StrongerWarning] IS NOT NULL THEN 'restoredStrongerThanRecorded' END
         FROM #SchemaSmithFkToAdd f
         WHERE NOT (@v_RsOthersLive = 1 AND f.[OthersRecord] = 1)
 
@@ -118,7 +139,7 @@ BEGIN TRY
     DECLARE @v_RsSchema NVARCHAR(128), @v_RsTable NVARCHAR(128), @v_RsKey NVARCHAR(128), @v_RsParentSchema NVARCHAR(128), @v_RsParentTable NVARCHAR(128),
             @v_RsChildNames NVARCHAR(MAX), @v_RsRefNames NVARCHAR(MAX), @v_RsDelete NVARCHAR(60), @v_RsUpdate NVARCHAR(60), @v_RsNfr BIT,
             @v_RsTrusted BIT, @v_RsEnabled BIT, @v_RsChild NVARCHAR(300), @v_RsParent NVARCHAR(300), @v_RsSql NVARCHAR(MAX), @v_RsFailed NVARCHAR(MAX),
-            @v_RsThisRun BIT, @v_RsRecordedUntrusted BIT, @v_RsRecovered NVARCHAR(40), @v_RsProblem NVARCHAR(400), @v_RsChildCols NVARCHAR(MAX), @v_RsRefCols NVARCHAR(MAX), @v_RsLabel NVARCHAR(600)
+            @v_RsThisRun BIT, @v_RsRecordedUntrusted BIT, @v_RsRecordedDisabled BIT, @v_RsStronger NVARCHAR(MAX), @v_RsRecovered NVARCHAR(40), @v_RsProblem NVARCHAR(400), @v_RsChildCols NVARCHAR(MAX), @v_RsRefCols NVARCHAR(MAX), @v_RsLabel NVARCHAR(600)
     DECLARE @v_RsColumns TABLE ([Side] CHAR(1) NOT NULL, [Ordinal] INT NULL, [Name] NVARCHAR(4000) NULL)
     -- A record this run did not write may be another deploy's that is still running: every deploy that sets keys aside holds
     -- a shared lock from before it records them until its own foreign-key pass ends (RebuildTable), and puts them back
@@ -151,6 +172,7 @@ BEGIN TRY
            AND m.[ParentSchema] = @v_RsParentSchema AND m.[ParentTable] = @v_RsParentTable
       -- A row this run did not write cannot vouch for a key's trust or its enabled state: the key comes back as both.
       SET @v_RsRecordedUntrusted = CASE WHEN @v_RsThisRun = 0 AND @v_RsTrusted = 0 THEN 1 ELSE 0 END
+      SET @v_RsRecordedDisabled = CASE WHEN @v_RsThisRun = 0 AND @v_RsEnabled = 0 THEN 1 ELSE 0 END
       IF @v_RsThisRun = 0 SELECT @v_RsTrusted = 1, @v_RsEnabled = 1
       SET @v_RsRecovered = CASE WHEN @v_RsThisRun = 1 THEN N'' ELSE N' (recorded by an earlier run)' END
       IF @v_RsThisRun = 0 AND @v_RsDecided = 0
@@ -217,15 +239,24 @@ BEGIN TRY
                          ' ON DELETE ' + UPPER(@v_RsDelete) + ' ON UPDATE ' + UPPER(@v_RsUpdate) + CASE WHEN @v_RsNfr = 1 THEN ' NOT FOR REPLICATION' ELSE '' END + ';' +
                          CASE WHEN @v_RsEnabled = 0 THEN ' ALTER TABLE ' + @v_RsChild + ' NOCHECK CONSTRAINT ' + QUOTENAME(@v_RsKey) + ';' ELSE '' END
         END
+        -- Recorded disabled or not trusted by a run that stopped before putting it back: it comes back stronger than it was.
+        -- Say so, with the state it had, the state it has now, and how to have the state it had again.
+        SET @v_RsStronger = CASE WHEN @v_RsProblem IS NULL AND (@v_RsRecordedDisabled = 1 OR @v_RsRecordedUntrusted = 1)
+                                 THEN 'WARNING: Foreign key ' + @v_RsLabel + ' was ' + CASE WHEN @v_RsRecordedDisabled = 1 THEN 'disabled' ELSE 'enabled and not trusted' END +
+                                      ' when a run that stopped before putting it back set it aside; it is ' + CASE WHEN @WhatIf = 1 THEN 'to be ' ELSE '' END + 'restored enabled and trusted. ' +
+                                      CASE WHEN @v_RsRecordedDisabled = 1
+                                           THEN 'To disable it again: ALTER TABLE ' + @v_RsChild + ' NOCHECK CONSTRAINT ' + QUOTENAME(@v_RsKey) + ';'
+                                           ELSE 'To make it not trusted again: ALTER TABLE ' + @v_RsChild + ' NOCHECK CONSTRAINT ' + QUOTENAME(@v_RsKey) + '; ALTER TABLE ' + @v_RsChild + ' CHECK CONSTRAINT ' + QUOTENAME(@v_RsKey) + ';' END END
         IF @v_RsProblem IS NOT NULL
           RAISERROR('WARNING: Not restoring foreign key %s recorded in SchemaSmith.RebuildSetAsideForeignKeys: %s. Its row is left in place; delete it once reviewed.',
                     10, 100, @v_RsLabel, @v_RsProblem) WITH NOWAIT
         ELSE IF @WhatIf = 1
         BEGIN
-          RAISERROR('  Restoring foreign key %s.%s%s', 10, 100, @v_RsChild, @v_RsKey, @v_RsRecovered) WITH NOWAIT
+          IF @v_RsStronger IS NULL RAISERROR('  Restoring foreign key %s.%s%s', 10, 100, @v_RsChild, @v_RsKey, @v_RsRecovered) WITH NOWAIT
           EXEC SchemaSmith.PrintWithNoWait @v_RsSql
-          INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-            VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'wouldCreate')
+          IF @v_RsStronger IS NOT NULL RAISERROR('%s', 10, 100, @v_RsStronger) WITH NOWAIT
+          INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'wouldCreate', CASE WHEN @v_RsStronger IS NOT NULL THEN 'restoredStrongerThanRecorded' END)
         END
         ELSE
         BEGIN
@@ -240,10 +271,11 @@ BEGIN TRY
             DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [ChildSchema] = @v_RsSchema AND [ChildTable] = @v_RsTable AND [KeyName] = @v_RsKey
             IF @@ROWCOUNT > 0
             BEGIN
-              RAISERROR('  Restoring foreign key %s.%s%s', 10, 100, @v_RsChild, @v_RsKey, @v_RsRecovered) WITH NOWAIT
+              IF @v_RsStronger IS NULL RAISERROR('  Restoring foreign key %s.%s%s', 10, 100, @v_RsChild, @v_RsKey, @v_RsRecovered) WITH NOWAIT
               EXEC(@v_RsSql)
-              INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-                VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'created')
+              IF @v_RsStronger IS NOT NULL RAISERROR('%s', 10, 100, @v_RsStronger) WITH NOWAIT
+              INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+                VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'created', CASE WHEN @v_RsStronger IS NOT NULL THEN 'restoredStrongerThanRecorded' END)
             END
             COMMIT TRANSACTION
             IF @v_RsXactAbort = 0 SET XACT_ABORT OFF
@@ -262,8 +294,8 @@ BEGIN TRY
                  OR EXISTS (SELECT 1 FROM sys.foreign_keys sf WHERE sf.[parent_object_id] = OBJECT_ID(@v_RsChild) AND sf.[name] = @v_RsKey)
               DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [ChildSchema] = @v_RsSchema AND [ChildTable] = @v_RsTable AND [KeyName] = @v_RsKey
             ELSE IF ERROR_NUMBER() = 547 AND @v_RsRecordedUntrusted = 1
-              SET @v_RsFailed = ISNULL(@v_RsFailed + '; ', '') + @v_RsLabel + ' was recorded as not trusted in a row this run did not write and cannot vouch for, '
-                                + 'so it was added validated, and existing rows violate it. It must be dealt with before any deploy to this database can continue. To add it unvalidated, review and run: '
+              SET @v_RsFailed = ISNULL(@v_RsFailed + '; ', '') + @v_RsLabel + ' was not trusted when a run that stopped before putting it back set it aside. '
+                                + 'It was added trusted, and existing rows violate it. It must be dealt with before any deploy to this database can continue. To add it unvalidated, review and run: '
                                 + REPLACE(@v_RsSql, ' WITH CHECK ADD CONSTRAINT ', ' WITH NOCHECK ADD CONSTRAINT ') + ' then delete its row (' + ERROR_MESSAGE() + ')'
             ELSE
               SET @v_RsFailed = ISNULL(@v_RsFailed + '; ', '') + @v_RsChild + '.' + QUOTENAME(@v_RsKey) + ' (' + ERROR_MESSAGE() + ')'

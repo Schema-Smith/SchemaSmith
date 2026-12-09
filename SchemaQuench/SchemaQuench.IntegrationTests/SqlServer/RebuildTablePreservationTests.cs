@@ -598,6 +598,105 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         });
     }
 
+    // A deploy killed between its rebuild and its foreign-key pass leaves its records to the next deploy, which puts every
+    // key back enabled and trusted. A key recorded disabled or not trusted comes back stronger than
+    // it was: the next deploy says so, naming the state it had and the state it has now, and its summary row carries its
+    // own reason. A key recorded enabled and trusted comes back as it was, with no warning.
+    [Test]
+    [NonParallelizable]
+    public void KeysAStoppedRunRecordedDisabledOrUntrusted_ComeBackEnabledAndTrusted_SayingSo()
+    {
+        SqlConnection.ClearAllPools();
+        using var r = Seeded();
+        string Child(string n) => $"[dbo].[{r.Token}_{n}]";
+        r.Exec($"CREATE TABLE dbo.[{r.Token}_D] (Id INT NOT NULL, ParentId INT NULL CONSTRAINT [{r.Token}_FKD] REFERENCES dbo.[{r.Parent}] (Id)); " +
+               $"INSERT INTO dbo.[{r.Token}_D] VALUES (1, 1); ALTER TABLE dbo.[{r.Token}_D] NOCHECK CONSTRAINT [{r.Token}_FKD]; " +
+               $"CREATE TABLE dbo.[{r.Token}_U] (Id INT NOT NULL, ParentId INT NULL); INSERT INTO dbo.[{r.Token}_U] VALUES (1, 2); " +
+               $"ALTER TABLE dbo.[{r.Token}_U] WITH NOCHECK ADD CONSTRAINT [{r.Token}_FKU] FOREIGN KEY (ParentId) REFERENCES dbo.[{r.Parent}] (Id); " +
+               $"CREATE TABLE dbo.[{r.Token}_T] (Id INT NOT NULL, ParentId INT NULL CONSTRAINT [{r.Token}_FKT] REFERENCES dbo.[{r.Parent}] (Id)); INSERT INTO dbo.[{r.Token}_T] VALUES (1, 1)");
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key($"{r.Token}_FKD", "ParentId"), Is.EqualTo("1|1|1"), "setup: disabled");
+            Assert.That(r.Key($"{r.Token}_FKU", "ParentId"), Is.EqualTo("1|1|0"), "setup: enabled, not trusted");
+            Assert.That(r.Key($"{r.Token}_FKT", "ParentId"), Is.EqualTo("1|0|0"), "setup: enabled, trusted");
+        });
+        var killed = new Run(_connectionString, _mainDb);
+        var spid = killed.Scalar("SELECT @@SPID");
+        killed.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, foreignKeys: false);
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{r.Token}%'"), Is.EqualTo("3"), "setup: three keys set aside");
+        r.Exec($"KILL {spid}");
+        killed.Abandon();
+
+        using var other = new Run(_connectionString, _mainDb);
+        var otherSpid = other.Scalar("SELECT @@SPID");
+        var log = Messages(other.Conn, () => other.Deploy(OtherProductsTable(other), $"Unrelated_{r.Token}"));
+        var created = other.Scalar("SELECT STRING_AGG(ObjectName + '=' + ISNULL(Detail, ''), ',') WITHIN GROUP (ORDER BY ObjectName) FROM SchemaSmith.ChangeAudit " +
+                                   $"WHERE SessionId = {otherSpid} AND ObjectType = 'foreignKey' AND ActionType = 'created' AND ObjectName LIKE '%{r.Token}%'");
+        Assert.Multiple(() =>
+        {
+            Assert.That(log, Does.Contain($"WARNING: Foreign key {Child("D")}.[{r.Token}_FKD] was disabled when a run that stopped before putting it back set it aside; it is restored enabled and trusted. " +
+                                          $"To disable it again: ALTER TABLE {Child("D")} NOCHECK CONSTRAINT [{r.Token}_FKD];"));
+            Assert.That(log, Does.Contain($"WARNING: Foreign key {Child("U")}.[{r.Token}_FKU] was enabled and not trusted when a run that stopped before putting it back set it aside; it is restored enabled and trusted. " +
+                                          $"To make it not trusted again: ALTER TABLE {Child("U")} NOCHECK CONSTRAINT [{r.Token}_FKU]; ALTER TABLE {Child("U")} CHECK CONSTRAINT [{r.Token}_FKU];"));
+            Assert.That(log, Does.Not.Contain($"WARNING: Foreign key {Child("T")}"), "a key recorded enabled and trusted comes back as it was");
+            Assert.That(created, Is.EqualTo($"{Child("D")}.[{r.Token}_FKD]=restoredStrongerThanRecorded,{Child("T")}.[{r.Token}_FKT]=,{Child("U")}.[{r.Token}_FKU]=restoredStrongerThanRecorded"),
+                "each is a created row; the two that came back stronger carry the reason");
+            Assert.That(r.Key($"{r.Token}_FKD", "ParentId"), Is.EqualTo("1|0|0"));
+            Assert.That(r.Key($"{r.Token}_FKU", "ParentId"), Is.EqualTo("1|0|0"));
+            Assert.That(r.Key($"{r.Token}_FKT", "ParentId"), Is.EqualTo("1|0|0"));
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{r.Token}%'"), Is.EqualTo("0"));
+        });
+    }
+
+    // The same, for a key the product that owns its table declares without Enforced or Validated: its deploy adds the key
+    // enabled and trusted, says so, and names the declaration that gives it the state it had. Plain tests rather than test
+    // cases: the cases of a parameterized test ran beside other fixtures, whose deploys put the stopped run's key back first.
+    [Test]
+    [NonParallelizable]
+    public void ADeclaredKeyAStoppedRunRecordedDisabled_ComesBackEnabled_SayingSo() => ADeclaredKeyAStoppedRunRecordedWeaker(disabled: true);
+
+    [Test]
+    [NonParallelizable]
+    public void ADeclaredKeyAStoppedRunRecordedUntrusted_ComesBackTrusted_SayingSo() => ADeclaredKeyAStoppedRunRecordedWeaker(disabled: false);
+
+    private void ADeclaredKeyAStoppedRunRecordedWeaker(bool disabled)
+    {
+        SqlConnection.ClearAllPools();
+        using var r = Seeded();
+        var child = $"{r.Token}_C";
+        var key = $"{r.Token}_FK";
+        var owner = $"Owner_{r.Token}";
+        var childJson = $$"""
+[ { "Schema": "[dbo]", "Name": "[{{child}}]",
+    "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[ParentId]", "DataType": "INT", "Nullable": true } ],
+    "ForeignKeys": [ { "Name": "[{{key}}]", "Columns": "[ParentId]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[{{r.Parent}}]", "RelatedColumns": "[Id]" } ] } ]
+""";
+        using var other = new Run(_connectionString, _mainDb);
+        other.Deploy(childJson, owner);
+        r.Exec($"INSERT INTO dbo.[{child}] VALUES (1, 1); ALTER TABLE dbo.[{child}] NOCHECK CONSTRAINT [{key}]" +
+               (disabled ? "" : $"; ALTER TABLE dbo.[{child}] CHECK CONSTRAINT [{key}]"));
+        Assert.That(r.Key(key, "ParentId"), Is.EqualTo(disabled ? "1|1|1" : "1|1|0"), "setup: the key's state");
+        var killed = new Run(_connectionString, _mainDb);
+        var spid = killed.Scalar("SELECT @@SPID");
+        killed.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, foreignKeys: false);
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("1"), "setup: the key is set aside");
+        r.Exec($"KILL {spid}");
+        killed.Abandon();
+
+        var otherSpid = other.Scalar("SELECT @@SPID");
+        var log = Messages(other.Conn, () => other.Deploy(childJson, owner));
+        Assert.Multiple(() =>
+        {
+            Assert.That(log, Does.Contain($"WARNING: Foreign key [dbo].[{child}].[{key}] was {(disabled ? "disabled" : "enabled and not trusted")} when a run that stopped " +
+                                          "before putting it back set it aside; it is restored enabled and trusted. " +
+                                          (disabled ? "To have it disabled again, declare it with Enforced false." : "To have it not trusted again, declare it with Validated false.")));
+            Assert.That(other.Scalar($"SELECT TOP (1) ISNULL(Detail, '') FROM SchemaSmith.ChangeAudit WHERE SessionId = {otherSpid} AND ObjectType = 'foreignKey' " +
+                                     $"AND ActionType = 'created' AND ObjectName = '[dbo].[{child}].[{key}]' ORDER BY Id DESC"), Is.EqualTo("restoredStrongerThanRecorded"), "its newest row: the first deploy wrote one too");
+            Assert.That(r.Key(key, "ParentId"), Is.EqualTo("1|0|0"), "enabled and trusted");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("0"));
+        });
+    }
+
     // A deploy putting back a stopped run's keys holds the lock exclusively while it does, so a rebuild that would record
     // more waits for it; past its lock timeout it is refused before anything changes, naming what it waited for.
     [Test]
@@ -721,7 +820,7 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
 
             Assert.Multiple(() =>
             {
-                Assert.That(ex!.Message, Does.Contain(key).And.Contain("was recorded as not trusted").And.Contain("before any deploy to this database can continue").And.Contain("WITH NOCHECK ADD CONSTRAINT"));
+                Assert.That(ex!.Message, Does.Contain(key).And.Contain("was not trusted when a run that stopped before putting it back set it aside").And.Contain("before any deploy to this database can continue").And.Contain("WITH NOCHECK ADD CONSTRAINT"));
                 Assert.That(r.Scalar($"SELECT COUNT(*) FROM sys.foreign_keys WHERE [name] = '{key}'"), Is.EqualTo("0"), "the key was added anyway");
                 Assert.That(r.Scalar($"SELECT COUNT(*) FROM dbo.[{child}] WHERE Id = 10"), Is.EqualTo("1"), "the violating row is untouched");
                 Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("1"), "the row stays for a person");

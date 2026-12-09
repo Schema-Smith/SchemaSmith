@@ -965,7 +965,15 @@ guessing:
   the same deploy's foreign-key step as it was — trusted or untrusted and enabled or disabled on SQL Server,
   `NOT VALID` on PostgreSQL if it was, and over the rows it had on MySQL and MariaDB — including keys your
   package does not declare, such as another product's, or one from another database on MySQL and MariaDB.
-  If a deploy stops before that step, the next one puts them back. While a deploy that set keys aside is still
+  If a deploy stops before that step, the next one puts them back, on SQL Server enabled and trusted and on
+  PostgreSQL validated and enforced, whatever state they had. For each key that comes back stronger than it was it
+  prints a warning naming the state the key had and the state it has now, and its summary row carries the reason
+  `restoredStrongerThanRecorded`. If existing rows violate such a key, that deploy stops and names the key, with the
+  statement that adds it as it was. To make a key disabled or not trusted again afterwards, run what the warning
+  prints: on SQL Server `ALTER TABLE ... NOCHECK CONSTRAINT` disables it, and `NOCHECK CONSTRAINT` followed by
+  `CHECK CONSTRAINT` leaves it enabled and not trusted; on PostgreSQL drop it and add it again `NOT VALID`, or on
+  PostgreSQL 18 `ALTER TABLE ... ALTER CONSTRAINT ... NOT ENFORCED`. A key your package declares follows its
+  declaration instead: declare it with `Validated` or `Enforced` false. While a deploy that set keys aside is still
   running, on SQL Server and PostgreSQL another deploy into the same database — another product's — leaves them to it,
   printing a line for each and listing it in its summary as `waiting`. A key your package does not declare can
   only be put back when the rebuilt table still has what it references (the same columns, unchanged, under a

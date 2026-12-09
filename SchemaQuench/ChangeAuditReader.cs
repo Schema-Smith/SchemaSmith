@@ -120,7 +120,13 @@ public static class ChangeAuditReader
         ?? TryReadRows(command, selectSql.Replace(", Detail, EstimatedRows", "").Replace(", \"Detail\", \"EstimatedRows\"", ""), deleteSql);
 
     // The procedures record why only where the action alone does not say it: a foreign key left to the deploy that set it aside.
-    internal static string ReasonFor(string action) => action == "waiting" ? ModuleRunReason.SetAsideByARunningDeploy : null;
+    // The foreign-key pass writes the reason code itself in Detail for a key it put back stronger than a stopped run recorded it.
+    internal static string ReasonFor(string action, string detail = null) => action switch
+    {
+        "waiting" => ModuleRunReason.SetAsideByARunningDeploy,
+        "created" or "wouldCreate" when detail == ModuleRunReason.RestoredStrongerThanRecorded => ModuleRunReason.RestoredStrongerThanRecorded,
+        _ => null,
+    };
 
     private static IReadOnlyList<ChangeAuditRow> TryReadRows(IDbCommand command, string selectSql, string deleteSql)
     {
@@ -136,7 +142,7 @@ public static class ChangeAuditReader
                         reader.IsDBNull(3) ? null : reader.GetString(3),
                         Detail: reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : null,
                         EstimatedRows: reader.FieldCount > 5 && !reader.IsDBNull(5) ? System.Convert.ToInt64(reader.GetValue(5), CultureInfo.InvariantCulture) : null,
-                        Reason: ReasonFor(reader.GetString(2))));
+                        Reason: ReasonFor(reader.GetString(2), reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : null)));
             }
 
             if (deleteSql != null) TryDelete(command, deleteSql);

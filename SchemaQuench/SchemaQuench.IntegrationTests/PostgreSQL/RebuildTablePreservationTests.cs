@@ -549,6 +549,116 @@ END $t$;");
         });
     }
 
+    // A deploy killed between its rebuild and its foreign-key pass leaves its records to the next deploy, which puts every
+    // key back validated and enforced. A key recorded NOT VALID (or, on 18, NOT ENFORCED, which is
+    // not validated either) comes back stronger than it was: the next deploy says so, naming the state it had, the state it
+    // has now, and statements that give it the state it had; its summary row carries its own reason. A validated key comes
+    // back as it was, with no warning. Plain tests rather than test cases: the cases of a parameterized test ran beside other
+    // fixtures, whose deploys put the stopped run's keys back first.
+    [Test]
+    [NonParallelizable]
+    public void KeysAStoppedRunRecordedNotValid_ComeBackValidated_SayingSo() => KeysAStoppedRunRecordedWeaker(notEnforced: false);
+
+    [Test]
+    [NonParallelizable]
+    public void KeysAStoppedRunRecordedNotEnforced_ComeBackEnforced_SayingSo() => KeysAStoppedRunRecordedWeaker(notEnforced: true);
+
+    private void KeysAStoppedRunRecordedWeaker(bool notEnforced)
+    {
+        NpgsqlConnection.ClearAllPools();
+        using var r = Seeded();
+        var v18 = Convert.ToInt32(r.Scalar("SELECT current_setting('server_version_num')::int")) >= 180000;
+        if (notEnforced) Assume.That(v18, "NOT ENFORCED arrived in PostgreSQL 18");
+        var weak = notEnforced ? "NOT ENFORCED" : "NOT VALID";
+        r.Exec($@"CREATE TABLE ""{r.Other}"".""W"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL); INSERT INTO ""{r.Other}"".""W"" VALUES (1, 1);
+                  ALTER TABLE ""{r.Other}"".""W"" ADD CONSTRAINT fk_w FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"") {weak};
+                  CREATE TABLE ""{r.Other}"".""T"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL CONSTRAINT fk_t REFERENCES ""{r.Schema}"".""Parent"" (""Id"")); INSERT INTO ""{r.Other}"".""T"" VALUES (1, 1);");
+        Assert.That(r.Key("fk_w"), Is.EqualTo("1|0"), "setup: not validated");
+        var killed = new Run(_connectionString, _mainDb);
+        var pid = killed.Scalar("SELECT pg_backend_pid()");
+        killed.DeployShortOfTheForeignKeyPass(r.Json("VARCHAR(60)"), _productName);
+        Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}'"), Is.EqualTo("2"), "setup: both keys set aside");
+        r.Exec($"SELECT pg_terminate_backend({pid})");
+        killed.Abandon();
+        r.Exec($@"DROP SCHEMA IF EXISTS ""{killed.Other}"" CASCADE; DROP SCHEMA IF EXISTS ""{killed.Schema}"" CASCADE;");
+
+        using var other = new Run(_connectionString, _mainDb);
+        var otherPid = other.Scalar("SELECT pg_backend_pid()");
+        var log = Notices(other.Conn, () => RunTableQuenchProc(other.Conn.CreateCommand(), OtherProductsTable(other), productName: $"Unrelated_{r.Schema}"));
+        var created = other.Scalar($@"SELECT string_agg(""ObjectName"" || '=' || COALESCE(""Detail"", ''), ',' ORDER BY ""ObjectName"") FROM ""SchemaSmith"".""ChangeAudit""
+                                      WHERE ""SessionId"" = {otherPid} AND ""ObjectType"" = 'foreignKey' AND ""ActionType"" = 'created' AND ""ObjectName"" LIKE '{r.Other}.%'");
+        var child = $"{r.Other}.\"W\"";
+        var warning = $"WARNING: Foreign key {child}.fk_w was NOT VALID{(v18 ? " or NOT ENFORCED" : "")} when a run that stopped before putting it back set it aside; " +
+                      "it is restored validated and enforced. To have it NOT VALID again: ";
+        var at = log.IndexOf(warning, StringComparison.Ordinal);
+        Assert.Multiple(() =>
+        {
+            Assert.That(at, Is.GreaterThanOrEqualTo(0), log);
+            Assert.That(log, Does.Not.Contain($"Restoring foreign key {r.Other}.W.fk_w"), "the warning stands in for the restore line");
+            Assert.That(log, Does.Contain($"Restoring foreign key {r.Other}.T.fk_t (recorded by an earlier run)"));
+            Assert.That(log, Does.Not.Contain("WARNING: Foreign key " + r.Other + ".\"T\""), "a validated key comes back as it was");
+            Assert.That(created, Is.EqualTo($"{r.Other}.T.fk_t=,{r.Other}.W.fk_w=restoredStrongerThanRecorded"));
+            Assert.That(r.Key("fk_w"), Is.EqualTo("1|1"), "validated");
+            Assert.That(r.Key("fk_t"), Is.EqualTo("1|1"));
+            if (v18) Assert.That(r.Scalar("SELECT conenforced::text FROM pg_constraint WHERE conname = 'fk_w'"), Is.EqualTo("true"), "enforced");
+            Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}'"), Is.EqualTo("0"));
+        });
+
+        // The statements it names give the key the state it had.
+        var rest = log[(at + warning.Length)..];
+        var notValidAgain = rest[..(rest.IndexOf(" NOT VALID;", StringComparison.Ordinal) + " NOT VALID;".Length)];
+        r.Exec(notValidAgain);
+        Assert.That(r.Key("fk_w"), Is.EqualTo("1|0"), "NOT VALID again: " + notValidAgain);
+        if (notEnforced)
+        {
+            var prefix = "To have it NOT ENFORCED: ";
+            var tail = rest[(rest.IndexOf(prefix, StringComparison.Ordinal) + prefix.Length)..];
+            r.Exec(tail[..(tail.IndexOf(" NOT ENFORCED;", StringComparison.Ordinal) + " NOT ENFORCED;".Length)]);
+            Assert.That(r.Scalar("SELECT conenforced::text FROM pg_constraint WHERE conname = 'fk_w'"), Is.EqualTo("false"), "NOT ENFORCED again");
+        }
+    }
+
+    // The same, for a key the product that owns its table declares without Validated: its deploy adds the key validated, says
+    // so, and names the declaration that gives it the state it had.
+    [Test]
+    [NonParallelizable]
+    public void ADeclaredKeyAStoppedRunRecordedNotValid_ComesBackValidated_SayingSo()
+    {
+        NpgsqlConnection.ClearAllPools();
+        using var r = Seeded();
+        var v18 = Convert.ToInt32(r.Scalar("SELECT current_setting('server_version_num')::int")) >= 180000;
+        using var other = new Run(_connectionString, _mainDb);
+        var childJson = $$"""
+[ { "Schema": "{{r.Other}}", "Name": "C",
+    "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false }, { "Name": "ParentId", "DataType": "INT", "Nullable": true } ],
+    "ForeignKeys": [ { "Name": "fk_c", "Columns": "ParentId", "RelatedTableSchema": "{{r.Schema}}", "RelatedTable": "Parent", "RelatedColumns": "Id" } ] } ]
+""";
+        RunTableQuenchProc(other.Conn.CreateCommand(), childJson, productName: $"Owner_{r.Schema}");
+        r.Exec($@"INSERT INTO ""{r.Other}"".""C"" VALUES (1, 1); ALTER TABLE ""{r.Other}"".""C"" DROP CONSTRAINT fk_c;
+                  ALTER TABLE ""{r.Other}"".""C"" ADD CONSTRAINT fk_c FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"") NOT VALID;");
+        Assert.That(r.Key("fk_c"), Is.EqualTo("1|0"), "setup: not validated");
+        var killed = new Run(_connectionString, _mainDb);
+        var pid = killed.Scalar("SELECT pg_backend_pid()");
+        killed.DeployShortOfTheForeignKeyPass(r.Json("VARCHAR(60)"), _productName);
+        Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}'"), Is.EqualTo("1"), "setup: the key is set aside");
+        r.Exec($"SELECT pg_terminate_backend({pid})");
+        killed.Abandon();
+        r.Exec($@"DROP SCHEMA IF EXISTS ""{killed.Other}"" CASCADE; DROP SCHEMA IF EXISTS ""{killed.Schema}"" CASCADE;");
+
+        var otherPid = other.Scalar("SELECT pg_backend_pid()");
+        var log = Notices(other.Conn, () => RunTableQuenchProc(other.Conn.CreateCommand(), childJson, productName: $"Owner_{r.Schema}"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(log, Does.Contain($"WARNING: Foreign key {r.Other}.C.fk_c was NOT VALID{(v18 ? " or NOT ENFORCED" : "")} when a run that stopped before putting it back " +
+                                          "set it aside; it is restored validated and enforced. To have it NOT VALID again, declare it with Validated false" +
+                                          (v18 ? "; to have it NOT ENFORCED, with Enforced false." : ".")));
+            Assert.That(other.Scalar($@"SELECT COALESCE(""Detail"", '') FROM ""SchemaSmith"".""ChangeAudit"" WHERE ""SessionId"" = {otherPid} AND ""ObjectType"" = 'foreignKey'
+                                        AND ""ActionType"" = 'created' AND ""ObjectName"" = '{r.Other}.C.fk_c' ORDER BY ""Id"" DESC LIMIT 1"), Is.EqualTo("restoredStrongerThanRecorded"), "its newest row: the first deploy wrote one too");
+            Assert.That(r.Key("fk_c"), Is.EqualTo("1|1"), "validated");
+            Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}'"), Is.EqualTo("0"));
+        });
+    }
+
     // A deploy putting back a stopped run's keys holds the lock exclusively while it does, so a rebuild that would record
     // more waits for it; past its lock timeout it is refused before anything changes, naming what it waited for.
     [Test]
@@ -774,7 +884,7 @@ END $t$;");
 
             Assert.Multiple(() =>
             {
-                Assert.That(ex!.Message, Does.Contain("fk_notvalid").And.Contain("was recorded as not valid").And.Contain("before any deploy to this database can continue").And.Contain("NOT VALID; then delete its row"));
+                Assert.That(ex!.Message, Does.Contain("fk_notvalid").And.Contain("was NOT VALID when a run that stopped before putting it back set it aside").And.Contain("before any deploy to this database can continue").And.Contain("NOT VALID; then delete its row"));
                 Assert.That(r.Scalar("SELECT COUNT(*) FROM pg_constraint WHERE contype = 'f' AND conname = 'fk_notvalid'"), Is.EqualTo("0"), "the key was added anyway");
                 Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""{r.Schema}"".""Child"" WHERE ""Id"" = 10"), Is.EqualTo("1"), "the violating row is untouched");
                 Assert.That(r.Scalar($@"SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Schema}' AND ""KeyName"" = 'fk_notvalid'"),

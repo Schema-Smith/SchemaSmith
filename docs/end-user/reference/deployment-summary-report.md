@@ -492,6 +492,7 @@ an object script, and on a drift check's module rows:
 | `runScriptsTwice` | The run uses `RunScriptsTwice`. |
 | `dependencyDropped` | The run dropped the module to change one it depends on, and created it again. |
 | `setAsideByARunningDeploy` | On a `foreignKey`'s `waiting` row: a foreign key another deploy set aside while it rebuilt a table, and that deploy is still running: it puts the key back itself, and if it stops first the next deploy does. |
+| `restoredStrongerThanRecorded` | On a `foreignKey`'s `created` (or `wouldCreate`) row: a deploy that rebuilt a table set the key aside and stopped before putting it back; the key was disabled or not trusted (on PostgreSQL `NOT VALID` or `NOT ENFORCED`), and this run put it back enabled and trusted (validated and enforced). It is counted as a created key, as any other is. SQL Server and PostgreSQL. |
 
 Any other row has no `reason` key. Schema version 1.4 added it.
 

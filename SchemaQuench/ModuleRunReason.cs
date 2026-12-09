@@ -42,4 +42,11 @@ public static class ModuleRunReason
     /// and is still running; it puts the key back itself, and if it stops first the next deploy does.
     /// </summary>
     public const string SetAsideByARunningDeploy = "setAsideByARunningDeploy";
+    /// <summary>
+    /// Not a module: the reason on a foreign key's <c>created</c> (or <c>wouldCreate</c>) row. A table rebuild set the key aside
+    /// in a run that stopped before putting it back, recorded disabled or not trusted (on PostgreSQL not validated, or not
+    /// enforced), and this run put it back enabled and trusted (validated, enforced). Counted
+    /// as a change, as any created key is.
+    /// </summary>
+    public const string RestoredStrongerThanRecorded = "restoredStrongerThanRecorded";
 }
