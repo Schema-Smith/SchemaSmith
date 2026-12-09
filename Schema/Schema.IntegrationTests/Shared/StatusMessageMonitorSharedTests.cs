@@ -111,6 +111,111 @@ public abstract class StatusMessageMonitorSharedTests
         });
     }
 
+    // The polling connection dies mid-run and the server is slow to accept a new one (the connect times out): each step's
+    // flush must still return at once with its messages, not wait out every reconnect attempt (it waited the connect
+    // timeout on every step, 15 s by default).
+    [Test]
+    public void StatusMessageMonitor_WhenThePollingConnectionDiesAndReconnectsSlowly_FlushDoesNotWaitForIt()
+    {
+        var target = new MySqlConnector.MySqlConnectionStringBuilder(MainConnectionString);
+        using var proxy = new StallingProxy(target.Server, (int)target.Port);
+        var throughProxy = new MySqlConnector.MySqlConnectionStringBuilder(MainConnectionString)
+            { Server = "127.0.0.1", Port = (uint)proxy.ListenPort, ConnectionTimeout = 5, Pooling = false }.ConnectionString;
+        var captured = new List<string>();
+        var warnings = new List<string>();
+        var slowest = TimeSpan.Zero;
+        var monitor = new StatusMessageMonitor(throughProxy, _sessionId, msg => { lock (captured) captured.Add(msg); },
+            sessionConnection: _connection, warn: msg => { lock (warnings) warnings.Add(msg); });
+        bool disposed;
+        try
+        {
+            proxy.StallNewConnectionsAndDropTheOpenOnes();
+            Thread.Sleep(1000);
+            using var cmd = _connection.CreateCommand();
+            foreach (var step in new[] { "Step one", "Step two", "Step three" })
+            {
+                cmd.CommandText = $"INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES ({_sessionId}, '{step}')";
+                cmd.ExecuteNonQuery();
+                // Bounded, so a flush stuck behind the reconnects fails the test instead of hanging it.
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var flushed = System.Threading.Tasks.Task.Run(monitor.Flush).Wait(TimeSpan.FromSeconds(8));
+                var took = watch.Elapsed;
+                if (took > slowest) slowest = took;
+                if (!flushed) break;
+            }
+        }
+        finally
+        {
+            disposed = System.Threading.Tasks.Task.Run(monitor.Dispose).Wait(TimeSpan.FromSeconds(20));
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(slowest, Is.LessThan(TimeSpan.FromSeconds(1)), "a flush waited for the polling connection's reconnect");
+            Assert.That(disposed, Is.True, "stopping the monitor waited for the reconnects");
+            Assert.That(captured, Is.EqualTo(new[] { "Step one", "Step two", "Step three" }), "the steps' messages");
+            Assert.That(warnings, Has.Count.EqualTo(1), "the lost live progress is said once");
+        });
+    }
+
+    // Forwards to the server until told to stop; then drops the connections it carries and accepts new ones without
+    // answering, so a client's connect waits out its timeout.
+    private sealed class StallingProxy : IDisposable
+    {
+        private readonly System.Net.Sockets.TcpListener _listener = new(System.Net.IPAddress.Loopback, 0);
+        private readonly List<System.Net.Sockets.TcpClient> _open = [];
+        private readonly string _serverHost;
+        private readonly int _serverPort;
+        private volatile bool _stalled;
+
+        public StallingProxy(string host, int port)
+        {
+            _serverHost = host;
+            _serverPort = port;
+            _listener.Start();
+            _ = AcceptLoop();
+        }
+
+        public int ListenPort => ((System.Net.IPEndPoint)_listener.LocalEndpoint).Port;
+
+        public void StallNewConnectionsAndDropTheOpenOnes()
+        {
+            _stalled = true;
+            lock (_open) foreach (var c in _open) c.Dispose();
+        }
+
+        private async System.Threading.Tasks.Task AcceptLoop()
+        {
+            while (true)
+            {
+                System.Net.Sockets.TcpClient client;
+                try { client = await _listener.AcceptTcpClientAsync(); }
+                catch (System.Net.Sockets.SocketException) { return; }
+                catch (ObjectDisposedException) { return; }
+                lock (_open) _open.Add(client);
+                if (_stalled) continue;
+                var server = new System.Net.Sockets.TcpClient();
+                await server.ConnectAsync(_serverHost, _serverPort);
+                lock (_open) _open.Add(server);
+                _ = Pump(client.GetStream(), server.GetStream());
+                _ = Pump(server.GetStream(), client.GetStream());
+            }
+        }
+
+        private static async System.Threading.Tasks.Task Pump(System.IO.Stream from, System.IO.Stream to)
+        {
+            try { await from.CopyToAsync(to); }
+            catch (System.IO.IOException) { /* a dropped side ends the pump */ }
+            catch (ObjectDisposedException) { }
+        }
+
+        public void Dispose()
+        {
+            _listener.Stop();
+            lock (_open) foreach (var c in _open) c.Dispose();
+        }
+    }
+
     // Before kindling the messages table does not exist yet; polling it then is not a lost message.
     [Test]
     public void StatusMessageMonitor_PollingBeforeTheTableExists_DoesNotWarn()
