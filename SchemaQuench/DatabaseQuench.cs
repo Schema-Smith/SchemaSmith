@@ -3170,7 +3170,7 @@ SET NOCOUNT ON
         // One spelling of objectName in every section, the package's, whichever procedure wrote the row.
         var rows = ObjectNameSpelling.WithPreviewRenames(_product.Platform,
             read.Select(r => ObjectNameSpelling.ForPackage(_product.Platform, r, _databaseName)).ToList());
-        foreach (var r in rows) ChangeAudit.Record(r.ObjectType, r.ObjectName, r.Action, r.Mode, AuditTarget, r.Detail, r.EstimatedRows);
+        foreach (var r in rows) ChangeAudit.Record(r, AuditTarget);
         foreach (var line in DowngradeLog.Lines(_product.Platform, rows)) SafeProgressLog(line);
         foreach (var (warn, line) in DestructiveLog.Lines(LogPrefix, rows))
         {

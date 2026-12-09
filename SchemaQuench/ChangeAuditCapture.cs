@@ -39,6 +39,10 @@ public sealed class ChangeAuditCapture
         lock (_gate) _rows.Add(new ChangeAuditRow(objectType, objectName, action, mode, target, detail, estimatedRows, reason));
     }
 
+    /// <summary>A row a procedure wrote, recorded for this run's target with everything it carries.</summary>
+    public void Record(ChangeAuditRow row, ChangeTarget target) =>
+        Record(row.ObjectType, row.ObjectName, row.Action, row.Mode, target, row.Detail, row.EstimatedRows, row.Reason);
+
     public void RecordRan(string objectType, string objectName, ChangeTarget target = null, string reason = null) =>
         Record(objectType, objectName, "ran", target: target, reason: reason);
 
