@@ -109,6 +109,57 @@ public abstract class ScriptStopIdentitySharedTests
         }
     }
 
+    // Inside a procedure the session shows the procedure's statement, not the CALL the script sent: the session was taken for
+    // someone else's and left running, the driver's own timeout ended only the statement inside, and the rest of the script ran.
+    [Test]
+    public void AScriptThatCallsAProcedure_IsStoppedOnTheServerAtTheLimit()
+    {
+        using var connection = new MySqlConnection(MainConnectionString);
+        connection.Open();
+        Run(connection, "DROP PROCEDURE IF EXISTS ssi_sleep; DROP TABLE IF EXISTS ssi_never");
+        Run(connection, "CREATE PROCEDURE ssi_sleep() BEGIN DO SLEEP(30); END");
+        try
+        {
+            using var command = connection.CreateCommand();
+            command.CommandTimeout = 2;
+            string warning = null;
+            ScriptTimeoutException stopped = null;
+
+            try { ScriptStatement.Execute(command, "CALL ssi_sleep();\nCREATE TABLE ssi_never (id INT);", w => warning = w); }
+            catch (ScriptTimeoutException e) { stopped = e; }
+
+            using var check = new MySqlConnection(MainConnectionString);
+            check.Open();
+            var laterStatementRan = Scalar(check, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ssi_never'") > 0;
+            Assert.Multiple(() =>
+            {
+                Assert.That(stopped, Is.Not.Null, $"the script was not stopped at the limit; warning: {warning ?? "(none)"}");
+                Assert.That(stopped?.StoppedAtTheClientOnly, Is.Not.True, $"the session was not stopped on the server: {stopped?.Message}");
+                Assert.That(laterStatementRan, Is.False, "the statement after the CALL ran");
+            });
+        }
+        finally
+        {
+            using var cleanup = new MySqlConnection(MainConnectionString);
+            cleanup.Open();
+            Run(cleanup, "DROP PROCEDURE IF EXISTS ssi_sleep; DROP TABLE IF EXISTS ssi_never");
+        }
+    }
+
+    private static void Run(MySqlConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    private static long Scalar(MySqlConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return Convert.ToInt64(command.ExecuteScalar());
+    }
+
     private void KillQuietly(long id)
     {
         try

@@ -1072,9 +1072,10 @@ statements after it do not run, and the script fails and is not recorded as run.
   [`ExitNonZeroOnWarning`](#exit-codes) like any other warning. One still running five seconds past the limit is cut
   off at the client and fails the script; the server may go on running it.
 - **Behind a connection proxy.** SchemaQuench stops a session only once it has confirmed the session is the script's
-  own (the same user from the same host, in its database, running a statement of the script). Behind a proxy, or with a
-  connection string that names several servers, the second connection can reach a different server, where the session
-  cannot be confirmed; the statement is then not stopped, as above, with a warning that says why.
+  own (the same user from the same host, in its database, running a statement of the script; for a script that calls a
+  procedure, whose session shows the procedure's statement instead, the same user, host and database). Behind a proxy,
+  or with a connection string that names several servers, the second connection can reach a different server, where the
+  session cannot be confirmed; the statement is then not stopped, as above, with a warning or failure that says why.
 - **Finished at the limit.** A session already idle when the limit passes has finished its batch, and the script
   counts as run.
 

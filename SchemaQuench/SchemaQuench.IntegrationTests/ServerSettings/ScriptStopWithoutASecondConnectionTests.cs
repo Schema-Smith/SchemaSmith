@@ -120,7 +120,8 @@ public abstract class ScriptStopWithoutASecondConnectionSharedTests
         Assert.Multiple(() =>
         {
             Assert.That(stopped!.StoppedAtTheClientOnly, Is.True, stopped.Message);
-            Assert.That(stopped.Message, Does.Contain("at the client only").And.Contain("may have gone on to run the statements after it"));
+            Assert.That(stopped.Message, Does.Contain("at the client only").And.Contain(ScriptStatement.NoSecondConnection)
+                .And.Contain("may have gone on to run the statements after it"));
             Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(60)), "the call did not end in time");
         });
     }

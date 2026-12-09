@@ -20,4 +20,33 @@ public class ScriptStatementHostTests
     [TestCase(null, "::1", false)]
     public void TheClientHost_IsComparedWithoutItsPort(string processHost, string userHost, bool same) =>
         Assert.That(ScriptStatement.SameClientHost(processHost, userHost), Is.EqualTo(same));
+
+    // A session inside a procedure shows the procedure's statement, so a batch that calls one is confirmed without it.
+    [TestCase("CALL p();", true)]
+    [TestCase("  call p(1, 2)", true)]
+    [TestCase("UPDATE t SET a = 1;\nCALL p();", true)]
+    [TestCase("-- refresh\nCALL p();", true)]
+    [TestCase("/* refresh */ CALL p();", true)]
+    [TestCase("UPDATE t SET recall = 1;", false)]
+    [TestCase("SELECT 'CALL p()';", false)]
+    [TestCase("CALLBACK_TABLE_REFRESH;", false)]
+    [TestCase("", false)]
+    public void ABatchThatCallsARoutine_IsKnownByItsCall(string batch, bool calls) =>
+        Assert.That(ScriptStatement.CallsARoutine(batch), Is.EqualTo(calls));
+
+    [Test]
+    public void AStopAtTheClientOnly_SaysWhyTheServerWasNotStopped()
+    {
+        var notOurs = new ScriptTimeoutException(2, null, ScriptStatement.NotConfirmedOurs);
+        var serverStopped = new ScriptTimeoutException(2, null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(notOurs.Message, Does.Contain(ScriptStatement.NotConfirmedOurs).And.Not.Contain(ScriptStatement.NoSecondConnection));
+            Assert.That(notOurs.Message, Does.Contain("at the client only").And.Contain("may have gone on to run the statements after it"));
+            Assert.That(notOurs.StoppedAtTheClientOnly, Is.True);
+            Assert.That(serverStopped.StoppedAtTheClientOnly, Is.False);
+            Assert.That(serverStopped.Message, Does.Not.Contain("client only"));
+        });
+    }
 }

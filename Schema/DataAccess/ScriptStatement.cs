@@ -111,7 +111,7 @@ public static class ScriptStatement
                 return true;
             case Unstoppable when failure != null:
                 // The driver's backstop closed the socket: the call is over, whatever the server goes on to do.
-                throw new ScriptTimeoutException(limit, failure, stoppedAtTheClientOnly: true);
+                throw new ScriptTimeoutException(limit, failure, notStoppedOnTheServer: notStopped ?? NoSecondConnection);
             case Unstoppable:
                 warn?.Invoke($"A statement ran {clock.Elapsed.TotalSeconds:F0} s, past the {limit} s limit (Target:CommandTimeoutSeconds), and could not be stopped: "
                              + $"{notStopped}. It ran to the end.");
@@ -163,7 +163,7 @@ public static class ScriptStatement
             }
             // An idle session has finished its batch and its replies are on their way; killing it would cut them off.
             if (busy is null or "Sleep") return Spared;
-            if (!sameAccount || !string.Equals(db, connection.Database, StringComparison.OrdinalIgnoreCase) || !RunningOneOf(statement, info))
+            if (!sameAccount || !string.Equals(db, connection.Database, StringComparison.OrdinalIgnoreCase) || !(RunningOneOf(statement, info) || CallsARoutine(statement)))
             {
                 notStopped = NotConfirmedOurs;
                 return Unstoppable;
@@ -215,6 +215,13 @@ public static class ScriptStatement
         return Collapse(batch).Contains(running.Length > 200 ? running[..200] : running, StringComparison.Ordinal);
     }
 
+    // A session inside a procedure shows the procedure's statement, which is not in the batch, so a batch with a CALL in it
+    // is confirmed by its user, host and database alone.
+    private static readonly Regex CallStatement = new(@"(?:^|;)\s*(?:(?:--[^\n]*\n|\#[^\n]*\n|/\*.*?\*/)\s*)*CALL\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+
+    internal static bool CallsARoutine(string batch) => !string.IsNullOrEmpty(batch) && CallStatement.IsMatch(batch);
+
     // The socket closes at once, but the session lives on until its statement unwinds, holding the deploy lock and any other
     // session lock: a deploy run straight after was refused as a second deploy.
     private static void WaitForTheSessionToEnd(DbCommand command, long serverThread)
@@ -234,13 +241,14 @@ public static class ScriptStatement
 /// the batch did not run. The one running at that instant can still have finished: a statement in flight when a session is
 /// killed may commit (1 of 40 runs ending within 20 ms of the limit, MySQL 8.0).
 /// </summary>
-public sealed class ScriptTimeoutException(int limitSeconds, Exception inner, bool stoppedAtTheClientOnly = false)
-    : TimeoutException(stoppedAtTheClientOnly
-        ? $"Stopped after {limitSeconds} s (Target:CommandTimeoutSeconds) at the client only: no second connection could be opened to stop it "
-          + "on the server, which may have gone on to run the statements after it."
+/// <param name="notStoppedOnTheServer">Set when the session could not be stopped on the server: why, as the stop says it.</param>
+public sealed class ScriptTimeoutException(int limitSeconds, Exception inner, string notStoppedOnTheServer = null)
+    : TimeoutException(notStoppedOnTheServer != null
+        ? $"Stopped after {limitSeconds} s (Target:CommandTimeoutSeconds) at the client only: {notStoppedOnTheServer}. "
+          + "The server may have gone on to run the statements after it."
         : $"Stopped after {limitSeconds} s (Target:CommandTimeoutSeconds): the statements after the one then running did not run, "
           + "and that one may not have finished.", inner)
 {
     /// <summary>The server may still be running the session, and holding its locks, after the call ended.</summary>
-    public bool StoppedAtTheClientOnly { get; } = stoppedAtTheClientOnly;
+    public bool StoppedAtTheClientOnly { get; } = notStoppedOnTheServer != null;
 }
