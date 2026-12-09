@@ -217,14 +217,21 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
         WriteFile("After Scripts", "001_wait.sql", WaitUnless("c1_after_done"));
 
         using var watcher = Watcher();
+        // SQL Server gives a new session the lowest free id, so the reopened working session would get the ended one's id back
+        // and the case would not be tested. A spare session opened first holds a lower id; it is closed just before the
+        // working session is ended, so the reopen takes the spare's id instead.
+        var spare = Watcher();
         var deploy = System.Threading.Tasks.Task.Run(() => Deploy(expectSuccess: false));
-        var worker = EndTheSessionWaitingOn(watcher, "c1_worker_done", deploy);
-        var main = EndTheSessionWaitingOn(watcher, "c1_after_done", deploy);
+        var worker = EndTheSessionWaitingOn(watcher, "c1_worker_done", deploy, beforeEnding: () => CloseAndWait(watcher, spare));
+        string holders = null;
+        var main = EndTheSessionWaitingOn(watcher, "c1_after_done", deploy, beforeEnding: () => holders = LockHolders(watcher));
         var result = deploy.Result;
 
         Assert.Multiple(() =>
         {
             Assert.That(main, Is.Not.EqualTo(worker), "setup: the two scripts ran on different sessions");
+            Assert.That(holders.Split(',').Select(long.Parse), Does.Not.Contain(worker),
+                $"setup: the reopened working session has a new id (holders {holders}, the ended one was {worker})");
             Assert.That(result.Failure?.Kind, Is.Not.EqualTo("deployLocked"), "the deploy took its lock back beside its own reopened working session");
             Assert.That(result.Failure?.Error ?? "", Does.Not.Contain("deploy lock"));
             foreach (var line in result.Log.Prepend(result.Failure?.Error))
@@ -236,6 +243,31 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
     {
         foreach (var marker in markers)
             Exec(Platform.GetBasePlatform() == Platform.PostgreSQL ? $"DROP TABLE IF EXISTS public.{marker}" : $"DROP TABLE IF EXISTS dbo.{marker}");
+    }
+
+    // The sessions holding this database's application locks (SQL Server) or advisory locks (PostgreSQL), comma-separated.
+    private string LockHolders(System.Data.IDbConnection watcher)
+    {
+        using var command = watcher.CreateCommand();
+        command.CommandText = Platform.GetBasePlatform() == Platform.PostgreSQL
+            ? "SELECT string_agg(DISTINCT pid::text, ',') FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid() "
+              + "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+            : "SELECT STRING_AGG(CAST(request_session_id AS VARCHAR(10)), ',') FROM (SELECT DISTINCT request_session_id FROM sys.dm_tran_locks "
+              + "WHERE resource_type = 'APPLICATION' AND resource_database_id = DB_ID() AND request_status = 'GRANT' AND request_session_id <> @@SPID) h";
+        return System.Convert.ToString(command.ExecuteScalar()) ?? "";
+    }
+
+    // Closes the connection and waits until the server has let its session go, so its id is free.
+    private void CloseAndWait(System.Data.IDbConnection watcher, System.Data.IDbConnection connection)
+    {
+        long id;
+        using (var c = connection.CreateCommand()) id = DeployLock.SessionId(c, Platform);
+        connection.Dispose();
+        using var command = watcher.CreateCommand();
+        command.CommandText = Platform.GetBasePlatform() == Platform.PostgreSQL
+            ? $"SELECT COUNT(*) FROM pg_stat_activity WHERE pid = {id}"
+            : $"SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE session_id = {id}";
+        for (var i = 0; i < 100 && System.Convert.ToInt64(command.ExecuteScalar()) != 0; i++) System.Threading.Thread.Sleep(50);
     }
 
     // A script that waits until the test creates the marker table, so it runs long the first time and at once when retried.
@@ -253,7 +285,7 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
     }
 
     // Ends the session running the script that waits on the marker, as an admin would, then creates the marker. Returns its id.
-    protected long EndTheSessionWaitingOn(System.Data.IDbConnection watcher, string marker, System.Threading.Tasks.Task<DeployResult> deploy)
+    protected long EndTheSessionWaitingOn(System.Data.IDbConnection watcher, string marker, System.Threading.Tasks.Task<DeployResult> deploy, System.Action beforeEnding = null)
     {
         var postgres = Platform.GetBasePlatform() == Platform.PostgreSQL;
         using var command = watcher.CreateCommand();
@@ -268,6 +300,7 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
         Assert.That(found, Is.Not.Null.And.Not.TypeOf<System.DBNull>(), $"setup: the deploy is running the script that waits on {marker}"
             + (deploy.IsCompleted ? $"; the deploy ended: {deploy.Result.Failure?.Error}\n{string.Join("\n", deploy.Result.Log)}" : ""));
         var id = System.Convert.ToInt64(found);
+        beforeEnding?.Invoke();
         command.CommandText = postgres ? $"SELECT pg_terminate_backend({id}, 10000)" : $"KILL {id}";
         command.ExecuteNonQuery();
         command.CommandText = postgres ? $"CREATE TABLE public.{marker} (i int)" : $"CREATE TABLE dbo.{marker} (i INT)";
