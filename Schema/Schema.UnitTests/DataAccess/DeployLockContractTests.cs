@@ -40,6 +40,8 @@ public class DeployLockContractTests
     private const string Name = "SchemaSmith_Deploy:E5579275F55510B8192DB8D2BE7BF5D2";
     // PostgreSQL's work lock, held shared by every working session of a deploy.
     private const string Work = "hashtext(current_database() || ':" + Name + ":work')";
+    // MySQL and MariaDB: the named lock as every caller folds in the database.
+    private const string MySqlName = "CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '" + Name + "'), 256), 32))";
 
     [TestCase(Platform.SqlServer, "DECLARE @r INT, @w INT; EXEC @r = sp_getapplock @Resource = N'" + Name + "', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; "
                                    + "IF @r >= 0 BEGIN EXEC @w = sp_getapplock @Resource = N'" + Name + ":work', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; "
@@ -50,8 +52,8 @@ public class DeployLockContractTests
                                    + "CASE WHEN pg_try_advisory_lock(" + Work + ") THEN "
                                    + "CASE WHEN pg_advisory_unlock(" + Work + ") THEN pg_try_advisory_lock_shared(" + Work + ") ELSE false END "
                                    + "WHEN pg_advisory_unlock(hashtext(current_database() || ':" + Name + "')) THEN false ELSE false END ELSE false END", true)]
-    [TestCase(Platform.MySQL, "SELECT GET_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '" + Name + "'), 256), 32)), 0)", 1L)]
-    [TestCase(Platform.MariaDb, "SELECT GET_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '" + Name + "'), 256), 32)), 0)", 1L)]
+    [TestCase(Platform.MySQL, "SELECT IF(IS_USED_LOCK(" + MySqlName + ") <=> CONNECTION_ID(), 1, GET_LOCK(" + MySqlName + ", 0))", 1L)]
+    [TestCase(Platform.MariaDb, "SELECT IF(IS_USED_LOCK(" + MySqlName + ") <=> CONNECTION_ID(), 1, GET_LOCK(" + MySqlName + ", 0))", 1L)]
     public void TheAcquireStatement_FoldsInTheDatabaseTheSameWayOnEverySide(Platform platform, string expected, object free)
     {
         var command = Substitute.For<IDbCommand>();

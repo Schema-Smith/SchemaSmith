@@ -64,8 +64,10 @@ public static class DeployLock
                 return Convert.ToBoolean(command.ExecuteScalar(), CultureInfo.InvariantCulture);
             default:
                 // A named lock is server-wide on MySQL and MariaDB, and its name is limited to 64 characters, so the database is
-                // folded into a hash. SHA2, because MySQL 9.6 removed MD5.
-                command.CommandText = $"SELECT GET_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32)), 0)";
+                // folded into a hash. SHA2, because MySQL 9.6 removed MD5. A session that already holds it is not given it again:
+                // the engine counts each GET_LOCK, so one release at the end would have left the lock on the pooled session.
+                var name = $"CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32))";
+                command.CommandText = $"SELECT IF(IS_USED_LOCK({name}) <=> CONNECTION_ID(), 1, GET_LOCK({name}, 0))";
                 return Convert.ToInt64(command.ExecuteScalar() ?? 0L, CultureInfo.InvariantCulture) == 1;
         }
     }
