@@ -87,8 +87,10 @@ public class TableQuench_ExpressionMapAdoptTests : BaseTableQuenchTests
     }
 
     // The recorded text is tried on the scratch copy as an expression and nothing more. PostgreSQL starts a second command
-    // only after a semicolon, so a text holding one is not tried; a text without one can only change the probe's own
-    // ALTER TABLE on an empty scratch copy that is rolled back. Marker: a sequence, which a rollback does not undo.
+    // only after a semicolon, so a text holding one is not tried: the stacked case fails if that guard goes (the sequence
+    // advances, and a rollback does not undo it). A text without one is pasted into the probe's own ALTER TABLE by design;
+    // it acts on an empty temporary copy inside a subtransaction that is always rolled back, so nothing it can do there
+    // lasts. The same-statement case pins that the deploy still ends as declared; no planted text can turn it red.
     [TestCase("true); SELECT nextval('public.\"{seq}\"'); --", TestName = "ARecordedTextThatWouldEndTheStatement_IsNotTried(stacked)")]
     [TestCase("true), ADD COLUMN zz BIGINT DEFAULT nextval('public.\"{seq}\"'), ADD CHECK (true", TestName = "ARecordedTextThatWouldEndTheStatement_IsNotTried(same statement)")]
     public void ARecordedTextThatWouldEndTheStatement_IsNotTried(string plantedShape)
@@ -102,17 +104,19 @@ public class TableQuench_ExpressionMapAdoptTests : BaseTableQuenchTests
                 Exec(cmd, $"""CREATE SEQUENCE public."{seq}";""");
                 Exec(cmd, Create(t));
                 RunTableQuenchProc(cmd, Json(t));
-                Assume.That(MapRows(cmd, t), Is.EqualTo(3), "Setup: the first deploy records the expressions");
-                Exec(cmd, $"""
-                    ALTER TABLE public."{t}" DROP CONSTRAINT "ck_{t}", ADD CONSTRAINT "ck_{t}" CHECK (starts_with(tag, 'b'));
+                Assert.That(MapRows(cmd, t), Is.EqualTo(3), "Setup: the first deploy records the expressions");
+                Exec(cmd, $"""ALTER TABLE public."{t}" DROP CONSTRAINT "ck_{t}", ADD CONSTRAINT "ck_{t}" CHECK (starts_with(tag, 'b'));""");
+                cmd.CommandText = $"""
                     UPDATE "SchemaSmith"."ExpressionMap" SET "CanonicalText" = '{plantedShape.Replace("{seq}", seq).Replace("'", "''")}'
                      WHERE "ObjectTable" = '{t}' AND "ObjectKind" = 'CHECK';
-                    """);
+                    """;
+                var planted = cmd.ExecuteNonQuery();
 
-                RunTableQuenchProc(cmd, Json(t));
+                Assert.DoesNotThrow(() => RunTableQuenchProc(cmd, Json(t)), "the deploy over the planted row");
 
                 Assert.Multiple(() =>
                 {
+                    Assert.That(planted, Is.EqualTo(1), "the text was planted in the check's row");
                     Assert.That(Scalar(cmd, $"""SELECT is_called::text FROM public."{seq}" """), Is.EqualTo("false"),
                         "a recorded expression text ran as a statement of its own");
                     Assert.That(Scalar(cmd, $"SELECT pg_get_expr(conbin, conrelid) FROM pg_constraint WHERE conname = 'ck_{t}'"),

@@ -98,12 +98,19 @@ public class TableQuench_ExpressionMapAdoptTests : BaseTableQuenchTests
                 Exec(cmd, Create(t));
                 RunTableQuenchProc(cmd, Json(t));
                 Exec(cmd, $"ALTER TABLE dbo.[{t}] DROP CONSTRAINT [CK_{t}_Parked]; ALTER TABLE dbo.[{t}] ADD CONSTRAINT [CK_{t}_Parked] CHECK ([ParkedReason] IN ('Other'))");
-                Exec(cmd, $"UPDATE SchemaSmith.ExpressionMap SET [CanonicalText] = '1=1) SELECT NEXT VALUE FOR dbo.[{seq}] --' WHERE [ObjectTable] = '{t}'");
+                cmd.CommandText = $"UPDATE SchemaSmith.ExpressionMap SET [CanonicalText] = '1=1) SELECT NEXT VALUE FOR dbo.[{seq}] --' WHERE [ObjectTable] = '{t}' AND [ObjectKind] = 'CHECK' AND [ObjectName] = 'CK_{t}_Parked'";
+                var planted = cmd.ExecuteNonQuery();
 
-                RunTableQuenchProc(cmd, Json(t));
+                Assert.DoesNotThrow(() => RunTableQuenchProc(cmd, Json(t)), "the deploy over the planted row");
 
-                Assert.That(Scalar(cmd, $"SELECT CAST(last_used_value AS VARCHAR(20)) FROM sys.sequences WHERE [name] = '{seq}'"),
-                    Is.Empty, "a recorded expression text ran as a statement of its own");
+                Assert.Multiple(() =>
+                {
+                    Assert.That(planted, Is.EqualTo(1), "the text was planted in the check's row");
+                    Assert.That(Scalar(cmd, $"SELECT CAST(last_used_value AS VARCHAR(20)) FROM sys.sequences WHERE [name] = '{seq}'"),
+                        Is.Empty, "a recorded expression text ran as a statement of its own");
+                    Assert.That(Scalar(cmd, $"SELECT [definition] FROM sys.check_constraints WHERE [name] = 'CK_{t}_Parked'"),
+                        Does.Contain("AwaitingRoleMapping"), "the drifted check is put back to the declared one");
+                });
             }
             finally
             {

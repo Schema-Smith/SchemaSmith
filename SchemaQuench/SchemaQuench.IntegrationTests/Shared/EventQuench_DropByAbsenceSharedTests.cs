@@ -66,13 +66,16 @@ public abstract class EventQuench_DropByAbsenceSharedTests : BaseTableQuenchTest
         conn.Close();
     }
 
+    // The recorded name goes into the statements the drop runs (DROP EVENT, the ownership DELETE, the audit INSERT). A name
+    // that closes its quote works inside that one statement: pasted into the DELETE as text, it would widen it to another
+    // product's rows. That product's row survives only while the name is passed as a value.
     [Test]
     public void EventQuench_ANameRecordedInTheOwnershipTable_NeverRunsAsAStatement()
     {
         var uid = Guid.NewGuid().ToString("N")[..8];
         var product = $"EvtPlantProduct_{uid}";
-        var marker = $"evm_{uid}";
-        var planted = $"x'; CREATE TABLE {marker} (i INT); #";
+        var victim = $"EvtVictim_{uid}";
+        var planted = $"x' OR ProductName = '{victim}";
 
         using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
         conn.Open();
@@ -82,24 +85,23 @@ public abstract class EventQuench_DropByAbsenceSharedTests : BaseTableQuenchTest
         try
         {
             cmd.CommandText = "INSERT INTO SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectType, ObjectSchema, ObjectName) "
-                              + $"VALUES ('{product}', 'Main', 'EVENT', '{_mainDb}', '{planted.Replace("'", "''")}')";
-            cmd.ExecuteNonQuery();
+                              + $"VALUES ('{product}', 'Main', 'EVENT', '{_mainDb}', '{planted.Replace("'", "''")}'), "
+                              + $"('{victim}', 'Main', 'EVENT', '{_mainDb}', 'kept_{uid}')";
+            var planted2 = cmd.ExecuteNonQuery();
 
-            RunEventQuench(cmd, "[]", product, dropRemoved: true);
+            Assert.DoesNotThrow(() => RunEventQuench(cmd, "[]", product, dropRemoved: true), "the drop over the planted name");
 
-            cmd.CommandText = $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME = '{marker}'";
-            var markerTables = Convert.ToInt32(cmd.ExecuteScalar());
             Assert.Multiple(() =>
             {
-                Assert.That(markerTables, Is.Zero, "a name recorded in the ownership table ran as a statement of its own");
+                Assert.That(planted2, Is.EqualTo(2), "both rows were planted");
+                Assert.That(OwnershipRows(cmd, victim), Is.EqualTo(1), "a name recorded in the ownership table widened the statement it went into");
                 Assert.That(OwnershipRows(cmd, product), Is.Zero, "the row for the absent name was not removed");
             });
         }
         finally
         {
-            cmd.CommandText = $"DROP TABLE IF EXISTS `{_mainDb}`.`{marker}`";
-            cmd.ExecuteNonQuery();
             DeleteOwnership(cmd, product);
+            DeleteOwnership(cmd, victim);
         }
         conn.Close();
     }
