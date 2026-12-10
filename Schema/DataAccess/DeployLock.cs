@@ -36,6 +36,11 @@ public static class DeployLock
 {
     // The run-once record and the deploy's work are both scoped to product, template and schema, so a schema template's
     // iterations inside one deploy never meet each other's lock.
+    // The database as the MySQL and MariaDB lock name carries it. A server that folds names (lower_case_table_names 1 or 2)
+    // takes two spellings as one database, so both must name one lock; on one that does not they are two databases, and a
+    // shared lock would refuse a deploy to the other.
+    private const string MySqlDatabase = "IF(@@lower_case_table_names = 0, DATABASE(), LOWER(DATABASE()))";
+
     public static string Key(string product, string template, string schema) => $"{product}|{template}|{schema ?? ""}";
 
     public static bool TryAcquire(IDbCommand command, Platform platform, string key)
@@ -69,7 +74,7 @@ public static class DeployLock
                 // A named lock is server-wide on MySQL and MariaDB, and its name is limited to 64 characters, so the database is
                 // folded into a hash. SHA2, because MySQL 9.6 removed MD5. A session that already holds it is not given it again:
                 // the engine counts each GET_LOCK, so one release at the end would have left the lock on the pooled session.
-                var name = $"CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32))";
+                var name = $"CONCAT('SSD_', LEFT(SHA2(CONCAT({MySqlDatabase}, ':', '{LockName(key)}'), 256), 32))";
                 command.CommandText = $"SELECT IF(IS_USED_LOCK({name}) <=> CONNECTION_ID(), 1, GET_LOCK({name}, 0))";
                 return Convert.ToInt64(command.ExecuteScalar() ?? 0L, CultureInfo.InvariantCulture) == 1;
         }
@@ -84,7 +89,7 @@ public static class DeployLock
             Platform.SqlServer => $"IF APPLOCK_MODE('public', N'{LockName(key)}', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'{LockName(key)}', @LockOwner = 'Session'; " +
                                   $"IF APPLOCK_MODE('public', N'{WorkLockName(key)}', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'{WorkLockName(key)}', @LockOwner = 'Session';",
             Platform.PostgreSQL => $"SELECT pg_advisory_unlock(hashtext(current_database() || ':{LockName(key)}')), pg_advisory_unlock_shared({WorkLock(key)})",
-            _ => $"SELECT RELEASE_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32)))"
+            _ => $"SELECT RELEASE_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT({MySqlDatabase}, ':', '{LockName(key)}'), 256), 32)))"
         };
         command.ExecuteNonQuery();
     }
@@ -125,7 +130,7 @@ public static class DeployLock
                                    + (excluded == null ? "" : $"AND a.pid NOT IN ({excluded}) ")
                                    + $"ORDER BY (((l.classid::bigint << 32) | l.objid::bigint) = hashtext(current_database() || ':{LockName(key)}')::bigint) DESC LIMIT 1",
             // PROCESSLIST shows another account's session only with PROCESS; the id alone is always known.
-            _ => "SELECT h.id, p.USER, p.HOST, p.TIME FROM (SELECT IS_USED_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', "
+            _ => $"SELECT h.id, p.USER, p.HOST, p.TIME FROM (SELECT IS_USED_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT({MySqlDatabase}, ':', "
                  + $"'{LockName(key)}'), 256), 32))) AS id) h LEFT JOIN information_schema.PROCESSLIST p ON p.ID = h.id WHERE h.id IS NOT NULL"
         };
         using var reader = command.ExecuteReader();
@@ -259,7 +264,7 @@ public static class DeployLock
             Platform.SqlServer => $"SELECT CASE WHEN APPLOCK_MODE('public', N'{LockName(key)}', 'Session') = 'Exclusive' THEN 1 ELSE 0 END",
             Platform.PostgreSQL => "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid = pg_backend_pid() AND mode = 'ExclusiveLock' "
                                    + $"AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = hashtext(current_database() || ':{LockName(key)}')::bigint) THEN 1 ELSE 0 END",
-            _ => $"SELECT CASE WHEN IS_USED_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32))) = CONNECTION_ID() THEN 1 ELSE 0 END"
+            _ => $"SELECT CASE WHEN IS_USED_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT({MySqlDatabase}, ':', '{LockName(key)}'), 256), 32))) = CONNECTION_ID() THEN 1 ELSE 0 END"
         };
         return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
     }
@@ -278,7 +283,7 @@ public static class DeployLock
                                   + $"AND l.request_status = 'GRANT' AND l.request_mode = 'X' AND l.resource_description LIKE '%[[]{LockName(key)[..32]}]%'"),
             Platform.PostgreSQL => "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND mode = 'ExclusiveLock' AND objsubid = 1 "
                                    + $"AND ((classid::bigint << 32) | objid::bigint) = hashtext(current_database() || ':{LockName(key)}')::bigint LIMIT 1",
-            _ => $"SELECT IS_USED_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '{LockName(key)}'), 256), 32)))"
+            _ => $"SELECT IS_USED_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT({MySqlDatabase}, ':', '{LockName(key)}'), 256), 32)))"
         };
         var value = command.ExecuteScalar();
         if (value is null or DBNull) return null;

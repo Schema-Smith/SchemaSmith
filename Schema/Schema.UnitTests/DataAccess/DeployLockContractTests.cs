@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System.Data;
+using System.Linq;
 using NSubstitute;
 using NUnit.Framework;
 using Schema.DataAccess;
@@ -40,8 +41,10 @@ public class DeployLockContractTests
     private const string Name = "SchemaSmith_Deploy:E5579275F55510B8192DB8D2BE7BF5D2";
     // PostgreSQL's work lock, held shared by every working session of a deploy.
     private const string Work = "hashtext(current_database() || ':" + Name + ":work')";
-    // MySQL and MariaDB: the named lock as every caller folds in the database.
-    private const string MySqlName = "CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '" + Name + "'), 256), 32))";
+    // MySQL and MariaDB: the named lock as every caller folds in the database. Lower-cased only where the server folds names
+    // (lower_case_table_names 1 or 2), where two spellings are one database; elsewhere they are two, and each has its own lock.
+    private const string Database = "IF(@@lower_case_table_names = 0, DATABASE(), LOWER(DATABASE()))";
+    private const string MySqlName = "CONCAT('SSD_', LEFT(SHA2(CONCAT(" + Database + ", ':', '" + Name + "'), 256), 32))";
 
     [TestCase(Platform.SqlServer, "DECLARE @r INT, @w INT; EXEC @r = sp_getapplock @Resource = N'" + Name + "', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; "
                                    + "IF @r >= 0 BEGIN EXEC @w = sp_getapplock @Resource = N'" + Name + ":work', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; "
@@ -71,7 +74,7 @@ public class DeployLockContractTests
     [TestCase(Platform.SqlServer, "IF APPLOCK_MODE('public', N'" + Name + "', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'" + Name + "', @LockOwner = 'Session'; "
                                   + "IF APPLOCK_MODE('public', N'" + Name + ":work', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'" + Name + ":work', @LockOwner = 'Session';")]
     [TestCase(Platform.PostgreSQL, "SELECT pg_advisory_unlock(hashtext(current_database() || ':" + Name + "')), pg_advisory_unlock_shared(" + Work + ")")]
-    [TestCase(Platform.MySQL, "SELECT RELEASE_LOCK(CONCAT('SSD_', LEFT(SHA2(CONCAT(DATABASE(), ':', '" + Name + "'), 256), 32)))")]
+    [TestCase(Platform.MySQL, "SELECT RELEASE_LOCK(" + MySqlName + ")")]
     public void TheReleaseStatement_NamesTheSameLock(Platform platform, string expected)
     {
         var command = Substitute.For<IDbCommand>();
@@ -79,6 +82,34 @@ public class DeployLockContractTests
         DeployLock.Release(command, platform, "Orders|Main|sales");
 
         Assert.That(command.CommandText, Is.EqualTo(expected));
+    }
+
+    // Every statement that names the MySQL and MariaDB lock names it the same way: one that folded the database differently
+    // would release, test or report a lock no deploy holds.
+    [TestCase(Platform.MySQL)]
+    [TestCase(Platform.MariaDb)]
+    public void EveryStatementNamingTheLock_FoldsTheDatabaseOnlyWhereTheServerFoldsNames(Platform platform)
+    {
+        var statements = new System.Collections.Generic.List<string>();
+        var command = Substitute.For<IDbCommand>();
+        command.CommandText = Arg.Do<string>(statements.Add);
+        command.Parameters.Returns(Substitute.For<IDataParameterCollection>());
+        command.ExecuteScalar().Returns(0L);
+        command.ExecuteReader().Returns(_ => new DataTable().CreateDataReader());
+
+        DeployLock.TryAcquire(command, platform, "Orders|Main|sales");
+        DeployLock.Release(command, platform, "Orders|Main|sales");
+        DeployLock.HolderSession(command, platform, "Orders|Main|sales");
+        DeployLock.StillHeld(command, platform, "Orders|Main|sales");
+        DeployLock.LockHolder(command, platform, "Orders|Main|sales");
+
+        var naming = statements.Where(t => t.Contains("SSD_", System.StringComparison.Ordinal)).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(naming, Has.Count.EqualTo(5), "setup: each of the five statements names the lock");
+            Assert.That(naming, Has.All.Contains(MySqlName));
+            Assert.That(naming, Has.None.Contains("CONCAT(DATABASE()"), "a statement names the lock by the database's spelling");
+        });
     }
 
     [TestCase(Platform.SqlServer, "KILL 57;")]
