@@ -373,6 +373,34 @@ END $t$;");
         });
     }
 
+    // F5: a key a stopped run set aside was put back by the next run from the record's parts, which had no place for the
+    // columns an ON DELETE SET NULL or SET DEFAULT names (PostgreSQL 15). It came back setting every key column, where it had
+    // set only those.
+    [Test]
+    public void AKeyThatSetsSomeColumnsOnDelete_IsRestoredByTheNextRun_SettingOnlyThose()
+    {
+        using var r = Seeded();
+        if (Convert.ToInt32(r.Scalar("SELECT current_setting('server_version_num')")) < 150000)
+            Assert.Ignore("ON DELETE SET NULL (columns) arrived in PostgreSQL 15.");
+        r.Exec($@"CREATE TABLE ""{r.Other}"".""S"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL, ""Note"" INT NULL,
+                  CONSTRAINT fk_s FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"") ON DELETE SET NULL (""ParentId""));");
+        var before = r.Scalar("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'fk_s'");
+        // The run that stops is a session of its own, ended after its rebuild: the next run restores the key from the record.
+        NpgsqlConnection.ClearAllPools();
+        var stopped = new Run(_connectionString, _mainDb);
+        var pid = stopped.Scalar("SELECT pg_backend_pid()");
+        stopped.DeployShortOfTheForeignKeyPass(r.Json("VARCHAR(60)"), _productName);
+        r.Exec($"SELECT pg_terminate_backend({pid})");
+        stopped.Abandon();
+        r.Exec($@"DROP SCHEMA IF EXISTS ""{stopped.Other}"" CASCADE; DROP SCHEMA IF EXISTS ""{stopped.Schema}"" CASCADE;");
+        Assert.That(r.Scalar("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'fk_s'"), Is.EqualTo("0"), "setup: the run stopped with the key set aside");
+
+        var log = Notices(r.Conn, () => Deploy(r, r.Json("VARCHAR(60)")));
+        Assert.That(log, Does.Contain("fk_s (recorded by an earlier run)"), "setup: the next run restored the key from its record");
+
+        Assert.That(r.Scalar("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'fk_s'"), Is.EqualTo(before), "the key came back changed");
+    }
+
     // ---- a deploy still running ---------------------------------------------------------------------------------------
     // Between a rebuild and its own foreign-key pass, the keys it set aside are in the shared table. Another product's deploy
     // into the same database read them as a stopped run's: it put them back validated, as it puts back any record it did not
@@ -803,11 +831,52 @@ END $t$;");
 
     private static string Lit(string value) => "'" + value.Replace("'", "''") + "'";
 
-    private static void Plant(Run r, string key, string parentTable, string childColumns, string referencedColumns, string deleteAction)
+    private static void Plant(Run r, string key, string parentTable, string childColumns, string referencedColumns, string deleteAction,
+                              string deleteSetColumns = null, bool? isPeriod = null)
         => r.Exec(@"INSERT INTO ""SchemaSmith"".""RebuildSetAsideForeignKeys"" (""ChildSchema"", ""ChildTable"", ""KeyName"", ""ParentSchema"", ""ParentTable"",
-                      ""ChildColumnNames"", ""ReferencedColumnNames"", ""DeleteAction"", ""UpdateAction"", ""MatchType"", ""IsDeferrable"", ""InitiallyDeferred"", ""WasTrusted"", ""Declared"")
+                      ""ChildColumnNames"", ""ReferencedColumnNames"", ""DeleteAction"", ""UpdateAction"", ""DeleteSetColumnNames"", ""IsPeriod"", ""MatchType"", ""IsDeferrable"", ""InitiallyDeferred"", ""WasTrusted"", ""Declared"")
                     VALUES (" + $"{Lit(r.Other)}, 'C', {Lit(key)}, {Lit(r.Schema)}, {Lit(parentTable)}, {Lit(childColumns)}, {Lit(referencedColumns)}, {Lit(deleteAction)}, "
-                  + "'NO ACTION', 'SIMPLE', FALSE, FALSE, TRUE, FALSE)");
+                  + $"'NO ACTION', {(deleteSetColumns == null ? "NULL" : Lit(deleteSetColumns))}, {(isPeriod == null ? "NULL" : isPeriod.Value ? "TRUE" : "FALSE")}, 'SIMPLE', FALSE, FALSE, TRUE, FALSE)");
+
+    // F5: the columns a delete action sets come from the record too, so a planted list naming a column outside the key is
+    // refused by name, not run.
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatSetsAColumnOutsideTheKey_IsNamed_AndChangesNothing()
+    {
+        using var r = Seeded();
+        r.Exec($@"CREATE TABLE ""{r.Other}"".""C"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL, ""Secret"" INT NULL);");
+        Plant(r, "fk_setcols", "Parent", "[\"ParentId\"]", "[\"Id\"]", "SET NULL", deleteSetColumns: "[\"Secret\"]");
+
+        var log = DeployCollectingNotices(r, Unrelated(r));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Scalar("SELECT COUNT(*) FROM pg_constraint WHERE contype = 'f' AND conname = 'fk_setcols'"), Is.EqualTo("0"), "a key was added from the planted row");
+            Assert.That(log, Does.Contain("WARNING: Not restoring foreign key").And.Contain("fk_setcols").And.Contain("the columns its delete action sets are not some of its own columns"),
+                "the row is named, with why it is not restored");
+        });
+    }
+
+    // F5: a PERIOD key (PostgreSQL 18) recorded by a stopped run was put back without PERIOD, which the server refuses for a
+    // key into a primary key WITHOUT OVERLAPS. It is put back with PERIOD.
+    [Test]
+    [NonParallelizable]
+    public void APeriodKeyAStoppedRunRecorded_IsRestoredWithPeriod()
+    {
+        using var r = Seeded();
+        if (Convert.ToInt32(r.Scalar("SELECT current_setting('server_version_num')")) < 180000)
+            Assert.Ignore("A PERIOD foreign key arrived in PostgreSQL 18.");
+        try { r.Exec("CREATE EXTENSION IF NOT EXISTS btree_gist"); }
+        catch (Exception e) { Assert.Ignore($"btree_gist, which a WITHOUT OVERLAPS key on an integer needs, is not available: {e.Message}"); }
+        r.Exec($@"CREATE TABLE ""{r.Schema}"".""PP"" (""Id"" INT NOT NULL, ""ValidAt"" DATERANGE NOT NULL, PRIMARY KEY (""Id"", ""ValidAt"" WITHOUT OVERLAPS));
+                  CREATE TABLE ""{r.Other}"".""C"" (""Id"" INT NOT NULL, ""ValidAt"" DATERANGE NULL);");
+        Plant(r, "fk_period", "PP", "[\"Id\", \"ValidAt\"]", "[\"Id\", \"ValidAt\"]", "NO ACTION", isPeriod: true);
+
+        var log = DeployCollectingNotices(r, Unrelated(r));
+
+        Assert.That(r.Scalar("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'fk_period'") ?? "(the key was not restored)", Does.Contain("PERIOD \"ValidAt\""), log);
+    }
 
     private string DeployCollectingNotices(Run r, string json)
     {

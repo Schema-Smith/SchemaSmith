@@ -23,6 +23,7 @@ DECLARE
   v_Problem TEXT;
   v_ChildNames TEXT[];
   v_RefNames TEXT[];
+  v_SetNames TEXT[];
   v_Definition TEXT;
   v_Recovered TEXT;
   v_RecordedNotValid BOOLEAN;
@@ -250,6 +251,7 @@ BEGIN
         BEGIN
           v_ChildNames := ARRAY(SELECT jsonb_array_elements_text(v_Key."ChildColumnNames"::jsonb));
           v_RefNames := ARRAY(SELECT jsonb_array_elements_text(v_Key."ReferencedColumnNames"::jsonb));
+          v_SetNames := ARRAY(SELECT jsonb_array_elements_text(COALESCE(v_Key."DeleteSetColumnNames", '[]')::jsonb));
         EXCEPTION WHEN OTHERS THEN
           v_Problem := 'its column lists are not lists of column names';
         END;
@@ -269,13 +271,22 @@ BEGIN
                                              WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
                                                                 WHERE a.attrelid = to_regclass(v_Parent) AND a.attname = n AND a.attnum > 0 AND NOT a.attisdropped)) THEN
           v_Problem := 'its referenced columns are not columns of ' || v_Parent;
+        ELSIF v_Problem IS NULL AND cardinality(v_SetNames) > 0
+              AND (upper(v_Key."DeleteAction") NOT IN ('SET NULL', 'SET DEFAULT') OR NOT v_SetNames <@ v_ChildNames) THEN
+          v_Problem := 'the columns its delete action sets are not some of its own columns';
         END IF;
         IF v_Problem IS NULL THEN
           v_Sql := 'ALTER TABLE ' || v_Child || ' ADD CONSTRAINT ' || quote_ident(v_Key."KeyName") ||
-                   ' FOREIGN KEY (' || (SELECT string_agg(quote_ident(n), ', ' ORDER BY o) FROM unnest(v_ChildNames) WITH ORDINALITY AS c(n, o)) ||
+                   -- A PERIOD key names its last column on each side with PERIOD.
+                   ' FOREIGN KEY (' || (SELECT string_agg(CASE WHEN COALESCE(v_Key."IsPeriod", FALSE) AND o = cardinality(v_ChildNames) THEN 'PERIOD ' ELSE '' END || quote_ident(n), ', ' ORDER BY o)
+                                          FROM unnest(v_ChildNames) WITH ORDINALITY AS c(n, o)) ||
                    ') REFERENCES ' || v_Parent ||
-                   ' (' || (SELECT string_agg(quote_ident(n), ', ' ORDER BY o) FROM unnest(v_RefNames) WITH ORDINALITY AS c(n, o)) || ')' ||
-                   ' MATCH ' || upper(v_Key."MatchType") || ' ON DELETE ' || upper(v_Key."DeleteAction") || ' ON UPDATE ' || upper(v_Key."UpdateAction") ||
+                   ' (' || (SELECT string_agg(CASE WHEN COALESCE(v_Key."IsPeriod", FALSE) AND o = cardinality(v_RefNames) THEN 'PERIOD ' ELSE '' END || quote_ident(n), ', ' ORDER BY o)
+                              FROM unnest(v_RefNames) WITH ORDINALITY AS c(n, o)) || ')' ||
+                   ' MATCH ' || upper(v_Key."MatchType") || ' ON DELETE ' || upper(v_Key."DeleteAction") ||
+                   CASE WHEN cardinality(v_SetNames) > 0
+                        THEN ' (' || (SELECT string_agg(quote_ident(n), ', ' ORDER BY o) FROM unnest(v_SetNames) WITH ORDINALITY AS c(n, o)) || ')' ELSE '' END ||
+                   ' ON UPDATE ' || upper(v_Key."UpdateAction") ||
                    CASE WHEN v_Key."IsDeferrable" THEN ' DEFERRABLE' || CASE WHEN v_Key."InitiallyDeferred" THEN ' INITIALLY DEFERRED' ELSE '' END ELSE '' END || ';';
         END IF;
       END IF;

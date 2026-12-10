@@ -48,6 +48,16 @@
       "Nullable": false
     },
     {
+      "Name": "DeleteSetColumnNames",
+      "DataType": "TEXT",
+      "Nullable": true
+    },
+    {
+      "Name": "IsPeriod",
+      "DataType": "BOOLEAN",
+      "Nullable": true
+    },
+    {
       "Name": "MatchType",
       "DataType": "TEXT",
       "Nullable": false

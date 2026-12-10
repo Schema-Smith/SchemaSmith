@@ -196,6 +196,13 @@ BEGIN
            CASE con.confdeltype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END AS "DeleteAction",
            CASE con.confupdtype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END AS "UpdateAction",
            CASE con.confmatchtype WHEN 'f' THEN 'FULL' ELSE 'SIMPLE' END AS "MatchType",
+           -- The columns an ON DELETE SET NULL or SET DEFAULT sets, where it names them (PostgreSQL 15); read through the
+           -- row as JSON, as earlier versions have no such column. NULL where it sets every key column.
+           (SELECT json_agg(a.attname::TEXT ORDER BY k.ord)::TEXT
+              FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(to_jsonb(con) -> 'confdelsetcols') = 'array' THEN to_jsonb(con) -> 'confdelsetcols' ELSE '[]' END) WITH ORDINALITY AS k(attnum, ord)
+              JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum::SMALLINT) AS "DeleteSetColumnNames",
+           -- A key whose last columns are PERIOD (PostgreSQL 18), read the same way.
+           COALESCE((to_jsonb(con) ->> 'conperiod')::BOOLEAN, FALSE) AS "IsPeriod",
            con.condeferrable AS "IsDeferrable",
            con.condeferred AS "InitiallyDeferred",
            FALSE AS "Declared",
@@ -615,10 +622,10 @@ BEGIN
    USING temp_rebuild_inbound_keys k
    WHERE s."ChildSchema" = k."ChildSchema" AND s."ChildTable" = k."ChildTable" AND s."KeyName" = k."KeyName";
   INSERT INTO "SchemaSmith"."RebuildSetAsideForeignKeys" ("ChildSchema", "ChildTable", "KeyName", "ParentSchema", "ParentTable", "ChildColumnNames",
-                                                          "ReferencedColumnNames", "DeleteAction", "UpdateAction", "MatchType", "IsDeferrable",
+                                                          "ReferencedColumnNames", "DeleteAction", "UpdateAction", "DeleteSetColumnNames", "IsPeriod", "MatchType", "IsDeferrable",
                                                           "InitiallyDeferred", "WasTrusted", "Declared")
     SELECT k."ChildSchema", k."ChildTable", k."KeyName", v_SchemaRaw, v_TableRaw, k."ChildColumnNames",
-           k."ReferencedColumnNames", k."DeleteAction", k."UpdateAction", k."MatchType", k."IsDeferrable",
+           k."ReferencedColumnNames", k."DeleteAction", k."UpdateAction", k."DeleteSetColumnNames", k."IsPeriod", k."MatchType", k."IsDeferrable",
            k."InitiallyDeferred", k."WasTrusted", k."Declared"
       FROM temp_rebuild_inbound_keys k;
   -- This session's own copy, with the definition as the catalog wrote it: the foreign-key pass restores these from here,
