@@ -73,6 +73,21 @@ The same failure carries a different code on each engine. SQL Server usually pri
 
 For the hands-on method — locating the failing phase, reading the artifact it leaves behind, and choosing a recovery — see the [troubleshooting guide](../guide/12-troubleshooting.md).
 
+## Line prefixes
+
+In the default text format every log line reads `<time> - <prefix><message>`, and the prefix says how serious the line is. Once the console's colours are gone, in a redirected or captured log, it is the only way to tell a warning from progress. There are three, and a line with none is progress.
+
+| Prefix | What the line is | Where it appears |
+| --- | --- | --- |
+| *(none)* | Progress: what the run is doing. | The console and `<Tool> - Progress.log`. |
+| `WARNING: ` | Something the run worked around, skipped or could not check. The run carries on; [`--ExitNonZeroOnWarning`](configuration.md) makes a run that logged one exit `1`. | The console (yellow) and the progress log. |
+| `ERROR: ` | A fault: a failed script or step, a connection that could not be opened or was lost, an unhandled exception. | The console (red) and the progress log; also every line of `<Tool> - Errors.log`, which the console does not show. |
+| `FAILED: ` | The line a run that stops with exit `2` prints, with the reason. Written as released, with no `ERROR: ` in front, because pipelines match on it. | The console and the progress log. The errors log holds the same message as an `ERROR: ` line, with its exception. |
+
+Three markers sit inside an `ERROR: ` line rather than in front of it, and are kept as they are so a search finds them: `*** FAILED [Template:<name>] ***` (one per failed target), `FAILED to quench:` (the step's engine error follows) and `**CONNECTION FAILED**` (at the end of a target's connection test line).
+
+`SchemaQuench - Failures.log`, the [failure triage roll-up](#failure-triage-roll-up), is SchemaQuench's only, and its lines carry no time. Its `Error:` and `Debug SQL:` are the labels of a failure's fields, not levels; the roll-up is also printed to the console at the end of a failed run. With [`LogFormat: json`](configuration.md) no prefix is written: the line's `level` field (`info`, `warn` or `error`) carries it, and a `FAILED: ` line keeps its lead in `message`.
+
 ## Log messages
 
 A deploy says what it is doing in plain sentences, and the one you are searching for is usually the one that explains why the run did less, or more, than you expected. This is the index: the lines a user is most likely to grep for, the engines that write them, what each means, and where the behavior behind it is documented. The strings are quoted as the tools write them (`<…>` marks a value), so a search for the fixed part finds the line.
