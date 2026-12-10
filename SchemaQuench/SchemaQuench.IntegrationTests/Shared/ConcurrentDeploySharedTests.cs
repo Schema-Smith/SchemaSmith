@@ -284,7 +284,8 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
         return connection;
     }
 
-    // Ends the session running the script that waits on the marker, as an admin would, then creates the marker. Returns its id.
+    // Ends the session running the script that waits on the marker, as an admin would, once the marker that lets the
+    // deploy's retry of that script through exists. Returns its id.
     protected long EndTheSessionWaitingOn(System.Data.IDbConnection watcher, string marker, System.Threading.Tasks.Task<DeployResult> deploy, System.Action beforeEnding = null)
     {
         var postgres = Platform.GetBasePlatform() == Platform.PostgreSQL;
@@ -301,9 +302,11 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
             + (deploy.IsCompleted ? $"; the deploy ended: {deploy.Result.Failure?.Error}\n{string.Join("\n", deploy.Result.Log)}" : ""));
         var id = System.Convert.ToInt64(found);
         beforeEnding?.Invoke();
-        command.CommandText = postgres ? $"SELECT pg_terminate_backend({id}, 10000)" : $"KILL {id}";
-        command.ExecuteNonQuery();
+        // The marker first: the running script has already read it as missing and keeps waiting until it is ended, while the
+        // deploy's retry, which can start as soon as the session ends, must find it there or it waits its full time again.
         command.CommandText = postgres ? $"CREATE TABLE public.{marker} (i int)" : $"CREATE TABLE dbo.{marker} (i INT)";
+        command.ExecuteNonQuery();
+        command.CommandText = postgres ? $"SELECT pg_terminate_backend({id}, 10000)" : $"KILL {id}";
         command.ExecuteNonQuery();
         return id;
     }
