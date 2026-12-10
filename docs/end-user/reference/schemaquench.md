@@ -1048,6 +1048,70 @@ SchemaQuench and SchemaTongs install SchemaSmith's helpers ([What SchemaSmith In
 
 **The reduced profile.** A deploy with `KindleTheForge`, `UpdateTables`, `DropTablesRemovedFromProduct` and `TrackRunOnceMigrations` off runs only your scripts and the reads above; the [Datafix Role Grants](datafix-role-grants.md) reference gives a per-engine grant set for it. With `TrackRunOnceMigrations` on, add `SELECT`, `INSERT` and `DELETE` on `CompletedMigrationScripts` (and `USAGE` on the schema on PostgreSQL); a deploy that also runs object scripts writes `ScriptStamp`, and an account that cannot is told once and continues.
 
+### SchemaSmith's own tables are control tables
+
+A deploy acts on what SchemaSmith's own tables record, with the rights of the account that runs it. An account that can write those tables can make the next deploy do what the package does not declare, so write access to them belongs to the accounts that deploy and to nobody else. A datafix account needs only the SchemaSmith tables its runs use, as the [Datafix Role Grants](datafix-role-grants.md) reference lists them.
+
+| Table | What a row another account writes makes the next deploy do | Engines |
+|---|---|---|
+| `SchemaSmith_ProductOwnership` (`SchemaSmith.ProductOwnership` on PostgreSQL) | With [`DropTablesRemovedFromProduct`](configuration.md#droptablesremovedfromproduct) on, a row naming a table the package does not declare makes the deploy drop that table, after the foreign keys that point at it. An account holding only `INSERT`, `UPDATE` and `DELETE` on the database gets a table dropped that it could only empty. | MySQL, MariaDB, PostgreSQL. SQL Server drops a table only when the table itself also carries the product's `ProductName` extended property, which takes rights to change the table, so a row alone drops nothing there. |
+
+**The grants that include these tables without naming them.** On MySQL and MariaDB, `INSERT`, `UPDATE` or `DELETE` granted on the database (`ON db.*`), on a database pattern that matches it (`` ON `d%`.* ``) or on every database (`ON *.*`); on PostgreSQL, the same rights granted `ON ALL TABLES IN SCHEMA "SchemaSmith"`, or held through a role; on SQL Server, `db_datawriter`, `db_owner`, and `INSERT`, `UPDATE` or `DELETE` granted on the database or on the `SchemaSmith` schema. An application account given one of these for its own tables can write SchemaSmith's too: grant it its tables one by one instead.
+
+**Who can write them.** Run the query for your engine in the target database, as an administrator. Each lists every account, role or user that can insert, update or delete rows in SchemaSmith's tables, and how.
+
+> **MySQL and MariaDB** (needs `SELECT` on the `mysql` schema; run with the target database selected). `every database` is a grant `ON *.*`. A role appears under its own name: an account holds it through `GRANT role TO account`, which `SHOW GRANTS FOR account` lists.
+>
+> ```sql
+> SELECT CONCAT(User, '@', Host) AS account, 'every database' AS reach
+>   FROM mysql.user WHERE 'Y' IN (Insert_priv, Update_priv, Delete_priv)
+> UNION ALL
+> SELECT CONCAT(User, '@', Host), CONCAT('database ', Db)
+>   FROM mysql.db WHERE DATABASE() LIKE Db AND 'Y' IN (Insert_priv, Update_priv, Delete_priv)
+> UNION ALL
+> SELECT CONCAT(User, '@', Host), CONCAT('table ', Table_name)
+>   FROM mysql.tables_priv
+>  WHERE Db = DATABASE() AND Table_name LIKE 'SchemaSmith\_%'
+>    AND (FIND_IN_SET('Insert', Table_priv) OR FIND_IN_SET('Update', Table_priv) OR FIND_IN_SET('Delete', Table_priv))
+> ORDER BY 1, 2;
+> ```
+
+> **PostgreSQL** (run connected to the target database). Lists each login role with the rights it holds, including those it holds through another role, and superusers.
+>
+> ```sql
+> SELECT r.rolname AS role, c.relname AS "table", string_agg(p.priv, ', ' ORDER BY p.priv) AS rights
+>   FROM pg_class c
+>   JOIN pg_namespace n ON n.oid = c.relnamespace
+>  CROSS JOIN pg_roles r
+>  CROSS JOIN unnest(ARRAY['INSERT', 'UPDATE', 'DELETE']) AS p(priv)
+>  WHERE n.nspname = 'SchemaSmith' AND c.relkind IN ('r', 'p') AND r.rolcanlogin
+>    AND has_table_privilege(r.oid, c.oid, p.priv)
+>  GROUP BY r.rolname, c.relname
+>  ORDER BY 1, 2;
+> ```
+
+> **SQL Server** (run in the target database). A role appears under its own name; its members hold what it holds. Logins in the `sysadmin` server role can write every table and act as `dbo`.
+>
+> ```sql
+> SELECT p.name AS principal, 'member of ' + r.name COLLATE DATABASE_DEFAULT AS reach
+>   FROM sys.database_role_members m
+>   JOIN sys.database_principals r ON r.principal_id = m.role_principal_id
+>   JOIN sys.database_principals p ON p.principal_id = m.member_principal_id
+>  WHERE r.name IN ('db_owner', 'db_datawriter')
+> UNION ALL
+> SELECT g.name, d.permission_name + ' on ' + CASE d.class WHEN 0 THEN 'the database'
+>          WHEN 3 THEN 'schema ' + SCHEMA_NAME(d.major_id)
+>          ELSE OBJECT_SCHEMA_NAME(d.major_id) + '.' + OBJECT_NAME(d.major_id) END
+>   FROM sys.database_permissions d
+>   JOIN sys.database_principals g ON g.principal_id = d.grantee_principal_id
+>  WHERE d.state IN ('G', 'W') AND d.permission_name IN ('INSERT', 'UPDATE', 'DELETE', 'CONTROL')
+>    AND (d.class = 0 OR (d.class = 3 AND d.major_id = SCHEMA_ID('SchemaSmith'))
+>         OR (d.class = 1 AND OBJECT_SCHEMA_NAME(d.major_id) = 'SchemaSmith'))
+> ORDER BY 1, 2;
+> ```
+
+**Preview before a deploy that drops.** With `DropTablesRemovedFromProduct` on, a [`--WhatIf`](#whatif-mode) run lists each table the deploy would drop, on MySQL as ``DROP TABLE `d`.`victim` `` and on PostgreSQL as `Dropping table public.victim (no longer in product)`. A table there that you did not remove from the package is a reason to read `SchemaSmith_ProductOwnership` before deploying.
+
 ---
 
 ## Expression change detection
