@@ -965,6 +965,9 @@ guessing:
   the same deploy's foreign-key step as it was — trusted or untrusted and enabled or disabled on SQL Server,
   `NOT VALID` on PostgreSQL if it was, and over the rows it had on MySQL and MariaDB — including keys your
   package does not declare, such as another product's, or one from another database on MySQL and MariaDB.
+  On MySQL and MariaDB a key is put back without checking rows (`foreign_key_checks = 0`), so a child row written
+  between the swap and that step with no matching parent row is kept, where on SQL Server and PostgreSQL a key that
+  checked its rows stops the deploy on it.
   If a deploy stops before that step, the next one puts them back, on SQL Server enabled and trusted and on
   PostgreSQL validated and enforced, whatever state they had. For each key that comes back stronger than it was it
   prints a warning naming the state the key had and the state it has now, and its summary row carries the reason
