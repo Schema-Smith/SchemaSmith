@@ -206,7 +206,10 @@ for f in "${FLOORS[@]}"; do
   # out. PostgreSQL at every version loses a backend to the same cap during SchemaQuench, and the server's recovery
   # fails whatever is connected at the time. Measured under an 8 GB cap, SchemaQuench now peaks at 4.2 to 4.9 GB on PostgreSQL
   # 12 to 14 and 4.5 to 4.6 GB on MySQL 8.4 and 9.7 (page cache included; MySQL holds 3.3 GB resident), then levels off.
-  MEM=2g
+  # MariaDB and MySQL 5.7 outgrow 2 GB too: mariadb:10.2 was OOM-killed at 2 GB during the third project (SchemaTongs,
+  # after Schema and 1 h 12 m of SchemaQuench on the same server), and 60 SchemaTongs tests then failed on the lost
+  # server; a fresh 10.2 peaked at 1.39 GB during the first project alone. 4 GB for every band not already at 6 GB.
+  MEM=4g
   case "$image:$tag" in mysql:8*|mysql:9*|mysql:2[0-9]*|postgres:*) MEM=6g ;; esac
 
   if [ "$image" = "postgres" ]; then
