@@ -205,7 +205,7 @@ public class DataTongs
                 errors++;
                 Failed = true;
                 var held = IsLockTimeout(ex)
-                    ? $" Another session holds the table, and DataTongs waited {SourceLockTimeout.Seconds(FactoryContainer.ResolveOrCreate<IConfigurationRoot>()).ToString(CultureInfo.InvariantCulture)} seconds for it ({SettingsKeys.SourceLockTimeoutSeconds}). Run again once it lets go, or wait longer with that setting."
+                    ? $" Another session holds the table, and DataTongs stopped waiting for it within {SourceLockTimeout.Seconds(FactoryContainer.ResolveOrCreate<IConfigurationRoot>()).ToString(CultureInfo.InvariantCulture)} seconds ({SettingsKeys.SourceLockTimeoutSeconds}). Run again once it lets go, or wait longer with that setting."
                     : "";
                 _progressLog.Error($"  Error processing table {table.TableName}: {ex.Message}{held}");
                 _errorLog.Error($"Error processing table {table.TableName}", ex);

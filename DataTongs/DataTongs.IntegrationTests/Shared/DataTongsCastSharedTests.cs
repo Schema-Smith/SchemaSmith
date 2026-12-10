@@ -126,6 +126,10 @@ public abstract class DataTongsCastSharedTests
         {
             Assert.That(exitCode, Is.EqualTo(2));
             Assert.That(progressErrors, Has.Some.Contains($"Error processing table {Table}").And.Contains("Source:LockTimeoutSeconds"), string.Join(" | ", progressErrors));
+            // The session is given half the setting on these engines and a table read waits it once (measured: 2.0 s on
+            // MySQL, 2.4 s on MariaDB at 4), so the message must not say it waited the setting.
+            Assert.That(progressErrors, Has.Some.Contains("DataTongs stopped waiting for it within 4 seconds (Source:LockTimeoutSeconds)")
+                                           .And.Not.Contains("waited 4 seconds"), string.Join(" | ", progressErrors));
             Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(30)), "the run waited well past Source:LockTimeoutSeconds (4)");
             Assert.That(Directory.GetFiles(_outputDir), Is.Empty, "a file was written for the held table");
         });
