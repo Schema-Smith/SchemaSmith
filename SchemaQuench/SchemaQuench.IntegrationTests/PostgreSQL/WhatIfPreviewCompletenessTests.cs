@@ -511,7 +511,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         }
     }
 
-    // V4e: a changed statistic, exclusion or check was listed by the preview as dropped and created again, but the printed
+    // A changed statistic, exclusion or check was listed by the preview as dropped and created again, but the printed
     // script, which a reviewer reads, carried only the drop: the create's predicate found the object still there, as a
     // preview drops nothing. Indexes already print the create.
     [TestCase("statistic", """

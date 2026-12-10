@@ -2751,7 +2751,7 @@ public class DatabaseQuenchTests
             // The mock command throws on ExecuteNonQuery, forcing the generated-SQL step to fail.
             var mockConn = Substitute.For<System.Data.IDbConnection>();
             var mockCmd = CreateMockCommand();
-            // PG version detection (D3: TargetVersionDetector), and the deploy lock, free.
+            // PG version detection (TargetVersionDetector), and the deploy lock, free.
             mockCmd.ExecuteScalar().Returns(_ => (mockCmd.CommandText ?? "") switch
             {
                 var t when t.Contains("pg_try_advisory_lock") => "true",

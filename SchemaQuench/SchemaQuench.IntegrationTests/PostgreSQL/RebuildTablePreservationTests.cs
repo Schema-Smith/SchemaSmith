@@ -373,7 +373,7 @@ END $t$;");
         });
     }
 
-    // F5: a key a stopped run set aside was put back by the next run from the record's parts, which had no place for the
+    // A key a stopped run set aside was put back by the next run from the record's parts, which had no place for the
     // columns an ON DELETE SET NULL or SET DEFAULT names (PostgreSQL 15). It came back setting every key column, where it had
     // set only those.
     // NonParallelizable: the stopped run's row sits in the shared table over a parent that already has its primary key, and
@@ -851,7 +851,7 @@ END $t$;");
                     VALUES (" + $"{Lit(r.Other)}, 'C', {Lit(key)}, {Lit(r.Schema)}, {Lit(parentTable)}, {Lit(childColumns)}, {Lit(referencedColumns)}, {Lit(deleteAction)}, "
                   + $"'NO ACTION', {(deleteSetColumns == null ? "NULL" : Lit(deleteSetColumns))}, {(isPeriod == null ? "NULL" : isPeriod.Value ? "TRUE" : "FALSE")}, 'SIMPLE', FALSE, FALSE, TRUE, FALSE)");
 
-    // F5: the columns a delete action sets come from the record too, so a planted list naming a column outside the key is
+    // The columns a delete action sets come from the record too, so a planted list naming a column outside the key is
     // refused by name, not run.
     [Test]
     [NonParallelizable]
@@ -871,7 +871,7 @@ END $t$;");
         });
     }
 
-    // F5: a PERIOD key (PostgreSQL 18) recorded by a stopped run was put back without PERIOD, which the server refuses for a
+    // A PERIOD key (PostgreSQL 18) recorded by a stopped run was put back without PERIOD, which the server refuses for a
     // key into a primary key WITHOUT OVERLAPS. It is put back with PERIOD.
     [Test]
     [NonParallelizable]

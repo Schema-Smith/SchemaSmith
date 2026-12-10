@@ -261,7 +261,7 @@ public class CustomPropertyTokenCheckTests
         Assert.That(Code(Run(), "SS-TOK-008").Single().Message, Does.Contain("{{Table." + name + "}}").And.Contain("own gate can still read it bare"));
     }
 
-    // ---- From the cold review: what SS-TOK-001 counts as defined, SS-TOK-006 must see too ----
+    // ---- What SS-TOK-001 counts as defined, SS-TOK-006 must see too ----
 
     [Test]
     public void ANameAComponentOfAnotherTableDeclares_IsReported()

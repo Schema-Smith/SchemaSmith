@@ -585,7 +585,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             exactDeploy: [$"index | [dbo].[{t}].[{index}] | created"]);
     }
 
-    // G2: ANSI_PADDING is fixed when a column is created, so a declared change replaces the column in place.
+    // ANSI_PADDING is fixed when a column is created, so a declared change replaces the column in place.
     [TestCase(true, false, TestName = "AnAnsiPaddingOffChange_IsListedByThePreview")]
     [TestCase(false, true, TestName = "AnAnsiPaddingOnChange_IsListedByThePreview")]
     public void AnAnsiPaddingChange_IsListedByThePreview(bool before, bool after)

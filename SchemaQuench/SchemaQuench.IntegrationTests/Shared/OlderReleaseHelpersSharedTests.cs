@@ -180,7 +180,7 @@ public abstract class OlderReleaseHelpersSharedTests : ObjectScriptDeployFixture
     public void ADeployWithoutKindling_RefusesTheReleasedHelpers() =>
         AssertRefused(RunDrift("", NoKindle), "KindleTheForge is false, but the SchemaSmith helpers");
 
-    // A data fix is not checked (Paul, 2026-11-26): it has to run on the helpers the last full release left, as the
+    // A data fix is not checked: it has to run on the helpers the last full release left, as the
     // documented least-privilege account too. Its fix runs once (2.8.0's run-once table); an object script is stamped and
     // its module's grants carried by 2.8.0's ScriptStamp table and CapturePermissions/ReapplyPermissions; and 2.8.0 has
     // no DeploymentHistory table, which a data fix reports at Info, so --ExitNonZeroOnWarning does not fail it.
