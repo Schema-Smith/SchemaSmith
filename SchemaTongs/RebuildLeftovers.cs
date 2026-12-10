@@ -31,7 +31,9 @@ internal static class RebuildLeftovers
     {
         var compare = namesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var names = tableNames.ToList();
-        var found = new Dictionary<string, Leftover>(StringComparer.Ordinal);
+        // Looked up by names from other catalog columns (a trigger's table, a key's referenced table), which such a server
+        // may report in another case.
+        var found = new Dictionary<string, Leftover>(namesIgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var name in names)
         {
             var kind = name.EndsWith(ShadowSuffix, StringComparison.OrdinalIgnoreCase) ? Kind.Shadow
@@ -57,6 +59,14 @@ internal static class RebuildLeftovers
         var bare = quoted ? relatedTable[1..^1] : relatedTable;
         if (!leftovers.TryGetValue(bare, out var leftover) || leftover.Kind != Kind.Parked || leftover.BaseTable == null) return null;
         return quoted ? $"`{leftover.BaseTable}`" : leftover.BaseTable;
+    }
+
+    /// <summary>Whether a foreign key names a database other than this one, compared as the server compares names.</summary>
+    internal static bool InAnotherDatabase(string relatedSchema, string thisDatabase, bool namesIgnoreCase)
+    {
+        var schema = relatedSchema?.Trim('`');
+        return !string.IsNullOrEmpty(schema)
+            && !schema.Equals(thisDatabase, namesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 
     private static bool IsSuffixed(string name) =>

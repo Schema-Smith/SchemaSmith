@@ -92,7 +92,7 @@ internal static partial class PackageFiles
                 }
                 catch (JsonException e)
                 {
-                    found.Add($"{path} cannot be read: {e.Message} {howToGoOn}.");
+                    found.Add($"{path} cannot be read: {InTheFile(e, original, read)} {howToGoOn}.");
                     return;
                 }
             }
@@ -116,6 +116,28 @@ internal static partial class PackageFiles
         return refused == null ? null : working.SelectToken(refused.Path)?.Parent as JProperty;
     }
 
-    [GeneratedRegex(@"Could not find member '([^']*)'", RegexOptions.CultureInvariant)]
+    // The reader's message places the error in the text that was read, written on one line; the place is given again in the
+    // file as the user wrote it: the token at or before the reader's position, found again in the file by its path.
+    private static string InTheFile(JsonException e, JToken original, string read)
+    {
+        var (line, position) = e switch
+        {
+            JsonSerializationException s => (s.LineNumber, s.LinePosition),
+            JsonReaderException r => (r.LineNumber, r.LinePosition),
+            _ => (0, 0),
+        };
+        var message = ReaderPlace().Replace(e.Message, "");
+        if (line <= 0) return message;
+        var parsed = JToken.Parse(read, new JsonLoadSettings { LineInfoHandling = LineInfoHandling.Load });
+        var near = (parsed as JContainer)?.Descendants()
+            .LastOrDefault(t => t is IJsonLineInfo at && at.HasLineInfo() && (at.LineNumber < line || (at.LineNumber == line && at.LinePosition <= position)));
+        if (near == null || original.SelectToken(near.Path) is not IJsonLineInfo inFile || !inFile.HasLineInfo()) return message;
+        return $"{message} Path '{near.Path}', line {inFile.LineNumber}, position {inFile.LinePosition}.";
+    }
+
+    [GeneratedRegex(@"Could not find member '(.*?)' on object of type '", RegexOptions.CultureInvariant)]
     private static partial Regex MemberNotFound();
+
+    [GeneratedRegex(@"\s*Path '(?:[^'\\]|\\.)*', line \d+, position \d+\.$", RegexOptions.CultureInvariant)]
+    private static partial Regex ReaderPlace();
 }

@@ -4852,7 +4852,8 @@ SELECT TABLE_SCHEMA, TABLE_NAME
             }
 
             // What a stopped rebuild left: not cast as a table of its own, and a key it still holds is cast at its table.
-            var leftovers = RebuildLeftovers.Find(tables.Select(t => MySqlReservedWords.Unquote(t.Table)), NamesIgnoreCase(command));
+            var namesIgnoreCase = NamesIgnoreCase(command);
+            var leftovers = RebuildLeftovers.Find(tables.Select(t => MySqlReservedWords.Unquote(t.Table)), namesIgnoreCase);
 
             var extracted = new List<Table>();
             foreach (var (schema, table) in tables)
@@ -4966,8 +4967,8 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     foreach (var fk in tableObj.ForeignKeys)
                     {
                         // A key to another database's table of that name references that table.
-                        if (fk is MySqlForeignKey { RelatedTableSchema: { } relatedSchema } && relatedSchema.Trim('`').Length > 0
-                            && !relatedSchema.Trim('`').Equals(targetSchema, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (fk is MySqlForeignKey { RelatedTableSchema: var relatedSchema }
+                            && RebuildLeftovers.InAnotherDatabase(relatedSchema, targetSchema, namesIgnoreCase)) continue;
                         if (RebuildLeftovers.ParkedCopyBase(leftovers, fk.RelatedTable) is not { } parkedBase) continue;
                         _progressLog.Warn($"    Foreign key {table}.{fk.Name.Trim('`')} references {fk.RelatedTable.Trim('`')}, the copy a stopped rebuild parked; extracted as referencing {parkedBase.Trim('`')}, its table.");
                         fk.RelatedTable = parkedBase;

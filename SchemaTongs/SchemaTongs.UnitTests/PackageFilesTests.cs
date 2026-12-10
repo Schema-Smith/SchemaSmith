@@ -161,6 +161,35 @@ public class PackageFilesTests
     }
 
     [Test]
+    public void AValueOfTheWrongType_IsPlacedAtItsLineInTheFile_NotInTheTextTheCheckRead()
+    {
+        Write("Templates/Main/Tables/p.json", string.Join("\n",
+            "{",
+            "  \"Name\": \"p\",",
+            "  \"Columns\": [",
+            "    { \"Name\": \"id\", \"DataType\": \"int\",",
+            "      \"Nullable\": \"maybe\" }",
+            "  ]",
+            "}"));
+
+        var problems = PackageFiles.Problems(_product, _template, Platform.MySQL, tables: true);
+
+        Assert.That(problems, Has.Count.EqualTo(1), string.Join(Environment.NewLine, problems));
+        Assert.That(problems[0], Does.Contain("Path 'Columns[0].Nullable', line 5, position 25.").And.Not.Contain("line 1,"));
+    }
+
+    [Test]
+    public void AnUnknownKeyWithAnApostrophe_IsNamedWhole_AndTheKeyItBeginsWithIsLeftAlone()
+    {
+        Write("Templates/Main/Tables/p.json", """{ "Name": "p", "Columns": [ { "Name": "id", "DataType": "int", "Nullable": false, "Name's": "refused" } ] }""");
+
+        var problems = PackageFiles.Problems(_product, _template, Platform.MySQL, tables: true);
+
+        Assert.That(problems, Has.Count.EqualTo(1), string.Join(Environment.NewLine, problems));
+        Assert.That(problems[0], Does.Contain("unexpected property 'Name's'").And.Contain("Columns[0]['Name\\'s']"));
+    }
+
+    [Test]
     public void TableFiles_AreNotChecked_WhenTablesAreNotExtracted()
     {
         Write("Templates/Main/Tables/p.json", """{ "Name": "p", "Owner": "team-a" }""");

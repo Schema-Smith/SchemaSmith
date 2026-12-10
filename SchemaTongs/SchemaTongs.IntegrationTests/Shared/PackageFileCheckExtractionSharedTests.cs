@@ -262,4 +262,22 @@ public abstract class PackageFileCheckExtractionSharedTests
             Assert.That(Snapshot(), Is.EqualTo(before), "a file was written");
         });
     }
+
+    [Test]
+    public void AValueOfTheWrongType_IsPlacedAtItsLineInTheFile()
+    {
+        Extract();
+        var file = Path.Join(TablesDir, "p.json");
+        var lines = File.ReadAllLines(file);
+        var at = Array.FindIndex(lines, l => l.Contains("\"Nullable\": ", StringComparison.Ordinal));
+        Assert.That(at, Is.GreaterThan(0), "the extracted file has no Nullable key on a line of its own");
+        lines[at] = System.Text.RegularExpressions.Regex.Replace(lines[at], "\"Nullable\": (true|false)", "\"Nullable\": \"maybe\"");
+        File.WriteAllLines(file, lines);
+        var position = lines[at].IndexOf("\"maybe\"", StringComparison.Ordinal) + "\"maybe\"".Length;
+        Exception stop = null;
+
+        Extract(e => stop = e);
+
+        Assert.That(stop?.Message, Does.Contain(file + " cannot be read: ").And.Contain($", line {at + 1}, position {position}."));
+    }
 }

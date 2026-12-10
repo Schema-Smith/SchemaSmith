@@ -120,4 +120,28 @@ public class RebuildLeftoversTests
         Assert.That(RebuildLeftovers.ParkedCopyBase(found, "`p_SchemaSmithRebuild`"), Is.Null);
         Assert.That(found.Values.Single().Kind, Is.EqualTo(RebuildLeftovers.Kind.Shadow));
     }
+
+    // The catalog reports a trigger's table and a key's referenced table in columns of their own, which a server that
+    // compares names without case may give in another case than the table list did.
+    [TestCase(true, "`p`")]
+    [TestCase(false, null)]
+    public void ALeftoverLookedUpInAnotherCase_IsFound_OnlyWhenTheServerComparesNamesWithoutCase(bool namesIgnoreCase, string expected)
+    {
+        var found = RebuildLeftovers.Find(["p", "p_SchemaSmithOld"], namesIgnoreCase);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(found.TryGetValue("P_SCHEMASMITHOLD", out var trigger) ? trigger.BaseTable : null, Is.EqualTo(expected?.Trim('`')));
+            Assert.That(RebuildLeftovers.ParkedCopyBase(found, "`P_SchemaSmithOld`"), Is.EqualTo(expected));
+        });
+    }
+
+    [TestCase("`app`", "App", false, true)]
+    [TestCase("`app`", "App", true, false)]
+    [TestCase("`App`", "App", false, false)]
+    [TestCase("other", "App", true, true)]
+    [TestCase("``", "App", false, false)]
+    [TestCase(null, "App", false, false)]
+    public void AKeysDatabase_IsAnotherOne_AsTheServerComparesNames(string relatedSchema, string thisDatabase, bool namesIgnoreCase, bool expected) =>
+        Assert.That(RebuildLeftovers.InAnotherDatabase(relatedSchema, thisDatabase, namesIgnoreCase), Is.EqualTo(expected));
 }
