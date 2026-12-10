@@ -4795,11 +4795,26 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                 catch (MySqlException ex) when (ex.Number != LockWaitTimeout) { /* the catalog answers */ }
             }
 
+            // What a stopped rebuild left: not cast as a table of its own, and a key it still holds is cast at its table.
+            var leftovers = RebuildLeftovers.Find(tables.Select(t => MySqlReservedWords.Unquote(t.Table)));
+
             var extracted = new List<Table>();
             foreach (var (schema, table) in tables)
             {
                 if (NotListedToCast(table, schema)) continue;
                 AttemptingObject(tableDir, schema, table);
+
+                if (leftovers.TryGetValue(MySqlReservedWords.Unquote(table), out var leftover))
+                {
+                    if (leftover.BaseTable != null)
+                    {
+                        _progressLog.Warn(leftover.Kind == RebuildLeftovers.Kind.Shadow
+                            ? $"    Not extracted: {table} is the copy a stopped rebuild of {leftover.BaseTable} was filling. The next rebuild of {leftover.BaseTable} drops it; until then it is left in the database, and any file it has in the package is left as it is."
+                            : $"    Not extracted: {table} is {leftover.BaseTable} as it was before a rebuild that was stopped after swapping it out. It is left in the database for you to keep or drop, and any file it has in the package is left as it is.");
+                        continue;
+                    }
+                    _progressLog.Warn($"    {table} is named as a stopped rebuild's working table, but no table here is the one it would belong to. Extracted as a table of its own; drop it if it is a leftover.");
+                }
 
                 _progressLog.Info($"  Cast Json for {table}");
 
@@ -4892,6 +4907,12 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     }
 
                     if (_platform == Platform.MariaDb) StripSequenceDatabase(tableObj, targetSchema);
+                    foreach (var fk in tableObj.ForeignKeys)
+                    {
+                        if (RebuildLeftovers.ParkedCopyBase(leftovers, fk.RelatedTable) is not { } parkedBase) continue;
+                        _progressLog.Warn($"    Foreign key {table}.{fk.Name.Trim('`')} references {fk.RelatedTable.Trim('`')}, the copy a stopped rebuild parked; extracted as referencing {parkedBase.Trim('`')}, its table.");
+                        fk.RelatedTable = parkedBase;
+                    }
                     WritePackageObject(filename, tableObj, "tables");
                     extracted.Add(tableObj);
                     _stats.Tables++;

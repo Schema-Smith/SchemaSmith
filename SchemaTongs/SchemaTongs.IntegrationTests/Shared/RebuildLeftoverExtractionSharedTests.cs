@@ -1,0 +1,166 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using log4net;
+using Microsoft.Extensions.Configuration;
+using NSubstitute;
+using NUnit.Framework;
+using Schema.Configuration;
+using Schema.DataAccess;
+using Schema.Domain;
+using Schema.Isolators;
+using Schema.Utility;
+
+namespace SchemaTongs.IntegrationTests.Shared;
+
+/// <summary>
+/// MySQL and MariaDB rebuild a table through a shadow (&lt;name&gt;_SchemaSmithRebuild) and, after the swap, a parked copy of
+/// the table as it was (&lt;name&gt;_SchemaSmithOld). A rebuild stopped between leaves one of them, and an extraction cast it
+/// into the package as a table of its own, with a child's foreign key pointing at the parked copy. The leftover is now
+/// named and not written, its file left as it was, and the key is cast at the table it belongs to.
+/// </summary>
+public abstract class RebuildLeftoverExtractionSharedTests
+{
+    protected abstract Platform Platform { get; }
+    protected abstract string ConfigPrefix { get; }
+
+    private string _db = "", _productPath = "";
+    private IConfigurationRoot _config = null!;
+
+    private string Connection(string database) =>
+        ConnectionString.Build(Platform, _config[$"{ConfigPrefix}:Server"], database, _config[$"{ConfigPrefix}:User"],
+            _config[$"{ConfigPrefix}:Password"], _config[$"{ConfigPrefix}:Port"], ConnectionString.ReadProperties(_config, $"{ConfigPrefix}:ConnectionProperties"));
+
+    private void Run(string sql)
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(Connection("mysql"));
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    private string Table(string name) => $"CREATE TABLE `{_db}`.`{name}` (id INT NOT NULL, v VARCHAR(20) NULL, PRIMARY KEY (id))";
+
+    [SetUp]
+    public void ADatabaseWithATable()
+    {
+        FactoryContainer.Clear();
+        _config = ConfigHelper.GetAppSettingsAndUserSecrets("test", null);
+        _db = $"probe_leftover_{Guid.NewGuid():N}"[..28];
+        _productPath = Path.Join(Path.GetTempPath(), $"TongsLeftover_{Guid.NewGuid():N}");
+        MySqlConnector.MySqlConnection.ClearAllPools();
+        Run($"CREATE DATABASE `{_db}`; {Table("p")}");
+    }
+
+    [TearDown]
+    public void DropIt()
+    {
+        MySqlConnector.MySqlConnection.ClearAllPools();
+        Run($"DROP DATABASE IF EXISTS `{_db}`");
+        if (Directory.Exists(_productPath)) Directory.Delete(_productPath, true);
+        FactoryContainer.Clear();
+        LogFactory.Clear();
+    }
+
+    private List<string> Extract()
+    {
+        var warnings = new List<string>();
+        var progress = Substitute.For<ILog>();
+        progress.When(l => l.Warn(Arg.Any<object>())).Do(ci => warnings.Add(ci.ArgAt<object>(0)?.ToString() ?? ""));
+        lock (FactoryContainer.SharedLockObject)
+        {
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+            var values = new Dictionary<string, string>
+            {
+                ["Source:Server"] = _config[$"{ConfigPrefix}:Server"] ?? "127.0.0.1",
+                ["Source:Port"] = _config[$"{ConfigPrefix}:Port"],
+                ["Source:User"] = _config[$"{ConfigPrefix}:User"],
+                ["Source:Password"] = _config[$"{ConfigPrefix}:Password"],
+                ["Source:Database"] = _db,
+                ["Product:Path"] = _productPath,
+                ["Product:Name"] = "LeftoverProduct",
+                ["Template:Name"] = "Main",
+                [SettingsKeys.ShouldCast.Tables] = "true",
+                [SettingsKeys.ShouldCast.Views] = "false",
+                [SettingsKeys.ShouldCast.TableTriggers] = "false",
+                [SettingsKeys.ShouldCast.Events] = "false",
+                [SettingsKeys.ShouldCast.Functions] = "false",
+                [SettingsKeys.ShouldCast.Procedures] = "false",
+                [SettingsKeys.ShouldCast.Sequences] = "false",
+                [SettingsKeys.ShouldCast.Packages] = "false",
+                [SettingsKeys.ShouldCast.ValidateScripts] = "false",
+            };
+            foreach (var kv in ConnectionString.ReadProperties(_config, $"{ConfigPrefix}:ConnectionProperties"))
+                values[$"Source:ConnectionProperties:{kv.Key}"] = kv.Value;
+            FactoryContainer.Register<IConfigurationRoot>(new ConfigurationBuilder().AddInMemoryCollection(values).Build());
+            FactoryContainer.Register(Substitute.For<IEnvironment>());
+            LogFactory.Register("ErrorLog", Substitute.For<ILog>());
+            LogFactory.Register("ProgressLog", progress);
+            new global::SchemaTongs.SchemaTongs(Platform).CastTemplate();
+            return warnings;
+        }
+    }
+
+    private string TablesDir => Path.Join(_productPath, "Templates", "Main", "Tables");
+    private string TableFile(string name) => Path.Join(TablesDir, $"{name}.json");
+    private string[] TableFiles() => Directory.GetFiles(TablesDir, "*.json").Select(Path.GetFileNameWithoutExtension).Order(StringComparer.Ordinal).ToArray();
+
+    [Test]
+    public void AShadowBesideItsTable_IsNamed_NotWritten_AndItsFileLeftAsItWas()
+    {
+        Extract();
+        const string kept = "{ \"Name\": \"p_SchemaSmithRebuild\", \"Columns\": [ ] }";
+        File.WriteAllText(TableFile("p_SchemaSmithRebuild"), kept);
+        Run(Table("p_SchemaSmithRebuild"));
+
+        var warnings = Extract();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(warnings, Has.Some.Contains("Not extracted: p_SchemaSmithRebuild").And.Contain("stopped rebuild of p").And.Contain("next rebuild of p drops it"),
+                "warnings: " + string.Join(" | ", warnings));
+            Assert.That(File.ReadAllText(TableFile("p_SchemaSmithRebuild")), Is.EqualTo(kept), "the leftover's file is left as it was");
+            Assert.That(File.Exists(TableFile("p")), Is.True, "the table itself is extracted");
+        });
+    }
+
+    [Test]
+    public void AParkedCopyBesideItsTable_IsNamed_NotWritten_AndAKeyToItIsCastAtTheTable()
+    {
+        Run($"{Table("p_SchemaSmithOld")}; CREATE TABLE `{_db}`.`c` (id INT NOT NULL, pid INT NULL, PRIMARY KEY (id), "
+            + $"CONSTRAINT fk_c_p FOREIGN KEY (pid) REFERENCES `{_db}`.`p_SchemaSmithOld` (id))");
+
+        var warnings = Extract();
+
+        var child = PlatformDeserializer.DeserializeTable(File.ReadAllText(TableFile("c")), Platform);
+        Assert.Multiple(() =>
+        {
+            Assert.That(warnings, Has.Some.Contains("Not extracted: p_SchemaSmithOld").And.Contain("p as it was before a rebuild"),
+                "warnings: " + string.Join(" | ", warnings));
+            Assert.That(warnings, Has.Some.Contains("Foreign key c.fk_c_p references p_SchemaSmithOld").And.Contain("extracted as referencing p"),
+                "warnings: " + string.Join(" | ", warnings));
+            Assert.That(TableFiles(), Is.EqualTo(new[] { "c", "p" }), "the parked copy is not written");
+            Assert.That(child.ForeignKeys.Single().RelatedTable.Trim('`'), Is.EqualTo("p"), "the key is cast at the table");
+        });
+    }
+
+    [Test]
+    public void ASuffixedTableWithNoTableOfItsOwn_IsExtracted_AndNamed()
+    {
+        Run(Table("orders_SchemaSmithOld"));
+
+        var warnings = Extract();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(warnings, Has.Some.Contains("orders_SchemaSmithOld is named as a stopped rebuild's working table").And.Contain("Extracted as a table of its own"),
+                "warnings: " + string.Join(" | ", warnings));
+            Assert.That(TableFiles(), Is.EqualTo(new[] { "orders_SchemaSmithOld", "p" }));
+        });
+    }
+}
