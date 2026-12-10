@@ -1056,11 +1056,13 @@ A deploy acts on what SchemaSmith's own tables record, with the rights of the ac
 |---|---|---|
 | `SchemaSmith_ProductOwnership` (`SchemaSmith.ProductOwnership` on PostgreSQL) | With [`DropTablesRemovedFromProduct`](configuration.md#droptablesremovedfromproduct) on, a row naming a table the package does not declare makes the deploy drop that table, after the foreign keys that point at it. An account holding only `INSERT`, `UPDATE` and `DELETE` on the database gets a table dropped that it could only empty. | MySQL, MariaDB, PostgreSQL. SQL Server drops a table only when the table itself also carries the product's `ProductName` extended property, which takes rights to change the table, so a row alone drops nothing there. |
 
+The table lists the one effect measured. SchemaSmith's other tables also decide what a deploy runs or skips; they are not listed because their effects have not been measured, not because a row written there is harmless.
+
 **The grants that include these tables without naming them.** On MySQL and MariaDB, `INSERT`, `UPDATE` or `DELETE` granted on the database (`ON db.*`), on a database pattern that matches it (`` ON `d%`.* ``) or on every database (`ON *.*`); on PostgreSQL, the same rights granted `ON ALL TABLES IN SCHEMA "SchemaSmith"`, or held through a role; on SQL Server, `db_datawriter`, `db_owner`, and `INSERT`, `UPDATE` or `DELETE` granted on the database or on the `SchemaSmith` schema. An application account given one of these for its own tables can write SchemaSmith's too: grant it its tables one by one instead.
 
-**Who can write them.** Run the query for your engine in the target database, as an administrator. Each lists every account, role or user that can insert, update or delete rows in SchemaSmith's tables, and how.
+**Who can write them.** Run the query for your engine in the target database, as an administrator. Each lists the accounts, roles or users that hold a right to insert, update or delete rows in SchemaSmith's tables (on PostgreSQL, or to truncate them), and how they hold it, within the limits it names.
 
-> **MySQL and MariaDB** (needs `SELECT` on the `mysql` schema; run with the target database selected). `every database` is a grant `ON *.*`. A role appears under its own name: an account holds it through `GRANT role TO account`, which `SHOW GRANTS FOR account` lists.
+> **MySQL and MariaDB** (needs `SELECT` on the `mysql` schema; run with the target database selected). Grants on the database, on a pattern that matches it, on every database (`every database`), on a table, and on a column are listed. A role appears under its own name; list the accounts granted it with `SELECT * FROM mysql.role_edges` on MySQL or `SELECT * FROM mysql.roles_mapping` on MariaDB. On MySQL with `partial_revokes` on, an account granted a right on every database and refused it on this one still appears as `every database`: `SHOW GRANTS FOR` the account shows the revoke.
 >
 > ```sql
 > SELECT CONCAT(User, '@', Host) AS account, 'every database' AS reach
@@ -1071,46 +1073,67 @@ A deploy acts on what SchemaSmith's own tables record, with the rights of the ac
 > UNION ALL
 > SELECT CONCAT(User, '@', Host), CONCAT('table ', Table_name)
 >   FROM mysql.tables_priv
->  WHERE Db = DATABASE() AND Table_name LIKE 'SchemaSmith\_%'
+>  WHERE Db = DATABASE() AND LOWER(Table_name) LIKE 'schemasmith\_%'
 >    AND (FIND_IN_SET('Insert', Table_priv) OR FIND_IN_SET('Update', Table_priv) OR FIND_IN_SET('Delete', Table_priv))
+> UNION ALL
+> SELECT CONCAT(User, '@', Host), CONCAT('column ', Table_name, '.', Column_name)
+>   FROM mysql.columns_priv
+>  WHERE Db = DATABASE() AND LOWER(Table_name) LIKE 'schemasmith\_%'
+>    AND (FIND_IN_SET('Insert', Column_priv) OR FIND_IN_SET('Update', Column_priv))
 > ORDER BY 1, 2;
 > ```
 
-> **PostgreSQL** (run connected to the target database). Lists each login role with the rights it holds, including those it holds through another role, and superusers.
+> **PostgreSQL** (run connected to the target database). Lists each login role with the rights it can use on each table, held directly, on some columns, or through a role it inherits or may `SET ROLE` to, and superusers. A role without `USAGE` on the `SchemaSmith` schema cannot reach the tables and is not listed.
 >
 > ```sql
-> SELECT r.rolname AS role, c.relname AS "table", string_agg(p.priv, ', ' ORDER BY p.priv) AS rights
+> SELECT r.rolname AS role, c.relname AS "table", string_agg(DISTINCT p.priv, ', ') AS rights
 >   FROM pg_class c
 >   JOIN pg_namespace n ON n.oid = c.relnamespace
 >  CROSS JOIN pg_roles r
->  CROSS JOIN unnest(ARRAY['INSERT', 'UPDATE', 'DELETE']) AS p(priv)
+>  CROSS JOIN unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS p(priv)
 >  WHERE n.nspname = 'SchemaSmith' AND c.relkind IN ('r', 'p') AND r.rolcanlogin
->    AND has_table_privilege(r.oid, c.oid, p.priv)
+>    AND EXISTS (
+>        SELECT 1 FROM pg_roles w
+>         WHERE (w.oid = r.oid OR pg_has_role(r.oid, w.oid, 'USAGE')
+>                OR pg_has_role(r.oid, w.oid, CASE WHEN current_setting('server_version_num')::int >= 160000 THEN 'SET' ELSE 'MEMBER' END))
+>           AND has_schema_privilege(w.oid, n.oid, 'USAGE')
+>           AND (has_table_privilege(w.oid, c.oid, p.priv)
+>                OR (p.priv IN ('INSERT', 'UPDATE') AND has_any_column_privilege(w.oid, c.oid, p.priv))))
 >  GROUP BY r.rolname, c.relname
 >  ORDER BY 1, 2;
 > ```
 
-> **SQL Server** (run in the target database). A role appears under its own name; its members hold what it holds. Logins in the `sysadmin` server role can write every table and act as `dbo`.
+> **SQL Server** (run in the target database). Lists members of `db_owner` and `db_datawriter`, grants on the database, the `SchemaSmith` schema or its tables, the owners of the schema and its tables, and the members of any role listed, through nested roles. A `DENY` is not taken into account, so a user denied the right can still appear; logins in the `sysadmin` server role can write every table and act as `dbo`.
 >
 > ```sql
-> SELECT p.name AS principal, 'member of ' + r.name COLLATE DATABASE_DEFAULT AS reach
->   FROM sys.database_role_members m
->   JOIN sys.database_principals r ON r.principal_id = m.role_principal_id
->   JOIN sys.database_principals p ON p.principal_id = m.member_principal_id
->  WHERE r.name IN ('db_owner', 'db_datawriter')
-> UNION ALL
-> SELECT g.name, d.permission_name + ' on ' + CASE d.class WHEN 0 THEN 'the database'
->          WHEN 3 THEN 'schema ' + SCHEMA_NAME(d.major_id)
->          ELSE OBJECT_SCHEMA_NAME(d.major_id) + '.' + OBJECT_NAME(d.major_id) END
->   FROM sys.database_permissions d
->   JOIN sys.database_principals g ON g.principal_id = d.grantee_principal_id
->  WHERE d.state IN ('G', 'W') AND d.permission_name IN ('INSERT', 'UPDATE', 'DELETE', 'CONTROL')
->    AND (d.class = 0 OR (d.class = 3 AND d.major_id = SCHEMA_ID('SchemaSmith'))
->         OR (d.class = 1 AND OBJECT_SCHEMA_NAME(d.major_id) = 'SchemaSmith'))
-> ORDER BY 1, 2;
+> WITH writers (principal_id, reach) AS (
+>     SELECT m.member_principal_id, CAST('member of ' + r.name AS nvarchar(400)) COLLATE DATABASE_DEFAULT
+>       FROM sys.database_role_members m
+>       JOIN sys.database_principals r ON r.principal_id = m.role_principal_id
+>      WHERE r.name IN ('db_owner', 'db_datawriter')
+>     UNION ALL
+>     SELECT d.grantee_principal_id, CAST(d.permission_name + ' on ' + CASE d.class WHEN 0 THEN 'the database'
+>              WHEN 3 THEN 'schema ' + SCHEMA_NAME(d.major_id)
+>              ELSE OBJECT_SCHEMA_NAME(d.major_id) + '.' + OBJECT_NAME(d.major_id) END AS nvarchar(400)) COLLATE DATABASE_DEFAULT
+>       FROM sys.database_permissions d
+>      WHERE d.state IN ('G', 'W') AND d.permission_name IN ('INSERT', 'UPDATE', 'DELETE', 'CONTROL')
+>        AND (d.class = 0 OR (d.class = 3 AND d.major_id = SCHEMA_ID('SchemaSmith'))
+>             OR (d.class = 1 AND OBJECT_SCHEMA_NAME(d.major_id) = 'SchemaSmith'))
+>     UNION ALL
+>     SELECT s.principal_id, CAST('owner of schema SchemaSmith' AS nvarchar(400)) COLLATE DATABASE_DEFAULT
+>       FROM sys.schemas s WHERE s.name = 'SchemaSmith'
+>     UNION ALL
+>     SELECT o.principal_id, CAST('owner of SchemaSmith.' + o.name AS nvarchar(400)) COLLATE DATABASE_DEFAULT
+>       FROM sys.objects o WHERE o.schema_id = SCHEMA_ID('SchemaSmith') AND o.principal_id IS NOT NULL
+>     UNION ALL
+>     SELECT m.member_principal_id, CAST('member of ' + USER_NAME(w.principal_id) + ', which has ' + w.reach AS nvarchar(400)) COLLATE DATABASE_DEFAULT
+>       FROM writers w
+>       JOIN sys.database_role_members m ON m.role_principal_id = w.principal_id
+> )
+> SELECT DISTINCT USER_NAME(principal_id) AS principal, reach FROM writers ORDER BY 1, 2;
 > ```
 
-**Preview before a deploy that drops.** With `DropTablesRemovedFromProduct` on, a [`--WhatIf`](#whatif-mode) run lists each table the deploy would drop, on MySQL as ``DROP TABLE `d`.`victim` `` and on PostgreSQL as `Dropping table public.victim (no longer in product)`. A table there that you did not remove from the package is a reason to read `SchemaSmith_ProductOwnership` before deploying.
+**Preview before a deploy that drops.** With `DropTablesRemovedFromProduct` on, a [`--WhatIf`](#whatif-mode) run lists each table the deploy would drop, on MySQL and MariaDB as ``DROP TABLE `d`.`victim` `` and on PostgreSQL as `Dropping table public.victim (no longer in product)`. A table there that you did not remove from the package is a reason to read `SchemaSmith_ProductOwnership` before deploying.
 
 ---
 
