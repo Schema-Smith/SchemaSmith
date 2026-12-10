@@ -878,7 +878,7 @@ END $t$;");
         if (Convert.ToInt32(r.Scalar("SELECT current_setting('server_version_num')")) < 180000)
             Assert.Ignore("A PERIOD foreign key arrived in PostgreSQL 18.");
         try { r.Exec("CREATE EXTENSION IF NOT EXISTS btree_gist"); }
-        catch (Exception e) { Assert.Ignore($"btree_gist, which a WITHOUT OVERLAPS key on an integer needs, is not available: {e.Message}"); }
+        catch (PostgresException e) { Assert.Ignore($"btree_gist, which a WITHOUT OVERLAPS key on an integer needs, is not available: {e.Message}"); }
         r.Exec($@"CREATE TABLE ""{r.Schema}"".""PP"" (""Id"" INT NOT NULL, ""ValidAt"" DATERANGE NOT NULL, PRIMARY KEY (""Id"", ""ValidAt"" WITHOUT OVERLAPS));
                   CREATE TABLE ""{r.Other}"".""C"" (""Id"" INT NOT NULL, ""ValidAt"" DATERANGE NULL);");
         Plant(r, "fk_period", "PP", "[\"Id\", \"ValidAt\"]", "[\"Id\", \"ValidAt\"]", "NO ACTION", isPeriod: true);

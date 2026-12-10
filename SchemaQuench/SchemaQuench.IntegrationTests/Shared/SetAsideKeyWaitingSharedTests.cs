@@ -44,7 +44,7 @@ public abstract class SetAsideKeyWaitingSharedTests : ObjectScriptDeployFixture
 
     private void Cleanup()
     {
-        try { Exec(DeleteRecord); } catch (Exception) { /* the record table is kindled by the first deploy */ }
+        try { Exec(DeleteRecord); } catch (System.Data.Common.DbException) { /* the record table is kindled by the first deploy */ }
         Exec(DropParentAndChild);
     }
 
