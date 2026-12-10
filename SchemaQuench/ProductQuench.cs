@@ -2632,7 +2632,7 @@ public class ProductQuench
                     {
                         currentBatchIndex = batchIndex;
                         var batch = script.Batches[batchIndex];
-                        needDBReset = needDBReset || batch.ContainsIgnoringCase("USE ");
+                        needDBReset = needDBReset || ScriptDatabaseSwitch.MayChangeDatabase(batch, _product.Platform);
                         // A new session is in the connection string's database; product scripts take no deploy lock.
                         if (ScriptStatement.Execute(destCmd, batch, w => _progressLog.Warn($"{serverMsg}[{initDb}]    {script.LogPath}: {w}")))
                         {

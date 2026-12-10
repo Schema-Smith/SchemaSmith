@@ -3212,7 +3212,7 @@ SET NOCOUNT ON
                     // A data script generated on a newer MySQL reads its rows through typed JSON_TABLE columns, which 8.0.11-8.0.20 misread.
                     if (_mySqlServerVersionNum == 800) batch = MergeScriptHelper.RewriteTypedRowSourcesForTargetMySql(destCmd, batch);
                     script.FailedBatchIndex = batchIndex;
-                    needDBReset = needDBReset || batch.ContainsIgnoringCase("USE ");
+                    needDBReset = needDBReset || ScriptDatabaseSwitch.MayChangeDatabase(batch, _product.Platform);
                     _infoMessageException = null;
                     if (ScriptStatement.Execute(destCmd, batch, w => { lock (_lockObject) _progressLog.Warn($"{LogPrefix}     {script.LogPath}: {w}"); }))
                     {

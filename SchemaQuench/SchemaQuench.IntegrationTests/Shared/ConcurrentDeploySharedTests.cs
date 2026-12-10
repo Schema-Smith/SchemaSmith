@@ -311,6 +311,48 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
         return id;
     }
 
+    // A script that switches database and does not switch back is followed by a switch back to the target. Only "USE " with a
+    // space was seen as one: USE`db`, USE[db] or USE and a tab left the session in the other database, so the deploy said it
+    // had lost its lock, took a second one, warned that it could not read the change audit, and ran the next script there.
+    [TestCase("tab")]
+    [TestCase("quoted")]
+    public void AScriptThatSwitchesDatabase_InAnyForm_IsSwitchedBack_AndTheRestOfTheDeployRunsInTheTarget(string form)
+    {
+        var basePlatform = Platform.GetBasePlatform();
+        if (basePlatform == Platform.PostgreSQL) Assert.Ignore("A PostgreSQL session cannot change database.");
+        var mysql = basePlatform == Platform.MySQL;
+        const string other = "use_switch_other";
+        const string landed = "use_switch_landed";
+        string TablesNamed(string database) => mysql
+            ? $"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{database}' AND TABLE_NAME = '{landed}'"
+            : $"SELECT COUNT(*) FROM [{database}].sys.tables WHERE name = '{landed}'";
+        Exec(mysql ? $"CREATE DATABASE IF NOT EXISTS {other}" : $"IF DB_ID('{other}') IS NULL CREATE DATABASE [{other}]");
+        Exec(mysql ? $"DROP TABLE IF EXISTS `{MainDb}`.{landed}" : $"DROP TABLE IF EXISTS [{MainDb}].dbo.{landed}");
+        try
+        {
+            WritePackage("""{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+            var use = form == "tab" ? $"USE\t{other};" : mysql ? $"USE`{other}`;" : $"USE[{other}];";
+            // Names of its own per case: an After script that ran is recorded, and would not run again in the next case.
+            WriteFile("After Scripts", $"001_switch_{form}.sql", use + "\nSELECT 1;");
+            WriteFile("After Scripts", $"002_land_{form}.sql", $"CREATE TABLE {landed} (i INT);");
+
+            var result = Deploy();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Log, Has.None.Contains("had lost it"), "the deploy kept its lock");
+                Assert.That(result.Log.Where(l => l != null && (l.StartsWith("WARN") || l.StartsWith("ERROR"))), Is.Empty, "no warning or error");
+                Assert.That(Count(TablesNamed(MainDb)), Is.EqualTo(1), "the next script ran in the target database");
+                Assert.That(Count(TablesNamed(other)), Is.EqualTo(0), "and not in the one the script switched to");
+            });
+        }
+        finally
+        {
+            Exec(mysql ? $"DROP TABLE IF EXISTS `{MainDb}`.{landed}" : $"DROP TABLE IF EXISTS [{MainDb}].dbo.{landed}");
+            Exec(mysql ? $"DROP DATABASE IF EXISTS {other}" : $"IF DB_ID('{other}') IS NOT NULL BEGIN ALTER DATABASE [{other}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{other}]; END");
+        }
+    }
+
     // A script with "use" anywhere in it, a comment included, had PostgreSQL's deploy reopen its connection. The deploy finished
     // on another session, the one holding the lock went back to the pool still holding it, and the next deploy was refused.
     [Test]
