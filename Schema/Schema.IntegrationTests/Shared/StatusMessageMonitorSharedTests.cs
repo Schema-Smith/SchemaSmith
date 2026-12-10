@@ -80,6 +80,30 @@ public abstract class StatusMessageMonitorSharedTests
         Assert.That(capturedMessages[1], Is.EqualTo("Test message 2"));
     }
 
+    // The monitor polls on a timer thread, where an exception that escapes ends the process. A message the caller fails to
+    // take (here its callback throws) is said once, and the monitor and the process go on.
+    [Test]
+    public void StatusMessageMonitor_WhoseCallbackThrows_SaysSoOnce_AndTheProcessGoesOn()
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.CommandText = $"INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES ({_sessionId}, 'Test message 1')";
+        cmd.ExecuteNonQuery();
+        var warnings = new List<string>();
+        using (new StatusMessageMonitor(MainConnectionString, _sessionId, _ => throw new InvalidCastException("the log could not take it"),
+                   pollIntervalMs: 100, sessionConnection: _connection, warn: w => { lock (warnings) warnings.Add(w); }))
+        {
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (waited.Elapsed < TimeSpan.FromSeconds(10) && !Said(warnings)) Thread.Sleep(100);
+        }
+
+        lock (warnings) Assert.That(warnings, Has.Some.Contains("the log could not take it"), "the failure was not said");
+    }
+
+    private static bool Said(List<string> warnings)
+    {
+        lock (warnings) return warnings.Count > 0;
+    }
+
     // A polling connection that cannot be opened (a full server, a refused login) must not cost the log: each flush
     // reads through the session's own connection, and the lost live progress is said once.
     [Test]

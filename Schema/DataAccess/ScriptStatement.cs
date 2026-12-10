@@ -64,13 +64,15 @@ public static class ScriptStatement
         var limit = command.CommandTimeout;
         // Asked of the session itself: behind a connection proxy the id the driver was given at the handshake is the proxy's.
         var serverThread = SessionId(connection);
+        // Decided here, before the timer, so a batch too long to read in time costs the stop its confirmation, not the process.
+        var routine = DecideRoutineCall(statement);
         var state = Running;
         string notStopped = null;
         var timer = new Timer(_ =>
         {
             // A call that has returned is left alone.
             if (Interlocked.CompareExchange(ref state, Stopping, Running) != Running) return;
-            var outcome = KillIfBusy(connection, serverThread, statement, out notStopped);
+            var outcome = StopOrRecord(() => (KillIfBusy(connection, serverThread, statement, out var why, routine), why), out notStopped);
             if (outcome != Stopping) Volatile.Write(ref state, outcome);
         }, null, TimeSpan.FromSeconds(limit), Timeout.InfiniteTimeSpan);
         Exception failure = null;
@@ -137,7 +139,7 @@ public static class ScriptStatement
 
     // Stopping when the session was killed mid-batch, KilledIdle when it was idle at the kill, Spared when it was found idle
     // first and left alone, Unstoppable (with the reason) when no second session could be had or the session is not ours.
-    internal static int KillIfBusy(MySqlConnection connection, long serverThread, string statement, out string notStopped)
+    internal static int KillIfBusy(MySqlConnection connection, long serverThread, string statement, out string notStopped, RoutineCall? routine = null)
     {
         notStopped = null;
         try
@@ -163,9 +165,11 @@ public static class ScriptStatement
             }
             // An idle session has finished its batch and its replies are on their way; killing it would cut them off.
             if (busy is null or "Sleep") return Spared;
-            if (!sameAccount || !string.Equals(db, connection.Database, StringComparison.OrdinalIgnoreCase) || !(RunningOneOf(statement, info) || CallsARoutine(statement)))
+            var runningOne = RunningOneOf(statement, info);
+            var call = runningOne ? default : routine ?? DecideRoutineCall(statement);
+            if (!sameAccount || !string.Equals(db, connection.Database, StringComparison.OrdinalIgnoreCase) || !(runningOne || call.Calls))
             {
-                notStopped = NotConfirmedOurs;
+                notStopped = call.Undecided == null ? NotConfirmedOurs : $"{NotConfirmedOurs}; {call.Undecided}";
                 return Unstoppable;
             }
             // One packet, so the state read is the state the kill met.
@@ -220,7 +224,42 @@ public static class ScriptStatement
     private static readonly Regex CallStatement = new(@"(?:^|;)\s*(?:(?:--[^\n]*\n|\#[^\n]*\n|/\*.*?\*/)\s*)*CALL\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
 
-    internal static bool CallsARoutine(string batch) => !string.IsNullOrEmpty(batch) && CallStatement.IsMatch(batch);
+    internal static bool CallsARoutine(string batch) => DecideRoutineCall(batch).Calls;
+
+    /// <summary>Whether a batch calls a routine; Undecided says why it could not be told, and the batch is then taken for one that does not.</summary>
+    internal readonly record struct RoutineCall(bool Calls, string Undecided);
+
+    internal static RoutineCall DecideRoutineCall(string batch)
+    {
+        if (string.IsNullOrEmpty(batch)) return new(false, null);
+        try
+        {
+            return new(CallStatement.IsMatch(batch), null);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return new(false, $"the batch ({batch.Length.ToString(CultureInfo.InvariantCulture)} characters) is too long to tell in time whether it calls a routine");
+        }
+    }
+
+    /// <summary>
+    /// Runs a stop on the timer's thread, where an exception that escapes ends the process: any failure is the stop's outcome
+    /// instead, not stopped, with its reason.
+    /// </summary>
+    internal static int StopOrRecord(Func<(int Outcome, string NotStopped)> stop, out string notStopped)
+    {
+        try
+        {
+            (var outcome, notStopped) = stop();
+            return outcome;
+        }
+        // prepush-allow: generic-catch -- on the timer thread an escaping exception of any kind ends the process; it is recorded as the stop's outcome
+        catch (Exception e)
+        {
+            notStopped = $"stopping it failed ({e.GetType().Name}: {e.Message})";
+            return Unstoppable;
+        }
+    }
 
     // The socket closes at once, but the session lives on until its statement unwinds, holding the deploy lock and any other
     // session lock: a deploy run straight after was refused as a second deploy.

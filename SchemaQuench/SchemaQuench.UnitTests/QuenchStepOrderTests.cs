@@ -69,7 +69,7 @@ public class QuenchStepOrderTests
 
     internal static Recording RunWith(Platform platform, Template template, bool whatIf, bool updateTables = true, bool deliverData = false, ICheckpointing checkpointing = null,
         Action<IConfigurationRoot> configure = null, Action<IDbCommand> onExecute = null, bool expectSuccess = true, Action<DatabaseQuench> capture = null,
-        Action<IDbConnectionFactory, IDbConnection> configureFactory = null)
+        Action<IDbConnectionFactory, IDbConnection> configureFactory = null, ChangeAuditCapture changeAudit = null, Func<string, IDataReader> readerFor = null)
     {
         var recording = new Recording();
         FactoryContainer.Register<IFile>(Substitute.For<IFile>());
@@ -110,8 +110,8 @@ public class QuenchStepOrderTests
             if (text.Contains("GET_LOCK(")) return 1L;
             return null;
         });
-        command.ExecuteReader().Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return new DataTable().CreateDataReader(); });
-        command.ExecuteReader(Arg.Any<CommandBehavior>()).Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return new DataTable().CreateDataReader(); });
+        command.ExecuteReader().Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return readerFor?.Invoke(command.CommandText ?? "") ?? new DataTable().CreateDataReader(); });
+        command.ExecuteReader(Arg.Any<CommandBehavior>()).Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return readerFor?.Invoke(command.CommandText ?? "") ?? new DataTable().CreateDataReader(); });
 
         var factory = Substitute.For<IDbConnectionFactory>();
         factory.GetDbConnection(Arg.Any<string>()).Returns(connection);
@@ -125,7 +125,10 @@ public class QuenchStepOrderTests
         checkpointing ??= recorder;
 
         var product = new Product { Name = "P", Platform = platform };
-        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", SuppressKindling = true, WhatIf = whatIf, UpdateTables = updateTables, DeliverData = deliverData }, checkpointing);
+        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", SuppressKindling = true, WhatIf = whatIf, UpdateTables = updateTables, DeliverData = deliverData }, checkpointing)
+        {
+            ChangeAudit = changeAudit,
+        };
         capture?.Invoke(quench);
         quench.Execute();
         if (expectSuccess)
@@ -152,6 +155,25 @@ public class QuenchStepOrderTests
             });
 
         second.Received().Dispose();
+    }
+
+    // Reading the change audit at the end of a work unit can fail with an error that is not the database's (here a row whose
+    // first column is not text). The deploy lock, the work lock and the connections are still released.
+    [Test]
+    public void AChangeAuditReadThatFailsOutsideTheDatabase_StillReleasesTheDeployLock()
+    {
+        var bad = new DataTable();
+        bad.Columns.Add("ObjectType", typeof(int));
+        bad.Rows.Add(1);
+        var recording = RunWith(Platform.SqlServer, TemplateWithATable(), whatIf: false, expectSuccess: false, changeAudit: new ChangeAuditCapture(),
+            readerFor: text => text.Contains("FROM SchemaSmith.ChangeAudit WHERE SessionId", StringComparison.Ordinal) ? bad.CreateDataReader() : null);
+
+        var read = recording.Statements.FindLastIndex(t => t.Contains("FROM SchemaSmith.ChangeAudit WHERE SessionId", StringComparison.Ordinal));
+        Assert.Multiple(() =>
+        {
+            Assert.That(read, Is.GreaterThanOrEqualTo(0), "setup: the audit was read");
+            Assert.That(recording.Statements.Skip(read + 1), Has.Some.Contains("sp_releaseapplock"), "the deploy lock was released after the failed read");
+        });
     }
 
     private static IDbConnection SharingCommand(IDbConnection connection, IDbConnection from)

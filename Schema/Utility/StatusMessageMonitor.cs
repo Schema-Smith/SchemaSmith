@@ -99,11 +99,24 @@ public class StatusMessageMonitor : IDisposable
             {
                 PollFailed(e);
             }
+            // prepush-allow: generic-catch -- on the timer thread an escaping exception of any kind ends the process; the caller's own failure (its callback) is said once
+            catch (Exception e)
+            {
+                WarnOnce(e.Message);
+            }
         }
 
         // Outside the lock: a server slow to accept a connection holds a reconnect for the whole connect timeout, and a
         // flush after each step takes the same lock.
-        if (_connection == null) TryReconnect();
+        try
+        {
+            if (_connection == null) TryReconnect();
+        }
+        // prepush-allow: generic-catch -- on the timer thread an escaping exception of any kind ends the process
+        catch (Exception e)
+        {
+            WarnOnce(e.Message);
+        }
     }
 
     private void PollFailed(Exception failure)

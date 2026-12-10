@@ -21,6 +21,20 @@ public class ScriptStatementHostTests
     public void TheClientHost_IsComparedWithoutItsPort(string processHost, string userHost, bool same) =>
         Assert.That(ScriptStatement.SameClientHost(processHost, userHost), Is.EqualTo(same));
 
+    // The stop runs on a timer thread, where an exception that escapes ends the process. Any failure to stop the session is
+    // the stop's outcome instead: not stopped, with the reason.
+    [Test]
+    public void AStopThatFailsOutsideTheDatabase_IsRecordedAsNotStopped()
+    {
+        var outcome = ScriptStatement.StopOrRecord(() => throw new System.InvalidCastException("a value that was not a number"), out var notStopped);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome, Is.EqualTo(ScriptStatement.Unstoppable));
+            Assert.That(notStopped, Does.Contain("a value that was not a number"));
+        });
+    }
+
     // A session inside a procedure shows the procedure's statement, so a batch that calls one is confirmed without it.
     [TestCase("CALL p();", true)]
     [TestCase("  call p(1, 2)", true)]

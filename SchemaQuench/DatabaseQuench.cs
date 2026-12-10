@@ -933,29 +933,37 @@ public partial class DatabaseQuench
             {
                 _statusMonitor?.Dispose();
                 _statusMonitor = null;
-                if (AuditIsRead && !_helpersRefused) DrainChangeAudit(tableCommand ?? command);
-                // After the audit is read: its rows are in the transaction too.
-                if (_driftTransaction != null) RollBackDrift();
-                // MySQL parses the table JSON into session-scoped temp tables that every table step
-                // consumes, so the drop belongs AFTER the last consumer -- foreign keys -- not between
-                // two of them. It used to run right after the index quench, which meant ForeignKeys
-                // found the tables gone and re-parsed the whole payload: measured as a second
-                // `CALL SchemaSmith_ParseTableJson` costing ~2.4s on an 11-table demo package, to feed a
-                // ForeignKeyQuench that then took 3ms. Cleaning up here instead is also the stronger
-                // guarantee -- it runs exactly once per work unit, on the exception path too, so a
-                // pooled connection can never carry one unit's model into the next.
-                if (_product.Platform.GetBasePlatform() == Platform.MySQL)
-                    CleanupMySqlTempTables(command);
-                // The foreign-key pass releases it; a unit that ended before that pass must not leave it on a pooled session.
-                if (tableConnection != null && !_whatIfOnly) ReleaseRebuildSetAsideLock(tableCommand);
-                LeaveDeployWork();
-                if (deployLockHeld) ReleaseDeployLock(mainCommand);
-                connection.Close();
-                _driftHelperConnection?.Dispose();
-                tableConnection?.Dispose();
-                objectsConnection?.Dispose();
-                silentConnection?.Dispose();
-                lanes?.DeliveryConnection?.Dispose();
+                // The drain reads rows and logs them; whatever fails there, the locks below are released and the
+                // connections closed.
+                try
+                {
+                    if (AuditIsRead && !_helpersRefused) DrainChangeAudit(tableCommand ?? command);
+                }
+                finally
+                {
+                    // After the audit is read: its rows are in the transaction too.
+                    if (_driftTransaction != null) RollBackDrift();
+                    // MySQL parses the table JSON into session-scoped temp tables that every table step
+                    // consumes, so the drop belongs AFTER the last consumer -- foreign keys -- not between
+                    // two of them. It used to run right after the index quench, which meant ForeignKeys
+                    // found the tables gone and re-parsed the whole payload: measured as a second
+                    // `CALL SchemaSmith_ParseTableJson` costing ~2.4s on an 11-table demo package, to feed a
+                    // ForeignKeyQuench that then took 3ms. Cleaning up here instead is also the stronger
+                    // guarantee -- it runs exactly once per work unit, on the exception path too, so a
+                    // pooled connection can never carry one unit's model into the next.
+                    if (_product.Platform.GetBasePlatform() == Platform.MySQL)
+                        CleanupMySqlTempTables(command);
+                    // The foreign-key pass releases it; a unit that ended before that pass must not leave it on a pooled session.
+                    if (tableConnection != null && !_whatIfOnly) ReleaseRebuildSetAsideLock(tableCommand);
+                    LeaveDeployWork();
+                    if (deployLockHeld) ReleaseDeployLock(mainCommand);
+                    connection.Close();
+                    _driftHelperConnection?.Dispose();
+                    tableConnection?.Dispose();
+                    objectsConnection?.Dispose();
+                    silentConnection?.Dispose();
+                    lanes?.DeliveryConnection?.Dispose();
+                }
             }
 
             if (IsDrift && _auditUnread)
