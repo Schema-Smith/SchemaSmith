@@ -158,7 +158,7 @@ public class SchemaTongs
         var templateFile = Path.Join(_templatePath, "Template.json");
         if (!FileWrapper.GetFromFactory().Exists(templateFile)) return;
 
-        var template = JsonHelper.Load<Template>(templateFile);
+        var template = ReadTemplate(templateFile);
 
         // In schema-template mode (design §7.2), the four database-scoped types are
         // intentionally omitted from the folder set — using the schema-template overload
@@ -417,6 +417,15 @@ public class SchemaTongs
             throw new RunFailedException(e.Message);
         }
 
+        // Before anything is written: a package file this run would write back, holding what the deploy would refuse, lost it
+        // without a word. Every such file and key is named, and nothing is written.
+        var checkedTemplate = Path.Join(_productPath, "Templates", string.IsNullOrEmpty(config[SettingsKeys.TemplateKeys.Name]) ? targetDb : config[SettingsKeys.TemplateKeys.Name]);
+        var problems = PackageFiles.Problems(_productPath, checkedTemplate, _platform, _includeTables);
+        if (problems.Count > 0)
+            throw new RunFailedException($"Stopped before writing anything: {(problems.Count == 1 ? "a package file holds" : $"{problems.Count} entries in the package files hold")} "
+                + "what a deploy refuses, and writing the file back would lose it without a word. Correct a misspelt key, move one kept for the package's own use under \"Extensions\", or remove it, then run again; --Validate reports the same."
+                + Environment.NewLine + string.Join(Environment.NewLine, problems.Select(p => "  " + p)));
+
         var productFile = Path.Combine(_productPath, "Product.json");
         var productIsNew = !FileWrapper.GetFromFactory().Exists(productFile);
 
@@ -657,7 +666,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         }
 
         var productFile = Path.Join(_productPath, "Product.json");
-        var product = JsonHelper.Load<Product>(productFile);
+        var product = PackageFiles.ReadProduct(productFile);
         var added = false;
         foreach (var folder in SqlServerServerObjectCaster.Folders.Where(f => scripts.Any(s => s.Folder == f)))
         {
@@ -735,14 +744,14 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         if (server)
         {
             var productFile = Path.Join(_productPath, "Product.json");
-            var product = JsonHelper.Load<Product>(productFile);
+            var product = PackageFiles.ReadProduct(productFile);
             if (product.ScriptFolders.Any(f => string.Equals(f.FolderPath, folder, StringComparison.OrdinalIgnoreCase))) return;
             product.ScriptFolders.Insert(0, new ProductFolder { FolderPath = folder, QuenchSlot = ProductQuenchSlot.Before });
             WritePackageObject(productFile, product, "products");
             return;
         }
         var templateFile = Path.Join(_templatePath, "Template.json");
-        var template = JsonHelper.Load<Template>(templateFile);
+        var template = ReadTemplate(templateFile);
         if (template.ScriptFolders.Any(f => string.Equals(f.FolderPath, folder, StringComparison.OrdinalIgnoreCase))) return;
         template.ScriptFolders.Insert(0, new TemplateFolder { FolderPath = folder, QuenchSlot = TemplateQuenchSlot.Setup });
         WritePackageObject(templateFile, template, "templates");
@@ -942,7 +951,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         var templateFile = Path.Join(_templatePath, "Template.json");
         if (FileWrapper.GetFromFactory().Exists(templateFile))
         {
-            var template = JsonHelper.Load<Template>(templateFile);
+            var template = ReadTemplate(templateFile);
             if (template?.ScriptTokens != null) tokens.AddRange(template.ScriptTokens);
         }
 
@@ -977,7 +986,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         var templateFile = Path.Join(_templatePath, "Template.json");
         if (!FileWrapper.GetFromFactory().Exists(templateFile)) return;
 
-        var template = JsonHelper.Load<Template>(templateFile);
+        var template = ReadTemplate(templateFile);
         if (template == null) return;
 
         foreach (var folder in template.ScriptFolders)
@@ -1220,6 +1229,10 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
     /// broken schema in an editor and is worse than none.
     /// </para>
     /// </remarks>
+    // Every read of Template.json goes through here: read as its platform's type, so a write-back keeps what that type
+    // declares (a SQL Server template's ServerToQuench).
+    private Template ReadTemplate(string templateFile) => PackageFiles.ReadTemplate(templateFile, _platform);
+
     private void WritePackageObject<T>(string filePath, T obj, string schemaKind) where T : class
     {
         var schemaFile = Path.Join(_productPath, ".json-schemas",
@@ -1919,7 +1932,7 @@ SELECT SCHEMA_NAME(p.[schema_id]), p.[name], p.is_enabled, p.is_schema_bound, p.
         DirectoryWrapper.GetFromFactory().CreateDirectory(castPath);
         var templateFile = Path.Join(_templatePath, "Template.json");
         if (!FileWrapper.GetFromFactory().Exists(templateFile)) return;
-        var template = JsonHelper.Load<Template>(templateFile);
+        var template = ReadTemplate(templateFile);
         if (template.ScriptFolders.Any(f => f.ObjectType == type)) return;
         var folder = Template.GetDefaultTemplateFolders(_platform, _isSchemaTemplate).First(f => f.ObjectType == type);
         template.ScriptFolders.Add(new TemplateFolder { FolderPath = ResolveFolderName(folder.FolderPath, type), QuenchSlot = folder.QuenchSlot, ObjectType = type });
@@ -2341,7 +2354,7 @@ SELECT ps.[name], pf.[name], fg.[name]
     {
         var templateFile = Path.Join(_templatePath, "Template.json");
         if (!FileWrapper.GetFromFactory().Exists(templateFile)) return;
-        var template = JsonHelper.Load<Template>(templateFile);
+        var template = ReadTemplate(templateFile);
         if (template == null || template.ScriptFolders.Count == 0
             || template.ScriptFolders.Any(f => string.Equals(f.FolderPath, Template.PrerequisitesFolder, StringComparison.OrdinalIgnoreCase))) return;
         template.ScriptFolders.Insert(0, new TemplateFolder { FolderPath = Template.PrerequisitesFolder, QuenchSlot = TemplateQuenchSlot.Objects });

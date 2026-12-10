@@ -307,7 +307,9 @@ public static class RepositoryHelper
         }
         else
         {
-            template = JsonHelper.Load<Template>(templateFile) ?? template;
+            // As its platform's type: read as the base type, a SQL Server template's ServerToQuench was lost when the
+            // folders were upgraded and the file written back.
+            template = JsonHelper.WithFileContext(templateFile, () => PlatformDeserializer.DeserializeTemplate(file.ReadAllText(templateFile), platform)) ?? template;
 
             var needsUpgrade = template.ScriptFolders.Any(f => f.ObjectType == ScriptObjectType.None
                 && ScriptFolderTypeInference.InferFromFolderName(f.FolderPath) != ScriptObjectType.None);

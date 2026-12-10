@@ -1,0 +1,112 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using Schema.Domain;
+using Schema.Isolators;
+using Schema.Utility;
+
+namespace SchemaTongs;
+
+/// <summary>
+/// The package files an extraction reads and writes back: Product.json, Template.json and the table files. Each is read
+/// as the deploy reads it, by its platform's type and refusing a key it does not know. Read as the base type, a SQL Server
+/// template lost its ServerToQuench on write-back; read leniently, any key a file held that the type does not declare was
+/// dropped without a word. Keys kept for the package's own use go under Extensions, which every reader takes as it is.
+/// </summary>
+internal static partial class PackageFiles
+{
+    internal static Template ReadTemplate(string path, Platform platform) =>
+        WithFile(path, text => PlatformDeserializer.DeserializeTemplate(text, platform));
+
+    internal static Product ReadProduct(string path) =>
+        WithFile(path, text => JsonText.Deserialize<Product>(text, new JsonSerializerSettings { MissingMemberHandling = MissingMemberHandling.Error })
+                               ?? throw new JsonSerializationException("the file is empty"));
+
+    private static T WithFile<T>(string path, Func<string, T> read)
+    {
+        var text = FileWrapper.GetFromFactory().ReadAllText(path);
+        try
+        {
+            return read(text);
+        }
+        catch (JsonException e)
+        {
+            throw new JsonSerializationException($"Error parsing {path}: {e.Message}", e);
+        }
+    }
+
+    /// <summary>
+    /// Every key in the package files this run may write back that the deploy would refuse, and every such file that cannot
+    /// be read at all: each named with its file, path and position. Empty when the run may go on.
+    /// </summary>
+    internal static IReadOnlyList<string> Problems(string productPath, string templatePath, Platform platform, bool tables)
+    {
+        var problems = new List<string>();
+        var file = FileWrapper.GetFromFactory();
+        Check(Path.Join(productPath, "Product.json"), text => JsonText.Deserialize<Product>(text, new JsonSerializerSettings { MissingMemberHandling = MissingMemberHandling.Error }),
+            "Correct it", problems);
+        Check(Path.Join(templatePath, "Template.json"), text => PlatformDeserializer.DeserializeTemplate(text, platform), "Correct it", problems);
+        var tableDir = Path.Join(templatePath, "Tables");
+        if (tables && DirectoryWrapper.GetFromFactory().Exists(tableDir))
+            foreach (var path in DirectoryWrapper.GetFromFactory().GetFiles(tableDir, "*.json", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal))
+                Check(path, text => PlatformDeserializer.DeserializeTable(text, platform), "Correct it, or delete it to have the table extracted fresh", problems);
+        return problems;
+
+        void Check(string path, Action<string> deserialize, string howToGoOn, List<string> found)
+        {
+            if (!file.Exists(path)) return;
+            var text = file.ReadAllText(path);
+            JToken original;
+            try
+            {
+                original = JToken.Parse(text, new JsonLoadSettings { LineInfoHandling = LineInfoHandling.Load });
+            }
+            catch (JsonReaderException e)
+            {
+                found.Add($"{path} cannot be read: {e.Message} {howToGoOn}.");
+                return;
+            }
+
+            // Newtonsoft stops at the first unknown key: each is taken out of a copy in turn, so every one is named.
+            var working = original.DeepClone();
+            for (var guard = 0; guard < 1000; guard++)
+            {
+                try
+                {
+                    deserialize(working.ToString(Formatting.None));
+                    return;
+                }
+                catch (JsonSerializationException e) when (MemberNotFound().Match(e.Message) is { Success: true } m && Offending(working, m.Groups[1].Value, e.Path) is { } property)
+                {
+                    var at = original.SelectToken(property.Path) as IJsonLineInfo;
+                    var where = at?.HasLineInfo() == true ? $", line {at.LineNumber}, position {at.LinePosition}" : "";
+                    found.Add($"{path}: unexpected property '{m.Groups[1].Value}'. Path '{property.Path}'{where}.");
+                    property.Remove();
+                }
+                catch (JsonException e)
+                {
+                    found.Add($"{path} cannot be read: {e.Message} {howToGoOn}.");
+                    return;
+                }
+            }
+        }
+    }
+
+    // A column, index or other item is read by its platform's converter, which reports the path from the item ("Note", not
+    // "Columns[0].Note"): the first key of that name, in the order the file is read, whose path ends so. What is under
+    // Extensions is the package's own and is never the one refused.
+    private static JProperty Offending(JToken working, string member, string reportedPath) =>
+        (working as JContainer)?.Descendants().OfType<JProperty>().FirstOrDefault(p => p.Name == member
+            && !p.Ancestors().OfType<JProperty>().Any(a => a.Name == "Extensions")
+            && (p.Path == reportedPath || p.Path.EndsWith("." + reportedPath, StringComparison.Ordinal)
+                || p.Path.EndsWith("['" + member + "']", StringComparison.Ordinal)));
+
+    [GeneratedRegex(@"Could not find member '([^']*)'", RegexOptions.CultureInvariant)]
+    private static partial Regex MemberNotFound();
+}
