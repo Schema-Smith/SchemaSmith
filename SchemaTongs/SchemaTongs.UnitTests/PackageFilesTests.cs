@@ -93,6 +93,34 @@ public class PackageFilesTests
         Assert.That(problems[0], Does.EndWith("unexpected property 'Note'. Path 'Columns[0].Note', line 1, position 171."));
     }
 
+    // A column, index, foreign key or check is read on its own, so the deploy's message gives the key's path from the item
+    // ("Description", not "ForeignKeys[0].Description"). A key of that name the deploy accepts elsewhere in the file, earlier
+    // in it, is never the one named.
+    private const string ColumnLevel = """{ "Name": "p", "Indexes": [ { "Name": "ix", "Unique": true, "IndexColumns": "id" } ], "Columns": [ { "Name": "id", "DataType": "int", "Nullable": false, "Unique": true } ] }""";
+    private const string IndexLevel = """{ "Name": "p", "Columns": [ { "Name": "id", "DataType": "int", "Nullable": false } ], "Indexes": [ { "Name": "ix", "IndexColumns": "id", "DataType": "int" } ] }""";
+    private const string ForeignKeyLevel = """{ "Name": "p", "OldName": "kept", "Description": "kept", "Columns": [ { "Name": "id", "DataType": "int", "Nullable": false, "OldName": "kept", "Description": "kept" } ], "Indexes": [ { "Name": "ix", "IndexColumns": "id", "Description": "kept" } ], "ForeignKeys": [ { "Name": "fk", "Columns": "id", "RelatedTable": "q", "RelatedColumns": "id", "OldName": "refused" } ] }""";
+    private const string CheckLevel = """{ "Name": "p", "OldName": "kept", "Description": "kept", "Columns": [ { "Name": "id", "DataType": "int", "Nullable": false, "OldName": "kept", "Description": "kept" } ], "CheckConstraints": [ { "Name": "ck", "Expression": "id > 0", "OldName": "refused" } ] }""";
+
+    [Test]
+    public void AnUnknownKeyInAnItem_IsNamedThere_NotAtAValidKeyOfTheSameNameEarlierInTheFile(
+        [Values(Platform.SqlServer, Platform.PostgreSQL, Platform.MySQL, Platform.MariaDb)] Platform platform,
+        [Values("column", "index", "foreign key", "check")] string level)
+    {
+        var (json, path) = level switch
+        {
+            "column" => (ColumnLevel, "Columns[0].Unique"),
+            "index" => (IndexLevel, "Indexes[0].DataType"),
+            "foreign key" => (ForeignKeyLevel, "ForeignKeys[0].OldName"),
+            _ => (CheckLevel, "CheckConstraints[0].OldName"),
+        };
+        Write("Templates/Main/Tables/p.json", json);
+
+        var problems = PackageFiles.Problems(_product, _template, platform, tables: true);
+
+        Assert.That(problems, Has.Count.EqualTo(1), string.Join(Environment.NewLine, problems));
+        Assert.That(problems[0], Does.Contain($"Path '{path}', line 1, position "));
+    }
+
     [Test]
     public void ATableFileThatCannotBeReadAtAll_IsNamed_WithHowToGoOn()
     {
@@ -102,6 +130,33 @@ public class PackageFilesTests
 
         Assert.That(problems, Has.Count.EqualTo(1));
         Assert.That(problems[0], Does.StartWith(Path.Join(_template, "Tables", "p.json") + " cannot be read: ")
+            .And.EndWith("Correct it, or delete it to have the table extracted fresh."));
+    }
+
+    // The deploy reads table files from every folder under Tables, and an extraction writes one back where it found it.
+    [Test]
+    public void ATableFileInAFolderUnderTables_IsChecked_AsTheDeployReadsIt()
+    {
+        Directory.CreateDirectory(Path.Join(_template, "Tables", "billing"));
+        Write("Templates/Main/Tables/billing/p.json", """{ "Name": "p", "Owner": "team-a" }""");
+
+        var problems = PackageFiles.Problems(_product, _template, Platform.MySQL, tables: true);
+
+        Assert.That(problems, Has.Count.EqualTo(1), string.Join(Environment.NewLine, problems));
+        Assert.That(problems[0], Does.StartWith(Path.Join(_template, "Tables", "billing", "p.json") + ": unexpected property 'Owner'."));
+    }
+
+    // A value of the wrong type is not a key to move or remove: the file cannot be read as the deploy reads it.
+    [Test]
+    public void AValueOfTheWrongType_IsNamedAsAFileThatCannotBeRead()
+    {
+        Write("Templates/Main/Tables/p.json", """{ "Name": "p", "Columns": [ { "Name": "id", "DataType": "int", "Nullable": "maybe" } ] }""");
+
+        var problems = PackageFiles.Problems(_product, _template, Platform.MySQL, tables: true);
+
+        Assert.That(problems, Has.Count.EqualTo(1), string.Join(Environment.NewLine, problems));
+        Assert.That(problems[0], Does.StartWith(Path.Join(_template, "Tables", "p.json") + " cannot be read: ")
+            .And.Contain("maybe")
             .And.EndWith("Correct it, or delete it to have the table extracted fresh."));
     }
 

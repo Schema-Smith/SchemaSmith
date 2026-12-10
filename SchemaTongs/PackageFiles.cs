@@ -54,7 +54,7 @@ internal static partial class PackageFiles
         Check(Path.Join(templatePath, "Template.json"), text => PlatformDeserializer.DeserializeTemplate(text, platform), "Correct it", problems);
         var tableDir = Path.Join(templatePath, "Tables");
         if (tables && DirectoryWrapper.GetFromFactory().Exists(tableDir))
-            foreach (var path in DirectoryWrapper.GetFromFactory().GetFiles(tableDir, "*.json", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal))
+            foreach (var path in DirectoryWrapper.GetFromFactory().GetFiles(tableDir, "*.json", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
                 Check(path, text => PlatformDeserializer.DeserializeTable(text, platform), "Correct it, or delete it to have the table extracted fresh", problems);
         return problems;
 
@@ -77,12 +77,13 @@ internal static partial class PackageFiles
             var working = original.DeepClone();
             for (var guard = 0; guard < 1000; guard++)
             {
+                var read = working.ToString(Formatting.None);
                 try
                 {
-                    deserialize(working.ToString(Formatting.None));
+                    deserialize(read);
                     return;
                 }
-                catch (JsonSerializationException e) when (MemberNotFound().Match(e.Message) is { Success: true } m && Offending(working, m.Groups[1].Value, e.Path) is { } property)
+                catch (JsonSerializationException e) when (MemberNotFound().Match(e.Message) is { Success: true } m && Offending(working, read, m.Groups[1].Value, e) is { } property)
                 {
                     var at = original.SelectToken(property.Path) as IJsonLineInfo;
                     var where = at?.HasLineInfo() == true ? $", line {at.LineNumber}, position {at.LinePosition}" : "";
@@ -98,14 +99,22 @@ internal static partial class PackageFiles
         }
     }
 
-    // A column, index or other item is read by its platform's converter, which reports the path from the item ("Note", not
-    // "Columns[0].Note"): the first key of that name, in the order the file is read, whose path ends so. What is under
-    // Extensions is the package's own and is never the one refused.
-    private static JProperty Offending(JToken working, string member, string reportedPath) =>
-        (working as JContainer)?.Descendants().OfType<JProperty>().FirstOrDefault(p => p.Name == member
-            && !p.Ancestors().OfType<JProperty>().Any(a => a.Name == "Extensions")
-            && (p.Path == reportedPath || p.Path.EndsWith("." + reportedPath, StringComparison.Ordinal)
-                || p.Path.EndsWith("['" + member + "']", StringComparison.Ordinal)));
+    // A column, index or other item is read by its platform's converter, which reports the path from the item ("Description",
+    // not "ForeignKeys[0].Description"), so a key of that name the deploy accepts elsewhere in the file matched it too. The
+    // position is the reader's in the text that was read: the refused key is the last of that name to start before it.
+    // What is under Extensions is the package's own and is never the one refused.
+    private static JProperty Offending(JToken working, string read, string member, JsonSerializationException e)
+    {
+        if (e.LineNumber <= 0) return null;
+        var parsed = JToken.Parse(read, new JsonLoadSettings { LineInfoHandling = LineInfoHandling.Load });
+        var refused = (parsed as JContainer)?.Descendants().OfType<JProperty>()
+            .Where(p => p.Name == member && !p.Ancestors().OfType<JProperty>().Any(a => a.Name == "Extensions"))
+            .Select(p => (Property: p, At: (IJsonLineInfo)p))
+            .Where(c => c.At.LineNumber < e.LineNumber || (c.At.LineNumber == e.LineNumber && c.At.LinePosition <= e.LinePosition))
+            .OrderBy(c => c.At.LineNumber).ThenBy(c => c.At.LinePosition)
+            .Select(c => c.Property).LastOrDefault();
+        return refused == null ? null : working.SelectToken(refused.Path)?.Parent as JProperty;
+    }
 
     [GeneratedRegex(@"Could not find member '([^']*)'", RegexOptions.CultureInvariant)]
     private static partial Regex MemberNotFound();

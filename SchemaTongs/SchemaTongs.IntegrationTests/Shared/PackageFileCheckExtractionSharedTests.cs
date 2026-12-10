@@ -151,4 +151,115 @@ public abstract class PackageFileCheckExtractionSharedTests
             Assert.That(File.ReadAllText(Path.Join(TablesDir, "p.json")), Does.Contain("`w`"), "the table was extracted again");
         });
     }
+
+    // The deploy reads table files from every folder under Tables, and an extraction writes a table back to the file it
+    // came from, wherever that is.
+    private string TableFilesSeen() => string.Join(", ", Directory.GetFiles(TablesDir, "*.json", SearchOption.AllDirectories)
+        .Select(f => Path.GetRelativePath(TablesDir, f) + (File.ReadAllText(f).Contains("\"Owner\"", StringComparison.Ordinal) ? " (Owner kept)" : "")).Order(StringComparer.Ordinal));
+
+    private void MoveTableIntoAFolder()
+    {
+        Directory.CreateDirectory(Path.Join(TablesDir, "billing"));
+        File.Move(Path.Join(TablesDir, "p.json"), Path.Join(TablesDir, "billing", "p.json"));
+    }
+
+    [Test]
+    public void ATableFileInAFolderUnderTables_HoldingAKeyTheDeployRefuses_StopsTheExtractionToo()
+    {
+        Extract();
+        MoveTableIntoAFolder();
+        var table = Path.Join(TablesDir, "billing", "p.json");
+        File.WriteAllText(table, File.ReadAllText(table).TrimEnd().TrimEnd('}') + ", \"Owner\": \"team-a\" }");
+        Run($"ALTER TABLE `{_db}`.`p` ADD COLUMN w INT NULL");
+        var before = Snapshot();
+        Exception stop = null;
+
+        Extract(e => stop = e);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stop?.Message ?? "(the run did not stop)", Does.Contain(Path.Join("billing", "p.json") + ": unexpected property 'Owner'. Path 'Owner'"),
+                "table files after the run: " + TableFilesSeen());
+            Assert.That(Snapshot(), Is.EqualTo(before), "a file was written; table files after the run: " + TableFilesSeen());
+        });
+    }
+
+    [Test]
+    public void ATableFileInAFolderUnderTables_IsExtractedAgainWhereItIs()
+    {
+        Extract();
+        MoveTableIntoAFolder();
+        Run($"ALTER TABLE `{_db}`.`p` ADD COLUMN w INT NULL");
+
+        Exception stop = null;
+        Extract(e => stop = e);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stop, Is.Null);
+            Assert.That(TableFilesSeen(), Is.EqualTo(Path.Join("billing", "p.json")));
+            Assert.That(File.ReadAllText(Path.Join(TablesDir, "billing", "p.json")), Does.Contain("`w`"), "the table was extracted again");
+        });
+    }
+
+    // SchemaTongs for one platform pointed at another platform's package: what is wrong is the platform, and that is said
+    // first, as it was before the package files were checked, not a list of the other platform's keys to remove.
+    [Test]
+    public void AnExtractionIntoAnotherPlatformsPackage_IsRefusedForThePlatform_BeforeAnyKeyIsNamed()
+    {
+        Extract();
+        var product = Path.Join(_productPath, "Product.json");
+        var template = Path.Join(_productPath, "Templates", "Main", "Template.json");
+        var json = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(product));
+        json["Platform"] = "SqlServer";
+        File.WriteAllText(product, json.ToString());
+        File.WriteAllText(template, File.ReadAllText(template).TrimEnd().TrimEnd('}') + ", \"ServerToQuench\": \"Secondary\" }");
+        var before = Snapshot();
+
+        var stop = Assert.Throws<Exception>(() => Extract());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stop?.Message, Does.StartWith("Platform mismatch: Product 'PkgCheckProduct' is configured for SQL Server but config specifies"));
+            Assert.That(stop?.Message, Does.Not.Contain("ServerToQuench"));
+            Assert.That(Snapshot(), Is.EqualTo(before), "a file was written");
+        });
+    }
+
+    [Test]
+    public void AnUnknownKeyInProductJson_StopsTheExtraction_NamingIt()
+    {
+        Extract();
+        var product = Path.Join(_productPath, "Product.json");
+        File.WriteAllText(product, File.ReadAllText(product).TrimEnd().TrimEnd('}') + ", \"Owner\": \"team-a\" }");
+        var before = Snapshot();
+        Exception stop = null;
+
+        Extract(e => stop = e);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stop?.Message, Does.StartWith("Stopped before writing anything: a package file holds")
+                .And.Contain("Product.json: unexpected property 'Owner'. Path 'Owner'"));
+            Assert.That(Snapshot(), Is.EqualTo(before), "a file was written");
+        });
+    }
+
+    [Test]
+    public void ATableFileThatCannotBeRead_StopsTheExtraction_SayingHowToGoOn()
+    {
+        Extract();
+        File.WriteAllText(Path.Join(TablesDir, "p.json"), "{ \"Name\": \"p\", \"Columns\": [ ");
+        var before = Snapshot();
+        Exception stop = null;
+
+        Extract(e => stop = e);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stop?.Message, Does.Contain(Path.Join(TablesDir, "p.json") + " cannot be read: ")
+                .And.Contain("Correct it, or delete it to have the table extracted fresh."));
+            Assert.That(Snapshot(), Is.EqualTo(before), "a file was written");
+        });
+    }
 }

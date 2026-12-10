@@ -417,6 +417,9 @@ public class SchemaTongs
             throw new RunFailedException(e.Message);
         }
 
+        // Another platform's package is refused for its platform, as before, rather than for the keys that platform declares.
+        RepositoryHelper.RefuseOtherPlatform(_productPath, _platform);
+
         // Before anything is written: a package file this run would write back, holding what the deploy would refuse, lost it
         // without a word. Every such file and key is named, and nothing is written.
         var checkedTemplate = Path.Join(_productPath, "Templates", string.IsNullOrEmpty(config[SettingsKeys.TemplateKeys.Name]) ? targetDb : config[SettingsKeys.TemplateKeys.Name]);

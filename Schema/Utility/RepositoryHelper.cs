@@ -100,6 +100,33 @@ public static class RepositoryHelper
         JsonHelper.Write(productFile, product);
     }
 
+    /// <summary>
+    /// Refuses a package whose Product.json names another platform than the one being extracted. Said before anything else
+    /// about the package's files, since the other platform's keys are what such a package is expected to hold. A file that
+    /// cannot be read is left to the reader that names what is wrong with it.
+    /// </summary>
+    public static void RefuseOtherPlatform(string productPath, Platform platform)
+    {
+        var productFile = Path.Join(productPath, "Product.json");
+        if (!FileWrapper.GetFromFactory().Exists(productFile)) return;
+        Product existing;
+        try
+        {
+            existing = JsonHelper.Load<Product>(productFile);
+        }
+        catch (JsonException)
+        {
+            return;
+        }
+        if (existing != null) RefuseOtherPlatform(existing, platform);
+    }
+
+    private static void RefuseOtherPlatform(Product existing, Platform platform)
+    {
+        if (existing.Platform != Platform.Unknown && existing.Platform != platform)
+            throw new Exception($"Platform mismatch: Product '{existing.Name}' is configured for {existing.Platform.ToDisplayName()} but config specifies {platform.ToDisplayName()}.");
+    }
+
     // #551: an existing Product.json is the user's. Writing the model back dropped every key it does not write
     // (BranchNameFile, BeforeBranchNameMask, and a DropTablesRemovedFromProduct: true equal to its default), and a
     // <Template>Db token was added for a template the package already had, which nothing referenced. Only what extraction
@@ -110,8 +137,7 @@ public static class RepositoryHelper
     {
         var file = FileWrapper.GetFromFactory();
         var existing = JsonHelper.Load<Product>(productFile) ?? new Product();
-        if (existing.Platform != Platform.Unknown && existing.Platform != platform)
-            throw new Exception($"Platform mismatch: Product '{existing.Name}' is configured for {existing.Platform.ToDisplayName()} but config specifies {platform.ToDisplayName()}.");
+        RefuseOtherPlatform(existing, platform);
 
         var json = JsonText.ParseObject(file.ReadAllText(productFile));
         var changed = false;
