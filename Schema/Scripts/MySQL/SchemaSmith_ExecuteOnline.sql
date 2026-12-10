@@ -20,8 +20,8 @@ CREATE PROCEDURE `SchemaSmith_ExecuteOnline`(IN p_Sql LONGTEXT CHARACTER SET utf
                                              IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
                                              IN p_TableName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
                                              OUT p_Form VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
--- It runs the statement it is given, so with the caller's rights: called by a quench procedure it runs as that procedure's
--- definer, as before; called directly it can do no more than the caller can.
+-- It runs the statement it is given, so with the caller's rights: the quench procedures that call it run with the
+-- deploying account's rights too, so it can do no more than that account can.
 SQL SECURITY INVOKER
 BEGIN
     DECLARE v_maria TINYINT DEFAULT IF(VERSION() LIKE '%MariaDB%', 1, 0);
@@ -66,11 +66,16 @@ BEGIN
                                                     ' of its instant row versions; this change rebuilds it, which resets the count'));
                 ELSEIF p_Form = 'instant' THEN
                     SET @ss_row_versions = NULL;
-                    SET @ss_online_sql = CONCAT('SELECT MAX(TOTAL_ROW_VERSIONS) INTO @ss_row_versions FROM INFORMATION_SCHEMA.INNODB_TABLES WHERE LOWER(NAME) = LOWER(',
-                                                QUOTE(CONCAT(p_DatabaseName, '/', p_TableName)), ')');
-                    PREPARE ss_online_stmt FROM @ss_online_sql;
-                    EXECUTE ss_online_stmt;
-                    DEALLOCATE PREPARE ss_online_stmt;
+                    -- INNODB_TABLES needs PROCESS, which a deploy does not: without it the count is not read and no warning
+                    -- is given. The change has already committed, so failing here would stop a deploy that has made it.
+                    row_versions: BEGIN
+                        DECLARE EXIT HANDLER FOR 1227 SET @ss_row_versions = NULL;
+                        SET @ss_online_sql = CONCAT('SELECT MAX(TOTAL_ROW_VERSIONS) INTO @ss_row_versions FROM INFORMATION_SCHEMA.INNODB_TABLES WHERE LOWER(NAME) = LOWER(',
+                                                    QUOTE(CONCAT(p_DatabaseName, '/', p_TableName)), ')');
+                        PREPARE ss_online_stmt FROM @ss_online_sql;
+                        EXECUTE ss_online_stmt;
+                        DEALLOCATE PREPARE ss_online_stmt;
+                    END row_versions;
                     IF @ss_row_versions >= v_cap - 8 THEN
                         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                         VALUES (CONNECTION_ID(), CONCAT('  WARNING: ', p_TableName, ' has used ', @ss_row_versions, ' of its ', v_cap,

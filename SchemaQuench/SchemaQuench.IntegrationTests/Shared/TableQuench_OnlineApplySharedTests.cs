@@ -329,6 +329,36 @@ public abstract class TableQuench_OnlineApplySharedTests : BaseTableQuenchTests
         finally { Drop(cmd, "onl_cap"); }
     }
 
+    // The row versions are read from INFORMATION_SCHEMA.INNODB_TABLES, which needs PROCESS, after the instant change has
+    // committed. A deploy account without PROCESS (not one the deploy needs) failed there, 1227, with the column already
+    // added. The count is now left unread for such an account, and the change stands.
+    [Test]
+    public void Prefer_ByAnAccountWithoutProcess_AddsTheColumnInstantly()
+    {
+        if (Platform != Platform.MySQL || VersionPatch() < 80029) Assert.Ignore("Instant row versions are MySQL 8.0.29+.");
+        const string account = "onl_no_process", password = "Onl-No-Process-2026x";
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        try
+        {
+            Seed(cmd, "onl_np");
+            Sql(cmd, $"DROP USER IF EXISTS '{account}'@'%'; CREATE USER '{account}'@'%' IDENTIFIED BY '{password}'; GRANT ALL ON `{_mainDb}`.* TO '{account}'@'%'");
+            var builder = new MySqlConnector.MySqlConnectionStringBuilder(_connectionString) { UserID = account, Password = password };
+            using var limited = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(builder.ConnectionString);
+            limited.Open();
+            using var limitedCmd = limited.CreateCommand();
+
+            Assert.DoesNotThrow(() => Deploy(limitedCmd, Table("onl_np", string.Join(", ", Col("id", nullable: false), Col("a"), Col("n1"), Col("b"))), "PREFER"));
+
+            Assert.That(Mode(limitedCmd, "onl_np.n1", "created"), Is.EqualTo("instant"));
+        }
+        finally
+        {
+            Sql(cmd, $"DROP USER IF EXISTS '{account}'@'%'");
+            Drop(cmd, "onl_np");
+        }
+    }
+
     private static int AuditCount(IDbCommand cmd, string objectName, string action) =>
         Convert.ToInt32(Scalar(cmd, $"SELECT COUNT(*) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND REPLACE(ObjectName, '`', '') = '{objectName}' AND ActionType = '{action}'"));
 
