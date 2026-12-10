@@ -511,6 +511,46 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         }
     }
 
+    // V4e: a changed statistic, exclusion or check was listed by the preview as dropped and created again, but the printed
+    // script, which a reviewer reads, carried only the drop: the create's predicate found the object still there, as a
+    // preview drops nothing. Indexes already print the create.
+    [TestCase("statistic", """
+        [{ "Schema": "public", "Name": "wpc_v4e", "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true }, { "Name": "b", "DataType": "integer", "Nullable": true }, { "Name": "c", "DataType": "integer", "Nullable": true } ],
+           "Statistics": [ { "Name": "st_wpc_v4e", "StatisticsColumns": "a, b" } ] }]
+        """, "a, b", "a, c", "CREATE STATISTICS \"public\".\"st_wpc_v4e\"", TestName = "AChangedStatistic_IsPrintedAsCreatedByThePreview")]
+    [TestCase("exclusion", """
+        [{ "Schema": "public", "Name": "wpc_v4e", "Columns": [ { "Name": "r", "DataType": "int4range", "Nullable": true } ],
+           "ExcludeConstraints": [ { "Name": "ex_wpc_v4e", "AccessMethod": "gist", "ExcludeColumns": [ { "Column": "r", "Operator": "&&" } ], "Deferrable": false } ] }]
+        """, "\"Deferrable\": false", "\"Deferrable\": true", "ADD CONSTRAINT \"ex_wpc_v4e\"", TestName = "AChangedExclusion_IsPrintedAsCreatedByThePreview")]
+    [TestCase("table check", """
+        [{ "Schema": "public", "Name": "wpc_v4e", "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true } ],
+           "CheckConstraints": [ { "Name": "ck_wpc_v4e", "Expression": "a > 0" } ] }]
+        """, "a > 0", "a > 10", "ADD CONSTRAINT \"ck_wpc_v4e\"", TestName = "AChangedTableCheck_IsPrintedAsCreatedByThePreview")]
+    [TestCase("column check", """
+        [{ "Schema": "public", "Name": "wpc_v4e", "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true, "CheckExpression": "a > 0" } ] }]
+        """, "a > 0", "a > 10", "ADD CONSTRAINT \"CK_wpc_v4e_a\"", TestName = "AChangedColumnCheck_IsPrintedAsCreatedByThePreview")]
+    public void AChangedObject_IsPrintedAsCreatedByThePreview(string kind, string baselineJson, string from, string to, string printed)
+    {
+        string[] tables = ["wpc_v4e"];
+        using var conn = Open(_mainDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        Cleanup(cmd, tables);
+        var notices = new List<string>();
+        try
+        {
+            RunTableQuenchProc(cmd, baselineJson, productName: Product);
+            ((Npgsql.NpgsqlConnection)conn).Notice += (_, e) => notices.Add(e.Notice.MessageText);
+            RunTableQuenchProc(cmd, baselineJson.Replace(from, to), productName: Product, whatIf: true);
+            var script = string.Join(Environment.NewLine, notices);
+            Assert.That(script, Does.Contain(printed), $"{kind}: the preview printed no create for it:{Environment.NewLine}{script}");
+        }
+        finally
+        {
+            Cleanup(cmd, tables);
+        }
+    }
+
     private static void Cleanup(IDbCommand cmd, string[] tables)
     {
         var names = string.Join(", ", tables.Select(t => $"'{t}'"));

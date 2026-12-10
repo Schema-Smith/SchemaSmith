@@ -308,13 +308,17 @@ BEGIN
                     'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''statistic'', ''' || REPLACE((ts."TableSchema" || '.' || ts."TableName" || '.' || ts."Name")::TEXT, '''', '''''') || ''', ''created'');', CHR(10))
     INTO sql_script
     FROM temp_statistics ts
-    WHERE NOT EXISTS (SELECT 1
+    WHERE (NOT EXISTS (SELECT 1
                         FROM pg_statistic_ext ste
                         JOIN pg_class rel ON rel.oid = ste.stxrelid
                         JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
                                              AND nsp.nspname = ts."TableSchema"
                                              AND rel.relname = ts."TableName"
                         WHERE ste.stxname = ts."Name")
+           -- Under WhatIf a changed object was not really dropped, so it is printed as created too, as the real run re-creates it.
+           OR (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                                     WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'statistic'
+                                       AND a."ObjectName" = ts."TableSchema" || '.' || ts."TableName" || '.' || ts."Name")))
       -- Skip expression statistics below PostgreSQL 14 (routed through the unsupported-feature policy above).
       AND NOT ("SchemaSmith"."ServerVersionNum"() < 14 AND ts."StatisticsColumns" LIKE '%(%');
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
@@ -367,7 +371,11 @@ BEGIN
                                              AND nsp.nspname = tc."TableSchema"
                                              AND rel.relname = tc."TableName"
                         WHERE con.contype = 'x'
-                          AND con.conname = tc."Name");
+                          AND con.conname = tc."Name")
+       -- Under WhatIf a changed object was not really dropped, so it is printed as created too, as the real run re-creates it.
+       OR (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                                 WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
+                                   AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name"));
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   -- #363: WhatIf twin of the embedded exclude-constraint 'created' audit above; same predicate.
@@ -621,7 +629,11 @@ BEGIN
                                              AND nsp.nspname = tc."TableSchema"
                                              AND rel.relname = tc."TableName"
                         WHERE con.contype = 'c'
-                          AND con.conname = tc."Name");
+                          AND con.conname = tc."Name")
+       -- Under WhatIf a changed object was not really dropped, so it is printed as created too, as the real run re-creates it.
+       OR (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                                 WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
+                                   AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name"));
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   -- #363: WhatIf twin of the embedded check-constraint 'created' audit above; same predicate.
@@ -666,14 +678,18 @@ BEGIN
                                ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"('CK_' || tc."TableName" || '_' || tc."Name") || ';' AS "Validate"
                           FROM (SELECT "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, tc."TableSchema", tc."TableName", 'check') AS "Form") f) v
     WHERE NULLIF(tc."CheckExpression", '') IS NOT NULL
-      AND NOT EXISTS (SELECT 1
+      AND (NOT EXISTS (SELECT 1
                         FROM pg_constraint con
                         JOIN pg_class rel ON rel.oid = con.conrelid
                         JOIN pg_namespace nsp ON nsp.oid = con.connamespace
                                              AND nsp.nspname = tc."TableSchema"
                                              AND rel.relname = tc."TableName"
                         WHERE con.contype = 'c'
-                          AND con.conname = 'CK_' || tc."TableName" || '_' || tc."Name");
+                          AND con.conname = 'CK_' || tc."TableName" || '_' || tc."Name")
+           -- Under WhatIf a changed object was not really dropped, so it is printed as created too, as the real run re-creates it.
+           OR (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                                     WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
+                                       AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.CK_' || tc."TableName" || '_' || tc."Name")));
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   -- #363: WhatIf twin of the embedded column-check 'created' audit above; same predicate.
