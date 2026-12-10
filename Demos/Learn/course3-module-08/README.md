@@ -48,13 +48,19 @@ schemaquench --ConfigFile:deploy.settings.json        # exit 2
 The second deploy connects, gets as far as the database, and stops:
 
 ```
-Another deploy of product 'Orders' (template 'Main') is running against orders_twodeploys: run …, started … UTC by …. This deploy changed nothing in orders_twodeploys. Two deploys of one product to one database at once can run its migration scripts twice and let an older release undo a newer one, so run one at a time.
+Another deploy of product 'Orders' (template 'Main') is running against orders_twodeploys: run …, started … UTC by …. This deploy changed nothing in orders_twodeploys. Two deploys of one product to one database at once can run its migration scripts twice and let an older release undo a newer one, so run one at a time. The lock is held by session …, … from …, in its current state for … s. If no deploy of this product is running, that session is left over from one that was stopped while it waited, and ending it releases the lock: KILL …;
 ```
 
 Exit code `2`. Before it touched anything in the database, the first deploy took a lock for its product, template and schema in
 `orders_twodeploys` (an application lock on SQL Server, an advisory lock on PostgreSQL, a named lock on MySQL and
 MariaDB). The second found it held and didn't wait. The run it names comes from the first deploy's row in the
 deployment record: its run id, when it started, and who started it.
+
+The last two sentences name the session holding the lock: its id, its login, where it connected from, and how long
+it has been in its current state. They end with the statement that ends that session: `KILL …;` on SQL Server, MySQL
+and MariaDB, `SELECT pg_terminate_backend(…);` on PostgreSQL. Here the session is the first deploy, still in its
+backfill, so leave it alone. The statement is for the case the message describes: no deploy of the product is
+running, yet the lock is still held by a session left over from a deploy that was stopped while it waited.
 
 ## Step 3: A preview doesn't queue
 
