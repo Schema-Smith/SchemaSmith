@@ -1063,9 +1063,10 @@ public abstract class TableQuench_IndexOnlySharedTests
 
     // A rename was recorded as made before its ALTER ran, so a rename that failed (here another session's open
     // transaction has read the table, so the ALTER waits past the lock wait) still left "renamed" in the audit, and the
-    // deployment summary reported it.
-    [Test]
-    public void IndexOnlyQuench_ARenameThatFails_IsNotRecordedAsMade()
+    // deployment summary reported it. The full table quench recorded its index renames the same way.
+    [TestCase(true, TestName = "IndexOnlyQuench_ARenameThatFails_IsNotRecordedAsMade")]
+    [TestCase(false, TestName = "TableQuench_AnIndexRenameThatFails_IsNotRecordedAsMade")]
+    public void ARenameThatFails_IsNotRecordedAsMade(bool indexOnly)
     {
         using var cmd = _connection.CreateCommand();
         var db = CreateScratchDb(cmd, """
@@ -1087,8 +1088,10 @@ public abstract class TableQuench_IndexOnlySharedTests
             cmd.CommandText = "SET SESSION lock_wait_timeout = 2";
             cmd.ExecuteNonQuery();
             cmd.CommandTimeout = 300;
-            cmd.CommandText = $"CALL `{db}`.SchemaSmith_ParseTableJson('{db}', '[ {{ \"Name\": \"T\", \"Indexes\": [ {{ \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"IndexColumns\": \"Id\" }}, {{ \"Name\": \"idx_new\", \"IndexColumns\": \"A\" }} ] }} ]'); " +
-                              $"CALL `{db}`.SchemaSmith_IndexOnlyQuench('IdxOnlyFkProduct', '{db}', 0, 1, 1);";
+            const string json = """[ { "Name": "T", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false }, { "Name": "A", "DataType": "INT", "Nullable": true } ], "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "IndexColumns": "Id" }, { "Name": "idx_new", "IndexColumns": "A" } ] } ]""";
+            cmd.CommandText = indexOnly
+                ? $"CALL `{db}`.SchemaSmith_ParseTableJson('{db}', '{json}'); CALL `{db}`.SchemaSmith_IndexOnlyQuench('IdxOnlyFkProduct', '{db}', 0, 1, 1);"
+                : $"CALL `{db}`.SchemaSmith_TableQuench('IdxOnlyFkProduct', '{db}', '{json}', 0, 1, 0);";
             var stop = Assert.Catch<Exception>(() => cmd.ExecuteNonQuery(), "the held table did not stop the rename");
 
             Assert.That(IndexAudit(cmd, db), Does.Not.Contain("renamed"), $"a rename that did not run was recorded as made ({stop.Message})");

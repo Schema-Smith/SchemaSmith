@@ -4252,12 +4252,12 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
       AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 AND SchemaSmith_SupportsWithoutOverlaps() = 1 AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1))
       AND i.IsUnique = (snap.NonUnique = 0);
 
-    -- Handle renames. Recorded under the new name with the old one in Detail, as table and column renames are.
-    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
-    SELECT CONNECTION_ID(), 'index', CONCAT(TableName, '.', NewIndexName), CASE WHEN p_WhatIf = 1 THEN 'wouldRename' ELSE 'renamed' END,
-           CONCAT(TableName, '.', OldIndexName)
-    FROM _SchemaSmith_IndexRenames;
+    -- Handle renames. Recorded under the new name with the old one in Detail, as table and column renames are; each is
+    -- recorded once its ALTER has run, so one that failed is not reported as made (a preview records them all up front).
     IF p_WhatIf = 1 THEN
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'index', CONCAT(TableName, '.', NewIndexName), 'wouldRename', CONCAT(TableName, '.', OldIndexName)
+        FROM _SchemaSmith_IndexRenames;
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Handle index renames');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ',
@@ -4267,10 +4267,11 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Handle index renames');
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RenameStmts;
-        CREATE TEMPORARY TABLE _SchemaSmith_RenameStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT)
+        CREATE TEMPORARY TABLE _SchemaSmith_RenameStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT, AuditName TEXT, AuditDetail TEXT)
             ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        INSERT INTO _SchemaSmith_RenameStmts (LogMsg, Stmt)
+        INSERT INTO _SchemaSmith_RenameStmts (AuditName, AuditDetail, LogMsg, Stmt)
         SELECT
+            CONCAT(TableName, '.', NewIndexName), CONCAT(TableName, '.', OldIndexName),
             CONCAT('  Rename index: ', TableName, '.', OldIndexName, ' -> ', NewIndexName),
             CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ',
                    SchemaSmith_BuildIndexRenameClause(p_DatabaseName, TableName, OldIndexName, NewIndexName))
@@ -4283,6 +4284,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             PREPARE stmt FROM @exec_sql;
             EXECUTE stmt;
             DEALLOCATE PREPARE stmt;
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            SELECT CONNECTION_ID(), 'index', AuditName, 'renamed', AuditDetail FROM _SchemaSmith_RenameStmts WHERE RowId = @ss_id;
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_RenameStmts WHERE RowId > @ss_id) INTO @ss_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RenameStmts;
@@ -4323,22 +4326,14 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     -- affects (10.6.0-.25, 10.11.0-.16, 11.4.0-.10), and drop/re-create also keeps its full declared definition.
     -- =========================================================================
     IF VERSION() NOT LIKE '%MariaDB%' THEN
-        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
-        SELECT CONNECTION_ID(), 'index', CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName)),
-               CASE WHEN p_WhatIf = 1 THEN 'wouldRename' ELSE 'renamed' END,
-               CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName)
-          FROM _SchemaSmith_Indexes i
-          JOIN _SchemaSmith_IdxDetectSnap snap
-            ON snap.TableKey = i.TableKey
-           AND snap.IndexKey = i.IndexKey
-         WHERE i.IsPrimaryKey = 0
-           AND CAST(snap.IndexName AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(i.IndexName) AS BINARY);
-
+        -- Each is recorded once its rename has run (a preview records them all up front).
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_IndexCaseRenames;
-        CREATE TEMPORARY TABLE _SchemaSmith_IndexCaseRenames (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT)
+        CREATE TEMPORARY TABLE _SchemaSmith_IndexCaseRenames (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT, AuditName TEXT, AuditDetail TEXT)
             ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        INSERT INTO _SchemaSmith_IndexCaseRenames (LogMsg, Stmt)
-        SELECT CONCAT('  Rename index (spelling): ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName,
+        INSERT INTO _SchemaSmith_IndexCaseRenames (AuditName, AuditDetail, LogMsg, Stmt)
+        SELECT CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName)),
+               CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName),
+               CONCAT('  Rename index (spelling): ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName,
                       ' -> ', SchemaSmith_StripBacktickWrapping(i.IndexName)),
                CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`',
                       SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(i.TableName)), '` RENAME INDEX `', SchemaSmith_EscapeBackticks(snap.IndexName), '` TO `',
@@ -4351,6 +4346,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
            AND CAST(snap.IndexName AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(i.IndexName) AS BINARY);
 
         IF p_WhatIf = 1 THEN
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            SELECT CONNECTION_ID(), 'index', AuditName, 'wouldRename', AuditDetail FROM _SchemaSmith_IndexCaseRenames ORDER BY RowId;
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             SELECT CONNECTION_ID(), Stmt FROM _SchemaSmith_IndexCaseRenames ORDER BY RowId;
         ELSE
@@ -4361,6 +4358,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                 PREPARE stmt FROM @exec_sql;
                 EXECUTE stmt;
                 DEALLOCATE PREPARE stmt;
+                INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+                SELECT CONNECTION_ID(), 'index', AuditName, 'renamed', AuditDetail FROM _SchemaSmith_IndexCaseRenames WHERE RowId = @ss_id;
                 SELECT (SELECT MIN(RowId) FROM _SchemaSmith_IndexCaseRenames WHERE RowId > @ss_id) INTO @ss_id;
             END WHILE;
         END IF;
