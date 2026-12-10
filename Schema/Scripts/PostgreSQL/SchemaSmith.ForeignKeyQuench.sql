@@ -130,11 +130,13 @@ BEGIN
                     CASE WHEN v."Online" AND p_WhatIf THEN v."Validate" || CHR(10)
                          WHEN v."Online" THEN 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating foreign key ' || fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name") || ', ' || quote_literal(v."Validate") || ', NULL, NULL);' || CHR(10)
                          ELSE '' END ||
+                    -- Detail comes before ActionType so the row ends in a quoted value: a preview's printed script leaves out
+                    -- the change rows by matching that ending (ExecuteOrDebug), and a trailing NULL would print the row.
                     CASE WHEN v."Form" IS NULL
-                         THEN 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail") VALUES (pg_backend_pid(), ''foreignKey'', ''' || REPLACE((fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name")::TEXT, '''', '''''') || ''', ''created'', ' ||
-                              CASE WHEN fk."StrongerWarning" IS NOT NULL THEN '''restoredStrongerThanRecorded''' ELSE 'NULL' END || ');'
-                         ELSE 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode", "Detail") VALUES (pg_backend_pid(), ''foreignKey'', ''' || REPLACE((fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name")::TEXT, '''', '''''') || ''', ''created'', ''' || REPLACE((v."Form")::TEXT, '''', '''''') || ''', ' ||
-                              CASE WHEN fk."StrongerWarning" IS NOT NULL THEN '''restoredStrongerThanRecorded''' ELSE 'NULL' END || ');' END ||
+                         THEN 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Detail", "ActionType") VALUES (pg_backend_pid(), ''foreignKey'', ''' || REPLACE((fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name")::TEXT, '''', '''''') || ''', ' ||
+                              CASE WHEN fk."StrongerWarning" IS NOT NULL THEN '''restoredStrongerThanRecorded''' ELSE 'NULL' END || ', ''created'');'
+                         ELSE 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Detail", "ActionType", "Mode") VALUES (pg_backend_pid(), ''foreignKey'', ''' || REPLACE((fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name")::TEXT, '''', '''''') || ''', ' ||
+                              CASE WHEN fk."StrongerWarning" IS NOT NULL THEN '''restoredStrongerThanRecorded''' ELSE 'NULL' END || ', ''created'', ''' || REPLACE((v."Form")::TEXT, '''', '''''') || ''');' END ||
                     CASE WHEN fk."SaKeyName" IS NOT NULL AND NOT p_WhatIf
                          THEN CHR(10) || 'EXCEPTION WHEN duplicate_object THEN RAISE NOTICE ''    Already in place: another deploy restored it first'';' ||
                               -- Recorded as not valid by a row this run did not write: added validated, and rows it once
