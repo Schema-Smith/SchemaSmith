@@ -153,8 +153,8 @@ BEGIN
                          ELSE '' END, CHR(10))
     INTO sql_script
     FROM pg_temp.temp_fk_to_add fk
-    -- A key a table rebuild in this run set aside keeps the trust it had, where the package does not declare Validated; a row
-    -- this run did not write cannot vouch for it, so its key comes back validated.
+    -- A key a table rebuild in this run set aside keeps the trust it had, where the package does not declare Validated; a key
+    -- from a row this run did not write comes back validated.
     -- Online needs a validation to defer: a key declared not validated, or not enforced, is already the light form.
     CROSS JOIN LATERAL (SELECT f."Form", f."Form" = 'online' AND COALESCE(fk."ValidatedDeclared", fk."MWasTrusted", TRUE) AND fk."Enforced" AS "Online",
                                'ALTER TABLE ' || "SchemaSmith"."QuoteName"(fk."TableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."TableName") ||
@@ -243,7 +243,7 @@ BEGIN
                  CASE WHEN v_ThisRun."WasTrusted" THEN '' ELSE ' NOT VALID' END || ';';
       ELSE
         v_Recovered := ' (recorded by an earlier run)';
-        -- A row this run did not write cannot vouch for a key being NOT VALID: the key comes back validated.
+        -- A key from a row this run did not write comes back validated, whatever the row says.
         v_RecordedNotValid := NOT v_Key."WasTrusted";
         BEGIN
           v_ChildNames := ARRAY(SELECT jsonb_array_elements_text(v_Key."ChildColumnNames"::jsonb));

@@ -69,7 +69,7 @@ BEGIN TRY
                                   -- WITH NOCHECK leaves the existing rows unchecked (Validated false); NOT FOR REPLICATION
                                   -- is part of the definition. Enforced is converged afterwards by ConstraintStateQuench. A key a
                                   -- table rebuild in this run set aside keeps the trust and the enabled state it had, where they are
-                                  -- not declared; a row this run did not write cannot vouch for either, so its key comes back
+                                  -- not declared; a key from a row this run did not write comes back
                                   -- validated and enabled.
                                   -- A key a rebuild set aside can be restored by another deploy between this look and the ADD;
                                   -- that key is the declared one, so an ADD that finds it already there skips its audit row.
@@ -170,7 +170,7 @@ BEGIN TRY
           FROM #SchemaSmithSetAsideThisRun m
          WHERE m.[ChildSchema] = @v_RsSchema AND m.[ChildTable] = @v_RsTable AND m.[KeyName] = @v_RsKey
            AND m.[ParentSchema] = @v_RsParentSchema AND m.[ParentTable] = @v_RsParentTable
-      -- A row this run did not write cannot vouch for a key's trust or its enabled state: the key comes back as both.
+      -- A key from a row this run did not write comes back trusted and enabled, whatever the row says.
       SET @v_RsRecordedUntrusted = CASE WHEN @v_RsThisRun = 0 AND @v_RsTrusted = 0 THEN 1 ELSE 0 END
       SET @v_RsRecordedDisabled = CASE WHEN @v_RsThisRun = 0 AND @v_RsEnabled = 0 THEN 1 ELSE 0 END
       IF @v_RsThisRun = 0 SELECT @v_RsTrusted = 1, @v_RsEnabled = 1

@@ -335,8 +335,8 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
 
     // ---- a deploy still running ---------------------------------------------------------------------------------------
     // Between a rebuild and its own foreign-key pass, the keys it set aside are in the shared table. Another product's deploy
-    // into the same database read them as a stopped run's: it put them back trusted and enabled, since it could not vouch for
-    // the row -- a disabled key came back enforcing, an untrusted one trusted -- or stopped on a row the key does not hold
+    // into the same database read them as a stopped run's: it put them back trusted and enabled, as it puts back any record
+    // it did not write -- a disabled key came back enforcing, an untrusted one trusted -- or stopped on a row the key does not hold
     // for, and the deploy that set them aside then found them there and said nothing. They are now that deploy's to put back.
 
     private string OtherProductsTable(Run other) => $$"""
@@ -425,7 +425,7 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
 
     // Another product declares the key, on its own table, that references the table this deploy rebuilds. While this deploy
     // was still running, the other product's deploy found its declared key missing and added it: validated and trusted
-    // whatever it had been, or, over a row the key had tolerated, stopping on a false "cannot vouch" error, while this deploy
+    // whatever it had been, or, over a row the key had tolerated, stopping on a false "existing rows violate it" error, while this deploy
     // went on to put it back itself. The declared key is now left to the deploy that set it aside, as the records are.
     // Plain tests over one body rather than test cases: [NonParallelizable] on a parameterized method did not keep its cases
     // out of the parallel group, and another fixture's deploy into the same database could act on the records first.
@@ -805,8 +805,7 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         });
     }
 
-    // A row this run did not write cannot vouch for a key's trust or enabled state, so it cannot make a declared key that is
-    // missing come back disabled or untrusted.
+    // A row this run did not write does not make a declared key that is missing come back disabled or untrusted.
     [Test]
     [NonParallelizable]
     public void APlantedRow_CannotMakeADeclaredKeyComeBackDisabledOrUntrusted()
@@ -826,8 +825,8 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         Assert.That(r.Key(key, "ParentId"), Is.EqualTo("1|0|0"), "the declared key is back trusted and enabled, whatever the planted row said");
     }
 
-    // A key a stopped run set aside as untrusted, over a row that violates it: the next deploy cannot vouch for that row, so
-    // it adds the key validated, which the violating row stops. The deploy stops naming the key, with the statement that adds
+    // A key a stopped run set aside as untrusted, over a row that violates it: the next deploy adds the key
+    // validated, which the violating row stops. The deploy stops naming the key, with the statement that adds
     // it unvalidated, and changes nothing else.
     [Test]
     [NonParallelizable]

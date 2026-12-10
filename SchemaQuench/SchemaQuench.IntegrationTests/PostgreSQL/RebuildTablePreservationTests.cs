@@ -375,8 +375,8 @@ END $t$;");
 
     // ---- a deploy still running ---------------------------------------------------------------------------------------
     // Between a rebuild and its own foreign-key pass, the keys it set aside are in the shared table. Another product's deploy
-    // into the same database read them as a stopped run's: it put them back validated, since it could not vouch for the row,
-    // or stopped on a row the key does not hold for, and the deploy that set them aside then found them there and said
+    // into the same database read them as a stopped run's: it put them back validated, as it puts back any record it did not
+    // write, or stopped on a row the key does not hold for, and the deploy that set them aside then found them there and said
     // nothing. They are now that deploy's to put back.
 
     private static string Notices(IDbConnection conn, Action act)
@@ -468,7 +468,7 @@ END $t$;");
 
     // Another product declares the key, on its own table, that references the table this deploy rebuilds. While this deploy
     // was still running, the other product's deploy found its declared key missing and added it: validated whatever it had
-    // been, or, over a row the key had tolerated, stopping on a false "cannot vouch" error, while this deploy went on to put
+    // been, or, over a row the key had tolerated, stopping on a false "existing rows violate it" error, while this deploy went on to put
     // it back itself. The declared key is now left to the deploy that set it aside, as the records are.
     // Plain tests over one body rather than test cases: [NonParallelizable] on a parameterized method did not keep its cases
     // out of the parallel group, and another fixture's deploy into the same database could act on the records first.
@@ -874,8 +874,7 @@ END $t$;");
         });
     }
 
-    // A row this run did not write cannot vouch for a key being NOT VALID, so it cannot make a declared key that is missing
-    // come back unvalidated.
+    // A row this run did not write does not make a declared key that is missing come back unvalidated.
     [Test]
     [NonParallelizable]
     public void APlantedRow_CannotMakeADeclaredKeyComeBackNotValid()
@@ -892,8 +891,8 @@ END $t$;");
         Assert.That(r.Key("fk_decl"), Is.EqualTo("1|1"), "the declared key is back validated, whatever the planted row said");
     }
 
-    // A key a stopped run set aside as NOT VALID, over a row that violates it: the next deploy cannot vouch for that row, so
-    // it adds the key validated, which the violating row stops. The deploy stops naming the key, with the statement that adds
+    // A key a stopped run set aside as NOT VALID, over a row that violates it: the next deploy adds the key
+    // validated, which the violating row stops. The deploy stops naming the key, with the statement that adds
     // it NOT VALID, and changes nothing else.
     [Test]
     [NonParallelizable]
