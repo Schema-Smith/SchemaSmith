@@ -79,7 +79,21 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
     private void KeyFromBusyIntoPid()
     {
         Exec($"CREATE INDEX ix_pid ON `{MainDb}`.ut_t (pid)");
-        Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, p INT, CONSTRAINT fk_busy FOREIGN KEY (p) REFERENCES `{MainDb}`.ut_t (pid))");
+        WithNonStandardKeysAllowed($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, p INT, CONSTRAINT fk_busy FOREIGN KEY (p) REFERENCES `{MainDb}`.ut_t (pid))");
+    }
+
+    // The held table's key goes into a column that is not a whole unique key. MySQL 8.4 and later refuse such a key while
+    // restrict_fk_on_non_standard_key is on, its default (8.0 and MariaDB have no such setting), so this setup statement
+    // alone runs with it off, on the test's own connection, and sets it back at once: the deploy under test keeps the
+    // server's default.
+    private void WithNonStandardKeysAllowed(string sql)
+    {
+        bool hasSetting;
+        try { hasSetting = Scalar("SELECT @@SESSION.restrict_fk_on_non_standard_key") != null; }
+        catch (System.Data.Common.DbException) { hasSetting = false; }
+        if (hasSetting) Exec("SET SESSION restrict_fk_on_non_standard_key = OFF");
+        try { Exec(sql); }
+        finally { if (hasSetting) Exec("SET SESSION restrict_fk_on_non_standard_key = DEFAULT"); }
     }
 
     // The engine refuses a column drop over a key from another table and changes nothing, so the drop is made without
@@ -261,7 +275,7 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         var (seen, seenFailure, held, result) = SeenAndHeld(() =>
         {
             Exec($"CREATE INDEX ix_note ON `{MainDb}`.ut_t (note)");
-            Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, n VARCHAR(20), CONSTRAINT fk_busy_note FOREIGN KEY (n) REFERENCES `{MainDb}`.ut_t (note))");
+            WithNonStandardKeysAllowed($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, n VARCHAR(20), CONSTRAINT fk_busy_note FOREIGN KEY (n) REFERENCES `{MainDb}`.ut_t (note))");
         }, TableJson("varchar(10)"));
 
         Assert.Multiple(() =>
