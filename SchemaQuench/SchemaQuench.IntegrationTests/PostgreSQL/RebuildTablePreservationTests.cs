@@ -878,6 +878,63 @@ END $t$;");
         Assert.That(r.Scalar("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'fk_period'") ?? "(the key was not restored)", Does.Contain("PERIOD \"ValidAt\""), log);
     }
 
+    // F5 follow-up: a record whose column list for the delete action is not a JSON list of names is that record's problem,
+    // named as the other column lists are, not an error that ends the pass.
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_WhoseDeleteSetColumnsAreNotAList_IsNamed_AndChangesNothing()
+    {
+        using var r = Seeded();
+        r.Exec($@"CREATE TABLE ""{r.Other}"".""C"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL);");
+        Plant(r, "fk_setnotjson", "Parent", "[\"ParentId\"]", "[\"Id\"]", "SET NULL", deleteSetColumns: "ParentId");
+        Plant(r, "fk_setscalar", "Parent", "[\"ParentId\"]", "[\"Id\"]", "SET NULL", deleteSetColumns: "\"ParentId\"");
+
+        var log = DeployCollectingNotices(r, Unrelated(r));
+
+        Assert.Multiple(() =>
+        {
+            foreach (var key in new[] { "fk_setnotjson", "fk_setscalar" })
+            {
+                Assert.That(r.Scalar($"SELECT COUNT(*) FROM pg_constraint WHERE contype = 'f' AND conname = '{key}'"), Is.EqualTo("0"), $"{key}: a key was added from the planted row");
+                Assert.That(log, Does.Contain($"Not restoring foreign key {r.Other}.\"C\".{key} recorded"), $"{key}: the row is not named");
+            }
+            Assert.That(log, Does.Contain("its column lists are not lists of column names"), "the reason is not the one the other column lists give");
+        });
+    }
+
+    // F5 follow-up: a database whose table of set-aside keys predates the two columns gains them on the next kindle, and a
+    // record written before (both NULL) is restored as the plain key it was, without a warning.
+    [Test]
+    [NonParallelizable]
+    public void ASetAsideTableFromBeforeTheTwoColumns_GainsThem_AndAnOlderRecordIsRestoredAsItWas()
+    {
+        using var r = Seeded();
+        using var kindle = r.Conn.CreateCommand();
+        try
+        {
+            r.Exec(@"ALTER TABLE ""SchemaSmith"".""RebuildSetAsideForeignKeys"" DROP COLUMN ""DeleteSetColumnNames"", DROP COLUMN ""IsPeriod""");
+            ForgeKindler.KindleOneFile(kindle, "Kindling_RebuildSetAsideForeignKeys_Table.sql", Platform.PostgreSQL, replaceTableDefToken: true);
+            Assert.That(r.Scalar(@"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'SchemaSmith' AND table_name = 'RebuildSetAsideForeignKeys'
+                                    AND column_name IN ('DeleteSetColumnNames', 'IsPeriod')"), Is.EqualTo("2"), "the kindle did not add the two columns");
+
+            r.Exec($@"CREATE TABLE ""{r.Other}"".""C"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL);");
+            Plant(r, "fk_older", "Parent", "[\"ParentId\"]", "[\"Id\"]", "SET NULL");
+            var log = DeployCollectingNotices(r, Unrelated(r));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(r.Scalar("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'fk_older'"),
+                    Is.EqualTo($@"FOREIGN KEY (""ParentId"") REFERENCES {r.Schema}.""Parent""(""Id"") ON DELETE SET NULL"), log);
+                Assert.That(log, Does.Not.Contain("WARNING"), "an older record restored with a warning");
+            });
+        }
+        finally
+        {
+            // Put the table back in its current shape whatever happened, for the tests that follow.
+            ForgeKindler.KindleOneFile(kindle, "Kindling_RebuildSetAsideForeignKeys_Table.sql", Platform.PostgreSQL, replaceTableDefToken: true);
+        }
+    }
+
     private string DeployCollectingNotices(Run r, string json)
     {
         var lines = new System.Collections.Generic.List<string>();
