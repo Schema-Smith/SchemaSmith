@@ -95,7 +95,7 @@ Failing here is deliberate. Without the pre-flight, a below-floor source dies de
 
 SchemaTongs reads the source through SchemaSmith's helper routines, which live in the source database ([What SchemaSmith Installs](schemaquench.md#what-schemasmith-installs-in-your-database)). What the account needs depends on whether they are already there.
 
-**Helpers current: read access.** When a run of this SchemaSmith version has already installed the helpers in the source database, extraction only reads them. The account needs read access to the objects it extracts, `EXECUTE` on SchemaSmith's routines and `SELECT` on SchemaSmith's tables there (on SQL Server, `SELECT` on the `SchemaSmith` schema, which also covers the table-valued functions the helpers use). An account that cannot read SchemaSmith's tables stops before anything is extracted, with exit code `3`:
+**Helpers current: read access.** When a run of this SchemaSmith version has already installed the helpers in the source database, extraction only reads them. On MySQL, where the account holds `CREATE TEMPORARY TABLES`, SchemaTongs keeps a session temporary table; nothing lasting is written. The account needs read access to the objects it extracts, `EXECUTE` on SchemaSmith's routines and `SELECT` on SchemaSmith's tables there (on SQL Server, `SELECT` on the `SchemaSmith` schema, which also covers the table-valued functions the helpers use). An account that cannot read SchemaSmith's tables stops before anything is extracted, with exit code `3`:
 
 ```
 SchemaSmith reads its helper routines' stamp in <database> before it uses them, and this account could not: <the engine's message> Grant this account SELECT on SchemaSmith's tables there and EXECUTE on its routines (enough when the helpers are current), or, to install or replace them, see "Installing the helpers" in the SchemaQuench reference.
@@ -107,7 +107,7 @@ On MySQL and MariaDB, reading the definitions of views, routines, triggers and e
 
 Three parts of the MySQL grant need a word of explanation:
 
-- **`PROCESS`.** The helpers are `SQL SECURITY DEFINER` routines owned by the account that installs them, so they run with that account's rights whoever calls them. They read InnoDB's own catalog views (`INFORMATION_SCHEMA.INNODB_TABLES` and its neighbours), which MySQL shows only to an account holding `PROCESS`. The installing account needs it; an account that only calls the helpers later does not. Helpers installed by an account without it extract no table on MySQL: each one fails with `MySQL error extracting <table>: Access denied; you need (at least one of) the PROCESS privilege(s) for this operation`, and the run exits `2`. Grant `PROCESS` to the account that installed them and run again.
+- **`PROCESS`.** The helpers extraction uses are `SQL SECURITY DEFINER` routines owned by the account that installs them, so they run with that account's rights whoever calls them. They read InnoDB's own catalog views (`INFORMATION_SCHEMA.INNODB_TABLES` and its neighbours), which MySQL shows only to an account holding `PROCESS`. The installing account needs it; an account that only calls the helpers later does not. Helpers installed by an account without it extract no table on MySQL: each one fails with `MySQL error extracting <table>: Access denied; you need (at least one of) the PROCESS privilege(s) for this operation`, and the run exits `2`. Grant `PROCESS` to the account that installed them and run again.
 - **`SYSTEM_USER` (MySQL 8.0 and later).** MySQL lets only an account holding `SYSTEM_USER` replace a routine whose definer holds it. Helpers installed by such an account (`root`, for one) can therefore be replaced, when a run of another SchemaSmith version arrives, only by an account that also holds it. Either grant `SYSTEM_USER` to the account for the update, or have an account that holds it run once to replace the helpers. The second way leaves the helpers owned by that account again, so the next version's update meets the same rule; installing with the account that will keep running SchemaSmith avoids it.
 - **Binary logging.** With binary logging on, the server's rule for who may create a stored function applies, on MariaDB as well: the installing account also needs `SUPER`, or the server needs `log_bin_trust_function_creators=1`.
 
@@ -294,7 +294,8 @@ says which table it could, and why:
 When the table cannot be named, the message begins `A table in <database>`. Tables read in full before the stop may
 already have been written; the held table's file, and every object after it, is left as it was. On MySQL 5.7 and
 MariaDB a held table reads past the wait as if it were missing or had no columns; SchemaTongs checks for that rather
-than write a table short of its columns.
+than write a table short of its columns. On MariaDB an extraction limited to listed objects ([`ObjectList`](#objectlist-filtering))
+still stops when another session's DDL holds any table in the database.
 
 Each connection key falls back to its `Target:` twin when the `Source:` key is absent -- `Platform`, `Server`, `Port`, `User`, `Password`, `IntegratedSecurity`, and `ConnectionProperties` -- so one settings file can point SchemaQuench and SchemaTongs at the same server.
 

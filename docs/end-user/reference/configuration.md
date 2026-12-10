@@ -1224,7 +1224,7 @@ that has a full-text index, for example.
 
 **Row versions (MySQL 8.0.29 and later).** Each statement that adds or drops columns instantly spends one of the
 table's row versions: 64 through MySQL 9.0, 255 from 9.1. Within 8 of the limit the progress log warns, naming the
-table and the count. At the limit the next change runs `INPLACE, LOCK=NONE`, which rebuilds the table and resets the
+table and the count; an account without `PROCESS` cannot read the count, so it is not warned. At the limit the next change runs `INPLACE, LOCK=NONE`, which rebuilds the table and resets the
 count; the log says so.
 
 MySQL and MariaDB do not roll DDL back, so a `Require` refusal stops the deploy at that statement, with the changes
