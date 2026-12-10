@@ -22,8 +22,14 @@ internal static class RebuildLeftovers
     /// <param name="BaseTable">The table whose rebuild names it, or null when no table does, or more than one could.</param>
     internal sealed record Leftover(string Name, Kind Kind, string BaseTable);
 
-    internal static IReadOnlyDictionary<string, Leftover> Find(IEnumerable<string> tableNames)
+    /// <param name="namesIgnoreCase">
+    /// Whether the server compares table names without case (lower_case_table_names 1 or 2), as the rebuild then does: a
+    /// rebuild names its working tables from the name the package declares, which under 2 may differ in case from the
+    /// table's stored name.
+    /// </param>
+    internal static IReadOnlyDictionary<string, Leftover> Find(IEnumerable<string> tableNames, bool namesIgnoreCase = false)
     {
+        var compare = namesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var names = tableNames.ToList();
         var found = new Dictionary<string, Leftover>(StringComparer.Ordinal);
         foreach (var name in names)
@@ -34,7 +40,7 @@ internal static class RebuildLeftovers
             if (kind == null) continue;
             var prefix = name[..^(kind == Kind.Shadow ? ShadowSuffix.Length : ParkedSuffix.Length)];
             if (prefix.Length == 0 || prefix.Length > KeptLength) continue;
-            var bases = names.Where(t => !IsSuffixed(t) && WorkingPrefix(t) == prefix).Take(2).ToList();
+            var bases = names.Where(t => !IsSuffixed(t) && WorkingPrefix(t).Equals(prefix, compare)).Take(2).ToList();
             found[name] = new Leftover(name, kind.Value, bases.Count == 1 ? bases[0] : null);
         }
         return found;

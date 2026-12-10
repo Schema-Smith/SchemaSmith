@@ -4286,6 +4286,38 @@ SELECT TABLE_NAME
         });
     }
 
+    // A rebuild stopped after its swap leaves the table's triggers on the parked copy, since a rename takes a table's
+    // triggers with it, and the table has none. The copy is not extracted, so neither is a trigger on it, nor on a shadow:
+    // a script on a table the package does not have would fail its deploy. Each is named, and its file left as it is.
+    private List<(string Name, string Table, string Timing, string[] Events, int Order)> WithoutTriggersOnRebuildLeftovers(IDbCommand command,
+        string targetSchema, List<(string Name, string Table, string Timing, string[] Events, int Order)> triggers)
+    {
+        if (!triggers.Any(t => t.Table.EndsWith(RebuildLeftovers.ShadowSuffix, StringComparison.OrdinalIgnoreCase)
+                               || t.Table.EndsWith(RebuildLeftovers.ParkedSuffix, StringComparison.OrdinalIgnoreCase))) return triggers;
+        command.CommandText = $@"
+SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
+ WHERE TABLE_SCHEMA = {MySqlLiteral(targetSchema)} AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')";
+        var tableNames = new List<string>();
+        using (var reader = command.ExecuteReader())
+            while (reader.Read()) tableNames.Add(reader.GetString(0));
+        var leftovers = RebuildLeftovers.Find(tableNames, NamesIgnoreCase(command));
+        var castPath = GetCastPath(ScriptObjectType.Triggers, "Triggers");
+        var kept = new List<(string Name, string Table, string Timing, string[] Events, int Order)>();
+        foreach (var trigger in triggers)
+        {
+            if (!leftovers.TryGetValue(trigger.Table, out var leftover) || leftover.BaseTable == null)
+            {
+                kept.Add(trigger);
+                continue;
+            }
+            AttemptingObject(castPath, null, trigger.Name);
+            _progressLog.Warn(leftover.Kind == RebuildLeftovers.Kind.Parked
+                ? $"    Not extracted: trigger {trigger.Name} is on {trigger.Table}, the copy of {leftover.BaseTable} a stopped rebuild parked, and {leftover.BaseTable} has no such trigger now: the rebuild's swap moved it with the copy, and it goes when the copy is dropped. Any file it has in the package is left as it is."
+                : $"    Not extracted: trigger {trigger.Name} is on {trigger.Table}, the working table of a stopped rebuild of {leftover.BaseTable}. Any file it has in the package is left as it is.");
+        }
+        return kept;
+    }
+
     private void ScriptMySqlTriggers(IDbCommand command, string targetSchema)
     {
         _progressLog.Info("Casting Trigger Scripts");
@@ -4304,6 +4336,7 @@ SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTI
                     Convert.ToInt32(reader.GetValue(4), CultureInfo.InvariantCulture)));
         }
         StopIfShortened(command, targetSchema, "listing its triggers");
+        triggers = WithoutTriggersOnRebuildLeftovers(command, targetSchema, triggers);
 
         // SHOW CREATE TRIGGER returns the statement as the user wrote it, which never carries FOLLOWS / PRECEDES:
         // the order lives only in ACTION_ORDER, so the clause is rebuilt from the trigger one position earlier in
@@ -4746,6 +4779,13 @@ WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = @table AND SUBPARTITION_NAME IS NO
             if (column.Default != null) column.Default = qualified.Replace(column.Default, "nextval(`");
     }
 
+    // lower_case_table_names 1 or 2: the server, and a rebuild with it, compares table names without case.
+    private static bool NamesIgnoreCase(IDbCommand command)
+    {
+        command.CommandText = "SELECT @@lower_case_table_names";
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) != 0;
+    }
+
     private void ExtractMySqlTableDefinitions(IDbCommand command, string targetSchema)
     {
         using var connectionJson = GetConnection(targetSchema);
@@ -4812,7 +4852,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
             }
 
             // What a stopped rebuild left: not cast as a table of its own, and a key it still holds is cast at its table.
-            var leftovers = RebuildLeftovers.Find(tables.Select(t => MySqlReservedWords.Unquote(t.Table)));
+            var leftovers = RebuildLeftovers.Find(tables.Select(t => MySqlReservedWords.Unquote(t.Table)), NamesIgnoreCase(command));
 
             var extracted = new List<Table>();
             foreach (var (schema, table) in tables)
@@ -4925,6 +4965,9 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     if (_platform == Platform.MariaDb) StripSequenceDatabase(tableObj, targetSchema);
                     foreach (var fk in tableObj.ForeignKeys)
                     {
+                        // A key to another database's table of that name references that table.
+                        if (fk is MySqlForeignKey { RelatedTableSchema: { } relatedSchema } && relatedSchema.Trim('`').Length > 0
+                            && !relatedSchema.Trim('`').Equals(targetSchema, StringComparison.OrdinalIgnoreCase)) continue;
                         if (RebuildLeftovers.ParkedCopyBase(leftovers, fk.RelatedTable) is not { } parkedBase) continue;
                         _progressLog.Warn($"    Foreign key {table}.{fk.Name.Trim('`')} references {fk.RelatedTable.Trim('`')}, the copy a stopped rebuild parked; extracted as referencing {parkedBase.Trim('`')}, its table.");
                         fk.RelatedTable = parkedBase;

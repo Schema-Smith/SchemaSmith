@@ -28,6 +28,24 @@ public class RebuildLeftoversTests
         Assert.That(found.ContainsKey("c") || found.ContainsKey("p"), Is.False, "an ordinary table is not a leftover");
     }
 
+    // A rebuild names its working tables from the name the package declares. Under lower_case_table_names 2 the stored
+    // name keeps the case it was created with, so the two can differ in case, and the server takes them as one table.
+    [Test]
+    public void ALeftoverNamedInAnotherCase_IsOfThatTable_WhenTheServerComparesNamesWithoutCase()
+    {
+        var found = RebuildLeftovers.Find(["Orders", "orders_SchemaSmithRebuild"], namesIgnoreCase: true);
+
+        Assert.That(found["orders_SchemaSmithRebuild"].BaseTable, Is.EqualTo("Orders"));
+    }
+
+    [Test]
+    public void ALeftoverNamedInAnotherCase_IsOfNoTable_WhenTheServerComparesNamesExactly()
+    {
+        var found = RebuildLeftovers.Find(["Orders", "orders_SchemaSmithRebuild"], namesIgnoreCase: false);
+
+        Assert.That(found["orders_SchemaSmithRebuild"].BaseTable, Is.Null);
+    }
+
     [Test]
     public void ASuffixedTableWithNoBase_IsFound_WithNoBase()
     {

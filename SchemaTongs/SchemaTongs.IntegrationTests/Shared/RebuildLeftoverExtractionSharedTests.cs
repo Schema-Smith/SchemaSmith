@@ -60,13 +60,13 @@ public abstract class RebuildLeftoverExtractionSharedTests
     public void DropIt()
     {
         MySqlConnector.MySqlConnection.ClearAllPools();
-        Run($"DROP DATABASE IF EXISTS `{_db}`");
+        Run($"DROP DATABASE IF EXISTS `{_db}`; DROP DATABASE IF EXISTS `{_db}_o`");
         if (Directory.Exists(_productPath)) Directory.Delete(_productPath, true);
         FactoryContainer.Clear();
         LogFactory.Clear();
     }
 
-    private List<string> Extract()
+    private List<string> Extract(bool triggers = false)
     {
         var warnings = new List<string>();
         var progress = Substitute.For<ILog>();
@@ -87,7 +87,7 @@ public abstract class RebuildLeftoverExtractionSharedTests
                 ["Template:Name"] = "Main",
                 [SettingsKeys.ShouldCast.Tables] = "true",
                 [SettingsKeys.ShouldCast.Views] = "false",
-                [SettingsKeys.ShouldCast.TableTriggers] = "false",
+                [SettingsKeys.ShouldCast.TableTriggers] = triggers ? "true" : "false",
                 [SettingsKeys.ShouldCast.Events] = "false",
                 [SettingsKeys.ShouldCast.Functions] = "false",
                 [SettingsKeys.ShouldCast.Procedures] = "false",
@@ -146,6 +146,48 @@ public abstract class RebuildLeftoverExtractionSharedTests
                 "warnings: " + string.Join(" | ", warnings));
             Assert.That(TableFiles(), Is.EqualTo(new[] { "c", "p" }), "the parked copy is not written");
             Assert.That(child.ForeignKeys.Single().RelatedTable.Trim('`'), Is.EqualTo("p"), "the key is cast at the table");
+        });
+    }
+
+    // Only a key to this database's parked copy is cast at its table: a key to a table of that name in another database
+    // references that table, whatever this database holds.
+    [Test]
+    public void AKeyToAParkedCopyInAnotherDatabase_IsLeftAsItIs()
+    {
+        Run($"CREATE DATABASE `{_db}_o`; CREATE TABLE `{_db}_o`.`p_SchemaSmithOld` (id INT NOT NULL, PRIMARY KEY (id)); {Table("p_SchemaSmithOld")}; "
+            + $"CREATE TABLE `{_db}`.`c` (id INT NOT NULL, pid INT NULL, PRIMARY KEY (id), "
+            + $"CONSTRAINT fk_c_o FOREIGN KEY (pid) REFERENCES `{_db}_o`.`p_SchemaSmithOld` (id))");
+
+        var warnings = Extract();
+
+        var key = (Schema.Domain.MySQL.MySqlForeignKey)PlatformDeserializer.DeserializeTable(File.ReadAllText(TableFile("c")), Platform).ForeignKeys.Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(key.RelatedTable.Trim('`'), Is.EqualTo("p_SchemaSmithOld"));
+            Assert.That(key.RelatedTableSchema.Trim('`'), Is.EqualTo($"{_db}_o"));
+            Assert.That(warnings, Has.None.Contains("Foreign key c.fk_c_o"), "warnings: " + string.Join(" | ", warnings));
+        });
+    }
+
+    // The swap renames the table to its parked copy, and a rename takes the table's triggers with it: they are on the copy,
+    // and the table has none. A trigger script on the copy would fail a deploy of the package, which no longer has the copy.
+    [Test]
+    public void ATriggerTheSwapMovedToAParkedCopy_IsNotExtracted_AndNamedAsGoneFromItsTable()
+    {
+        Run($"CREATE TRIGGER `{_db}`.`trg_p` BEFORE INSERT ON `{_db}`.`p` FOR EACH ROW SET NEW.v = 'x'");
+        Extract(triggers: true);
+        var file = Path.Join(_productPath, "Templates", "Main", "Triggers", "trg_p.sql");
+        var kept = File.ReadAllText(file);
+        Run($"RENAME TABLE `{_db}`.`p` TO `{_db}`.`p_SchemaSmithOld`; {Table("p")}");
+
+        var warnings = Extract(triggers: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(warnings, Has.Some.Contains("Not extracted: trigger trg_p is on p_SchemaSmithOld").And.Contain("p has no such trigger now"),
+                "warnings: " + string.Join(" | ", warnings));
+            Assert.That(File.ReadAllText(file), Is.EqualTo(kept), "the trigger's file is left as it was");
+            Assert.That(Directory.GetFiles(Path.GetDirectoryName(file)!).Select(File.ReadAllText), Has.None.Contains("p_SchemaSmithOld"));
         });
     }
 
