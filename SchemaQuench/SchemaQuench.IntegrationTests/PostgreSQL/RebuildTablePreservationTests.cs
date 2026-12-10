@@ -376,7 +376,10 @@ END $t$;");
     // F5: a key a stopped run set aside was put back by the next run from the record's parts, which had no place for the
     // columns an ON DELETE SET NULL or SET DEFAULT names (PostgreSQL 15). It came back setting every key column, where it had
     // set only those.
+    // NonParallelizable: the stopped run's row sits in the shared table over a parent that already has its primary key, and
+    // another fixture's deploy into the same database would restore it first, in that deploy's log rather than this one's.
     [Test]
+    [NonParallelizable]
     public void AKeyThatSetsSomeColumnsOnDelete_IsRestoredByTheNextRun_SettingOnlyThose()
     {
         using var r = Seeded();
