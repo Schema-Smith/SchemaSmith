@@ -25,11 +25,15 @@ count() {
   case "$n" in ''|*[!0-9]*) echo "Can't reach $engine to look for the lock; is the sandbox up?" >&2; exit 1 ;; esac
   echo "$n"
 }
+ended=no
 for _ in $(seq 1 30); do
   n=$(count) || exit 1
   [ "$n" = 0 ] && {
-    echo "No lock held on Orders in online_m7 ($engine)."; exit 0; }
+    if [ "$ended" = yes ]; then echo "Released the lock on Orders in online_m7 ($engine)."
+    else echo "No lock held on Orders in online_m7 ($engine)."; fi
+    exit 0; }
   "$HERE/../lab-sql.sh" "$engine" "$admin" "$end" > /dev/null 2>&1
+  ended=yes
   sleep 1
 done
 echo "The lock on Orders in online_m7 ($engine) is still held after 30 seconds." >&2; exit 1
