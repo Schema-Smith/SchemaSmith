@@ -77,12 +77,21 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
     // over a key would send the deploy to read them (the 2.8.0 outcome on MySQL 5.7, which this release had lost).
     [TestCase("widen")]
     [TestCase("addColumn")]
+    // A declared check constraint sends the deploy to compare the live ones, a read of every table's constraints.
+    [TestCase("check")]
     public void AnUnrelatedTableHeldByAnotherSession_IsNotWaitedFor_AndTheDeployFinishesWhileItIsStillHeld(string change)
     {
         // Runs on MySQL 8.0 too, where the catalog reads through another session's DDL and nothing is skipped: a read
         // that is not filtered (InnoDB's own catalog) still waits there, which is what this catches.
         Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, v INT)");
+        if (change == "check")
+        {
+            // The check is in place before the hold, so the held deploy compares it with the declared one.
+            WriteFile("Tables", Table + ".json", TableJson("varchar(20)", extra: """ "CheckConstraints": [ { "Name": "ut_ck", "Expression": "id > 0" } ], """));
+            Deploy();
+        }
         WriteFile("Tables", Table + ".json", change == "widen" ? TableJson("varchar(50)")
+            : change == "check" ? TableJson("varchar(50)", extra: """ "CheckConstraints": [ { "Name": "ut_ck", "Expression": "id > 0" } ], """)
             : TableJson("varchar(20)", moreColumns: """, { "Name": "added", "DataType": "int", "Nullable": true }"""));
         using var hold = Hold("ut_busy");
         var held = hold.IsHeld();
@@ -99,10 +108,13 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
             Assert.That(result.Failure?.Error, Is.Null, "the deploy failed");
             Assert.That(finishedWhileHeld, Is.True, "the deploy waited for a table it does not touch");
             Assert.That(Mentions(result.Log, "ut_busy"), Is.Empty, "the unrelated table was mentioned");
-            Assert.That(change == "widen"
+            Assert.That(change != "addColumn"
                     ? Scalar($"SELECT CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{Table}' AND COLUMN_NAME = 'note'")?.ToString()
                     : Scalar($"SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{Table}' AND COLUMN_NAME = 'added'")?.ToString(),
-                Is.EqualTo(change == "widen" ? "50" : "1"), "the change landed");
+                Is.EqualTo(change != "addColumn" ? "50" : "1"), "the change landed");
+            if (change == "check")
+                Assert.That(result.Audit.Where(r => r.ObjectName.Contains("ut_ck", StringComparison.OrdinalIgnoreCase)).Select(r => r.Action), Is.Empty,
+                    "the existing check was planned as changed or missing");
         });
     }
 
