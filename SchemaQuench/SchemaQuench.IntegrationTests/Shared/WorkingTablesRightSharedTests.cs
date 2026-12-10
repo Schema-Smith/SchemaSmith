@@ -183,6 +183,10 @@ public abstract class WorkingTablesRightSharedTests : ObjectScriptDeployFixture
             Assert.That(Count($"SELECT COUNT(*) FROM `{MainDb}`.`wtr_t` WHERE id = 7"), Is.EqualTo(1), "the Before script did not run");
             Assert.That(Count($"SELECT COUNT(*) FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = '{MainDb}' AND CONSTRAINT_NAME = 'ck_wtr_id'"),
                 Is.EqualTo(1), "the check is not there");
+            Assert.That(Count($"SELECT COUNT(*) FROM `{MainDb}`.SchemaSmith_ExpressionMap WHERE ObjectTable = 'wtr_t' AND ObjectName IN ('ck_wtr_id', '`ck_wtr_id`')"),
+                Is.Zero, "the map holds a row the account could not write");
+            Assert.That(result.Audit, Has.Some.Matches<ChangeAuditRow>(r => r.ObjectName.Contains("ck_wtr_id", StringComparison.Ordinal)),
+                "the check was not applied: " + result.DescribeAudit());
         });
     }
 
