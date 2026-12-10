@@ -1322,9 +1322,15 @@ public class ProductQuench
         {
             throw new RunFailedException(e.Message, e);
         }
+        // A table file's parse error arrives wrapped already, naming the file.
+        catch (RunFailedException e) when (e.InnerException is Newtonsoft.Json.JsonException)
+        {
+            throw new RunFailedException(Schema.Validation.PackageLoader.LoadMessage(e.Message), e);
+        }
         catch (Newtonsoft.Json.JsonException e)
         {
-            throw new RunFailedException(e.Message, e);
+            // Worded as --Validate words it: the key as the file has it, not the serializer's internal type.
+            throw new RunFailedException(Schema.Validation.PackageLoader.LoadMessage(e.Message), e);
         }
         catch (System.IO.IOException e)
         {
