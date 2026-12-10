@@ -4782,7 +4782,9 @@ SELECT TABLE_SCHEMA, TABLE_NAME
             commandJson.ExecuteNonQuery();
             // Where each table lives, from SHOW CREATE TABLE: InnoDB's catalog, read otherwise, waits on every table another
             // session's DDL holds, so a held table the extraction does not read would stop it. It is kept in a temporary
-            // table; an account that may not create one (an extraction needs no such right) is answered from the catalog.
+            // table. The record only saves a wait, so it never fails the extraction: an account that may not create one (an
+            // extraction needs no such right), or any other failure, leaves the catalog to answer. A listed table that is
+            // itself held still stops it, as it would have when the catalog was read.
             if (_platform == Platform.MySQL)
             {
                 try
@@ -4790,7 +4792,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     MySqlLivePlacement.Record(commandJson, tables.Where(t => !NotListedToCast(t.Table, t.Schema))
                         .Select(t => (MySqlReservedWords.Unquote(t.Table), (IReadOnlyCollection<string>)[MySqlReservedWords.Unquote(t.Table)])));
                 }
-                catch (MySqlException ex) when (ex.Number == 1044) { /* no temporary tables: the catalog answers */ }
+                catch (MySqlException ex) when (ex.Number != LockWaitTimeout) { /* the catalog answers */ }
             }
 
             var extracted = new List<Table>();
