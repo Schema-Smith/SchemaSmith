@@ -214,15 +214,24 @@ proc: BEGIN
 
         -- Byte for byte.
         IF @v_eaRendered IS NOT NULL AND CAST(@v_eaRendered AS BINARY) = CAST(v_Live AS BINARY) THEN
-            INSERT INTO SchemaSmith_ExpressionMap
-                (ObjectSchema, ObjectTable, ObjectKind, ObjectName, Slot, AuthoredText, CanonicalText,
-                 PlatformName, EngineVersion, CompatLevel, UpdatedUtc)
-            VALUES (p_DatabaseName, v_Table, v_Kind, v_Name, v_Slot, v_Authored, v_Live, 'MySQL', VERSION(), NULL, UTC_TIMESTAMP(3))
-                ON DUPLICATE KEY UPDATE
-                   AuthoredText = VALUES(AuthoredText),
-                   CanonicalText = VALUES(CanonicalText),
-                   EngineVersion = VALUES(EngineVersion),
-                   UpdatedUtc = VALUES(UpdatedUtc);
+            -- The map is not among the rights a deploy account must hold, and these routines write it with the caller's:
+            -- an account that may not write it adopts nothing, and the deploy applies those objects, as for the probe above.
+            SET @v_eaMapAllowed = 1;
+            BEGIN
+                DECLARE CONTINUE HANDLER FOR 1142, 1143 SET @v_eaMapAllowed = 0;
+                INSERT INTO SchemaSmith_ExpressionMap
+                    (ObjectSchema, ObjectTable, ObjectKind, ObjectName, Slot, AuthoredText, CanonicalText,
+                     PlatformName, EngineVersion, CompatLevel, UpdatedUtc)
+                VALUES (p_DatabaseName, v_Table, v_Kind, v_Name, v_Slot, v_Authored, v_Live, 'MySQL', VERSION(), NULL, UTC_TIMESTAMP(3))
+                    ON DUPLICATE KEY UPDATE
+                       AuthoredText = VALUES(AuthoredText),
+                       CanonicalText = VALUES(CanonicalText),
+                       EngineVersion = VALUES(EngineVersion),
+                       UpdatedUtc = VALUES(UpdatedUtc);
+            END;
+            IF @v_eaMapAllowed = 0 THEN
+                LEAVE probe_loop;
+            END IF;
             SET v_Adopted = v_Adopted + 1;
         END IF;
     END LOOP;

@@ -40,6 +40,7 @@ public abstract class WorkingTablesRightSharedTests : ObjectScriptDeployFixture
         Exec($"DROP TABLE IF EXISTS `{MainDb}`.`wtr_t`");
         Exec($"DROP TABLE IF EXISTS `{MainDb}`.`wtr_new`");
         Exec($"DELETE FROM `{MainDb}`.SchemaSmith_ProductOwnership WHERE ProductName = '{ProductName}'");
+        Exec($"DELETE FROM `{MainDb}`.SchemaSmith_ExpressionMap WHERE ObjectTable = 'wtr_t'");
     }
 
     private const string TableAccount = "ss_table_rights", TableAccountPassword = "Table-Rights-2026x";
@@ -156,6 +157,32 @@ public abstract class WorkingTablesRightSharedTests : ObjectScriptDeployFixture
             Assert.That(NewTableCreated, Is.True, "the new table was not created");
             Assert.That(Count($"SELECT COUNT(*) FROM `{MainDb}`.SchemaSmith_ProductOwnership WHERE ProductName = '{ProductName}' AND ObjectName IN ('wtr_new', '`wtr_new`')"),
                 Is.EqualTo(1), "the new table is not owned");
+        });
+    }
+
+    // The expression map is not among the documented rights: it is a cache, and a run that cannot write it compares text on
+    // the next run. Before the table work, a check another tool added (so with no map row), declared in other words than the
+    // engine stores, is proved unchanged on a scratch copy and its map row written. An account that may not write the map
+    // must then apply the check as before, not fail the deploy before its first change.
+    [Test]
+    public void AnAccountThatMayNotWriteTheExpressionMap_StillDeploys_AndAppliesACheckItCouldNotRecord()
+    {
+        Exec($"ALTER TABLE `{MainDb}`.`wtr_t` ADD CONSTRAINT ck_wtr_id CHECK (`id` > 0)");
+        WritePackage("""{ "FolderPath": "Before", "QuenchSlot": "Before" }""", "Before");
+        WriteFile("Before", "mark [ALWAYS].sql", "INSERT INTO wtr_t (id) VALUES (7);");
+        AnAccountWithout("SchemaSmith_ExpressionMap", "INSERT");
+        WriteFile("Tables", "wtr_t.json", """{ "Name": "`wtr_t`", "Columns": [ {"Name":"`id`","DataType":"INT","Nullable":false}, {"Name":"`note`","DataType":"VARCHAR(10)","Nullable":true} ], "CheckConstraints": [ { "Name": "ck_wtr_id", "Expression": "id > 0" } ] }""");
+
+        var result = Deploy(expectSuccess: false, login: (_login, TableAccountPassword));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Failure?.Error, Is.Null, "the deploy failed");
+            Assert.That(NoteAdded, Is.True, "the column was not added");
+            Assert.That(NewTableCreated, Is.True, "the new table was not created");
+            Assert.That(Count($"SELECT COUNT(*) FROM `{MainDb}`.`wtr_t` WHERE id = 7"), Is.EqualTo(1), "the Before script did not run");
+            Assert.That(Count($"SELECT COUNT(*) FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = '{MainDb}' AND CONSTRAINT_NAME = 'ck_wtr_id'"),
+                Is.EqualTo(1), "the check is not there");
         });
     }
 
