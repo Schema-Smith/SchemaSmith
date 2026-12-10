@@ -90,7 +90,9 @@ public class UnreadableTableExtractionTests
     public void DropTheDatabase()
     {
         Npgsql.NpgsqlConnection.ClearAllPools();
-        Run(Connection("postgres"), $"DROP DATABASE IF EXISTS \"{_db}\" WITH (FORCE)");
+        // WITH (FORCE) arrived in PostgreSQL 13; ending the sessions first works on 12, the floor, too.
+        Run(Connection("postgres"), $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{_db}' AND pid <> pg_backend_pid()");
+        Run(Connection("postgres"), $"DROP DATABASE IF EXISTS \"{_db}\"");
         DropRole();
         if (Directory.Exists(_productPath)) Directory.Delete(_productPath, true);
         FactoryContainer.Clear();

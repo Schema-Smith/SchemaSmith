@@ -51,7 +51,9 @@ public abstract class FirstDeploySharedTests : ObjectScriptDeployFixture
                 break;
             case Platform.PostgreSQL:
                 Npgsql.NpgsqlConnection.ClearAllPools();
-                OnServer($"DROP DATABASE IF EXISTS \"{_database}\" WITH (FORCE)");
+                // WITH (FORCE) arrived in PostgreSQL 13; ending the sessions first works on 12, the floor, too.
+                OnServer($"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{_database}' AND pid <> pg_backend_pid()");
+                OnServer($"DROP DATABASE IF EXISTS \"{_database}\"");
                 break;
             default:
                 OnServer($"DROP DATABASE IF EXISTS `{_database}`");

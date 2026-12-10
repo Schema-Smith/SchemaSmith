@@ -306,8 +306,14 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
         // deploy's retry, which can start as soon as the session ends, must find it there or it waits its full time again.
         command.CommandText = postgres ? $"CREATE TABLE public.{marker} (i int)" : $"CREATE TABLE dbo.{marker} (i INT)";
         command.ExecuteNonQuery();
-        command.CommandText = postgres ? $"SELECT pg_terminate_backend({id}, 10000)" : $"KILL {id}";
+        command.CommandText = postgres ? $"SELECT pg_terminate_backend({id})" : $"KILL {id}";
         command.ExecuteNonQuery();
+        // The timeout form, pg_terminate_backend(pid, timeout), arrived in PostgreSQL 14; wait for the session to be gone here.
+        if (postgres)
+        {
+            command.CommandText = $"SELECT COUNT(*) FROM pg_stat_activity WHERE pid = {id}";
+            for (var i = 0; i < 100 && System.Convert.ToInt32(command.ExecuteScalar()) != 0; i++) System.Threading.Thread.Sleep(100);
+        }
         return id;
     }
 

@@ -37,7 +37,7 @@ public abstract class DeployLockMainRetakeSharedTests
         using (var admin = Open())
         using (var c = admin.CreateCommand())
         {
-            c.CommandText = Platform == Platform.SqlServer ? $"KILL {id}" : $"SELECT pg_terminate_backend({id}, 10000)";
+            c.CommandText = Platform == Platform.SqlServer ? $"KILL {id}" : $"SELECT pg_terminate_backend({id})";
             c.ExecuteNonQuery();
             c.CommandText = Platform == Platform.SqlServer
                 ? $"SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE session_id = {id}"

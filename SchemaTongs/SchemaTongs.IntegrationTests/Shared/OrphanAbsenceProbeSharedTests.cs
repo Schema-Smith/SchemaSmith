@@ -63,7 +63,11 @@ public abstract class OrphanAbsenceProbeSharedTests
     public void DropTheObjects()
     {
         if (Platform.GetBasePlatform() == Platform.PostgreSQL)
-            Run(_serverConnection, $"DROP DATABASE IF EXISTS {Q(_db)} WITH (FORCE)");
+        {
+            // WITH (FORCE) arrived in PostgreSQL 13; ending the sessions first works on 12, the floor, too.
+            Run(_serverConnection, $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{_db}' AND pid <> pg_backend_pid()");
+            Run(_serverConnection, $"DROP DATABASE IF EXISTS {Q(_db)}");
+        }
         else if (Platform.GetBasePlatform() == Platform.SqlServer)
             Run(_serverConnection, $"IF DB_ID(N'{_db}') IS NOT NULL BEGIN ALTER DATABASE {Q(_db)} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {Q(_db)}; END");
         else
