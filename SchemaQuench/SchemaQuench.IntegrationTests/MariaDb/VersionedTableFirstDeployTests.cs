@@ -42,6 +42,16 @@ public class VersionedTableFirstDeployTests : ObjectScriptDeployFixture
             """);
     }
 
+    // MariaDB gained system versioning in 10.3; on the 10.2 floor the table cannot be created, so the state under test
+    // cannot exist there.
+    [SetUp]
+    public void RequireSystemVersioning()
+    {
+        var serverVersion = Scalar("SELECT VERSION()")?.ToString() ?? "";
+        if (!FixtureSetup.SupportsSystemVersioning(serverVersion))
+            Assert.Ignore($"MariaDB {serverVersion} predates system-versioned tables (10.3), so this state cannot be created on the supported floor.");
+    }
+
     [TearDown]
     public void DropIt() => Exec($"DROP TABLE IF EXISTS `{MainDb}`.`{Table}`");
 

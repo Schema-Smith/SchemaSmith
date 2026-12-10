@@ -49,7 +49,8 @@ public class EnumeratedValueConvergenceTests : EnumeratedValueConvergenceSharedT
                 , { "Name": "`rs`", "DataType": "TIMESTAMP(6)", "Nullable": false, "GeneratedAlways": "rowstart" }
                 , { "Name": "`re`", "DataType": "TIMESTAMP(6)", "Nullable": false, "GeneratedAlways": "ROWEND", "Invisible": true }
                 """, """, "IsSystemVersioned": true """)],
-            [Drop("cc_sv")]);
+            [Drop("cc_sv")],
+            SkipReason: () => ServerVersion() < new Version(10, 3) ? "a system-versioned table needs MariaDB 10.3" : null);
         yield return new("Partitioning Method 'range', Subpartitioning Method 'hash'",
             [("Tables", "cc_part.json", """
                 { "Name": "`cc_part`", "Engine": "InnoDB",
@@ -68,7 +69,8 @@ public class EnumeratedValueConvergenceTests : EnumeratedValueConvergenceSharedT
             SkipReason: () => ServerVersion() < new Version(11, 5) ? "a sequence type other than bigint needs MariaDB 11.5" : null);
         yield return new("Sequence DataType 'BIGINT'",
             [("Sequences", "cc_seq_big.json", """{ "Name": "cc_seq_big", "DataType": "BIGINT", "Start": 1, "Increment": 1 }""")],
-            [$"DROP SEQUENCE IF EXISTS `{MainDb}`.`cc_seq_big`"]);
+            [$"DROP SEQUENCE IF EXISTS `{MainDb}`.`cc_seq_big`"],
+            SkipReason: () => ServerVersion() < new Version(10, 3) ? "a sequence needs MariaDB 10.3" : null);
         yield return new("Index Distance 'COSINE'",
             [Table("cc_vec", """, { "Name": "`v`", "DataType": "VECTOR(3)", "Nullable": false }""", "",
                 """, { "Name": "ix_cc_vec", "IndexColumns": "`v`", "IndexType": "vector", "M": 8, "Distance": "COSINE" }""")],
