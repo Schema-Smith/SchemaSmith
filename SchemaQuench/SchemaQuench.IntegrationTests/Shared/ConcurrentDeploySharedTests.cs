@@ -314,8 +314,12 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
     // A script that switches database and does not switch back is followed by a switch back to the target. Only "USE " with a
     // space was seen as one: USE`db`, USE[db] or USE and a tab left the session in the other database, so the deploy said it
     // had lost its lock, took a second one, warned that it could not read the change audit, and ran the next script there.
+    // A comment straight after USE, with no space before it, is a form too.
     [TestCase("tab")]
     [TestCase("quoted")]
+    [TestCase("block comment")]
+    [TestCase("line comment")]
+    [TestCase("hash comment")]
     public void AScriptThatSwitchesDatabase_InAnyForm_IsSwitchedBack_AndTheRestOfTheDeployRunsInTheTarget(string form)
     {
         var basePlatform = Platform.GetBasePlatform();
@@ -331,10 +335,18 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
         try
         {
             WritePackage("""{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
-            var use = form == "tab" ? $"USE\t{other};" : mysql ? $"USE`{other}`;" : $"USE[{other}];";
+            if (form == "hash comment" && !mysql) Assert.Ignore("Only MySQL and MariaDB read # as a comment.");
+            var use = form switch
+            {
+                "tab" => $"USE\t{other};",
+                "block comment" => $"USE/*the other one*/{other};",
+                "line comment" => $"USE-- the other one\n{other};",
+                "hash comment" => $"USE#the other one\n{other};",
+                _ => mysql ? $"USE`{other}`;" : $"USE[{other}];"
+            };
             // Names of its own per case: an After script that ran is recorded, and would not run again in the next case.
-            WriteFile("After Scripts", $"001_switch_{form}.sql", use + "\nSELECT 1;");
-            WriteFile("After Scripts", $"002_land_{form}.sql", $"CREATE TABLE {landed} (i INT);");
+            WriteFile("After Scripts", $"001_switch_{form.Replace(' ', '_')}.sql", use + "\nSELECT 1;");
+            WriteFile("After Scripts", $"002_land_{form.Replace(' ', '_')}.sql", $"CREATE TABLE {landed} (i INT);");
 
             var result = Deploy();
 

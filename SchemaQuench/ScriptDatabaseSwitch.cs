@@ -14,8 +14,9 @@ namespace SchemaQuench;
 /// </summary>
 internal static class ScriptDatabaseSwitch
 {
-    // USE as a word, followed by whitespace of any kind, a backtick, a bracket or a quote (USE`db`, USE[db], USE<tab>db).
-    private static readonly Regex UseStatement = new(@"\bUSE[\s`\[""']", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    // USE as a word, followed by whitespace of any kind, a backtick, a bracket or a quote (USE`db`, USE[db], USE<tab>db), or by
+    // a comment (USE/*c*/db, USE-- c and a line break; USE# c on MySQL and MariaDB, where seeing it elsewhere costs a switch back).
+    private static readonly Regex UseStatement = new(@"\bUSE(?:[\s`\[""'#]|/\*|--)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     internal static bool MayChangeDatabase(string batch, Platform platform) =>
         batch.ContainsIgnoringCase("USE ")

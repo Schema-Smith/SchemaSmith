@@ -15,6 +15,10 @@ public class ScriptDatabaseSwitchTests
     [TestCase("USE[other];")]
     [TestCase("USE\"other\";")]
     [TestCase("SELECT 1;\nUSE`other`;")]
+    // A comment straight after USE: every engine here reads the first two as a switch, MySQL and MariaDB the third as well.
+    [TestCase("USE/*the other one*/other;")]
+    [TestCase("USE-- the other one\nother;")]
+    [TestCase("USE#the other one\nother;")]
     public void AScriptThatMaySwitchDatabase_IsSeen_OnEveryEngineThatCanSwitch(string batch)
     {
         foreach (var platform in new[] { Platform.SqlServer, Platform.MySQL, Platform.MariaDb })
