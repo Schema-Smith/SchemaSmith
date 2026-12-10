@@ -29,10 +29,12 @@ internal static class ReaderStubExtensions
         var queue = new Queue<IDataReader>(readers);
         // The MySQL extraction first compares every object's name with what the account can see, and checks that no table
         // is held by another session's DDL; these tests are about the objects themselves, so those reads find nothing and
-        // take none of the readers they stub.
-        command.ExecuteReader().Returns(_ => IsObjectNameComparison(command.CommandText) || IsHeldTableCheck(command.CommandText) ? Exhausted()
+        // take none of the readers they stub. So too the read of where each table lives (SHOW CREATE TABLE).
+        command.ExecuteReader().Returns(_ => IsObjectNameComparison(command.CommandText) || IsHeldTableCheck(command.CommandText) || IsPlacementRead(command.CommandText) ? Exhausted()
             : queue.Count > 0 ? queue.Dequeue() : Exhausted());
     }
+
+    private static bool IsPlacementRead(string sql) => sql != null && sql.StartsWith("SHOW CREATE TABLE ", StringComparison.Ordinal);
 
     private static bool IsObjectNameComparison(string sql) =>
         sql != null && (sql.Contains("SchemaSmith_ObjectNames", StringComparison.Ordinal)

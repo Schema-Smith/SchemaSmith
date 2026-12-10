@@ -4780,6 +4780,18 @@ SELECT TABLE_SCHEMA, TABLE_NAME
             // trip to every table in the schema for a value that never changes.
             commandJson.CommandText = $"SET @SchemaSmith_ObjectOrder = '{_objectOrder}'";
             commandJson.ExecuteNonQuery();
+            // Where each table lives, from SHOW CREATE TABLE: InnoDB's catalog, read otherwise, waits on every table another
+            // session's DDL holds, so a held table the extraction does not read would stop it. It is kept in a temporary
+            // table; an account that may not create one (an extraction needs no such right) is answered from the catalog.
+            if (_platform == Platform.MySQL)
+            {
+                try
+                {
+                    MySqlLivePlacement.Record(commandJson, tables.Where(t => !NotListedToCast(t.Table, t.Schema))
+                        .Select(t => (MySqlReservedWords.Unquote(t.Table), (IReadOnlyCollection<string>)[MySqlReservedWords.Unquote(t.Table)])));
+                }
+                catch (MySqlException ex) when (ex.Number == 1044) { /* no temporary tables: the catalog answers */ }
+            }
 
             var extracted = new List<Table>();
             foreach (var (schema, table) in tables)

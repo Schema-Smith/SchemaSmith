@@ -2171,12 +2171,7 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
         tableCommand.ExecuteNonQuery();
     }
 
-    private static readonly Regex ShownTablespace = new(@"\bTABLESPACE\s+`((?:[^`]|``)+)`", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-    private static readonly Regex ShownDataDirectory = new(@"\bDATA\s+DIRECTORY\s*=\s*'((?:[^'\\]|''|\\.)*)'", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-
-    // MySQL: where each existing declared table lives, as SHOW CREATE TABLE shows it (a table right is enough), for the
-    // placement helpers to answer from. InnoDB's catalog needs PROCESS on the account that installed them, and reading it
-    // waits on every table another session's DDL holds, related or not; SHOW CREATE TABLE waits only on the table it names.
+    // MySQL: where each existing declared table lives, for the placement helpers to answer from (see MySqlLivePlacement).
     internal void CaptureLivePlacement(IDbCommand tableCommand)
     {
         if (_product.Platform != Platform.MySQL) return;
@@ -2200,25 +2195,7 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
             while (reader.Read())
                 if (declared.ContainsKey(reader.GetString(0))) existing.Add(reader.GetString(0));
         if (existing.Count == 0) return;
-        var rows = new List<string>();
-        foreach (var table in existing)
-        {
-            tableCommand.CommandText = $"SHOW CREATE TABLE `{table.Replace("`", "``")}`";
-            string definition;
-            using (var reader = tableCommand.ExecuteReader())
-                definition = reader.Read() && reader.FieldCount > 1 && !reader.IsDBNull(1) ? reader.GetString(1) : null;
-            if (definition == null) continue;
-            var space = ShownTablespace.Match(definition) is { Success: true } s ? s.Groups[1].Value.Replace("``", "`") : null;
-            if (string.Equals(space, "innodb_file_per_table", StringComparison.OrdinalIgnoreCase)) space = null;
-            var directory = ShownDataDirectory.Match(definition) is { Success: true } d ? d.Groups[1].Value.Replace("''", "'").TrimEnd('/') : null;
-            foreach (var recordAs in declared[table])
-                rows.Add($"('{EscapeMySqlLiteral(recordAs)}', {(space == null ? "NULL" : $"'{EscapeMySqlLiteral(space)}'")}, {(directory == null ? "NULL" : $"'{EscapeMySqlLiteral(directory)}'")})");
-        }
-        tableCommand.CommandText = "DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LivePlacement; CREATE TEMPORARY TABLE _SchemaSmith_LivePlacement "
-                                   + "(TableName VARCHAR(64) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, Tablespace VARCHAR(64) NULL, DataDirectory VARCHAR(512) NULL) "
-                                   + "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
-                                   + (rows.Count == 0 ? "" : "; INSERT IGNORE INTO _SchemaSmith_LivePlacement (TableName, Tablespace, DataDirectory) VALUES " + string.Join(", ", rows));
-        tableCommand.ExecuteNonQuery();
+        MySqlLivePlacement.Record(tableCommand, existing.Select(t => (t, (IReadOnlyCollection<string>)declared[t])));
     }
 
     private void SetMySqlCaptureFlag(IDbCommand tableCommand)

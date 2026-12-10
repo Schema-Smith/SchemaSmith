@@ -88,7 +88,42 @@ public abstract class HeldTableExtractionSharedTests
         });
     }
 
-    private RunFailedException Extract(Dictionary<string, string> written)
+    // Extracting only a table the held one has nothing to do with is not stopped by it. Where each table lives is read from
+    // SHOW CREATE TABLE, which waits only on the table it names; InnoDB's catalog waited on every held table.
+    [Test]
+    public void ATableAnotherSessionsDdlHolds_DoesNotStopTheExtractionOfAnotherTable()
+    {
+        // MariaDB (measured on 11): every schema-wide catalog read that filters on the table type waits on the held table and
+        // leaves a lock-wait warning that does not name it, so the extraction cannot tell it from a table it reads.
+        if (Platform == Platform.MariaDb) Assert.Ignore("MariaDB cannot yet tell a held table it does not read from one it does (roadmap).");
+        var written = new Dictionary<string, string>();
+        RunFailedException stopped;
+        using (var locker = Open(_sourceDb))
+        {
+            Run(locker, "LOCK TABLES busy_t_zp WRITE");
+            var renamer = Open(_sourceDb);
+            var rename = Task.Run(() => Run(renamer, "RENAME TABLE busy_t TO busy_t_old, busy_t_zp TO busy_t"));
+            try
+            {
+                WaitUntilTheRenameWaits(locker);
+                stopped = Extract(written, objectList: "a");
+            }
+            finally
+            {
+                Run(locker, "UNLOCK TABLES");
+                rename.Wait(TimeSpan.FromSeconds(30));
+                renamer.Dispose();
+            }
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stopped?.Message, Is.Null, "the extraction of a was stopped by a table it does not read");
+            Assert.That(written.Where(w => w.Key.EndsWith("/a.json", StringComparison.OrdinalIgnoreCase) && w.Value.Contains("\"DataType\"")), Is.Not.Empty, "a was not written in full");
+        });
+    }
+
+    private RunFailedException Extract(Dictionary<string, string> written, string objectList = null)
     {
         var file = Substitute.For<IFile>();
         file.When(f => f.WriteAllText(Arg.Any<string>(), Arg.Any<string>()))
@@ -112,6 +147,7 @@ public abstract class HeldTableExtractionSharedTests
             foreach (var kind in new[] { "Functions", "Views", "Procedures", "TableTriggers", "Events" })
                 config[$"ShouldCast:{kind}"] = "false";
             config["ShouldCast:Tables"] = "true";
+            if (objectList != null) config["ShouldCast:ObjectList"] = objectList;
             FactoryContainer.Register<IConfigurationRoot>(config);
             try
             {
