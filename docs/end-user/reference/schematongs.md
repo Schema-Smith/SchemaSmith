@@ -284,7 +284,7 @@ The platform-specific `ShouldCast` flags are simply ignored when they don't appl
 #### A table another session holds
 
 A table another session is changing (its DDL), or has locked, cannot be read until that session lets go. SchemaTongs waits
-up to `Source:LockTimeoutSeconds` for it, then stops with exit code `2`, writes nothing it could not read in full, and
+up to `Source:LockTimeoutSeconds` for each read of it, then stops with exit code `2`, writes nothing it could not read in full, and
 says which table it could, and why:
 
 ```
@@ -294,8 +294,9 @@ says which table it could, and why:
 When the table cannot be named, the message begins `A table in <database>`. Tables read in full before the stop may
 already have been written; the held table's file, and every object after it, is left as it was. On MySQL 5.7 and
 MariaDB a held table reads past the wait as if it were missing or had no columns; SchemaTongs checks for that rather
-than write a table short of its columns. On MariaDB an extraction limited to listed objects ([`ObjectList`](#objectlist-filtering))
-still stops when another session's DDL holds any table in the database.
+than write a table short of its columns. On MySQL 5.7 and MariaDB an extraction limited to listed objects ([`ObjectList`](#objectlist-filtering))
+still stops when another session's DDL holds any table in the database, naming that table, once its wait has run out; more
+than one wait of `Source:LockTimeoutSeconds` can pass before it stops. On MySQL 8.0 and later it extracts the listed objects.
 
 Each connection key falls back to its `Target:` twin when the `Source:` key is absent -- `Platform`, `Server`, `Port`, `User`, `Password`, `IntegratedSecurity`, and `ConnectionProperties` -- so one settings file can point SchemaQuench and SchemaTongs at the same server.
 
