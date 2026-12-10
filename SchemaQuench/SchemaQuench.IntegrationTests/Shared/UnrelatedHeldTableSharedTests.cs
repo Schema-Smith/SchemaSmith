@@ -112,6 +112,8 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
     {
         // Runs on MySQL 8.0 too, where the catalog reads through another session's DDL and nothing is skipped: a read
         // that is not filtered (InnoDB's own catalog) still waits there, which is what this catches.
+        if (change == "check" && !TestVersionGates.SupportsCheckConstraints(Platform, MainConnectionString))
+            Assert.Ignore("CHECK constraints require MySQL 8.0.16; skipped below the floor.");
         Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, v INT)");
         if (change == "check")
         {

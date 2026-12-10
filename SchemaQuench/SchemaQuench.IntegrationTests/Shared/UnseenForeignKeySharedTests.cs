@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
+using Schema.Domain;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 
@@ -26,6 +27,10 @@ public abstract class UnseenForeignKeySharedTests : ObjectScriptDeployFixture
         // A global right (PROCESS) is read when a session starts: a pooled session from another test would carry the old one.
         MySqlConnector.MySqlConnection.ClearAllPools();
         _hidden = $"hid_{Guid.NewGuid():N}"[..20];
+        // Below 8.0 MySQL has no JSON_TABLE, so the deploy downgrades the delivery: nothing is deleted, and there is no
+        // cascade for the guard to refuse.
+        if (Platform == Platform.MySQL && Scalar("SELECT VERSION()")?.ToString() is { } version && version.StartsWith("5.", StringComparison.Ordinal))
+            Assert.Ignore("Data delivery requires MySQL 8.0 (JSON_TABLE); this target downgrades it, so no delivery deletes a row a hidden table's key cascades from.");
         Exec($"DROP USER IF EXISTS '{Account}'@'%'");
         Exec($"CREATE DATABASE `{_hidden}`");
         Exec($"CREATE USER '{Account}'@'%' IDENTIFIED BY '{AccountPassword}'");

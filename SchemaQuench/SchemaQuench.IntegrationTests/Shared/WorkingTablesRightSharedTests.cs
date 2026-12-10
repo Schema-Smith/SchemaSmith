@@ -167,6 +167,8 @@ public abstract class WorkingTablesRightSharedTests : ObjectScriptDeployFixture
     [Test]
     public void AnAccountThatMayNotWriteTheExpressionMap_StillDeploys_AndAppliesACheckItCouldNotRecord()
     {
+        if (!TestVersionGates.SupportsCheckConstraints(Platform, MainConnectionString))
+            Assert.Ignore("CHECK constraints require MySQL 8.0.16, so no check can be arranged for the map to miss; skipped below the floor.");
         Exec($"ALTER TABLE `{MainDb}`.`wtr_t` ADD CONSTRAINT ck_wtr_id CHECK (`id` > 0)");
         WritePackage("""{ "FolderPath": "Before", "QuenchSlot": "Before" }""", "Before");
         WriteFile("Before", "mark [ALWAYS].sql", "INSERT INTO wtr_t (id) VALUES (7);");
