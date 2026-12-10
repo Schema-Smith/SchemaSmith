@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -58,6 +59,34 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
         var connection = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
         connection.Open();
         return connection;
+    }
+
+    // Whether the engine itself refuses to widen this fixture's note column, varchar(20) to varchar(50) in the database's
+    // default character set, while a foreign key references it. Only then can a held table's key stop the change, and only
+    // then has a preview something it could not check. Asked of the engine with a scratch pair, never of SchemaSmith's own
+    // reading of it: MariaDB 10.2 widens across the key, 11.4 refuses (error 1833).
+    protected bool EngineRefusesWideningAReferencedNote()
+    {
+        const string drop = "SET foreign_key_checks = 0; DROP TABLE IF EXISTS `ut_wp_child`, `ut_wp_parent`; SET foreign_key_checks = 1";
+        Exec($"USE `{MainDb}`; {drop}");
+        try
+        {
+            Exec($"CREATE TABLE `{MainDb}`.`ut_wp_parent` (id INT PRIMARY KEY, note VARCHAR(20) NULL, KEY (note)) ENGINE=InnoDB");
+            Exec($"CREATE TABLE `{MainDb}`.`ut_wp_child` (id INT PRIMARY KEY, note VARCHAR(20) NULL, FOREIGN KEY (note) REFERENCES `{MainDb}`.`ut_wp_parent` (note)) ENGINE=InnoDB");
+            try
+            {
+                Exec($"SET foreign_key_checks = 1; ALTER TABLE `{MainDb}`.`ut_wp_parent` MODIFY note VARCHAR(50) NULL");
+                return false;
+            }
+            catch (DbException)
+            {
+                return true;
+            }
+        }
+        finally
+        {
+            Exec($"USE `{MainDb}`; {drop}");
+        }
     }
 
     protected bool SkipsUnderDdl =>
@@ -333,6 +362,7 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
     [Test]
     public void APreviewAndADriftCheck_NeitherWaitForNorReportAnUnrelatedHeldTable()
     {
+        var heldKeyCouldStopTheChange = !InstallerHasProcess && SkipsUnderDdl && EngineRefusesWideningAReferencedNote();
         Exec($"CREATE TABLE `{MainDb}`.ut_busy (id INT PRIMARY KEY, v INT)");
         WriteFile("Tables", Table + ".json", TableJson("varchar(50)"));
         using var hold = Hold("ut_busy");
@@ -350,10 +380,13 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
         {
             Assert.That(previewFinished, Is.True, "the preview waited for a table it does not touch");
             Assert.That(preview.Result.Failure?.Error, Is.Null, "the preview failed");
-            if (!InstallerHasProcess && SkipsUnderDdl)
+            if (heldKeyCouldStopTheChange)
             {
                 // Without PROCESS the hold cannot be told apart from one with a key into the changed column, which the
-                // engine refuses to change (MariaDB, widening included): the preview says so rather than reading as clean.
+                // engine refuses to change (MariaDB 11.4 does, widening included): the preview says so rather than
+                // reading as clean. Where the engine widens across a key (MariaDB 10.2), no held key could stop the
+                // change, so the preview has nothing it could not check: the other branch, the change shown and nothing
+                // of the held table.
                 Assert.That(preview.Result.DescribeAudit(), Does.Contain(Table).And.Contain("ut_busy notChecked"), "the preview did not count what it could not check");
                 Assert.That(Mentions(preview.Result.Log, "ut_busy"), Has.Some.Contains("Not checked in this preview"), "the preview did not say what it did not check");
             }
