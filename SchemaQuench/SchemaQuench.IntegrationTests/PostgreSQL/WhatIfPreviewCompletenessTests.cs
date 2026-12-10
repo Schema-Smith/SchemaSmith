@@ -551,6 +551,41 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         }
     }
 
+    // A preview leaves the change rows out of the script it prints by their ending (ExecuteOrDebug); a row that could end in
+    // NULL); was printed as a statement the run would execute. A new partition's row did, with OnlineApply giving no form.
+    [Test]
+    public void APreviewThatAddsAPartition_PrintsNoChangeRow()
+    {
+        static string Json(bool withUs) => $$"""
+            [{ "Schema": "public", "Name": "wpc_part",
+               "Columns": [ { "Name": "region", "DataType": "text", "Nullable": false }, { "Name": "id", "DataType": "integer", "Nullable": false } ],
+               "Partitioning": { "Method": "LIST", "Expression": "region", "Partitions": [
+                 { "Name": "wpc_part_eu", "Bound": "FOR VALUES IN ('eu')" }{{(withUs ? """, { "Name": "wpc_part_us", "Bound": "FOR VALUES IN ('us')" }""" : "")}} ] } }]
+            """;
+        string[] tables = ["wpc_part"];
+        using var conn = Open(_mainDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        Cleanup(cmd, tables);
+        var notices = new List<string>();
+        try
+        {
+            RunTableQuenchProc(cmd, Json(withUs: false), productName: Product);
+            ((Npgsql.NpgsqlConnection)conn).Notice += (_, e) => notices.Add(e.Notice.MessageText);
+            RunTableQuenchProc(cmd, Json(withUs: true), productName: Product, whatIf: true);
+            var script = string.Join(Environment.NewLine, notices);
+            Assert.Multiple(() =>
+            {
+                Assert.That(script, Does.Contain("PARTITION OF"), $"the preview printed no partition create:{Environment.NewLine}{script}");
+                Assert.That(script, Does.Not.Contain("INSERT INTO \"SchemaSmith\".\"ChangeAudit\""), $"the preview printed a change row:{Environment.NewLine}{script}");
+            });
+        }
+        finally
+        {
+            Cleanup(cmd, tables);
+        }
+    }
+
     private static void Cleanup(IDbCommand cmd, string[] tables)
     {
         var names = string.Join(", ", tables.Select(t => $"'{t}'"));

@@ -243,9 +243,11 @@ BEGIN
                     CASE WHEN p."Method" <> '' THEN ' PARTITION BY ' || p."Method" || ' (' || p."Expression" || ')' ELSE '' END ||
                     CASE WHEN eff."Tablespace" IS NOT NULL AND NOT (p."Method" <> '' AND eff."Tablespace" = db_default_tablespace)
                          THEN ' TABLESPACE ' || "SchemaSmith"."QuoteName"(eff."Tablespace") ELSE '' END || ';' || CHR(10) ||
-                    'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''partition'', ''' ||
-                    REPLACE(p."TableSchema" || '.' || p."ParentName" || '.' || p."Name", '''', '''''') || ''', ''created'', ' ||
-                    COALESCE('''' || REPLACE("SchemaSmith"."OnlineApplyForm"(p_OnlineApply, p."TableSchema", p."TableName", 'partition'), '''', '''''') || '''', 'NULL') || ');', CHR(10)
+                    -- Mode comes before ActionType so the row ends in a quoted value: a preview's printed script leaves out the
+                    -- change rows by matching that ending (ExecuteOrDebug), and a trailing NULL would print the row.
+                    'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Mode", "ActionType") VALUES (pg_backend_pid(), ''partition'', ''' ||
+                    REPLACE(p."TableSchema" || '.' || p."ParentName" || '.' || p."Name", '''', '''''') || ''', ' ||
+                    COALESCE('''' || REPLACE("SchemaSmith"."OnlineApplyForm"(p_OnlineApply, p."TableSchema", p."TableName", 'partition'), '''', '''''') || '''', 'NULL') || ', ''created'');', CHR(10)
                     ORDER BY p."TableSchema", p."TableName", p."Depth", p."IsDefault", p."Position")
     INTO sql_script
     FROM temp_partitions p
