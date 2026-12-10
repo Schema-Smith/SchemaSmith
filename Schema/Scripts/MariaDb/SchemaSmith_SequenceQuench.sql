@@ -37,6 +37,7 @@ BEGIN
     DECLARE v_CommentSql TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_Exists INT;
     DECLARE v_Found TINYINT;
+    DECLARE v_TakenBy VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_Qualified VARCHAR(140) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_TypeClause VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_Clauses TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -118,6 +119,17 @@ BEGIN
                            AND CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(v_Name USING utf8mb4) COLLATE utf8mb4_general_ci
                            AND TABLE_TYPE = 'SEQUENCE';
                         IF v_Exists = 0 THEN
+                            -- The name may be a table's or a view's, not a held sequence's: then no wait will make it one.
+                            SET v_TakenBy = NULL;
+                            SELECT MAX(LOWER(REPLACE(TABLE_TYPE, 'BASE ', ''))) INTO v_TakenBy
+                              FROM INFORMATION_SCHEMA.TABLES
+                             WHERE CONVERT(TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_general_ci
+                               AND CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(v_Name USING utf8mb4) COLLATE utf8mb4_general_ci
+                               AND TABLE_TYPE IS NOT NULL AND TABLE_TYPE <> 'SEQUENCE';
+                            IF v_TakenBy IS NOT NULL THEN
+                                SET @ss_msg = LEFT(CONCAT('Sequence ', v_Name, ' cannot be created: ', v_Name, ' is already a ', v_TakenBy, ' in this database.'), 128);
+                                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+                            END IF;
                             CALL SchemaSmith_RaiseSkippedTable(p_DatabaseName, v_Name);
                         END IF;
                     END IF;

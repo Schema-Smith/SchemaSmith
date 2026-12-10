@@ -30,6 +30,7 @@ public class DeclaredSequenceTests : ObjectScriptDeployFixture
         if (Convert.ToInt32(Scalar("SELECT SchemaSmith_ServerVersionNum()")) < 1003) Assert.Ignore("Sequences arrived in MariaDB 10.3.");
         Exec("DROP TABLE IF EXISTS `seq_orders`");
         Exec("DROP SEQUENCE IF EXISTS `order_seq`");
+        Exec("DROP TABLE IF EXISTS `order_seq`");
     }
 
     // Below 10.3 there are no sequences, and DROP SEQUENCE is a syntax error, so the teardown failed the fixture.
@@ -114,6 +115,27 @@ public class DeclaredSequenceTests : ObjectScriptDeployFixture
 
     // A sequence another session's DDL holds is skipped by the catalog read, so the step took it for absent: a deploy
     // tried to create it again and a preview said it would. The step opens it to be sure and waits on it instead.
+    // A declared sequence whose name a table already has: the check that a missing sequence is not just held found the
+    // table, and the read for a sequence of that name then missed it, so the deploy took it for held and retried until its
+    // attempts ran out ("kept changing"). It now stops at once, saying the name is taken and by what.
+    [Test]
+    public void ASequenceWhoseNameATableHas_StopsAtOnce_SayingSo()
+    {
+        WriteSequencePackage(start: 500);
+        Exec("CREATE TABLE `order_seq` (i INT)");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var result = Deploy(expectSuccess: false);
+
+        clock.Stop();
+        var error = result.Failure?.Error ?? "(the deploy did not fail)";
+        Assert.Multiple(() =>
+        {
+            Assert.That(error, Does.Contain("order_seq").And.Contain("already a table").And.Not.Contain("kept changing"), "the stop does not say the name is taken");
+            Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)), "the deploy retried a name a table holds");
+        });
+    }
+
     [Test]
     public void ASequenceAnotherSessionsDdlHolds_IsNotTakenForAbsent()
     {
