@@ -208,9 +208,15 @@ for f in "${FLOORS[@]}"; do
   # 12 to 14 and 4.5 to 4.6 GB on MySQL 8.4 and 9.7 (page cache included; MySQL holds 3.3 GB resident), then levels off.
   # MariaDB and MySQL 5.7 outgrow 2 GB too: mariadb:10.2 was OOM-killed at 2 GB during the third project (SchemaTongs,
   # after Schema and 1 h 12 m of SchemaQuench on the same server), and 60 SchemaTongs tests then failed on the lost
-  # server; a fresh 10.2 peaked at 1.39 GB during the first project alone. 4 GB for every band not already at 6 GB.
-  MEM=4g
-  case "$image:$tag" in mysql:8*|mysql:9*|mysql:2[0-9]*|postgres:*) MEM=6g ;; esac
+  # server; a fresh 10.2 peaked at 1.39 GB during the first project alone.
+  # Every MySQL and MariaDB band now gets 10 GB. Running only the test classes added in 2026.12.0, MySQL 8.4 and 26 reached
+  # 3.5 to 3.6 GB, MariaDB 13.0 3.22 GB of its 4 GB and MySQL 5.7 2.06 GB. On 26 that memory is mysqld's own resident memory
+  # (2.88 GB after SchemaQuench), not page cache, and no cache is near its limit (1,160 of 4,000 open tables, 102 of
+  # 2,000 definitions); it grows with how many tables the suite opens (3,462 to 77,393 during SchemaQuench), so no setting
+  # bounds it short of the full suite. The bands run one at a time. PostgreSQL stays at 6 GB: it returns to under 0.2 GB
+  # after each project.
+  MEM=10g
+  case "$image" in postgres) MEM=6g ;; esac
 
   if [ "$image" = "postgres" ]; then
     docker run -d --name "$name" --memory $MEM --memory-swap $MEM \
