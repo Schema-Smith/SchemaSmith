@@ -1060,4 +1060,49 @@ public abstract class TableQuench_IndexOnlySharedTests
             DropScratchDb(cmd, db);
         }
     }
+
+    // A rename was recorded as made before its ALTER ran, so a rename that failed (here another session's open
+    // transaction has read the table, so the ALTER waits past the lock wait) still left "renamed" in the audit, and the
+    // deployment summary reported it.
+    [Test]
+    public void IndexOnlyQuench_ARenameThatFails_IsNotRecordedAsMade()
+    {
+        using var cmd = _connection.CreateCommand();
+        var db = CreateScratchDb(cmd, """
+            CREATE TABLE `{db}`.`T` (`Id` INT NOT NULL PRIMARY KEY, `A` INT, INDEX `idx_old` (`A`));
+            """);
+        // Only an index the product owns is renamed rather than replaced.
+        cmd.CommandText = $"INSERT INTO `{db}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName) " +
+                          $"VALUES ('IdxOnlyFkProduct', '', '{db}', 'INDEX', 'T.idx_old')";
+        cmd.ExecuteNonQuery();
+        using var holder = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
+        holder.Open();
+        try
+        {
+            using (var hold = holder.CreateCommand())
+            {
+                hold.CommandText = $"START TRANSACTION; SELECT COUNT(*) FROM `{db}`.`T`";
+                hold.ExecuteNonQuery();
+            }
+            cmd.CommandText = "SET SESSION lock_wait_timeout = 2";
+            cmd.ExecuteNonQuery();
+            cmd.CommandTimeout = 300;
+            cmd.CommandText = $"CALL `{db}`.SchemaSmith_ParseTableJson('{db}', '[ {{ \"Name\": \"T\", \"Indexes\": [ {{ \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"IndexColumns\": \"Id\" }}, {{ \"Name\": \"idx_new\", \"IndexColumns\": \"A\" }} ] }} ]'); " +
+                              $"CALL `{db}`.SchemaSmith_IndexOnlyQuench('IdxOnlyFkProduct', '{db}', 0, 1, 1);";
+            var stop = Assert.Catch<Exception>(() => cmd.ExecuteNonQuery(), "the held table did not stop the rename");
+
+            Assert.That(IndexAudit(cmd, db), Does.Not.Contain("renamed"), $"a rename that did not run was recorded as made ({stop.Message})");
+        }
+        finally
+        {
+            using (var release = holder.CreateCommand())
+            {
+                release.CommandText = "ROLLBACK";
+                release.ExecuteNonQuery();
+            }
+            cmd.CommandText = "SET SESSION lock_wait_timeout = DEFAULT";
+            cmd.ExecuteNonQuery();
+            DropScratchDb(cmd, db);
+        }
+    }
 }
