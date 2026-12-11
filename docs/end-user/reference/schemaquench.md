@@ -1841,8 +1841,14 @@ Table <table> uses a MergeType that deletes, and this account cannot see every t
 | Engine | `<grant>` -- what lets the check see every table |
 |---|---|
 | SQL Server | `GRANT VIEW DEFINITION to this account in the database and remove any DENY of VIEW DEFINITION or CONTROL`. A member of `sysadmin` or `db_owner` passes as it is. |
-| MySQL, MariaDB | `` GRANT REFERENCES ON *.* to this account (or ON `%`.* where the service does not allow a server-level grant), or GRANT PROCESS ON *.* ``. With `PROCESS` the check reads InnoDB's own catalog of foreign keys, which lists every one on the server whatever the account's table rights; that is the grant for an account limited to its own database. Any table right held on `*.*` or on `` `%`.* `` counts too, including one held through a role; a grant on this database alone does not. |
+| MySQL, MariaDB | `` GRANT REFERENCES ON *.* to this account (or ON `%`.* where the service does not allow a server-level grant), or GRANT PROCESS ON *.* ``. With `PROCESS` the check reads InnoDB's own catalog of foreign keys, which lists every one on the server whatever the account's table rights; that is the grant for an account limited to its own database. Any table right held on `*.*` or on `` `%`.* `` counts too, including one held through a role; a grant on this database alone does not. MySQL 8.0.11 to at least 8.0.28 show that catalog to an account without `PROCESS`, and the check reads it there too, so such an account is not refused this way. |
 | PostgreSQL | Nothing. Its check reads `pg_constraint`, which lists every foreign key to every role. |
+
+On MySQL before 8.0.16 InnoDB's catalog does not record a foreign key's delete rule, so the check reads each key's rule from `information_schema`, which shows it only to an account with a right on the key's table. A foreign key from a table the account has no right on is then refused whatever its rule, naming it:
+
+```text
+Table `<table>` uses MergeType=Insert/Update/Delete and is referenced by FK `<key>` on `<database>`.`<child>`, whose delete rule this account cannot read: before 8.0.16 MySQL leaves the rule out of InnoDB's catalog, and information_schema shows it only to an account with a right on `<database>`.`<child>`. Deletes could cascade to `<database>`.`<child>`. Grant this account a right on that table (REFERENCES is enough), or change MergeType to Insert/Update.
+```
 
 `Insert` and `Insert/Update` delete nothing, so they are never refused.
 

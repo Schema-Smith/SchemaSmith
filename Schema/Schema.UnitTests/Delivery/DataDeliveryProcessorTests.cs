@@ -918,6 +918,68 @@ public class DataDeliveryProcessorTests
         });
     }
 
+    // MySQL 8.0.0-8.0.15 give every key TYPE 0 in INNODB_FOREIGN whatever its rules (measured on 8.0.11-8.0.15; right from
+    // 8.0.16, and in 5.7's and MariaDB's INNODB_SYS_FOREIGN), so the catalog cannot say there which key cascades.
+    [TestCase("8.0.11", false)]
+    [TestCase("8.0.15-log", false)]
+    [TestCase("8.0.16", true)]
+    [TestCase("8.0.46", true)]
+    [TestCase("8.4.3", true)]
+    [TestCase("5.7.16-log", true)]
+    [TestCase("10.2.13-MariaDB-10.2.13+maria~jessie", true)]
+    [TestCase(null, true)]
+    public void InnoDbForeignKeyRuleIsRecorded_ByServerVersion(string serverVersion, bool expected)
+        => Assert.That(DataDeliveryProcessor.InnoDbForeignKeyRuleIsRecorded(serverVersion), Is.EqualTo(expected));
+
+    // On those patches the catalog still lists every key into the table, so it still proves none is hidden; each key's rule
+    // is read from information_schema, and a key whose rule the account cannot read there is refused by name.
+    private List<string> ValidateOnMySql8015WithAKeyFromAnotherDatabase(object deleteRule, out List<string> sql)
+    {
+        _innoDbReadable = "INNODB_FOREIGN";
+        var keys = Substitute.For<IDataReader>();
+        keys.Read().Returns(true, false);
+        keys.GetString(0).Returns("other/child_ibfk_1");
+        keys.GetString(1).Returns("other/child");
+        _mockCommand.ExecuteReader().Returns(Substitute.For<IDataReader>(), keys);
+        _mockCommand.ExecuteScalar().Returns("8.0.15", deleteRule);
+
+        var errors = DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "MySQL", "appdb", new List<(string, string)> { ("appdb", "parent") });
+
+        sql = _mockCommand.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "set_CommandText").Select(c => (string)c.GetArguments()[0]).ToList();
+        return errors;
+    }
+
+    [Test]
+    public void ValidateDeleteCascade_OnMySqlBefore8016_ReadsTheRuleFromInformationSchema_AndRefusesACascade()
+    {
+        var errors = ValidateOnMySql8015WithAKeyFromAnotherDatabase("CASCADE", out var sql);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(errors, Has.Count.EqualTo(1));
+            Assert.That(errors.FirstOrDefault() ?? "", Does.Contain("`child_ibfk_1`").And.Contain("`other`.`child`").And.Contain("ON DELETE CASCADE"));
+            Assert.That(sql, Has.None.Contains("(TYPE & 1)"), "the catalog's TYPE was trusted");
+            Assert.That(sql, Has.Some.Contains("FROM information_schema.REFERENTIAL_CONSTRAINTS").And.Contains("CONSTRAINT_NAME"), "the key's rule was not read");
+        });
+    }
+
+    [Test]
+    public void ValidateDeleteCascade_OnMySqlBefore8016_AKeyThatDoesNotCascade_IsNoReasonToRefuse()
+        => Assert.That(ValidateOnMySql8015WithAKeyFromAnotherDatabase("RESTRICT", out _), Is.Empty);
+
+    [Test]
+    public void ValidateDeleteCascade_OnMySqlBefore8016_AKeyWhoseRuleCannotBeRead_IsRefusedByName()
+    {
+        var errors = ValidateOnMySql8015WithAKeyFromAnotherDatabase(null, out _);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(errors, Has.Count.EqualTo(1));
+            Assert.That(errors.FirstOrDefault() ?? "", Does.Contain("`child_ibfk_1`").And.Contain("`other`.`child`").And.Contain("`parent`")
+                .And.Contain("cannot read").And.Contain("REFERENCES"));
+        });
+    }
+
     [Test]
     public void ValidateDeleteCascade_MySql_CascadeFKFound_ReturnsError()
     {

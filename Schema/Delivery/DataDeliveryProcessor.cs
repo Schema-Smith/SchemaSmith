@@ -516,6 +516,7 @@ public class DataDeliveryProcessor : IDataDelivery
         var dbName = (databaseName ?? string.Empty).Trim().Trim('`');
 
         var innoDbView = isMySql ? ReadableInnoDbForeignKeyView(cmd) : null;
+        var ruleRecorded = innoDbView == null || InnoDbForeignKeyRuleIsRecorded(ServerVersion(cmd));
         foreach (var (schema, tableName) in deleteTables)
         {
             var schemaKey = (schema ?? string.Empty).Trim().Trim('`', '"', '[', ']');
@@ -523,8 +524,10 @@ public class DataDeliveryProcessor : IDataDelivery
 
             if (innoDbView != null)
             {
-                foreach (var (fkName, childTable) in InnoDbCascadesInto(cmd, innoDbView, dbName, tableKey))
-                    errors.Add(FormatCascadeError(platform, schemaKey, tableKey, fkName, childTable));
+                foreach (var key in InnoDbCascadesInto(cmd, innoDbView, dbName, tableKey, ruleRecorded))
+                    errors.Add(key.RuleUnreadable
+                        ? FormatUnreadableRuleError(tableKey, key.Name, key.Child)
+                        : FormatCascadeError(platform, schemaKey, tableKey, key.Name, key.Child));
                 continue;
             }
 
@@ -606,27 +609,70 @@ public class DataDeliveryProcessor : IDataDelivery
         return null;
     }
 
+    // MySQL 8.0.0-8.0.15 give every key TYPE 0 in INNODB_FOREIGN whatever its rules (measured on 8.0.11-8.0.15: CASCADE, SET
+    // NULL, RESTRICT and NO ACTION alike); 8.0.16 and later record them, as 5.7's and MariaDB's INNODB_SYS_FOREIGN do. The rest
+    // of the row (the key, and both tables with their databases) is right on those patches too.
+    internal static bool InnoDbForeignKeyRuleIsRecorded(string serverVersion)
+    {
+        if (serverVersion == null || serverVersion.Contains("MariaDB", StringComparison.OrdinalIgnoreCase)) return true;
+        return VersionHelper.ParsePatchComparable(serverVersion, Platform.MySQL) is not (>= 80000 and < 80016);
+    }
+
+    private static string ServerVersion(System.Data.IDbCommand cmd)
+    {
+        cmd.CommandText = "SELECT VERSION()";
+        return cmd.ExecuteScalar()?.ToString();
+    }
+
+    private readonly record struct InnoDbKey(string Name, string Child, bool RuleUnreadable);
+
     // The foreign keys into a table that cascade its deletes: TYPE bit 1 is ON DELETE CASCADE. SET NULL (bit 2) changes the
     // child's rows without deleting them, and RESTRICT or NO ACTION makes the delivery's own delete fail; the check has
-    // always refused only a cascade, for a child it can see as for one it cannot.
-    private static List<(string Name, string Child)> InnoDbCascadesInto(System.Data.IDbCommand cmd, string view, string database, string table)
+    // always refused only a cascade, for a child it can see as for one it cannot. Where the catalog does not record the rule
+    // it still lists every key into the table, and each key's rule is read from information_schema instead; a key whose
+    // rule the account cannot read there (it lists a key only to an account with a right on the child's table) could
+    // cascade, and is returned as unreadable to be refused by name.
+    private static List<InnoDbKey> InnoDbCascadesInto(System.Data.IDbCommand cmd, string view, string database, string table, bool ruleRecorded)
     {
         cmd.CommandText = $"CALL SchemaSmith_InnodbTableName('{database.Replace("'", "''")}', '{table.Replace("'", "''")}', @ss_fk_parent)";
         cmd.ExecuteNonQuery();
-        cmd.CommandText = $"SELECT ID, FOR_NAME FROM information_schema.{view} WHERE REF_NAME = @ss_fk_parent AND (TYPE & 1) = 1";
-        var cascades = new List<(string, string)>();
-        using var reader = cmd.ExecuteReader();
-        // "db/name" in InnoDB's file-name spelling, which keeps plain names as they are. A child in another database is named
-        // with it, quoted as two names.
-        while (reader.Read())
+        cmd.CommandText = $"SELECT ID, FOR_NAME FROM information_schema.{view} WHERE REF_NAME = @ss_fk_parent" + (ruleRecorded ? " AND (TYPE & 1) = 1" : "");
+        var keys = new List<(string Name, string ChildDatabase, string ChildTable)>();
+        using (var reader = cmd.ExecuteReader())
         {
-            var id = reader.GetString(0);
-            var child = reader.GetString(1).Split('/', 2);
-            cascades.Add((id[(id.IndexOf('/') + 1)..], child.Length == 2 && !string.Equals(child[0], database, StringComparison.OrdinalIgnoreCase)
-                ? $"{child[0]}`.`{child[1]}" : child[^1]));
+            // "db/name" in InnoDB's file-name spelling, which keeps plain names as they are.
+            while (reader.Read())
+            {
+                var id = reader.GetString(0);
+                var child = reader.GetString(1).Split('/', 2);
+                keys.Add((id[(id.IndexOf('/') + 1)..], child.Length == 2 ? child[0] : database, child[^1]));
+            }
         }
-        return cascades;
+        var found = new List<InnoDbKey>();
+        foreach (var (name, childDatabase, childTable) in keys)
+        {
+            // A child in another database is named with it, quoted as two names.
+            var child = string.Equals(childDatabase, database, StringComparison.OrdinalIgnoreCase) ? childTable : $"{childDatabase}`.`{childTable}";
+            if (ruleRecorded)
+            {
+                found.Add(new InnoDbKey(name, child, false));
+                continue;
+            }
+            // A key's name is unique in its database whatever its case (measured), so the database and the name find it.
+            cmd.CommandText = $@"SELECT DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS
+WHERE {MySqlNameMatch.Folded("CONSTRAINT_SCHEMA", MySqlNameMatch.Literal(childDatabase))}
+  AND {MySqlNameMatch.Folded("CONSTRAINT_NAME", MySqlNameMatch.Literal(name))}";
+            var rule = cmd.ExecuteScalar();
+            if (rule == null || rule is DBNull) found.Add(new InnoDbKey(name, child, true));
+            else if (string.Equals(rule.ToString(), "CASCADE", StringComparison.OrdinalIgnoreCase)) found.Add(new InnoDbKey(name, child, false));
+        }
+        return found;
     }
+
+    private static string FormatUnreadableRuleError(string tableName, string fkName, string childTable) =>
+        $"Table `{tableName}` uses MergeType=Insert/Update/Delete and is referenced by FK `{fkName}` on `{childTable}`, whose delete rule this account cannot read: "
+        + $"before 8.0.16 MySQL leaves the rule out of InnoDB's catalog, and information_schema shows it only to an account with a right on `{childTable}`. "
+        + $"Deletes could cascade to `{childTable}`. Grant this account a right on that table (REFERENCES is enough), or change MergeType to Insert/Update.";
 
     // The one verdict on a delete merge whose cascade check cannot see every table. Refused: the cost of being wrong is
     // rows deleted from a table the account cannot see.
