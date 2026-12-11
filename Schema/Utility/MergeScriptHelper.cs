@@ -2079,7 +2079,8 @@ SELECT
     c.DATETIME_PRECISION,
     c.COLUMN_TYPE,
     c.EXTRA,
-    c.GENERATION_EXPRESSION
+    c.GENERATION_EXPRESSION,
+    c.IS_NULLABLE
 FROM INFORMATION_SCHEMA.COLUMNS c
 WHERE {MySqlNameMatch.Folded("c.TABLE_SCHEMA", "@db")}
   AND {MySqlNameMatch.Folded("c.TABLE_NAME", "@table")}
@@ -2118,6 +2119,7 @@ ORDER BY c.ORDINAL_POSITION;
                     : reader.GetInt32(reader.GetOrdinal("DATETIME_PRECISION")),
                 ColumnType = reader.GetString(reader.GetOrdinal("COLUMN_TYPE")),
                 IsAutoIncrement = extra.Contains("auto_increment", StringComparison.OrdinalIgnoreCase),
+                IsNullable = reader.GetString(reader.GetOrdinal("IS_NULLABLE")) == "YES",
                 IsJson = reader.GetString(reader.GetOrdinal("DATA_TYPE")).Equals("json", StringComparison.OrdinalIgnoreCase)
                          || jsonCheckColumns.Contains(colName)
             });
@@ -2951,6 +2953,10 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         // BIT is delivered as its number; read as text (the shred below MariaDB 10.6), '165' would be stored as
         // its character codes.
         if (c.DataType.Equals("bit", StringComparison.OrdinalIgnoreCase)) return $"CAST({qualifier}{MyQuote(c.Name)} AS UNSIGNED)";
+        // A JSON null in a nullable JSON column is SQL NULL, as current MySQL's JSON_TABLE gives it. MySQL 8.0.11-8.0.20 and
+        // MariaDB yield the JSON value null from every row source, which was stored as the document null. A NOT NULL column
+        // keeps the document null, which is the only value it can take for it.
+        if (c.IsJson && c.IsNullable) return $"IF(JSON_TYPE({qualifier}{MyQuote(c.Name)}) = 'NULL', NULL, {qualifier}{MyQuote(c.Name)})";
         return $"{qualifier}{MyQuote(c.Name)}";
     }
 
@@ -3021,6 +3027,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         public int? DatetimePrecision { get; init; }
         public string ColumnType { get; init; } = "";
         public bool IsAutoIncrement { get; init; }
+        public bool IsNullable { get; init; } = true;
 
         // JSON on MySQL is a native DATA_TYPE ('json'); on MariaDB it is a LONGTEXT alias detected via
         // its auto-created json_valid(<col>) CHECK constraint. Either way the column gets JSON-aware

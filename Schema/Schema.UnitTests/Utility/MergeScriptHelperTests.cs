@@ -2225,7 +2225,7 @@ public class MergeScriptHelperTests
     private record MySqlColumnDef(
         string Name, string DataType, long? CharMaxLen,
         long? NumPrec, long? NumScale, int? DtPrec,
-        string ColType, string Extra, string GenExpr);
+        string ColType, string Extra, string GenExpr, bool Nullable = true);
 
     private static IDbCommand CreateMySqlMockCommand(MySqlColumnDef[] columns)
     {
@@ -2268,6 +2268,7 @@ public class MergeScriptHelperTests
         reader.GetOrdinal("COLUMN_TYPE").Returns(6);
         reader.GetOrdinal("EXTRA").Returns(7);
         reader.GetOrdinal("GENERATION_EXPRESSION").Returns(8);
+        reader.GetOrdinal("IS_NULLABLE").Returns(9);
 
         reader.GetString(0).Returns(ci => columns[currentIndex].Name);
         reader.GetString(1).Returns(ci => columns[currentIndex].DataType);
@@ -2283,6 +2284,7 @@ public class MergeScriptHelperTests
         reader.GetString(7).Returns(ci => columns[currentIndex].Extra);
         reader.IsDBNull(8).Returns(ci => columns[currentIndex].GenExpr == null);
         reader.GetString(8).Returns(ci => columns[currentIndex].GenExpr ?? "");
+        reader.GetString(9).Returns(ci => columns[currentIndex].Nullable ? "YES" : "NO");
 
         return reader;
     }
@@ -2891,6 +2893,43 @@ public class MergeScriptHelperTests
         {
             Assert.That(rewritten, Does.Contain("WITH RECURSIVE _ss_seq").And.Contain("JSON_EXTRACT(@json_data, CONCAT('$[', _ss_seq.i, '].note'))"));
             Assert.That(rewritten, Does.Not.Contain("JSON_TABLE"));
+        });
+    }
+
+    // Paired with JsonColumnNullDeliveryTests: a JSON null read into a JSON column was stored as the JSON value null on
+    // MySQL 8.0.11-8.0.20 and MariaDB 10.3 on (every row source there yields it), where current MySQL stores SQL NULL.
+    // Every read of a delivered JSON column, the insert and the row compare alike, maps it to SQL NULL.
+    [Test]
+    public void BuildSingleSelectExpressionMySql_AJsonColumn_ReadsAJsonNullAsSqlNull()
+    {
+        var json = new MergeScriptHelper.MySqlColumnInfo { Name = "j", DataType = "json", ColumnType = "json", IsJson = true };
+        var text = new MergeScriptHelper.MySqlColumnInfo { Name = "t", DataType = "longtext", ColumnType = "longtext" };
+        var notNull = new MergeScriptHelper.MySqlColumnInfo { Name = "k", DataType = "json", ColumnType = "json", IsJson = true, IsNullable = false };
+        Assert.Multiple(() =>
+        {
+            Assert.That(MergeScriptHelper.BuildSingleSelectExpressionMySql(json), Is.EqualTo("IF(JSON_TYPE(`j`) = 'NULL', NULL, `j`)"));
+            Assert.That(MergeScriptHelper.BuildSingleSelectExpressionMySql(notNull), Is.EqualTo("`k`"), "a NOT NULL column keeps the document null");
+            Assert.That(MergeScriptHelper.BuildSingleSelectExpressionMySql(text), Is.EqualTo("`t`"), "only a JSON column");
+        });
+    }
+
+    [Test]
+    public void BuildMergeScript_MySql_ComparesAJsonColumn_WithAJsonNullReadAsSqlNull()
+    {
+        var cmd = CreateMySqlMockCommand(new MySqlColumnDef[]
+        {
+            new("id", "int", null, 10L, 0L, null, "int", "", null),
+            new("j", "json", null, null, null, null, "json", "", null),
+            new("k", "json", null, null, null, null, "json", "", null, Nullable: false),
+        });
+
+        var script = MergeScriptHelper.BuildMergeScript(Platform.MySQL, cmd, "testdb", "testtable", "[{\"id\":1,\"j\":null,\"k\":null}]", "`id`",
+            mergeUpdate: true, mergeDelete: true, disableTriggers: false, tokenizeScripts: false, mergeFilter: null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(script, Does.Contain("JSON_EXTRACT(_ss_live.`j`, '$') <=> JSON_EXTRACT(IF(JSON_TYPE(jt.`j`) = 'NULL', NULL, jt.`j`), '$')"));
+            Assert.That(script, Does.Contain("JSON_EXTRACT(_ss_live.`k`, '$') <=> JSON_EXTRACT(jt.`k`, '$')"), "the NOT NULL column, read from IS_NULLABLE");
         });
     }
 
