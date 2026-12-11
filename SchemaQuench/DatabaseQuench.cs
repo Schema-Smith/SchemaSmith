@@ -285,6 +285,7 @@ public partial class DatabaseQuench
         FailureContext.ResolveCapacity(FactoryContainer.Resolve<IConfigurationRoot>()));
     private int _postgreSqlServerVersionNum; // 0 until detected; only meaningful when Platform == PostgreSQL
     private int _mySqlServerVersionNum; // 0 until detected (major*100+minor); only meaningful for MySQL/MariaDb
+    private string _mySqlServerVersion; // the server's own version text, for the patch-level checks; MySQL only
     private int _sqlServerCompatibilityLevel; // 0 until detected; SQL-Server-only; gates JSON data delivery below 130 (B1 slice 2)
     private bool _skipUnchangedObjects = true; // Target:SkipUnchangedObjects (default true)
     private readonly HashSet<string> _tablesChangedThisRun = new(StringComparer.OrdinalIgnoreCase);
@@ -894,6 +895,7 @@ public partial class DatabaseQuench
                         // manual scripts below MySQL 8.0); the policy governs the below-floor gate.
                         case Platform.MySQL:
                             _mySqlServerVersionNum = versionInfo.ServerComparable;
+                            _mySqlServerVersion = versionInfo.RawVersion;
                             break;
                         // A run without kindling that checks the helpers still needs the version and encoding: they decide which
                         // helpers it expects, and which payload the table helpers it calls are given.
@@ -3204,6 +3206,10 @@ SET NOCOUNT ON
         try
         {
             script.CheckForUnresolvedTokens(_databaseName, "", _progressLog.Warn);
+            // Object definitions only create a routine or view; a script that runs (Table Data, Before, After, ...) is checked.
+            if (_mySqlServerVersionNum == 800 && script.ObjectType == ScriptObjectType.None
+                && MergeScriptHelper.UnmarkedJsonTableRefusalMySql(_mySqlServerVersion, Path.GetFileName(script.LogPath), script.Batches) is { } refusal)
+                throw new InvalidOperationException(refusal);
             script.FailedBatchIndex = null;
             for (var i = 1; i <= (runTwice ? 2 : 1) && !lockLost; i++)
                 for (var batchIndex = 0; batchIndex < script.Batches.Count && !lockLost; batchIndex++)
