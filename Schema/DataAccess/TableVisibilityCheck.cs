@@ -70,7 +70,7 @@ public static class TableVisibilityCheck
             // No helpers of this build in the target (1305), or not this account's to run (1370): the grants must answer.
         }
         var grants = MySqlGrants.Read(command);
-        if (MySqlGrants.Holds(grants, target, ["SELECT"])) return [];
+        if (MySqlGrants.Holds(grants, target, ["SELECT"], MySqlGrants.LowerCaseTableNames(command))) return [];
         return tables.Select(t => UnquoteBackticks(t.Name)).Where(n => !MySqlGrants.HoldsOnTable(grants, target, n, "SELECT")).OrderBy(n => n, StringComparer.Ordinal).ToList();
     }
 

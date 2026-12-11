@@ -130,7 +130,7 @@ public sealed class OrphanAbsenceProbe(Func<IDbConnection> openConnection, Platf
         if (held == 0)
         {
             using var command = _connection.CreateCommand();
-            if (MySqlGrants.Holds(MySqlGrants.Read(command), database, rights)) held = 1;
+            if (MySqlGrants.Holds(MySqlGrants.Read(command), database, rights, MySqlGrants.LowerCaseTableNames(command))) held = 1;
         }
         return held > 0
             ? AbsenceProof.Gone

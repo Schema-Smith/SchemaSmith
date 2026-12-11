@@ -27,6 +27,33 @@ public class MySqlGrantsTests
     public void ARightOnTheDatabase_IsReadFromItsLine(string line, string database, bool holds) =>
         Assert.That(MySqlGrants.Holds([line], database, Routine), Is.EqualTo(holds));
 
+    // A server that folds names (lower_case_table_names 1 or 2) states a database grant in lowercase whatever the GRANT said
+    // (measured on MySQL 8.0 and MariaDB 11.4 at 1: a grant on `TestMain_Probe`.* shows as `testmain_probe`.*), and cannot
+    // hold two databases that differ only in case, so there a pattern covers the configured name without case. At 0 a
+    // database name is exact, and a lowercase grant does not cover a mixed-case database.
+    [TestCase(0, "GRANT SELECT ON `testmain_probe`.* TO `u`@`%`", "TestMain_Probe", false)]
+    [TestCase(1, "GRANT SELECT ON `testmain_probe`.* TO `u`@`%`", "TestMain_Probe", true)]
+    [TestCase(2, "GRANT SELECT ON `testmain_probe`.* TO `u`@`%`", "TestMain_Probe", true)]
+    [TestCase(0, "GRANT SELECT ON `TestMain_Probe`.* TO `u`@`%`", "TestMain_Probe", true)]
+    [TestCase(0, "GRANT SELECT ON `TestMain_Probe`.* TO `u`@`%`", "testmain_probe", false)]
+    [TestCase(1, "GRANT SELECT ON `TestMain_Probe`.* TO `u`@`%`", "testmain_probe", true)]
+    [TestCase(2, "GRANT SELECT ON `TestMain_Probe`.* TO `u`@`%`", "testmain_probe", true)]
+    // '\_' stays a literal underscore without case; '%' stays any run.
+    [TestCase(0, "GRANT SELECT ON `my\\_app`.* TO `u`@`%`", "My_App", false)]
+    [TestCase(1, "GRANT SELECT ON `my\\_app`.* TO `u`@`%`", "My_App", true)]
+    [TestCase(2, "GRANT SELECT ON `my\\_app`.* TO `u`@`%`", "My_App", true)]
+    [TestCase(0, "GRANT SELECT ON `my\\_app`.* TO `u`@`%`", "MyXApp", false)]
+    [TestCase(1, "GRANT SELECT ON `my\\_app`.* TO `u`@`%`", "MyXApp", false)]
+    [TestCase(2, "GRANT SELECT ON `my\\_app`.* TO `u`@`%`", "MyXApp", false)]
+    [TestCase(0, "GRANT SELECT ON `app%`.* TO `u`@`%`", "AppDb", false)]
+    [TestCase(1, "GRANT SELECT ON `app%`.* TO `u`@`%`", "AppDb", true)]
+    [TestCase(2, "GRANT SELECT ON `app%`.* TO `u`@`%`", "AppDb", true)]
+    [TestCase(1, "GRANT SELECT ON `app%`.* TO `u`@`%`", "OtherDb", false)]
+    [TestCase(0, "GRANT SELECT ON `%`.* TO `u`@`%`", "AnyDb", true)]
+    [TestCase(1, "GRANT SELECT ON `%`.* TO `u`@`%`", "AnyDb", true)]
+    public void ADatabaseGrant_CoversTheNameWithoutCase_OnlyWhereTheServerFoldsNames(int lowerCaseTableNames, string line, string database, bool holds) =>
+        Assert.That(MySqlGrants.Holds([line], database, ["SELECT"], lowerCaseTableNames), Is.EqualTo(holds));
+
     // What is not a right held on a whole database or the server proves nothing.
     [TestCase("GRANT SELECT ON `appdb`.`t0` TO `roley`@`%`")]
     [TestCase("GRANT SELECT (`id`) ON `appdb`.`t0` TO `roley`@`%`")]

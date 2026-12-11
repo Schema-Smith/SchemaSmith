@@ -38,11 +38,24 @@ public static partial class MySqlGrants
     }
 
     /// <summary>
+    /// The server's lower_case_table_names, which any account may read; 0 when it cannot be read, so names stay exact and a
+    /// grant is never taken to cover a database it might not.
+    /// </summary>
+    public static int LowerCaseTableNames(IDbCommand command)
+    {
+        command.CommandText = "SELECT @@lower_case_table_names";
+        try { return Convert.ToInt32(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture); }
+        catch (DbException) { return 0; }
+    }
+
+    /// <summary>
     /// True when a line grants one of <paramref name="privileges"/> (or ALL PRIVILEGES) on the server, or on a database
     /// pattern that covers <paramref name="database"/>; with <paramref name="database"/> null, only on the server or on the
-    /// pattern `%`, which covers every database.
+    /// pattern `%`, which covers every database. A server whose <paramref name="lowerCaseTableNames"/> is 1 or 2 states a
+    /// grant's database in lowercase and cannot hold two databases that differ only in case, so there the pattern covers
+    /// the name without case; at 0 the name is exact.
     /// </summary>
-    public static bool Holds(IEnumerable<string> lines, string database, IReadOnlyCollection<string> privileges)
+    public static bool Holds(IEnumerable<string> lines, string database, IReadOnlyCollection<string> privileges, int lowerCaseTableNames = 0)
     {
         foreach (var line in lines)
         {
@@ -52,7 +65,7 @@ public static partial class MySqlGrants
             if (target != "*.*")
             {
                 var pattern = target[1..^3].Replace("``", "`", StringComparison.Ordinal);
-                if (database == null ? pattern != "%" : !Covers(pattern, database)) continue;
+                if (database == null ? pattern != "%" : !Covers(pattern, database, ignoreCase: lowerCaseTableNames != 0)) continue;
             }
             var held = match.Groups["privileges"].Value.Split(',').Select(p => p.Trim());
             if (held.Any(p => p.Equals("ALL PRIVILEGES", StringComparison.OrdinalIgnoreCase) || privileges.Contains(p, StringComparer.OrdinalIgnoreCase)))
@@ -84,7 +97,7 @@ public static partial class MySqlGrants
     }
 
     // A database name in a grant is a LIKE pattern: '%' any run, '_' any one character, '\' takes the next literally.
-    internal static bool Covers(string pattern, string database)
+    internal static bool Covers(string pattern, string database, bool ignoreCase = false)
     {
         var regex = new StringBuilder("^");
         for (var i = 0; i < pattern.Length; i++)
@@ -96,6 +109,7 @@ public static partial class MySqlGrants
             else regex.Append(Regex.Escape(c.ToString()));
         }
         regex.Append('$');
-        return Regex.IsMatch(database, regex.ToString(), RegexOptions.CultureInvariant | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+        var options = RegexOptions.CultureInvariant | RegexOptions.Singleline | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);
+        return Regex.IsMatch(database, regex.ToString(), options, TimeSpan.FromSeconds(1));
     }
 }
