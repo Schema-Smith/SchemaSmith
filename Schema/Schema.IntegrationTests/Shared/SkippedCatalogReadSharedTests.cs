@@ -135,8 +135,9 @@ public abstract class SkippedCatalogReadSharedTests
             foreach (var (label, sql) in Snapshots())
                 outcomes.Add(Outcome(label, () => Exec(_connection, sql), () => label switch
                 {
-                    "TABLES" => Count("SELECT COUNT(*) FROM _SchemaSmith_CatTables WHERE TABLE_NAME = 'Held' AND ENGINE IS NOT NULL"),
-                    _ => Count("SELECT COUNT(*) FROM _SchemaSmith_CatColumns WHERE TABLE_NAME = 'Held'"),
+                    // By the snapshot's own key: a server that folds names lists the table as held.
+                    "TABLES" => Count($"SELECT COUNT(*) FROM _SchemaSmith_CatTables WHERE TableKey = `{_database}`.SchemaSmith_IdentifierKey('Held') AND ENGINE IS NOT NULL"),
+                    _ => Count($"SELECT COUNT(*) FROM _SchemaSmith_CatColumns WHERE TableKey = `{_database}`.SchemaSmith_IdentifierKey('Held')"),
                 }));
         });
 
@@ -478,8 +479,9 @@ public abstract class SkippedCatalogReadSharedTests
             // Raised by a kindled check, the names are also in session variables; raised by the server (strict MariaDB), only in the message.
             var named = Convert.ToString(Scalar(_connection, "SELECT CONCAT(@ss_skipped_database, '.', @ss_skipped_table)"));
             Exec(_connection, "SET @ss_skipped_database = NULL, @ss_skipped_table = NULL");
-            var namesHeld = string.IsNullOrEmpty(named) || named == $"{_database}.Held";
-            return namesHeld && e.Message.Contains($"'{_database}'.'Held' was skipped", StringComparison.Ordinal)
+            // A server that folds names (lower_case_table_names 1 or 2) names the database and table in lowercase.
+            var namesHeld = string.IsNullOrEmpty(named) || string.Equals(named, $"{_database}.Held", StringComparison.OrdinalIgnoreCase);
+            return namesHeld && e.Message.Contains($"'{_database}'.'Held' was skipped", StringComparison.OrdinalIgnoreCase)
                 ? $"{label}: raised 1684 naming Held"
                 : $"{label}: raised 1684 naming [{named}] / {e.Message}";
         }

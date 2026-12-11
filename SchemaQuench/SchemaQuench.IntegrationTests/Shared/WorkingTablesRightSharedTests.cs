@@ -64,8 +64,10 @@ public abstract class WorkingTablesRightSharedTests : ObjectScriptDeployFixture
             .Split(',', StringSplitOptions.RemoveEmptyEntries).Append("wtr_t");
         foreach (var t in tables)
         {
-            var rights = new[] { "SELECT", "INSERT", "UPDATE", "DELETE" }.Where(r => (r != "SELECT" || selectByTable) && !(t == table && (r == right || right.StartsWith(r + " ", StringComparison.Ordinal)))).ToList();
-            if (t == table && right.StartsWith("UPDATE ", StringComparison.Ordinal)) rights.Add($"UPDATE {right[7..]}");
+            // A server that folds names lists schemasmith_productownership for SchemaSmith_ProductOwnership.
+            var isTable = string.Equals(t, table, StringComparison.OrdinalIgnoreCase);
+            var rights = new[] { "SELECT", "INSERT", "UPDATE", "DELETE" }.Where(r => (r != "SELECT" || selectByTable) && !(isTable && (r == right || right.StartsWith(r + " ", StringComparison.Ordinal)))).ToList();
+            if (isTable && right.StartsWith("UPDATE ", StringComparison.Ordinal)) rights.Add($"UPDATE {right[7..]}");
             Exec($"GRANT {string.Join(", ", rights)} ON `{MainDb}`.`{t}` TO '{_login}'@'%'");
         }
         WriteFile("Tables", "wtr_new.json", """{ "Name": "`wtr_new`", "Columns": [ {"Name":"`id`","DataType":"INT","Nullable":false} ] }""");

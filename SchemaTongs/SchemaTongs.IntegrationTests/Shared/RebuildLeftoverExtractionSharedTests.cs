@@ -43,6 +43,11 @@ public abstract class RebuildLeftoverExtractionSharedTests
         cmd.ExecuteNonQuery();
     }
 
+    // A server that folds names (lower_case_table_names 1 or 2) lists a table created as p_SchemaSmithOld as p_schemasmithold,
+    // and the extraction names it as listed.
+    private bool _foldsNames;
+    private string Listed(string name) => _foldsNames ? name.ToLowerInvariant() : name;
+
     private string Table(string name) => $"CREATE TABLE `{_db}`.`{name}` (id INT NOT NULL, v VARCHAR(20) NULL, PRIMARY KEY (id))";
 
     [SetUp]
@@ -54,6 +59,11 @@ public abstract class RebuildLeftoverExtractionSharedTests
         _productPath = Path.Join(Path.GetTempPath(), $"TongsLeftover_{Guid.NewGuid():N}");
         MySqlConnector.MySqlConnection.ClearAllPools();
         Run($"CREATE DATABASE `{_db}`; {Table("p")}");
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(Connection("mysql"));
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT @@lower_case_table_names";
+        _foldsNames = Convert.ToInt32(cmd.ExecuteScalar()) != 0;
     }
 
     [TearDown]
@@ -122,7 +132,7 @@ public abstract class RebuildLeftoverExtractionSharedTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(warnings, Has.Some.Contains("Not extracted: p_SchemaSmithRebuild").And.Contain("stopped rebuild of p").And.Contain("next rebuild of p drops it"),
+            Assert.That(warnings, Has.Some.Contains($"Not extracted: {Listed("p_SchemaSmithRebuild")}").And.Contain("stopped rebuild of p").And.Contain("next rebuild of p drops it"),
                 "warnings: " + string.Join(" | ", warnings));
             Assert.That(File.ReadAllText(TableFile("p_SchemaSmithRebuild")), Is.EqualTo(kept), "the leftover's file is left as it was");
             Assert.That(File.Exists(TableFile("p")), Is.True, "the table itself is extracted");
@@ -140,9 +150,9 @@ public abstract class RebuildLeftoverExtractionSharedTests
         var child = PlatformDeserializer.DeserializeTable(File.ReadAllText(TableFile("c")), Platform);
         Assert.Multiple(() =>
         {
-            Assert.That(warnings, Has.Some.Contains("Not extracted: p_SchemaSmithOld").And.Contain("p as it was before a rebuild"),
+            Assert.That(warnings, Has.Some.Contains($"Not extracted: {Listed("p_SchemaSmithOld")}").And.Contain("p as it was before a rebuild"),
                 "warnings: " + string.Join(" | ", warnings));
-            Assert.That(warnings, Has.Some.Contains("Foreign key c.fk_c_p references p_SchemaSmithOld").And.Contain("extracted as referencing p"),
+            Assert.That(warnings, Has.Some.Contains($"Foreign key c.fk_c_p references {Listed("p_SchemaSmithOld")}").And.Contain("extracted as referencing p"),
                 "warnings: " + string.Join(" | ", warnings));
             Assert.That(TableFiles(), Is.EqualTo(new[] { "c", "p" }), "the parked copy is not written");
             Assert.That(child.ForeignKeys.Single().RelatedTable.Trim('`'), Is.EqualTo("p"), "the key is cast at the table");
@@ -163,7 +173,7 @@ public abstract class RebuildLeftoverExtractionSharedTests
         var key = (Schema.Domain.MySQL.MySqlForeignKey)PlatformDeserializer.DeserializeTable(File.ReadAllText(TableFile("c")), Platform).ForeignKeys.Single();
         Assert.Multiple(() =>
         {
-            Assert.That(key.RelatedTable.Trim('`'), Is.EqualTo("p_SchemaSmithOld"));
+            Assert.That(key.RelatedTable.Trim('`'), Is.EqualTo(Listed("p_SchemaSmithOld")));
             Assert.That(key.RelatedTableSchema.Trim('`'), Is.EqualTo($"{_db}_o"));
             Assert.That(warnings, Has.None.Contains("Foreign key c.fk_c_o"), "warnings: " + string.Join(" | ", warnings));
         });
@@ -184,10 +194,10 @@ public abstract class RebuildLeftoverExtractionSharedTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(warnings, Has.Some.Contains("Not extracted: trigger trg_p is on p_SchemaSmithOld").And.Contain("p has no such trigger now"),
+            Assert.That(warnings, Has.Some.Contains($"Not extracted: trigger trg_p is on {Listed("p_SchemaSmithOld")}").And.Contain("p has no such trigger now"),
                 "warnings: " + string.Join(" | ", warnings));
             Assert.That(File.ReadAllText(file), Is.EqualTo(kept), "the trigger's file is left as it was");
-            Assert.That(Directory.GetFiles(Path.GetDirectoryName(file)!).Select(File.ReadAllText), Has.None.Contains("p_SchemaSmithOld"));
+            Assert.That(Directory.GetFiles(Path.GetDirectoryName(file)!).Select(File.ReadAllText), Has.None.Contains("p_SchemaSmithOld").IgnoreCase);
         });
     }
 
@@ -200,9 +210,9 @@ public abstract class RebuildLeftoverExtractionSharedTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(warnings, Has.Some.Contains("orders_SchemaSmithOld is named as a stopped rebuild's working table").And.Contain("Extracted as a table of its own"),
+            Assert.That(warnings, Has.Some.Contains($"{Listed("orders_SchemaSmithOld")} is named as a stopped rebuild's working table").And.Contain("Extracted as a table of its own"),
                 "warnings: " + string.Join(" | ", warnings));
-            Assert.That(TableFiles(), Is.EqualTo(new[] { "orders_SchemaSmithOld", "p" }));
+            Assert.That(TableFiles(), Is.EqualTo(new[] { Listed("orders_SchemaSmithOld"), "p" }));
         });
     }
 }

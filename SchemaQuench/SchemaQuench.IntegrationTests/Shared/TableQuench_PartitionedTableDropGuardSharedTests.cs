@@ -130,7 +130,7 @@ public abstract class TableQuench_PartitionedTableDropGuardSharedTests : BaseTab
             Assert.Multiple(() =>
             {
                 Assert.That(underHold, Is.Not.Null, "the step neither raised the skip nor refused the drop of the held partitioned table");
-                Assert.That(underHold?.Number == 1684 && underHold.Message.Contains($"'{table}' was skipped")
+                Assert.That(underHold?.Number == 1684 && underHold.Message.Contains($"'{table}' was skipped", StringComparison.OrdinalIgnoreCase)
                             || underHold?.Message.Contains("PreventDrop") == true,
                     $"the step must raise the skip of {table} or refuse the drop; it said: {underHold?.Message}");
                 Assert.That(ObjectExists(cmd, table) && IsPartitioned(cmd, table), Is.True, "the partitioned table must survive the hold");
