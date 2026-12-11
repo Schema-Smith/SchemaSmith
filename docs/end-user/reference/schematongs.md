@@ -285,7 +285,8 @@ The platform-specific `ShouldCast` flags are simply ignored when they don't appl
 
 A table another session is changing (its DDL), or has locked, cannot be read until that session lets go. SchemaTongs waits
 up to `Source:LockTimeoutSeconds` for each read of it, then stops with exit code `2`, writes nothing it could not read in full, and
-says which table it could, and why:
+says which table it could, and why. On MySQL 5.7 and MariaDB more than one read can wait on it, so more than one wait of
+`Source:LockTimeoutSeconds` can pass before it stops:
 
 ```
 <database>.<table> is held by another session (its DDL, or a lock it took), so it could not be read in full while <what it was reading> (SchemaTongs waits up to 30 seconds for it, Source:LockTimeoutSeconds). Extraction stopped, and nothing it could not read in full was written. Run again once that DDL has finished, or wait longer with that setting.
