@@ -29,7 +29,8 @@ public abstract class JsonColumnNullDeliverySharedTests : ObjectScriptDeployFixt
     /// <summary>Writes a second delivery of the same payload may make: none, unless the server cannot compare a JSON string
     /// with itself (measured on MariaDB 10.5, 10.6 and 11.4: JSON_EXTRACT('"a"', '$') = JSON_EXTRACT('"a"', '$') is false).
     /// Then the row holding a JSON string is selected for update with the same value, and its AFTER UPDATE trigger fires
-    /// where MariaDB fires one for an unchanged row (MDEV-33083, from 10.11.17 and 11.4.11): at most one write.</summary>
+    /// where MariaDB fires one for an unchanged row (MDEV-33083, from 10.11.17 and 11.4.11): at most one write. This
+    /// allowance is for that server defect alone: delete it with the change filter's fix for a top-level JSON string.</summary>
     private long RedeliveryWrites() =>
         Count("""SELECT IF(JSON_EXTRACT('"a"', '$') = JSON_EXTRACT('"a"', '$'), 0, 1)""");
 
