@@ -31,6 +31,7 @@ public abstract class HeldTableExtractionSharedTests
     protected abstract string ConfigPrefix { get; }
     protected abstract string FixtureConnectionString { get; }
 
+    private const int LockTimeoutSeconds = 10;
     private string _sourceDb = "";
 
     [SetUp]
@@ -56,18 +57,22 @@ public abstract class HeldTableExtractionSharedTests
     {
         var written = new Dictionary<string, string>();
         RunFailedException stopped = null;
+        var waits = new List<HeldWait>();
         var clock = Stopwatch.StartNew();
         using (var locker = Open(_sourceDb))
         {
             Run(locker, "LOCK TABLES busy_t_zp WRITE");
             var renamer = Open(_sourceDb);
+            var renamerId = SessionId(renamer);
             var rename = Task.Run(() => Run(renamer, "RENAME TABLE busy_t TO busy_t_old, busy_t_zp TO busy_t"));
             try
             {
                 WaitUntilTheRenameWaits(locker);
+                using var watcher = new WaitWatcher(Open(_sourceDb), _sourceDb, renamerId, SessionId(locker));
                 clock.Restart();
                 stopped = Extract(written);
                 clock.Stop();
+                waits = watcher.Stop();
             }
             finally
             {
@@ -78,11 +83,23 @@ public abstract class HeldTableExtractionSharedTests
         }
 
         var tableFiles = written.Where(w => w.Key.Contains("/Tables/")).ToList();
+        // Each read of the held table waits up to the setting. MySQL 8.0 and later stop at the first; MySQL 5.7 and MariaDB can
+        // go on past a timed-out read whose warning does not name the table, and stop at the next one (measured: one wait, 6 of
+        // 6 on Linux 5.7; a stop at 25 s, once), so they may wait twice. The 9 s on top is what the bound gave a single wait.
+        var version = ServerVersion();
+        var mostWaits = Platform == Platform.MariaDb || version.StartsWith("5.", StringComparison.Ordinal) ? 2 : 1;
+        var bound = TimeSpan.FromSeconds(Math.Max(1, waits.Count) * LockTimeoutSeconds + 9);
+        var described = waits.Count == 0 ? "(none)" : string.Join("; ", waits.Select(w => $"{w.Length.TotalSeconds:F1} s by session {w.Session} on {w.Statement}"));
+        TestContext.Out.WriteLine($"{Platform} {version}: {waits.Count} read(s) waited on the held table, stopped after {clock.Elapsed.TotalSeconds:F1} s: {described}");
         Assert.Multiple(() =>
         {
             Assert.That(stopped, Is.Not.Null, "the extraction ran on past a table it could not read; written: " + string.Join(", ", written.Keys));
             Assert.That(stopped?.Message ?? "(no refusal)", Does.Contain("is held by another session (its DDL, or a lock it took)").And.Contain("Source:LockTimeoutSeconds"), "the refusal says why and names the setting");
-            Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(19)), "the extraction waited well past Source:LockTimeoutSeconds (10)");
+            Assert.That(waits, Is.Not.Empty, "the extraction was refused, but no read was seen waiting on the held table, so its waits went unmeasured");
+            Assert.That(waits.Count, Is.LessThanOrEqualTo(mostWaits), $"more reads waited on the held table than {Platform} {version} needs: {described}");
+            Assert.That(waits.Where(w => w.Length > TimeSpan.FromSeconds(LockTimeoutSeconds + 2)), Is.Empty,
+                $"a read waited past Source:LockTimeoutSeconds ({LockTimeoutSeconds}) on the held table: {described}");
+            Assert.That(clock.Elapsed, Is.LessThan(bound), $"the extraction took past {waits.Count} wait(s) of Source:LockTimeoutSeconds ({LockTimeoutSeconds}) and 9 s more: {described}");
             Assert.That(tableFiles.Where(f => f.Key.EndsWith("/busy_t.json", StringComparison.OrdinalIgnoreCase)), Is.Empty, "the held table was written");
             Assert.That(tableFiles.Where(f => !f.Value.Contains("\"DataType\"")).Select(f => f.Key), Is.Empty, "a table was written with no columns");
         });
@@ -144,7 +161,7 @@ public abstract class HeldTableExtractionSharedTests
             config["Source:User"] = config[$"{ConfigPrefix}:User"];
             config["Source:Password"] = config[$"{ConfigPrefix}:Password"];
             config["Source:Database"] = _sourceDb;
-            config["Source:LockTimeoutSeconds"] = "10";
+            config["Source:LockTimeoutSeconds"] = LockTimeoutSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
             foreach (var prop in ConnectionString.ReadProperties(config, $"{ConfigPrefix}:ConnectionProperties"))
                 config[$"Source:ConnectionProperties:{prop.Key}"] = prop.Value;
             foreach (var kind in new[] { "Functions", "Views", "Procedures", "TableTriggers", "Events" })
@@ -193,6 +210,90 @@ public abstract class HeldTableExtractionSharedTests
         var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(FixtureConnectionString + $"Database={database};");
         conn.Open();
         return conn;
+    }
+
+    private static long SessionId(IDbConnection connection)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT CONNECTION_ID()";
+        return Convert.ToInt64(cmd.ExecuteScalar());
+    }
+
+    // One read that waited on the held table: its session, its statement, and how long it waited.
+    private sealed record HeldWait(long Session, string Statement, TimeSpan Length);
+
+    // Watches the server's process list every 100 ms, on a connection of its own, for sessions in the source database waiting
+    // on a metadata lock, leaving out the RENAME's session and the lock holder's. A wait counts once per statement instance:
+    // the same session and statement, its server TIME never going back, is one wait even if a poll misses it. Only a TIME
+    // that starts over, the statement run again, is a new wait.
+    private sealed class WaitWatcher : IDisposable
+    {
+        private readonly IDbConnection _connection;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task<List<HeldWait>> _watching;
+
+        public WaitWatcher(IDbConnection connection, string database, long renamerId, long lockerId)
+        {
+            _connection = connection;
+            var sql = "SELECT ID, INFO, TIME FROM information_schema.PROCESSLIST WHERE STATE = 'Waiting for table metadata lock' "
+                      + $"AND LOWER(DB) = LOWER('{database}') AND ID NOT IN ({renamerId}, {lockerId}) AND ID <> CONNECTION_ID()";
+            _watching = Task.Run(() => Watch(sql), CancellationToken.None);
+        }
+
+        private List<HeldWait> Watch(string sql)
+        {
+            var done = new List<HeldWait>();
+            var open = new Dictionary<(long, string), (TimeSpan First, TimeSpan Last, long Time)>();
+            var clock = Stopwatch.StartNew();
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = sql;
+            while (true)
+            {
+                var stopping = _stop.IsCancellationRequested;
+                var now = clock.Elapsed;
+                var seen = new Dictionary<(long, string), long>();
+                using (var reader = cmd.ExecuteReader())
+                    while (reader.Read())
+                        seen[(Convert.ToInt64(reader.GetValue(0)), Convert.ToString(reader.GetValue(1)) ?? "")] = Convert.ToInt64(reader.GetValue(2));
+                foreach (var (key, time) in seen)
+                {
+                    if (open.TryGetValue(key, out var was) && time < was.Time)
+                    {
+                        Close(done, key, was);
+                        open.Remove(key);
+                    }
+                    open[key] = open.TryGetValue(key, out var still) ? (still.First, now, time) : (now, now, time);
+                }
+                if (stopping)
+                {
+                    foreach (var (key, span) in open) Close(done, key, span);
+                    return done;
+                }
+                Thread.Sleep(100);
+            }
+        }
+
+        // The length is the longer of what the polls saw and the server's own TIME for the statement.
+        private static void Close(List<HeldWait> done, (long Session, string Statement) key, (TimeSpan First, TimeSpan Last, long Time) span)
+        {
+            var polled = span.Last - span.First;
+            var server = TimeSpan.FromSeconds(span.Time);
+            done.Add(new HeldWait(key.Session, key.Statement.Replace('\r', ' ').Replace('\n', ' '), polled > server ? polled : server));
+        }
+
+        public List<HeldWait> Stop()
+        {
+            _stop.Cancel();
+            return _watching.GetAwaiter().GetResult();
+        }
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            try { _watching.Wait(TimeSpan.FromSeconds(10), CancellationToken.None); } catch (AggregateException) { }
+            _stop.Dispose();
+            _connection.Dispose();
+        }
     }
 
     private static void Run(IDbConnection conn, string sql)
