@@ -1954,7 +1954,7 @@ ORDER BY rulename;";
         var rowSourceVersionNum = RowSourceVersionNumMySql(cmd, mySqlServerVersionNum);
         var misreadsScalars = JsonTableMisreadsScalarsMySql(cmd, rowSourceVersionNum);
         var jsonSource = BuildJsonRowSourceMySql(columns, rowSourceVersionNum, misreadsScalars);
-        if (!misreadsScalars && !IsMariaDbVersionNum(rowSourceVersionNum) && MySqlFamilyHasJsonTable(rowSourceVersionNum))
+        if (!IsMariaDbVersionNum(rowSourceVersionNum) && MySqlFamilyHasJsonTable(rowSourceVersionNum))
             jsonSource = MarkTypedRowSourceMySql(tableName, jsonSource);
         tableData = DecodeSurrogateEscapesMySql(QuoteDecimalNumbersMySql(StringifyStructuredTextValuesMySql(tableData, columns),
             mySqlServerVersionNum, columns), mySqlServerVersionNum);
@@ -2733,10 +2733,10 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         serverVersion != null && !serverVersion.Contains("MariaDB", StringComparison.OrdinalIgnoreCase)
         && VersionHelper.ParsePatchComparable(serverVersion, Platform.MySQL) is < 80021;
 
-    // A script built where JSON_TABLE reads scalars correctly can be delivered to MySQL 8.0.11-8.0.20, which misreads them
-    // (DataTongs writes scripts on one server for another). Its typed row source is marked with the table it reads into,
-    // so delivery there can rebuild the clause in the read-as-JSON form from that table's columns. The table name is
-    // base64 so no name can end the comment.
+    // DataTongs writes scripts on one server for another. Every JSON_TABLE row source it writes for MySQL, typed or read as
+    // JSON, is marked with the table it reads into, so delivery can rebuild the clause from that table's columns for the
+    // target: read as JSON on 8.0.11-8.0.20, which misread typed scalars, and the CTE shred where JSON_TABLE cannot be used
+    // (8.0.11, 8.0.12, 8.0.16). The table name is base64 so no name can end the comment.
     internal const string TypedRowSourceOpenMySql = "/*ss-typed-row-source:";
     internal const string TypedRowSourceCloseMySql = "/*ss-typed-row-source-end*/";
 
