@@ -343,6 +343,119 @@ public abstract class ObjectChangeAuditIntegrationTestsSharedTests : BaseTableQu
         ]
         """;
 
+    // A preview of a rebuild lists the foreign keys it takes out and puts back as the real run then does them, whatever case
+    // the server keeps a table's name in and whatever case the package spells a key's name in. A rebuild of FkCaseParent takes
+    // out the key FkCaseChild has into it and names the drop by the catalog's spellings -- the child's table in lowercase on a
+    // server that folds names (lower_case_table_names 1 or 2), the key as the server holds it -- while the foreign-key step
+    // names the key as the package spells it.
+    private static string FkCaseJson(int labelWidth, bool rebuild, string deleteAction, string keyName) => $$"""
+        [
+        { "Name": "`FkCaseParent`", {{(rebuild ? "\"RebuildPolicy\": {\"Mode\": \"ALWAYS\"}," : "")}}
+          "Columns": [ { "Name": "`Id`", "DataType": "INT", "Nullable": false },
+                       { "Name": "`Label`", "DataType": "VARCHAR({{labelWidth}})", "Nullable": true } ],
+          "Indexes": [ { "Name": "`PK_FkCaseParent`", "PrimaryKey": true, "IndexColumns": "`Id`" } ] },
+        { "Name": "`FkCaseChild`",
+          "Columns": [ { "Name": "`Id`", "DataType": "INT", "Nullable": false },
+                       { "Name": "`ParentId`", "DataType": "INT", "Nullable": true } ],
+          "Indexes": [ { "Name": "`PK_FkCaseChild`", "PrimaryKey": true, "IndexColumns": "`Id`" } ],
+          "ForeignKeys": [ { "Name": "`{{keyName}}`", "Columns": "`ParentId`", "RelatedTable": "`FkCaseParent`", "RelatedColumns": "`Id`",
+                             "DeleteAction": "{{deleteAction}}" } ] }
+        ]
+        """;
+
+    private const string DeployedKey = "FK_FkCaseChild_Parent";
+
+    // Deploys the two tables, optionally adds a table the package does not declare, then rebuilds FkCaseParent with the
+    // given key declaration, as a preview or for real, and returns the foreign-key rows that second run recorded.
+    private List<AuditRow> RebuildWithAKeyInto(bool whatIf, string deleteAction, string keyName, string? undeclaredChild)
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        void DropAll()
+        {
+            if (undeclaredChild != null) DropIfExists(cmd, undeclaredChild);
+            DropIfExists(cmd, "FkCaseChild");
+            DropIfExists(cmd, "FkCaseParent");
+        }
+        DropAll();
+        try
+        {
+            RunTableQuenchProc(cmd, FkCaseJson(10, rebuild: false, "NO ACTION", DeployedKey), productName: Product);
+            if (undeclaredChild != null)
+            {
+                cmd.CommandText = $"CREATE TABLE `{undeclaredChild}` (Id INT PRIMARY KEY, ParentId INT, "
+                                  + "CONSTRAINT `FK_Undeclared_Parent` FOREIGN KEY (ParentId) REFERENCES `FkCaseParent` (Id))";
+                cmd.ExecuteNonQuery();
+            }
+            ClearAudit(cmd);
+            RunTableQuenchProc(cmd, FkCaseJson(50, rebuild: true, deleteAction, keyName), productName: Product, whatIf: whatIf);
+            var rows = ReadAudit(cmd).Where(r => r.Type == "foreignKey").ToList();
+            TestContext.Out.WriteLine($"{(whatIf ? "preview" : "real run")} foreign-key rows: " + string.Join(" | ", rows.Select(r => $"{r.Name} {r.Action}")));
+            return rows;
+        }
+        finally
+        {
+            DropAll();
+        }
+    }
+
+    // The preview's list, read as the real run's actions, against the real run's list: each key and table by the spelling
+    // the server compares it by, so a preview that names a table in the catalog's case and the run that names it in the
+    // package's still agree, but a drop counted twice or a re-creation left out does not.
+    private void ThePreviewListsWhatTheRunDoes(string deleteAction, string keyName, string? undeclaredChild = null)
+    {
+        var preview = RebuildWithAKeyInto(whatIf: true, deleteAction, keyName, undeclaredChild);
+        var run = RebuildWithAKeyInto(whatIf: false, deleteAction, keyName, undeclaredChild);
+        static string Key(string name) => name.ToLowerInvariant();
+        var previewed = preview.Select(r => $"{Key(r.Name)} {(r.Action == "wouldDrop" ? "dropped" : r.Action == "wouldCreate" ? "created" : r.Action)}").OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+        var done = run.Select(r => $"{Key(r.Name)} {r.Action}").OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(previewed, Is.EqualTo(done), "the preview's foreign-key rows are not the ones the real run records");
+            Assert.That(done.Count(x => x.EndsWith(" dropped", System.StringComparison.Ordinal)), Is.GreaterThanOrEqualTo(1),
+                "the real run took out no key, so the test proved nothing");
+        });
+    }
+
+    [Test]
+    public void APreview_OfARebuildThatTakesOutAKeyInto_ListsTheKeysRecreation() =>
+        ThePreviewListsWhatTheRunDoes("NO ACTION", DeployedKey);
+
+    [Test]
+    public void APreview_OfARebuildThatTakesOutAKeyInto_AndChangesTheKey_NamesTheDropOnce() =>
+        ThePreviewListsWhatTheRunDoes("CASCADE", DeployedKey);
+
+    [Test]
+    public void APreview_OfARebuildThatTakesOutAKeyInto_DeclaredInAnotherCase_NamesTheDropOnce() =>
+        ThePreviewListsWhatTheRunDoes("NO ACTION", DeployedKey.ToLowerInvariant());
+
+    [Test]
+    public void APreview_OfARebuild_WithTwoChildTablesDifferingOnlyInCase_ListsEachTablesKeyUnderItsOwnTable()
+    {
+        // Only a server that keeps names as given (lower_case_table_names 0) can hold FkCaseChild and fkcasechild at once.
+        using (var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT @@lower_case_table_names";
+            Assume.That(System.Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture), Is.Zero,
+                "the server folds table names, so two tables differing only in case cannot both exist");
+        }
+        var preview = RebuildWithAKeyInto(whatIf: true, "NO ACTION", DeployedKey, "fkcasechild");
+        var run = RebuildWithAKeyInto(whatIf: false, "NO ACTION", DeployedKey, "fkcasechild");
+        static string Row(string name, string action) => $"{name} {action}";
+        var previewed = preview.Select(r => Row(r.Name, r.Action == "wouldDrop" ? "dropped" : r.Action == "wouldCreate" ? "created" : r.Action)).OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+        var done = run.Select(r => Row(r.Name, r.Action)).OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(previewed, Is.EqualTo(done), "the preview's foreign-key rows, spelled exactly, are not the ones the real run records");
+            Assert.That(done, Does.Contain("fkcasechild.FK_Undeclared_Parent dropped"), "the undeclared table's key was not taken out, so the test proved nothing");
+            Assert.That(done, Does.Contain("FkCaseChild.FK_FkCaseChild_Parent dropped"), "the declared table's key was not taken out, so the test proved nothing");
+        });
+    }
+
     private static void DropIfExists(IDbCommand cmd, string table)
     {
         cmd.CommandText = $"DROP TABLE IF EXISTS `{table}`";

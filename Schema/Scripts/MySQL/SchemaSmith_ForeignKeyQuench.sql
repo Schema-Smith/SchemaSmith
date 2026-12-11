@@ -180,12 +180,15 @@ BEGIN
     );
 
     -- Drop modified FKs. A key ModifiedTableQuench already previewed as dropped is not counted twice.
+    -- A table step names the key by the catalog's spellings, its table in lowercase on a server that folds names, and the
+    -- package may spell the key in another case. A foreign key's name is held once per database whatever its case, so the
+    -- names compare in lowercase on every server; inline, as an audit name can be longer than SchemaSmith_IdentifierKey takes.
     INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
     SELECT CONNECTION_ID(), 'foreignKey', m.AuditName, IF(p_WhatIf = 1, 'wouldDrop', 'dropped')
     FROM _SchemaSmith_ModifiedFKs m
     WHERE NOT EXISTS (SELECT 1 FROM SchemaSmith_ChangeAudit a
                        WHERE a.SessionId = CONNECTION_ID() AND a.ObjectType = 'foreignKey' AND a.ActionType = 'wouldDrop'
-                         AND CONVERT(a.ObjectName USING utf8mb4) COLLATE utf8mb4_bin = m.AuditName);
+                         AND CONVERT(LOWER(a.ObjectName) USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(LOWER(m.AuditName) USING utf8mb4) COLLATE utf8mb4_bin);
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Drop and recreate modified foreign keys');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -271,13 +274,14 @@ BEGIN
        AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY';
 
     -- Under WhatIf a key previewed as dropped was not really dropped, but the real run re-creates it, so it counts as missing.
+    -- The preview names the key by the catalog's spellings; compared in lowercase, as above.
     IF p_WhatIf = 1 THEN
         DELETE fe FROM _SchemaSmith_FkExist fe
           JOIN _SchemaSmith_ForeignKeys f ON f.TableKey = fe.TableKey AND f.KeyNameKey = fe.ConstraintKey
           JOIN SchemaSmith_ChangeAudit a
             ON a.SessionId = CONNECTION_ID() AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'foreignKey'
-           AND CONVERT(a.ObjectName USING utf8mb4) COLLATE utf8mb4_bin
-               = CONVERT(CONCAT(SchemaSmith_StripBacktickWrapping(f.TableName), '.', SchemaSmith_StripBacktickWrapping(f.KeyName)) USING utf8mb4) COLLATE utf8mb4_bin;
+           AND CONVERT(LOWER(a.ObjectName) USING utf8mb4) COLLATE utf8mb4_bin
+               = CONVERT(LOWER(CONCAT(SchemaSmith_StripBacktickWrapping(f.TableName), '.', SchemaSmith_StripBacktickWrapping(f.KeyName))) USING utf8mb4) COLLATE utf8mb4_bin;
     END IF;
 
     IF p_WhatIf = 1 THEN
