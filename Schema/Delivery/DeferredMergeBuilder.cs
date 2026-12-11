@@ -359,7 +359,9 @@ internal static class DeferredMergeBuilder
         // is safe here.
         cmd.Parameters.Clear();
         cmd.CommandText = "SELECT SchemaSmith_ServerVersionNum()";
-        var versionNum = MergeScriptHelper.RowSourceVersionNumMySql(cmd, Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture));
+        var serverVersionNum = Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+        // The row source and its chunking go by the shred the target can use; the payload's decimals and escapes by the engine.
+        var versionNum = MergeScriptHelper.RowSourceVersionNumMySql(cmd, serverVersionNum);
 
         var columns = MergeScriptHelper.GetColumnInfoMySql(cmd, db, table, excludeAutoIncrement: false);
         if (columns.Count == 0)
@@ -370,7 +372,7 @@ internal static class DeferredMergeBuilder
             deferredSet.Contains(c.Name) ? "NULL" : MergeScriptHelper.BuildSingleSelectExpressionMySql(c)));
         var jsonSource = MergeScriptHelper.BuildJsonRowSourceMySql(columns, versionNum, MergeScriptHelper.JsonTableMisreadsScalarsMySql(cmd, versionNum));
         tableData = MergeScriptHelper.DecodeSurrogateEscapesMySql(MergeScriptHelper.QuoteDecimalNumbersMySql(
-            MergeScriptHelper.StringifyStructuredTextValuesMySql(tableData, columns), versionNum, columns), versionNum);
+            MergeScriptHelper.StringifyStructuredTextValuesMySql(tableData, columns), serverVersionNum, columns), serverVersionNum);
 
         var updateCols = columns.Where(c => !c.IsAutoIncrement).Select(c =>
             deferredSet.Contains(c.Name) ? $"{MergeScriptHelper.MyQuote(c.Name)} = NULL" : $"{MergeScriptHelper.MyQuote(c.Name)} = VALUES({MergeScriptHelper.MyQuote(c.Name)})");

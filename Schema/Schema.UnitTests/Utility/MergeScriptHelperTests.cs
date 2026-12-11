@@ -2823,6 +2823,59 @@ public class MergeScriptHelperTests
         });
     }
 
+    // MySQL 8.0.11 and 8.0.12 refuse JSON_TABLE to an account without SELECT on every database ("SELECT command denied ...
+    // for table 'json_table'"), and 8.0.16 crashes evaluating it inside the merge's NOT EXISTS (signal 11): each measured on
+    // its image, with 8.0.13-8.0.15 and 8.0.17-8.0.22 clear. Delivery there shreds with the recursive CTE instead.
+    [TestCase("8.0.11", true)]
+    [TestCase("8.0.12-log", true)]
+    [TestCase("8.0.13", false)]
+    [TestCase("8.0.15", false)]
+    [TestCase("8.0.16", true)]
+    [TestCase("8.0.17", false)]
+    [TestCase("8.0.46", false)]
+    [TestCase("8.4.3", false)]
+    [TestCase("5.7.16", false)]
+    [TestCase("10.5.29-MariaDB", false)]
+    [TestCase(null, false)]
+    public void MySqlJsonTableUnusable_ByServerVersion(string serverVersion, bool expected)
+        => Assert.That(MergeScriptHelper.MySqlJsonTableUnusable(serverVersion), Is.EqualTo(expected));
+
+    [TestCase("8.0.11", 1005)]
+    [TestCase("8.0.12", 1005)]
+    [TestCase("8.0.13", 800)]
+    [TestCase("8.0.15", 800)]
+    [TestCase("8.0.16", 1005)]
+    [TestCase("8.0.17", 800)]
+    public void RowSourceVersionNumMySql_OnMySql80_ShredsWithTheCte_WhereJsonTableCannotBeUsed(string serverVersion, int expected)
+    {
+        var cmd = Substitute.For<IDbCommand>();
+        cmd.Parameters.Returns(Substitute.For<IDataParameterCollection>());
+        cmd.ExecuteScalar().Returns(serverVersion);
+        Assert.That(MergeScriptHelper.RowSourceVersionNumMySql(cmd, 800), Is.EqualTo(expected));
+    }
+
+    // An ahead-of-time script's marked typed clause, delivered where JSON_TABLE cannot be used, is rebuilt as the CTE shred.
+    [Test]
+    public void RewriteTypedRowSourcesMySql_WhereJsonTableCannotBeUsed_RebuildsAMarkedClause_AsTheCteShred()
+    {
+        var cols = new List<MergeScriptHelper.MySqlColumnInfo>
+        {
+            new() { Name = "id", DataType = "int", ColumnType = "int" },
+            new() { Name = "note", DataType = "varchar", ColumnType = "varchar(20)", CharMaxLength = 20 },
+        };
+        var script = "INSERT INTO `t` (`id`) SELECT jt.`id` FROM " + MergeScriptHelper.TypedRowSourceOpenMySql +
+                     Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("t")) + "*/" + MergeScriptHelper.BuildJsonRowSourceMySql(cols, 800) +
+                     MergeScriptHelper.TypedRowSourceCloseMySql + ";";
+
+        var rewritten = MergeScriptHelper.RewriteTypedRowSourcesMySql(script, _ => cols, jsonTableUnusable: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rewritten, Does.Contain("WITH RECURSIVE _ss_seq").And.Contain("JSON_EXTRACT(@json_data, CONCAT('$[', _ss_seq.i, '].note'))"));
+            Assert.That(rewritten, Does.Not.Contain("JSON_TABLE"));
+        });
+    }
+
     // Paired with the integration tests that deliver booleans and YEAR 0: MariaDB 10.2-10.5 shreds raw JSON and reads it
     // as a typed JSON_TABLE column would, keeping SchemaSmith_JsonScalarStr for text so 4-byte characters survive.
     [Test]

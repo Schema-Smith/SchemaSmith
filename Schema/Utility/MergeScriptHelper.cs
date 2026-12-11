@@ -1951,10 +1951,10 @@ ORDER BY rulename;";
         var columns = GetColumnInfoMySql(cmd, databaseName, tableName, excludeAutoIncrement: false, jsonKeys);
         var insertColumns = string.Join(", ", columns.Select(c => MyQuote(c.Name)));
         var selectExpressions = BuildSelectExpressionsMySql(columns);
-        mySqlServerVersionNum = RowSourceVersionNumMySql(cmd, mySqlServerVersionNum);
-        var misreadsScalars = JsonTableMisreadsScalarsMySql(cmd, mySqlServerVersionNum);
-        var jsonSource = BuildJsonRowSourceMySql(columns, mySqlServerVersionNum, misreadsScalars);
-        if (!misreadsScalars && !IsMariaDbVersionNum(mySqlServerVersionNum) && MySqlFamilyHasJsonTable(mySqlServerVersionNum))
+        var rowSourceVersionNum = RowSourceVersionNumMySql(cmd, mySqlServerVersionNum);
+        var misreadsScalars = JsonTableMisreadsScalarsMySql(cmd, rowSourceVersionNum);
+        var jsonSource = BuildJsonRowSourceMySql(columns, rowSourceVersionNum, misreadsScalars);
+        if (!misreadsScalars && !IsMariaDbVersionNum(rowSourceVersionNum) && MySqlFamilyHasJsonTable(rowSourceVersionNum))
             jsonSource = MarkTypedRowSourceMySql(tableName, jsonSource);
         tableData = DecodeSurrogateEscapesMySql(QuoteDecimalNumbersMySql(StringifyStructuredTextValuesMySql(tableData, columns),
             mySqlServerVersionNum, columns), mySqlServerVersionNum);
@@ -1968,7 +1968,7 @@ ORDER BY rulename;";
         // Insert/Update/Delete (update and/or delete) -> Upsert + DELETE WHERE NOT EXISTS
         //   REPLACE INTO was used previously but it deletes+reinserts every matching row,
         //   breaking ON DELETE RESTRICT foreign keys.
-        var hasJsonTable = MySqlFamilyHasJsonTable(mySqlServerVersionNum);
+        var hasJsonTable = MySqlFamilyHasJsonTable(rowSourceVersionNum);
         var chunked = TryChunkMySqlPayload(hasJsonTable, tokenizeScripts, tableData, out var payloadRows);
 
         var keyStringColumns = mergeDelete || NullSafeKeysMySql(keyColumns).Count > 0
@@ -2682,14 +2682,25 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         };
     }
 
-    // The comparable the row source is chosen by: a MariaDB patch whose JSON_TABLE misreads strings is shredded as
-    // 10.5 is. Asks the server only inside the 10.6-11.6 band, where a patch can decide it.
+    // MySQL patches where delivery cannot use JSON_TABLE, each measured on its image: 8.0.11 and 8.0.12 refuse it to an
+    // account without SELECT on every database ("SELECT command denied ... for table 'json_table'", whatever its rights on
+    // its own database), and 8.0.16 crashes evaluating it inside the merge's NOT EXISTS (signal 11). 8.0.13-8.0.15 and
+    // 8.0.17-8.0.22 were clear. Delivery there shreds with the recursive CTE, which reads the same rows.
+    internal static bool MySqlJsonTableUnusable(string serverVersion) =>
+        serverVersion != null && !serverVersion.Contains("MariaDB", StringComparison.OrdinalIgnoreCase)
+        && VersionHelper.ParsePatchComparable(serverVersion, Platform.MySQL) is (>= 80000 and < 80013) or 80016;
+
+    // The comparable the row source is chosen by: a MariaDB patch whose JSON_TABLE misreads strings, and a MySQL patch
+    // where JSON_TABLE cannot be used, is shredded as 10.5 is. Asks the server only where a patch can decide it: MySQL 8.0,
+    // and MariaDB's 10.6-11.6 band. Only the row source and its chunking take this number; anything that depends on the
+    // engine itself (MySQL quotes decimals, MariaDB 10.2 decodes surrogate escapes) takes the server's own.
     internal static int RowSourceVersionNumMySql(IDbCommand cmd, int versionNum)
     {
-        if (versionNum is < 1006 or > 1106) return versionNum;
+        if (versionNum != 800 && versionNum is < 1006 or > 1106) return versionNum;
         cmd.Parameters.Clear();
         cmd.CommandText = "SELECT VERSION()";
-        return MariaDbJsonTableMisreadsStrings(cmd.ExecuteScalar()?.ToString()) ? 1005 : versionNum;
+        var version = cmd.ExecuteScalar()?.ToString();
+        return (versionNum == 800 ? MySqlJsonTableUnusable(version) : MariaDbJsonTableMisreadsStrings(version)) ? 1005 : versionNum;
     }
 
     // MySQL's JSON_TABLE misreads a scalar on early 8.0 patches (each probed on its image): a JSON null read into a number
@@ -2729,22 +2740,24 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         if (!sql.Contains(TypedRowSourceOpenMySql, StringComparison.Ordinal)) return sql;
         cmd.Parameters.Clear();
         cmd.CommandText = "SELECT VERSION()";
-        if (!JsonTableMisreadsScalarsMySql(cmd.ExecuteScalar()?.ToString())) return sql;
+        var version = cmd.ExecuteScalar()?.ToString();
+        if (!JsonTableMisreadsScalarsMySql(version) && !MySqlJsonTableUnusable(version)) return sql;
         cmd.CommandText = "SELECT DATABASE()";
         var database = cmd.ExecuteScalar()?.ToString() ?? "";
-        var rewritten = RewriteTypedRowSourcesMySql(sql, table => GetColumnInfoMySql(cmd, database, table, excludeAutoIncrement: false));
+        var rewritten = RewriteTypedRowSourcesMySql(sql, table => GetColumnInfoMySql(cmd, database, table, excludeAutoIncrement: false), MySqlJsonTableUnusable(version));
         cmd.Parameters.Clear();
         return rewritten;
     }
 
     // The clause keeps exactly the columns it declared (by their quoted names), read from the target's catalog.
-    internal static string RewriteTypedRowSourcesMySql(string sql, Func<string, List<MySqlColumnInfo>> columnsOf) =>
+    // Where JSON_TABLE cannot be used at all (MySqlJsonTableUnusable) the clause is rebuilt as the recursive-CTE shred.
+    internal static string RewriteTypedRowSourcesMySql(string sql, Func<string, List<MySqlColumnInfo>> columnsOf, bool jsonTableUnusable = false) =>
         TypedRowSourceMySql.Replace(sql, m =>
         {
             var table = Encoding.UTF8.GetString(Convert.FromBase64String(m.Groups[1].Value));
             var clause = m.Groups[2].Value;
             var columns = columnsOf(table).Where(c => clause.Contains(MyQuote(c.Name) + " ", StringComparison.Ordinal)).ToList();
-            return BuildJsonRowSourceMySql(columns, 800, jsonTableMisreadsScalars: true);
+            return jsonTableUnusable ? BuildJsonRowSourceMySql(columns, 1005) : BuildJsonRowSourceMySql(columns, 800, jsonTableMisreadsScalars: true);
         });
 
     private static readonly HashSet<string> MySqlNumberTypes = new(StringComparer.OrdinalIgnoreCase)
