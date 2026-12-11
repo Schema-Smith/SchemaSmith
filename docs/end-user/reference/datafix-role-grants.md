@@ -231,6 +231,22 @@ its grants are not put back, and the run fails (exit `2`) with
 `The script applied, but the grants its DROP took off <routine> could not be put back: … Put them back by hand:` followed
 by each `GRANT` to run.
 
+On MySQL 5.7.16 to 5.7.22 and MariaDB 10.2.13 to 10.2.16 the run fails this way even with `GRANT OPTION` on the database.
+Those versions give the account that creates a routine no right on it (they warn `Failed to grant EXECUTE and ALTER
+ROUTINE privileges`), so the account has nothing on the new routine to pass on: the script applies, its grants are not
+put back, and the run fails (exit `2`), listing each `GRANT` to put back by hand. Run those statements as an account that
+holds the rights, and the routine's grants are as they were before the script. If an account is to run such scripts
+unattended on those versions, it can instead be given `ALTER ROUTINE` and `EXECUTE` on the database before the run:
+
+```sql
+-- Only on MySQL 5.7.16 to 5.7.22 and MariaDB 10.2.13 to 10.2.16
+GRANT ALTER ROUTINE, EXECUTE ON `shop_tenant_a`.* TO 'datafix_user'@'%';
+```
+
+That reaches every routine in the database, not only the ones the package changes: the account may then alter, drop and
+run any of them, and with `GRANT OPTION` give those rights to others. Give it only where that is acceptable. MySQL 5.7.23
+and later, MySQL 8.0 and MariaDB 10.2.17 and later give the creator its rights on the routine, and need neither.
+
 On MySQL 8.0.16 and later, a routine created by an account that holds `SYSTEM_USER` (`root`, for one) can be dropped only
 by an account that holds it too, which a datafix account should not: have routines a datafix may change created by an
 ordinary deploying account.
