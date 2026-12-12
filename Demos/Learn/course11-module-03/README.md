@@ -122,7 +122,7 @@ schemaquench --ConfigFile:quench.settings.removed.json     # exit 0 -- now the r
 **MySQL and MariaDB:**
 
 ```text
-    Table LedgerEntry removed from product but PreventDrop is set - skipping drop (protected)
+    Table LedgerEntry removed from product but PreventDrop is set — skipping drop (protected)
 ```
 
 Exit **0**. `PreventDrop` takes precedence — a marked table never reaches the guard at all, the skip is

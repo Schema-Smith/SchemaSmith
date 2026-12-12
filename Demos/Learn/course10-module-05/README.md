@@ -59,12 +59,12 @@ schemaquench --ConfigFile:quench.settings.before.pg12.json --LogPath:"$PWD/logs"
 
 ```
 # BEFORE -> pg16 (15432): Modern applied, Legacy skipped
-[localhost].[learn]   Skipping folder 'Programmability/Legacy' on [localhost].[learn] - ShouldApplyExpression evaluated false
+[localhost].[learn]   Skipping folder 'Programmability/Legacy' on [localhost].[learn] — ShouldApplyExpression evaluated false
 [localhost].[learn]     Quenched ./before/package/Templates/Main/Programmability/Modern/public.v_reading_summary.sql
 [localhost].[learn] Successfully Quenched
 
 # BEFORE -> pg12 (15433): Legacy applied, Modern skipped
-[localhost].[learn]   Skipping folder 'Programmability/Modern' on [localhost].[learn] - ShouldApplyExpression evaluated false
+[localhost].[learn]   Skipping folder 'Programmability/Modern' on [localhost].[learn] — ShouldApplyExpression evaluated false
 [localhost].[learn]     Quenched ./before/package/Templates/Main/Programmability/Legacy/public.v_reading_summary.sql
 [localhost].[learn] Successfully Quenched
 ```
@@ -178,7 +178,7 @@ dbo.Gadget.Legacy.json
 dbo.Gadget.Modern.json
 
 $ schemaquench --Validate --SchemaPackagePath:./package
-PASS - no issues found
+PASS — no issues found
 ```
 
 `Product.json` is exactly as you left it: re-extracting into an existing template leaves the file alone.

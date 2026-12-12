@@ -212,7 +212,7 @@ The column drop is gone, and the only schema change left is the one you chose: `
 Server also shows SchemaSmith taking ownership of the index you adopted:
 
 ```
-EXEC sp_addextendedproperty @name = N'ProductName', @value = 'OrdersService', @level0type = N'Schema', @level0name = 'dbo', @level1type = N'Table', @level1name = 'OrderHeader', @level2type = N'Index', @level2name = 'IX_OrderHeader_OrderDate';
+EXEC sp_addextendedproperty @name = N'ProductName', @value = N'OrdersService', @level0type = N'Schema', @level0name = N'dbo', @level1type = N'Table', @level1name = N'OrderHeader', @level2type = N'Index', @level2name = N'IX_OrderHeader_OrderDate';
 ```
 
 That is SQL Server's ownership marker; PostgreSQL, MySQL and MariaDB track ownership without printing a statement. On

@@ -58,7 +58,7 @@ schemaquench --ConfigFile:quench.settings.json
 One work unit per tenant, dispatched together — and the log says so in a single line:
 
 ```
-Template 'Main': 5 units - db: DatabaseIdentificationScript; schema: (regular template)
+Template 'Main': 5 units — db: DatabaseIdentificationScript; schema: (regular template)
 ```
 
 Five units, one line. The count is the fleet, and the two `source` facts say where each axis of every

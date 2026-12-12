@@ -58,7 +58,7 @@ Quenching Template: Registry
 [localhost,11433].[fleet_control]     Delivering dbo.Tenants
 [localhost,11433].[fleet_control] Successfully Quenched
 Quenching Template: Tenant
-Template 'Tenant': 3 units - db: DatabaseIdentificationScript; schema: (regular template)
+Template 'Tenant': 3 units — db: DatabaseIdentificationScript; schema: (regular template)
 ```
 
 `fleet_control` didn't exist when the run started. By the time the `Tenant` template asked who's in the fleet, the
@@ -94,7 +94,7 @@ schemaquench --ConfigFile:quench.settings.json
 ```
 
 ```
-Template 'Tenant': 4 units - db: DatabaseIdentificationScript; schema: (regular template)
+Template 'Tenant': 4 units — db: DatabaseIdentificationScript; schema: (regular template)
 ```
 
 Four units, and only `fleet_tenant_004` gets new tables; the other three are no-ops. The tenant joined the fleet
@@ -146,7 +146,7 @@ schemaquench --ConfigFile:quench.settings.json
 
 ```
 Quenching Template: Tenant
-Template 'Tenant': 4 units - db: DatabaseIdentificationScript; schema: (regular template)
+Template 'Tenant': 4 units — db: DatabaseIdentificationScript; schema: (regular template)
 ...
 Quenching Template: Registry
 ```
@@ -160,7 +160,7 @@ schemaquench --ConfigFile:quench.settings.json
 ```
 
 ```
-Template 'Tenant': 5 units - db: DatabaseIdentificationScript; schema: (regular template)
+Template 'Tenant': 5 units — db: DatabaseIdentificationScript; schema: (regular template)
 ```
 
 Five, one deploy late. Nothing failed and nothing warned: the order was simply wrong for a template that reads what

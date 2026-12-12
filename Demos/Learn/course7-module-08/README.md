@@ -167,7 +167,7 @@ schemaquench --ConfigFile:quench.settings.routing-alone.json        # exit 0
 ```
 
 ```
-  Skipping folder 'Secondary' - ServerToQuench is Secondary and no SecondaryServers are configured
+  Skipping folder 'Secondary' — ServerToQuench is Secondary and no SecondaryServers are configured
 ```
 
 ```bash

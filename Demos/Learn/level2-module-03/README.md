@@ -66,7 +66,7 @@ schemaquench --ConfigFile:prod.settings.json
 ```
 
 ```
-Skipping folder 'TestData' on [localhost,11433].[learn] - ShouldApplyExpression evaluated false
+Skipping folder 'TestData' on [localhost,11433].[learn] — ShouldApplyExpression evaluated false
 Creating index [dbo].[Orders].[IX_Orders_Region]
 Successfully Quenched
 ```

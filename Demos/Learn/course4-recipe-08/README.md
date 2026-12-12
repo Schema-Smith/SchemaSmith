@@ -75,7 +75,7 @@ schemaquench --ConfigFile:remove-coupon.settings.json   # Coupon left the produc
 ```bash
 # from course4-recipe-08
 ../lab-sql.sh sqlserver cookbook_r8 "SELECT TableName, ArchivedName, RowsArchived, RetentionDays, Action FROM SchemaSmith.TableDropAudit"
-# → Coupon  Coupon__dropped_20260704215904493  2  90  DROP
+# → Coupon  Coupon__dropped_<timestamp>  2  90  DROP
 ../lab-sql.sh postgres cookbook_r8 "SELECT table_name, archived_name, rows_archived, retention_days, action FROM \"SchemaSmith\".\"TableDropAudit\""
 ../lab-sql.sh mysql cookbook_r8 "SELECT table_name, archived_name, rows_archived, retention_days, action FROM SchemaSmith_TableDropAudit"
 ../lab-sql.sh mariadb cookbook_r8 "SELECT table_name, archived_name, rows_archived, retention_days, action FROM SchemaSmith_TableDropAudit"

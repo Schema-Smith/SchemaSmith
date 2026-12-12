@@ -73,8 +73,8 @@ schemaquench --ConfigFile:quench.settings.2022.json --LogPath:"$PWD\logs"     # 
 ```
 
 ```
-[localhost,11433].[learn_2022]   Skipping folder 'Shred/Legacy' on [localhost,11433].[learn_2022] - ShouldApplyExpression evaluated false
-[localhost,11433].[learn_2022]     Quenching Shred/Modern\PopulateTableCatalog [ALWAYS].sql
+[localhost,11433].[learn_2022]   Skipping folder 'Shred/Legacy' on [localhost,11433].[learn_2022] — ShouldApplyExpression evaluated false
+[localhost,11433].[learn_2022]     Quenching .\package\Templates\Main\Shred/Modern\PopulateTableCatalog [ALWAYS].sql
 [localhost,11433].[learn_2022] Successfully Quenched
 ```
 
@@ -157,8 +157,8 @@ schemaquench --ConfigFile:quench.settings.2008.json --LogPath:"$PWD/logs"
 ```
 
 ```
-[localhost,11433].[learn_2008]   Skipping folder 'Shred/Modern' on [localhost,11433].[learn_2008] - ShouldApplyExpression evaluated false
-[localhost,11433].[learn_2008]     Quenching Shred/Legacy\PopulateTableCatalog [ALWAYS].sql
+[localhost,11433].[learn_2008]   Skipping folder 'Shred/Modern' on [localhost,11433].[learn_2008] — ShouldApplyExpression evaluated false
+[localhost,11433].[learn_2008]     Quenching .\package\Templates\Main\Shred/Legacy\PopulateTableCatalog [ALWAYS].sql
 [localhost,11433].[learn_2008] Successfully Quenched
 
 TableName     ColumnName   IsNullable  Encoding

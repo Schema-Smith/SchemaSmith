@@ -29,7 +29,7 @@ SQL Server output:
 ```
 Pre-flight diagnostics for Shop (--TestConnection)
 Testing connection to configured servers
-  localhost,11433 (663cfb8abdfa) connection succeeded
+  localhost,11433 (<container id>) connection succeeded
 
 Validate server version floor
   localhost,11433: detected SqlServer version 16.0.4260.1
@@ -116,7 +116,7 @@ SQL Server output:
 ```
 Pre-flight diagnostics for Shop (--PreviewTargets)
 Testing connection to configured servers
-  localhost,11433 (a742c1f6fc50) connection succeeded
+  localhost,11433 (<container id>) connection succeeded
 
 Validate server version floor
   localhost,11433: detected SqlServer version 16.0.4260.1

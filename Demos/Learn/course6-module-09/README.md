@@ -78,8 +78,8 @@ schemaquench --ConfigFile:quench.settings.wait.json --LogPath:logs
 Exit code `0`, after about forty seconds. Read the log on the way:
 
 ```
-Waiting on another session (deadlock or lock timeout); retrying (attempt 2 of 20) after 69 ms
-Waiting on another session (deadlock or lock timeout); retrying (attempt 3 of 20) after 109 ms
+Waiting on another session (deadlock or lock timeout); retrying (attempt 2 of 20) after <n> ms
+Waiting on another session (deadlock or lock timeout); retrying (attempt 3 of 20) after <n> ms
 …
 ```
 

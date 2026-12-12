@@ -43,10 +43,10 @@ schemaquench --ConfigFile:deploy.settings.json
 The schema — all three tables — deploys to *both* databases unconditionally. Only the **data** is gated. Watch the delivery step; the log names every decision by its `VariantName`:
 
 ```
-[localhost,11433].[cookbook_r7_dev]     Skipping data delivery for dbo.ProductCatalog [Lean prod catalog] - ShouldApplyExpression evaluated false
+[localhost,11433].[cookbook_r7_dev]     Skipping data delivery for dbo.ProductCatalog [Lean prod catalog] — ShouldApplyExpression evaluated false
 [localhost,11433].[cookbook_r7_dev]     Delivering dbo.ProductCatalog [Rich dev catalog]
 [localhost,11433].[cookbook_r7_dev]     Delivering dbo.SampleOrder [Dev/test sample orders]
-[localhost,11433].[cookbook_r7_main]    Skipping data delivery for dbo.SampleOrder [Dev/test sample orders] - ShouldApplyExpression evaluated false
+[localhost,11433].[cookbook_r7_main]    Skipping data delivery for dbo.SampleOrder [Dev/test sample orders] — ShouldApplyExpression evaluated false
 [localhost,11433].[cookbook_r7_main]    Delivering dbo.ProductCatalog [Lean prod catalog]
 [localhost,11433].[cookbook_r7_main]    Delivering dbo.StatusCode [Core status codes]
 [localhost,11433].[cookbook_r7_main]    Delivering dbo.StatusCode [Regional status codes]

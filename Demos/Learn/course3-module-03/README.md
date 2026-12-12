@@ -140,9 +140,9 @@ table — routed through the recyclebin's `CustomTableDrop` hook rather than a r
 
 ```
   RAISERROR('  Dropping inbound foreign key [dbo].[Customer].[FK_Customer_Promotion]', 10, 100) WITH NOWAIT;
-  IF OBJECT_ID('[dbo].[FK_Customer_Promotion]') IS NOT NULL ALTER TABLE [dbo].[Customer] DROP CONSTRAINT [FK_Customer_Promotion];
+  IF OBJECT_ID(N'[dbo].[FK_Customer_Promotion]') IS NOT NULL ALTER TABLE [dbo].[Customer] DROP CONSTRAINT [FK_Customer_Promotion];
   RAISERROR('  Handing table [dbo].[Promotion] to SchemaSmith.CustomTableDrop (no longer in product)', 10, 100) WITH NOWAIT;
-  EXEC SchemaSmith.CustomTableDrop 'dbo', 'Promotion';
+  EXEC SchemaSmith.CustomTableDrop N'dbo', N'Promotion';
   RAISERROR('  Dropping columns from [dbo].[Customer] ([PromotionId])', 10, 100) WITH NOWAIT;
   ALTER TABLE [dbo].[Customer] DROP COLUMN [PromotionId];
 ```

@@ -187,7 +187,7 @@ change will eventually hit. A minute later the plan is on the pull request, post
 - Outcome: Success
 ...
 ## Targets (1)
-- localhost,11433 / orders_production — Main — Success — 3653ms
+- localhost,11433 / orders_production — Main — Success — <n>ms
 ...
 ## Object Changes
 - Created: tables=0, columns=1, indexes=0, constraints=0, foreignKeys=0, procedures=0, views=0, functions=0

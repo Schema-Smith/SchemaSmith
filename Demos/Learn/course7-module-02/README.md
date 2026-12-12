@@ -64,7 +64,7 @@ schemaquench --ConfigFile:quench.settings.dev.json
 
 ```
 [localhost,11433] Template 'Main' Databases sourced from TemplateTargets (2 entries); DatabaseIdentificationScript bypassed.
-Template 'Main': 2 units - db: TemplateTargets:Main:Databases; schema: (regular template)
+Template 'Main': 2 units — db: TemplateTargets:Main:Databases; schema: (regular template)
 ```
 
 `db: TemplateTargets:Main:Databases` — every unit came from your config. Tenants `003`, `004`, `005`

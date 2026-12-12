@@ -57,7 +57,7 @@ Four tenants dispatched — `fleet_tenant_005` is absent, because its `FleetRegi
 `Active = 0`:
 
 ```
-Template 'Main': 4 units - db: DatabaseIdentificationScript; schema: (regular template)
+Template 'Main': 4 units — db: DatabaseIdentificationScript; schema: (regular template)
 ```
 
 Each tenant then: `Kindling the forge` → tables quenched → `Successfully Quenched`; the run ends
@@ -111,7 +111,7 @@ schemaquench --ConfigFile:quench.settings.json
 ```
 
 ```
-Template 'Main': 3 units - db: DatabaseIdentificationScript; schema: (regular template)
+Template 'Main': 3 units — db: DatabaseIdentificationScript; schema: (regular template)
 ```
 
 **Four units became three** — `fleet_tenant_004` dropped off with no `TemplateTargets` edit and no

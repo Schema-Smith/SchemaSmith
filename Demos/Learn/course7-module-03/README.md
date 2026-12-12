@@ -45,7 +45,7 @@ schemaquench --ConfigFile:quench.settings.skip.json
 ```
 
 ```
-[localhost,11433] Database 'fleet_tenant_006' does not exist and TemplateTargets CreateIfMissing is false - skipping all iterations for this server-database pair.
+[localhost,11433] Database 'fleet_tenant_006' does not exist and TemplateTargets CreateIfMissing is false — skipping all iterations for this server-database pair.
 ```
 
 `001` deploys; `006` is skipped with that line and **not created**. The default never conjures a database

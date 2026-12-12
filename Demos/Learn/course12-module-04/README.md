@@ -99,9 +99,7 @@ find <engine>/Package/Templates/Main/Procedures -type f
 ```
 
 ```
-WARNING: Found dbo.usp_invoice_total.sql in multiple subfolders:
-  .\Package\Templates\Main\Procedures\Billing, .\Package\Templates\Main\Procedures\Identity
-  — writing to base folder
+WARNING: Found dbo.usp_invoice_total.sql in multiple subfolders: .\Package\Templates\Main\Procedures\Billing, .\Package\Templates\Main\Procedures\Identity — writing to base folder
 ```
 
 Exit **0** — a warning, not a failure. The index found two candidate homes and will not pick one for
