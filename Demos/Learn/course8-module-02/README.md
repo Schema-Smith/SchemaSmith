@@ -357,10 +357,9 @@ rebuild there saves nothing, and on MySQL and MariaDB it adds the exposure the
 describes: a row another session writes during the copy can be missed. On those engines, ask for a rebuild to fix
 column order (Beat 3), not for speed.
 
-> **Previewing at the threshold.** Run `quench.settings.beat4-preview.json` with `Threshold` at `3` and SQL Server
-> and PostgreSQL list one `wouldRebuild` row and print the whole rebuild sequence. MySQL and MariaDB print the
-> rebuild sequence too, then also the in-place `ALTER TABLE … MODIFY COLUMN` it replaces, with the three columns as
-> `wouldModify`. The real run makes only the rebuild.
+> **Previewing at the threshold.** Run `quench.settings.beat4-preview.json` with `Threshold` at `3` and every engine
+> lists one `wouldRebuild` row and prints the whole rebuild sequence, with nothing for the in-place changes it
+> replaces. The preview shows what the real run does.
 
 ## What each folder is
 
