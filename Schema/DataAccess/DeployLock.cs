@@ -291,6 +291,17 @@ public static class DeployLock
         return id == NotReadable ? throw new LockListNotReadableException() : id;
     }
 
+    /// <summary>
+    /// MySQL and MariaDB: whether a session is in the server's session list as this account sees it. Without the PROCESS
+    /// privilege another account's sessions are not listed, so false means ended, ending, or not visible to this account.
+    /// </summary>
+    public static bool InSessionList(IDbCommand command, long sessionId)
+    {
+        command.Parameters.Clear();
+        command.CommandText = $"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = {sessionId.ToString(CultureInfo.InvariantCulture)}";
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
+    }
+
     /// <summary>This session's id, as the engine's lock views name it.</summary>
     public static long SessionId(IDbCommand command, Platform platform)
     {

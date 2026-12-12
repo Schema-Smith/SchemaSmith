@@ -3282,7 +3282,7 @@ SET NOCOUNT ON
     {
         if (_whatIfOnly) return true;
         if (LiveDeploySessions.CancelRequested) return false;
-        if (_product.Platform.GetBasePlatform() == Platform.MySQL) return DeployLock.TryAcquire(command, _product.Platform, DeployLockKey);
+        if (_product.Platform.GetBasePlatform() == Platform.MySQL) return RetookMySqlFamilyDeployLock(command);
         if (_deployLockCommand == null) return true;
         if (ReferenceEquals(command.Connection, _deployLockCommand.Connection))
         {
@@ -3316,6 +3316,58 @@ SET NOCOUNT ON
 
     // What the last failed retake found, for the message: another deploy's session, or that the holders could not be read.
     private RetakeResult _lastRetake;
+
+    // MySQL and MariaDB: the session that still held the deploy lock when a retake gave up, whether the server still listed it,
+    // and how long the retake waited for it.
+    private (long Id, bool Listed, long WaitedMs)? _mySqlRetakeHolder;
+
+    /// <summary>How long a retake waits for a holder that is no longer in the session list to let the lock go.</summary>
+    internal TimeSpan EndingSessionWait { get; set; } = TimeSpan.FromSeconds(2);
+
+    // MySQL and MariaDB. The session a failed statement broke can still hold the lock for a moment while the server ends it, so
+    // a holder no longer in the session list is waited out, briefly. A holder still listed is another deploy, and the target
+    // stops at once. When the holder or the list cannot be read, it stops at once, as before.
+    private bool RetookMySqlFamilyDeployLock(IDbCommand command)
+    {
+        _mySqlRetakeHolder = null;
+        if (DeployLock.TryAcquire(command, _product.Platform, DeployLockKey)) return true;
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            long? holder;
+            bool listed;
+            try
+            {
+                holder = DeployLock.LockHolder(command, _product.Platform, DeployLockKey);
+                listed = holder is { } id && DeployLock.InSessionList(command, id);
+            }
+            catch (DbException)
+            {
+                return false;
+            }
+            if (holder is { } h && (listed || waited.Elapsed >= EndingSessionWait))
+            {
+                _mySqlRetakeHolder = (h, listed, waited.ElapsedMilliseconds);
+                return false;
+            }
+            if (holder != null) Thread.Sleep(100);
+            if (DeployLock.TryAcquire(command, _product.Platform, DeployLockKey))
+            {
+                SafeProgressLog($"  Took the deploy lock back after {waited.ElapsedMilliseconds} ms: the session that held it had ended");
+                return true;
+            }
+            if (waited.Elapsed < EndingSessionWait) continue;
+            if (holder is { } last) _mySqlRetakeHolder = (last, false, waited.ElapsedMilliseconds);
+            return false;
+        }
+    }
+
+    private string MySqlRetakeHolderText() => _mySqlRetakeHolder switch
+    {
+        { Listed: true } held => $"The lock is held by session {held.Id}, which is still connected.",
+        { } held => $"The lock was held by session {held.Id}, which is not in the session list this account can see, and it still held it after {held.WaitedMs} ms.",
+        _ => null
+    };
 
     private bool NotChecked()
     {
@@ -3351,7 +3403,7 @@ SET NOCOUNT ON
             : $"This deploy could not take its deploy lock on {_databaseName} back, so it stopped. ";
         var notChecked = _lastRetake is { Outcome: RetakeOutcome.NotChecked };
         var why = notChecked ? "Whether another deploy holds it could not be checked: this account cannot read the server's list of locks. " : "";
-        var holder = notChecked ? null : DeployLockHolderSession(command, OwnSessionIds());
+        var holder = notChecked ? null : MySqlRetakeHolderText() ?? DeployLockHolderSession(command, OwnSessionIds());
         return first + lost + why
                + "What it had already applied stays applied; the deployment summary lists it. Re-run with --ResumeQuench once no other deploy is running."
                + (holder == null ? "" : " " + holder);
