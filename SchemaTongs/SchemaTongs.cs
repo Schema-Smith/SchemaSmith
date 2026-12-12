@@ -235,7 +235,9 @@ public class SchemaTongs
         return defaultFolderName;
     }
 
-    private IDbConnection GetConnection(string targetDb)
+    // A source that cannot be opened ends the run (exit 2) with the line DataTongs prints; the orphan probe passes false and
+    // takes the engine's error as its own, since a probe it cannot make only leaves the file in place.
+    private IDbConnection GetConnection(string targetDb, bool endRunOnFailure = true)
     {
         var connectionStringOverride = CommandLineParser.ValueOfSwitch("ConnectionString", null);
         if (!string.IsNullOrEmpty(connectionStringOverride))
@@ -253,7 +255,7 @@ public class SchemaTongs
                 connectionStringOverride = ConnectionString.RetargetDatabase(connectionStringOverride, overrideConfig[SettingsKeys.Source.Database], _platform);
             var overrideConnection = overrideFactory.GetDbConnection(
                 ConnectionString.WithSourceCommandTimeout(connectionStringOverride, _platform, overrideConfig));
-            overrideConnection.Open();
+            OpenSource(overrideConnection, targetDb, fromOverride: true, endRunOnFailure);
             return Prepared(overrideConnection);
         }
 
@@ -272,8 +274,21 @@ public class SchemaTongs
             ConnectionString.Build(_platform, server, targetDb, user, password, port, connectionProperties, integratedSecurity: integratedSecurity), _platform, config);
         var connectionFactory = GetConnectionFactory();
         var connection = connectionFactory.GetDbConnection(connectionString);
-        connection.Open();
+        OpenSource(connection, targetDb, fromOverride: false, endRunOnFailure);
         return Prepared(connection);
+    }
+
+    private void OpenSource(IDbConnection connection, string targetDb, bool fromOverride, bool endRunOnFailure)
+    {
+        try
+        {
+            connection.Open();
+        }
+        catch (DbException e) when (endRunOnFailure)
+        {
+            connection.Dispose();
+            throw new RunFailedException(SourceConnection.FailureMessage(_platform, targetDb, e, fromOverride), e);
+        }
     }
 
     private IDbConnection Prepared(IDbConnection connection)
@@ -1258,7 +1273,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         var logsDir = Path.Combine(_templatePath, "Logs");
 
         var handler = new OrphanHandler();
-        using var absenceProbe = new OrphanAbsenceProbe(() => GetConnection(targetDb), _platform, targetDb);
+        using var absenceProbe = new OrphanAbsenceProbe(() => GetConnection(targetDb, endRunOnFailure: false), _platform, targetDb);
         // A file kept because its object could not be shown gone leaves the package uncertain: counted as skipped (exit 1).
         _stats.SkippedObjects += handler.ProcessOrphans(_folderIndexes, _platform, _orphanHandlingMode, fullyExtracted, logsDir, folderObjectTypes, absenceProbe);
     }

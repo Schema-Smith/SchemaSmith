@@ -177,7 +177,8 @@ public class DataTongs
         }
         catch (DbException e)
         {
-            throw new RunFailedException($"Unable to connect to the source database {run.SourceDb}: {e.Message}", e);
+            var fromOverride = !string.IsNullOrEmpty(CommandLineParser.ValueOfSwitch("ConnectionString", null));
+            throw new RunFailedException(SourceConnection.FailureMessage(_platform, run.SourceDb, e, fromOverride), e);
         }
         using var sourceConnectionScope = sourceConnection;
         var cmd = sourceConnection.CreateCommand();
