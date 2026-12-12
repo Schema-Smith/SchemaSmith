@@ -107,7 +107,7 @@ BEGIN
     RAISE EXCEPTION 'Tablespace not found: %. Create it, or remove Tablespace from the declaration.', missing_tablespaces;
   END IF;
 
-  RAISE NOTICE 'Materialized View Diff — Drop Changed/Removed';
+  RAISE NOTICE 'Materialized View Diff - Drop Changed/Removed';
 
   -- Drop indexes on views that will be dropped (changed definition or removed from product)
   -- The views this pass drops: the product's that the package no longer declares, and the declared ones whose
@@ -185,7 +185,7 @@ BEGIN
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   -- Create missing materialized views (new or just dropped because definition changed)
-  RAISE NOTICE 'Materialized View Diff — Create Missing';
+  RAISE NOTICE 'Materialized View Diff - Create Missing';
   sql_script = '';
   SELECT STRING_AGG(
     'RAISE NOTICE ''  Creating materialized view %.%'', ''' || REPLACE((t."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((t."Name" || CASE WHEN COALESCE(t."VariantName", '') <> '' THEN ' (variant: ' || REPLACE(t."VariantName", '''', '''''') || ')' ELSE '' END)::TEXT, '''', '''''') || ''';' || CHR(10) ||

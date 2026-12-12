@@ -501,7 +501,7 @@ BEGIN
                      AND i.relname = ti."Name"
       WHERE ti."UpdateFillFactor"
         AND ei."FillFactor" != ti."FillFactor"
-        -- Positive gate on AMs verified to accept fillfactor (see the CREATE-path comment below) —
+        -- Positive gate on AMs verified to accept fillfactor (see the CREATE-path comment below) -
         -- an extension AM that rejects the option never reaches an ALTER INDEX SET here either.
         AND COALESCE(ti."AccessMethod", 'btree') IN ('btree', 'gist', 'hash', 'spgist')
         -- A preview leaves a modified index in place; the deploy has dropped it by now and the add pass builds it new.

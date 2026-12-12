@@ -275,7 +275,7 @@ BEGIN
   IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
   -- Unsupported-feature policy: expression statistics (CREATE STATISTICS on an expression, detected by a
-  -- parenthesised StatisticsColumns) require PostgreSQL 14 — below it PG rejects them (0A000 "only simple
+  -- parenthesised StatisticsColumns) require PostgreSQL 14 - below it PG rejects them (0A000 "only simple
   -- column references are allowed in CREATE STATISTICS"). 'fail' aborts naming the offending statistic(s);
   -- 'warn' (default) records a downgrade manifest row and the emit below skips them. Same routing spine as
   -- the NULLS NOT DISTINCT policy above.

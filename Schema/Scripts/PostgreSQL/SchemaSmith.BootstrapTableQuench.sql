@@ -79,7 +79,7 @@ BEGIN
     END IF;
 
     -- Step 2: CREATE TABLE IF NOT EXISTS, built from Columns + optional inline PK.
-    -- We always emit CREATE TABLE IF NOT EXISTS — it is a no-op against existing tables.
+    -- We always emit CREATE TABLE IF NOT EXISTS - it is a no-op against existing tables.
     FOR v_col IN SELECT * FROM jsonb_array_elements(v_def->'Columns')
     LOOP
         v_col_name := v_col->>'Name';

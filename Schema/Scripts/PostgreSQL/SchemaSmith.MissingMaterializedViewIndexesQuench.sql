@@ -21,7 +21,7 @@ DECLARE
 BEGIN
   -- Unsupported-feature policy: NULLS NOT DISTINCT requires PostgreSQL 15. Below it the effective
   -- column (coerced in MaterializedViewQuench) already omits the clause; the policy decides how to
-  -- surface that — 'fail' aborts naming the offending materialized-view index(es), 'warn' (default)
+  -- surface that - 'fail' aborts naming the offending materialized-view index(es), 'warn' (default)
   -- records an unsupportedDowngrade manifest row per declared-but-unsupported index.
   IF "SchemaSmith"."ServerVersionNum"() < 15 THEN
     IF "SchemaSmith"."UnsupportedFeaturePolicy"() = 'fail'
@@ -91,11 +91,11 @@ BEGIN
     END IF;
   END LOOP;
 
-  RAISE NOTICE 'Materialized View Indexes — Drop Changed';
+  RAISE NOTICE 'Materialized View Indexes - Drop Changed';
 
   -- Drop indexes that have changed properties (will be recreated below). Built dynamically so the
   -- PG15-only pg_index.indnullsnotdistinct comparison is present only on servers that have the column
-  -- — referencing it on an older server is a plan-time error even inside a never-taken branch. Below
+  -- - referencing it on an older server is a plan-time error even inside a never-taken branch. Below
   -- 15 the NND term is a constant FALSE, matching the declared value neutralised to false in
   -- MaterializedViewQuench (so an old target neither churns nor emits an unsupported clause).
   EXECUTE format($mv$
@@ -145,7 +145,7 @@ BEGIN
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
   IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
-  RAISE NOTICE 'Materialized View Indexes — Drop Removed';
+  RAISE NOTICE 'Materialized View Indexes - Drop Removed';
 
   -- Drop indexes that exist in DB but not in definitions (for views that still exist)
   SELECT STRING_AGG('RAISE NOTICE ''  Dropping removed materialized view index %.%'', ''' || REPLACE((n.nspname)::TEXT, '''', '''''') || ''', ''' || REPLACE((i.relname)::TEXT, '''', '''''') || ''';' || CHR(10) ||
@@ -164,7 +164,7 @@ BEGIN
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
   IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
-  RAISE NOTICE 'Materialized View Indexes — Create Missing';
+  RAISE NOTICE 'Materialized View Indexes - Create Missing';
 
   -- Create indexes that are defined but don't exist in DB
   SELECT STRING_AGG(

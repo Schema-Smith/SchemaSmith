@@ -59,9 +59,9 @@ BEGIN
                      WHERE e->>'s' = tp."Schema" AND e->>'n' = tp."TableName");
 
     -- OldName rename parity: a table renamed via OldName still has its PRE-rename name in
-    -- temp_product_ownership (owned on the prior deploy). It is NOT removed from the product — the
+    -- temp_product_ownership (owned on the prior deploy). It is NOT removed from the product - the
     -- physical table now lives under the new name (MissingTableAndColumnQuench already did the
-    -- ALTER ... RENAME) — so drop the stale old-name row from the ownership working set before ANY
+    -- ALTER ... RENAME) - so drop the stale old-name row from the ownership working set before ANY
     -- removed-table pass below. Otherwise the drop pass routes the already-renamed old name through
     -- CustomTableDrop (recyclebin targets) or DROP TABLE and errors / emits false drop audits.
     -- The persistent ProductOwnership row is reconciled old->new later by FixupTableOwnership
@@ -239,7 +239,7 @@ BEGIN
 
     -- Report protected-but-absent tables as skipped regardless of the global drop toggle (#270).
     RAISE NOTICE 'Report tables removed from product but protected by PreventDrop';
-    SELECT STRING_AGG('RAISE NOTICE ''  Table %.% removed from product but PreventDrop is set — skipping drop (protected)'', ''' || REPLACE((tp."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tp."TableName")::TEXT, '''', '''''') || ''';', CHR(10))
+    SELECT STRING_AGG('RAISE NOTICE ''  Table %.% removed from product but PreventDrop is set - skipping drop (protected)'', ''' || REPLACE((tp."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tp."TableName")::TEXT, '''', '''''') || ''';', CHR(10))
       INTO protect_notice
       FROM temp_product_ownership tp
       WHERE tp."IndexName" IS NULL
@@ -277,7 +277,7 @@ BEGIN
                   WHEN a.attidentity = 'a'
                   -- Identity KIND only. SchemaSmith does not manage the identity sequence's
                   -- START/INCREMENT declaratively (the package format can't express them), so
-                  -- capturing them here only produced spurious "modified" diffs — an identity
+                  -- capturing them here only produced spurious "modified" diffs - an identity
                   -- column then built an empty ALTER clause that stranded a sibling clause's
                   -- trailing comma, failing the Alter phase with 42601 on PG < 17.
                   THEN 'GENERATED ALWAYS AS IDENTITY'
@@ -768,8 +768,8 @@ BEGIN
 
     -- No-drop protection tier (#270): the FK drop pass below still runs in protected mode but its
     -- by-absence branch is gated by p_DropForeignKeysRemovedFromProduct (forced FALSE), so only
-    -- modified (same-name) FKs are dropped. Record the FKs that WOULD be dropped by absence — name
-    -- gone from the product, per-table flag still honored — to the ChangeAudit seam as 'dropSuppressed'.
+    -- modified (same-name) FKs are dropped. Record the FKs that WOULD be dropped by absence - name
+    -- gone from the product, per-table flag still honored - to the ChangeAudit seam as 'dropSuppressed'.
     -- Mirrors the drop pass's removed-from-package branch (NOT EXISTS same-name + per-table flag).
     IF p_CaptureWouldDrop THEN
       RAISE NOTICE 'Capture foreign keys suppressed by PreventDrop (would drop by absence)';
@@ -919,8 +919,8 @@ BEGIN
             OR (fk."Deferrable" AND ek."InitiallyDeferred" <> fk."InitiallyDeferred");
     END IF;
 
-    -- No-drop protection tier (#270): record check constraints that WOULD be dropped by absence —
-    -- name gone from the product, per-table flag still honored — as 'dropSuppressed'. Mirrors the drop
+    -- No-drop protection tier (#270): record check constraints that WOULD be dropped by absence -
+    -- name gone from the product, per-table flag still honored - as 'dropSuppressed'. Mirrors the drop
     -- pass's removed-from-package branch, keeping the column-level-check (CK_<table>_<column>)
     -- exclusion so a column-owned check is never mis-attributed to the table-level pass.
     IF p_CaptureWouldDrop THEN
@@ -1046,8 +1046,8 @@ BEGIN
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
     IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
-    -- No-drop protection tier (#270): record statistics objects that WOULD be dropped by absence —
-    -- name gone from the product, per-table flag still honored — as 'dropSuppressed'. Mirrors the drop
+    -- No-drop protection tier (#270): record statistics objects that WOULD be dropped by absence -
+    -- name gone from the product, per-table flag still honored - as 'dropSuppressed'. Mirrors the drop
     -- pass's removed-from-package branch. Statistics are schema-scoped, so the object name follows the
     -- pass's own notice form (schema.statisticsName).
     IF p_CaptureWouldDrop THEN
@@ -1099,8 +1099,8 @@ BEGIN
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
     IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
-    -- No-drop protection tier (#270): record exclude constraints that WOULD be dropped by absence —
-    -- name gone from the product, per-table flag still honored — as 'dropSuppressed'. Mirrors the drop
+    -- No-drop protection tier (#270): record exclude constraints that WOULD be dropped by absence -
+    -- name gone from the product, per-table flag still honored - as 'dropSuppressed'. Mirrors the drop
     -- pass's removed-from-package branch. Object name follows the pass's own notice form
     -- (schema.table.excludeName), ObjectType 'constraint'.
     IF p_CaptureWouldDrop THEN
@@ -1420,8 +1420,8 @@ BEGIN
 
     -- No-drop protection tier (#270): the column drop pass below is gated inline by
     -- p_DropColumnsRemovedFromProduct (forced FALSE in protected mode), so it drops nothing. Record
-    -- the columns that WOULD be dropped by absence — gone from the product, per-table flag still
-    -- honored — as 'dropSuppressed'. This is a straight by-absence pass (no modified branch).
+    -- the columns that WOULD be dropped by absence - gone from the product, per-table flag still
+    -- honored - as 'dropSuppressed'. This is a straight by-absence pass (no modified branch).
     IF p_CaptureWouldDrop THEN
       RAISE NOTICE 'Capture columns suppressed by PreventDrop (would drop by absence)';
       INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
@@ -1800,10 +1800,10 @@ BEGIN
     -- Sole handler for a generated-expression change on a generated column (status unchanged) on PG < 17.
     -- The re-add carries the FULL target definition (DataType, Collation, GENERATED ALWAYS AS (...) STORED,
     -- nullability) and applies non-default Storage/Compression on the freshly re-added column, so the column
-    -- is fully converged after this pass — type/collation/nullability/storage/compression changes ride along
+    -- is fully converged after this pass - type/collation/nullability/storage/compression changes ride along
     -- here even when they changed alongside the expression. The "Alter Modified Columns" pass below excludes
     -- EXACTLY this column set via a matching NOT (...) guard.
-    -- MUST match the "Alter Modified Columns" NOT (...) predicate below (Task A1 #296) — keep in lockstep.
+    -- MUST match the "Alter Modified Columns" NOT (...) predicate below (Task A1 #296) - keep in lockstep.
     IF "SchemaSmith"."ServerVersionNum"() < 17 THEN
       SELECT STRING_AGG('RAISE NOTICE ''  Recreating generated column %.%.% (expression changed)'', ''' || REPLACE((c."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((c."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((c."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                         'ALTER TABLE ' || "SchemaSmith"."QuoteName"(c."TableSchema") || '.' || "SchemaSmith"."QuoteName"(c."TableName") || ' DROP COLUMN IF EXISTS ' || "SchemaSmith"."QuoteName"(c."Name") || ' CASCADE;' || CHR(10) ||
@@ -1829,7 +1829,7 @@ BEGIN
                                      AND ec."ColumnName" = c."Name"
         WHERE COALESCE(c."Generated", 'NEVER') != 'NEVER'
           AND COALESCE(c."GenerationExpression", '') != ''
-          AND COALESCE(c."Generated", 'NEVER') = COALESCE(ec."Generated", 'NEVER')  -- generated status NOT changing — pure expression edit
+          AND COALESCE(c."Generated", 'NEVER') = COALESCE(ec."Generated", 'NEVER')  -- generated status NOT changing - pure expression edit
           AND COALESCE(c."GenerationExpression", '') != COALESCE(ec."GenerationExpression", '')
           AND EXISTS (SELECT 1
                         FROM information_schema.columns ic
@@ -1841,9 +1841,9 @@ BEGIN
 
     -- Un-generate a column (target is no longer GENERATED) on PostgreSQL < 13, which lacks
     -- ALTER COLUMN ... DROP EXPRESSION. Drop and re-add the column as a plain column (decision: Paul,
-    -- 2026-07-30 — achieve the un-generation on old PG; the previously-computed values are NOT preserved,
+    -- 2026-07-30 - achieve the un-generation on old PG; the previously-computed values are NOT preserved,
     -- unlike PG13+ in-place DROP EXPRESSION). Runs before the "Alter Modified Columns" pass, which excludes
-    -- these columns (the re-add carries the full target definition — type/collation/nullability/default).
+    -- these columns (the re-add carries the full target definition - type/collation/nullability/default).
     IF "SchemaSmith"."ServerVersionNum"() < 13 THEN
       -- The lost values go on the record: 'fail' refuses before anything is dropped, 'warn' records a
       -- downgrade row per column, and the drop-and-re-add below runs.
@@ -2056,10 +2056,10 @@ BEGIN
                       AND "SchemaSmith"."IdentityOptionChanges"(c."Generated", c."TableSchema", c."TableName", c."Name") <> ''))
         AND NOT (-- PG < 17 generated-expression change on a generated column (status unchanged): handled SOLELY by the
                  -- drop-and-re-add pass above, which re-adds the FULL target definition. Exclude such columns from the
-                 -- ALTER pass entirely — regardless of whether type/collation/nullability ALSO changed (the re-add carries
+                 -- ALTER pass entirely - regardless of whether type/collation/nullability ALSO changed (the re-add carries
                  -- them). This guard must partition the column set IDENTICALLY to that pass: same predicate, no extra
                  -- "all other attributes equal" tail (a mixed change still belongs solely to drop-and-re-add).
-                 -- MUST match the "Recreate Generated Columns With Changed Expression (PG < 17)" predicate above (Task A1 #296) — keep in lockstep.
+                 -- MUST match the "Recreate Generated Columns With Changed Expression (PG < 17)" predicate above (Task A1 #296) - keep in lockstep.
                  "SchemaSmith"."ServerVersionNum"() < 17
                  AND COALESCE(c."Generated", 'NEVER') != 'NEVER'
                  AND COALESCE(c."GenerationExpression", '') != ''
@@ -2067,7 +2067,7 @@ BEGIN
                  AND COALESCE(c."GenerationExpression", '') != COALESCE(ec."GenerationExpression", ''))
         AND NOT (-- PG < 13 un-generate (target no longer GENERATED, currently generated): handled SOLELY by the
                  -- "Un-generating column" drop-and-re-add pass above (which re-adds the full plain-column
-                 -- definition). MUST match that pass's predicate — keep in lockstep.
+                 -- definition). MUST match that pass's predicate - keep in lockstep.
                  "SchemaSmith"."ServerVersionNum"() < 13
                  AND (COALESCE(c."Generated", 'NEVER') = 'NEVER' OR COALESCE(c."GenerationExpression", '') = '')
                  AND COALESCE(ec."GenerationExpression", '') != '')
