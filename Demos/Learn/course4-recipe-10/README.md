@@ -75,15 +75,20 @@ Check what actually landed on each database:
 
 ```bash
 # from course4-recipe-10
-../lab-sql.sh sqlserver Shop_Primary "SELECT name FROM sys.tables WHERE name NOT IN ('ChangeAudit','CompletedMigrationScripts','ExpressionMap','KindleStamp','ProductOwnership','ScriptStamp') ORDER BY name"
-../lab-sql.sh sqlserver Shop_Replica "SELECT name FROM sys.tables WHERE name NOT IN ('ChangeAudit','CompletedMigrationScripts','ExpressionMap','KindleStamp','ProductOwnership','ScriptStamp') ORDER BY name"
+../lab-sql.sh sqlserver Shop_Primary "SELECT name FROM sys.tables WHERE schema_id = SCHEMA_ID('dbo') ORDER BY name"
+../lab-sql.sh sqlserver Shop_Replica "SELECT name FROM sys.tables WHERE schema_id = SCHEMA_ID('dbo') ORDER BY name"
 ../lab-sql.sh sqlserver Shop_Replica "SELECT name FROM sys.foreign_keys"
 ```
 
 ```
--- Shop_Primary user tables:        Customers, Inventory, Orders
--- Shop_Replica user tables:        Customers, Orders          (Inventory is ReplicationEnabled:false)
--- Shop_Replica foreign keys:       FK_Orders_Customers        (the FK-closed replicated set materialized)
+Customers
+Inventory
+Orders
+
+Customers
+Orders
+
+FK_Orders_Customers
 ```
 
 The publisher gets the full schema, exactly as always. The subscriber gets **only** `Customers` and
@@ -159,11 +164,13 @@ The subscriber now has all three tables:
 
 ```bash
 # from course4-recipe-10
-../lab-sql.sh sqlserver Shop_Replica "SELECT name FROM sys.tables WHERE name NOT IN ('ChangeAudit','CompletedMigrationScripts','ExpressionMap','KindleStamp','ProductOwnership','ScriptStamp') ORDER BY name"
+../lab-sql.sh sqlserver Shop_Replica "SELECT name FROM sys.tables WHERE schema_id = SCHEMA_ID('dbo') ORDER BY name"
 ```
 
 ```
--- Shop_Replica user tables:        Customers, Inventory, Orders
+Customers
+Inventory
+Orders
 ```
 
 `Inventory` joined the replica the moment the model said so. **Revert `dbo.Inventory.json` back to
@@ -205,10 +212,14 @@ user tables**: the dry run touched nothing.
 
 ```bash
 # from course4-recipe-10
-../lab-sql.sh sqlserver Shop_Replica "SELECT COUNT(*) FROM sys.tables WHERE name NOT IN ('ChangeAudit','CompletedMigrationScripts','ExpressionMap','KindleStamp','ProductOwnership','ScriptStamp')"
+../lab-sql.sh sqlserver Shop_Replica "SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID('dbo')"
 ```
 
- WhatIf shows what *would* run; it never executes a script,
+```
+0
+```
+
+WhatIf shows what *would* run; it never executes a script,
 which is exactly what makes it safe to preview a hook that reaches across databases.
 
 ## The FK-closed-set rule

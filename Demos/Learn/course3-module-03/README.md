@@ -150,11 +150,11 @@ table — routed through the recyclebin's `CustomTableDrop` hook rather than a r
 **PostgreSQL:**
 
 ```
-  RAISE NOTICE '  Foreign Key public.Customer.fk_customer_promotion references a table no longer in product';
+  RAISE NOTICE '  Foreign Key % references a table no longer in product', 'public.Customer.fk_customer_promotion';
 ALTER TABLE "public"."Customer" DROP CONSTRAINT IF EXISTS "fk_customer_promotion";
-  RAISE NOTICE '  Handing table public.Promotion to SchemaSmith.CustomTableDrop (no longer in product)';
+  RAISE NOTICE '  Handing table %.% to SchemaSmith.CustomTableDrop (no longer in product)', 'public', 'Promotion';
 CALL "SchemaSmith"."CustomTableDrop"('public', 'Promotion');
-  RAISE NOTICE '  Column public.Customer.PromotionId no longer in product';
+  RAISE NOTICE '  Column %.%.% no longer in product', 'public', 'Customer', 'PromotionId';
 ALTER TABLE "public"."Customer" DROP COLUMN IF EXISTS "PromotionId" CASCADE;
 ```
 

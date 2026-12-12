@@ -63,7 +63,9 @@ tail -2 Package/Templates/Main/Triggers/dbo.Orders.trg_Orders_Stamp.sql
 
 ```
 DISABLE TRIGGER [dbo].[trg_Orders_Legacy] ON [dbo].[Orders]
+GO
 EXEC sp_settriggerorder @triggername = N'[dbo].[trg_Orders_Stamp]', @order = N'First', @stmttype = N'INSERT'
+GO
 ```
 
 - The policy script compares the live policy with the extracted one and re-creates it only when they differ, inside a
