@@ -927,6 +927,7 @@ public partial class DatabaseQuench
                 // this iteration before any slot runs. Evaluated per target; read-only under WhatIf.
                 ApplyFolderGates(command);
                 ApplyVersionScriptTokens();
+                if (_product.Platform.GetBasePlatform() == Platform.SqlServer) WarnOfNamesTheCodePageChanges(command);
 
                 lanes = new QuenchLanes(command, effectiveTableCmd, effectiveObjectsCmd, effectiveSilentCmd);
                 RunQuenchSteps(lanes);
@@ -4482,6 +4483,37 @@ SET NOCOUNT ON
             _progressLog.Info($"{LogPrefix} {msg}");
             FailureCtx.Log(msg);
         }
+    }
+
+    // SQL Server stores a name in the code page of the database's collation unless the collation is UTF-8, so a declared name
+    // with a letter the page cannot hold is stored changed. The deploy says so, one line per stored form, and deploys exactly as
+    // it would have. Names of ASCII letters alone are not sent, so most deploys make no query; a check the account cannot run
+    // is skipped with a line saying so.
+    /// <summary>The query that reads how this database stores the declared names; a test points it elsewhere to make it fail.</summary>
+    internal Func<string, IReadOnlyList<string>, string> CodePageQuery { get; set; } = CodePageNames.Query;
+
+    private void WarnOfNamesTheCodePageChanges(IDbCommand command)
+    {
+        var names = CodePageNames.NeedingCheck(CodePageNames.DeclaredNames(_product.Name, IterationTableSchema));
+        if (names.Count == 0) return;
+        var folded = new List<(string Declared, string Stored)>();
+        try
+        {
+            // On this connection SQL Server reports an error as a message, which the deploy would log as an error of its own.
+            Quietly(() =>
+            {
+                command.Parameters.Clear();
+                command.CommandText = CodePageQuery(_databaseName, names);
+                using var reader = command.ExecuteReader();
+                while (reader.Read()) folded.Add((reader.GetString(0), reader.GetString(1)));
+            });
+        }
+        catch (DbException e)
+        {
+            SafeProgressLog($"  Whether this database's code page keeps every declared name could not be checked: {e.Message}");
+            return;
+        }
+        foreach (var line in CodePageNames.Warnings(folded)) SafeProgressLogWarn(line);
     }
 
     private void SafeProgressLogWarn(string msg)

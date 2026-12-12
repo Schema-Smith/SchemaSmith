@@ -247,6 +247,31 @@ A server on setting `1` or `2` has two consequences worth knowing:
 - **Extraction:** SchemaTongs run against a server on setting `1` writes lowercase table names, because the server holds no other spelling. Setting `2` keeps the declared spelling.
 - **Case-colliding tables:** a template that declares two tables whose names differ only in case is refused (exit code `2`) on a server on setting `1` or `2`, before any database is touched -- the server would hold one table for both. Variants gated by `ShouldApplyExpression` are not a collision. [`--Validate`](validate.md) reports such a pair as `SS-DUP-001` whatever the target.
 
+## Names outside a SQL Server database's code page
+
+SQL Server stores a name in the code page of the database's collation, unless the collation is UTF-8 (SQL Server 2019 and
+later). A letter that code page cannot hold is stored as `?`, and a letter the code page maps to a look-alike is stored as
+that look-alike: under `Turkish_CI_AS` a table declared `Tablo_表` is stored as `Tablo_?`, and under `Latin1_General_CI_AS`
+a dotless `ı` is stored as `i`. This is a known limit of SchemaQuench on SQL Server. The deploy goes ahead with the names as
+the database stores them, and the next deploy compares against those names, so it does not deploy the table a second time.
+
+What you see is one `WARNING` line for each name in the package's table files, or the product's name, that the target
+database stores changed, saying what it is stored as. Names declared only in scripts -- views, procedures, functions,
+triggers, or schemas a script creates -- are not checked:
+
+```
+WARNING: [server].[database] Declared name 'Tablo_表' is stored as 'Tablo_?' in this database's code page. Rename it, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).
+```
+
+Names the code page stores alike share one line that names each of them. Two tables declared that way cannot both be
+deployed: the database holds them as one table, and the deploy fails with SQL Server's error.
+
+The check runs on each deploy and each WhatIf run against SQL Server, once for each template deployed to a database, so a
+product with two templates in one database warns of its own name twice. `--Validate` does not connect to a database, so it
+cannot know the code page and does not report these names. A package whose names are all ASCII letters is not checked,
+because those letters are the same in every code page. A deploy run with `--ExitNonZeroOnWarning` that logs one of these
+lines exits `1`.
+
 ## Triggers and views on MySQL and MariaDB
 
 Two things a deploy does on this family that the other engines do not, because the engines give no other way:

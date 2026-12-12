@@ -117,10 +117,11 @@ public abstract class ObjectScriptDeployFixture
     /// <param name="expectSuccess">False for a deploy that is meant to stop: the result is returned instead of asserted on.</param>
     /// <param name="checkpointDir">A checkpoint directory the caller owns and keeps between deploys, for a resumed run.</param>
     /// <param name="resume">Adopt the checkpoint a previous deploy left, as --ResumeQuench does.</param>
+    /// <param name="configure">Adjusts the deploy before it runs, for a test that needs a step to behave otherwise.</param>
     protected DeployResult Deploy(bool skipUnchanged = true, bool whatIf = false, bool runTwice = false, bool expectSuccess = true, bool dropSchemaBoundDependents = false,
         bool updateTables = true, (string User, string Password)? login = null, bool dropRemovedTables = false,
         string checkpointDir = null, bool resume = false, IReadOnlyDictionary<string, string> settings = null, bool keepColumns = false,
-        bool deliverData = false, string schemaName = null, bool dropUnknownIndexes = false)
+        bool deliverData = false, string schemaName = null, bool dropUnknownIndexes = false, Action<DatabaseQuench> configure = null)
     {
         var ownsCheckpointDir = checkpointDir == null;
         checkpointDir ??= Path.Join(Path.GetTempPath(), $"Checkpoint_{Guid.NewGuid():N}");
@@ -162,6 +163,7 @@ public abstract class ObjectScriptDeployFixture
                 var contention = new ContentionLog();
                 var whatIfCapture = new WhatIfCapture();
                 var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = MainDb, SchemaName = schemaName ?? "", SuppressKindling = login != null, WhatIf = whatIf, RunScriptsTwice = runTwice, UpdateTables = updateTables, DeliverData = deliverData, Drops = new DropPolicy(Tables: dropRemovedTables, Columns: !keepColumns, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, UnknownIndexes: dropUnknownIndexes), Destructive = DestructivePolicy.Read(FactoryContainer.Resolve<IConfigurationRoot>()) }, new FileCheckpointManager(checkpointDir, resume)) { ChangeAudit = audit, DropSchemaBoundDependents = dropSchemaBoundDependents, Contention = contention, WhatIf = whatIfCapture };
+                configure?.Invoke(quench);
                 quench.Execute();
                 var scripts = quench.IterationObjectScripts.Concat(quench.IterationAfterTablesObjectScripts).ToList();
                 var errors = scripts.Where(s => s.Error != null).Select(s => $"{Path.GetFileName(s.LogPath)}: {s.Error.Message}");
