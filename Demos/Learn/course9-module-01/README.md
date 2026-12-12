@@ -151,7 +151,7 @@ SQL Server:  [localhost,11433].[orders]         Adding 1 new columns to [dbo].[C
              [localhost,11433].[orders]         Creating index [dbo].[Customer].[IX_Customer_Phone]
 PostgreSQL:  [localhost].[catalog]         Add new physical columns to public.product (brand)
              [localhost].[catalog]         Add missing Index public.product.ix_product_brand
-MySQL:       [localhost].[sessions]       Add column: ALTER TABLE `sessions`.`Session` ADD COLUMN `DeviceModel` VARCHAR(60) CHARACTER SET utf8mb4 NULL
+MySQL:       [localhost].[sessions]       Add column: ALTER TABLE `sessions`.`Session` ADD COLUMN `DeviceModel` VARCHAR(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL
              [localhost].[sessions]       Create index: Session.IX_Session_DeviceModel
 ```
 

@@ -111,9 +111,7 @@ is nothing to refuse. Every other difference still is. Declare `p2023` *below* t
 it is refused by name, because a boundary inserted below the maximum redistributes rows:
 
 ```text
-Declared partitions do not match the deployed table (refused -- partition p2023 differs from the partition
-deployed in that position; moving or renaming a boundary redistributes rows): LedgerEntry declares 5
-partition(s), deployed has 4
+Declared partitions do not match the deployed table (refused -- partition p2023 differs from the partition deployed in that position; moving or renaming a boundary redistributes rows): LedgerEntry declares 5 partition(s), deployed has 4
 ```
 
 The same holds for removing a partition, moving a boundary, reordering the list, or appending onto a

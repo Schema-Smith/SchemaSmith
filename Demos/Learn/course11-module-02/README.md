@@ -491,7 +491,7 @@ schemaquench --ConfigFile:quench.settings.rename-declared.json   # exit 0
 
 ```text
   Drop functional index `ix_dba_email` on `Contact` ahead of a column rename
-  Rename column `Email` to `Mail` on ``Contact``
+  Rename column `Email` to `Mail` on `Contact`
   Create index: Contact.ix_dba_email
 ```
 

@@ -41,9 +41,9 @@ Every modern application stores flexible JSON alongside structured columns. How 
                [localhost,11433].[orders]         Dropping table [dbo].[SalesOrder]
                [localhost,11433].[orders]         Dropping table [dbo].[OrderStatus]
   PostgreSQL:  [localhost].[catalog]       Drop tables removed from the product
-               [localhost].[catalog]         Table public.product no longer in product
-               [localhost].[catalog]         Table public.category no longer in product
-               [localhost].[catalog]         Table public.product_status no longer in product
+               [localhost].[catalog]         Dropping table public.product (no longer in product)
+               [localhost].[catalog]         Dropping table public.category (no longer in product)
+               [localhost].[catalog]         Dropping table public.product_status (no longer in product)
   MySQL:       [localhost].[sessions]       Drop inbound FK: ALTER TABLE `sessions`.`Event` DROP FOREIGN KEY `FK_Event_Session`
                [localhost].[sessions]       Drop table: Event
                [localhost].[sessions]       Drop table: EventCategory
