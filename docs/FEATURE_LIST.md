@@ -434,7 +434,7 @@ Builds a stand-alone patch package from a list of changed files. Reference: [Sch
 | Manifest-driven patch | ✓ | ✓ | ✓ | ✓ | `--Manifest` lists product-relative paths; `git diff --name-only` produces one |
 | Always-include file | ✓ | ✓ | ✓ | ✓ | `--AlwaysInclude` names files and folders every patch carries |
 | Scaffolding added automatically | ✓ | ✓ | ✓ | ✓ | `Product.json` and the `Template.json` of each template the patch touches |
-| Drop suppression | ✓ | ✓ | ✓ | ✓ | The patch turns every drop category off, so a subset never drops what it leaves out |
+| Drop suppression | ✓ | ✓ | ✓ | ✓ | The patch turns every drop category off, so a subset keeps what it leaves out; indexed and materialized views go in all together or not at all |
 | Selective drops | ✓ | ✓ | ✓ | ✓ | `--AllowDrops` re-enables named categories |
 | Migration tracking kept | ✓ | ✓ | ✓ | ✓ | A patch never prunes the run-once record of scripts it does not carry |
 | ZIP output | ✓ | ✓ | ✓ | ✓ | `--Zip` |

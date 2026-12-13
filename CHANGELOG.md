@@ -83,6 +83,11 @@ Releases are now numbered by date: the year and month of the release, then a cou
 - **MySQL and MariaDB: a declared index change kept because a foreign key needs the index is a warning.** A changed or removed index that a foreign key outside the package still needs is left as it is; this was reported as information on MySQL and MariaDB and as a warning on SQL Server and PostgreSQL. It is now a warning on every engine, so a MySQL or MariaDB run with `--ExitNonZeroOnWarning` exits non-zero for it. An index MySQL or MariaDB made for a foreign key on its own is still reported as information.
 - **MySQL and MariaDB: a table rebuild drops the shadow table a stopped rebuild left before its swap, and goes on.**
 
+### Known Limits
+
+- **`PreventDrop` does not cover every kind of object.** With the environment's `PreventDrop` on, a deploy still drops an indexed view (SQL Server) or materialized view (PostgreSQL) its template no longer declares while it declares another, an index removed from a view that is still declared, a graph edge constraint (SQL Server) and a `CHECK` on a domain type (PostgreSQL). The line a protected run logs, that no objects are dropped for being absent from the product, overstates this until the next release. The [documentation](docs/end-user/reference/configuration.md#what-preventdrop-does-not-cover) lists what is covered.
+- **A SchemaShears patch that carries some of a template's indexed or materialized views drops the others.** Put all of them in the patch, or none.
+
 ### Fixed
 
 - **SchemaTongs: a source database it cannot connect to fails the run with exit code `2` and says what to check.** A source database that does not exist, a login that fails, or a server that cannot be reached made SchemaTongs exit `3`, reporting an unexpected failure with a stack trace. It now exits `2` with `Unable to connect to the source database <name>:`, the server's reason, and the settings to check (`Source:Database`, `Source:User` and `Source:Password`, or `Source:Server`, `Source:Port` and `Source:ConnectionProperties`; `--ConnectionString` when one was given). DataTongs, which already exited `2`, now names the same settings.

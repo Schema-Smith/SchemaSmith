@@ -548,7 +548,7 @@ Once verified against a non-production target, deploy to production:
 SchemaQuench --SchemaPackagePath=./MyProduct-patch
 ```
 
-The patch updates only the objects it includes. Every other object in the target database -- tables, procedures, indexes, anything not in the patch -- is left untouched. Drop suppression is baked into the emitted `Product.json` by SchemaShears: absent objects are preserved, not reconciled away.
+The patch updates only the objects it includes. Every other object in the target database -- tables, procedures, indexes, anything not in the patch -- is left untouched, except that a template's indexed or materialized views must all be in the patch or none of them ([why](../reference/schemashears.md#default-behavior)). Drop suppression is baked into the emitted `Product.json` by SchemaShears: absent objects are preserved, not reconciled away.
 
 For the full SchemaShears reference -- manifest format, always-include file, `--AllowDrops`, drop suppression details -- see [SchemaShears Reference](../reference/schemashears.md).
 

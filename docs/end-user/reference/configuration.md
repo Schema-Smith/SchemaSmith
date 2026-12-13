@@ -850,9 +850,9 @@ Because the marker is sticky, clearing it is a deliberate, reviewed step -- you 
 
 ### Environment-level protection — the `PreventDrop` setting
 
-Per-table `PreventDrop` protects tables you name one at a time. Sometimes you want the opposite default: an entire environment where the deployment tool is simply not allowed to remove anything by omission -- production, a shared staging fleet, any target where an accidental drop is unacceptable. The **environment-level `PreventDrop`** setting is that blanket guardrail.
+Per-table `PreventDrop` protects tables you name one at a time. Sometimes you want the opposite default: an entire environment where the deployment tool should not remove things by omission -- production, a shared staging fleet, any target where an accidental drop is unacceptable. The **environment-level `PreventDrop`** setting is that blanket guardrail.
 
-Set `PreventDrop: true` in `SchemaQuench.settings.json` (or the `SmithySettings_PreventDrop` environment variable) and, for the whole run, SchemaQuench suppresses *every* drop-by-absence pass -- tables, columns, foreign keys, check and exclude constraints, statistics, product-owned indexes, unknown out-of-band indexes, application-time periods (MariaDB) and scheduled events -- and none of those passes drops anything for being absent from the product, regardless of what any package, template, or table declares. It is off by default.
+Set `PreventDrop: true` in `SchemaQuench.settings.json` (or the `SmithySettings_PreventDrop` environment variable) and, for the whole run, SchemaQuench suppresses the drop-by-absence passes for tables, columns, foreign keys, check and exclude constraints, statistics, product-owned indexes, unknown out-of-band indexes, full-text indexes (SQL Server), application-time periods (MariaDB) and scheduled events -- and none of those passes drops anything for being absent from the product, regardless of what any package, template, or table declares. [A few kinds of object are not covered](#what-preventdrop-does-not-cover). It is off by default.
 
 ```json
 {
@@ -862,15 +862,27 @@ Set `PreventDrop: true` in `SchemaQuench.settings.json` (or the `SmithySettings_
 
 The value must be `true` or `false`. Anything else (`yes`, `1`, a typo) stops the run with exit code `2` before any server is contacted, naming the setting: a protection switch that cannot be read is not treated as off.
 
-**It doesn't drop -- it doesn't explode.** A protected run still completes normally (exit code `0`). SchemaQuench applies every additive and modifying change as usual, skips the drops, and logs each table, column, foreign-key, constraint, statistic, index and period drop it withheld, recording them in the deployment summary under a `preventDrop` manifest -- so you get a precise list of what was *not* removed (`objectType` + `objectName`) without the run failing. The scheduled-event drop pass is simply off under protection, so an event is not listed. Read the manifest to see whether a package genuinely intends those removals; if it does, deploy that package to an unprotected environment, or clear protection deliberately.
+**It doesn't drop -- it doesn't explode.** A protected run still completes normally (exit code `0`). SchemaQuench applies every additive and modifying change as usual, skips the drops, and logs each table, column, foreign-key, constraint, statistic, index, full-text index and period drop it withheld, recording them in the deployment summary under a `preventDrop` manifest -- so you get a precise list of what was *not* removed (`objectType` + `objectName`) without the run failing. The scheduled-event drop pass is simply off under protection, so an event is not listed. Read the manifest to see whether a package genuinely intends those removals; if it does, deploy that package to an unprotected environment, or clear protection deliberately.
 
 **Transient drops are untouched.** Protection suppresses only removal *by absence*. An object that is still declared but has to be dropped and recreated to apply a change -- modifying an index or a constraint, dropping an index to alter the column it covers and putting it back (SQL Server), recreating a computed column whose expression changed (SQL Server) or a generated column whose expression changed (PostgreSQL before 17) -- reconciles exactly as it always does. Those drops are part of applying your declared schema, not removing something you left out, so protected mode never blocks them.
+
+#### What `PreventDrop` does not cover
+
+These are still dropped when the package no longer declares them, and the drop is not in the `preventDrop` manifest, even though a protected run's log opens by saying that no object is dropped for being absent. In a protected environment, keep each one in the package until you mean to remove it:
+
+- **Indexed views (SQL Server) and materialized views (PostgreSQL)** that a template deployed and no longer declares, while it still declares another one; and an index removed from a view that is still declared.
+- **Edge constraints on a graph edge table (SQL Server).** The table's own `DropForeignKeysRemovedFromProduct: false` keeps them.
+- **`CHECK` constraints on a domain type (PostgreSQL).**
+
+A full-text index the package no longer declares is kept, with one limit: if the same deploy changes a column the index covers, or the unique index it is keyed on, SQL Server will not make the change under it, so the full-text index is dropped, and the package has nothing to create it from again. The log and the summary list that drop.
+
+**Row-level security policies (PostgreSQL) are the one deliberate exception.** A policy the package no longer declares is dropped whatever `PreventDrop` says, because a policy left behind goes on deciding who can see which rows. See [Row-Level Security Policies](table-json.md#row-level-security-policies-postgresql).
 
 **How it relates to the other controls.** Three layers, narrowest-winning intent:
 
 - **`Drop…RemovedFromProduct` cascade** — per-object-type, four-tier (environment → product → template → table). Fine-grained: "should *this kind* of by-absence drop run *here*?"
 - **Per-table `PreventDrop`** — a sticky, persisted guard on *one named table*, surviving its removal from the package.
-- **Environment `PreventDrop`** — a whole-run blanket: "for this deployment, don't remove *anything* by absence." The simplest possible answer when the rule is "this environment never drops."
+- **Environment `PreventDrop`** — a whole-run blanket over every kind of object listed above. The simplest answer when the rule is "this environment does not drop."
 
 They compose. The environment switch is the outermost guarantee; the cascade and per-table guards still apply beneath it for environments that aren't fully locked down.
 
@@ -1564,7 +1576,7 @@ Controls whether SchemaQuench drops a scheduled event that exists on the server 
 |---|---|---|
 | Environment | `DropEventsRemovedFromProduct` in `SchemaQuench.settings.json` (or `SmithySettings_DropEventsRemovedFromProduct` environment variable) | `false` |
 
-It defaults to off for the same reason `DropPeriodsRemovedFromProduct` does: a package with no `Events` entry is not necessarily saying "this database has no events" — it may simply predate declared events. Removal also reaches only events SchemaSmith created; one made by hand, or by a scripted `Events/` file, is never touched. Under the no-drop protection tier ([`PreventDrop`](#preventdrop) set for the environment) the flag is forced off along with every other drop-by-absence pass.
+It defaults to off for the same reason `DropPeriodsRemovedFromProduct` does: a package with no `Events` entry is not necessarily saying "this database has no events" — it may simply predate declared events. Removal also reaches only events SchemaSmith created; one made by hand, or by a scripted `Events/` file, is never touched. It goes by the product, not by the template: when two templates of one product declare events in the same database, each template's deploy drops the events only the other declares, so after every run only the last template's are left. Leave the setting off for such a product, or declare all of a database's events in one template. Under the no-drop protection tier ([`PreventDrop`](#preventdrop) set for the environment) the flag is forced off, as the other covered drop-by-absence passes are.
 
 > **Note:** this is an environment setting only. `DropEventsRemovedFromProduct` is not a package property and appears in no generated `.json-schemas` file, so leaving it in a `Product.json` stops the deploy before it connects, and leaving it in a `Template.json` stops the deploy when it reads that template, after it has connected and before it changes the database, in both cases as an unexpected property; `--Validate` reports either as `SS-JSON-001` (Error) and exits `2`. Set it in `SchemaQuench.settings.json` or as `SmithySettings_DropEventsRemovedFromProduct`.
 

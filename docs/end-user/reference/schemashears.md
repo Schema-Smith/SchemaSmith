@@ -169,13 +169,15 @@ That is the PostgreSQL form. `DropExcludeConstraintsRemovedFromProduct` is writt
 
 `PruneObsoleteMigrationTracking: false` is written into every patch, whatever `--AllowDrops` says: a patch carries only some of the product's migration scripts, and pruning the run-once record of every script it leaves out would make the next full deploy run them all again.
 
-This is the correct posture for a patch: deploy what's in scope, leave every other object in place.
+This is the correct posture for a patch: deploy what's in scope, leave every other object in place -- with one exception.
+
+> **Indexed views (SQL Server) and materialized views (PostgreSQL) have no drop flag.** A patch that carries one of a template's indexed or materialized views drops the template's others, with the permissions granted on them. List every file in that template's `Indexed Views/` or `Materialized Views/` folder in the manifest, or none of them; the always-include file can name the folder. A patch that carries none leaves them alone. A view the target has and the source no longer declares is dropped when the patch carries the others.
 
 ### Enforcement
 
 **Every stamped flag is enforced.** As of v2.2.0, SchemaQuench's drop-control covers every category SchemaShears suppresses: a table absent from the patch is not dropped, and on the tables the patch does include, columns, foreign keys, check constraints, exclude constraints, and statistics that exist in the target but not in the table JSON are preserved -- along with out-of-band indexes (`DropUnknownIndexes` stays `false`) and, since v2.7.2, indexes the product no longer declares (`DropIndexesRemovedFromProduct` stays `false`). See the per-flag sections in the [SchemaQuench Reference](configuration.md#droptablesremovedfromproduct) for exact semantics.
 
-The user promise is: _a patch won't drop objects you didn't include_ -- unless you explicitly re-enable a category with `--AllowDrops`, or the target's own SchemaQuench settings turn on one of the two drop settings a patch cannot carry (see below).
+The user promise is: _a patch won't drop objects you didn't include_ -- [indexed and materialized views](#default-behavior) apart, and unless you explicitly re-enable a category with `--AllowDrops`, or the target's own SchemaQuench settings turn on one of the two drop settings a patch cannot carry (see below).
 
 ### Selectively re-enabling drops
 
