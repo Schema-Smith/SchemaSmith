@@ -142,6 +142,10 @@ It stamps only the flags your engine accepts: PostgreSQL's patch also carries
 `"DropExcludeConstraintsRemovedFromProduct": false` (exclude constraints exist nowhere else), and MySQL and
 MariaDB have no `DropStatisticsRemovedFromProduct` to stamp.
 
+> **Indexed and materialized views have no flag to stamp.** This lab's package has none. In a package that does,
+> a patch carrying one of a template's indexed views (SQL Server) or materialized views (PostgreSQL) drops the
+> template's others. Put every file in that folder in the manifest, or none of them.
+
 Lint it before it goes anywhere:
 
 ```bash
