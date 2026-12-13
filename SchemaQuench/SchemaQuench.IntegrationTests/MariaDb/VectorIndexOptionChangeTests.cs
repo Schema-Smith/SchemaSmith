@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
@@ -38,7 +39,7 @@ public class VectorIndexOptionChangeTests : ObjectScriptDeployFixture
     [OneTimeTearDown]
     public void DropTable() => Exec($"DROP TABLE IF EXISTS `{Table}`");
 
-    private void WriteTable(string options, string tableOptions = "")
+    private void WriteTable(string options, string tableOptions = "", string keyedColumn = "id")
     {
         WritePackage("""{ "FolderPath": "Before Scripts", "QuenchSlot": "Before" }""", "Before Scripts");
         File.WriteAllText(Path.Join(TemplateDir, "Tables", $"{Table}.json"), $$"""
@@ -46,11 +47,13 @@ public class VectorIndexOptionChangeTests : ObjectScriptDeployFixture
                 "Name": "`{{Table}}`",{{tableOptions}}
                 "Columns": [
                     { "Name": "`id`", "DataType": "INT", "Nullable": false },
-                    { "Name": "`v`", "DataType": "VECTOR(3)", "Nullable": false }
+                    { "Name": "`v`", "DataType": "VECTOR(3)", "Nullable": false },
+                    { "Name": "`n`", "DataType": "INT", "Nullable": false }
                 ],
                 "Indexes": [
                     { "Name": "`PRIMARY`", "PrimaryKey": true, "Unique": true, "IndexColumns": "`id`" },
-                    { "Name": "`vx`", "IndexType": "VECTOR", "IndexColumns": "`v`"{{options}} }
+                    { "Name": "`vx`", "IndexType": "VECTOR", "IndexColumns": "`v`"{{options}} },
+                    { "Name": "`ix_plain`", "IndexColumns": "`{{keyedColumn}}`" }
                 ]
             }
             """);
@@ -103,6 +106,55 @@ public class VectorIndexOptionChangeTests : ObjectScriptDeployFixture
             Assert.That(CreateTable(), Does.Contain("`M`='8'").And.Contain("`DISTANCE`='cosine'"), "the index is still there, as it was");
             Assert.That(IndexActions(gated), Does.Not.Contain("dropped"), gated.DescribeAudit());
         });
+    }
+
+    // 11.8.10, 12.3.4 and 13.1 lowered the most M takes from 200 to 127. The rebuild dropped the index first, so the refused
+    // create left the table without it.
+    [TestCase(128)]
+    [TestCase(200)]
+    [TestCase(201)]
+    public void AnMThisServerRefuses_StopsTheDeployBeforeAnyIndexIsDropped_AndOneItTakesIsBuilt(int m)
+    {
+        WriteTable(""", "M": 8 """);
+        Deploy();
+        var limit = Count("SELECT NUMERIC_MAX_VALUE FROM INFORMATION_SCHEMA.SYSTEM_VARIABLES WHERE VARIABLE_NAME = 'MHNSW_DEFAULT_M'");
+
+        // ix_plain changes too: the modified-table step drops it and only the indexes step puts it back.
+        WriteTable($""", "M": {m} """, keyedColumn: "n");
+        var changed = Deploy(expectSuccess: false);
+
+        var said = string.Join(" | ", changed.Log.Where(l => l != null && l.StartsWith("ERROR")));
+        Assert.Multiple(() =>
+        {
+            if (m <= limit)
+            {
+                Assert.That(said, Is.Empty);
+                Assert.That(CreateTable(), Does.Contain($"`M`='{m}'").And.Contain("KEY `ix_plain` (`n`)"));
+                return;
+            }
+            Assert.That(said, Does.Contain($"M up to {limit}").And.Contain($"`{Table}`.`vx` declares M {m}"));
+            Assert.That(CreateTable(), Does.Contain("`M`='8'").And.Contain("KEY `ix_plain` (`id`)"), "every index is as it was");
+            Assert.That(changed.Audit, Is.Empty, changed.DescribeAudit());
+        });
+    }
+
+    // A drift check builds nothing, so it reports the difference instead of stopping.
+    [Test]
+    public void ADriftCheck_ReportsAnIndexWithAnMThisServerRefuses()
+    {
+        WriteTable(""", "M": 8 """);
+        Deploy();
+        WriteTable(""", "M": 201 """);
+        var drift = RunDrift(settings: new Dictionary<string, string> { ["KindleTheForge"] = "false" });
+        Assert.That(drift.Report?.Targets.SelectMany(t => t.Changes).Select(c => c.ObjectName) ?? [], Does.Contain($"{Table}.vx"), drift.Describe());
+    }
+
+    [Test]
+    public void AGatedOffIndex_WithAnMThisServerRefuses_DoesNotStopTheDeploy()
+    {
+        WriteTable(""", "M": 201, "ShouldApplyExpression": "SELECT 0" """);
+        Deploy();
+        Assert.That(CreateTable(), Does.Contain("ix_plain").And.Not.Contain("VECTOR KEY"));
     }
 
     [Test]

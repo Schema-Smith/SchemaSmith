@@ -64,12 +64,12 @@ public class QuenchStepOrderTests
         return names;
     }
 
-    internal static Recording Run(Platform platform, Template template, bool whatIf, bool updateTables = true, bool deliverData = false)
-        => RunWith(platform, template, whatIf, updateTables, deliverData, checkpointing: null);
+    internal static Recording Run(Platform platform, Template template, bool whatIf, bool updateTables = true, bool deliverData = false, string serverVersion = null)
+        => RunWith(platform, template, whatIf, updateTables, deliverData, checkpointing: null, serverVersion: serverVersion);
 
     internal static Recording RunWith(Platform platform, Template template, bool whatIf, bool updateTables = true, bool deliverData = false, ICheckpointing checkpointing = null,
         Action<IConfigurationRoot> configure = null, Action<IDbCommand> onExecute = null, bool expectSuccess = true, Action<DatabaseQuench> capture = null,
-        Action<IDbConnectionFactory, IDbConnection> configureFactory = null, ChangeAuditCapture changeAudit = null, Func<string, IDataReader> readerFor = null)
+        Action<IDbConnectionFactory, IDbConnection> configureFactory = null, ChangeAuditCapture changeAudit = null, Func<string, IDataReader> readerFor = null, string serverVersion = null)
     {
         var recording = new Recording();
         FactoryContainer.Register<IFile>(Substitute.For<IFile>());
@@ -94,7 +94,7 @@ public class QuenchStepOrderTests
             recording.Statements.Add(text);
             onExecute?.Invoke(command);
             if (text == TargetVersionDetector.GetVersionQuery(platform))
-                return platform switch
+                return serverVersion ?? platform switch
                 {
                     Platform.SqlServer => "16.0.4135.4",
                     Platform.PostgreSQL => "160004",
@@ -392,6 +392,29 @@ public class QuenchStepOrderTests
             Assert.That(RecordExpressionMapStep(platform, drift: false, whatIf: true).Applies(), Is.True, "a --WhatIf no longer undoes the adopt step's preview writes");
             Assert.That(RecordExpressionMapStep(platform, drift: false, whatIf: false).Applies(), Is.True, "a deploy no longer records the expression map");
         });
+    }
+
+    // The modified-table step drops changed indexes that only the indexes step puts back, so a vector index the server will
+    // not build has to stop the deploy before either. Below MariaDB 11.7, and on MySQL, there is nothing to ask.
+    [Test]
+    public void TheVectorIndexLimit_IsAskedBeforeAnyTableStep()
+    {
+        var names = Steps(Platform.MariaDb).Select(s => s.Name).ToList();
+        Assert.That(names.IndexOf("VectorIndexLimits"), Is.GreaterThan(-1).And.LessThan(names.IndexOf("MissingTablesAndColumns")));
+    }
+
+    [TestCase(Platform.MySQL, "8.4.3", false)]
+    [TestCase(Platform.MariaDb, "10.2.44-MariaDB", false)]
+    [TestCase(Platform.MariaDb, "11.7.2-MariaDB", true)]
+    public void TheVectorIndexLimit_IsAskedOnlyWhereThereAreVectorIndexes(Platform platform, string version, bool asked)
+    {
+        var template = new Template { Name = "T" };
+        if (platform == Platform.MariaDb)
+            template.Tables.Add(new MariaDbTable { Name = "`t`", Indexes = { new MariaDbIndex { Name = "`vx`", IndexType = "VECTOR", IndexColumns = "`v`", M = 200 } } });
+        else
+            template.Tables.Add(new MySqlTable { Name = "`t`", Indexes = { new MySqlIndex { Name = "`vx`", IndexType = "VECTOR", IndexColumns = "`v`" } } });
+        var sent = Run(platform, template, whatIf: false, serverVersion: version).Statements;
+        Assert.That(sent.Any(s => s.Contains("MHNSW_DEFAULT_M")), Is.EqualTo(asked));
     }
 
     // Target:Tables runs only the steps it names, so a misspelt or renamed step would drop its check from a scoped preview

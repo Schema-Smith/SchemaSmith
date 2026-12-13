@@ -80,6 +80,20 @@ public class MariaDbVectorIndexOptionsTests
         Assert.That(MariaDbVectorIndexOptions.NeedsRebuild(declared, Defaults, 6, "euclidean"), Is.EqualTo(expected));
     }
 
+    // An index built with M 200 before an upgrade keeps working on a server that now takes 127, so it is left alone.
+    [TestCase("`vx`", 127, false)]
+    [TestCase("`vx`", 128, true)]
+    [TestCase("`vx`", null, false)]
+    [TestCase("`old`", 200, false)]
+    [TestCase("`old`", 199, true)]
+    [TestCase("`missing`", 200, true)]
+    public void AnMPastTheServersLimit_CountsOnlyWhereTheIndexHasToBeBuilt(string name, int? m, bool expected)
+    {
+        const string live = "CREATE TABLE `t` (\n  VECTOR KEY `vx` (`v`) `M`='8',\n  VECTOR KEY `old` (`w`) `m`='200'\n) ENGINE=InnoDB";
+        var declared = new MariaDbIndex { Name = name, IndexType = "VECTOR", IndexColumns = "`v`", M = m };
+        Assert.That(MariaDbVectorIndexOptions.NeedsAnMPastTheLimit(declared, live, 127), Is.EqualTo(expected));
+    }
+
     [Test]
     public void AnIndexThatIsNotLiveOrNotAVectorIndex_IsNotARebuild()
     {

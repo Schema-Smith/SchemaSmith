@@ -42,6 +42,8 @@ public sealed class CoherenceCheck : ISchemaCheck
     private const string VectorIndexColumnCode = "SS-IDX-005";
     private const string VectorIndexCountCode = "SS-IDX-006";
     private const string PrimaryKeyCountCode = "SS-IDX-007";
+    private const string VectorIndexLimitCode = "SS-IDX-008";
+    private const int VectorIndexCurrentMaxM = 127;
     private const string PeriodPairIncompleteCode = "SS-TMP-001";
     private const string PeriodRoleRepeatedCode = "SS-TMP-002";
     private const string PeriodWithoutTemporalCode = "SS-TMP-003";
@@ -151,6 +153,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         [VectorIndexColumnCode] = ErrorLevel,
         [VectorIndexCountCode] = ErrorLevel,
         [PrimaryKeyCountCode] = ErrorLevel,
+        [VectorIndexLimitCode] = WarningLevel,
         [PeriodPairIncompleteCode] = ErrorLevel,
         [PeriodRoleRepeatedCode] = ErrorLevel,
         [PeriodWithoutTemporalCode] = ErrorLevel,
@@ -1029,6 +1032,10 @@ public sealed class CoherenceCheck : ISchemaCheck
             if (vectorIndexes.Count > 1 && !ReferenceEquals(vectorIndexes[0], index))
                 yield return new Finding(Severity.Error, VectorIndexCountCode, Category, location,
                     $"Index '{index.Name}' is the table's second VECTOR index, after '{vectorIndexes[0].Name}': MariaDB allows one per table.");
+            if (index is MariaDbIndex { M: > VectorIndexCurrentMaxM } wide)
+                yield return new Finding(Severity.Warning, VectorIndexLimitCode, Category, location,
+                    $"Index '{index.Name}' is a VECTOR index with M {wide.M}. MariaDB 11.8.10, 12.3.4 and 13.1 take at most " +
+                    $"{VectorIndexCurrentMaxM}, and a deploy that has to build the index there stops before it changes a table. Declare {VectorIndexCurrentMaxM} or less.");
         }
 
         // A temporal key (WITHOUT OVERLAPS) is a primary key or unique key; on MariaDB its last part names one of the

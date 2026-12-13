@@ -58,6 +58,13 @@ public static class MariaDbVectorIndexOptions
                || !string.Equals(declared.Distance ?? serverDefaultDistance, live.Distance ?? serverDefaultDistance, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Whether a declared VECTOR index needs building with an <c>M</c> this server refuses. One that stands with the same
+    /// <c>M</c>, built before an upgrade lowered the limit, keeps working and needs nothing.
+    /// </summary>
+    public static bool NeedsAnMPastTheLimit(MariaDbIndex declared, string createTable, int limit) =>
+        declared.M > limit && !(Read(createTable).TryGetValue(Unquote(declared.Name), out var live) && live.M == declared.M);
+
     private static string Unquote(string name)
     {
         name = name?.Trim();

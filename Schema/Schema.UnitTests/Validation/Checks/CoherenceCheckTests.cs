@@ -672,6 +672,21 @@ public class CoherenceCheckTests(string culture)
         Assert.That(VectorCodes(Embeddings(Vector("`vx`", "`v`"), Vector("`wx`", "`w`"))), Is.EqualTo(new[] { "SS-IDX-006" }));
     }
 
+    [TestCase(127, false)]
+    [TestCase(128, true)]
+    [TestCase(200, true)]
+    [TestCase(null, false)]
+    public void AVectorIndexWithAnMTheCurrentReleasesRefuse_IsAWarning(int? m, bool warned)
+    {
+        var index = Vector("`vx`", "`v`");
+        index.M = m;
+        var findings = RunOnMaria(Embeddings(index)).Where(f => f.Code == "SS-IDX-008").ToList();
+        Assert.That(findings, Has.Count.EqualTo(warned ? 1 : 0));
+        if (!warned) return;
+        Assert.That(findings[0].Severity, Is.EqualTo(Severity.Warning));
+        Assert.That(findings[0].Message, Does.Contain($"M {m}").And.Contain("11.8.10, 12.3.4 and 13.1").And.Contain("127"));
+    }
+
     // ---- JSON indexes (SS-JSX-001 .. SS-JSX-004) ----
     //
     // A JSON index is on one json column, one per column, on a table with a clustered primary key; its paths start at $,

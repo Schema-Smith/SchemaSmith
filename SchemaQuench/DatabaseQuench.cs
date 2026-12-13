@@ -2013,6 +2013,54 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
         }
     }
 
+    // The most M takes fell from 200 to 127 within a release line (11.8.10, 12.3.4), so the server is asked: an index's M and
+    // mhnsw_default_m share one limit. An index already built with a larger M keeps working, so only one to be built counts.
+    private void RefuseVectorIndexesPastTheServersLimit(IDbCommand cmd)
+    {
+        var declared = _template.Tables
+            .SelectMany(t => t.Indexes.OfType<Schema.Domain.MariaDb.MariaDbIndex>()
+                .Where(i => i.M != null && string.Equals(i.IndexType, "VECTOR", StringComparison.OrdinalIgnoreCase))
+                .Select(i => (Table: t, Index: i)))
+            .ToList();
+        if (declared.Count == 0) return;
+
+        cmd.CommandText = "SELECT NUMERIC_MAX_VALUE FROM INFORMATION_SCHEMA.SYSTEM_VARIABLES WHERE VARIABLE_NAME = 'MHNSW_DEFAULT_M'";
+        if (!int.TryParse(Convert.ToString(cmd.ExecuteScalar(), CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out var limit)) return;
+
+        var refused = declared.Where(d => d.Index.M > limit
+                                          && Applies(d.Table.ShouldApplyExpression) && Applies(d.Index.ShouldApplyExpression)
+                                          && MariaDbVectorIndexOptions.NeedsAnMPastTheLimit(d.Index, LiveTable(d.Table), limit))
+            .Select(d => $"`{Unquote(d.Table.Name)}`.`{Unquote(d.Index.Name)}` declares M {d.Index.M}")
+            .ToList();
+        if (refused.Count > 0)
+            throw new RunFailedException($"This server builds a VECTOR index with M up to {limit}: {string.Join("; ", refused)}. "
+                                         + $"Declare {limit} or less. The deploy stopped before its table steps.");
+        return;
+
+        bool Applies(string gate) => string.IsNullOrEmpty(gate) || GateAllows(cmd, gate);
+
+        // A table this deploy renames is still under its old name here.
+        string LiveTable(Table table)
+        {
+            foreach (var name in new[] { Unquote(table.Name), Unquote(table.OldName) }.Where(n => n.Length > 0))
+            {
+                cmd.CommandText = "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() "
+                                  + $"AND TABLE_TYPE <> 'VIEW' AND TABLE_NAME = '{EscapeMySqlLiteral(name)}'";
+                if (Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 0) continue;
+                cmd.CommandText = $"SHOW CREATE TABLE `{name.Replace("`", "``")}`";
+                using var reader = cmd.ExecuteReader();
+                return reader.Read() ? reader.GetString(1) : "";
+            }
+            return "";
+        }
+
+        static string Unquote(string name)
+        {
+            name = name?.Trim() ?? "";
+            return name.Length > 1 && name[0] == '`' && name[^1] == '`' ? name[1..^1].Replace("``", "`") : name;
+        }
+    }
+
     private void RebuildChangedVectorIndexes(IDbCommand cmd)
     {
         var declared = _template.Tables

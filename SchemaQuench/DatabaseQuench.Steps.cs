@@ -203,6 +203,11 @@ public partial class DatabaseQuench
                 if (incomplete.Count > 0) throw new RunFailedException(TableVisibilityCheck.Refusal(_product.Platform, incomplete));
             }, tableCmd.Connection), StepPreview.SameCall),
 
+            // Before any table step: the modified-table step drops other changed indexes, which only the indexes step puts
+            // back, so a limit met there would leave those dropped too. A drift check builds nothing, so it is not asked.
+            new("VectorIndexLimits", null, () => _product.Platform == Platform.MariaDb && _updateTables && !IsDrift && _mySqlServerVersionNum >= 1107,
+                () => RetryOnContention(() => RefuseVectorIndexesPastTheServersLimit(tableCmd), tableCmd.Connection), StepPreview.SameCall),
+
             new("MissingTablesAndColumns", null, TablesUpdated, () =>
             {
                 // Said before the change, so a column whose existing NULLs refuse it fails with its reason in view.
