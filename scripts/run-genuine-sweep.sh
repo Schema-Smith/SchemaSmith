@@ -37,6 +37,7 @@ RECORD="docs/development/genuine-sweep-results.md"
 SWEEP_SHA="$(git rev-parse --short HEAD)"
 SWEEP_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 SWEEP_ROWS=""
+FAILED=""
 
 # Port -> version, so the RECORD names what was certified rather than a number nobody can decode a
 # year later. These four are the whole no-container range: MCR publishes no SQL Server image older
@@ -65,12 +66,33 @@ for port in 14330 14331 14332 14333; do
   # A fixture's one-time teardown error fails the run under a "Passed!" summary; the record must show it.
   [ "$rc" -ne 0 ] && summary="FAILED (exit $rc): ${summary:-NO RESULT}"
   expected="17 passed / 6 skipped"; [ "$port" = "14333" ] && expected="16 passed / 7 skipped"
+  # Only the counts above are a pass: a failed test, a run that selected nothing and a test that stopped running all miss them.
+  case "$rc:$summary" in
+    "0:Passed!"*" Failed: "*" 0, Passed: "*" ${expected%% *}, Skipped: "*" $(echo "$expected" | awk '{print $4}'), Total: "*) ;;
+    *) FAILED="${FAILED}  $port: ${summary:-NO RESULT} -- expected $expected
+" ;;
+  esac
   SWEEP_ROWS="${SWEEP_ROWS}| SQL Server $(version_for "$port") @ $port | ${summary:-NO RESULT} | $expected |
 "
 done
 echo "===== 2. 2008 emit-guard cert (default settings; fixture reaches 14330 itself) ====="
 dotnet test SchemaQuench/SchemaQuench.IntegrationTests/SchemaQuench.IntegrationTests.csproj --no-build \
-  --filter "FullyQualifiedName~GenuineSql2008EmitGuardCert" 2>&1 | grep -E "^(Passed!|Failed!)|^  Failed "
+  --filter "FullyQualifiedName~GenuineSql2008EmitGuardCert" 2>&1 | tee /tmp/ss-sweep-cert.log | grep -E "^(Passed!|Failed!)|^  Failed "
+rc=${PIPESTATUS[0]}
+summary="$(grep -E "^(Passed!|Failed!)" /tmp/ss-sweep-cert.log | head -1)"
+case "$rc:$summary" in
+  "0:Passed!"*) ;;
+  *) FAILED="${FAILED}  emit-guard cert (exit $rc): ${summary:-NO RESULT}
+" ;;
+esac
+
+# The record is what check-sweep-record.sh takes as proof, and it reads only the commit, so a failed sweep leaves none.
+if [ -n "$FAILED" ]; then
+  echo
+  echo "FAIL: the sweep did not pass, and nothing was recorded. Full output: /tmp/ss-sweep-*.log"
+  printf "%s" "$FAILED"
+  exit 1
+fi
 
 # Appended, never rewritten: the history of what was swept is the point.
 mkdir -p "$(dirname "$RECORD")"
