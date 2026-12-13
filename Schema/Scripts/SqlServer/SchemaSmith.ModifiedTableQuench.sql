@@ -3150,6 +3150,28 @@ BEGIN TRY
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   
+  -- No-drop protection tier (#270): a full-text index the package no longer declares is kept, and recorded as
+  -- 'dropSuppressed' for the manifest. Taking it off the existing set keeps the pass below from comparing it with a
+  -- declaration that is not there; a declared one that changed is still rebuilt. One an earlier pass had to drop is
+  -- not listed as kept. Audit rows only -- no DDL -- so this runs regardless of @WhatIf.
+  IF @CaptureWouldDrop = 1
+  BEGIN
+    RAISERROR('Capture full-text indexes suppressed by PreventDrop (would drop by absence)', 10, 100) WITH NOWAIT
+    SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST(
+      'RAISERROR(''  Full-text index on ' + REPLACE(REPLACE(ei.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ei.[TableName], '''', ''''''), '%', '%%') + ' removed from product but PreventDrop is active -- skipping drop (protected)'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+      'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''fullTextIndex'', N''' + REPLACE((ei.[Schema] + '.' + ei.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropSuppressed'');' AS NVARCHAR(MAX))
+      FROM #ExistingFullTextIndexes ei WITH (NOLOCK)
+      JOIN sys.fulltext_indexes ft ON ft.[object_id] = OBJECT_ID(ei.[Schema] + '.' + ei.[TableName])
+      WHERE NOT EXISTS (SELECT 1 FROM #FullTextIndexes fi WITH (NOLOCK) WHERE fi.[Schema] = ei.[Schema] AND fi.[TableName] = ei.[TableName])
+        AND NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                         WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'fullTextIndex'
+                           AND a.ObjectName = ei.[Schema] + '.' + ei.[TableName])
+      FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+    IF @v_SQL IS NOT NULL EXEC(@v_SQL)
+    DELETE ei FROM #ExistingFullTextIndexes ei
+      WHERE NOT EXISTS (SELECT 1 FROM #FullTextIndexes fi WITH (NOLOCK) WHERE fi.[Schema] = ei.[Schema] AND fi.[TableName] = ei.[TableName])
+  END
+
   -- A full-text index's columns are a set: the order they are declared in is not a change.
   RAISERROR('Drop Modified or Removed FullText Indexes', 10, 100) WITH NOWAIT
   IF @v_HasFullTextIndexes = 1
