@@ -5,9 +5,11 @@ using System.Data;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using NSubstitute;
 using NUnit.Framework;
 using Schema.DataAccess;
 using Schema.Domain;
+using Schema.Utility;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 
@@ -53,6 +55,9 @@ public abstract class SkippedTableDeploySharedTests : ObjectScriptDeployFixture
     private bool SkipsUnderDdl =>
         Platform == Platform.MariaDb || (Scalar("SELECT VERSION()")?.ToString() ?? "").StartsWith("5.", StringComparison.Ordinal);
 
+    private bool SaysItWaits(object message) =>
+        message?.ToString()?.Contains($"{Table} is being changed by another session; waiting", StringComparison.Ordinal) == true;
+
     [Test]
     public void ADeployWhileAnotherSessionsDdlHoldsADeclaredTable_WaitsForIt_SaysSo_AndGoesOn()
     {
@@ -62,14 +67,20 @@ public abstract class SkippedTableDeploySharedTests : ObjectScriptDeployFixture
         using (var hold = new MetadataLockHold(Open, MainDb, Table, Partner))
         {
             held = hold.IsHeld();
-            var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new System.Collections.Generic.Dictionary<string, string> { ["Target:ContentionRetryAttempts"] = "2" }));
-            Thread.Sleep(TimeSpan.FromSeconds(4));
+            // The hold lasts until the deploy has met the held table: it says it waits for it, or, where no read skips it
+            // (MySQL 8.0), it waits on the lock or finishes.
+            var announced = SkipsUnderDdl;
+            using var saidItWaits = new ManualResetEventSlim();
+            var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new System.Collections.Generic.Dictionary<string, string> { ["Target:ContentionRetryAttempts"] = "2" },
+                configure: _ => LogFactory.GetLogger("ProgressLog").When(l => l.Info(Arg.Is<object>(m => SaysItWaits(m)))).Do(_ => saidItWaits.Set())));
+            var met = SpinWait.SpinUntil(() => saidItWaits.Wait(100) || deploy.IsCompleted || (!announced && hold.AnotherSessionWaitsOnALock()), TimeSpan.FromMinutes(2));
             hold.Dispose();
+            Assert.That(met, Is.True, "the deploy neither met the held table nor finished in two minutes");
             Assert.That(deploy.Wait(TimeSpan.FromMinutes(3)), Is.True, "the deploy did not finish once the DDL ended");
             result = deploy.Result;
         }
 
-        var waitLines = result.Log.Where(l => l != null && l.Contains($"{Table} is being changed by another session; waiting")).ToList();
+        var waitLines = result.Log.Where(l => SaysItWaits(l)).ToList();
         Assert.Multiple(() =>
         {
             Assert.That(held, Is.True, "the RENAME did not hold its lock; the test proved nothing");

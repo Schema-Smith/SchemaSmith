@@ -7,9 +7,11 @@ using System.Data.Common;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using NSubstitute;
 using NUnit.Framework;
 using Schema.DataAccess;
 using Schema.Domain;
+using Schema.Utility;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 
@@ -403,6 +405,9 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    private static bool SaysItWaitsFor(object message, string table) =>
+        message?.ToString()?.Contains($"{table} is being changed by another session; waiting", StringComparison.Ordinal) == true;
+
     // Each way a held table can matter to the deploy, on its own: the deploy waits for it, says so, and goes on.
     [TestCase("declared")]
     [TestCase("oldname")]
@@ -444,21 +449,27 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
                 break;
         }
 
+        // Without PROCESS a key from the held table into a declared one cannot be seen until the table is opened, so it is
+        // deferred: the widening needs none of its keys and the engine makes it, so nothing waits for that table.
+        var deferred = how == "keyIntoDeclared" && !InstallerHasProcess;
+        var announced = SkipsUnderDdl && !deferred;
         DeployResult result;
         bool isHeld;
         using (var hold = Hold(held))
         {
             isHeld = hold.IsHeld();
-            var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:ContentionRetryAttempts"] = "2" }));
-            Thread.Sleep(TimeSpan.FromSeconds(6));
+            // The hold lasts until the deploy has met the held table: it says it waits for it, or, where no read skips it
+            // (MySQL 8.0) or the deploy defers it, it waits on a lock or finishes.
+            using var saidItWaits = new ManualResetEventSlim();
+            var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:ContentionRetryAttempts"] = "2" },
+                configure: _ => LogFactory.GetLogger("ProgressLog").When(l => l.Info(Arg.Is<object>(m => SaysItWaitsFor(m, held)))).Do(_ => saidItWaits.Set())));
+            var met = SpinWait.SpinUntil(() => saidItWaits.Wait(100) || deploy.IsCompleted || (!announced && hold.AnotherSessionWaitsOnALock()), TimeSpan.FromMinutes(2));
             hold.Dispose();
+            Assert.That(met, Is.True, "the deploy neither met the held table nor finished in two minutes");
             Assert.That(deploy.Wait(TimeSpan.FromMinutes(3)), Is.True, "the deploy did not finish once the DDL ended");
             result = deploy.Result;
         }
 
-        // Without PROCESS a key from the held table into a declared one cannot be seen until the table is opened, so it is
-        // deferred: the widening needs none of its keys and the engine makes it, so nothing waits for that table.
-        var deferred = how == "keyIntoDeclared" && !InstallerHasProcess;
         Assert.Multiple(() =>
         {
             Assert.That(isHeld, Is.True, "the RENAME did not hold its lock; the test proved nothing");

@@ -19,6 +19,7 @@ public sealed class MetadataLockHold : IDisposable
     private readonly IDbConnection _holder;
     private readonly IDbConnection _renamer;
     private readonly IDbConnection _watcher;
+    private readonly string _database;
     private readonly string _qualifiedTable;
     private readonly long _renamerId;
     private readonly Task _rename;
@@ -26,6 +27,7 @@ public sealed class MetadataLockHold : IDisposable
     public MetadataLockHold(Func<IDbConnection> openConnection, string database, string table, string partner)
     {
         string Q(string name) => $"`{database}`.`{name}`";
+        _database = database;
         _qualifiedTable = Q(table);
         _holder = openConnection();
         _renamer = openConnection();
@@ -56,6 +58,10 @@ public sealed class MetadataLockHold : IDisposable
         }
         catch (DbException e) when (e.Message.Contains("Lock wait timeout", StringComparison.OrdinalIgnoreCase)) { return true; }
     }
+
+    /// <summary>Whether a session of this database's, other than the hold's own RENAME, is waiting on a table's lock.</summary>
+    public bool AnotherSessionWaitsOnALock() =>
+        Convert.ToInt64(Scalar(_watcher, $"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE DB = '{_database}' AND ID <> {_renamerId} AND STATE LIKE '%metadata lock%'")) > 0;
 
     private bool _released;
 
