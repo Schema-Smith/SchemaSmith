@@ -110,9 +110,10 @@ FLOORS=(
   "band-mariadb-118:mariadb:11.8:13418:MariaDb"
   "band-mariadb-123:mariadb:12.3:13412:MariaDb"
   "band-mariadb-13:mariadb:13:13413:MariaDb"
-  # MariaDB's minors are feature releases, so the ceiling is pinned by minor too: the bare 13 tag above follows CI's
-  # leg and rolls to 13.1 at its GA, and this keeps 13.0 covered once it does.
+  # MariaDB's minors are feature releases, so each 13 minor is pinned too: the bare 13 tag above follows CI's
+  # leg, which is at 13.1 today and moves to the next minor at its GA.
   "band-mariadb-130:mariadb:13.0:13430:MariaDb"
+  "band-mariadb-131:mariadb:13.1:13431:MariaDb"
   "band-mysql-80:mysql:8.0:13480:MySQL"
   "band-mysql-84:mysql:8.4:13484:MySQL"
   "band-mysql-97:mysql:9.7:13409:MySQL"
@@ -123,6 +124,7 @@ FLOORS=(
   "band-postgres-16:postgres:16:15416:PostgreSQL"
   "band-postgres-17:postgres:17:15417:PostgreSQL"
   "band-postgres-18:postgres:18:15418:PostgreSQL"
+  "band-postgres-19:postgres:19:15419:PostgreSQL"
 )
 
 cleanup() {
@@ -168,9 +170,9 @@ echo "--- ceiling check: is each engine's latest covered by a pinned band? ---"
 for img in mysql mariadb postgres; do assert_latest_is_covered "$img"; done
 # Every leg CI runs on a merge to main, read from the workflow rather than from a copy kept in sync by hand.
 echo "--- CI check: does a band cover every leg main runs? ---"
+py=$(find_python) || exit 1
 for engine in mysql mariadb postgres; do
   legs=$("$py" scripts/ci_matrix.py "$engine" 2>&1) || { echo "  !! $legs"; FAILED=1; continue; }
-py=$(find_python) || exit 1
   while IFS=$'\t' read -r img tag _; do
     if printf '%s\n' "${FLOORS[@]}" | grep -q ":$img:$tag:"; then
       echo "  $img:$tag -- covered"

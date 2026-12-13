@@ -29,7 +29,7 @@
     "to decay again the day the next version ships."
   ],
   "sqlserver": "2025",
-  "postgresql": "18",
+  "postgresql": "19",
   "mysql": "26",
-  "mariadb": "13.0"
+  "mariadb": "13.1"
 }

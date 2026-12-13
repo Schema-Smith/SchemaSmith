@@ -34,7 +34,7 @@ public class CiLocalParityTests
     }
 
     [TestCase("sqlserver", 4)]
-    [TestCase("postgres", 7)]
+    [TestCase("postgres", 8)]
     [TestCase("mysql", 7)]
     [TestCase("mariadb", 6)]
     [TestCase("lctn1", 2)]

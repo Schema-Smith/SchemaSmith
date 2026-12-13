@@ -11,11 +11,12 @@ name: CI (docs-only companion)
 #
 # THE SET CHANGED 2026-09-20 with the matrix-shape decision, and the branch ruleset MUST be updated to
 # match or the deadlock this file prevents comes back from the other direction -- a required context that
-# no longer runs waits forever. A pull request now produces exactly these twelve:
+# no longer runs waits forever. A pull request now produces exactly these thirteen:
 #   Build & Unit Tests
 #   Integration Tests (SQL Server 2017)      <- floor
 #   Integration Tests (SQL Server 2025)      <- ceiling
-#   Integration Tests (PostgreSQL 18)        <- ceiling
+#   Integration Tests (PostgreSQL 19)        <- ceiling
+#   Integration Tests (PostgreSQL 18)        <- the ceiling before 19; the ruleset requires it by name
 #   Integration Tests (PostgreSQL 12)        <- floor
 #   Integration Tests (MySQL 26)             <- ceiling
 #   Integration Tests (MySQL 5.7)            <- floor
@@ -100,6 +101,14 @@ jobs:
 
   integration-tests-sqlserver-2025:
     name: Integration Tests (SQL Server 2025)
+    needs: gate
+    if: needs.gate.outputs.docs_only == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "docs-only change — no integration run required."
+
+  integration-tests-postgresql-19:
+    name: Integration Tests (PostgreSQL 19)
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest

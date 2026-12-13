@@ -17,7 +17,7 @@ These are the minimum versions SchemaSmith supports for deployment:
 
 **And the other end of the range is measured, not assumed.** Every CI leg names a fixed version, never
 `latest`: each engine's newest release has a leg of its own, alongside the floor and the versions in
-between. On a merge that is SQL Server 2017, 2019, 2022 and 2025; PostgreSQL 12 through 18; MySQL 5.7.16,
+between. On a merge that is SQL Server 2017, 2019, 2022 and 2025; PostgreSQL 12 through 19; MySQL 5.7.16,
 5.7, 8.0.11, 8.0, 8.4, 9.7 and 26; and MariaDB 10.2, 10.6, 11.4, 11.8, 12.3 and 13. A separate check, the
 Engine Ceiling Ratchet, asks each engine's newest published image which version it is and **fails** when
 no pinned leg covers it. A leg that floated would rotate coverage instead of accumulating it: the version

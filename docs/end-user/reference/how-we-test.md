@@ -11,18 +11,18 @@ local gate scripts under `scripts/`, and the release workflow's `REQUIRED_CHECKS
 
 Every pull request and every push to `main` that changes code or tests builds the solution, runs the unit tests and
 then runs the full integration suite against real database servers in containers. Pull requests run a cut-down matrix:
-each engine's newest and oldest supported version, which is where version-specific defects collect. A merge to `main`
-runs every leg.
+each engine's newest and oldest supported version, which is where version-specific defects collect, and PostgreSQL 18
+as well. A merge to `main` runs every leg.
 
 | Engine | Merge to `main` | Pull request | Local only, before a release |
 |---|---|---|---|
 | SQL Server | 2017, 2019, 2022, 2025 | 2017, 2025 | 2008 R2, 2012, 2014, 2016 (genuine binaries) |
-| PostgreSQL | 12, 13, 14, 15, 16, 17, 18 | 12, 18 | |
+| PostgreSQL | 12, 13, 14, 15, 16, 17, 18, 19 | 12, 18, 19 | |
 | MySQL | 5.7.16, 5.7, 8.0.11, 8.0, 8.4, 9.7, 26 | 5.7, 26 | 5.7.21, 8.0.12, 8.0.15, 8.0.22 |
 | MariaDB | 10.2, 10.6, 11.4, 11.8, 12.3, 13 | 10.2, 13 | 10.2.13, 10.2.21, 10.4, 10.6.8, 13.0 |
 | `lower_case_table_names=1` | MySQL 8.0, MariaDB 11.4 | MySQL 8.0 | |
 
-That is 26 integration legs on a merge.
+That is 27 integration legs on a merge.
 
 > **Note:** SQL Server 2008 R2, 2012, 2014 and 2016 are tested only locally because Microsoft publishes no Linux
 > container image for them, and CI runners start database servers as Linux containers. They run as real Windows
@@ -58,7 +58,7 @@ versions CI does not run, each one a boundary where a feature or a workaround sw
 - MariaDB 10.4, system versioning without the 10.5 partitioning forms.
 - MariaDB 10.6.8, a patch with the `JSON_TABLE` bugs SchemaSmith routes around. It is the only leg that runs the
   workaround against an engine that needs it.
-- MariaDB 13.0, so the 13 line stays covered once CI's leg rolls forward to 13.1.
+- MariaDB 13.0. CI's leg follows the 13 line, which is at 13.1 now.
 - MySQL 5.7.21, the last patch before `JSON_ARRAYAGG`.
 - MySQL 8.0.12, 8.0.15 and 8.0.22, on either side of the 8.0 patch gates: instant column changes arrive at 8.0.12,
   `CHECK` constraints at 8.0.16 and invisible columns at 8.0.23.
