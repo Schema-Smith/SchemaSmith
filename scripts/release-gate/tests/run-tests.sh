@@ -42,6 +42,17 @@ assert_eq "$(trusted "$E")" "$(printf '%s\n' "$E" "$R" "$D" "$H" | sort | paste 
 P=$(commit Schema/d.cs 1 "product after the merge")
 assert_eq "$(trusted "$P")" "$P" "a product change trusts only itself"
 
+# --- find-python.sh --------------------------------------------------------------------------------------------------
+. "$RELEASE/../find-python.sh"
+mkdir -p "$WORK/bin"
+printf '#!/bin/sh\necho "Python was not found" >&2\nexit 49\n' > "$WORK/bin/placeholder"
+printf '#!/bin/sh\necho "Python 3.12.1"\n' > "$WORK/bin/real"
+chmod +x "$WORK/bin/placeholder" "$WORK/bin/real"
+assert_eq "$(find_python "$WORK/bin/placeholder" "$WORK/bin/real")" "$WORK/bin/real" "a python that starts but does not run is passed over for the next name"
+assert_eq "$(find_python "$WORK/bin/real" "$WORK/bin/placeholder")" "$WORK/bin/real" "the first name that runs is used"
+assert_eq "$(find_python "$WORK/bin/placeholder" ss-no-such-python 2>&1; echo "exit $?")" "No Python 3 runs here, and this script needs one. Tried: $WORK/bin/placeholder ss-no-such-python.
+exit 1" "when none runs, the failure names each"
+
 # --- fit-notes.sh ----------------------------------------------------------------------------------------------------
 notes="$WORK/notes.md"
 {

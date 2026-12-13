@@ -28,7 +28,7 @@ for p in Schema/Schema.UnitTests SchemaQuench/SchemaQuench.UnitTests SchemaTongs
   [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
 done
 echo "TRX results: $results"
-"$(command -v python3 || command -v python)" scripts/suite-overhead.py "$results/nunit"
+py=$(find_python) && "$py" scripts/suite-overhead.py "$results/nunit"
 if [ $status -eq 0 ]; then
   engines=",${GATE_ENGINES:-SqlServer,PostgreSQL,MySQL,MariaDb},"
   gates=(unit)

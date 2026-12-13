@@ -16,7 +16,8 @@ LIMIT="${2:-50}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 FILTER="$HERE/../ci_path_filter.py"
 LIST="$HERE/../../.github/ci-tested-paths.txt"
-PYTHON="${PYTHON:-python3}"
+. "$HERE/../find-python.sh"
+PYTHON="${PYTHON:-$(find_python)}"
 
 # The release tree differs from <sha> only in paths CI does not test.
 product_identical() {

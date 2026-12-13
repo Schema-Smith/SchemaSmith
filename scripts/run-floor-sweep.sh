@@ -169,7 +169,8 @@ for img in mysql mariadb postgres; do assert_latest_is_covered "$img"; done
 # Every leg CI runs on a merge to main, read from the workflow rather than from a copy kept in sync by hand.
 echo "--- CI check: does a band cover every leg main runs? ---"
 for engine in mysql mariadb postgres; do
-  legs=$(python3 scripts/ci_matrix.py "$engine" 2>&1) || { echo "  !! $legs"; FAILED=1; continue; }
+  legs=$("$py" scripts/ci_matrix.py "$engine" 2>&1) || { echo "  !! $legs"; FAILED=1; continue; }
+py=$(find_python) || exit 1
   while IFS=$'\t' read -r img tag _; do
     if printf '%s\n' "${FLOORS[@]}" | grep -q ":$img:$tag:"; then
       echo "  $img:$tag -- covered"
