@@ -44,8 +44,11 @@ public abstract class SettingCatalogLiveSharedTests
 
         var (scope, kind, live) = Read(cmd);
         var listed = SettingCatalog.Settings(Platform, scope, kind).Where(s => s.On(key) != null).ToDictionary(s => s.Name, s => s.On(key)!, StringComparer.OrdinalIgnoreCase);
-        // A setting an extension or a plugin registers is that library's, not the server's.
-        var unlisted = live.Keys.Where(n => !listed.ContainsKey(n) && !n.Contains('.')).OrderBy(n => n).ToList();
+        // A setting an extension or a plugin registers is that library's, not the server's: an extension's is named after it
+        // with a dot, and a plugin's with an underscore (parsec_iterations, once another fixture has installed parsec).
+        var plugins = InstalledPlugins(cmd);
+        var unlisted = live.Keys.Where(n => !listed.ContainsKey(n) && !n.Contains('.')
+                                            && !plugins.Any(p => n.StartsWith(p + "_", StringComparison.OrdinalIgnoreCase))).OrderBy(n => n).ToList();
         if (!samePatch)
         {
             TestContext.Out.WriteLine($"{Platform} {exact}: the {key} catalog was captured from {SettingCatalog.CapturedFrom(Platform, key)}, " +
@@ -116,6 +119,12 @@ public abstract class SettingCatalogLiveSharedTests
                 return (SettingScope.Server, SettingKinds.Configuration, live);
         }
     }
+
+    // The plugins loaded from a library rather than built into the server.
+    private List<string> InstalledPlugins(IDbCommand cmd) =>
+        Platform == Platform.MariaDb
+            ? Rows(cmd, "SELECT PLUGIN_NAME FROM information_schema.PLUGINS WHERE PLUGIN_LIBRARY IS NOT NULL").Select(r => r[0]).ToList()
+            : [];
 
     private static string Scalar(IDbCommand cmd, string sql)
     {
