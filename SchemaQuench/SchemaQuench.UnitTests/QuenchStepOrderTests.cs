@@ -430,7 +430,7 @@ public class QuenchStepOrderTests
             Assert.That(DatabaseQuench.TableScopeSteps, Is.SupersetOf(new[]
             {
                 "MissingTablesAndColumns", CheckpointNames.ModifiedTables, CheckpointNames.IndexesAndConstraints,
-                CheckpointNames.TableFeatures, CheckpointNames.ForeignKeys, "RebuildChangedVectorIndexes", "RecordExpressionMap",
+                CheckpointNames.TableFeatures, CheckpointNames.ForeignKeys, "VectorIndexLimits", "RebuildChangedVectorIndexes", "RecordExpressionMap",
             }));
         });
     }

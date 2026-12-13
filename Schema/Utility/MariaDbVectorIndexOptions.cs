@@ -54,16 +54,38 @@ public static class MariaDbVectorIndexOptions
     {
         if (!string.Equals(declared.IndexType, "VECTOR", StringComparison.OrdinalIgnoreCase)) return false;
         if (!Read(createTable).TryGetValue(Unquote(declared.Name), out var live)) return false;
-        return (declared.M ?? serverDefaultM) != (live.M ?? serverDefaultM)
-               || !string.Equals(declared.Distance ?? serverDefaultDistance, live.Distance ?? serverDefaultDistance, StringComparison.OrdinalIgnoreCase);
+        return OptionsDiffer(declared, live, serverDefaultM, serverDefaultDistance);
     }
 
+    /// <summary>A table's live VECTOR index, as INFORMATION_SCHEMA.STATISTICS lists it. <c>Owned</c>: the product's own.</summary>
+    public sealed record LiveIndex(string Name, string Column, string Comment, bool Visible, bool Owned);
+
     /// <summary>
-    /// Whether a declared VECTOR index needs building with an <c>M</c> this server refuses. One that stands with the same
-    /// <c>M</c>, built before an upgrade lowered the limit, keeps working and needs nothing.
+    /// Whether the deploy has to build a declared VECTOR index with an <c>M</c> this server refuses. One built before an
+    /// upgrade lowered the limit keeps working, but only for as long as nothing about it changes: a changed option, column,
+    /// comment, visibility or letter case in its name drops it and builds it again (RebuildChangedVectorIndexes and the
+    /// modified-index steps of ModifiedTableQuench and IndexOnlyQuench). <paramref name="columnOldName"/> is the name its
+    /// column has until this deploy renames it; a column, and an index of the product's own, are renamed in place.
     /// </summary>
-    public static bool NeedsAnMPastTheLimit(MariaDbIndex declared, string createTable, int limit) =>
-        declared.M > limit && !(Read(createTable).TryGetValue(Unquote(declared.Name), out var live) && live.M == declared.M);
+    public static bool NeedsAnMPastTheLimit(MariaDbIndex declared, LiveIndex live, string createTable, int limit, int serverDefaultM,
+        string serverDefaultDistance, string columnOldName = null)
+    {
+        if (!(declared.M > limit)) return false;
+        if (live == null || !Read(createTable).TryGetValue(live.Name, out var options)) return true;
+        if (OptionsDiffer(declared, options, serverDefaultM, serverDefaultDistance)) return true;
+
+        var column = Unquote(declared.IndexColumns);
+        if (live.Column != column && (string.IsNullOrEmpty(columnOldName) || live.Column != Unquote(columnOldName))) return true;
+        if (declared.Unique || declared.UniqueConstraint) return true;
+
+        var name = Unquote(declared.Name);
+        if (!string.Equals(live.Name, name, StringComparison.OrdinalIgnoreCase)) return !live.Owned;
+        return live.Name != name || live.Visible != declared.Visible || (live.Comment ?? "") != (declared.Description ?? declared.Comment ?? "");
+    }
+
+    private static bool OptionsDiffer(MariaDbIndex declared, (int? M, string Distance) live, int serverDefaultM, string serverDefaultDistance) =>
+        (declared.M ?? serverDefaultM) != (live.M ?? serverDefaultM)
+        || !string.Equals(declared.Distance ?? serverDefaultDistance, live.Distance ?? serverDefaultDistance, StringComparison.OrdinalIgnoreCase);
 
     private static string Unquote(string name)
     {

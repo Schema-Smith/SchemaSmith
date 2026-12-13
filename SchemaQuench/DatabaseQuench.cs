@@ -2026,10 +2026,11 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
 
         cmd.CommandText = "SELECT NUMERIC_MAX_VALUE FROM INFORMATION_SCHEMA.SYSTEM_VARIABLES WHERE VARIABLE_NAME = 'MHNSW_DEFAULT_M'";
         if (!int.TryParse(Convert.ToString(cmd.ExecuteScalar(), CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out var limit)) return;
+        declared = declared.Where(d => d.Index.M > limit).ToList();
+        if (declared.Count == 0) return;
 
-        var refused = declared.Where(d => d.Index.M > limit
-                                          && Applies(d.Table.ShouldApplyExpression) && Applies(d.Index.ShouldApplyExpression)
-                                          && MariaDbVectorIndexOptions.NeedsAnMPastTheLimit(d.Index, LiveTable(d.Table), limit))
+        var (defaultM, defaultDistance) = VectorIndexDefaults(cmd);
+        var refused = declared.Where(d => Applies(d.Table.ShouldApplyExpression) && Applies(d.Index.ShouldApplyExpression) && HasToBeBuilt(d.Table, d.Index))
             .Select(d => $"`{Unquote(d.Table.Name)}`.`{Unquote(d.Index.Name)}` declares M {d.Index.M}")
             .ToList();
         if (refused.Count > 0)
@@ -2039,19 +2040,35 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
 
         bool Applies(string gate) => string.IsNullOrEmpty(gate) || GateAllows(cmd, gate);
 
-        // A table this deploy renames is still under its old name here.
-        string LiveTable(Table table)
+        bool HasToBeBuilt(Table table, Schema.Domain.MariaDb.MariaDbIndex index)
+        {
+            var columnOldName = table.Columns
+                .FirstOrDefault(c => string.Equals(Unquote(c.Name), Unquote(index.IndexColumns), StringComparison.OrdinalIgnoreCase))?.OldName;
+            var (live, createTable) = LiveVectorIndex(table);
+            return MariaDbVectorIndexOptions.NeedsAnMPastTheLimit(index, live, createTable, limit, defaultM, defaultDistance, columnOldName);
+        }
+
+        // A table takes one vector index. A table this deploy renames is still under its old name here.
+        (MariaDbVectorIndexOptions.LiveIndex Index, string CreateTable) LiveVectorIndex(Table table)
         {
             foreach (var name in new[] { Unquote(table.Name), Unquote(table.OldName) }.Where(n => n.Length > 0))
             {
-                cmd.CommandText = "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() "
-                                  + $"AND TABLE_TYPE <> 'VIEW' AND TABLE_NAME = '{EscapeMySqlLiteral(name)}'";
-                if (Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 0) continue;
+                MariaDbVectorIndexOptions.LiveIndex live = null;
+                cmd.CommandText = "SELECT s.INDEX_NAME, s.COLUMN_NAME, s.INDEX_COMMENT, s.IGNORED, EXISTS (SELECT 1 FROM SchemaSmith_ProductOwnership po "
+                                  + $"WHERE po.ProductName = '{EscapeMySqlLiteral(_product.Name)}' AND po.ObjectSchema = DATABASE() AND po.ObjectType = 'INDEX' "
+                                  + "AND po.ObjectName = CONCAT(s.TABLE_NAME, '.', s.INDEX_NAME)) FROM INFORMATION_SCHEMA.STATISTICS s "
+                                  + $"WHERE s.TABLE_SCHEMA = DATABASE() AND s.TABLE_NAME = '{EscapeMySqlLiteral(name)}' AND s.INDEX_TYPE = 'VECTOR'";
+                using (var reader = cmd.ExecuteReader())
+                    if (reader.Read())
+                        live = new MariaDbVectorIndexOptions.LiveIndex(reader.GetString(0), reader.GetString(1), reader.GetValue(2)?.ToString(),
+                            !string.Equals(reader.GetValue(3)?.ToString(), "YES", StringComparison.OrdinalIgnoreCase),
+                            Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture) == 1);
+                if (live == null) continue;
                 cmd.CommandText = $"SHOW CREATE TABLE `{name.Replace("`", "``")}`";
-                using var reader = cmd.ExecuteReader();
-                return reader.Read() ? reader.GetString(1) : "";
+                using var definition = cmd.ExecuteReader();
+                return (live, definition.Read() ? definition.GetString(1) : "");
             }
-            return "";
+            return (null, "");
         }
 
         static string Unquote(string name)
@@ -2059,6 +2076,14 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
             name = name?.Trim() ?? "";
             return name.Length > 1 && name[0] == '`' && name[^1] == '`' ? name[1..^1].Replace("``", "`") : name;
         }
+    }
+
+    private static (int M, string Distance) VectorIndexDefaults(IDbCommand cmd)
+    {
+        cmd.CommandText = "SELECT @@mhnsw_default_m, @@mhnsw_default_distance";
+        using var reader = cmd.ExecuteReader();
+        reader.Read();
+        return (Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), reader.GetValue(1)?.ToString());
     }
 
     private void RebuildChangedVectorIndexes(IDbCommand cmd)
@@ -2087,15 +2112,7 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
             while (reader.Read()) live.Add($"{reader.GetString(0)}.{reader.GetString(1)}");
         if (live.Count == 0) return;
 
-        cmd.CommandText = "SELECT @@mhnsw_default_m, @@mhnsw_default_distance";
-        int defaultM;
-        string defaultDistance;
-        using (var reader = cmd.ExecuteReader())
-        {
-            reader.Read();
-            defaultM = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
-            defaultDistance = reader.GetValue(1)?.ToString();
-        }
+        var (defaultM, defaultDistance) = VectorIndexDefaults(cmd);
 
         foreach (var table in declared.GroupBy(d => d.Table, StringComparer.OrdinalIgnoreCase))
         {

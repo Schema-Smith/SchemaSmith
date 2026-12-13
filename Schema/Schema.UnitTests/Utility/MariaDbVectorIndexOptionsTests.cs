@@ -80,18 +80,51 @@ public class MariaDbVectorIndexOptionsTests
         Assert.That(MariaDbVectorIndexOptions.NeedsRebuild(declared, Defaults, 6, "euclidean"), Is.EqualTo(expected));
     }
 
-    // An index built with M 200 before an upgrade keeps working on a server that now takes 127, so it is left alone.
-    [TestCase("`vx`", 127, false)]
-    [TestCase("`vx`", 128, true)]
-    [TestCase("`vx`", null, false)]
-    [TestCase("`old`", 200, false)]
-    [TestCase("`old`", 199, true)]
-    [TestCase("`missing`", 200, true)]
-    public void AnMPastTheServersLimit_CountsOnlyWhereTheIndexHasToBeBuilt(string name, int? m, bool expected)
+    // An index built with M 200 before an upgrade keeps working on a server that now takes 127, until something about it
+    // changes: each change below drops it, and the server then refuses to build it again.
+    private static bool PastTheLimit(System.Action<MariaDbIndex> change = null, MariaDbVectorIndexOptions.LiveIndex live = null, string columnOldName = null)
     {
-        const string live = "CREATE TABLE `t` (\n  VECTOR KEY `vx` (`v`) `M`='8',\n  VECTOR KEY `old` (`w`) `m`='200'\n) ENGINE=InnoDB";
-        var declared = new MariaDbIndex { Name = name, IndexType = "VECTOR", IndexColumns = "`v`", M = m };
-        Assert.That(MariaDbVectorIndexOptions.NeedsAnMPastTheLimit(declared, live, 127), Is.EqualTo(expected));
+        const string createTable = "CREATE TABLE `t` (\n  VECTOR KEY `vx` (`v`) `M`='200' `DISTANCE`='cosine'\n) ENGINE=InnoDB";
+        var declared = new MariaDbIndex { Name = "`vx`", IndexType = "VECTOR", IndexColumns = "`v`", M = 200, Distance = "cosine" };
+        change?.Invoke(declared);
+        return MariaDbVectorIndexOptions.NeedsAnMPastTheLimit(declared, live ?? Standing, createTable, 127, 6, "euclidean", columnOldName);
+    }
+
+    private static readonly MariaDbVectorIndexOptions.LiveIndex Standing = new("vx", "v", "", Visible: true, Owned: true);
+
+    [Test]
+    public void AnMPastTheServersLimit_IsLetOffWhereTheStandingIndexIsKept()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(PastTheLimit(), Is.False, "nothing changed");
+            Assert.That(PastTheLimit(i => i.Distance = "COSINE"), Is.False, "the option's letter case");
+            Assert.That(PastTheLimit(i => i.Description = "near", Standing with { Comment = "near" }), Is.False, "the same comment");
+            Assert.That(PastTheLimit(i => i.Comment = "near", Standing with { Comment = "near" }), Is.False, "the same comment in its older spelling");
+            Assert.That(PastTheLimit(i => i.IndexColumns = "`v2`", columnOldName: "`v`"), Is.False, "its column is renamed in place");
+            Assert.That(PastTheLimit(i => i.Name = "`vy`"), Is.False, "the product's own index is renamed in place");
+        });
+    }
+
+    [Test]
+    public void AnMPastTheServersLimit_IsRefusedWhereTheIndexHasToBeBuilt()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(PastTheLimit(i => i.Distance = "euclidean"), Is.True, "another distance");
+            Assert.That(PastTheLimit(i => i.Distance = null), Is.True, "the server's default distance is another one");
+            Assert.That(PastTheLimit(i => i.M = 199), Is.True, "another M");
+            Assert.That(PastTheLimit(i => i.IndexColumns = "`w`"), Is.True, "another column");
+            Assert.That(PastTheLimit(i => i.Description = "near"), Is.True, "a comment added");
+            Assert.That(PastTheLimit(live: Standing with { Comment = "near" }), Is.True, "a comment removed");
+            Assert.That(PastTheLimit(i => i.Visible = false), Is.True, "hidden");
+            Assert.That(PastTheLimit(i => i.Unique = true), Is.True, "made unique");
+            Assert.That(PastTheLimit(i => i.Name = "`VX`"), Is.True, "the name's letter case");
+            Assert.That(PastTheLimit(i => i.Name = "`vy`", Standing with { Owned = false }), Is.True, "not the product's, so not renamed");
+            Assert.That(MariaDbVectorIndexOptions.NeedsAnMPastTheLimit(new MariaDbIndex { Name = "`vx`", IndexType = "VECTOR", M = 128 }, null, "", 127, 6, "euclidean"), Is.True, "no index there");
+            Assert.That(MariaDbVectorIndexOptions.NeedsAnMPastTheLimit(new MariaDbIndex { Name = "`vx`", IndexType = "VECTOR", M = 127 }, null, "", 127, 6, "euclidean"), Is.False, "the limit itself");
+            Assert.That(MariaDbVectorIndexOptions.NeedsAnMPastTheLimit(new MariaDbIndex { Name = "`vx`", IndexType = "VECTOR" }, null, "", 127, 6, "euclidean"), Is.False, "no M declared");
+        });
     }
 
     [Test]

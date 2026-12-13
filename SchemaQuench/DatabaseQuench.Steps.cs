@@ -374,7 +374,7 @@ public partial class DatabaseQuench
     internal static readonly IReadOnlySet<string> TableScopeSteps = new HashSet<string>
     {
         "KindleForge", "DeploymentRecord", "DriftCopyState", "VerifyForge", "CheckWorkingTables", CheckpointNames.ValidateBaseline, "ResolveQueryTokens",
-        "MissingTablesAndColumns", "StageDeclaredModules", CheckpointNames.ModifiedTables, "RequeueDroppedModules",
+        "VectorIndexLimits", "MissingTablesAndColumns", "StageDeclaredModules", CheckpointNames.ModifiedTables, "RequeueDroppedModules",
         "RebuildChangedVectorIndexes", CheckpointNames.IndexesAndConstraints, CheckpointNames.TableFeatures, "RecordExpressionMap",
         CheckpointNames.ForeignKeys,
     };

@@ -93,7 +93,7 @@ The JSON schema can enforce shape, but it can't confirm that a foreign key actua
 | `SS-IDX-005` | Error | A MariaDB `VECTOR` index does not cover exactly one `NOT NULL` `VECTOR` column. MariaDB builds a vector index over one such column and refuses anything else (error 1252 for a nullable one). |
 | `SS-IDX-006` | Error | A MariaDB table declares more than one `VECTOR` index. MariaDB allows one per table (error 1235); the second and later are reported. |
 | `SS-IDX-007` | Error | A table declares more than one `PrimaryKey` index, which no engine allows. Keys with a `ShouldApplyExpression` are not counted, since they may be alternatives. |
-| `SS-IDX-008` | Warning | A MariaDB `VECTOR` index declares an `M` over 127. MariaDB 11.8.10, 12.3.4 and 13.1 lowered the most `M` takes from 200 to 127, and a deploy that has to build the index there stops before it changes a table. An index already built with a larger `M` keeps working after an upgrade. |
+| `SS-IDX-008` | Warning | A MariaDB `VECTOR` index declares an `M` over 127. MariaDB 11.8.10, 12.3.4 and 13.1 lowered the most `M` takes from 200 to 127, and a deploy that has to build the index there stops before it changes a table. An index already built with a larger `M` keeps working after an upgrade, until a change to it has to build it again. |
 | `SS-TMP-001` | Error | A SQL Server column declares `GeneratedAlways` `RowStart` or `RowEnd` and no column declares the other: `PERIOD FOR SYSTEM_TIME` needs both. |
 | `SS-TMP-002` | Error | More than one column on a SQL Server table declares the same `GeneratedAlways` role. |
 | `SS-TMP-003` | Error | A SQL Server table declares period columns but not `IsTemporal`; they are created only with system versioning. |

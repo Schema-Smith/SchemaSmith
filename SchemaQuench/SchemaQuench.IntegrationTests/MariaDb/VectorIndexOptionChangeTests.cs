@@ -138,6 +138,38 @@ public class VectorIndexOptionChangeTests : ObjectScriptDeployFixture
         });
     }
 
+    // A preview stops with the same message, rather than reporting a rebuild the deploy would refuse.
+    [Test]
+    public void UnderWhatIf_AnMThisServerRefuses_IsSaid_AndNothingChanges()
+    {
+        WriteTable(""", "M": 8 """);
+        Deploy();
+        WriteTable(""", "M": 201 """);
+        var preview = Deploy(whatIf: true, expectSuccess: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Log.Where(l => l != null && l.StartsWith("ERROR")), Has.Some.Contains($"`{Table}`.`vx` declares M 201"));
+            Assert.That(CreateTable(), Does.Contain("`M`='8'"));
+        });
+    }
+
+    // An index-only template drops and rebuilds a changed index as well.
+    [Test]
+    public void InAnIndexOnlyTemplate_AnMThisServerRefuses_StopsTheDeployBeforeTheIndexIsDropped()
+    {
+        WriteTable(""", "M": 8 """);
+        Deploy();
+        WriteTable(""", "M": 201 """);
+        var template = Path.Join(TemplateDir, "Template.json");
+        File.WriteAllText(template, File.ReadAllText(template).TrimEnd().TrimEnd('}') + ", \"IndexOnlyTableQuenches\": true }");
+        var changed = Deploy(expectSuccess: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(changed.Log.Where(l => l != null && l.StartsWith("ERROR")), Has.Some.Contains($"`{Table}`.`vx` declares M 201"));
+            Assert.That(CreateTable(), Does.Contain("`M`='8'"));
+        });
+    }
+
     // A drift check builds nothing, so it reports the difference instead of stopping.
     [Test]
     public void ADriftCheck_ReportsAnIndexWithAnMThisServerRefuses()
