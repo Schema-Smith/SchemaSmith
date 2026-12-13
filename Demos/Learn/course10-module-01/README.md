@@ -171,7 +171,7 @@ deploy — and that gap between compat level and server version is exactly the f
 Everything above runs a modern feature down to an old server. The same gate faces the other way too: the day a new
 release adds something, *your current server* is the old one. SQL Server 2025 adds JSON indexes over a native `json`
 column; MariaDB 11.7 adds `VECTOR` indexes over a `VECTOR` column. The sandbox's main engines are SQL Server 2022 and
-MariaDB 11.4, so this section brings up the newest releases beside them and deploys one package to both.
+MariaDB 11.4, so this section brings up SQL Server 2025 and MariaDB 11.8 beside them and deploys one package to both.
 
 There is one wrinkle the floor beats above did not have. There, only the *index* was too new. Here the *column type*
 is too new as well — a SQL Server 2022 server has no `json` type, and MariaDB 11.4 has no `VECTOR` — so no

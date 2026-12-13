@@ -176,7 +176,7 @@ services:
       start_period: 30s
 
   # --- Opt-in newest tier (Course 10 · Module 1, "features newer than your newest server") ---
-  # The newest releases, for features the current-tier engines above do not have yet: SQL Server
+  # Newer releases, for features the current-tier engines above do not have yet: SQL Server
   # 2025 (JSON indexes on a `json` column) and MariaDB 11.8 (VECTOR indexes). Not started by a plain
   # `docker compose up` -- opt in with:  docker compose --profile latest-tier up -d
   # SQL Server is ~2 GB; mem_limit keeps it from taking the rest of the Docker VM.
