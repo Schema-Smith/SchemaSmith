@@ -11,9 +11,9 @@ namespace Schema.UnitTests.Settings;
 
 public class SettingCatalogTests
 {
-    [TestCase(Platform.PostgreSQL, new[] { "12", "13", "14", "15", "16", "17", "18" })]
+    [TestCase(Platform.PostgreSQL, new[] { "12", "13", "14", "15", "16", "17", "18", "19" })]
     [TestCase(Platform.MySQL, new[] { "5.7", "8.0", "8.4", "9.7", "26" })]
-    [TestCase(Platform.MariaDb, new[] { "10.2", "10.3", "10.4", "10.5", "10.6", "11.4", "11.8", "12.3", "13.0" })]
+    [TestCase(Platform.MariaDb, new[] { "10.2", "10.3", "10.4", "10.5", "10.6", "11.4", "11.8", "12.3", "13.0", "13.1" })]
     [TestCase(Platform.SqlServer, new[] { "10", "11", "12", "13", "14", "15", "16", "17" })]
     public void EachEngine_IsCapturedFromEverySupportedVersion(Platform platform, string[] versions)
     {

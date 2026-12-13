@@ -245,7 +245,7 @@ public sealed class PostgreSqlServerParameterDescriptor : ISettingDescriptor
 
     internal static readonly HashSet<string> MachineIdentity = new(StringComparer.OrdinalIgnoreCase)
     {
-        "data_directory", "config_file", "hba_file", "ident_file", "external_pid_file", "listen_addresses", "port", "cluster_name",
+        "data_directory", "config_file", "hba_file", "ident_file", "hosts_file", "external_pid_file", "listen_addresses", "port", "cluster_name",
         "ssl_cert_file", "ssl_key_file", "ssl_ca_file", "ssl_crl_file", "ssl_crl_dir", "ssl_dh_params_file", "unix_socket_directories",
         "log_directory", "krb_server_keyfile"
     };

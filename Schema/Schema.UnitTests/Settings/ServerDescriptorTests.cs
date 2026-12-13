@@ -152,6 +152,13 @@ public class ServerDescriptorTests
         Assert.That(reading.UnfixableReason, Is.EqualTo("a trace flag is named by its number"));
     }
 
+    // hosts_file arrived in PostgreSQL 19.
+    [TestCase("hba_file")]
+    [TestCase("ident_file")]
+    [TestCase("hosts_file")]
+    public void PostgreSqlServerParameter_AConfigurationFilesPath_NamesTheMachine(string name) =>
+        Assert.That(PostgreSqlServerParameterDescriptor.MachineIdentity, Does.Contain(name));
+
     [Test]
     public void PostgreSqlServerParameter_AltersTheSystem_AndReloads()
     {

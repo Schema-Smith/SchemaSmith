@@ -10,9 +10,9 @@
  "exact": {
   "5.7": "5.7.44",
   "8.0": "8.0.46",
-  "8.4": "8.4.11",
-  "9.7": "9.7.2",
-  "26": "26.7.0"
+  "8.4": "8.4.13",
+  "9.7": "9.7.4",
+  "26": "26.10.0"
  },
  "kinds": [
   {
@@ -13940,6 +13940,18 @@
      ]
     },
     {
+     "name": "rpl_dump_thread_account_affinity",
+     "domains": [
+      {
+       "versions": [
+        "26"
+       ],
+       "type": "boolean",
+       "restart": false
+      }
+     ]
+    },
+    {
      "name": "rpl_read_size",
      "domains": [
       {
@@ -16767,6 +16779,25 @@
       {
        "versions": [
         "8.0",
+        "8.4"
+       ],
+       "restart": true
+      },
+      {
+       "versions": [
+        "9.7",
+        "26"
+       ],
+       "type": "string",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "version_with_update",
+     "domains": [
+      {
+       "versions": [
         "8.4"
        ],
        "restart": true
