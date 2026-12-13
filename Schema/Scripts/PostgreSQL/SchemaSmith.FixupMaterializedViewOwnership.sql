@@ -29,6 +29,8 @@ BEGIN
                             AND po.template_name = p_TemplateName);
 
   -- Per-iteration scope (see FixupTableOwnership for rationale).
+  -- The product's table rows sit beside its view rows, and a run may not have read the table declarations or may have
+  -- kept a table the package no longer has. So a table's row goes only with the table, as FixupTableOwnership decides.
   RAISE NOTICE 'Remove Product Ownership for Obsolete Materialized Views';
   DELETE FROM "SchemaSmith"."ProductOwnership" po
     WHERE "ProductName" = p_ProductName
@@ -40,7 +42,9 @@ BEGIN
                         WHERE t."Schema" = po."Schema"
                           AND t."Name" = po."TableName")
       AND NOT EXISTS (SELECT 1
-                        FROM temp_tables t
-                        WHERE t."Schema" = po."Schema"
-                          AND t."Name" = po."TableName");
+                        FROM pg_catalog.pg_class c
+                        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                        WHERE n.nspname = po."Schema"
+                          AND c.relname = po."TableName"
+                          AND c.relkind IN ('r', 'p'));
 END $$;

@@ -24,10 +24,6 @@ DECLARE
   preserved RECORD;
   missing_tablespaces TEXT;
 BEGIN
-  -- Ensure temp_tables exists for FixupMaterializedViewOwnership
-  -- (may not exist if product has no tables, IndexOnlyTableQuenches=true, or UpdateTables=false)
-  CREATE TEMPORARY TABLE IF NOT EXISTS temp_tables ("Schema" TEXT, "Name" TEXT);
-
   -- Parse materialized view definitions into temp tables
   DROP TABLE IF EXISTS temp_materialized_views;
   CREATE TEMPORARY TABLE temp_materialized_views AS
