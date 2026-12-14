@@ -61,7 +61,7 @@ HTTP client and open no sockets of their own.
   is pinned to a specific commit SHA rather than a mutable tag.
 - **Release gate.** A release cannot be produced unless each of these checks from a merge to
   `main` is green on the release commit: `Build & Unit Tests`; the integration legs for
-  SQL Server 2017, 2019, 2022 and 2025, PostgreSQL 12 through 18, MySQL 5.7.16, 5.7,
+  SQL Server 2017, 2019, 2022 and 2025, PostgreSQL 12 through 19, MySQL 5.7.16, 5.7,
   8.0.11, 8.0, 8.4, 9.7 and 26, MariaDB 10.2, 10.6, 11.4, 11.8, 12.3 and 13, plus the
   MySQL 8.0 and MariaDB 11.4 `lower_case_table_names=1` legs; `Genuine Sweep Record`;
   `Engine Ceiling Ratchet`; `Coverage Gate`; and `check-headers`. The list the release
