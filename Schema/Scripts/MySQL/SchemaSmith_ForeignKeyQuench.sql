@@ -219,10 +219,10 @@ BEGIN
         GROUP BY TableName;
         -- The columns of each index a key on those tables can use, to tell whether the changed key still has one.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKModIndexes;
-        CREATE TEMPORARY TABLE _SchemaSmith_FKModIndexes (RowId INT AUTO_INCREMENT PRIMARY KEY, TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL, IndexColumns TEXT, KEY ix_table (TableKey))
+        CREATE TEMPORARY TABLE _SchemaSmith_FKModIndexes (RowId INT AUTO_INCREMENT PRIMARY KEY, TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL, IndexKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL, IndexColumns TEXT, KEY ix_table (TableKey))
             ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        INSERT INTO _SchemaSmith_FKModIndexes (TableKey, IndexColumns)
-        SELECT SchemaSmith_IdentifierKey(s.TABLE_NAME),
+        INSERT INTO _SchemaSmith_FKModIndexes (TableKey, IndexKey, IndexColumns)
+        SELECT SchemaSmith_IdentifierKey(s.TABLE_NAME), SchemaSmith_NameKeyCI(s.INDEX_NAME),
                GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(s.COLUMN_NAME), '`') ORDER BY s.SEQ_IN_INDEX SEPARATOR ',')
           FROM INFORMATION_SCHEMA.STATISTICS s
          WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
@@ -230,6 +230,16 @@ BEGIN
          GROUP BY s.TABLE_NAME, s.INDEX_NAME
         -- A prefix, an expression, a descending part or another kind of index serves no key.
         HAVING COUNT(*) = SUM(s.INDEX_TYPE = 'BTREE' AND s.SUB_PART IS NULL AND s.COLUMN_NAME IS NOT NULL AND IFNULL(s.COLLATION, '') = 'A');
+        -- An index named after a changed key can be dropped below, and then it serves no other key either. It counts only
+        -- when it is sure to stay: the package declares it and it serves its own key as declared now.
+        DELETE x FROM _SchemaSmith_FKModIndexes x
+          JOIN _SchemaSmith_ModifiedFKs m
+            ON SchemaSmith_IdentifierKey(m.TableName) = x.TableKey AND SchemaSmith_NameKeyCI(m.ConstraintName) = x.IndexKey
+         WHERE NOT EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i WHERE i.TableKey = x.TableKey AND i.IndexKey = x.IndexKey)
+            OR NOT EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
+                            WHERE f.TableKey = x.TableKey AND f.KeyNameKey = x.IndexKey
+                              AND CAST(LEFT(CONCAT(LOWER(x.IndexColumns), ','), CHAR_LENGTH(SchemaSmith_NormalizeIndexColumns(f.Columns)) + 1) AS BINARY)
+                                  = CAST(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(f.Columns)), ',') AS BINARY));
 
         -- One index to a statement: another key can need the index, and the rest of the table's drops still run.
         INSERT INTO _SchemaSmith_FKModStmts (Stmt, IndexName)

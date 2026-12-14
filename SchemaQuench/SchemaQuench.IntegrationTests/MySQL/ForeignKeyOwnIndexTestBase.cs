@@ -38,11 +38,11 @@ public abstract class ForeignKeyOwnIndexTestBase : ObjectScriptDeployFixture
               "ForeignKeys": [ {"Name":"`{{Key}}`","Columns":"`{{keyColumn}}`","RelatedTable":"`{{Parent}}`","RelatedColumns":"`{{relatedColumn}}`","DeleteAction":"{{deleteAction}}"} ] }
             """);
 
-    private string KeyDefinition() => Scalar(
-        $"SELECT CONCAT(COLUMN_NAME, '->', REFERENCED_COLUMN_NAME) FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{Child}' AND CONSTRAINT_NAME = '{Key}' AND REFERENCED_TABLE_NAME IS NOT NULL")?.ToString();
+    private string KeyDefinition(string key = Key) => Scalar(
+        $"SELECT CONCAT(COLUMN_NAME, '->', REFERENCED_COLUMN_NAME) FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{Child}' AND CONSTRAINT_NAME = '{key}' AND REFERENCED_TABLE_NAME IS NOT NULL")?.ToString();
 
-    private string IndexColumns() => Scalar(
-        $"SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{Child}' AND INDEX_NAME = '{Key}'")?.ToString();
+    private string IndexColumns(string index = Key) => Scalar(
+        $"SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{Child}' AND INDEX_NAME = '{index}'")?.ToString();
 
     [Test]
     public void AKeyMovedToOtherColumnsWithItsIndex_DeploysInOneRun()
@@ -93,4 +93,95 @@ public abstract class ForeignKeyOwnIndexTestBase : ObjectScriptDeployFixture
             Assert.That(IndexColumns(), Is.EqualTo("pid,pk2"));
         });
     }
+
+    // Two keys of one table changed together. An index that goes in the same step serves nothing: FK_fko2's index held
+    // the column FK_fko moved to, so FK_fko's own was kept, and FK_fko could not be added once FK_fko2's was dropped.
+    [TestCase("pid", "pk2", false, "pk2", "pid", TestName = "TwoKeysTradeColumns_TheSecondsIndexUndeclared")]
+    [TestCase("pid", "pk2", true, "pk2", "pid", TestName = "TwoKeysTradeColumns_BothIndexesDeclared")]
+    [TestCase("pid", "pk2", false, "pk2", "pk3", TestName = "AKeyTakesTheColumnAnotherLeaves_TheSecondsIndexUndeclared")]
+    [TestCase("pid", "pk2", true, "pk2", "pk3", TestName = "AKeyTakesTheColumnAnotherLeaves_BothIndexesDeclared")]
+    public void TwoKeysChangedTogether_DeployInOneRun(string first, string second, bool secondIndexDeclared, string firstTo, string secondTo)
+    {
+        WriteTwoKeys(first, second, secondIndexDeclared);
+        Deploy();
+        WriteTwoKeys(firstTo, secondTo, secondIndexDeclared);
+
+        Deploy();
+        Assert.Multiple(() =>
+        {
+            Assert.That((KeyDefinition(), KeyDefinition(Key + "2")), Is.EqualTo((firstTo + "->id", secondTo + "->id")));
+            Assert.That((IndexColumns(), IndexColumns(Key + "2")), Is.EqualTo((firstTo, secondTo)));
+        });
+        var again = Deploy();
+        Assert.That(again.Log.Where(l => l != null && l.Contains(Key)), Is.Empty, "a second deploy says nothing about the keys or their indexes");
+    }
+
+    // The package still declares the first key's index on the column the key left. The key needs the one the server made, so
+    // each later deploy keeps that and says so, as 2.8.0 did: never idle, and nothing changes.
+    [TestCase("pid", TestName = "TwoKeysTradeColumns_TheFirstsIndexStillDeclaredOnTheOld")]
+    [TestCase("pk3", TestName = "AKeyTakesTheColumnAnotherLeaves_ItsIndexStillDeclaredOnTheOld")]
+    public void TwoKeysChangedTogether_WithAnIndexLeftOnTheOldColumn_DeployAndStay(string secondTo)
+    {
+        WriteTwoKeys("pid", "pk2", false);
+        Deploy();
+        WriteTwoKeys("pk2", secondTo, false, firstIndex: "pid");
+
+        for (var deploy = 1; deploy <= 3; deploy++)
+        {
+            Deploy();
+            Assert.Multiple(() =>
+            {
+                Assert.That((KeyDefinition(), KeyDefinition(Key + "2")), Is.EqualTo(("pk2->id", secondTo + "->id")), $"the keys after deploy {deploy}");
+                Assert.That((IndexColumns(), IndexColumns(Key + "2")), Is.EqualTo(("pk2", secondTo)), $"their indexes after deploy {deploy}");
+            });
+        }
+    }
+
+    // The second key keeps its column, and its declared index with it, so the first key has that one to use.
+    [Test]
+    public void AChangedKeyAnotherChangedKeysIndexServes_KeepsBothIndexes()
+    {
+        WriteTwoKeys("pid", "pk2", true);
+        Deploy();
+        WriteTwoKeys("pk2", "pk2", true, firstIndex: "pid", deleteAction: "CASCADE");
+
+        Deploy();
+        Assert.Multiple(() =>
+        {
+            Assert.That((KeyDefinition(), KeyDefinition(Key + "2")), Is.EqualTo(("pk2->id", "pk2->id")));
+            Assert.That((IndexColumns(), IndexColumns(Key + "2")), Is.EqualTo(("pid", "pk2")));
+        });
+    }
+
+    // The second key stays on its column and is changed another way, and only the server has an index for it.
+    [TestCase("pk2", TestName = "AKeyJoinsAnotherChangedKeysColumn_ItsIndexMovedToo")]
+    [TestCase("pid", TestName = "AKeyJoinsAnotherChangedKeysColumn_ItsIndexStillDeclaredOnTheOld")]
+    public void AKeyMovedToTheColumnOfAnotherChangedKey_Deploys(string firstIndex)
+    {
+        WriteTwoKeys("pid", "pk2", false);
+        Deploy();
+        WriteTwoKeys("pk2", "pk2", false, firstIndex, "CASCADE");
+
+        Deploy();
+        Assert.That((KeyDefinition(), KeyDefinition(Key + "2")), Is.EqualTo(("pk2->id", "pk2->id")));
+        // The declared index comes back on the next deploy, as in 2.8.0, and the one after that has nothing to do.
+        Deploy();
+        Assert.That(IndexColumns(), Is.EqualTo(firstIndex));
+        var third = Deploy();
+        Assert.Multiple(() =>
+        {
+            Assert.That((KeyDefinition(), KeyDefinition(Key + "2")), Is.EqualTo(("pk2->id", "pk2->id")), "later deploys keep both keys");
+            Assert.That(third.Log.Where(l => l != null && l.Contains(Key)), Is.Empty);
+        });
+    }
+
+    private void WriteTwoKeys(string first, string second, bool secondIndexDeclared, string firstIndex = null, string deleteAction = "NO ACTION") =>
+        WriteFile("Tables", Child + ".json", $$"""
+            { "Name": "`{{Child}}`", "Columns": [ {"Name":"`id`","DataType":"INT","Nullable":false}, {"Name":"`pid`","DataType":"INT","Nullable":true},
+                {"Name":"`pk2`","DataType":"INT","Nullable":true}, {"Name":"`pk3`","DataType":"INT","Nullable":true} ],
+              "Indexes": [ {"Name":"`PRIMARY`","PrimaryKey":true,"Unique":true,"IndexColumns":"`id`"}, {"Name":"`{{Key}}`","IndexColumns":"`{{firstIndex ?? first}}`"}
+                {{(secondIndexDeclared ? $$""", {"Name":"`{{Key}}2`","IndexColumns":"`{{second}}`"}""" : "")}} ],
+              "ForeignKeys": [ {"Name":"`{{Key}}`","Columns":"`{{first}}`","RelatedTable":"`{{Parent}}`","RelatedColumns":"`id`"},
+                {"Name":"`{{Key}}2`","Columns":"`{{second}}`","RelatedTable":"`{{Parent}}`","RelatedColumns":"`id`","DeleteAction":"{{deleteAction}}"} ] }
+            """);
 }
