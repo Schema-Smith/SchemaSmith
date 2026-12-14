@@ -755,6 +755,52 @@ public abstract class DataTongsEndToEndSharedTests
         }
     }
 
+    // The JSON parser of MySQL 8.0 and 8.4 reads some numbers of 16 or 17 digits one bit off: 1.4809999999999999 is one, and several of the
+    // sums below are others.
+    private static readonly double[] Doubles =
+        [0.1 + 0.2, 1.0000000000000002, 123456789.12345678, 2.2250738585072014e-308, double.MaxValue, -double.MaxValue, 0.1, 1d / 3, Math.PI, 0,
+            1.4809999999999999, .. Enumerable.Range(0, 899).Select(i => 1 + i * 37 / 10000d)];
+
+    private static readonly float[] Singles =
+        [123456.7890625f, 16777215f, 1.0000001f, 3.1415927f, 0.1f, float.MaxValue, -float.MaxValue, 1.17549435e-38f, 0f, -1.5f,
+            .. Enumerable.Range(0, 900).Select(i => 1000 + i / 100f)];
+
+    private void CreateFloats(IDbCommand command, string table)
+    {
+        command.CommandText = $"CREATE TABLE `{_testDb}`.`{table}` (id INT PRIMARY KEY, f FLOAT NULL, d DOUBLE NULL)";
+        command.ExecuteNonQuery();
+        command.CommandText = $"INSERT INTO `{_testDb}`.`{table}` VALUES " + string.Join(", ", Singles.Select((f, i) =>
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"({i}, {(double)f:E16}, {Doubles[i]:E16})"))) + $", ({Singles.Length}, NULL, NULL)";
+        command.ExecuteNonQuery();
+    }
+
+    // MariaDB's JSON_OBJECT writes a FLOAT with six significant digits, so 16777215 was extracted as 16777200.
+    [Test]
+    public void TableDataJson_FloatAndDouble_AreWrittenExactly()
+    {
+        using var command = _connection.CreateCommand();
+        var table = $"_e2e_flt_{Guid.NewGuid():N}".Substring(0, 30);
+        try
+        {
+            CreateFloats(command, table);
+
+            var json = _dataTongs.GetTableDataJsonMySql(command, _testDb, table, "`id`", null, null);
+
+            var rows = JArray.Parse(json);
+            Assert.Multiple(() =>
+            {
+                Assert.That(rows.Take(Singles.Length).Select(r => (float)(double)r["f"]), Is.EqualTo(Singles), json);
+                Assert.That(rows.Take(Doubles.Length).Select(r => (double)r["d"]), Is.EqualTo(Doubles), json);
+                Assert.That(rows.Last!["f"]!.Type, Is.EqualTo(JTokenType.Null));
+                Assert.That(rows.Last!["d"]!.Type, Is.EqualTo(JTokenType.Null));
+            });
+        }
+        finally
+        {
+            DropTables(command, table);
+        }
+    }
+
     private const string NegativeTimeColumns = "id INT PRIMARY KEY, t1 TIME(1) NULL, t3 TIME(3) NULL, t6 TIME(6) NULL, t0 TIME NULL";
 
     private static readonly string[][] NegativeTimes =

@@ -1053,7 +1053,7 @@ SELECT JSON_AGG(ROW_TO_JSON(tbl))
         }
 
         var mariaDb = isMariaDb ?? IsMariaDb(cmd);
-        var jsonObjectArgs = columns.Select(c => FormatColumnForJsonObject(c, quoteDecimals: !mariaDb)).ToList();
+        var jsonObjectArgs = columns.Select(c => FormatColumnForJsonObject(c, mariaDb)).ToList();
         var jsonObjectClause = string.Join(",\n            ", jsonObjectArgs);
         var whereClause = string.IsNullOrWhiteSpace(filter) ? "" : $"WHERE {filter}";
 
@@ -1225,7 +1225,7 @@ ORDER BY c.ORDINAL_POSITION;";
         return columns;
     }
 
-    internal static string FormatColumnForJsonObject(ColumnInfo column, bool quoteDecimals = false)
+    internal static string FormatColumnForJsonObject(ColumnInfo column, bool mariaDb = true)
     {
         var quotedName = MySqlNameMatch.Literal(column.Name);
         var columnRef = $"`{Identifier.EscapeDelimited(column.Name, Platform.MySQL)}`";
@@ -1252,7 +1252,9 @@ ORDER BY c.ORDINAL_POSITION;";
                 => $"{quotedName}, ST_AsText({columnRef}), {MySqlNameMatch.Literal(column.Name + ".STSrid")}, ST_SRID({columnRef})",
             "bit" => $"{quotedName}, CAST({columnRef} AS UNSIGNED)",
             // As a string: MySQL reads a JSON number back as a double, so delivery would round a DECIMAL wider than one.
-            "decimal" or "numeric" when quoteDecimals => $"{quotedName}, CAST({columnRef} AS CHAR)",
+            "decimal" or "numeric" when !mariaDb => $"{quotedName}, CAST({columnRef} AS CHAR)",
+            // MariaDB writes a FLOAT with six significant digits; as a double, which holds it exactly, it is written in full.
+            "float" when mariaDb => $"{quotedName}, {columnRef} + 0e0",
             // MariaDB's JSON_OBJECT writes a ZEROFILL number with its padding (MDEV-30962) -- 00007, which is not JSON,
             // so delivery failed parsing the file. Adding zero yields the plain number.
             _ when column.ZeroFill => $"{quotedName}, {columnRef} + 0",
