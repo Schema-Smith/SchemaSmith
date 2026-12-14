@@ -410,6 +410,7 @@ DataTongs extracts data using a deterministic query. The exact form differs per 
 - **Read-friendly hints** -- Where the platform supports a non-blocking read hint (`WITH (NOLOCK)` on SQL Server, no special hint needed on PostgreSQL, MySQL, or MariaDB), DataTongs uses it to avoid blocking production workloads. This is appropriate because DataTongs is extracting a snapshot of reference data, not transactional data requiring strict consistency.
 - **Deterministic order** -- Results are ordered by the key columns to produce diff-friendly output. Run DataTongs twice against unchanged data and you get identical files.
 - **Empty tables** -- When the query returns no data, DataTongs writes no merge script for that table, and `--ConfigureDataDelivery` writes it no `DataDelivery` block; with `OutputContentFiles` on it still writes the empty `.tabledata` file. This is deliberate: a delivery built from an empty extract would, under `MergeDelete`, empty that table on every target it deploys to. Once the table has rows, a later extraction configures it normally.
+- **JSON nulls** -- The data file writes a stored JSON `null` and a SQL NULL the same way, so a JSON `null` stored in a nullable column is delivered as SQL NULL. On PostgreSQL, and on MySQL 8.0.21 and later, a NOT NULL JSON column refuses it and the delivery fails.
 
 ---
 
