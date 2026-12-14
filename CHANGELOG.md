@@ -90,6 +90,7 @@ Releases are now numbered by date: the year and month of the release, then a cou
 - **PostgreSQL: a `json` or `jsonb` column whose whole value is a JSON string is not delivered as it was.** Data delivery reads the string's text as JSON: `"1"` arrives as the number 1 and `"{}"` as an object, and text that is not JSON (`"abc"`) fails the table. Objects, arrays, numbers and booleans arrive with the same value, and so do strings inside an object or array.
 - **SQL Server 2008 R2 to 2014: a `FLOAT` is extracted with 16 significant digits.** Some values need 17, and those arrive changed in the last digit. DataTongs extracts these versions as XML, with the most digits they can write in one conversion. This was measured by using that conversion on SQL Server 2022, not on the older versions themselves.
 - **MariaDB 13.1 and later: a `DENY` on a procedure or function is lost when a deploy drops and re-creates the routine.** The routine's grants are put back and the `DENY` is not, so an account that holds `EXECUTE` some other way can run it. Run the `DENY` again after such a deploy, or change the routine's body with `CREATE OR REPLACE`, which keeps it.
+- **MariaDB: what is granted or denied on a package or its body is lost on every deploy.** SchemaQuench runs a package's script on every deploy, changed or not, and the script drops and creates the package. Grant `EXECUTE` on the database instead, or put the package's `GRANT` statements in an `After Scripts/` file whose name ends in `[ALWAYS]`.
 
 ### Fixed
 
