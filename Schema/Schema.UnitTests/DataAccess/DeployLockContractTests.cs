@@ -142,7 +142,7 @@ public class DeployLockContractTests
 
     [TestCase(Platform.PostgreSQL, "SELECT pg_advisory_lock_shared(" + Work + ")", "SELECT pg_advisory_unlock_shared(" + Work + ")")]
     [TestCase(Platform.SqlServer, "DECLARE @w INT; EXEC @w = sp_getapplock @Resource = N'" + Name + ":work', @LockMode = 'Shared', @LockOwner = 'Session', @LockTimeout = 0; "
-                                  + "IF @w < 0 THROW 50000, 'The deploy''s work lock could not be joined', 1;",
+                                  + "IF @w < 0 RAISERROR('The deploy''s work lock could not be joined', 16, 1);",
               "IF APPLOCK_MODE('public', N'" + Name + ":work', 'Session') <> 'NoLock' EXEC sp_releaseapplock @Resource = N'" + Name + ":work', @LockOwner = 'Session';")]
     [TestCase(Platform.MySQL, null, null)]
     public void TheWorkLock_IsHeldOnSqlServerAndPostgreSql_NotOnTheMySqlFamily(Platform platform, string join, string leave)

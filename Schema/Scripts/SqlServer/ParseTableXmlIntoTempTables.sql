@@ -56,7 +56,7 @@
          [CdcSupportsNetChanges] = CONVERT(BIT, CASE LOWER(t.value('(CdcSupportsNetChanges/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
          [CdcIndexName] = SchemaSmith.fn_SafeBracketWrap(NULLIF(RTRIM(t.value('(CdcIndexName/text())[1]', 'NVARCHAR(500)')), '')),
          [TableXml] = t.query('.'),
-         [ShouldApplyExpression] = t.value('(ShouldApplyExpression/text())[1]', 'NVARCHAR(MAX)'), [VariantName] = t.value('(VariantName/text())[1]', 'NVARCHAR(128)'), [GraphType] = CASE UPPER(RTRIM(ISNULL(t.value('(GraphType/text())[1]', 'NVARCHAR(10)'), 'None')) COLLATE Latin1_General_BIN2) WHEN 'NODE' THEN 'Node' WHEN 'EDGE' THEN 'Edge' WHEN 'NONE' THEN 'None' ELSE RTRIM(ISNULL(t.value('(GraphType/text())[1]', 'NVARCHAR(10)'), 'None')) END, [Ledger] = CASE UPPER(RTRIM(ISNULL(t.value('(Ledger/text())[1]', 'NVARCHAR(12)'), 'Off')) COLLATE Latin1_General_BIN2) WHEN 'OFF' THEN 'Off' WHEN 'APPENDONLY' THEN 'AppendOnly' WHEN 'UPDATABLE' THEN 'Updatable' ELSE RTRIM(ISNULL(t.value('(Ledger/text())[1]', 'NVARCHAR(12)'), 'Off')) END, [MemoryOptimized] = ISNULL(CONVERT(BIT, CASE LOWER(t.value('(MemoryOptimized/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0), [Durability] = UPPER(RTRIM(ISNULL(NULLIF(t.value('(Durability/text())[1]', 'NVARCHAR(20)'), ''), 'SCHEMA_AND_DATA')) COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT, [EnableCDC] = CONVERT(BIT, CASE LOWER(t.value('(EnableCDC/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), [EnableChangeTracking] = CONVERT(BIT, CASE LOWER(t.value('(EnableChangeTracking/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), [TrackColumnsUpdated] = ISNULL(CONVERT(BIT, CASE LOWER(t.value('(TrackColumnsUpdated/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0), [OldName] = SchemaSmith.fn_SafeBracketWrap(t.value('(OldName/text())[1]', 'NVARCHAR(500)')),
+         [ShouldApplyExpression] = t.value('(ShouldApplyExpression/text())[1]', 'NVARCHAR(MAX)'), [VariantName] = t.value('(VariantName/text())[1]', 'NVARCHAR(128)'), [GraphType] = CASE UPPER(RTRIM(ISNULL(t.value('(GraphType/text())[1]', 'NVARCHAR(10)'), 'None')) COLLATE Latin1_General_BIN2) WHEN 'NODE' THEN 'Node' WHEN 'EDGE' THEN 'Edge' WHEN 'NONE' THEN 'None' ELSE RTRIM(ISNULL(t.value('(GraphType/text())[1]', 'NVARCHAR(10)'), 'None')) END, [Ledger] = CASE UPPER(RTRIM(ISNULL(t.value('(Ledger/text())[1]', 'NVARCHAR(12)'), 'Off')) COLLATE Latin1_General_BIN2) WHEN 'OFF' THEN 'Off' WHEN 'APPENDONLY' THEN 'AppendOnly' WHEN 'UPDATABLE' THEN 'Updatable' ELSE RTRIM(ISNULL(t.value('(Ledger/text())[1]', 'NVARCHAR(12)'), 'Off')) END, [MemoryOptimized] = ISNULL(CONVERT(BIT, CASE LOWER(t.value('(MemoryOptimized/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0), [Durability] = RTRIM(ISNULL(NULLIF(t.value('(Durability/text())[1]', 'NVARCHAR(20)'), ''), 'SCHEMA_AND_DATA')), [EnableCDC] = CONVERT(BIT, CASE LOWER(t.value('(EnableCDC/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), [EnableChangeTracking] = CONVERT(BIT, CASE LOWER(t.value('(EnableChangeTracking/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), [TrackColumnsUpdated] = ISNULL(CONVERT(BIT, CASE LOWER(t.value('(TrackColumnsUpdated/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0), [OldName] = SchemaSmith.fn_SafeBracketWrap(t.value('(OldName/text())[1]', 'NVARCHAR(500)')),
          [DropColumnsRemovedFromProduct] = CONVERT(BIT, CASE LOWER(t.value('(DropColumnsRemovedFromProduct/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
          [DropForeignKeysRemovedFromProduct] = CONVERT(BIT, CASE LOWER(t.value('(DropForeignKeysRemovedFromProduct/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
          [DropCheckConstraintsRemovedFromProduct] = CONVERT(BIT, CASE LOWER(t.value('(DropCheckConstraintsRemovedFromProduct/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
@@ -73,7 +73,7 @@
          [RebuildPolicyOnOrderMismatch] = CONVERT(BIT, CASE LOWER(t.value('(RebuildPolicy/OnOrderMismatch/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
          [RebuildPolicySpecified] = CONVERT(BIT, t.exist('RebuildPolicy/*/text()')),
          [PreventDrop] = ISNULL(CONVERT(BIT, CASE LOWER(t.value('(PreventDrop/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0),
-         [OnlineApply] = CONVERT(VARCHAR(10), UPPER(NULLIF(LTRIM(RTRIM(t.value('(OnlineApply/text())[1]', 'NVARCHAR(20)'))), '') COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT),
+         [OnlineApply] = CONVERT(VARCHAR(10), NULLIF(LTRIM(RTRIM(t.value('(OnlineApply/text())[1]', 'NVARCHAR(20)'))), '')),
          -- Omitted stays NULL (leave the database's description alone), '' stays '' (remove it): an empty element has
          -- no text node, so its presence is what says '', not its text. An MS_Description
          -- left inside Extensions.ExtendedProperties, where extraction used to put it, still counts.
@@ -86,6 +86,11 @@
          [LedgerOperationTypeDescColumn] = SchemaSmith.fn_SafeBracketWrap(NULLIF(RTRIM(t.value('(LedgerView/OperationTypeDescColumn/text())[1]', 'NVARCHAR(500)')), ''))
     INTO #TableDefinitions
     FROM @v_TableXml.nodes('/Tables/Table') AS X(t);
+
+  -- Upper-cased in an UPDATE, after the column has the database's collation: SQL Server before 2016 refuses a COLLATE
+  -- around an expression that has another (Msg 445), which a fold in the SELECT ... INTO above would need.
+  UPDATE #TableDefinitions
+     SET [Durability] = UPPER([Durability] COLLATE Latin1_General_BIN2), [OnlineApply] = UPPER([OnlineApply] COLLATE Latin1_General_BIN2)
 
   -- Identify Tables to skip based on ShouldApply expression (scoped by [_RowId]) — identical to JSON twin.
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('DELETE FROM #TableDefinitions WHERE [_RowId] = ' + CAST([_RowId] AS NVARCHAR(20)) + ' AND NOT (' + SchemaSmith.fn_StripLeadingSelect([ShouldApplyExpression]) + ');' AS NVARCHAR(MAX))
@@ -127,8 +132,10 @@
   SELECT [_RowId] = ROW_NUMBER() OVER (ORDER BY (SELECT NULL)),
          t.[Schema], t.[Name] AS [TableName], [ColumnName] = SchemaSmith.fn_SafeBracketWrap(c.[ColumnName]),
          -- Canonicalize DATETIME2/TIME/DATETIMEOFFSET to explicit (7) — see JSON twin for the rationale.
-         [DataType] = CASE WHEN UPPER(LTRIM(RTRIM(SchemaSmith.fn_NormalizeDataType(c.[DataType]))) COLLATE Latin1_General_BIN2) IN ('DATETIME2', 'TIME', 'DATETIMEOFFSET')
-                            THEN UPPER(LTRIM(RTRIM(SchemaSmith.fn_NormalizeDataType(c.[DataType]))) COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT + '(7)'
+         [DataType] = CASE UPPER(LTRIM(RTRIM(SchemaSmith.fn_NormalizeDataType(c.[DataType]))) COLLATE Latin1_General_BIN2)
+                            WHEN 'DATETIME2' THEN 'DATETIME2(7)'
+                            WHEN 'TIME' THEN 'TIME(7)'
+                            WHEN 'DATETIMEOFFSET' THEN 'DATETIMEOFFSET(7)'
                             ELSE SchemaSmith.fn_NormalizeDataType(c.[DataType]) END,
          [Nullable] = ISNULL(c.[Nullable], 0),
          -- The value AS DECLARED, NULL when the package omitted it. A computed column's nullability is the
@@ -144,7 +151,7 @@
                                               THEN 1 ELSE 0 END),
          -- See the JSON twin: an alias type carries its own collation, so its column never names one.
          [Collation] = CASE WHEN EXISTS (SELECT 1 FROM sys.types ty WHERE ty.is_user_defined = 1 AND ty.is_table_type = 0 AND ty.is_assembly_type = 0 AND ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT(c.[DataType], CHARINDEX('(', c.[DataType] + '(', CASE WHEN CHARINDEX(']', c.[DataType]) = 0 THEN 1 ELSE LEN(c.[DataType]) - CHARINDEX(']', REVERSE(c.[DataType])) + 1 END) - 1))), TYPE_ID(LOWER(RTRIM(LEFT(c.[DataType], CHARINDEX('(', c.[DataType] + '(', CASE WHEN CHARINDEX(']', c.[DataType]) = 0 THEN 1 ELSE LEN(c.[DataType]) - CHARINDEX(']', REVERSE(c.[DataType])) + 1 END) - 1)) COLLATE Latin1_General_BIN2)))) THEN 'IGNORE' ELSE RTRIM(ISNULL(c.[Collation], '')) END, [DataMaskFunction] = RTRIM(ISNULL(c.[DataMaskFunction], '')),
-         [EncryptionType] = ISNULL(UPPER(c.[EncryptionType] COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT, 'NONE'), [EncryptionKey] = RTRIM(ISNULL(c.[EncryptionKey], '')), [EncryptionAlgorithm] = RTRIM(ISNULL(c.[EncryptionAlgorithm], '')),
+         [EncryptionType] = ISNULL(c.[EncryptionType], 'NONE'), [EncryptionKey] = RTRIM(ISNULL(c.[EncryptionKey], '')), [EncryptionAlgorithm] = RTRIM(ISNULL(c.[EncryptionAlgorithm], '')),
          [GeneratedAlways] = CAST(NULLIF(RTRIM(c.[GeneratedAlways]), '') AS NVARCHAR(20)), [Hidden] = c.[Hidden],
          [OldName] = SchemaSmith.fn_SafeBracketWrap(c.[OldName]),
          CONVERT(BIT, CASE WHEN (RTRIM(ISNULL([ComputedExpression], '')) <> '' OR NOT EXISTS (SELECT * FROM #Tables x WHERE x.[Name] = t.[Name] AND x.[Schema] = t.[Schema] AND x.NewTable = 1))
@@ -211,6 +218,8 @@
       [OldName] = col.value('(OldName/text())[1]', 'NVARCHAR(500)'),
       [Description] = CASE WHEN col.exist('Description') = 1 THEN ISNULL(col.value('(Description/text())[1]', 'NVARCHAR(MAX)'), '') WHEN col.exist('Extensions/ExtendedProperties/p[@n="MS_Description"]') = 1 THEN ISNULL(col.value('(Extensions/ExtendedProperties/p[@n="MS_Description"]/text())[1]', 'NVARCHAR(MAX)'), '') END
       ) c;
+
+  UPDATE #Columns SET [EncryptionType] = UPPER([EncryptionType] COLLATE Latin1_General_BIN2) WHERE [EncryptionType] <> 'NONE'
 
   -- Identify Columns to skip based on ShouldApply expression (scoped by [_RowId]) — identical to JSON twin.
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('DELETE FROM #Columns WHERE [_RowId] = ' + CAST([_RowId] AS NVARCHAR(20)) + ' AND NOT (' + SchemaSmith.fn_StripLeadingSelect([ShouldApplyExpression]) + ');' AS NVARCHAR(MAX))
@@ -318,7 +327,7 @@
   SELECT [_RowId] = ROW_NUMBER() OVER (ORDER BY (SELECT NULL)),
          t.[Schema], t.[Name] AS [TableName], [IndexName] = SchemaSmith.fn_SafeBracketWrap(i.[IndexName]), i.[IsPrimary],
          [Column] = SchemaSmith.fn_SafeBracketWrap(i.[Column]), [PrimaryIndex] = SchemaSmith.fn_SafeBracketWrap(i.[PrimaryIndex]),
-         [SecondaryIndexType] = UPPER(i.[SecondaryIndexType] COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT, [XmlCompression] = ISNULL(i.[XmlCompression], 0), i.[ShouldApplyExpression], i.[VariantName],
+         [SecondaryIndexType] = i.[SecondaryIndexType], [XmlCompression] = ISNULL(i.[XmlCompression], 0), i.[ShouldApplyExpression], i.[VariantName],
          i.[Description], i.[Selective], i.[ForPath], [KindPrefix] = CAST(NULL AS NVARCHAR(20)), [KindSuffix] = CAST(NULL AS NVARCHAR(MAX))
     INTO #XmlIndexes
     FROM #TableDefinitions t WITH (NOLOCK)
@@ -336,6 +345,8 @@
       [ForPath] = xi.value('(ForPath/text())[1]', 'NVARCHAR(200)'),
       [Description] = CASE WHEN xi.exist('Description') = 1 THEN ISNULL(xi.value('(Description/text())[1]', 'NVARCHAR(MAX)'), '') END
       ) i;
+
+  UPDATE #XmlIndexes SET [SecondaryIndexType] = UPPER([SecondaryIndexType] COLLATE Latin1_General_BIN2)
 {{ParseSelectiveXmlIndexesXml}}
 
   -- Identify XmlIndexes to skip based on ShouldApply expression (scoped by [_RowId]) — identical to JSON twin.
@@ -427,8 +438,8 @@
          [RelatedTableSchema] = SchemaSmith.fn_SafeBracketWrap(f.[RelatedTableSchema]), [RelatedTable] = SchemaSmith.fn_SafeBracketWrap(f.[RelatedTable]),
          [Columns] = STUFF((SELECT ',' + SchemaSmith.fn_SafeBracketWrap([value]) FROM SchemaSmith.fn_SplitList(f.[Columns], ',') WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> '' ORDER BY [Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, ''),
          [RelatedColumns] = STUFF((SELECT ',' + SchemaSmith.fn_SafeBracketWrap([value]) FROM SchemaSmith.fn_SplitList(f.[RelatedColumns], ',') WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> '' ORDER BY [Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, ''),
-         [DeleteAction] = UPPER(ISNULL(NULLIF(LTRIM(RTRIM([DeleteAction])), ''), 'NO ACTION') COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT,
-         [UpdateAction] = UPPER(ISNULL(NULLIF(LTRIM(RTRIM([UpdateAction])), ''), 'NO ACTION') COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT,
+         [DeleteAction] = ISNULL(NULLIF(LTRIM(RTRIM([DeleteAction])), ''), 'NO ACTION'),
+         [UpdateAction] = ISNULL(NULLIF(LTRIM(RTRIM([UpdateAction])), ''), 'NO ACTION'),
          f.[ShouldApplyExpression], f.[VariantName],
          [Enforced] = CONVERT(BIT, f.[Enforced]), [Validated] = CONVERT(BIT, f.[Validated]), [NotForReplication] = CONVERT(BIT, f.[NotForReplication])
     INTO #ForeignKeys
@@ -448,6 +459,9 @@
       [Validated] = CONVERT(BIT, CASE LOWER(fk.value('(Validated/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
       [NotForReplication] = CONVERT(BIT, CASE LOWER(fk.value('(NotForReplication/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END)
       ) f;
+
+  UPDATE #ForeignKeys
+     SET [DeleteAction] = UPPER([DeleteAction] COLLATE Latin1_General_BIN2), [UpdateAction] = UPPER([UpdateAction] COLLATE Latin1_General_BIN2)
 
   -- I5: post-parse RelatedTableSchema check — identical to JSON twin.
   IF EXISTS (SELECT 1 FROM #ForeignKeys WITH (NOLOCK)

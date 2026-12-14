@@ -95,12 +95,12 @@ BEGIN TRY
                                             -- tolerated stop it. Say so, with the statement that adds it unvalidated.
                                             CASE WHEN f.[MKeyName] IS NULL AND f.[SaWasTrusted] = 0 AND f.[Validated] IS NULL
                                                  THEN 'ELSE IF ERROR_NUMBER() = 547' + CHAR(13) + CHAR(10) + 'BEGIN' + CHAR(13) + CHAR(10) +
-                                                      'SET @v_ss_m = CONCAT(N''' + REPLACE('Foreign key ' + f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName] +
+                                                      'SET @v_ss_m = REPLACE(N''' + REPLACE('Foreign key ' + f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName] +
                                                           ' was not trusted when a run that stopped before putting it back set it aside. It was added trusted, and existing rows violate it. It must be dealt with before any deploy to this database can continue. ' +
                                                           'To add it unvalidated, review and run: ALTER TABLE ' + f.[Schema] + '.' + f.[TableName] + ' WITH NOCHECK ADD CONSTRAINT ' + f.[KeyName] +
                                                           ' FOREIGN KEY (' + f.[Columns] + ') REFERENCES ' + f.[RelatedTableSchema] + '.' + f.[RelatedTable] + ' (' + f.[RelatedColumns] + ')' +
                                                           ' ON DELETE ' + f.[DeleteAction] + ' ON UPDATE ' + f.[UpdateAction] + CASE WHEN ISNULL(f.[NotForReplication], 0) = 1 THEN ' NOT FOR REPLICATION' ELSE '' END +
-                                                          '; then delete its row. The engine said: ', '''', '''''') + ''', @v_ss_m);' + CHAR(13) + CHAR(10) +
+                                                          '; then delete its row. The engine said: {engine}', '''', '''''') + ''', N''{engine}'', @v_ss_m);' + CHAR(13) + CHAR(10) +
                                                       'RAISERROR(''%s'', 16, 1, @v_ss_m);' + CHAR(13) + CHAR(10) + 'END' + CHAR(13) + CHAR(10)
                                                  ELSE '' END +
                                             'ELSE RAISERROR(''%s'', 16, 1, @v_ss_m);' + CHAR(13) + CHAR(10) + 'END CATCH;'

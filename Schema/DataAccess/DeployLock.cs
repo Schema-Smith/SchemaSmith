@@ -237,7 +237,7 @@ public static class DeployLock
         command.CommandText = basePlatform == Platform.PostgreSQL
             ? $"SELECT pg_advisory_lock_shared({WorkLock(key)})"
             : $"DECLARE @w INT; EXEC @w = sp_getapplock @Resource = N'{WorkLockName(key)}', @LockMode = 'Shared', @LockOwner = 'Session', @LockTimeout = 0; " +
-              "IF @w < 0 THROW 50000, 'The deploy''s work lock could not be joined', 1;";
+              "IF @w < 0 RAISERROR('The deploy''s work lock could not be joined', 16, 1);";
         command.ExecuteNonQuery();
     }
 

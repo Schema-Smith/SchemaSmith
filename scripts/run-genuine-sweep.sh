@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.." || exit 1
 # Genuine-binary version sweep (pre-PR gate). LOCAL-ONLY: needs the four on-demand old SQL Server
 # instances (C:\temp\sqlserver-oldbinaries\start-oldsql.ps1). CI has no genuine old binary.
 #
-# TWO DIFFERENT WIRINGS -- do not merge them:
+# TWO DIFFERENT WIRINGS (1 and 2 below) -- do not merge them:
 #  1. Schema.IntegrationTests/GenuineOldBinary reads SmithySettings_SqlServer__* , so it must be
 #     pointed at each old instance in turn. The folder now holds TWO fixture families with opposite
 #     version predicates, so every instance both passes and skips some -- read the counts, not the
@@ -21,7 +21,11 @@ cd "$(dirname "$0")/.." || exit 1
 #       * OldBinarySpatialIndexTests runs its deploy-and-converge test on EVERY instance; its refusal test
 #         runs only below 2012 (14330), where the AUTO_GRID tessellations do not exist.
 #       * OldBinaryLedgerDegradeTests runs on EVERY instance: all four are below 2022.
-#     Expected shape: 17 passed / 6 skipped on 14330-14332, 16 passed / 7 skipped on 14333.
+#       * OldBinaryStatementTests runs its five tests on EVERY instance: the statements a deploy runs after the first
+#         apply (an existing table changed, the destructive-change gate, the index-only ingest, a set-aside foreign key)
+#         and the two lock statements sent from C#.
+#     Expected shape: 22 passed / 6 skipped on 14330-14332, 21 passed / 7 skipped on 14333.
+#     SchemaTongs.IntegrationTests/GenuineOldBinary is wired the same way: one extraction of every object type.
 #  2. SchemaQuench's GenuineSql2008EmitGuardCert HARDCODES 127.0.0.1,14330 for its own work, but it
 #     lives in the SqlServer namespace whose [SetUpFixture] provisions Always Encrypted keys. Point
 #     the env vars at an old instance and that setup dies with "SQL Server instance in use does not
@@ -53,7 +57,7 @@ version_for() {
   esac
 }
 
-echo "===== 1. GenuineOldBinary, per instance ====="
+echo "===== 1. GenuineOldBinary (Schema, then SchemaTongs), per instance ====="
 for port in 14330 14331 14332 14333; do
   echo "--- instance $port -- SQL Server $(version_for "$port")"
   SmithySettings_SqlServer__Server=127.0.0.1 SmithySettings_SqlServer__Port=$port \
@@ -65,7 +69,7 @@ for port in 14330 14331 14332 14333; do
   summary="$(grep -E "^(Passed!|Failed!)" "/tmp/ss-sweep-$port.log" | head -1 | sed "s/ - Duration.*//")"
   # A fixture's one-time teardown error fails the run under a "Passed!" summary; the record must show it.
   [ "$rc" -ne 0 ] && summary="FAILED (exit $rc): ${summary:-NO RESULT}"
-  expected="17 passed / 6 skipped"; [ "$port" = "14333" ] && expected="16 passed / 7 skipped"
+  expected="22 passed / 6 skipped"; [ "$port" = "14333" ] && expected="21 passed / 7 skipped"
   # Only the counts above are a pass: a failed test, a run that selected nothing and a test that stopped running all miss them.
   case "$rc:$summary" in
     "0:Passed!"*" Failed: "*" 0, Passed: "*" ${expected%% *}, Skipped: "*" $(echo "$expected" | awk '{print $4}'), Total: "*) ;;
@@ -73,6 +77,22 @@ for port in 14330 14331 14332 14333; do
 " ;;
   esac
   SWEEP_ROWS="${SWEEP_ROWS}| SQL Server $(version_for "$port") @ $port | ${summary:-NO RESULT} | $expected |
+"
+
+  SmithySettings_SqlServer__Server=127.0.0.1 SmithySettings_SqlServer__Port=$port \
+  SmithySettings_SqlServer__User=sa SmithySettings_SqlServer__Password='SchemaSmith!Old2026' \
+  dotnet test SchemaTongs/SchemaTongs.IntegrationTests/SchemaTongs.IntegrationTests.csproj --no-build \
+    --filter "FullyQualifiedName~GenuineOldBinary" 2>&1 | tee "/tmp/ss-sweep-tongs-$port.log" \
+    | grep -E "^(Passed!|Failed!|No test)|^  (Failed|Skipped) "
+  rc=${PIPESTATUS[0]}
+  summary="$(grep -E "^(Passed!|Failed!)" "/tmp/ss-sweep-tongs-$port.log" | head -1 | sed "s/ - Duration.*//")"
+  [ "$rc" -ne 0 ] && summary="FAILED (exit $rc): ${summary:-NO RESULT}"
+  case "$rc:$summary" in
+    "0:Passed!"*" Failed: "*" 0, Passed: "*" 1, Skipped: "*" 0, Total: "*) ;;
+    *) FAILED="${FAILED}  $port SchemaTongs extraction: ${summary:-NO RESULT} -- expected 1 passed / 0 skipped
+" ;;
+  esac
+  SWEEP_ROWS="${SWEEP_ROWS}| SchemaTongs extraction, SQL Server $(version_for "$port") @ $port | ${summary:-NO RESULT} | 1 passed / 0 skipped |
 "
 done
 echo "===== 2. 2008 emit-guard cert (default settings; fixture reaches 14330 itself) ====="

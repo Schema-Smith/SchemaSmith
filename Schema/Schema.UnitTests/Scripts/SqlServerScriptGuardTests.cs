@@ -161,6 +161,59 @@ public class SqlServerScriptGuardTests
     }
 
     /// <summary>
+    /// The scripts an old server is given (the XML kindle list) use nothing it lacks, in their own statements or in the ones
+    /// they build: THROW, IIF and CONCAT are SQL Server 2012's, STRING_AGG 2017's, and before 2016 a COLLATE around an
+    /// expression that already names another collation is refused (Msg 445). No CI server is that old, so each of these
+    /// once passed every check here and failed every deploy there.
+    /// </summary>
+    [Test]
+    public void TheScriptsAnOldServerIsGiven_UseNothingNewerThanSqlServer2008R2()
+    {
+        var offenders = new List<string>();
+        var scripts = ForgeKindler.GetKindlingScripts(Platform.SqlServer, IngestEncoding.Xml);
+        foreach (var script in scripts)
+        {
+            var text = WithoutLineComments(ForgeKindler.ResolveKindleScript(script.FileName, Platform.SqlServer, script.ReplaceParseJson, script.ReplaceTableDef, IngestEncoding.Xml));
+            foreach (Match newer in Regex.Matches(text, @"\b(?:THROW(?=\s*(?:;|\d|@|END\b))|(?:IIF|CONCAT|CONCAT_WS|STRING_AGG|TRY_CONVERT|TRY_CAST|FORMAT|TRIM)\s*\()"))
+                offenders.Add($"{script.FileName}: {Around(text, newer.Index)}");
+            foreach (var at in CollateOverAnotherCollation(text))
+                offenders.Add($"{script.FileName}: {Around(text, at)}");
+        }
+
+        Assert.That(scripts, Has.Length.GreaterThan(40), "too few scripts; the list is not the one an old server is given");
+        Assert.That(offenders, Is.Empty, "SQL Server 2008 R2 to 2014 refuse these:\n  " + string.Join("\n  ", offenders));
+    }
+
+    [TestCase("UPPER(x COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT", 1)]
+    [TestCase("ISNULL(UPPER(RTRIM(x) COLLATE Latin1_General_BIN2), '') COLLATE DATABASE_DEFAULT", 1)]
+    [TestCase("UPPER((UPPER(x COLLATE Latin1_General_BIN2) + y) COLLATE Latin1_General_BIN2)", 0)]
+    [TestCase("(a + QUOTENAME(b COLLATE DATABASE_DEFAULT)) COLLATE DATABASE_DEFAULT", 0)]
+    [TestCase("CASE UPPER(x COLLATE Latin1_General_BIN2) WHEN 'A' THEN 1 END", 0)]
+    public void ACollateOverAnotherCollation_IsFoundByTheScan(string sql, int expected) =>
+        Assert.That(CollateOverAnotherCollation(sql).Count(), Is.EqualTo(expected));
+
+    // Where a parenthesised expression naming one collation is given a different one. A collation reached through a derived
+    // column is out of its sight; scripts/run-genuine-sweep.sh runs the statements on the old servers themselves.
+    private static IEnumerable<int> CollateOverAnotherCollation(string text)
+    {
+        foreach (Match outer in Regex.Matches(text, @"\)\s*COLLATE\s+(\w+)"))
+        {
+            var depth = 0;
+            var open = outer.Index;
+            for (; open >= 0; open--)
+            {
+                if (text[open] == ')') depth++;
+                else if (text[open] == '(' && --depth == 0) break;
+            }
+            if (open >= 0 && Regex.Matches(text[open..outer.Index], @"COLLATE\s+(\w+)").Any(inner => inner.Groups[1].Value != outer.Groups[1].Value))
+                yield return outer.Index;
+        }
+    }
+
+    private static string Around(string text, int at) =>
+        Regex.Replace(text[Math.Max(0, at - 60)..Math.Min(text.Length, at + 60)], @"\s+", " ");
+
+    /// <summary>
     /// SELECT ... INTO gives each column the collation of the expression it selects, so a value the deploy upper-cases
     /// under Latin1_General_BIN2 makes a binary column. That column then meets the database's own columns as two
     /// implicit collations, and the comparison, concatenation or CASE fails: "Cannot resolve collation conflict" on

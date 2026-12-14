@@ -47,10 +47,14 @@ BEGIN TRY
   SELECT [Schema] = SchemaSmith.fn_SafeBracketWrap(t.value('(Schema/text())[1]', 'NVARCHAR(500)')), [Name] = SchemaSmith.fn_SafeBracketWrap(t.value('(Name/text())[1]', 'NVARCHAR(500)')), [CompressionType] = ISNULL(t.value('(CompressionType/text())[1]', 'NVARCHAR(100)'), 'NONE'),
          [UpdateFillFactor] = ISNULL(CONVERT(BIT, CASE LOWER(t.value('(UpdateFillFactor/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0), [TableXml] = t.query('.'),
          [DropIndexesRemovedFromProduct] = CONVERT(BIT, CASE LOWER(t.value('(DropIndexesRemovedFromProduct/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
-         [OnlineApply] = CONVERT(VARCHAR(10), UPPER(NULLIF(LTRIM(RTRIM(t.value('(OnlineApply/text())[1]', 'NVARCHAR(20)'))), '') COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT),
+         [OnlineApply] = CONVERT(VARCHAR(10), NULLIF(LTRIM(RTRIM(t.value('(OnlineApply/text())[1]', 'NVARCHAR(20)'))), '')),
          [XmlCompression] = ISNULL(t.value('(XmlCompression/text())[1]', 'BIT'), 0)
     INTO #TableDefinitions
     FROM @TableDefinitions.nodes('/Tables/Table') AS X(t);
+
+  -- Upper-cased in an UPDATE, after the column has the database's collation: SQL Server before 2016 refuses a COLLATE
+  -- around an expression that has another (Msg 445), which a fold in the SELECT ... INTO above would need.
+  UPDATE #TableDefinitions SET [OnlineApply] = UPPER([OnlineApply] COLLATE Latin1_General_BIN2)
   
   IF OBJECT_ID('tempdb..#Tables') IS NOT NULL DROP TABLE #Tables
   SELECT [Schema], [Name], [CompressionType], [UpdateFillFactor], [DropIndexesRemovedFromProduct], [OnlineApply], [XmlCompression],
@@ -166,7 +170,7 @@ BEGIN TRY
   SELECT [_RowId] = ROW_NUMBER() OVER (ORDER BY (SELECT NULL)),
          t.[Schema], t.[Name] AS [TableName], [IndexName] = SchemaSmith.fn_SafeBracketWrap(i.[IndexName]), i.[IsPrimary],
          [Column] = SchemaSmith.fn_SafeBracketWrap(i.[Column]), [PrimaryIndex] = SchemaSmith.fn_SafeBracketWrap(i.[PrimaryIndex]),
-         [SecondaryIndexType] = UPPER(i.[SecondaryIndexType] COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT, [XmlCompression] = ISNULL(i.[XmlCompression], 0), i.[ShouldApplyExpression], i.[VariantName],
+         [SecondaryIndexType] = i.[SecondaryIndexType], [XmlCompression] = ISNULL(i.[XmlCompression], 0), i.[ShouldApplyExpression], i.[VariantName],
          i.[Selective], i.[ForPath], [KindPrefix] = CAST(NULL AS NVARCHAR(20)), [KindSuffix] = CAST(NULL AS NVARCHAR(MAX)), i.[Description]
     INTO #XmlIndexes
     FROM #TableDefinitions t WITH (NOLOCK)
@@ -184,6 +188,8 @@ BEGIN TRY
       [ForPath] = xi.value('(ForPath/text())[1]', 'NVARCHAR(200)'),
       [Description] = CASE WHEN xi.exist('Description') = 1 THEN ISNULL(xi.value('(Description/text())[1]', 'NVARCHAR(MAX)'), '') END
       ) i;
+
+  UPDATE #XmlIndexes SET [SecondaryIndexType] = UPPER([SecondaryIndexType] COLLATE Latin1_General_BIN2)
 {{ParseSelectiveXmlIndexesXml}}
 
   -- Identify XmlIndexes to skip based on ShouldApply expression (scoped by [_RowId])

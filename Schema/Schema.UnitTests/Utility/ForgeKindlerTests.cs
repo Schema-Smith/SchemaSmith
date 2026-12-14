@@ -1135,7 +1135,7 @@ public class ForgeKindlerTests
         Assert.That(mockCmd.CommandText, Is.EqualTo("SELECT Stamp FROM SchemaSmith_KindleStamp LIMIT 1"));
 
         ForgeKindler.ReadStamp(mockCmd, Platform.SqlServer);
-        Assert.That(mockCmd.CommandText, Does.Contain("FROM [SchemaSmith].[KindleStamp]").And.Contain("ERROR_NUMBER() = 208").And.Contain("THROW")
+        Assert.That(mockCmd.CommandText, Does.Contain("FROM [SchemaSmith].[KindleStamp]").And.Contain("ERROR_NUMBER() = 208").And.Contain("ELSE EXEC sp_executesql").And.Not.Contain("THROW")
             .And.Not.Contain("OBJECT_ID"));
     }
 

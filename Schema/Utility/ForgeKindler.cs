@@ -1506,10 +1506,12 @@ public static class ForgeKindler
         command.CommandText = platform.GetBasePlatform() switch
         {
             // OBJECT_ID is NULL for a table hidden from the account, which read as "no helpers yet". Only "invalid object
-            // name" (208) means there is no stamp; a refusal is raised again. sp_executesql so the CATCH sees error 208.
+            // name" (208) means there is no stamp; any other error is raised by
+            // reading again, not by THROW, which SQL Server 2008 R2 does not have. sp_executesql so the CATCH sees error 208.
             Platform.SqlServer =>
                 "BEGIN TRY EXEC sp_executesql N'SELECT TOP 1 [Stamp] FROM [SchemaSmith].[KindleStamp]' END TRY " +
-                "BEGIN CATCH IF ERROR_NUMBER() = 208 SELECT CAST(NULL AS VARCHAR(64)) ELSE THROW; END CATCH",
+                "BEGIN CATCH IF ERROR_NUMBER() = 208 SELECT CAST(NULL AS VARCHAR(64)) " +
+                "ELSE EXEC sp_executesql N'SELECT TOP 1 [Stamp] FROM [SchemaSmith].[KindleStamp]' END CATCH",
             _ => throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform))
         };
         var value = command.ExecuteScalar();
@@ -1656,8 +1658,8 @@ public static class ForgeKindler
             command.CommandText = platform.GetBasePlatform() switch
             {
                 Platform.SqlServer => $"""
-                    SELECT TOP (1) CONCAT('session ', s.session_id, ', login ', s.login_name, ', host ', s.host_name, ', program ', s.program_name,
-                                          ', connected ', DATEDIFF(SECOND, s.login_time, GETDATE()), ' s')
+                    SELECT TOP (1) 'session ' + CAST(s.session_id AS NVARCHAR(10)) + ', login ' + s.login_name + ', host ' + ISNULL(s.host_name, '')
+                                   + ', program ' + ISNULL(s.program_name, '') + ', connected ' + CAST(DATEDIFF(SECOND, s.login_time, GETDATE()) AS NVARCHAR(12)) + ' s'
                       FROM sys.dm_tran_locks l JOIN sys.dm_exec_sessions s ON s.session_id = l.request_session_id
                      WHERE l.resource_type = 'APPLICATION' AND l.request_status = 'GRANT' AND l.resource_database_id = DB_ID()
                        AND l.resource_description LIKE '%{KindleLockResource}%' AND l.request_session_id <> @@SPID

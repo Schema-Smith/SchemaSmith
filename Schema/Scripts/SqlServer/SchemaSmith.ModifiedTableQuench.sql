@@ -493,7 +493,9 @@ BEGIN TRY
                  -- comparison folds it: a declared SYSNAME is still created as one. hierarchyid, geometry and geography are
                  -- aliases of a system type with no name, so they keep their own.
                  + ISNULL(CASE WHEN st.is_user_defined = 0 AND st.user_type_id <> st.system_type_id THEN TYPE_NAME(st.system_type_id) END, st.[name])
-                 COLLATE DATABASE_DEFAULT AS USER_TYPE, st.user_type_id, st.is_user_defined
+                 -- No COLLATE here: the readers below name the binary one, and SQL Server before 2016 refuses a second,
+                 -- different COLLATE over the first, through a derived table too (Msg 445).
+                 AS USER_TYPE, st.user_type_id, st.is_user_defined
             FROM sys.types st) st ON st.user_type_id = sc.user_type_id
     LEFT JOIN sys.identity_columns ident ON ident.[Name] = COLUMN_NAME
                                                       AND ident.[object_id] = OBJECT_ID(QUOTENAME(TABLE_SCHEMA) + '.' + QUOTENAME(TABLE_NAME))
@@ -523,7 +525,7 @@ BEGIN TRY
                                                WHEN UPPER(xi.[XmlInner] COLLATE Latin1_General_BIN2) LIKE 'CONTENT %' THEN SUBSTRING(xi.[XmlInner], 9, 4000)
                                                ELSE xi.[XmlInner] END)) xn
     CROSS APPLY (SELECT [DeclaredType] = CASE WHEN st.is_user_defined = 1 AND TYPE_ID(RTRIM(LEFT(c.DataType, dn.[NameEnd] - 1))) = sc.user_type_id
-                                              THEN st.USER_TYPE + SUBSTRING(c.DataType, dn.[NameEnd], LEN(c.DataType))
+                                              THEN st.USER_TYPE COLLATE Latin1_General_BIN2 + SUBSTRING(c.DataType, dn.[NameEnd], LEN(c.DataType))
                                               WHEN xn.[XmlName] IS NOT NULL AND xn.[XmlDocument] = sc.is_xml_document
                                                    AND EXISTS (SELECT 1 FROM sys.xml_schema_collections xc
                                                                 WHERE xc.xml_collection_id = sc.xml_collection_id
