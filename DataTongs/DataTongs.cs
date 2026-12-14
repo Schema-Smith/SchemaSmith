@@ -1260,6 +1260,8 @@ ORDER BY c.ORDINAL_POSITION;";
             "float" or "double" when !mariaDb => $"{quotedName}, CAST(CAST({columnRef} AS JSON) AS CHAR)",
             // MariaDB's JSON_OBJECT writes a ZEROFILL number with its padding (MDEV-30962) -- 00007, which is not JSON,
             // so delivery failed parsing the file. Adding zero yields the plain number.
+            // MariaDB writes the year 0 as 0000, which is not JSON, and MySQL 5.7 and early 8.0 write any year as "base64:type13:...".
+            "year" => $"{quotedName}, {columnRef} + 0",
             _ when column.ZeroFill => $"{quotedName}, {columnRef} + 0",
             _ => $"{quotedName}, {columnRef}"
         };

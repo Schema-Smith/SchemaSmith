@@ -621,6 +621,51 @@ public abstract class DataTongsEndToEndSharedTests
         }
     }
 
+    // MariaDB's JSON_OBJECT writes the year 0 as 0000, which is not JSON, so DataTongs wrote a file delivery could not parse. MySQL 5.7
+    // and early 8.0 write any year as "base64:type13:...".
+    // It must go as the number: a YEAR column reads the text '0' as 2000.
+    [Test]
+    public void EndToEnd_RoundTrip_YearColumn()
+    {
+        using var command = _connection.CreateCommand();
+        var sourceTable = $"_e2e_yr_s_{Guid.NewGuid():N}".Substring(0, 30);
+        var targetTable = $"_e2e_yr_t_{Guid.NewGuid():N}".Substring(0, 30);
+        try
+        {
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{sourceTable}` (id INT PRIMARY KEY, n YEAR NULL)";
+            command.ExecuteNonQuery();
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{targetTable}` (id INT PRIMARY KEY, n YEAR NULL)";
+            command.ExecuteNonQuery();
+            command.CommandText = $"INSERT INTO `{_testDb}`.`{sourceTable}` VALUES (1, 0), (2, 1901), (3, 2155), (4, NULL), (5, 2000)";
+            command.ExecuteNonQuery();
+
+            var selectColumns = _dataTongs.GetSelectColumns(command, _testDb, sourceTable);
+            var json = _dataTongs.GetTableDataJson(command, selectColumns, _testDb, sourceTable, "`id`", null);
+            Assert.DoesNotThrow(() => JsonText.ParseArray(json), "the extracted file must be valid JSON: " + json);
+            Assert.That(json.Replace(" ", ""), Does.Match("\"n\":0[,}]"));
+            if (!TargetHasNativeJsonTable)
+                Assert.Ignore("Extracted as JSON. Delivery requires native JSON_TABLE (MySQL 8.0 / MariaDB 10.6).");
+            var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, targetTable, json, "`id`",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: DeliveryVersionNum);
+            foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (string.IsNullOrWhiteSpace(batch)) continue;
+                command.CommandText = batch;
+                command.ExecuteNonQuery();
+            }
+
+            command.CommandText = $"SELECT GROUP_CONCAT(COALESCE(n + 0, 'NULL') ORDER BY id) FROM `{_testDb}`.`{targetTable}`";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo("0,1901,2155,NULL,2000"));
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{sourceTable}`";
+            command.ExecuteNonQuery();
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{targetTable}`";
+            command.ExecuteNonQuery();
+        }
+    }
+
     // MariaDB's JSON_ARRAYAGG is cut off at group_concat_max_len (1 MiB by default) with only a warning, so a table whose
     // extracted JSON passed 1 MiB was written unterminated and delivery failed parsing it. 1,200 rows of 1,000 characters.
     [Test]
