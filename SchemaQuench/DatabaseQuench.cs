@@ -2427,7 +2427,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         var dropRemoved = DropRemovedEvents ? 1 : 0;
         tableCommand.CommandText =
             $"CALL SchemaSmith_EventQuench('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}', "
-            + $"'{EscapeSqlLiteral(events)}', {whatIf}, {dropRemoved}, '{EscapeMySqlLiteral(_template.Name)}')";
+            + $"'{EscapeMySqlLiteral(events)}', {whatIf}, {dropRemoved}, '{EscapeMySqlLiteral(_template.Name)}')";
         _debugFileLocation = LogSqlScript(GetDebugFileName("Quench Events"), tableCommand.CommandText);
 
         // Read the whole list BEFORE executing any of it: the reader holds the connection, and the

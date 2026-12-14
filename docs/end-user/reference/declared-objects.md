@@ -233,6 +233,17 @@ Removing an event from the package drops it only when `DropEventsRemovedFromProd
 }
 ```
 
+A body of several statements goes in the same string, between `BEGIN` and `END`, with `\n` for each line break and `\"` for each double quote, as SchemaTongs writes it:
+
+```json
+{
+  "Name": "nightly_archive",
+  "Interval": "1 DAY",
+  "Starts": "2030-01-01 02:00:00",
+  "Definition": "BEGIN\n  INSERT INTO audit_archive SELECT * FROM audit_log WHERE created_at < NOW() - INTERVAL 90 DAY;\n  DELETE FROM audit_log WHERE created_at < NOW() - INTERVAL 90 DAY;\nEND"
+}
+```
+
 ---
 
 ## Materialized View JSON Format (PostgreSQL)
