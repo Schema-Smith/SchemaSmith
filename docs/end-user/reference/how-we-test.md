@@ -74,7 +74,8 @@ catalog columns that arrive in 2017, or the `CREATE`-time binding of XML methods
 binary.
 
 So the genuine-binary sweep (`scripts/run-genuine-sweep.sh`) runs against real SQL Server 2008 R2, 2012, 2014 and 2016
-instances before every release push. Each result is appended to
+instances before every release push: deploys, repeat deploys and changes to existing tables, and a SchemaTongs extraction
+of every object type. Each result is appended to
 [`docs/development/genuine-sweep-results.md`](../../development/genuine-sweep-results.md), which is the public record of
 what ran and against which commit. CI cannot run the sweep, but it can check the record: the **Genuine Sweep Record**
 check fails when product code or engine scripts have changed since the newest commit the record names. Every

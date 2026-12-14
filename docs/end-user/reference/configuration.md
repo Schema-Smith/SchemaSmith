@@ -332,7 +332,7 @@ MySQL/MariaDB connection property 'ConnectionReset=False' was ignored: every con
 
 (`PostgreSQL connection property 'No Reset On Close=true' was ignored: ...` on PostgreSQL.) SQL Server always resets a pooled session.
 
-**Transport encryption.** SchemaSmith connects to SQL Server with `Encrypt=True` declared explicitly (matching the Microsoft.Data.SqlClient default) — connections are encrypted unless you opt out. PostgreSQL and MySQL/MariaDB follow their own driver defaults. On PostgreSQL the default encrypts when the server offers it and otherwise connects without encryption; use `--Encrypt` to require it. On MySQL and MariaDB the default also encrypts when the server supports it and otherwise connects without encryption; use `--Encrypt` to require it. To change the posture for a run:
+**Transport encryption.** SchemaSmith connects to SQL Server with `Encrypt=True` declared explicitly (matching the Microsoft.Data.SqlClient default) — connections are encrypted unless you opt out. PostgreSQL and MySQL/MariaDB follow their own driver defaults. On PostgreSQL the default encrypts when the server offers it, without checking its certificate, and otherwise connects without encryption. It also connects without encryption when the TLS negotiation fails, or when the server or a proxy answers the encryption request with an error, and nothing is logged. A login the server refuses over TLS, such as one with a wrong password, is tried again without TLS; for an account whose `pg_hba.conf` method is `password`, that attempt sends the password as readable text. Use `--Encrypt` to require encryption: it refuses any connection without it. On MySQL and MariaDB the default also encrypts when the server supports it and otherwise connects without encryption; use `--Encrypt` to require it. To change the posture for a run:
 
 - **`--NoEncrypt`** turns encryption off; **`--Encrypt`** forces it on. The switch sets the correct property for the target engine (SQL Server `Encrypt`, PostgreSQL `SSL Mode`, MySQL/MariaDB `SslMode`) and wins over `ConnectionProperties`. Use `--NoEncrypt` for an older or hardened SQL Server instance that classic `sqlcmd` reaches unencrypted but whose TLS handshake the modern driver cannot complete.
 - Or set it explicitly through `ConnectionProperties` (`Encrypt` for SQL Server, `SslMode`/`SSL Mode` for MySQL/PostgreSQL), or with the equivalent `--Target__ConnectionProperties__Encrypt=false` override.
@@ -1204,8 +1204,10 @@ index behind: SchemaQuench drops it and builds once more, and a second failure f
 removed. The drop waits for the same sessions the build did, so when another session still holds the table it cannot
 run either: the deploy says so and leaves the index invalid -- queries do not use it -- and the next deploy finds it
 invalid and builds it. With `OnlineApply` set, set [`Target:LockTimeoutSeconds`](#timeouts-and-contention) too, so a
-build blocked behind a long transaction gives up instead of holding up the deploy. A validation the rows fail fails the deploy as a plain add would, and leaves the constraint `NOT VALID`; the
-next deploy validates it again. A `Require` refusal rolls back the step it stops. `OnlineApplyMaxDuration` does not
+build blocked behind a long transaction gives up instead of holding up the deploy. A validation the rows fail fails the deploy as a plain add would, and leaves the constraint `NOT VALID`: new rows are checked,
+the ones already there are not. That deploy is the only one that reports it. A later one validates the constraint only
+where the package declares `Validated` true for it; otherwise it succeeds and leaves it as it is, even while the rows that
+break it are still there. Correct the rows and run `ALTER TABLE … VALIDATE CONSTRAINT …`. A `Require` refusal rolls back the step it stops. `OnlineApplyMaxDuration` does not
 apply to PostgreSQL.
 
 ### MySQL and MariaDB
