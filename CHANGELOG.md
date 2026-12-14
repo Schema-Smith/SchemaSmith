@@ -87,6 +87,7 @@ Releases are now numbered by date: the year and month of the release, then a cou
 
 - **`PreventDrop` does not cover every kind of object.** With the environment's `PreventDrop` on, a deploy still drops an indexed view (SQL Server) or materialized view (PostgreSQL) its template no longer declares while it declares another, an index removed from a view that is still declared, a graph edge constraint (SQL Server) and a `CHECK` on a domain type (PostgreSQL). The line a protected run logs, that no objects are dropped for being absent from the product, overstates this until the next release. The [documentation](docs/end-user/reference/configuration.md#what-preventdrop-does-not-cover) lists what is covered.
 - **A SchemaShears patch that carries some of a template's indexed or materialized views drops the others.** Put all of them in the patch, or none.
+- **MariaDB 13.1 and later: a `DENY` on a procedure or function is lost when a deploy drops and re-creates the routine.** The routine's grants are put back and the `DENY` is not, so an account that holds `EXECUTE` some other way can run it. Run the `DENY` again after such a deploy, or change the routine's body with `CREATE OR REPLACE`, which keeps it.
 
 ### Fixed
 
