@@ -1,6 +1,8 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Data;
 using Schema.DataAccess;
 using Schema.Domain;
@@ -248,6 +250,93 @@ WHERE CAST(d.[f] AS VARBINARY(8)) = CAST(s.[f] AS VARBINARY(8)) AND CAST(d.[r] A
             using var master = _connection.CreateCommand();
             Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(master, db);
         }
+    }
+
+    #endregion
+
+    #region Float JSON Extraction
+
+    // 0.1 + 0.2, the double after 1, the smallest normal double and the largest ones, then ordinary doubles from a fixed
+    // seed: about one in four needs a 17th digit, which FOR JSON does not write.
+    private static List<double> Doubles()
+    {
+        var values = new List<double>
+        {
+            0.1 + 0.2, 1.0000000000000002, 123456789.12345678, 2.2250738585072014e-308, -2.2250738585072014e-308,
+            double.MaxValue, -double.MaxValue, 1.7976931348623155e308, 0.1, 1d / 3, Math.PI, 0, -1.5
+        };
+        var random = new Random(20261214);
+        while (values.Count < 900)
+            values.Add((random.NextDouble() - 0.5) * Math.Pow(10, values.Count % 2 == 0 ? random.Next(-300, 300) : random.Next(-36, 38)));
+        return values;
+    }
+
+    private static bool HasReal(double value) => Math.Abs(value) is < 1e38 and > 1e-37;
+
+    private static string Literal(double value) => value.ToString("E16", System.Globalization.CultureInfo.InvariantCulture);
+
+    private void WithFloatTables(string idType, Action<IDbCommand> test)
+    {
+        using var c = _connection.CreateCommand();
+        try
+        {
+            foreach (var table in new[] { "FloatSrc", "FloatDst" })
+            {
+                c.CommandText = $"CREATE TABLE [dbo].[{table}] ([id] {idType} NOT NULL PRIMARY KEY, [f] FLOAT NULL, [r] REAL NULL, [note] NVARCHAR(80) NULL)";
+                c.ExecuteNonQuery();
+            }
+            test(c);
+        }
+        finally
+        {
+            c.CommandText = "DROP TABLE IF EXISTS [dbo].[FloatSrc]; DROP TABLE IF EXISTS [dbo].[FloatDst]";
+            c.ExecuteNonQuery();
+        }
+    }
+
+    // FOR JSON writes 16 significant digits, so 0.1 + 0.2 arrived as 0.3 and the largest doubles overflowed the delivery. It
+    // writes a real with 8, where some need 9.
+    [TestCase(null)]
+    [TestCase("[id], f, [r], [note]")]
+    [TestCase("[id], \"f\", [r], COALESCE([note], NULL) AS [note]")]
+    public void JsonExtraction_KeepsEveryFloat(string configuredColumns)
+    {
+        WithFloatTables("INT", c =>
+        {
+            var doubles = Doubles();
+            c.CommandText = "INSERT INTO [dbo].[FloatSrc] VALUES " + string.Join(", ", doubles.Select((d, i) =>
+                $"({i}, {Literal(d)}, {(HasReal(d) ? Literal((float)d) : "NULL")}, N'\"f\":\"1.5000000000000000e+000\"')")) + ", (-1, NULL, NULL, NULL)";
+            c.ExecuteNonQuery();
+
+            var json = _dataTongs.GetTableDataJson(c, configuredColumns ?? _dataTongs.GetSelectColumns(c, "dbo", "FloatSrc"), "dbo", "FloatSrc", "[id]", null);
+
+            var rows = Newtonsoft.Json.Linq.JArray.Parse(json);
+            Assert.That(rows.Skip(1).Select(r => r["f"]!.Type).Distinct(), Is.EqualTo(new[] { Newtonsoft.Json.Linq.JTokenType.Float }), "a float stays a JSON number");
+            Assert.That(rows.Skip(1).Select(r => (double)r["f"]), Is.EqualTo(doubles), "the data file holds every double exactly");
+            Assert.That(rows.Skip(1).Where(r => r["r"] != null).Select(r => (double)r["r"]), Is.EqualTo(doubles.Where(HasReal).Select(d => (double)(float)d)), "and every real");
+
+            c.CommandText = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, c, "dbo", "FloatDst", json, "[id]",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null);
+            c.ExecuteNonQuery();
+            c.CommandText = @"SELECT COUNT(*) FROM [dbo].[FloatSrc] s JOIN [dbo].[FloatDst] d ON d.[id] = s.[id]
+WHERE ISNULL(CAST(d.[f] AS BINARY(8)), 0x) = ISNULL(CAST(s.[f] AS BINARY(8)), 0x) AND ISNULL(CAST(d.[r] AS BINARY(4)), 0x) = ISNULL(CAST(s.[r] AS BINARY(4)), 0x)
+  AND ISNULL(d.[note], N'') = ISNULL(s.[note], N'')";
+            Assert.That(c.ExecuteScalar(), Is.EqualTo(doubles.Count + 1), "every value arrives bit for bit");
+        });
+    }
+
+    [Test]
+    public void JsonExtraction_OrdersByAFloatKey_AsANumber()
+    {
+        WithFloatTables("FLOAT", c =>
+        {
+            c.CommandText = "INSERT INTO [dbo].[FloatSrc] ([id]) VALUES (10), (9), (-2), (-1), (0.5)";
+            c.ExecuteNonQuery();
+
+            var json = _dataTongs.GetTableDataJson(c, _dataTongs.GetSelectColumns(c, "dbo", "FloatSrc"), "dbo", "FloatSrc", "[id]", null);
+
+            Assert.That(Newtonsoft.Json.Linq.JArray.Parse(json).Select(r => (double)r["id"]), Is.EqualTo(new[] { -2, -1, 0.5, 9, 10 }));
+        });
     }
 
     #endregion

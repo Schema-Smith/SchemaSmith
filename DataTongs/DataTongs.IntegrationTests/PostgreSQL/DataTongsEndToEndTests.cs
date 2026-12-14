@@ -78,6 +78,34 @@ public class DataTongsEndToEndTests
         DropTestDatabase();
     }
 
+    [TestCase("Json")]
+    [TestCase("Xml")]
+    public void EndToEnd_RoundTrip_RealAndDoublePrecision(string encoding)
+    {
+        using var command = _connection.CreateCommand();
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        foreach (var table in new[] { $"flt_s_{suffix}", $"flt_t_{suffix}" })
+        {
+            command.CommandText = $"CREATE TABLE {table} (id INT PRIMARY KEY, r REAL NULL, d DOUBLE PRECISION NULL)";
+            command.ExecuteNonQuery();
+        }
+        command.CommandText = $@"INSERT INTO flt_s_{suffix} VALUES (1, 123456.7890625, 0.30000000000000004), (2, 16777215, 1.0000000000000002),
+            (3, 1.0000001, 123456789.12345678), (4, 3.1415927, 2.2250738585072014e-308), (5, 3.4028235e38, 1.7976931348623157e308),
+            (6, -3.4028235e38, -1.7976931348623157e308), (7, 1.17549435e-38, 0.1), (8, NULL, NULL)";
+        command.ExecuteNonQuery();
+
+        var json = _dataTongs.GetTableDataJson(command, _dataTongs.GetSelectColumns(command, "public", $"flt_s_{suffix}"), "public", $"flt_s_{suffix}", "\"id\"", null);
+        command.CommandText = MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, command, "public", $"flt_t_{suffix}",
+            encoding == "Xml" ? MergeScriptHelper.JsonPayloadToXml(json) : json, "\"id\"",
+            mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+            tokenizeScripts: false, mergeFilter: null, pgServerVersionNum: _pgServerVersionNum, contentEncoding: encoding);
+        command.ExecuteNonQuery();
+
+        command.CommandText = $@"SELECT COUNT(*) FROM flt_s_{suffix} s JOIN flt_t_{suffix} t ON t.id = s.id
+            WHERE float4send(t.r) IS NOT DISTINCT FROM float4send(s.r) AND float8send(t.d) IS NOT DISTINCT FROM float8send(s.d)";
+        Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(8), json);
+    }
+
     [Test]
     public void EndToEnd_ExtractAndReapply_DataMatches()
     {

@@ -367,6 +367,7 @@ DataTongs detects column types and applies the correct extraction and restoratio
 - **Geometry** -- the same round-trip as geography: WKT plus the SRID captured separately.
 - **HierarchyID** -- canonical string round-trip.
 - **Vector** (SQL Server 2025) -- carried as its text form (`[0.1,0.2]`), which SQL Server writes exactly, so every float32 arrives with the bits it left with.
+- **FLOAT / REAL** -- written as JSON numbers with every digit the value needs, so each arrives with the bits it left with. From SQL Server 2008 R2 to 2014 a `FLOAT` is written with 16 significant digits, and a value that needs 17 changes in its last one.
 - **XML / NTEXT / TEXT / IMAGE** -- mapped through the OPENJSON layer with type-appropriate cast for change detection.
 - **ROWGUIDCOL columns** -- extracted and delivered like any other column, so a row keeps its GUID rather than taking a new one from the column's default.
 - **Memory-optimized tables** -- SQL Server refuses `MERGE` on them, so delivery to one runs the same work as separate `UPDATE`, `INSERT` and `DELETE` statements. The result is the same.

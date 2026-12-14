@@ -8,6 +8,7 @@ using System.Data.Common;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using log4net;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json.Linq;
@@ -971,6 +972,10 @@ SELECT GROUP_CONCAT(
     private static string GetTableDataJsonSqlServer(IDbCommand cmd, string selectColumns, string tableSchema,
         string tableName, string orderColumns, string filter)
     {
+        var floats = FloatColumnsSqlServer(cmd, tableSchema, tableName);
+        selectColumns = ReplaceNamedColumns(selectColumns, floats, n => $"N'{FloatMark}' + CONVERT(VARCHAR(30), CAST({n} AS FLOAT), 3) AS {n}");
+        // By the column, not by the text of the same name in the select list.
+        orderColumns = ReplaceNamedColumns(orderColumns, floats, n => $"[{Identifier.EscapeDelimited(tableName, Platform.SqlServer)}].{n}");
         cmd.CommandText = $@"
 SELECT CAST((
 SELECT {selectColumns}
@@ -979,7 +984,36 @@ SELECT {selectColumns}
   ORDER BY {orderColumns}
   FOR JSON AUTO) AS NVARCHAR(MAX))
 ";
-        return FormatJsonResult(cmd.ExecuteScalar()?.ToString() ?? "");
+        return FormatJsonResult(MarkedFloat.Replace(cmd.ExecuteScalar()?.ToString() ?? "", "$1"));
+    }
+
+    // FOR JSON writes a float with 16 significant digits, where about one double in four needs 17, and a real with 8, where
+    // some need 9. Style 3 (SQL Server 2016, as FOR JSON is) writes enough for both, but only as text, so the text is marked
+    // and then written as the number it is. The mark is this process's own, so no stored value can hold it.
+    private static readonly string FloatMark = $"float-{Guid.NewGuid():N}:";
+    private static readonly Regex MarkedFloat = new($"\"{FloatMark}([-+.0-9e]+)\"", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static HashSet<string> FloatColumnsSqlServer(IDbCommand cmd, string tableSchema, string tableName)
+    {
+        cmd.CommandText = $@"
+SELECT c.COLUMN_NAME
+  FROM INFORMATION_SCHEMA.COLUMNS c
+  WHERE c.TABLE_SCHEMA = N'{tableSchema.Replace("'", "''")}' AND c.TABLE_NAME = N'{tableName.Replace("'", "''")}' AND c.DATA_TYPE IN ('float', 'real')";
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read()) names.Add(reader.GetString(0));
+        return names;
+    }
+
+    // Only an item that is a column's name alone: a configured SelectColumns may hold an expression, which stays as written.
+    private static string ReplaceNamedColumns(string list, HashSet<string> names, Func<string, string> replacement)
+    {
+        if (names.Count == 0) return list;
+        return string.Join(", ", Identifier.SplitDelimitedList(list, Platform.SqlServer).Select(item =>
+        {
+            var name = Identifier.Unwrap(item, item.StartsWith('"') ? Platform.PostgreSQL : Platform.SqlServer);
+            return names.Contains(name) ? replacement($"[{Identifier.EscapeDelimited(name, Platform.SqlServer)}]") : item;
+        }));
     }
 
     private static string GetTableDataJsonPostgreSql(IDbCommand cmd, string selectColumns, string tableSchema,
