@@ -216,7 +216,8 @@ BEGIN
                 WHEN c.EXTRA LIKE '%STORED GENERATED%' THEN 'STORED'
                 ELSE NULL
             END,
-            'GenerationExpression', CASE WHEN c.GENERATION_EXPRESSION = '' OR c.GENERATION_EXPRESSION IN ('ROW START', 'ROW END') THEN NULL ELSE c.GENERATION_EXPRESSION END,
+            -- As SQL: MySQL's catalog text has every quote escaped and each literal's introducer, as a default's has.
+            'GenerationExpression', CASE WHEN c.GENERATION_EXPRESSION = '' OR c.GENERATION_EXPRESSION IN ('ROW START', 'ROW END') THEN NULL ELSE SchemaSmith_ExpressionDefaultText(c.GENERATION_EXPRESSION) END,
             'CharacterSet', CASE WHEN SchemaSmith_IsJsonAliasColumn(p_Schema, p_Table, c.COLUMN_NAME) = 1 THEN NULL
                                  ELSE c.CHARACTER_SET_NAME END,
             'Collation', CASE

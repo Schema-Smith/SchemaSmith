@@ -104,6 +104,158 @@ public abstract class PackageRoundTripSharedTests
         });
     }
 
+    // MySQL's catalog shows a generated column's string literals with the introducer of the client character set that
+    // created it and every quote escaped (_utf8mb4\'-\'), which is not SQL: the package extracted from it did not deploy.
+    [TestCase("utf8mb4")]
+    [TestCase("latin1")]
+    public void AGeneratedColumnHoldingStringLiterals_DeploysAsItWasExtracted(string clientCharacterSet)
+    {
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            Run(cmd, $"SET NAMES {clientCharacterSet}");
+            var create = """
+                CREATE TABLE t (id INT NOT NULL PRIMARY KEY, c VARCHAR(20) NOT NULL,
+                  plain VARCHAR(60) AS (CONCAT(c, '-', 'x')) STORED, quoted VARCHAR(60) AS (CONCAT(c, 'it''s "q"')) STORED,
+                  slashed VARCHAR(60) AS (CONCAT('C:\\new\\', c, '\\')) VIRTUAL, marked VARCHAR(60) AS (CONCAT(c, '_utf8mb4', ' raw_binary')) VIRTUAL,
+                  exact INT AS (CONCAT(id, 'a') = _binary'1A') VIRTUAL,
+                  `it's` VARCHAR(20) NOT NULL DEFAULT 'n', named VARCHAR(60) AS (CONCAT(`it's`, '_latin1', 'z')) VIRTUAL)
+                """;
+            // MySQL 5.7 shows a quote inside a literal unescaped, which cannot be read back: a documented limit.
+            if (VersionOf(cmd).StartsWith("5.")) create = create.Replace("'it''s \"q\"'", "'q'");
+            Run(cmd, create);
+            Run(cmd, "INSERT INTO t (id, c) VALUES (1, 'a')");
+        }
+        var source = GeneratedValues(_sourceDb);
+        Assert.That(source, Is.EqualTo("a-x | ait's \"q\" | C:\\new\\a\\ | a_utf8mb4 raw_binary | 0 | n_latin1z")
+            .Or.EqualTo("a-x | aq | C:\\new\\a\\ | a_utf8mb4 raw_binary | 0 | n_latin1z"), "the source holds what the test is about");
+
+        Extract("Tables");
+        Quench();
+        using (var conn = Open(_targetDb))
+        using (var cmd = conn.CreateCommand()) Run(cmd, "INSERT INTO t (id, c) VALUES (1, 'a')");
+        Assert.That(GeneratedValues(_targetDb), Is.EqualTo(source), "deployed to an empty database");
+
+        Quench();
+        Assert.That(ChangesApplied(_targetDb), Is.Zero, "a redeploy finds nothing to change");
+
+        // Back to the database it came from, where SchemaSmith has no record of the column yet.
+        Quench(_sourceDb);
+        Assert.Multiple(() =>
+        {
+            // A literal a latin1 client wrote is latin1 text, and the deploy declares utf8mb4 text: MySQL 8.0 and later
+            // keep the difference, so those columns are applied once. Every other column is already the declared one.
+            if (clientCharacterSet == "utf8mb4" || Platform == Platform.MariaDb)
+                Assert.That(ChangesApplied(_sourceDb), Is.Zero, "the columns are the ones the package was written from");
+            Assert.That(GeneratedValues(_sourceDb), Is.EqualTo(source));
+        });
+        Quench(_sourceDb);
+        Assert.That(ChangesApplied(_sourceDb), Is.Zero, "and nothing is left to change");
+    }
+
+    // MySQL 8.0 and later show an expression's bytes one character each, so 'é' reads as two characters, in names too.
+    [Test]
+    public void AGeneratedColumnHoldingNonAsciiText_DeploysAsItWasExtracted()
+    {
+        string Values(string db)
+        {
+            using var conn = Open(db);
+            using var cmd = conn.CreateCommand();
+            Run(cmd, "INSERT INTO t (id, `né`) VALUES (1, 'a')");
+            cmd.CommandText = "SELECT CONCAT_WS(' | ', accented, marked) FROM t";
+            return cmd.ExecuteScalar()?.ToString();
+        }
+
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            if (VersionOf(cmd).StartsWith("5.")) Assert.Ignore("MySQL 5.7 cuts the expression short.");
+            Run(cmd, """
+                CREATE TABLE t (id INT NOT NULL PRIMARY KEY, `né` VARCHAR(20) NOT NULL,
+                  accented VARCHAR(60) AS (CONCAT(`né`, 'é€', 'ÿÃ©')) STORED, marked VARCHAR(60) AS (CONCAT(`né`, '_utf8mb4é', 'x')) VIRTUAL)
+                """);
+        }
+        var source = Values(_sourceDb);
+        Assert.That(source, Is.EqualTo("aé€ÿÃ© | a_utf8mb4éx"), "the source holds what the test is about");
+
+        Extract("Tables");
+        Quench();
+        Assert.That(Values(_targetDb), Is.EqualTo(source), "deployed to an empty database");
+        Quench(_sourceDb);
+        Assert.That(ChangesApplied(_sourceDb), Is.Zero, "the columns are the ones the package was written from");
+    }
+
+    // The same catalog text, for an expression default: 'é' arrived as two characters, with success reported.
+    [Test]
+    public void AnExpressionDefaultHoldingStringLiterals_DeploysAsItWasExtracted()
+    {
+        string Values(string db)
+        {
+            using var conn = Open(db);
+            using var cmd = conn.CreateCommand();
+            Run(cmd, "INSERT INTO t (id) VALUES (1)");
+            cmd.CommandText = "SELECT CONCAT_WS(' | ', accented, marked) FROM t";
+            return cmd.ExecuteScalar()?.ToString();
+        }
+
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            var version = VersionOf(cmd);
+            if (Platform == Platform.MySQL && Version.Parse(version.Split('-')[0]) < new Version(8, 0, 13))
+                Assert.Ignore("MySQL takes an expression default from 8.0.13.");
+            Run(cmd, """
+                CREATE TABLE t (id INT NOT NULL PRIMARY KEY, accented VARCHAR(60) DEFAULT (CONCAT('é€', 'x')),
+                  marked VARCHAR(60) DEFAULT (CONCAT('a_utf8mb4', '_utf8mb4', 'it''s')))
+                """);
+        }
+        var source = Values(_sourceDb);
+        Assert.That(source, Is.EqualTo("é€x | a_utf8mb4_utf8mb4it's"), "the source holds what the test is about");
+
+        Extract("Tables");
+        Quench();
+        Assert.That(Values(_targetDb), Is.EqualTo(source), "deployed to an empty database");
+    }
+
+    // Bytes of another character set cannot be read back, so the text stays as the server shows it: that fails a
+    // deploy, where a guess would store another value and report success.
+    [Test]
+    public void AGeneratedColumnHoldingNonAsciiTextOfAnotherCharacterSet_IsNotGuessed()
+    {
+        if (Platform == Platform.MariaDb) Assert.Ignore("MariaDB shows the expression as SQL.");
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            if (VersionOf(cmd).StartsWith("5.")) Assert.Ignore("MySQL 5.7 shows no character set.");
+            Run(cmd, "CREATE TABLE t (id INT NOT NULL PRIMARY KEY, g VARCHAR(60) CHARACTER SET utf8mb4 AS (CONCAT(id, _latin1'é')) STORED)");
+        }
+        Extract("Tables");
+        Assert.That(string.Concat(Directory.GetFiles(_productPath, "*t.json", SearchOption.AllDirectories).Select(File.ReadAllText)), Does.Contain(@"_latin1\\'"));
+    }
+
+    private static string VersionOf(IDbCommand cmd)
+    {
+        cmd.CommandText = "SELECT VERSION()";
+        return cmd.ExecuteScalar()!.ToString()!;
+    }
+
+    // What the last deploy to the database recorded about itself.
+    private int ChangesApplied(string db)
+    {
+        using var conn = Open(db);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT ChangesApplied FROM SchemaSmith_DeploymentHistory ORDER BY StartedUtc DESC LIMIT 1";
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    private string GeneratedValues(string db)
+    {
+        using var conn = Open(db);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT CONCAT_WS(' | ', plain, quoted, slashed, marked, exact, named) FROM t";
+        return cmd.ExecuteScalar()?.ToString();
+    }
+
     // SHOW CREATE EVENT, with the comment beside it: INFORMATION_SCHEMA shows a body's string literals already unescaped.
     private List<string> Events(string db)
     {
@@ -138,10 +290,10 @@ public abstract class PackageRoundTripSharedTests
         });
     }
 
-    private void Quench()
+    private void Quench(string database = null)
     {
         var errors = new List<string>();
-        var exitCode = RunTool(_targetDb, errors, [], () =>
+        var exitCode = RunTool(database ?? _targetDb, errors, [], () =>
         {
             Schema.Checkpointing.FileCheckpointManager.GetFromFactory().DeleteCheckpoints(ProductName);
             SchemaQuench.Program.Main([]);
@@ -150,7 +302,8 @@ public abstract class PackageRoundTripSharedTests
         Assert.Multiple(() =>
         {
             Assert.That(errors, Is.Empty);
-            Assert.That(exitCode, Is.Zero, "SchemaQuench");
+            // 1 is a deploy that left something out and said so: MariaDB before 10.2.37 takes no COLLATE on a generated column.
+            Assert.That(exitCode, Is.EqualTo(_log.Any(l => l.Contains("downgraded")) ? 1 : 0), "SchemaQuench");
         });
     }
 
