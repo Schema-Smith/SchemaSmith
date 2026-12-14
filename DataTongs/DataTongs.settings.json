@@ -24,7 +24,7 @@
         }
     },
     "ScriptPath": "", // Output path for generated merge scripts
-    "ContentPath": "", // Output path for raw data content files
+    "ContentPath": "", // Output path for raw data content files. Blank = the folder DataTongs runs in; point it inside a template folder so the scripts can deploy.
     "TemplatePath": "", // Template directory the generated scripts belong to. Blank = the nearest folder above ContentPath holding a Template.json.
     "Tables": [
         // { "Name": "", "KeyColumns": "", "SelectColumns": "", "Filter": "", "MergeType": "" }
@@ -35,7 +35,7 @@
         // "DeliveryEncoding": "Json", // Json (default) | Xml — how the content payload is encoded.
                                        // Xml is what makes data delivery work on the legacy SQL Server
                                        // tier, where the JSON functions do not exist.
-        "TokenizeScripts": true, // Embed each table's data in its merge script as a {{<table>.tabledata}} content token, not inline text
+        "TokenizeScripts": true, // Embed each table's data in its merge script as a {{<table>.tabledata}} content token, not inline text. The token is declared in the template ContentPath is in; outside one the run warns and exits 1.
         "DisableTriggers": false, // Wrap data delivery in trigger disable/enable
         "MergeUpdate": true, // Include UPDATE clause in merge scripts
         "MergeDelete": false, // Include DELETE clause in merge scripts

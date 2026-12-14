@@ -259,7 +259,7 @@ public class DataTongs
         var outputScriptsSetting = config[SettingsKeys.ShouldCast.OutputScripts];
         var outputScripts = outputScriptsSetting?.ToLowerInvariant() != "false";
         var outputContents = config[SettingsKeys.ShouldCast.OutputContentFiles]?.ToLowerInvariant() != "false";
-        var contentsPath = config[SettingsKeys.ContentPath] ?? ".";
+        var contentsPath = ConfigHelper.PathSetting(config, SettingsKeys.ContentPath);
         var scriptPath = ConfigHelper.PathSetting(config, SettingsKeys.ScriptPath);
         var configureDataDelivery = CommandLineParser.ContainsSwitch("ConfigureDataDelivery")
             || config[SettingsKeys.ShouldCast.ConfigureDataDelivery]?.ToLowerInvariant() == "true";

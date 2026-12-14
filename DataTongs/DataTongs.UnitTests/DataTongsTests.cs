@@ -850,6 +850,46 @@ public class DataTongsTests
         }
     }
 
+    // The shipped settings file leaves ContentPath blank with content files on: a blank ScriptPath meant the current
+    // directory, and a blank ContentPath ended the run in an unhandled exception.
+    [TestCase("")]
+    [TestCase("  ")]
+    [TestCase(null)]
+    public void CastData_ABlankContentPath_MeansTheCurrentDirectory(string contentPath)
+    {
+        var connectionFactory = Substitute.For<IDbConnectionFactory>();
+        var directory = Substitute.For<IDirectory>();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
+        {
+            ["Source:Server"] = "localhost",
+            ["Source:Database"] = "testdb",
+            ["ShouldCast:OutputContentFiles"] = "true",
+            ["ShouldCast:OutputScripts"] = "false",
+            ["ContentPath"] = contentPath
+        }).Build();
+        connectionFactory.GetDbConnection(Arg.Any<string>()).Returns(Substitute.For<IDbConnection>());
+
+        lock (FactoryContainer.SharedLockObject)
+        {
+            FactoryContainer.Register<IConfigurationRoot>(config);
+            FactoryContainer.Register<IDbConnectionFactory>(connectionFactory);
+            FactoryContainer.Register(directory);
+            FactoryContainer.Register(Substitute.For<IFile>());
+            LogFactory.Register("ProgressLog", Substitute.For<ILog>());
+            try
+            {
+                new global::DataTongs.DataTongs(Platform.SqlServer).CastData();
+
+                directory.Received(1).CreateDirectory(".");
+            }
+            finally
+            {
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+            }
+        }
+    }
+
     [Test]
     public void CastData_WritesMergeScript_WhenOutputScriptsEnabled()
     {
