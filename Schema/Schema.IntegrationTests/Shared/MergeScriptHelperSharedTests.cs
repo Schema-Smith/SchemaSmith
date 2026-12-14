@@ -465,6 +465,7 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
     ParentId INT NULL,
     dt6 DATETIME(6) NULL,
     t3 TIME(3) NULL,
+    tn TIME(3) NULL,
     b BIT(8) NULL,
     pt POINT {(srid == 0 ? "" : $"SRID {srid} ")}NULL,
     note VARCHAR(40) NULL,
@@ -472,7 +473,7 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
 )";
             command.ExecuteNonQuery();
 
-            var tableData = "[{\"id\":1,\"ParentId\":1,\"dt6\":\"2024-03-05T10:11:12.123456\",\"t3\":\"01:02:03.456\",\"b\":165,"
+            var tableData = "[{\"id\":1,\"ParentId\":1,\"dt6\":\"2024-03-05T10:11:12.123456\",\"t3\":\"01:02:03.456\",\"tn\":\"-00:00:00.001\",\"b\":165,"
                             + "\"pt\":\"POINT(1 2)\",\"pt.STSrid\":" + srid + ",\"note\":\"a\\\\b \\\"q\\\"\"}]";
             var script = DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform), command, "MySQL", _testDb, tableName,
                 tableData, "`id`", false, new List<string> { "ParentId" });
@@ -485,7 +486,7 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
             }
 
             command.CommandText = $@"SELECT CONCAT_WS(',',
-                IF(dt6 <=> '2024-03-05 10:11:12.123456', NULL, 'dt6'), IF(t3 <=> '01:02:03.456', NULL, 't3'),
+                IF(dt6 <=> '2024-03-05 10:11:12.123456', NULL, 'dt6'), IF(t3 <=> '01:02:03.456', NULL, 't3'), IF(tn <=> '-00:00:00.001', NULL, 'tn'),
                 IF(b + 0 <=> 165, NULL, 'b'), IF(ST_AsText(pt) = 'POINT(1 2)' AND ST_SRID(pt) = {srid}, NULL, 'pt'),
                 IF(note <=> CONCAT('a', CHAR(92), 'b ""q""'), NULL, 'note'), IF(ParentId IS NULL, NULL, 'ParentId'))
                 FROM `{_testDb}`.`{tableName}` WHERE id = 1";

@@ -755,6 +755,88 @@ public abstract class DataTongsEndToEndSharedTests
         }
     }
 
+    private const string NegativeTimeColumns = "id INT PRIMARY KEY, t1 TIME(1) NULL, t3 TIME(3) NULL, t6 TIME(6) NULL, t0 TIME NULL";
+
+    private static readonly string[][] NegativeTimes =
+    [
+        ["-00:00:01.5", "-00:00:01.500", "-00:00:01.500000", "-00:00:01"],
+        ["-10:00:00.2", "-10:00:00.250", "-10:00:00.250001", "-10:00:00"],
+        ["-00:00:00.1", "-00:00:00.001", "-00:00:00.000001", "00:00:00"],
+        ["-838:59:58.9", "-838:59:58.999", "-838:59:58.999999", "-838:59:59"],
+        ["01:02:03.4", "01:02:03.456", "01:02:03.456789", "01:02:03"]
+    ];
+
+    private void CreateNegativeTimes(IDbCommand command, string table)
+    {
+        command.CommandText = $"CREATE TABLE `{_testDb}`.`{table}` ({NegativeTimeColumns})";
+        command.ExecuteNonQuery();
+        command.CommandText = $"INSERT INTO `{_testDb}`.`{table}` VALUES "
+                              + string.Join(", ", NegativeTimes.Select((row, i) => $"({i + 1}, '{string.Join("', '", row)}')"));
+        command.ExecuteNonQuery();
+    }
+
+    private void DropTables(IDbCommand command, params string[] tables)
+    {
+        foreach (var table in tables)
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{table}`";
+            command.ExecuteNonQuery();
+        }
+    }
+
+    // A negative TIME's '%f' begins with a minus sign of its own, so -00:00:01.500 was extracted as -00:00:01.-50.
+    [Test]
+    public void TableDataJson_NegativeTimeWithAFraction_IsWrittenAsStored()
+    {
+        using var command = _connection.CreateCommand();
+        var table = $"_e2e_neg_{Guid.NewGuid():N}".Substring(0, 30);
+        try
+        {
+            CreateNegativeTimes(command, table);
+
+            var json = _dataTongs.GetTableDataJsonMySql(command, _testDb, table, "`id`", null, null);
+
+            var rows = JArray.Parse(json).Select(row => new[] { (string)row["t1"], (string)row["t3"], (string)row["t6"], (string)row["t0"] }).ToArray();
+            Assert.That(rows, Is.EqualTo(NegativeTimes), json);
+        }
+        finally
+        {
+            DropTables(command, table);
+        }
+    }
+
+    [Test]
+    public void EndToEnd_RoundTrip_NegativeTimeWithAFraction()
+    {
+        if (!TargetHasNativeJsonTable)
+            Assert.Ignore("Data delivery requires native JSON_TABLE (MySQL 8.0 / MariaDB 10.6).");
+        using var command = _connection.CreateCommand();
+        var sourceTable = $"_e2e_negs_{Guid.NewGuid():N}".Substring(0, 30);
+        var targetTable = $"_e2e_negt_{Guid.NewGuid():N}".Substring(0, 30);
+        try
+        {
+            CreateNegativeTimes(command, sourceTable);
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{targetTable}` ({NegativeTimeColumns})";
+            command.ExecuteNonQuery();
+
+            var json = _dataTongs.GetTableDataJsonMySql(command, _testDb, sourceTable, "`id`", null, null);
+            var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, targetTable, json, "`id`",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: DeliveryVersionNum);
+            foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+            {
+                command.CommandText = batch;
+                command.ExecuteNonQuery();
+            }
+
+            command.CommandText = $"SELECT GROUP_CONCAT(CONCAT_WS(' ', t1, t3, t6, t0) ORDER BY id SEPARATOR ', ') FROM `{_testDb}`.`{targetTable}`";
+            Assert.That(Convert.ToString(command.ExecuteScalar()), Is.EqualTo(string.Join(", ", NegativeTimes.Select(row => string.Join(" ", row)))), json);
+        }
+        finally
+        {
+            DropTables(command, sourceTable, targetTable);
+        }
+    }
+
     // The rows are written in key order so the file is stable across extractions. JSON_ARRAYAGG takes no ORDER BY on
     // MySQL, and an ORDER BY on the one-row aggregate orders nothing, so the rows came out in scan order: the primary
     // key's, not the key the data is matched on.

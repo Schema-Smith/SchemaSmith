@@ -1205,7 +1205,7 @@ ORDER BY c.ORDINAL_POSITION;";
                 => $"{quotedName}, CONCAT(DATE_FORMAT({columnRef}, '%Y-%m-%dT%H:%i:%s.'), LEFT(DATE_FORMAT({columnRef}, '%f'), {column.DatetimePrecision}))",
             "datetime" or "timestamp" => $"{quotedName}, DATE_FORMAT({columnRef}, '%Y-%m-%dT%H:%i:%s')",
             "time" when column.DatetimePrecision > 0
-                => $"{quotedName}, CONCAT(TIME_FORMAT({columnRef}, '%H:%i:%s.'), LEFT(TIME_FORMAT({columnRef}, '%f'), {column.DatetimePrecision}))",
+                => $"{quotedName}, CONCAT(TIME_FORMAT({columnRef}, '%H:%i:%s.'), LEFT(REPLACE(TIME_FORMAT({columnRef}, '%f'), '-', ''), {column.DatetimePrecision}))",
             "time" => $"{quotedName}, TIME_FORMAT({columnRef}, '%H:%i:%s')",
             // A vector goes as its raw bytes too: the engines' text form keeps six significant digits, which changes a float32.
             "binary" or "varbinary" or "tinyblob" or "blob" or "mediumblob" or "longblob" or "vector"
