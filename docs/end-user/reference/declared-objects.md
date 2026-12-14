@@ -244,6 +244,8 @@ A body of several statements goes in the same string, between `BEGIN` and `END`,
 }
 ```
 
+SchemaTongs reads the body from the server's catalog, which shows a string literal with its escapes already applied. A literal with a backslash in it is therefore extracted changed (`'C:\\new'` as `'C:\new'`) and deploys with that other value without an error; on MySQL a doubled quote (`'it''s'`) is extracted as `'it's'`, which does not deploy. Corrected by hand, such an event deploys as written but is replaced on every deploy, which restarts its schedule unless it declares `Starts`. Keep one as a `.sql` script in `Events/` instead, and delete the `.json` file SchemaTongs writes beside it at each extraction.
+
 ---
 
 ## Materialized View JSON Format (PostgreSQL)
