@@ -1255,6 +1255,9 @@ ORDER BY c.ORDINAL_POSITION;";
             "decimal" or "numeric" when !mariaDb => $"{quotedName}, CAST({columnRef} AS CHAR)",
             // MariaDB writes a FLOAT with six significant digits; as a double, which holds it exactly, it is written in full.
             "float" when mariaDb => $"{quotedName}, {columnRef} + 0e0",
+            // As strings too: the JSON parser of MySQL 8.0 and 8.4 reads some numbers of 16 or 17 digits one bit off. Their text as JSON is
+            // exact; CAST to CHAR alone writes a FLOAT with six digits and cuts the longest doubles short.
+            "float" or "double" when !mariaDb => $"{quotedName}, CAST(CAST({columnRef} AS JSON) AS CHAR)",
             // MariaDB's JSON_OBJECT writes a ZEROFILL number with its padding (MDEV-30962) -- 00007, which is not JSON,
             // so delivery failed parsing the file. Adding zero yields the plain number.
             _ when column.ZeroFill => $"{quotedName}, {columnRef} + 0",

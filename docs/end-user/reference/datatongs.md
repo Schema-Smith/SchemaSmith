@@ -395,6 +395,7 @@ DataTongs detects column types and applies the correct extraction and restoratio
 - **Vector** (MySQL 9.0+, MariaDB 11.7+) -- carried as its raw bytes in base64, like a binary column. The engines' text form (`VECTOR_TO_STRING`, `VEC_ToText`) keeps six significant digits, which would change a stored float32; base64 keeps it exact.
 - **TEXT / BLOB families** -- text is carried as a string, and binary as base64 that the script decodes with `FROM_BASE64`.
 - **DECIMAL / NUMERIC** -- written as JSON strings (`"12345678901234567890.123456789012345678"`). MySQL reads a JSON number back as a double, so a value with more digits than a double holds would be rounded on delivery. A file that carries a decimal as a number -- one written by hand, by another tool or by an earlier DataTongs -- is converted the same way when SchemaQuench delivers it.
+- **FLOAT / DOUBLE** -- on MySQL, written as JSON strings too (`"1.5"`): the JSON parser of MySQL 8.0 and 8.4 reads some numbers of 16 or 17 digits slightly wrong. SchemaQuench converts a file that carries them as numbers when it delivers it, but a script that reads its file through a token takes the file as it stands, so extract again for one of those. On MariaDB they are written as JSON numbers, with every digit the value needs.
 
 When a column is excluded from extraction, DataTongs logs a warning naming the table, the column, and the underlying type so you know exactly what was skipped.
 

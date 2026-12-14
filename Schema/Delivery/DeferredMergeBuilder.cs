@@ -371,7 +371,7 @@ internal static class DeferredMergeBuilder
         var selectExpressions = string.Join(", ", columns.Select(c =>
             deferredSet.Contains(c.Name) ? "NULL" : MergeScriptHelper.BuildSingleSelectExpressionMySql(c)));
         var jsonSource = MergeScriptHelper.BuildJsonRowSourceMySql(columns, versionNum, MergeScriptHelper.JsonTableMisreadsScalarsMySql(cmd, versionNum));
-        tableData = MergeScriptHelper.DecodeSurrogateEscapesMySql(MergeScriptHelper.QuoteDecimalNumbersMySql(
+        tableData = MergeScriptHelper.DecodeSurrogateEscapesMySql(MergeScriptHelper.QuoteInexactNumbersMySql(
             MergeScriptHelper.StringifyStructuredTextValuesMySql(tableData, columns), serverVersionNum, columns), serverVersionNum);
 
         var updateCols = columns.Where(c => !c.IsAutoIncrement).Select(c =>

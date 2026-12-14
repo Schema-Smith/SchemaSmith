@@ -1956,7 +1956,7 @@ ORDER BY rulename;";
         var jsonSource = BuildJsonRowSourceMySql(columns, rowSourceVersionNum, misreadsScalars);
         if (!IsMariaDbVersionNum(rowSourceVersionNum) && MySqlFamilyHasJsonTable(rowSourceVersionNum))
             jsonSource = MarkTypedRowSourceMySql(tableName, jsonSource);
-        tableData = DecodeSurrogateEscapesMySql(QuoteDecimalNumbersMySql(StringifyStructuredTextValuesMySql(tableData, columns),
+        tableData = DecodeSurrogateEscapesMySql(QuoteInexactNumbersMySql(StringifyStructuredTextValuesMySql(tableData, columns),
             mySqlServerVersionNum, columns), mySqlServerVersionNum);
 
         if (string.IsNullOrEmpty(insertColumns))
@@ -2284,9 +2284,10 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     internal static string JsonArrayOf(IEnumerable<string> rows) => "[" + string.Join(",", rows) + "]";
 
     // MySQL's JSON parser reads a number with a fraction as a double, so a DECIMAL with more digits than a double holds
-    // arrived rounded however JSON_TABLE declared it; a JSON string converts exactly. This writes the numbers under the
-    // named keys of each row object as strings, by text, so nothing else in the payload -- nested documents, string
-    // contents, spacing -- changes. MariaDB keeps the digits either way.
+    // arrived rounded however JSON_TABLE declared it. Before MySQL 9 it also reads some numbers of 16 or 17 digits one bit
+    // off, so a DOUBLE arrived changed, and the largest FLOAT as NULL. A JSON string converts exactly. This writes the
+    // numbers under the named keys of each row object as strings, by text, so nothing else in the payload -- nested
+    // documents, string contents, spacing -- changes. MariaDB keeps the digits either way.
     internal static string QuoteRowNumbers(string json, ISet<string> keys)
     {
         if (json == null || keys.Count == 0) return json;
@@ -2441,11 +2442,11 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     internal static string StringifyStructuredTextValuesMySql(string tableData, List<MySqlColumnInfo> columns) =>
         StringifyRowStructures(tableData, columns.Where(c => !c.IsJson && MySqlStringTypes.Contains(c.DataType)).Select(c => c.Name).ToHashSet());
 
-    internal static string QuoteDecimalNumbersMySql(string tableData, int versionNum, List<MySqlColumnInfo> columns)
+    internal static string QuoteInexactNumbersMySql(string tableData, int versionNum, List<MySqlColumnInfo> columns)
     {
         if (IsMariaDbVersionNum(versionNum)) return tableData;
-        var decimals = columns.Where(c => c.DataType is "decimal" or "numeric").Select(c => c.Name).ToHashSet();
-        return QuoteRowNumbers(tableData, decimals);
+        var inexact = columns.Where(c => c.DataType is "decimal" or "numeric" or "float" or "double").Select(c => c.Name).ToHashSet();
+        return QuoteRowNumbers(tableData, inexact);
     }
 
     internal static string EscapeMySqlPayload(string json) =>

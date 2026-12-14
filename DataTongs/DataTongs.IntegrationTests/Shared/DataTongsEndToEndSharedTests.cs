@@ -774,7 +774,8 @@ public abstract class DataTongsEndToEndSharedTests
         command.ExecuteNonQuery();
     }
 
-    // MariaDB's JSON_OBJECT writes a FLOAT with six significant digits, so 16777215 was extracted as 16777200.
+    // MariaDB's JSON_OBJECT writes a FLOAT with six significant digits, so 16777215 was extracted as 16777200. MySQL's are
+    // strings, as its decimals are: a tokenized script hands it the file as it is.
     [Test]
     public void TableDataJson_FloatAndDouble_AreWrittenExactly()
     {
@@ -793,6 +794,8 @@ public abstract class DataTongsEndToEndSharedTests
                 Assert.That(rows.Take(Doubles.Length).Select(r => (double)r["d"]), Is.EqualTo(Doubles), json);
                 Assert.That(rows.Last!["f"]!.Type, Is.EqualTo(JTokenType.Null));
                 Assert.That(rows.Last!["d"]!.Type, Is.EqualTo(JTokenType.Null));
+                var type = Platform == Platform.MariaDb ? JTokenType.Integer : JTokenType.String;
+                Assert.That(rows[1]["f"]!.Type, Is.EqualTo(type), "16777215");
             });
         }
         finally
@@ -800,6 +803,91 @@ public abstract class DataTongsEndToEndSharedTests
             DropTables(command, table);
         }
     }
+
+    // A file from an earlier version, or written by hand, carries them as numbers.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void EndToEnd_RoundTrip_FloatAndDouble(bool asNumbers)
+    {
+        if (!TargetHasNativeJsonTable)
+            Assert.Ignore("Data delivery requires native JSON_TABLE (MySQL 8.0 / MariaDB 10.6).");
+        using var command = _connection.CreateCommand();
+        var sourceTable = $"_e2e_flts_{Guid.NewGuid():N}".Substring(0, 30);
+        var targetTable = $"_e2e_fltt_{Guid.NewGuid():N}".Substring(0, 30);
+        try
+        {
+            CreateFloats(command, sourceTable);
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{targetTable}` (id INT PRIMARY KEY, f FLOAT NULL, d DOUBLE NULL)";
+            command.ExecuteNonQuery();
+
+            var json = _dataTongs.GetTableDataJsonMySql(command, _testDb, sourceTable, "`id`", null, null);
+            if (asNumbers) json = FloatsAsNumbers(json);
+            var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, targetTable, json, "`id`",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: DeliveryVersionNum);
+            foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+            {
+                command.CommandText = batch;
+                command.ExecuteNonQuery();
+            }
+
+            // Compared as doubles: the engine's own text of a FLOAT has six digits.
+            command.CommandText = $@"SELECT COUNT(*) FROM `{_testDb}`.`{sourceTable}` s JOIN `{_testDb}`.`{targetTable}` t ON t.id = s.id
+                WHERE t.f + 0e0 <=> s.f + 0e0 AND t.d <=> s.d";
+            Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(Singles.Length + 1), json);
+        }
+        finally
+        {
+            DropTables(command, sourceTable, targetTable);
+        }
+    }
+
+    // The substituted script is the file as it stands, so only the strings DataTongs writes can arrive exactly on MySQL.
+    [Test]
+    public void TokenizedScript_DeliversFloatAndDoubleExactly()
+    {
+        if (!TargetHasNativeJsonTable)
+            Assert.Ignore("Data delivery requires native JSON_TABLE (MySQL 8.0 / MariaDB 10.6).");
+        using var command = _connection.CreateCommand();
+        var sourceTable = $"_e2e_fltk_{Guid.NewGuid():N}".Substring(0, 30);
+        var targetTable = $"_e2e_fltu_{Guid.NewGuid():N}".Substring(0, 30);
+        try
+        {
+            CreateFloats(command, sourceTable);
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{targetTable}` (id INT PRIMARY KEY, f FLOAT NULL, d DOUBLE NULL)";
+            command.ExecuteNonQuery();
+            var json = _dataTongs.GetTableDataJsonMySql(command, _testDb, sourceTable, "`id`", null, null);
+            var token = $"{targetTable}.tabledata";
+            var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, targetTable, json, "`id`",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: true, mergeFilter: null, contentFileToken: token, mySqlServerVersionNum: DeliveryVersionNum);
+
+            int Delivered(string content)
+            {
+                command.CommandText = $"DELETE FROM `{_testDb}`.`{targetTable}`";
+                command.ExecuteNonQuery();
+                var resolved = Schema.Domain.SqlScript.TokenReplace(script, new List<KeyValuePair<string, string>> { new(token, content) }, Platform);
+                foreach (var batch in resolved.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+                {
+                    command.CommandText = batch;
+                    command.ExecuteNonQuery();
+                }
+                command.CommandText = $@"SELECT COUNT(*) FROM `{_testDb}`.`{sourceTable}` s JOIN `{_testDb}`.`{targetTable}` t ON t.id = s.id
+                    WHERE t.f + 0e0 <=> s.f + 0e0 AND t.d <=> s.d";
+                return Convert.ToInt32(command.ExecuteScalar());
+            }
+
+            Assert.That(Delivered(json), Is.EqualTo(Singles.Length + 1));
+            // An earlier version's file, with numbers: extracted again, it arrives exactly. MySQL 9 reads the numbers right too.
+            if (Platform == Platform.MySQL && _serverVersionNum < 900)
+                Assert.That(Delivered(FloatsAsNumbers(json)), Is.LessThan(Singles.Length + 1), "the limit the documentation states");
+        }
+        finally
+        {
+            DropTables(command, sourceTable, targetTable);
+        }
+    }
+
+    private static string FloatsAsNumbers(string json) =>
+        System.Text.RegularExpressions.Regex.Replace(json, "(\"[fd]\": ?)\"([^\"]+)\"", "$1$2");
 
     private const string NegativeTimeColumns = "id INT PRIMARY KEY, t1 TIME(1) NULL, t3 TIME(3) NULL, t6 TIME(6) NULL, t0 TIME NULL";
 
