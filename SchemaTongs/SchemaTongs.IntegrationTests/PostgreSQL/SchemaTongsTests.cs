@@ -372,18 +372,12 @@ ALTER TABLE ""Test"".""TestTable"" DROP CONSTRAINT IF EXISTS ""chk_column2_not_b
     }
 
     // The aggregate query joins pg_proc to itself eight times; with JIT on, PostgreSQL spent ~2.3 s compiling it on every
-    // extraction and once ran past the command timeout.
+    // extraction and once ran past the command timeout. Each session starts with JIT on, whatever the server's default
+    // (PostgreSQL 19's is off).
     [TestCase(false)]
     [TestCase(true)]
     public void EveryExtractionSession_RunsWithJitOff(bool connectionStringSwitch)
     {
-        using (var plain = new PostgreSqlConnectionFactory().GetDbConnection(_connectionString))
-        {
-            plain.Open();
-            using var show = plain.CreateCommand();
-            show.CommandText = "SHOW jit";
-            if (show.ExecuteScalar()?.ToString() == "off") Assert.Ignore("the server's default is already jit = off, so this test cannot tell");
-        }
         var errorLog = Substitute.For<ILog>();
         var progressLog = Substitute.For<ILog>();
         var file = Substitute.For<IFile>();
@@ -484,7 +478,14 @@ ALTER TABLE ""Test"".""TestTable"" DROP CONSTRAINT IF EXISTS ""chk_column2_not_b
         public IDbTransaction BeginTransaction(IsolationLevel il) => inner.BeginTransaction(il);
         public void ChangeDatabase(string databaseName) => inner.ChangeDatabase(databaseName);
         public IDbCommand CreateCommand() => inner.CreateCommand();
-        public void Open() => inner.Open();
+
+        public void Open()
+        {
+            inner.Open();
+            using var cmd = inner.CreateCommand();
+            cmd.CommandText = "SET jit = on";
+            cmd.ExecuteNonQuery();
+        }
 
         public void Close()
         {
