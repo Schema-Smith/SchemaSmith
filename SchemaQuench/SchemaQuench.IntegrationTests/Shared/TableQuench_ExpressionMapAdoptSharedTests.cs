@@ -91,7 +91,8 @@ public abstract class TableQuench_ExpressionMapAdoptSharedTests : BaseTableQuenc
             {
                 Assert.That(Audits(cmd, t), Is.Empty, "nothing re-applied: the CHECK, generated column and default are the declared ones");
                 Assert.That(Verified(cmd, Expected), Is.EqualTo(1), "and the deploy says what it verified");
-                Assert.That(Scalar(cmd, $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME LIKE '\\_schemasmith\\_probe\\_%'"),
+                // Its own copy only: a fixture running beside this one may hold its own copy at this moment.
+                Assert.That(Scalar(cmd, $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME = CONCAT('_schemasmith_probe_', CONNECTION_ID())"),
                     Is.EqualTo("0"), "and leaves no copy behind");
             });
 
