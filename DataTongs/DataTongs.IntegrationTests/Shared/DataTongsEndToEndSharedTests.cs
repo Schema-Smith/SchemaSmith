@@ -923,12 +923,56 @@ public abstract class DataTongsEndToEndSharedTests
             Assert.That(Delivered(json), Is.EqualTo(Singles.Length + 1));
             // An earlier version's file, with numbers: extracted again, it arrives exactly. MySQL 9 reads the numbers right too.
             if (Platform == Platform.MySQL && _serverVersionNum < 900)
-                Assert.That(Delivered(FloatsAsNumbers(json)), Is.LessThan(Singles.Length + 1), "the limit the documentation states");
+                AssertEarlierFileMeetsTheStatedLimit(command, sourceTable, targetTable, () => Delivered(FloatsAsNumbers(json)));
         }
         finally
         {
             DropTables(command, sourceTable, targetTable);
         }
+    }
+
+    // MySQL before 9 reads a file whose FLOAT and DOUBLE values are JSON numbers in one of two ways, by version:
+    //  - 8.0.11 to 8.0.20, where delivery reads each value as JSON text, refuse the largest FLOATs, whose text has one digit
+    //    too few (error 1264, SQLSTATE 22003), and deliver no row;
+    //  - 8.0.21 and later deliver every row, with the largest FLOATs as NULL and some DOUBLEs one step off in the last digit.
+    // Anything else fails: a row lost without an error, a wrong FLOAT, a DOUBLE further off, or a NULL elsewhere.
+    private void AssertEarlierFileMeetsTheStatedLimit(IDbCommand command, string sourceTable, string targetTable, Func<int> deliver)
+    {
+        DbException refused = null;
+        try { deliver(); }
+        catch (DbException ex) { refused = ex; }
+
+        command.CommandText = $@"SELECT s.id, s.f + 0e0, t.f + 0e0, s.d, t.d, t.id IS NULL FROM `{_testDb}`.`{sourceTable}` s
+            LEFT JOIN `{_testDb}`.`{targetTable}` t ON t.id = s.id ORDER BY s.id";
+        var rows = new List<(int Id, double? SourceF, double? TargetF, double? SourceD, double? TargetD, bool Missing)>();
+        using (var reader = command.ExecuteReader())
+            while (reader.Read())
+                rows.Add((reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetDouble(1), reader.IsDBNull(2) ? null : reader.GetDouble(2),
+                    reader.IsDBNull(3) ? null : reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDouble(4), Convert.ToInt32(reader.GetValue(5)) == 1));
+
+        if (refused != null)
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused.SqlState, Is.EqualTo("22003"), refused.Message);
+                Assert.That(refused.Message, Does.Contain("Out of range value for column 'f'"));
+                Assert.That(rows.Count(r => !r.Missing), Is.Zero, "a refused file delivers no row");
+            });
+            return;
+        }
+
+        var largest = new[] { Array.IndexOf(Singles, float.MaxValue), Array.IndexOf(Singles, -float.MaxValue) };
+        // Compared by their bits: exactly equal, or adjacent doubles (one step off).
+        static long? Bits(double? value) => value.HasValue ? BitConverter.DoubleToInt64Bits(value.Value) : null;
+        static bool WithinOneStep(double? source, double? target) =>
+            Bits(source) == Bits(target) || (source.HasValue && target.HasValue && Math.Abs(Bits(source)!.Value - Bits(target)!.Value) == 1);
+        Assert.Multiple(() =>
+        {
+            Assert.That(rows.Where(r => r.Missing).Select(r => r.Id), Is.Empty, "a row lost without an error");
+            Assert.That(rows.Where(r => largest.Contains(r.Id)).Select(r => r.TargetF), Is.All.Null, "the largest FLOATs arrive as NULL");
+            Assert.That(rows.Where(r => !largest.Contains(r.Id) && Bits(r.TargetF) != Bits(r.SourceF)).Select(r => r.Id), Is.Empty, "a FLOAT arrived changed");
+            Assert.That(rows.Where(r => !WithinOneStep(r.SourceD, r.TargetD)).Select(r => r.Id), Is.Empty, "a DOUBLE more than one step off");
+        });
     }
 
     private static string FloatsAsNumbers(string json) =>
