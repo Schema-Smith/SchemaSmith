@@ -785,7 +785,7 @@ public partial class DatabaseQuench
                         throw new DeployLockedException(DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(mainCommand), DeployLockHolderSession(mainCommand)));
                     deployLockHeld = true;
                     _deployLockCommand = mainCommand;
-                    _mainSessionId = DeployLock.SessionId(mainCommand, _product.Platform);
+                    MainSessionId = DeployLock.SessionId(mainCommand, _product.Platform);
                 }
 
                 // Read once the lock is held: a run that is not resuming starts its checkpoint fresh by deleting the file, and
@@ -3338,7 +3338,9 @@ SET NOCOUNT ON
     // On MySQL and MariaDB the deploy lock belongs to the one session the deploy runs on, so a new session has none: the
     // target goes on only once it holds the lock again, and stops if another deploy took it in the gap.
     private IDbCommand _deployLockCommand;
-    private long _mainSessionId;
+
+    /// <summary>The server session that holds this deploy's deploy lock.</summary>
+    internal long MainSessionId { get; set; }
 
     // A reopened session takes back what it held before it sends anything. The main session retakes the deploy lock. A
     // working session (SQL Server, PostgreSQL) joins the work lock again only while its own deploy's main session still holds
@@ -3353,7 +3355,7 @@ SET NOCOUNT ON
         {
             _lastRetake = DeployLock.Retake(_deployLockCommand, _product.Platform, DeployLockKey, OwnSessionIds());
             if (_lastRetake.Outcome != RetakeOutcome.Retaken) return false;
-            _mainSessionId = DeployLock.SessionId(_deployLockCommand, _product.Platform);
+            MainSessionId = DeployLock.SessionId(_deployLockCommand, _product.Platform);
             return true;
         }
         long? holder;
@@ -3369,7 +3371,7 @@ SET NOCOUNT ON
         {
             return NotChecked();
         }
-        if (holder != _mainSessionId)
+        if (holder != MainSessionId)
         {
             _lastRetake = new RetakeResult(RetakeOutcome.HeldByAnother, holder);
             return false;
@@ -3383,19 +3385,21 @@ SET NOCOUNT ON
     private RetakeResult _lastRetake;
 
     // MySQL and MariaDB: the session that still held the deploy lock when a retake gave up, whether the server still listed it,
-    // and how long the retake waited for it.
-    private (long Id, bool Listed, long WaitedMs)? _mySqlRetakeHolder;
+    // whether it was this deploy's own main session that the failed script ended, and how long the retake waited for it.
+    private (long Id, bool Listed, bool Own, long WaitedMs)? _mySqlRetakeHolder;
 
-    /// <summary>How long a retake waits for a holder that is no longer in the session list to let the lock go.</summary>
+    /// <summary>How long a retake waits for a holder that is no longer in the session list, or that is this deploy's own ended main session, to let the lock go.</summary>
     internal TimeSpan EndingSessionWait { get; set; } = TimeSpan.FromSeconds(2);
 
     // MySQL and MariaDB. The session a failed statement broke can still hold the lock for a moment while the server ends it, so
-    // a holder no longer in the session list is waited out, briefly. A holder still listed is another deploy, and the target
-    // stops at once. When the holder or the list cannot be read, it stops at once, as before.
+    // a holder no longer in the session list is waited out, briefly, and so is this deploy's own old main session, which the
+    // server can still list while it ends it. Any other holder still listed is another deploy, and the target stops at once.
+    // When the holder or the list cannot be read, it stops at once, as before.
     private bool RetookMySqlFamilyDeployLock(IDbCommand command)
     {
         _mySqlRetakeHolder = null;
-        if (DeployLock.TryAcquire(command, _product.Platform, DeployLockKey)) return true;
+        var ended = MainSessionId;
+        if (DeployLock.TryAcquire(command, _product.Platform, DeployLockKey)) return TookTheLockBack(command);
         var waited = System.Diagnostics.Stopwatch.StartNew();
         while (true)
         {
@@ -3410,25 +3414,42 @@ SET NOCOUNT ON
             {
                 return false;
             }
-            if (holder is { } h && (listed || waited.Elapsed >= EndingSessionWait))
+            var own = ended != 0 && holder == ended;
+            if (holder is { } h && ((listed && !own) || waited.Elapsed >= EndingSessionWait))
             {
-                _mySqlRetakeHolder = (h, listed, waited.ElapsedMilliseconds);
+                _mySqlRetakeHolder = (h, listed, own, waited.ElapsedMilliseconds);
                 return false;
             }
             if (holder != null) Thread.Sleep(100);
             if (DeployLock.TryAcquire(command, _product.Platform, DeployLockKey))
             {
                 SafeProgressLog($"  Took the deploy lock back after {waited.ElapsedMilliseconds} ms: the session that held it had ended");
-                return true;
+                return TookTheLockBack(command);
             }
             if (waited.Elapsed < EndingSessionWait) continue;
-            if (holder is { } last) _mySqlRetakeHolder = (last, false, waited.ElapsedMilliseconds);
+            if (holder is { } last) _mySqlRetakeHolder = (last, listed, own, waited.ElapsedMilliseconds);
             return false;
         }
     }
 
+    // The session that took the lock back is the deploy's main session from now on, so a later failure that ends it is
+    // recognised as this deploy's own.
+    private bool TookTheLockBack(IDbCommand command)
+    {
+        try
+        {
+            MainSessionId = DeployLock.SessionId(command, _product.Platform);
+        }
+        catch (DbException)
+        {
+            MainSessionId = 0;
+        }
+        return true;
+    }
+
     private string MySqlRetakeHolderText() => _mySqlRetakeHolder switch
     {
+        { Own: true, Listed: true } held => $"The lock is still held by session {held.Id}, the session the failed script ended, which the server still listed after {held.WaitedMs} ms.",
         { Listed: true } held => $"The lock is held by session {held.Id}, which is still connected.",
         { } held => $"The lock was held by session {held.Id}, which is not in the session list this account can see, and it still held it after {held.WaitedMs} ms.",
         _ => null
