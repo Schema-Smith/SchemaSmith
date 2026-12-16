@@ -3,6 +3,32 @@
 Where each local gate ran for a release, against which engines, and what it reported. The gate ledger in
 `.git/schemasmith-gates` holds the pass for the push; this file is the standing record of it.
 
+## 2026.12.0 - commit 6efee91b9 (tree 69a70b397)
+
+The last product commit. Since 5c079d146 the JSON Schema generator writes only escapes every validator accepts (with
+the committed schema files written again), SQL Server builds a column list declared in JSON in its declared order, and
+the SQL Server tests pass on SQL Server 2017 and on a case-sensitive server.
+
+| Gate | Where it ran | Engines | Result |
+|---|---|---|---|
+| unit | a second Windows machine, 2026-12-16, in the suite-sqlserver run | none | Schema 4,883, SchemaQuench 1,234, SchemaTongs 521, DataTongs 150, SchemaShears 65 passed; 0 failed |
+| suite-sqlserver | a second Windows machine, 2026-12-16 | SQL Server | Schema 339, DataTongs 47, SchemaTongs 120, SchemaQuench 1,413 passed; 0 failed |
+| suite-postgresql, suite-mysql | a second Windows machine, 2026-12-16, on d3124badf, whose inputs to these gates are the same | PostgreSQL, MySQL, MariaDB | Schema 900, DataTongs 228, SchemaTongs 260, SchemaQuench 2,959 passed; 0 failed |
+| settings | the release machine, 2026-12-16 | SQL Server, PostgreSQL, MySQL, MariaDB | 45 passed, 0 failed, 3 skipped |
+| settings-floor | the release machine, 2026-12-16 | SQL Server 2017, PostgreSQL 12, MySQL 5.7, MariaDB 10.2 | 44 passed, 0 failed, 4 skipped |
+| genuine old-instance sweep | the release machine, 2026-12-16 | SQL Server 2008 R2, 2012, 2014, 2016 | see [genuine-sweep-results.md](genuine-sweep-results.md) |
+| floor, linux, lctn1 | not run on this commit | | last passed on 9a1564b59 (floor 2ff270c33423, linux and lctn1 5d5fa774fa20); see below |
+
+floor, linux and lctn1 were not run again, by the maintainer's decision, and the push that carries this commit skips
+the pre-push check for them. The change is to the JSON Schema generator and generated schema files, and to tests;
+these legs test engine behaviour by version, and the pull request's CI runs the floor engines and the
+`lower_case_table_names=1` leg.
+
+The whole SQL Server integration suite also ran as CI runs it, one container per server with CI's setup, on
+d3124badf: on SQL Server 2017 (14.0.3580.5), 1,821 passed and 1 failed; on SQL Server 2025 (17.0.5075.4) with
+`Latin1_General_CS_AS`, 1,942 passed and 0 failed. The one failure was a clustered key declared `[V],[W]` built as
+`(W,V)`, which 6efee91b9 fixes; with the fix, that test passed 30 runs of 30 on the same SQL Server 2017.
+
 ## 2026.12.0 - commit 5c079d146 (tree 756187ebc)
 
 The last product commit. The gates its changes reach ran on it; the others' inputs are unchanged since 9a1564b59, so
