@@ -77,7 +77,7 @@ deployment summary's `outcome` can: `Incomplete` here.
 A fleet of mixed versions downgrades on purpose: the package declares the newer feature, and every older server is
 expected to drop it. A pipeline that deploys to that fleet wants exit 0 for an expected downgrade.
 `--ExitZeroOnDowngrade` (or `"ExitZeroOnDowngrade": true` in the settings file) does that. It needs the release after
-2.8.0, **2026.12.0**; until it is out, run it on a CLI built from `main`:
+2.8.0, **2026.12.0**:
 
 ```bash
 # from course10-module-01/postgres

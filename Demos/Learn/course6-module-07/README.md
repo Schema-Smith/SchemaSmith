@@ -14,7 +14,7 @@ All four engines, each in its own folder, everything against `online_m7`.
 
 - The [sandbox](../docker) is up. Step 6 also needs the `edition-tier` profile's SQL Server Express (`localhost,11435`).
 - The CLI is on your PATH: `schemaquench --version` answers **2.8.0 or later**. Step 7 needs the release after 2.8.0,
-  **2026.12.0**; until it is out, that step runs only on a CLI built from `main`.
+  **2026.12.0**.
 
 The packages: `baseline/` is an `Orders` table and an `OrderStatus` lookup. `change/` adds a `Channel` column declared
 between `CustomerId` and `Status`, widens `Status`, widens `OrderStatus.Label`, adds `IX_Orders_Customer`, and on SQL

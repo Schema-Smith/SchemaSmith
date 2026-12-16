@@ -34,8 +34,7 @@ folder; every SQL command runs from the lab folder through `../lab-sql.sh`.
 
 - The CLI is reachable. The commands below assume `schemaquench` is on your PATH (`schemaquench --version` reports
   `SchemaQuench - Version: 2.8.0.0` or later). If it isn't, set `SCHEMAQUENCH` to the full path to the executable and
-  substitute `$SCHEMAQUENCH` for `schemaquench`. Step 6 needs the release after 2.8.0, **2026.12.0**; until it is out,
-  that step runs only on a CLI built from `main`.
+  substitute `$SCHEMAQUENCH` for `schemaquench`. Step 6 needs the release after 2.8.0, **2026.12.0**.
 
 ## Step 1 — Ship the release, and give prod some data
 

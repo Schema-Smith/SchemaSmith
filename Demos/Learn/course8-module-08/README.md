@@ -18,7 +18,7 @@ loads doesn't exist.
 
 - The [sandbox](../docker) is up (`docker compose up -d`) and verified (all four engines `PASS`).
 - The CLI is on your PATH. This lab needs **2026.12.0 or later** (`schemaquench --version`); the deployment record and
-  `LogFormat` arrived in that release. Until it's out, run this lab on a CLI built from `main`.
+  `LogFormat` arrived in that release.
 
 ## Step 1: Start from an empty target
 

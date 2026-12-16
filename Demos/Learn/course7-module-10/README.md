@@ -11,8 +11,7 @@ every other lab on that server, so this module never touches the shared sandbox.
 
 ## Before you start
 
-- Docker is running. The CLI is on your PATH and answers **2026.12.0** (`schemaquench --version`); until that release
-  is out, run this lab on a CLI built from `main`.
+- Docker is running. The CLI is on your PATH and answers **2026.12.0** (`schemaquench --version`).
 - Start the four throwaway servers (SQL Server takes a minute or two to come up):
 
 ```bash

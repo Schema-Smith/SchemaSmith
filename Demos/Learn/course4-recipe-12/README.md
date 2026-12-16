@@ -19,8 +19,7 @@ starts with `cookbook_r12_t`. Each step is its own package folder in your engine
 - The [sandbox](../docker) is up (`docker compose up -d`) and verified (all four engines `PASS`).
 - The CLI is on your PATH. This recipe needs **2026.12.0** (`schemaquench --version`): on 2.8.0 a table whose
   `ShouldApplyExpression` is false still has its primary key applied on PostgreSQL, and on PostgreSQL, MySQL and
-  MariaDB the drop-by-absence pass tries to drop the new `Customer` view as a table. Until 2026.12.0 is out, run it on
-  a CLI built from `main`.
+  MariaDB the drop-by-absence pass tries to drop the new `Customer` view as a table.
 
 ## Step 1: Create two tenants
 

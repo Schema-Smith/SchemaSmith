@@ -21,8 +21,7 @@ The two databases are the same shop schema, but production has collected four th
   `shop_brownfield_prod` on every engine. To run this lab again from the start, reset them with
   `bash setup-databases.sh --reset` and put the lab's files back with `git checkout -- .` from this folder.
 - The CLI is on your PATH (`schematongs --version` and `schemaquench --version` answer **2.8.0 or later**). Step 2's
-  summary reading and Step 8 need the release after 2.8.0, **2026.12.0**; until it is out, they show what this README
-  says only on a CLI built from `main`.
+  summary reading and Step 8 need the release after 2.8.0, **2026.12.0**.
 
 Each engine folder ships a `SchemaTongs.settings.json` that extracts from `shop_brownfield_dev`, and two deploy
 settings files that both point the package at `shop_brownfield_prod` through the `MainDb` script token:

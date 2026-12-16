@@ -11,8 +11,7 @@ One engine: `postgres/`, against `declared_m12`.
 
 - The [sandbox](../docker) is up and the Course 12 databases exist (run [`../course12-setup`](../course12-setup)
   once; it creates `declared_m12`).
-- The CLI is on your PATH. Declared partitioning needs **2026.12.0** (`schemaquench --version`); until it's out, run
-  this lab on a CLI built from `main`.
+- The CLI is on your PATH. Declared partitioning needs **2026.12.0** (`schemaquench --version`).
 
 ## Step 1: Declare a partitioned table
 

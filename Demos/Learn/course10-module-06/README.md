@@ -20,8 +20,7 @@ computed (generated) column, a default, and on SQL Server and PostgreSQL a filte
 
 - The mixed fleet is up: run [`../course10-setup`](../course10-setup) (it starts the `mixed-fleet` profile with
   PostgreSQL 12, MySQL 5.7 and MariaDB 10.2 beside the current engines).
-- The CLI is on your PATH (`schemaquench --version` answers **2026.12.0** or later; until that release is out, run
-  this lab on a CLI built from `main`).
+- The CLI is on your PATH (`schemaquench --version` answers **2026.12.0** or later).
 
 Each engine folder holds the `Package/`, a `quench.settings.before.json` pointing at the old tier and a
 `quench.settings.after.json` pointing at the new one. [`upgrade.sh`](upgrade.sh) does the upgrade.

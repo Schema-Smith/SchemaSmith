@@ -143,8 +143,7 @@ environments safe.
 ## Logs a machine can read
 
 A pipeline's log usually ends up in a log platform, and plain text there means someone writes parse rules. From
-2026.12.0 every tool can write JSON instead (until that release is out, this step runs only on a CLI built from
-`main`). Run the prod deploy once more, a no-op by now, with one more variable:
+2026.12.0 every tool can write JSON instead. Run the prod deploy once more, a no-op by now, with one more variable:
 
 ```bash
 # from course3-module-02/solution/<engine>
@@ -170,7 +169,7 @@ here prints.
 ## What the exit code tells the pipeline
 
 The pipeline doesn't read the log to decide what happens next. It reads one number. Each code means one kind of
-outcome (this needs **2026.12.0**; until that release is out, these steps run only on a CLI built from `main`):
+outcome (this needs **2026.12.0**):
 
 | Code | Meaning | What the pipeline does |
 | --- | --- | --- |

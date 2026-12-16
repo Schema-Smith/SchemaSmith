@@ -16,7 +16,7 @@ the other two engines with a native `SEQUENCE`.
 - The [sandbox](../docker) is up and the Course 12 databases exist (run [`../course12-setup`](../course12-setup)
   once — it creates `declared_m1`).
 - The CLI is on your PATH: `schemaquench --version` answers **2.8.0 or later**. Step 6 (SQL Server) needs the
-  release after 2.8.0, **2026.12.0**; until it is out, that step runs only on a CLI built from `main`.
+  release after 2.8.0, **2026.12.0**.
 
 ## Step 1: Watch the scripted form lie to you
 
