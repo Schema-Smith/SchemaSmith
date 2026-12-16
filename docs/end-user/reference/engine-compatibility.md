@@ -266,11 +266,30 @@ WARNING: [server].[database] Declared name 'Tablo_表' is stored as 'Tablo_?' in
 Names the code page stores alike share one line that names each of them. Two tables declared that way cannot both be
 deployed: the database holds them as one table, and the deploy fails with SQL Server's error.
 
+A table or column already in the database whose stored name has such a letter is a different case: the package's names
+reach the server through the same code page, so a declaration of that name arrives changed and cannot name it. A deploy
+and a WhatIf run stop with exit `2`, before any change, when the package names such a table or column: as a declared
+table or column, as the old name of a declared rename (`OldName`), or as the table or a column a declared foreign key
+references. The message names the table and its columns:
+
+```
+Table [dbo].[T] holds columns whose stored names have a letter this database's code page cannot hold: [Имя]. ...
+```
+
+Rename them in the database, with `sp_rename`, to names the code page holds, then change the package to match; a rename
+declared in the package with `OldName` is refused the same way, because the old name arrives changed too. Or deploy to a
+database with a UTF-8 collation. A database where an earlier deploy already added the changed name beside the real one,
+as an empty table or column, is refused the same way: rename the real one, and drop the empty one if it is not wanted.
+
+A product-owned table whose stored name has such a letter, and that the package does not name in any form, is kept when
+tables removed from the package are dropped, with its own `WARNING` line saying so; drop it by hand if it is meant to go.
+A column removed from the package is dropped as before, whatever its letters.
+
 The check runs on each deploy and each WhatIf run against SQL Server, once for each template deployed to a database, so a
 product with two templates in one database warns of its own name twice. `--Validate` does not connect to a database, so it
 cannot know the code page and does not report these names. A package whose names are all ASCII letters is not checked,
 because those letters are the same in every code page. A deploy run with `--ExitNonZeroOnWarning` that logs one of these
-lines exits `1`.
+lines, or the kept-table line, exits `1`.
 
 ## Triggers and views on MySQL and MariaDB
 
