@@ -633,7 +633,7 @@ public sealed class JsonSchemaCheck : ISchemaCheck
     private readonly record struct Alternative(string Text, bool AnyCase);
 
     // Each alternative as the value it matches: a letter written [Aa] is that letter in any case, and an escaped
-    // character is the character itself (the generator writes a space as "\ "). An alternative that folds some letters
+    // character is the character itself (a space reads the same plain or as "\ "). An alternative that folds some letters
     // and not others is no generated shape, so the pattern is not read as a value list at all.
     // Before 2026.12 the foreign-key actions were written ^(A|B)?$: the same list, plus the empty string.
     private static HashSet<Alternative> Alternatives(string pattern)

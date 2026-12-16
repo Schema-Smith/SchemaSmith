@@ -211,11 +211,16 @@ public static class SchemaGenerator
         "^(?:" + string.Join("|", Enum.GetNames(type).Select(CaseInsensitiveLiteral)) + ")$";
 
     /// <summary>Spells a literal as per-character classes, the only way to express case-insensitivity in
-    /// ECMA-262 without an inline flag. Non-letters pass through escaped.</summary>
+    /// ECMA-262 without an inline flag. A non-letter is escaped only when it is an ECMA-262 syntax character, an
+    /// escape ECMA-262 unicode mode accepts; anything else, a space included, passes through as it is. (.NET's Regex.Escape writes a space as "\ ", which unicode mode refuses, and a validator
+    /// that refuses one pattern refuses the whole schema.)</summary>
     private static string CaseInsensitiveLiteral(string name) =>
         string.Concat(name.Select(c =>
             char.IsLetter(c) ? $"[{char.ToUpperInvariant(c)}{char.ToLowerInvariant(c)}]"
-                             : System.Text.RegularExpressions.Regex.Escape(c.ToString())));
+            : EcmaSyntaxCharacters.Contains(c) ? "\\" + c
+            : c.ToString()));
+
+    private const string EcmaSyntaxCharacters = @"^$\.*+?()[]{}|";
 
     private static JObject MapType(Type type, Func<Type, Type> elementTypeResolver, Platform? platform, Type propertyConverter = null)
     {

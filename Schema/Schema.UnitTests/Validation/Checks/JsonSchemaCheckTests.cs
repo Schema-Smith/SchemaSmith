@@ -483,8 +483,8 @@ public class JsonSchemaCheckTests
         Assert.That(new JsonSchemaCheck().Run(Context()).Select(f => f.Code), Is.EqualTo(new[] { "SS-STALE-001" }));
     }
 
-    // ---- A newer release may make an existing allowed value case-insensitive, and the generator writes a space in such a
-    // value as "\ ". Both make the pattern wider, not different, so the file reads as newer and names the widening. ----
+    // ---- A newer release may make an existing allowed value case-insensitive, and a space in such a value may be written
+    // plain or as "\ ". Both make the pattern wider, not different, so the file reads as newer and names the widening. ----
 
     private static JObject WithPattern(string pattern) => new()
     {
@@ -495,6 +495,7 @@ public class JsonSchemaCheckTests
     [TestCase(@"^(?:[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt]|[Bb][Ii][Gg][Ii][Nn][Tt])$", "^(?:smallint|bigint)$", "'smallint' in any case")]
     [TestCase(@"^(?:[Nn][Oo]\ [Aa][Cc][Tt][Ii][Oo][Nn]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee])$", "^(?:NO ACTION|CASCADE)$", "'NO ACTION' in any case")]
     [TestCase(@"^(?:[Nn][Oo]\ [Aa][Cc][Tt][Ii][Oo][Nn]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee]|)$", "^(NO ACTION|CASCADE)?$", "'CASCADE' in any case")]
+    [TestCase(@"^(?:[Nn][Oo] [Aa][Cc][Tt][Ii][Oo][Nn]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee]|)$", "^(NO ACTION|CASCADE)?$", "'NO ACTION' in any case")]
     [TestCase(@"^(?:[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt]|[Tt][Ii][Nn][Yy][Ii][Nn][Tt])$", "^(?:smallint)$", "'tinyint'")]
     public void AValueANewerReleaseAcceptsInAnyCase_ReadsAsNewer_AndIsNamed(string newer, string older, string named)
     {
