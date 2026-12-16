@@ -20,9 +20,9 @@ the SQL Server tests pass on SQL Server 2017 and on a case-sensitive server.
 | floor, linux, lctn1 | not run on this commit | | last passed on 9a1564b59 (floor 2ff270c33423, linux and lctn1 5d5fa774fa20); see below |
 
 floor, linux and lctn1 were not run again, by the maintainer's decision, and the push that carries this commit skips
-the pre-push check for them. The change is to the JSON Schema generator and generated schema files, and to tests;
-these legs test engine behaviour by version, and the pull request's CI runs the floor engines and the
-`lower_case_table_names=1` leg.
+the pre-push check for them. The change is to the JSON Schema generator and generated schema files, to three SQL
+Server scripts, and to tests. These legs run no SQL Server: they test PostgreSQL, MySQL and MariaDB behaviour by
+version, and the pull request's CI runs the floor engines and the `lower_case_table_names=1` leg.
 
 The whole SQL Server integration suite also ran as CI runs it, one container per server with CI's setup, on
 d3124badf: on SQL Server 2017 (14.0.3580.5), 1,821 passed and 1 failed; on SQL Server 2025 (17.0.5075.4) with
