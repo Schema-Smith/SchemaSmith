@@ -195,11 +195,11 @@
           },
           "DeleteAction": {
             "type": "string",
-            "pattern": "^(?:[Nn][Oo]\\ [Aa][Cc][Tt][Ii][Oo][Nn]|[Rr][Ee][Ss][Tt][Rr][Ii][Cc][Tt]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee]|[Ss][Ee][Tt]\\ [Nn][Uu][Ll][Ll]|[Ss][Ee][Tt]\\ [Dd][Ee][Ff][Aa][Uu][Ll][Tt]|)$"
+            "pattern": "^(?:[Nn][Oo] [Aa][Cc][Tt][Ii][Oo][Nn]|[Rr][Ee][Ss][Tt][Rr][Ii][Cc][Tt]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee]|[Ss][Ee][Tt] [Nn][Uu][Ll][Ll]|[Ss][Ee][Tt] [Dd][Ee][Ff][Aa][Uu][Ll][Tt]|)$"
           },
           "UpdateAction": {
             "type": "string",
-            "pattern": "^(?:[Nn][Oo]\\ [Aa][Cc][Tt][Ii][Oo][Nn]|[Rr][Ee][Ss][Tt][Rr][Ii][Cc][Tt]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee]|[Ss][Ee][Tt]\\ [Nn][Uu][Ll][Ll]|[Ss][Ee][Tt]\\ [Dd][Ee][Ff][Aa][Uu][Ll][Tt]|)$"
+            "pattern": "^(?:[Nn][Oo] [Aa][Cc][Tt][Ii][Oo][Nn]|[Rr][Ee][Ss][Tt][Rr][Ii][Cc][Tt]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee]|[Ss][Ee][Tt] [Nn][Uu][Ll][Ll]|[Ss][Ee][Tt] [Dd][Ee][Ff][Aa][Uu][Ll][Tt]|)$"
           },
           "ShouldApplyExpression": {
             "type": "string"

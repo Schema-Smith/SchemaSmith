@@ -38,7 +38,7 @@
     },
     "Status": {
       "type": "string",
-      "pattern": "^(?:[Ee][Nn][Aa][Bb][Ll][Ee]|[Dd][Ii][Ss][Aa][Bb][Ll][Ee]|[Dd][Ii][Ss][Aa][Bb][Ll][Ee]\\ [Oo][Nn]\\ [Ss][Ll][Aa][Vv][Ee])$"
+      "pattern": "^(?:[Ee][Nn][Aa][Bb][Ll][Ee]|[Dd][Ii][Ss][Aa][Bb][Ll][Ee]|[Dd][Ii][Ss][Aa][Bb][Ll][Ee] [Oo][Nn] [Ss][Ll][Aa][Vv][Ee])$"
     },
     "Preserve": {
       "type": "boolean"
