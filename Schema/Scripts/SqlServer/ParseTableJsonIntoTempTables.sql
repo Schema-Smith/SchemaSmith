@@ -999,7 +999,7 @@
          [IndexColumns]     = (SELECT STRING_AGG(CAST(CASE WHEN RTRIM([value]) LIKE '% DESC'
                                                            THEN SchemaSmith.fn_SafeBracketWrap(SUBSTRING(RTRIM([value]), 1, LEN(RTRIM([value])) - 5)) + ' DESC'
                                                            ELSE SchemaSmith.fn_SafeBracketWrap([value])
-                                                           END AS NVARCHAR(MAX)), ',')
+                                                           END AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal])
                                  FROM SchemaSmith.fn_SplitList([IndexColumns], ',')
                                 WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
          [IncludeColumns]   = (SELECT STRING_AGG(SchemaSmith.fn_SafeBracketWrap([value]), ',') WITHIN GROUP (ORDER BY SchemaSmith.fn_SafeBracketWrap([value]))
@@ -1009,7 +1009,7 @@
          [PadIndex]         = ISNULL([PadIndex], 0),
          [Disabled]         = ISNULL([Disabled], 0),
          -- The ordered-columnstore column list, in declared order (it is the sort order).
-         [Order]            = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',')
+         [Order]            = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal])
                                  FROM SchemaSmith.fn_SplitList([Order], ',')
                                 WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> '');
 
@@ -1164,10 +1164,10 @@
      SET [KeyName]           = SchemaSmith.fn_SafeBracketWrap([KeyName]),
          [RelatedTableSchema] = SchemaSmith.fn_SafeBracketWrap([RelatedTableSchema]),
          [RelatedTable]      = SchemaSmith.fn_SafeBracketWrap([RelatedTable]),
-         [Columns]           = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',')
+         [Columns]           = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal])
                                   FROM SchemaSmith.fn_SplitList([Columns], ',')
                                  WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
-         [RelatedColumns]    = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',')
+         [RelatedColumns]    = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal])
                                   FROM SchemaSmith.fn_SplitList([RelatedColumns], ',')
                                  WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
          -- Upper-cased: in a case-sensitive database "cascade" did not equal the catalog's CASCADE, and the key was re-created on
@@ -1312,7 +1312,7 @@
   UPDATE #Statistics
      SET [StatisticName] = SchemaSmith.fn_SafeBracketWrap([StatisticName]),
          [SampleSize]    = ISNULL([SampleSize], 0),
-         [Columns]       = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',')
+         [Columns]       = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal])
                               FROM SchemaSmith.fn_SplitList([Columns], ',')
                              WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> '');
 
@@ -1370,7 +1370,7 @@
                                                         THEN SchemaSmith.fn_SafeBracketWrapFullTextColumn(LEFT(RTRIM([value]), CHARINDEX(' STATISTICAL_SEMANTICS', RTRIM([value])) - 1)) +
                                                              ' STATISTICAL_SEMANTICS'
                                                    ELSE SchemaSmith.fn_SafeBracketWrapFullTextColumn([value])
-                                                   END AS NVARCHAR(MAX)), ',')
+                                                   END AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal])
                                 FROM SchemaSmith.fn_SplitList([Columns], ',')
                                WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> '');
 

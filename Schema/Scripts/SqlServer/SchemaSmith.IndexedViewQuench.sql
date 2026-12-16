@@ -422,10 +422,10 @@ BEGIN
                     (SELECT STRING_AGG(CAST(CASE WHEN RTRIM(LTRIM([value])) LIKE '% DESC'
                                                  THEN SchemaSmith.fn_SafeBracketWrap(SUBSTRING(RTRIM(LTRIM([value])), 1, LEN(RTRIM(LTRIM([value]))) - 5)) + ' DESC'
                                                  ELSE SchemaSmith.fn_SafeBracketWrap(LTRIM(RTRIM([value])))
-                                                 END AS NVARCHAR(MAX)), ',')
+                                                 END AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal])
                        FROM SchemaSmith.fn_SplitList(JSON_VALUE(idx.value, '$.IndexColumns'), ',')
                       WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
-                    ISNULL((SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap(LTRIM(RTRIM([value]))) AS NVARCHAR(MAX)), ',')
+                    ISNULL((SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap(LTRIM(RTRIM([value]))) AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal])
                               FROM SchemaSmith.fn_SplitList(JSON_VALUE(idx.value, '$.IncludeColumns'), ',')
                              WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''), ''),
                     ISNULL(JSON_VALUE(idx.value, '$.CompressionType'), 'NONE'),

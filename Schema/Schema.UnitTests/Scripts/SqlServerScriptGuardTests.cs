@@ -184,6 +184,109 @@ public class SqlServerScriptGuardTests
         Assert.That(offenders, Is.Empty, "SQL Server 2008 R2 to 2014 refuse these:\n  " + string.Join("\n  ", offenders));
     }
 
+    /// <summary>
+    /// A list split with fn_SplitList and joined again with STRING_AGG keeps its order only when the STRING_AGG says
+    /// WITHIN GROUP: without it SQL Server joins the items in whatever order the plan reads them. A key list joined out of
+    /// order builds the index, foreign key or statistic over the same columns in another order, at exit 0; it was seen
+    /// building a clustered key declared [V],[W] as (W,V). The FOR XML PATH form needs its ORDER BY for the same reason.
+    /// </summary>
+    [Test]
+    public void EveryListSplitAndJoinedAgain_KeepsAStatedOrder()
+    {
+        var offenders = new List<string>();
+        var joins = 0;
+        foreach (var (name, sql) in SqlServerScripts())
+        {
+            var text = WithoutLineComments(sql);
+            foreach (var at in UnorderedJoinsOfASplitList(text, ref joins))
+                offenders.Add($"{name}: {Around(text, at)}");
+        }
+
+        Assert.That(joins, Is.GreaterThan(15), "too few split lists joined again were found; the scan is broken");
+        Assert.That(offenders, Is.Empty,
+            "A list split with fn_SplitList is joined again with no stated order, so its items can come back in any order. "
+            + "Add WITHIN GROUP (ORDER BY [Ordinal]) to the STRING_AGG, or ORDER BY [Ordinal] to the FOR XML PATH:\n  "
+            + string.Join("\n  ", offenders));
+    }
+
+    [TestCase("(SELECT STRING_AGG([value], ',') FROM SchemaSmith.fn_SplitList(@x, ','))", 1)]
+    [TestCase("(SELECT STRING_AGG([value], ',') WITHIN GROUP (ORDER BY [Ordinal]) FROM SchemaSmith.fn_SplitList(@x, ','))", 0)]
+    [TestCase("STUFF((SELECT ',' + [value] FROM SchemaSmith.fn_SplitList(@x, ',') FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')", 1)]
+    [TestCase("STUFF((SELECT ',' + [value] FROM SchemaSmith.fn_SplitList(@x, ',') ORDER BY [Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')", 0)]
+    [TestCase("(SELECT STRING_AGG(name, ',') FROM sys.columns), (SELECT COUNT(*) FROM SchemaSmith.fn_SplitList(@x, ','))", 0)]
+    [TestCase("SELECT @s = STRING_AGG('DELETE FROM #T', ';') FROM #Rows\nSELECT x = (SELECT COUNT(*) FROM SchemaSmith.fn_SplitList(@x, ','))", 0)]
+    public void AnUnorderedJoinOfASplitList_IsFoundByTheScan(string sql, int expected)
+    {
+        var joins = 0;
+        Assert.That(UnorderedJoinsOfASplitList(sql, ref joins).Count, Is.EqualTo(expected));
+    }
+
+    // Each STRING_AGG, and each FOR XML PATH subquery, whose own FROM is fn_SplitList and which states no order.
+    private static List<int> UnorderedJoinsOfASplitList(string text, ref int joins)
+    {
+        var found = new List<int>();
+        foreach (Match agg in Regex.Matches(text, @"\bSTRING_AGG\s*\(", RegexOptions.IgnoreCase))
+        {
+            var rest = AggregateQueryRest(text, Closing(text, agg.Index + agg.Length - 1) + 1);
+            if (!rest.ReadsASplit) continue;
+            joins++;
+            if (!Regex.IsMatch(rest.Text, @"^\s*WITHIN\s+GROUP\b", RegexOptions.IgnoreCase)) found.Add(agg.Index);
+        }
+        foreach (Match xml in Regex.Matches(text, @"\bFOR\s+XML\s+PATH\b", RegexOptions.IgnoreCase))
+        {
+            var open = Opening(text, xml.Index);
+            if (open < 0) continue;
+            var query = text[open..xml.Index];
+            var from = Regex.Match(query, @"\bFROM\s+SchemaSmith\.fn_SplitList\b", RegexOptions.IgnoreCase);
+            // Only a query whose own FROM is the split (not one that merely mentions it in a nested subquery).
+            if (!from.Success || query[..from.Index].Count(c => c == '(') != query[..from.Index].Count(c => c == ')') + 1) continue;
+            joins++;
+            if (!Regex.IsMatch(query[from.Index..], @"\bORDER\s+BY\b", RegexOptions.IgnoreCase)) found.Add(xml.Index);
+        }
+        return found;
+    }
+
+    private static int Closing(string text, int open)
+    {
+        var depth = 0;
+        for (var i = open; i < text.Length; i++)
+        {
+            if (text[i] == '(') depth++;
+            else if (text[i] == ')' && --depth == 0) return i;
+        }
+        return text.Length - 1;
+    }
+
+    private static int Opening(string text, int at)
+    {
+        var depth = 0;
+        for (var i = at - 1; i >= 0; i--)
+        {
+            if (text[i] == ')') depth++;
+            else if (text[i] == '(' && depth-- == 0) return i;
+        }
+        return -1;
+    }
+
+    // The text after an aggregate's closing parenthesis, and whether the aggregate's own query reads fn_SplitList: its
+    // first FROM at the aggregate's own depth (a FROM inside a nested subquery or a string is not its own).
+    private static (string Text, bool ReadsASplit) AggregateQueryRest(string text, int from)
+    {
+        var depth = 0;
+        var quoted = false;
+        for (var i = from; i < text.Length; i++)
+        {
+            if (quoted) { quoted = text[i] != '\''; continue; }
+            if (text[i] == '\'') quoted = true;
+            else if (text[i] == '(') depth++;
+            else if (text[i] == ')' && --depth < 0) return (text[from..i], false);
+            else if (depth == 0 && Regex.IsMatch(text[i..Math.Min(text.Length, i + 5)], @"^FROM\b", RegexOptions.IgnoreCase)
+                     && (i == 0 || !char.IsLetterOrDigit(text[i - 1]) && text[i - 1] != '_'))
+                return (text[from..i], Regex.IsMatch(text[i..], @"^FROM\s+SchemaSmith\.fn_SplitList\b", RegexOptions.IgnoreCase));
+        }
+        return (text[from..], false);
+    }
+
     [TestCase("UPPER(x COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT", 1)]
     [TestCase("ISNULL(UPPER(RTRIM(x) COLLATE Latin1_General_BIN2), '') COLLATE DATABASE_DEFAULT", 1)]
     [TestCase("UPPER((UPPER(x COLLATE Latin1_General_BIN2) + y) COLLATE Latin1_General_BIN2)", 0)]
