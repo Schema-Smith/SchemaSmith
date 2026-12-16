@@ -232,9 +232,10 @@ public abstract class TemplatesSharingADatabaseSharedTests
 
     protected int Rows(string table) => Convert.ToInt32(Scalar(Db, $"SELECT COUNT(*) FROM {Qualified(table)}"));
 
-    // information_schema.tables is per database on SQL Server and PostgreSQL, and server-wide on the MySQL family.
+    // INFORMATION_SCHEMA.TABLES is per database on SQL Server and PostgreSQL, and server-wide on the MySQL family. Written in
+    // upper case: a case-sensitive SQL Server knows the view and its columns only by that name, and the others fold it.
     protected bool TableExists(string table) =>
-        Convert.ToInt32(Scalar(Db, $"SELECT COUNT(*) FROM information_schema.tables WHERE table_name = '{table}' AND {DatabaseColumn} = '{Db}'")) > 0;
+        Convert.ToInt32(Scalar(Db, $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = '{table}' AND {DatabaseColumn} = '{Db}'")) > 0;
 
     protected abstract string DatabaseColumn { get; }
 

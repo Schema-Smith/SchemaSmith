@@ -63,21 +63,26 @@ public class ConcurrentDeployTests : ConcurrentDeploySharedTests
 
     private void DropLogin()
     {
+        // Clearing the pools can itself open a connection under the login while the sessions are being ended (measured on the
+        // case-sensitive SQL Server 2025 leg: a session that logged in during the kill and ran nothing). So the login is
+        // disabled first, which lets no new session in, and every session still there is ended on each pass until none is left.
         Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
         Exec($"""
-            DECLARE @id INT, @kill NVARCHAR(30);
-            DECLARE sessions CURSOR LOCAL FAST_FORWARD FOR SELECT session_id FROM sys.dm_exec_sessions WHERE login_name = N'{Login}';
-            OPEN sessions;
-            FETCH NEXT FROM sessions INTO @id;
-            WHILE @@FETCH_STATUS = 0
+            IF SUSER_ID('{Login}') IS NOT NULL ALTER LOGIN [{Login}] DISABLE;
+            DECLARE @id INT, @kill NVARCHAR(30), @waits INT = 0;
+            WHILE EXISTS (SELECT 1 FROM sys.dm_exec_sessions WHERE login_name = N'{Login}') AND @waits < 300
             BEGIN
-                SET @kill = N'KILL ' + CAST(@id AS NVARCHAR(10));
-                BEGIN TRY EXEC (@kill); END TRY BEGIN CATCH END CATCH
+                DECLARE sessions CURSOR LOCAL FAST_FORWARD FOR SELECT session_id FROM sys.dm_exec_sessions WHERE login_name = N'{Login}';
+                OPEN sessions;
                 FETCH NEXT FROM sessions INTO @id;
-            END
-            DECLARE @waits INT = 0;
-            WHILE EXISTS (SELECT 1 FROM sys.dm_exec_sessions WHERE login_name = N'{Login}') AND @waits < 100
-            BEGIN
+                WHILE @@FETCH_STATUS = 0
+                BEGIN
+                    SET @kill = N'KILL ' + CAST(@id AS NVARCHAR(10));
+                    BEGIN TRY EXEC (@kill); END TRY BEGIN CATCH END CATCH
+                    FETCH NEXT FROM sessions INTO @id;
+                END
+                CLOSE sessions;
+                DEALLOCATE sessions;
                 WAITFOR DELAY '00:00:00.100';
                 SET @waits += 1;
             END

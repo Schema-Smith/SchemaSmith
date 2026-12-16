@@ -41,6 +41,8 @@ public class CodePageNameWarningTests(string collation, IngestEncoding encoding,
 
     protected override void BeforeConnecting()
     {
+        if (collation.EndsWith("_UTF8", StringComparison.Ordinal) && MajorVersion() < 15)
+            Assert.Ignore("a UTF-8 collation needs SQL Server 2019 or later");
         RunOnMaster($"CREATE DATABASE [{_database}] COLLATE {collation}");
         if (encoding == IngestEncoding.Xml) RunOnMaster($"ALTER DATABASE [{_database}] SET COMPATIBILITY_LEVEL = 120");
     }
@@ -50,6 +52,15 @@ public class CodePageNameWarningTests(string collation, IngestEncoding encoding,
     {
         Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
         RunOnMaster($"IF DB_ID('{_database}') IS NOT NULL BEGIN ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}] END");
+    }
+
+    private int MajorVersion()
+    {
+        using var connection = new Microsoft.Data.SqlClient.SqlConnection(TestConnection("master"));
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS INT)";
+        return Convert.ToInt32(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private void RunOnMaster(string sql)

@@ -12,7 +12,7 @@ public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTes
     protected override Platform Platform => Platform.SqlServer;
     protected override string ProductPlatform => "MSSQL";
     protected override string AdminDatabase => "master";
-    protected override string DatabaseColumn => "table_catalog";
+    protected override string DatabaseColumn => "TABLE_CATALOG";
     protected override string IdentificationScript => "SELECT [name] FROM sys.databases WHERE [name] = '{{ShareDB}}'";
     protected override string CurrentDatabaseScript => "SELECT DB_NAME()";
     protected override string TableFileName(string table) => $"dbo.{table}.json";
