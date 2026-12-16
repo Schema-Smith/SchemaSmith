@@ -3,6 +3,20 @@
 Where each local gate ran for a release, against which engines, and what it reported. The gate ledger in
 `.git/schemasmith-gates` holds the pass for the push; this file is the standing record of it.
 
+## 2026.12.0 - commit 5c079d146 (tree 756187ebc)
+
+The last product commit. The gates its changes reach ran on it; the others' inputs are unchanged since 9a1564b59, so
+their results below that commit stand.
+
+| Gate | Where it ran | Engines | Result |
+|---|---|---|---|
+| unit | the release machine, 2026-12-16; and a second Windows machine, 2026-12-16, in the suite-sqlserver run | none | Schema 4,868, SchemaQuench 1,234, SchemaTongs 521, DataTongs 150, SchemaShears 65 passed; 0 failed |
+| suite-sqlserver | a second Windows machine, 2026-12-16 | SQL Server | Schema 339, DataTongs 47, SchemaTongs 120, SchemaQuench 1,413 passed; 0 failed |
+| settings | the release machine, 2026-12-16 | SQL Server, PostgreSQL, MySQL, MariaDB | 45 passed, 0 failed, 3 skipped |
+| settings-floor | the release machine, 2026-12-16 | SQL Server 2017, PostgreSQL 12, MySQL 5.7, MariaDB 10.2 | 44 passed, 0 failed, 4 skipped |
+| genuine old-instance sweep | the release machine, 2026-12-16 | SQL Server 2008 R2, 2012, 2014, 2016 | see [genuine-sweep-results.md](genuine-sweep-results.md) |
+| suite-postgresql, suite-mysql, floor, linux, lctn1 | unchanged since 9a1564b59 | | as recorded for 9a1564b59 below |
+
 ## 2026.12.0 - commit 9a1564b59 (tree 5d44db03b)
 
 | Gate | Where it ran | Engines | Result |

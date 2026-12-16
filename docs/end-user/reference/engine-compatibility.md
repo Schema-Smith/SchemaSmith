@@ -263,23 +263,48 @@ triggers, or schemas a script creates -- are not checked:
 WARNING: [server].[database] Declared name 'Tablo_表' is stored as 'Tablo_?' in this database's code page. Rename it, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).
 ```
 
-Names the code page stores alike share one line that names each of them. Two tables declared that way cannot both be
-deployed: the database holds them as one table, and the deploy fails with SQL Server's error.
+Names the code page stores alike share one line that names each of them. Two declared columns or indexes of one table,
+or two declared tables or constraints of one schema, whose names reach the server the same cannot both be deployed: the
+deploy stops with exit `2` before any change and names them; where several such pairs meet, it names the first only. The
+same holds for a name the package declares twice in plain letters, which before failed part way at the server. A
+declared constraint whose name arrives as the name of an object the package does not declare in the same schema is not
+caught: the deploy drops the stored constraint, fails to add it back under the taken name, and stops with exit `2`; rows
+it refused are then accepted, and every later deploy stops the same way, with no message naming the other object. Rename
+one of the two, correct or remove any rows that broke the rule meanwhile, and deploy again; or deploy to a database with
+a UTF-8 collation. This was measured for a check constraint.
 
-A table or column already in the database whose stored name has such a letter is a different case: the package's names
-reach the server through the same code page, so a declaration of that name arrives changed and cannot name it. A deploy
-and a WhatIf run stop with exit `2`, before any change, when the package names such a table or column: as a declared
-table or column, as the old name of a declared rename (`OldName`), or as the table or a column a declared foreign key
-references. The message names the table and its columns:
+A table, column or schema already in the database whose stored name has such a letter is a different case: the package's
+names reach the server through the same code page, so a declaration of that name arrives changed and cannot name it. A
+deploy and a WhatIf run stop with exit `2`, before any change, when the package names such a table, column or schema: as a
+declared table or column, as the old name of a declared rename (`OldName`), as the schema of a declared table, or as the
+table, schema or a column a declared foreign key references. The message names it:
 
 ```
 Table [dbo].[T] holds columns whose stored names have a letter this database's code page cannot hold: [Имя]. ...
 ```
 
-Rename them in the database, with `sp_rename`, to names the code page holds, then change the package to match; a rename
-declared in the package with `OldName` is refused the same way, because the old name arrives changed too. Or deploy to a
-database with a UTF-8 collation. A database where an earlier deploy already added the changed name beside the real one,
-as an empty table or column, is refused the same way: rename the real one, and drop the empty one if it is not wanted.
+Rename it in the database to a name the code page holds (`sp_rename`, or `ALTER SCHEMA ... TRANSFER` to move a schema's
+tables), then change the package to match; a rename declared in the package with `OldName` is refused the same way,
+because the old name arrives changed too. Or deploy to a database with a UTF-8 collation. A database where an earlier
+deploy already added the changed name beside the real one, as an empty table or column, is refused the same way: rename
+the real one, and drop the empty one if it is not wanted. The refusal changes nothing in such a database and repairs
+nothing. A column or table whose name is all or partly `?`, or a look-alike, beside one with the real name shows that an
+earlier deploy reached it: the indexes, constraints and foreign keys that deploy moved to the empty one, or dropped, are
+no longer on the real one. After renaming the real one, put them back by hand.
+
+A deploy is also refused, before any change, when the database holds a table, column or schema the package does not name
+but the code page turns its name into one the package does name: under `Latin1_General_CI_AS`, a table `Čena` beside a
+declared table `Cena`, because `Č` reaches the server as `C`. The message names the stored one (`Čena`) and says the
+package names it, meaning the name the two share. Nothing is changed. Rename or drop the one the message names; or,
+where it is not yours, rename the product's own table, column or schema in the database (with `sp_rename`, or `ALTER
+SCHEMA ... TRANSFER` for a schema's tables) and change the package to match, so that the name the two share is no longer
+one the package names. A rename declared in the package with `OldName` is refused, because its old name is the one they
+share. Or deploy to a database with a UTF-8 collation. No setting turns these checks off. A schema so named that holds
+no table the package names is not refused.
+
+A schema template whose schema name the code page cannot hold, run with `CreateSchemaIfMissing` (or a target's
+`CreateIfMissing`) while that schema does not exist, creates the schema under the changed name and deploys its tables
+there.
 
 A product-owned table whose stored name has such a letter, and that the package does not name in any form, is kept when
 tables removed from the package are dropped, with its own `WARNING` line saying so; drop it by hand if it is meant to go.
