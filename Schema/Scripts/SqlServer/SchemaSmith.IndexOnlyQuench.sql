@@ -390,6 +390,22 @@ BEGIN TRY
   IF @v_CpTable IS NOT NULL
     RAISERROR('Table %s holds columns whose stored names have a letter this database''s code page cannot hold: %s. The package declares them, but each name reaches the server as the code page gives it and cannot name the stored column, so the table is not deployed: it would gain a column under that name, and what is defined on the stored column would be moved or dropped. Rename those columns to names the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_CpTable, @v_CpColumns)
 
+  -- Two declared names the server needs unique that reach it alike: a name with letters the code page cannot hold arrives
+  -- changed, so two can arrive the same (or a look-alike and a plain one), and the package can also declare a name twice.
+  -- Deploying would drop what the stored names carry and stop part way at the second name. Refused before any change.
+  DECLARE @v_DupKind NVARCHAR(20) = NULL, @v_DupScope NVARCHAR(1010) = NULL, @v_DupName NVARCHAR(500) = NULL
+  ;WITH d AS (
+    SELECT CAST('indexes' AS NVARCHAR(20)) AS [Kind], CAST(i.[Schema] + '.' + i.[TableName] AS NVARCHAR(1010)) AS [Scope], CAST(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) AS NVARCHAR(500)) COLLATE DATABASE_DEFAULT AS [Nm] FROM #Indexes i WITH (NOLOCK)
+  )
+  SELECT TOP 1 @v_DupKind = d.[Kind], @v_DupScope = d.[Scope], @v_DupName = d.[Nm]
+    FROM d
+    WHERE ISNULL(d.[Nm], '') <> ''
+    GROUP BY d.[Kind], d.[Scope], d.[Nm]
+    HAVING COUNT(*) > 1
+    ORDER BY d.[Kind], d.[Scope], d.[Nm]
+  IF @v_DupName IS NOT NULL
+    RAISERROR('The package declares two %s in %s that reach the server under the same name, %s. A name with letters this database''s code page cannot hold arrives changed, so two names can arrive alike; or the package declares the name twice. Nothing is deployed. Rename one so that the two differ in letters the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_DupKind, @v_DupScope, @v_DupName)
+
   -- Handle index compression changes
   -- OnlineApply: each table's mode (OFF for one the deploy does not find), how each index is built, a REQUIRE this server
   -- cannot meet at all, and a resumable build an earlier deploy left paused.

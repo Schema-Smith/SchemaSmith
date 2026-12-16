@@ -70,8 +70,9 @@ public class CodePageNameDropGuardTests(string collation, bool folds) : ObjectSc
     [SetUp]
     public void AnEmptyDatabase()
     {
-        Exec("DECLARE @s NVARCHAR(MAX) = N''; SELECT @s += N'ALTER TABLE [dbo].' + QUOTENAME(OBJECT_NAME(parent_object_id)) + N' DROP CONSTRAINT ' + QUOTENAME(name) + N';' FROM sys.foreign_keys; EXEC (@s)");
-        Exec("DECLARE @s NVARCHAR(MAX) = N''; SELECT @s += N'DROP TABLE [dbo].' + QUOTENAME(name) + N';' FROM sys.tables WHERE schema_id = SCHEMA_ID('dbo'); EXEC (@s)");
+        Exec("DECLARE @s NVARCHAR(MAX) = N''; SELECT @s += N'ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(parent_object_id)) + N'.' + QUOTENAME(OBJECT_NAME(parent_object_id)) + N' DROP CONSTRAINT ' + QUOTENAME(name) + N';' FROM sys.foreign_keys; EXEC (@s)");
+        Exec("DECLARE @s NVARCHAR(MAX) = N''; SELECT @s += N'DROP TABLE ' + QUOTENAME(SCHEMA_NAME(schema_id)) + N'.' + QUOTENAME(name) + N';' FROM sys.tables WHERE schema_id = SCHEMA_ID('dbo') OR SCHEMA_NAME(schema_id) IN (" + TestSchemaList + "); EXEC (@s)");
+        Exec("DECLARE @s NVARCHAR(MAX) = N''; SELECT @s += N'DROP SCHEMA ' + QUOTENAME(name) + N';' FROM sys.schemas WHERE name IN (" + TestSchemaList + "); EXEC (@s)");
         WritePackage("");
     }
 
@@ -501,6 +502,249 @@ public class CodePageNameDropGuardTests(string collation, bool folds) : ObjectSc
             if (folds) Assert.That(TableRefusalLines(tableRun), Has.Some.Contains($"[dbo].[{table}]"));
             else Assert.That(TableRefusalLines(tableRun), Is.Empty);
         });
+    }
+
+    private const string Cyrillic = "Схема";
+    private const string SchemaRefusal = "has a stored name with a letter this database's code page cannot hold. The package names it, but the name reaches the server as";
+    private static readonly string TestSchemaList = string.Join(", ", new[] { Cyrillic, "?????", "Cena", "Čena" }.Select(n => $"N'{n}'"));
+
+    private static string[] SchemaRefusalLines(DeployResult result) =>
+        result.Log.Where(l => l != null && l.Contains("Schema [") && l.Contains(SchemaRefusal)).ToArray();
+
+    private static string InSchema(string json, string schema) => json.Replace("\"Schema\": \"[dbo]\"", $"\"Schema\": \"[{schema}]\"");
+    private static string ChildJsonTo(string schema, string table) => ChildJson(table).Replace("\"RelatedTableSchema\": \"[dbo]\"", $"\"RelatedTableSchema\": \"[{schema}]\"");
+    private long TablesIn(string schema) => Count($"SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'{schema}')");
+
+    // A table in a schema the code page cannot hold, with rows, and a table in dbo whose foreign key references it.
+    private void AnItemInASchema(string schema, bool owned = false)
+    {
+        Exec($"CREATE SCHEMA [{schema}]");
+        Exec($"CREATE TABLE [{schema}].[Item] ([Id] INT NOT NULL CONSTRAINT [PK_Item] PRIMARY KEY); INSERT INTO [{schema}].[Item] VALUES (1), (2), (3)");
+        Exec($"CREATE TABLE [dbo].[Child] ([Id] INT NOT NULL CONSTRAINT [PK_Child] PRIMARY KEY, [ParentId] INT NULL CONSTRAINT [FK_Child_P] REFERENCES [{schema}].[Item] ([Id])); INSERT INTO [dbo].[Child] VALUES (1, 1)");
+        if (owned) Exec($"EXEC sp_addextendedproperty N'ProductName', N'{ProductName}', N'SCHEMA', N'{schema}', N'TABLE', N'Item'");
+    }
+
+    private void AssertTheItemAndItsKeyStay(string schema)
+    {
+        Assert.That(Count($"SELECT COUNT(*) FROM [{schema}].[Item]"), Is.EqualTo(3), "the rows are there");
+        Assert.That(Count("SELECT COUNT(*) FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID(N'dbo.Child')"), Is.EqualTo(1), "the foreign key is there");
+        Assert.That(Refuses("INSERT INTO [dbo].[Child] VALUES (9, 99)"), Is.EqualTo(547), "a child row with no parent is still refused");
+        Assert.That(Refuses($"DELETE FROM [{schema}].[Item] WHERE Id = 1"), Is.EqualTo(547), "a parent row a child row needs still cannot be deleted");
+    }
+
+    // The schema of the folded name exists beside the stored one, so the deploy would make the table again there.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ATableInASchemaTheCodePageCannotHold_IsRefused_AndTheKeyIntoItStillHolds(bool foldedSchemaExists)
+    {
+        if (!folds && !foldedSchemaExists) Assert.Ignore("covered by the other case");
+        AnItemInASchema(Cyrillic);
+        if (foldedSchemaExists) Exec("CREATE SCHEMA [?????]");
+        WriteFile("Tables", "s.Item.json", InSchema(TableJson("Item", "PK_Item"), Cyrillic));
+        WriteFile("Tables", "dbo.Child.json", ChildJsonTo(Cyrillic, "Item"));
+
+        var deploy = Deploy(expectSuccess: !folds);
+
+        Assert.Multiple(() =>
+        {
+            AssertTheItemAndItsKeyStay(Cyrillic);
+            if (foldedSchemaExists) Assert.That(TablesIn("?????"), Is.EqualTo(0), "no table was made in the schema of the folded name");
+            if (folds) Assert.That(SchemaRefusalLines(deploy), Has.Some.Contains($"[{Cyrillic}]"));
+            else Assert.That(SchemaRefusalLines(deploy), Is.Empty, "a UTF-8 database holds the name, so the table deploys");
+        });
+    }
+
+    // The package names the table only as the one a foreign key references, as an earlier SchemaTongs wrote it, and no schema
+    // of the folded name exists: nothing tries to create the table, so only the refusal keeps the key.
+    [Test]
+    public void ATableInSuchASchemaNamedOnlyByAForeignKey_IsRefused_AndTheKeyStillHolds()
+    {
+        if (!folds) Assert.Ignore("needs a code page that folds the name");
+        AnItemInASchema(Cyrillic, owned: true);
+        WriteFile("Tables", "dbo.Child.json", ChildJsonTo(Cyrillic, "Item"));
+
+        var deploy = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            AssertTheItemAndItsKeyStay(Cyrillic);
+            Assert.That(SchemaRefusalLines(deploy), Has.Some.Contains($"[{Cyrillic}]"));
+        });
+    }
+
+    // A schema of the folded name made by earlier deploys, and no schema of the real name: deploys into it as before.
+    [Test]
+    public void ASchemaOnlyEverStoredFolded_DeploysAsBefore()
+    {
+        if (!folds) Assert.Ignore("needs a code page that folds the name");
+        Exec("CREATE SCHEMA [?????]");
+        WriteFile("Tables", "s.Item.json", InSchema(TableJson("Item", "PK_Item"), Cyrillic));
+        Deploy();
+        Exec("INSERT INTO [?????].[Item] VALUES (1), (2), (3)");
+
+        var second = Deploy();
+        var third = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Count("SELECT COUNT(*) FROM [?????].[Item]"), Is.EqualTo(3), "the rows are there");
+            Assert.That(SchemaRefusalLines(second), Is.Empty, "not refused");
+            Assert.That(third.Audit, Is.Empty, $"stable; the third deploy changed {third.DescribeAudit()}");
+        });
+    }
+
+    // An owned table in such a schema that the package no longer names, nor its schema: the tables dropped for leaving the
+    // product are looked for only in the schemas the package declares, so it stays with its rows.
+    [Test]
+    public void AnOwnedTableInSuchASchema_LeftOutOfThePackage_IsKeptWithItsRows()
+    {
+        AnItemInASchema(Cyrillic, owned: true);
+        Exec("ALTER TABLE [dbo].[Child] DROP CONSTRAINT [FK_Child_P]; DROP TABLE [dbo].[Child]");
+        if (folds) Exec("CREATE SCHEMA [?????]");
+        WriteFile("Tables", "dbo.Other.json", TableJson("Other", "PK_Other"));
+
+        Deploy(dropRemovedTables: true);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM [{Cyrillic}].[Item]"), Is.EqualTo(3), "the table and its rows are there");
+    }
+
+    // A schema whose name the code page turns into a declared schema's name: refused where it holds the declared table, and
+    // left alone where it holds only tables the package does not name.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ALookAlikeSchema_IsRefusedOnlyWhereItHoldsADeclaredTable(bool holdsTheDeclaredTable)
+    {
+        if (!folds) Assert.Ignore("needs a code page that folds the name");
+        Exec("CREATE SCHEMA [Cena]");
+        Exec("CREATE TABLE [Cena].[Item] ([Id] INT NOT NULL CONSTRAINT [PK_Item] PRIMARY KEY); INSERT INTO [Cena].[Item] VALUES (1), (2), (3)");
+        Exec("CREATE SCHEMA [Čena]");
+        var neighbour = holdsTheDeclaredTable ? "Item" : "Ledger";
+        Exec($"CREATE TABLE [Čena].[{neighbour}] ([Id] INT NOT NULL CONSTRAINT [PK_N] PRIMARY KEY); INSERT INTO [Čena].[{neighbour}] VALUES (1), (2), (3)");
+        WriteFile("Tables", "c.Item.json", InSchema(TableJson("Item", "PK_Item"), "Cena"));
+
+        var deploy = Deploy(expectSuccess: !holdsTheDeclaredTable);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Count($"SELECT COUNT(*) FROM [Čena].[{neighbour}]"), Is.EqualTo(3), "the neighbour's rows are there");
+            Assert.That(TablesIn("Čena"), Is.EqualTo(1), "nothing was made in the neighbour");
+            Assert.That(Count("SELECT COUNT(*) FROM [Cena].[Item]"), Is.EqualTo(3));
+            if (holdsTheDeclaredTable) Assert.That(SchemaRefusalLines(deploy), Has.Some.Contains("[Čena]"));
+            else Assert.That(SchemaRefusalLines(deploy), Is.Empty, "a neighbour holding no declared table is left alone");
+        });
+    }
+
+    private const string AlikeRefusal = "that reach the server under the same name";
+    private static string[] AlikeLines(DeployResult result) => result.Log.Where(l => l != null && l.Contains(AlikeRefusal)).ToArray();
+
+    // A table whose rules are named as given: an index and a check on each of a and b, a unique constraint and a foreign key on c.
+    private void ATableWithNamedRules(string ixA, string ixB, string ckA, string ckB, bool indexes = true)
+    {
+        Exec("CREATE TABLE [dbo].[Parent] ([Id] INT NOT NULL CONSTRAINT [PK_Parent] PRIMARY KEY); INSERT INTO [dbo].[Parent] VALUES (10), (20), (30)");
+        Exec($"CREATE TABLE [dbo].[T] ([Id] INT NOT NULL CONSTRAINT [PK_T] PRIMARY KEY, [a] INT NULL, [b] INT NULL, [c] INT NULL, " +
+             $"CONSTRAINT [{ckA}] CHECK ([a] > (0)), CONSTRAINT [{ckB}] CHECK ([b] > (0)), CONSTRAINT [UQ_T_c] UNIQUE ([c]), " +
+             $"CONSTRAINT [FK_T_c] FOREIGN KEY ([c]) REFERENCES [dbo].[Parent] ([Id]))");
+        if (indexes) Exec($"CREATE INDEX [{ixA}] ON [dbo].[T] ([a]); CREATE INDEX [{ixB}] ON [dbo].[T] ([b])");
+        Exec("INSERT INTO [dbo].[T] VALUES (1, 1, 1, 10), (2, 2, 2, 20), (3, 3, 3, 30)");
+        var ix = indexes ? $$""", { "Name": "[{{ixA}}]", "IndexColumns": "[a]" }, { "Name": "[{{ixB}}]", "IndexColumns": "[b]" }""" : "";
+        WriteFile("Tables", "dbo.Parent.json", """
+            { "Schema": "[dbo]", "Name": "[Parent]", "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "[PK_Parent]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[Id]" } ] }
+            """);
+        WriteFile("Tables", "dbo.T.json", $$"""
+            { "Schema": "[dbo]", "Name": "[T]",
+              "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[a]", "DataType": "INT", "Nullable": true },
+                           { "Name": "[b]", "DataType": "INT", "Nullable": true }, { "Name": "[c]", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ { "Name": "[PK_T]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[Id]" },
+                           { "Name": "[UQ_T_c]", "Unique": true, "UniqueConstraint": true, "IndexColumns": "[c]" }{{ix}} ],
+              "CheckConstraints": [ { "Name": "[{{ckA}}]", "Expression": "[a]>(0)" }, { "Name": "[{{ckB}}]", "Expression": "[b]>(0)" } ],
+              "ForeignKeys": [ { "Name": "[FK_T_c]", "Columns": "[c]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[Parent]", "RelatedColumns": "[Id]" } ] }
+            """);
+    }
+
+    private void AssertTheNamedRulesStillHold()
+    {
+        Assert.That(Refuses("INSERT INTO [dbo].[T] VALUES (4, -1, 1, NULL)"), Is.EqualTo(547), "a value the check on a forbids is still refused");
+        Assert.That(Refuses("INSERT INTO [dbo].[T] VALUES (5, 1, -1, NULL)"), Is.EqualTo(547), "a value the check on b forbids is still refused");
+        Assert.That(Refuses("INSERT INTO [dbo].[T] VALUES (6, 1, 1, 99)"), Is.EqualTo(547), "a row with no parent is still refused");
+        Assert.That(Refuses("INSERT INTO [dbo].[T] VALUES (7, 1, 1, 10)"), Is.EqualTo(2627), "a duplicate is still refused");
+        Assert.That(Count("SELECT COUNT(*) FROM [dbo].[T]"), Is.EqualTo(3), "nothing got in");
+    }
+
+    // Rule names whose letters the code page turns into the same text, or a look-alike beside the plain name.
+    [TestCase("IX_Аб", "IX_Бв", "CK_Аб", "CK_Бв", true, TestName = "TwoIndexesAndTwoChecksArrivingAlike_AreRefused_AndTheRulesHold")]
+    [TestCase("", "", "CK_Аб", "CK_Бв", false, TestName = "TwoChecksArrivingAlike_AreRefused_AndTheRulesHold")]
+    [TestCase("IX_Čena", "IX_Cena", "CK_Čena", "CK_Cena", true, TestName = "ALookAlikeRuleNameBesideThePlainOne_IsRefused_AndTheRulesHold")]
+    public void RuleNamesArrivingAlike(string ixA, string ixB, string ckA, string ckB, bool indexes)
+    {
+        ATableWithNamedRules(ixA, ixB, ckA, ckB, indexes);
+        var before = Count("SELECT CHECKSUM_AGG(CHECKSUM(name)) FROM sys.objects WHERE parent_object_id = OBJECT_ID(N'dbo.T')") + Count("SELECT ISNULL(CHECKSUM_AGG(CHECKSUM(name)), 0) FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.T')");
+
+        var deploy = Deploy(expectSuccess: !folds);
+        var again = Deploy(expectSuccess: !folds);
+
+        Assert.Multiple(() =>
+        {
+            AssertTheNamedRulesStillHold();
+            if (folds)
+            {
+                Assert.That(AlikeLines(deploy), Has.Some.Contains("[dbo].[T]").Or.Contains("[dbo]"), "the refusal names where the names meet");
+                var after = Count("SELECT CHECKSUM_AGG(CHECKSUM(name)) FROM sys.objects WHERE parent_object_id = OBJECT_ID(N'dbo.T')") + Count("SELECT ISNULL(CHECKSUM_AGG(CHECKSUM(name)), 0) FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.T')");
+                Assert.That(after, Is.EqualTo(before), "nothing was renamed, dropped or added");
+            }
+            else Assert.That(again.Audit, Is.Empty, $"a UTF-8 database deploys them; the second deploy changed {again.DescribeAudit()}");
+        });
+    }
+
+    [Test]
+    public void TwoIndexesArrivingAlike_AreRefusedWhenOnlyIndexesAreDeployed()
+    {
+        if (!folds) Assert.Ignore("needs a code page that folds the name");
+        WritePackageWith(", \"IndexOnlyTableQuenches\": true", "");
+        ATableWithNamedRules("IX_Аб", "IX_Бв", "CK_a", "CK_b");
+
+        var deploy = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(AlikeLines(deploy), Has.Some.Contains("[dbo].[T]"));
+            Assert.That(Count("SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.T') AND name IN (N'IX_Аб', N'IX_Бв')"), Is.EqualTo(2), "both indexes keep their names");
+            AssertTheNamedRulesStillHold();
+        });
+    }
+
+    // Names whose letters the code page cannot hold but that arrive different from each other deploy as before.
+    [Test]
+    public void RuleNamesArrivingDifferent_DeployAsBefore()
+    {
+        ATableWithNamedRules("IX_А", "IX_Бв", "CK_А", "CK_Бв");
+
+        Deploy();
+        var again = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            AssertTheNamedRulesStillHold();
+            Assert.That(AlikeLines(again), Is.Empty);
+            Assert.That(again.Audit, Is.Empty, $"stable; the second deploy changed {again.DescribeAudit()}");
+        });
+    }
+
+    // Constraint names are one namespace for a whole schema; index names only for their own table.
+    [TestCase(true, TestName = "TwoChecksOnDifferentTablesArrivingAlike_AreRefused")]
+    [TestCase(false, TestName = "TwoIndexesOnDifferentTablesArrivingAlike_Deploy")]
+    public void NamesArrivingAlikeOnDifferentTables(bool checks)
+    {
+        string Json(string table, string name) => checks
+            ? TableJson(table, "PK_" + table, "a").Replace("\"Indexes\":", $"\"CheckConstraints\": [ {{ \"Name\": \"[{name}]\", \"Expression\": \"[a]>(0)\" }} ], \"Indexes\":")
+            : TableJson(table, "PK_" + table, "a").Replace("\"IndexColumns\": \"[Id]\" }", $"\"IndexColumns\": \"[Id]\" }}, {{ \"Name\": \"[{name}]\", \"IndexColumns\": \"[a]\" }}");
+        WriteFile("Tables", "dbo.T1.json", Json("T1", "X_Аб"));
+        WriteFile("Tables", "dbo.T2.json", Json("T2", "X_Бв"));
+
+        var deploy = Deploy(expectSuccess: !(checks && folds));
+
+        if (checks && folds) Assert.That(AlikeLines(deploy), Has.Some.Contains("[dbo]"));
+        else Assert.That(AlikeLines(deploy), Is.Empty);
     }
 
     // The refusal is only for a stored name the package still declares, folded. A column removed from the package is dropped

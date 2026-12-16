@@ -274,6 +274,49 @@ BEGIN TRY
   IF @v_CpStoredTable IS NOT NULL
     RAISERROR('Table %s has a stored name with a letter this database''s code page cannot hold. The package names it, but the name reaches the server as %s and cannot name the table, so nothing is deployed: an empty table would be created under that name beside it, or a foreign key to it dropped. Rename the table to a name the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_CpStoredTable, @v_CpFoldedTable)
 
+  -- The same for a schema: the package names a table in a stored schema whose name the code page cannot hold, as a declared
+  -- table (or its OldName) or the table a declared foreign key references, but the schema's name arrives folded and matches it
+  -- only in that form. Deploying would create the table again in a schema of the folded name, where one exists, or drop the
+  -- foreign key and fail to put it back. Refused before any change. A schema so named that holds no table the package names
+  -- is not refused: a declared table there is new, and lands as any new name does.
+  DECLARE @v_CpStoredSchema NVARCHAR(500) = NULL, @v_CpFoldedSchema NVARCHAR(500) = NULL
+  SELECT TOP 1 @v_CpStoredSchema = QUOTENAME(sc.[name]), @v_CpFoldedSchema = QUOTENAME(CAST(sc.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)))
+    FROM sys.schemas sc
+    WHERE CAST(CAST(CAST(sc.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(CAST(sc.[name] AS NVARCHAR(MAX)) AS VARBINARY(MAX))
+      AND EXISTS (SELECT 1 FROM sys.tables o
+                   WHERE o.[schema_id] = sc.[schema_id]
+                     AND (EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK)
+                                   WHERE t.[Schema] COLLATE DATABASE_DEFAULT = QUOTENAME(CAST(sc.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)))
+                                     AND (t.[Name] COLLATE DATABASE_DEFAULT IN (QUOTENAME(o.[name]), QUOTENAME(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))))
+                                          OR t.[OldName] COLLATE DATABASE_DEFAULT IN (QUOTENAME(o.[name]), QUOTENAME(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))))))
+                          OR EXISTS (SELECT 1 FROM #ForeignKeys fk WITH (NOLOCK)
+                                      WHERE fk.[RelatedTableSchema] COLLATE DATABASE_DEFAULT = QUOTENAME(CAST(sc.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)))
+                                        AND fk.[RelatedTable] COLLATE DATABASE_DEFAULT IN (QUOTENAME(o.[name]), QUOTENAME(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)))))))
+    ORDER BY sc.[name]
+  IF @v_CpStoredSchema IS NOT NULL
+    RAISERROR('Schema %s has a stored name with a letter this database''s code page cannot hold. The package names it, but the name reaches the server as %s and cannot name the schema, so nothing is deployed: a table would be created in a schema of that name, or a foreign key into it dropped. Rename the schema to a name the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_CpStoredSchema, @v_CpFoldedSchema)
+
+  -- Two declared names the server needs unique that reach it alike: a name with letters the code page cannot hold arrives
+  -- changed, so two can arrive the same (or a look-alike and a plain one), and the package can also declare a name twice.
+  -- Deploying would drop what the stored names carry and stop part way at the second name. Refused before any change.
+  DECLARE @v_DupKind NVARCHAR(20) = NULL, @v_DupScope NVARCHAR(1010) = NULL, @v_DupName NVARCHAR(500) = NULL
+  ;WITH d AS (
+    SELECT CAST('columns' AS NVARCHAR(20)) AS [Kind], CAST(c.[Schema] + '.' + c.[TableName] AS NVARCHAR(1010)) AS [Scope], CAST(SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]) AS NVARCHAR(500)) COLLATE DATABASE_DEFAULT AS [Nm] FROM #Columns c WITH (NOLOCK)
+    UNION ALL SELECT 'indexes', i.[Schema] + '.' + i.[TableName], SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) COLLATE DATABASE_DEFAULT FROM #Indexes i WITH (NOLOCK)
+    UNION ALL SELECT 'tables or constraints', i.[Schema], SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) COLLATE DATABASE_DEFAULT FROM #Indexes i WITH (NOLOCK) WHERE i.[PrimaryKey] = 1 OR i.[UniqueConstraint] = 1
+    UNION ALL SELECT 'tables or constraints', cc.[Schema], SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]) COLLATE DATABASE_DEFAULT FROM #CheckConstraints cc WITH (NOLOCK)
+    UNION ALL SELECT 'tables or constraints', fk.[Schema], SchemaSmith.fn_StripBracketWrapping(fk.[KeyName]) COLLATE DATABASE_DEFAULT FROM #ForeignKeys fk WITH (NOLOCK)
+    UNION ALL SELECT 'tables or constraints', t.[Schema], SchemaSmith.fn_StripBracketWrapping(t.[Name]) COLLATE DATABASE_DEFAULT FROM #Tables t WITH (NOLOCK)
+  )
+  SELECT TOP 1 @v_DupKind = d.[Kind], @v_DupScope = d.[Scope], @v_DupName = d.[Nm]
+    FROM d
+    WHERE ISNULL(d.[Nm], '') <> ''
+    GROUP BY d.[Kind], d.[Scope], d.[Nm]
+    HAVING COUNT(*) > 1
+    ORDER BY d.[Kind], d.[Scope], d.[Nm]
+  IF @v_DupName IS NOT NULL
+    RAISERROR('The package declares two %s in %s that reach the server under the same name, %s. A name with letters this database''s code page cannot hold arrives changed, so two names can arrive alike; or the package declares the name twice. Nothing is deployed. Rename one so that the two differ in letters the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_DupKind, @v_DupScope, @v_DupName)
+
   RAISERROR('Handle Table Renames', 10, 100) WITH NOWAIT
   -- #781: the renames this step makes, recorded once it has made them (or, under WhatIf, would make them).
   IF OBJECT_ID('tempdb..#RenamedTables') IS NOT NULL DROP TABLE #RenamedTables
