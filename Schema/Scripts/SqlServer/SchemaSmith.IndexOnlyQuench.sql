@@ -375,7 +375,7 @@ BEGIN TRY
                @v_CpColumns = STUFF((SELECT ', ' + QUOTENAME(c2.COLUMN_NAME)
                                        FROM INFORMATION_SCHEMA.COLUMNS c2
                                        WHERE c2.TABLE_SCHEMA = c.TABLE_SCHEMA AND c2.TABLE_NAME = c.TABLE_NAME
-                                         AND CAST(CAST(c2.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) COLLATE Latin1_General_BIN2 <> c2.COLUMN_NAME COLLATE Latin1_General_BIN2
+                                         AND CAST(CAST(CAST(c2.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(CAST(c2.COLUMN_NAME AS NVARCHAR(MAX)) AS VARBINARY(MAX))
                                          AND EXISTS (SELECT 1 FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = t.[Schema] AND i.[TableName] = t.[Name]
                                                          AND CHARINDEX(QUOTENAME(CAST(c2.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))), ISNULL(i.[IndexColumns], '') + ',' + ISNULL(i.[IncludeColumns], '')) > 0)
                                        ORDER BY c2.ORDINAL_POSITION
@@ -383,7 +383,7 @@ BEGIN TRY
     FROM #Tables t WITH (NOLOCK)
     JOIN INFORMATION_SCHEMA.COLUMNS c ON t.[Schema] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_SCHEMA)
                                      AND t.[Name] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_NAME)
-    WHERE CAST(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) COLLATE Latin1_General_BIN2 <> c.COLUMN_NAME COLLATE Latin1_General_BIN2
+    WHERE CAST(CAST(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(CAST(c.COLUMN_NAME AS NVARCHAR(MAX)) AS VARBINARY(MAX))
       AND EXISTS (SELECT 1 FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = t.[Schema] AND i.[TableName] = t.[Name]
                                                      AND CHARINDEX(QUOTENAME(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))), ISNULL(i.[IndexColumns], '') + ',' + ISNULL(i.[IncludeColumns], '')) > 0)
     ORDER BY t.[Schema], c.TABLE_NAME

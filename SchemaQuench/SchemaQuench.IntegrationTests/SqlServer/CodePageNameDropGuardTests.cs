@@ -469,6 +469,40 @@ public class CodePageNameDropGuardTests(string collation, bool folds) : ObjectSc
         });
     }
 
+    // A letter outside the Basic Multilingual Plane is two UTF-16 units and becomes two '?': compared as bytes, the stored name
+    // and the name the code page gives it still differ, so the column and the table are refused as the others are.
+    [Test]
+    public void ASupplementaryLetterInAColumnOrTableName_IsRefusedTheSame()
+    {
+        const string column = "𝔸";
+        const string table = "Tab𝔹";
+        Exec($"CREATE TABLE [dbo].[T] ([Id] INT NOT NULL CONSTRAINT [PK_T] PRIMARY KEY, [{column}] INT NULL); INSERT INTO [dbo].[T] VALUES (1, 10), (2, 20), (3, 30)");
+        WriteFile("Tables", "dbo.T.json", TableJson("T", "PK_T", column));
+        var columnRun = Deploy(expectSuccess: !folds);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Count($"SELECT SUM([{column}]) FROM [dbo].[T]"), Is.EqualTo(60), "the values are there");
+            Assert.That(Count("SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.T')"), Is.EqualTo(2), "no column was added beside it");
+            if (folds) Assert.That(RefusalLines(columnRun), Has.Some.Contains("[dbo].[T]").And.Contains($"[{column}]"));
+            else Assert.That(RefusalLines(columnRun), Is.Empty);
+        });
+
+        Exec("DROP TABLE [dbo].[T]");
+        Exec($"CREATE TABLE [dbo].[{table}] ([Id] INT NOT NULL CONSTRAINT [PK_S] PRIMARY KEY); INSERT INTO [dbo].[{table}] VALUES (1), (2), (3)");
+        WritePackage("");
+        WriteFile("Tables", "dbo.s.json", TableJson(table, "PK_S"));
+        var tableRun = Deploy(expectSuccess: !folds);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Rows(table), Is.EqualTo(3), "the rows are there");
+            Assert.That(TableCount(), Is.EqualTo(1), "no table was created beside it");
+            if (folds) Assert.That(TableRefusalLines(tableRun), Has.Some.Contains($"[dbo].[{table}]"));
+            else Assert.That(TableRefusalLines(tableRun), Is.Empty);
+        });
+    }
+
     // The refusal is only for a stored name the package still declares, folded. A column removed from the package is dropped
     // as before, whatever its letters.
     [Test]
