@@ -219,6 +219,61 @@ BEGIN TRY
     RAISERROR('Table %s declares OldName %s, which is %s, not a table, so it cannot be renamed. Remove the OldName, or rename or drop that object first.', 16, 1, @v_NotATableNew, @v_NotATable, @v_NotATableKind)
   END
 
+  -- The package's names reach the server through this database's code page: a letter the page cannot hold arrives as '?' or
+  -- a look-alike. So where the package names a stored column whose name the page cannot hold, as a declared column or the
+  -- OldName of one, the name arrives folded and cannot name it: deploying the table would add a column under the folded name
+  -- and move or drop what is defined on the stored one. Refused before any change. A stored column so named that the package
+  -- does not name even folded is not refused: it is dropped as removed from the package, or kept, as the settings say.
+  RAISERROR('Validate stored column names survive the code page', 10, 100) WITH NOWAIT
+  DECLARE @v_CpTable NVARCHAR(1010) = NULL, @v_CpColumns NVARCHAR(MAX) = NULL
+  SELECT TOP 1 @v_CpTable = t.[Schema] + '.' + QUOTENAME(c.TABLE_NAME),
+               @v_CpColumns = STUFF((SELECT ', ' + QUOTENAME(c2.COLUMN_NAME)
+                                       FROM INFORMATION_SCHEMA.COLUMNS c2
+                                       WHERE c2.TABLE_SCHEMA = c.TABLE_SCHEMA AND c2.TABLE_NAME = c.TABLE_NAME
+                                         AND CAST(CAST(c2.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) COLLATE Latin1_General_BIN2 <> c2.COLUMN_NAME COLLATE Latin1_General_BIN2
+                                         AND EXISTS (SELECT 1 FROM #Columns cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name]
+                                                         AND QUOTENAME(CAST(c2.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))) IN (cc.[ColumnName] COLLATE DATABASE_DEFAULT, cc.[OldName] COLLATE DATABASE_DEFAULT))
+                                       ORDER BY c2.ORDINAL_POSITION
+                                       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+    FROM #Tables t WITH (NOLOCK)
+    JOIN INFORMATION_SCHEMA.COLUMNS c ON t.[Schema] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_SCHEMA)
+                                     AND (t.[Name] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_NAME) OR t.[OldName] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_NAME))
+    WHERE CAST(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) COLLATE Latin1_General_BIN2 <> c.COLUMN_NAME COLLATE Latin1_General_BIN2
+      AND EXISTS (SELECT 1 FROM #Columns cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name]
+                                                     AND QUOTENAME(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))) IN (cc.[ColumnName] COLLATE DATABASE_DEFAULT, cc.[OldName] COLLATE DATABASE_DEFAULT))
+    ORDER BY t.[Schema], c.TABLE_NAME
+  -- A declared foreign key names the columns it references on another table, which the package may not declare: such a
+  -- column, named folded, is refused the same way.
+  IF @v_CpTable IS NULL
+    SELECT TOP 1 @v_CpTable = QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME), @v_CpColumns = QUOTENAME(c.COLUMN_NAME)
+      FROM #ForeignKeys fk WITH (NOLOCK)
+      JOIN INFORMATION_SCHEMA.COLUMNS c ON fk.[RelatedTableSchema] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_SCHEMA)
+                                       AND fk.[RelatedTable] COLLATE DATABASE_DEFAULT IN (QUOTENAME(c.TABLE_NAME), QUOTENAME(CAST(c.TABLE_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))))
+      WHERE CAST(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) COLLATE Latin1_General_BIN2 <> c.COLUMN_NAME COLLATE Latin1_General_BIN2
+        AND CHARINDEX(QUOTENAME(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))), fk.[RelatedColumns] COLLATE DATABASE_DEFAULT) > 0
+      ORDER BY c.TABLE_SCHEMA, c.TABLE_NAME, c.ORDINAL_POSITION
+  IF @v_CpTable IS NOT NULL
+    RAISERROR('Table %s holds columns whose stored names have a letter this database''s code page cannot hold: %s. The package declares them, but each name reaches the server as the code page gives it and cannot name the stored column, so the table is not deployed: it would gain a column under that name, and what is defined on the stored column would be moved or dropped. Rename those columns to names the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_CpTable, @v_CpColumns)
+
+  -- The same for a table: the package names one whose stored name the code page cannot hold, as a declared table, the OldName
+  -- of one, or the table a declared foreign key references, but the name arrives folded and matches the stored table only in
+  -- that form. Deploying would create an empty table under the folded name beside it, or drop the foreign key and fail to put
+  -- it back. Refused before any change. An owned table so named that the package does not name even folded is left out of the
+  -- tables dropped for leaving the product, in ModifiedTableQuench.
+  DECLARE @v_CpStoredTable NVARCHAR(1010) = NULL, @v_CpFoldedTable NVARCHAR(1010) = NULL
+  SELECT TOP 1 @v_CpStoredTable = QUOTENAME(s.[name]) + '.' + QUOTENAME(o.[name]), @v_CpFoldedTable = QUOTENAME(s.[name]) + '.' + QUOTENAME(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)))
+    FROM sys.tables o
+    JOIN sys.schemas s ON s.[schema_id] = o.[schema_id]
+    WHERE CAST(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) COLLATE Latin1_General_BIN2 <> o.[name] COLLATE Latin1_General_BIN2
+      AND (EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK)
+                    WHERE t.[Schema] COLLATE DATABASE_DEFAULT = QUOTENAME(s.[name])
+                      AND QUOTENAME(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))) IN (t.[Name] COLLATE DATABASE_DEFAULT, t.[OldName] COLLATE DATABASE_DEFAULT))
+           OR EXISTS (SELECT 1 FROM #ForeignKeys fk WITH (NOLOCK)
+                       WHERE fk.[RelatedTableSchema] COLLATE DATABASE_DEFAULT = QUOTENAME(s.[name]) AND fk.[RelatedTable] COLLATE DATABASE_DEFAULT = QUOTENAME(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)))))
+    ORDER BY s.[name], o.[name]
+  IF @v_CpStoredTable IS NOT NULL
+    RAISERROR('Table %s has a stored name with a letter this database''s code page cannot hold. The package names it, but the name reaches the server as %s and cannot name the table, so nothing is deployed: an empty table would be created under that name beside it, or a foreign key to it dropped. Rename the table to a name the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_CpStoredTable, @v_CpFoldedTable)
+
   RAISERROR('Handle Table Renames', 10, 100) WITH NOWAIT
   -- #781: the renames this step makes, recorded once it has made them (or, under WhatIf, would make them).
   IF OBJECT_ID('tempdb..#RenamedTables') IS NOT NULL DROP TABLE #RenamedTables

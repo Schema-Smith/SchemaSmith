@@ -364,6 +364,32 @@ BEGIN TRY
 
   IF EXISTS (SELECT 1 FROM #FullTextIndexes WITH (NOLOCK)) EXEC SchemaSmith.DegradeUnsupportedFullText
 
+  -- The package's names reach the server through this database's code page: a letter the page cannot hold arrives as '?' or
+  -- a look-alike. So where the package declares a stored column whose name the page cannot hold, the declaration arrives under
+  -- the folded name and cannot name it: deploying the table would add a column under that name and move or drop what is
+  -- defined on the stored one. Refused before any change. A stored column so named that the package does not declare even
+  -- folded is not refused: it is dropped as removed from the package, or kept, as the settings say.
+  RAISERROR('Validate stored column names survive the code page', 10, 100) WITH NOWAIT
+  DECLARE @v_CpTable NVARCHAR(1010) = NULL, @v_CpColumns NVARCHAR(MAX) = NULL
+  SELECT TOP 1 @v_CpTable = t.[Schema] + '.' + QUOTENAME(c.TABLE_NAME),
+               @v_CpColumns = STUFF((SELECT ', ' + QUOTENAME(c2.COLUMN_NAME)
+                                       FROM INFORMATION_SCHEMA.COLUMNS c2
+                                       WHERE c2.TABLE_SCHEMA = c.TABLE_SCHEMA AND c2.TABLE_NAME = c.TABLE_NAME
+                                         AND CAST(CAST(c2.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) COLLATE Latin1_General_BIN2 <> c2.COLUMN_NAME COLLATE Latin1_General_BIN2
+                                         AND EXISTS (SELECT 1 FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = t.[Schema] AND i.[TableName] = t.[Name]
+                                                         AND CHARINDEX(QUOTENAME(CAST(c2.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))), ISNULL(i.[IndexColumns], '') + ',' + ISNULL(i.[IncludeColumns], '')) > 0)
+                                       ORDER BY c2.ORDINAL_POSITION
+                                       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+    FROM #Tables t WITH (NOLOCK)
+    JOIN INFORMATION_SCHEMA.COLUMNS c ON t.[Schema] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_SCHEMA)
+                                     AND t.[Name] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_NAME)
+    WHERE CAST(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) COLLATE Latin1_General_BIN2 <> c.COLUMN_NAME COLLATE Latin1_General_BIN2
+      AND EXISTS (SELECT 1 FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = t.[Schema] AND i.[TableName] = t.[Name]
+                                                     AND CHARINDEX(QUOTENAME(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))), ISNULL(i.[IndexColumns], '') + ',' + ISNULL(i.[IncludeColumns], '')) > 0)
+    ORDER BY t.[Schema], c.TABLE_NAME
+  IF @v_CpTable IS NOT NULL
+    RAISERROR('Table %s holds columns whose stored names have a letter this database''s code page cannot hold: %s. The package declares them, but each name reaches the server as the code page gives it and cannot name the stored column, so the table is not deployed: it would gain a column under that name, and what is defined on the stored column would be moved or dropped. Rename those columns to names the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_CpTable, @v_CpColumns)
+
   -- Handle index compression changes
   -- OnlineApply: each table's mode (OFF for one the deploy does not find), how each index is built, a REQUIRE this server
   -- cannot meet at all, and a resumable build an earlier deploy left paused.

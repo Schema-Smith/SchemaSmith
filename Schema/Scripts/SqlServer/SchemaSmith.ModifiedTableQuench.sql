@@ -263,6 +263,22 @@ BEGIN TRY
                         WHERE t.[Schema] = tp.[Schema]
                           AND t.[Name] = QUOTENAME(tp.TableName))
       AND tp.TableName NOT LIKE 'MSSQL[_]DroppedLedger%'
+      -- The package's names reach this procedure through the database's code page, so a stored name with a letter that page
+      -- cannot hold matches no declaration: absent from the package proves nothing about such a table. It is kept, below.
+      AND CAST(CAST(tp.TableName COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) COLLATE Latin1_General_BIN2 = tp.TableName COLLATE Latin1_General_BIN2
+
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  WARNING: Kept table ' + REPLACE(REPLACE((tp.[Schema] + '.' + QUOTENAME(tp.TableName)) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') +
+                                  ': its stored name has a letter this database''''s code page cannot hold, so no declared table can name it. Rename it, or drop it by hand if it is meant to go.'', 10, 100) WITH NOWAIT;'
+                           FROM #TableProperties tp WITH (NOLOCK)
+                           WHERE @DropTablesRemovedFromProduct = 1
+                             AND tp.PropertyName = 'ProductName'
+                             AND tp.[value] = @ProductName
+                             AND NOT EXISTS (SELECT 1 FROM #TableProperties px WITH (NOLOCK)
+                                              WHERE px.[Schema] = tp.[Schema] AND px.TableName = tp.TableName AND px.PropertyName = 'PreventDrop' AND px.[value] = 'true')
+                             AND tp.TableName NOT LIKE 'MSSQL[_]DroppedLedger%'
+                             AND CAST(CAST(tp.TableName COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) COLLATE Latin1_General_BIN2 <> tp.TableName COLLATE Latin1_General_BIN2
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_SQL IS NOT NULL EXEC(@v_SQL)
 
   -- Filegroup placement (#filegroups): a NEW index/constraint declaring a filegroup name that does not
   -- exist on this target must fail loudly BEFORE any DDL runs, naming both the index and the filegroup --
