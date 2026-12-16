@@ -7,7 +7,7 @@ description: Check whether a database still matches its SchemaSmith package with
 
 Read `${CLAUDE_PLUGIN_ROOT}/reference/settings.md` and `${CLAUDE_PLUGIN_ROOT}/reference/exit-codes.md` first.
 
-1. Run `SchemaQuench --version`. `--Drift` needs SchemaQuench 2.9 or later; with an older version, say so and stop.
+1. Run `SchemaQuench --version`. `--Drift` needs SchemaQuench 2026.12.0 or later; with an older version, say so and stop.
 2. Make sure SchemaQuench has its settings for the package and the target (use the `connect` skill if not). On MySQL and MariaDB a drift check needs one of two things, because their DDL cannot be rolled back: `KindleTheForge: false` when the target was deployed by this SchemaQuench version, or `Target:DriftHelperDatabase` naming a database the drift account owns. If neither is set, say so and ask which the user wants.
 3. Show the command, then run it: `SchemaQuench --Drift --LogPath:./schemasmith-logs`. A drift check changes nothing of the user's.
 4. Read the exit code and the summary's `drift` section in `./schemasmith-logs/SchemaQuench - Summary.json`:

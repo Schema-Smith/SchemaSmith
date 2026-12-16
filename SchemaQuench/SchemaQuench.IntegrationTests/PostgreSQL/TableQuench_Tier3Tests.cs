@@ -131,11 +131,11 @@ public class TableQuench_Tier3Tests : BaseTableQuenchTests
                             CREATE TABLE ""StorageParams"".""T"" (""Tags"" JSONB NOT NULL, ""N"" INT NOT NULL);";
         cmd.ExecuteNonQuery();
 
-        string Reloptions(string idx) =>
+        static string Reloptions(string idx) =>
             $@"SELECT COALESCE(ARRAY_TO_STRING(ARRAY(SELECT opt FROM pg_class c, UNNEST(c.reloptions) AS opt
                         WHERE c.relname = '{idx}' AND opt NOT LIKE 'fillfactor=%' ORDER BY opt), ','), '')";
 
-        string Package(string ginParams, string brinParams) => $$"""
+        static string Package(string ginParams, string brinParams) => $$"""
             [{
                 "Schema": "StorageParams", "Name": "T",
                 "Columns": [ { "Name": "Tags", "DataType": "JSONB", "Nullable": false },

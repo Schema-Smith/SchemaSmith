@@ -23,7 +23,7 @@ namespace Schema.Domain.MySQL
         /// column LIST rather than an expression and compare values column-by-column, which is why they are
         /// distinct methods rather than a flag.
         /// </summary>
-        [SchemaProperty(Required = true, Pattern = "RANGE|LIST|HASH|KEY|LINEAR HASH|LINEAR KEY|RANGE COLUMNS|LIST COLUMNS|SYSTEM_TIME",
+        [SchemaProperty(Required = true, Pattern = "RANGE|LIST|HASH|KEY|LINEAR HASH|LINEAR KEY|RANGE COLUMNS|LIST COLUMNS|SYSTEM_TIME", PatternIgnoreCase = true,
             Description = "RANGE, LIST, HASH, KEY, LINEAR HASH, LINEAR KEY, RANGE COLUMNS, LIST COLUMNS or SYSTEM_TIME. The LINEAR forms take a PartitionCount, as HASH and KEY do. SYSTEM_TIME (MariaDB) partitions a system-versioned table's history and takes SystemTime instead of an Expression.")]
         [JsonProperty(Order = 1)]
         public string Method { get; set; }
@@ -112,7 +112,7 @@ namespace Schema.Domain.MySQL
     /// <summary>How each RANGE or LIST partition is split again: by HASH or KEY, into a count of subpartitions.</summary>
     public class MySqlSubpartitioning : DynamicBase
     {
-        [SchemaProperty(Required = true, Pattern = "HASH|KEY|LINEAR HASH|LINEAR KEY",
+        [SchemaProperty(Required = true, Pattern = "HASH|KEY|LINEAR HASH|LINEAR KEY", PatternIgnoreCase = true,
             Description = "HASH, KEY, LINEAR HASH or LINEAR KEY.")]
         [JsonProperty(Order = 1)]
         public string Method { get; set; }

@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
+using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
 
@@ -35,6 +36,7 @@ public sealed class TokenCheck : ISchemaCheck
     private const string UndefinedCode = "SS-TOK-001";
     private const string MalformedCode = "SS-TOK-002";
     private const string UnusedCode = "SS-TOK-003";
+    private const string BareSchemaNameCode = "SS-TOK-005";
     private const string Category = "Token";
 
     // Built-in / context tokens are always present after Template.Load regardless of what
@@ -72,7 +74,7 @@ public sealed class TokenCheck : ISchemaCheck
     // child column/check/fk/index scripts), "MaterializedView.", or "IndexedView." depending on
     // which object owns the block — a raw-text scan can't always tell which, so every prefix is
     // accepted for every Extensions-derived name (safety valve).
-    private static readonly string[] ExtensionsPrefixes = { "", "Table.", "MaterializedView.", "IndexedView." };
+    internal static readonly string[] ExtensionsPrefixes = { "", "Table.", "MaterializedView.", "IndexedView." };
 
     // A well-formed "{{...}}" whose contents aren't a valid token identifier isn't a token
     // reference at all — e.g. Postgres's 2-D text-array literal syntax
@@ -98,6 +100,7 @@ public sealed class TokenCheck : ISchemaCheck
             .ToList();
 
         var defined = new HashSet<string>(BuiltInTokens, StringComparer.OrdinalIgnoreCase);
+        var declared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // First occurrence wins — good enough for a "does this exist anywhere" unused check;
         // the location just needs to point somewhere useful, not enumerate every definition site.
         var scriptTokenSources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -117,6 +120,7 @@ public sealed class TokenCheck : ISchemaCheck
                 foreach (var prop in scriptTokens.Properties())
                 {
                     defined.Add(prop.Name);
+                    declared.Add(prop.Name);
                     if (!scriptTokenSources.ContainsKey(prop.Name))
                         scriptTokenSources[prop.Name] = jsonFile;
                 }
@@ -146,6 +150,13 @@ public sealed class TokenCheck : ISchemaCheck
                 // resolver's own rule and nothing narrower. Filtering it by TokenIdentifierPattern reported a
                 // token named "My Token" as never referenced (SS-TOK-003) while the deploy substituted it.
                 referenced.Add(token);
+                if (string.Equals(token, SchemaNameToken, StringComparison.OrdinalIgnoreCase) && !declared.Contains(token)
+                    && OutsideASchemaTemplate(scannedFile, ctx) is { } template && flaggedUndefined.Add((scannedFile, token)))
+                {
+                    findings.Add(new Finding(Severity.Error, UndefinedCode, Category, scannedFile,
+                        $"References '{{{{{token}}}}}', which has a value only in a schema template (one with a SchemaIdentificationScript); template '{template}' is not one, so the deploy would run the text as written."));
+                    continue;
+                }
                 if (defined.Contains(token)) continue;
                 // The identifier filter belongs HERE and only here: it keeps text that merely looks like a
                 // token -- a PostgreSQL array literal '{{ns,http://...}}' -- out of UNDEFINED detection.
@@ -163,7 +174,76 @@ public sealed class TokenCheck : ISchemaCheck
                 $"ScriptTokens entry '{name}' (defined in {sourceFile}) is never referenced anywhere in the package."));
         }
 
+        if (ctx.Product is { } product && product.Platform.GetBasePlatform() is Domain.Platform.SqlServer or Domain.Platform.PostgreSQL)
+        {
+            var postgres = product.Platform == Domain.Platform.PostgreSQL;
+            foreach (var sqlFile in sqlFiles.Where(f => TemplateHolding(f, ctx) is { IsSchemaTemplate: true }))
+                if (SafeReadText(file, sqlFile) is { } sql && FirstBareSchemaName(sql, product.Platform) is { } line)
+                    findings.Add(new Finding(Severity.Warning, BareSchemaNameCode, Category, sqlFile,
+                        $"Line {line}: '{{{{SchemaName}}}}' is not quoted where it names an object, so a tenant whose name needs quoting -- " +
+                        (postgres ? "one with a capital letter, such as \"TenantB\" --" : "one with a space or a hyphen --") +
+                        $" is not found. Write it {(postgres ? "\"{{SchemaName}}\"" : "[{{SchemaName}}]")}, or quote the whole name it is part of."));
+        }
+
         return findings;
+    }
+
+    // Comments, string literals and quoted identifiers are blanked; a token left over names an object unquoted. Brackets
+    // quote only on SQL Server (PostgreSQL arrays use them).
+    private static readonly Regex SqlServerNonCode = new(
+        @"--[^\r\n]*|/\*[\s\S]*?\*/|N?'(?:[^']|'')*'|""(?:[^""]|"""")*""|\[(?:[^\]]|\]\])*\]", RegexOptions.Compiled);
+    private static readonly Regex SchemaNameReference = new(@"\{\{SchemaName\}\}", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // PostgreSQL, read left to right so a $ inside a string or a comment opens nothing: a comment, an E'' string (backslash
+    // escapes), a string, a quoted name, or a dollar-quoted string. A dollar-quoted string is a body when AS or DO opens it,
+    // comments between them allowed (CREATE FUNCTION ... AS $$ ... $$, DO $$ ... $$), and is read as code; any other
+    // ($m$...$m$ in a RAISE, a format string) is a string, inside a body as much as outside.
+    private static readonly Regex PostgreSqlNonCode = new(
+        @"(?<skip>--[^\r\n]*|/\*[\s\S]*?\*/|\b[Ee]'(?:[^'\\]|\\.|'')*'|(?:\b[Nn])?'(?:[^']|'')*'|""(?:[^""]|"""")*"")" +
+        @"|(?<dollar>\$(?<tag>(?:[A-Za-z_]\w*)?)\$(?<body>[\s\S]*?)\$\k<tag>\$)", RegexOptions.Compiled);
+    private static readonly Regex OpensABody = new(@"\b(?:AS|DO)(?:\s+|--[^\n]*\n|/\*[\s\S]*?\*/)*$", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static string Blank(string text) => new(text.Select(c => c is '\r' or '\n' ? c : ' ').ToArray());
+
+    private static string PostgreSqlCode(string sql) =>
+        PostgreSqlNonCode.Replace(sql, m =>
+        {
+            if (m.Groups["skip"].Success || !OpensABody.IsMatch(sql[..m.Index])) return Blank(m.Value);
+            var body = m.Groups["body"];
+            return m.Value[..(body.Index - m.Index)] + PostgreSqlCode(body.Value) + m.Value[(body.Index - m.Index + body.Length)..];
+        });
+
+    /// <summary>
+    /// The 1-based line of the first <c>{{SchemaName}}</c> in <paramref name="sql"/> that names an object unquoted -- outside
+    /// comments, strings and quoted names -- or null when there is none. Text only: no package, connection or settings.
+    /// </summary>
+    public static int? FirstBareSchemaName(string sql, Domain.Platform platform)
+    {
+        if (string.IsNullOrEmpty(sql)) return null;
+        var code = platform.GetBasePlatform() == Domain.Platform.PostgreSQL ? PostgreSqlCode(sql) : SqlServerNonCode.Replace(sql, m => Blank(m.Value));
+        var match = SchemaNameReference.Match(code);
+        return match.Success ? code[..match.Index].Count(c => c == '\n') + 1 : null;
+    }
+
+    private const string SchemaNameToken = "SchemaName";
+
+    // The name of the regular template whose folder holds the file, or null (a schema template's file, or one outside any
+    // template folder, which keeps the safety valve).
+    private static string OutsideASchemaTemplate(string file, ValidationContext ctx) =>
+        TemplateHolding(file, ctx) is { IsSchemaTemplate: false } regular ? regular.Name : null;
+
+    // The template whose folder holds the file, the innermost when folders nest; null for a file outside every template.
+    private static Domain.Template TemplateHolding(string file, ValidationContext ctx)
+    {
+        static string Normal(string p) => (p ?? "").Replace('\\', '/').TrimEnd('/');
+        var path = Normal(file);
+        return ctx.Templates?
+            .Where(t => !string.IsNullOrEmpty(t.FilePath))
+            .Select(t => (Template: t, Dir: Normal(Path.GetDirectoryName(LongPathSupport.StripLongPathPrefix(t.FilePath)))))
+            .Where(x => x.Dir.Length > 0 && path.StartsWith(x.Dir + "/", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(x => x.Dir.Length)
+            .Select(x => x.Template)
+            .FirstOrDefault();
     }
 
     private static string SafeReadText(IFile file, string path)
@@ -220,7 +300,7 @@ public sealed class TokenCheck : ISchemaCheck
     // (table-level, column-level, index-level, etc.) and collects the leaf names it would produce
     // as tokens — mirrors Table.GetCustomTokens/ProcessJObject's own recursive dotted-name
     // construction, but only needs the resulting KEY names, not resolved values.
-    private static IEnumerable<string> FindExtensionsTokenNames(JToken node)
+    internal static IEnumerable<string> FindExtensionsTokenNames(JToken node)
     {
         switch (node)
         {

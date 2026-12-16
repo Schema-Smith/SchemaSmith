@@ -17,6 +17,8 @@ CREATE PROCEDURE SchemaSmith_ReapplyPermissions(
     IN p_WhatIf TINYINT
 )
 MODIFIES SQL DATA
+-- It runs the grant statements it is given, so with the caller's rights: putting back a grant needs the right to give it.
+SQL SECURITY INVOKER
 reapply: BEGIN
     DECLARE v_Rest TEXT;
     DECLARE v_Break INT;
@@ -25,17 +27,25 @@ reapply: BEGIN
         LEAVE reapply;
     END IF;
 
+    -- A data fix's account may not write the progress table or the change audit (1142). Neither is a reason to leave the
+    -- grants off: the line and the record are skipped, and the grants themselves still fail loudly.
     IF p_WhatIf = 1 THEN
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        VALUES (CONNECTION_ID(), CONCAT('  Would re-apply the grants on ', p_ObjectName));
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), p_Script);
-        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-        VALUES (CONNECTION_ID(), p_ObjectType, p_ObjectName, 'wouldReapply');
+        BEGIN
+            DECLARE CONTINUE HANDLER FOR 1142 BEGIN END;
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            VALUES (CONNECTION_ID(), CONCAT('  Would re-apply the grants on ', p_ObjectName));
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), p_Script);
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+            VALUES (CONNECTION_ID(), p_ObjectType, p_ObjectName, 'wouldReapply');
+        END;
         LEAVE reapply;
     END IF;
 
-    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-    VALUES (CONNECTION_ID(), CONCAT('  Re-applying the grants on ', p_ObjectName));
+    BEGIN
+        DECLARE CONTINUE HANDLER FOR 1142 BEGIN END;
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        VALUES (CONNECTION_ID(), CONCAT('  Re-applying the grants on ', p_ObjectName));
+    END;
     SET v_Rest = p_Script;
     WHILE v_Rest IS NOT NULL AND v_Rest <> '' DO
         SET v_Break = LOCATE('\n', v_Rest);
@@ -52,8 +62,11 @@ reapply: BEGIN
             DEALLOCATE PREPARE ss_reapply;
         END IF;
     END WHILE;
-    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-    VALUES (CONNECTION_ID(), p_ObjectType, p_ObjectName, 'reapplied');
+    BEGIN
+        DECLARE CONTINUE HANDLER FOR 1142 BEGIN END;
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+        VALUES (CONNECTION_ID(), p_ObjectType, p_ObjectName, 'reapplied');
+    END;
 END//
 
 DELIMITER ;

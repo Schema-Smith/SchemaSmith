@@ -27,7 +27,8 @@ public abstract class DatabaseSettingsSharedTests : ObjectScriptDeployFixture
     protected void SetCurrent(string value) => Exec(SetSql(value));
     protected abstract void Restore();
     protected abstract string EquivalentSpellingOfA { get; }
-    protected abstract (string Name, string Value, string Action) Refused { get; }
+    // A value the server's version does not take is not sent (the catalog says so first); one it may take, the server judges.
+    protected abstract (string Name, string Value, string Action, string Says) Refused { get; }
 
     private const string Folders = """
         { "FolderPath": "Setup", "QuenchSlot": "Setup" },
@@ -155,7 +156,7 @@ public abstract class DatabaseSettingsSharedTests : ObjectScriptDeployFixture
     [Test]
     public void AFixTheEngineRefuses_IsReported_AndTheDeployGoesOnUnderWarn()
     {
-        var (name, value, action) = Refused;
+        var (name, value, action, says) = Refused;
         Package(One(value, fix: true, "Warn", name), withObject: true);
 
         var run = Deploy();
@@ -163,6 +164,7 @@ public abstract class DatabaseSettingsSharedTests : ObjectScriptDeployFixture
         Assert.Multiple(() =>
         {
             Assert.That(SettingRows(run), Is.EqualTo(new[] { $"{Kind} {name} {action}" }), Lines(run));
+            Assert.That(run.Log, Has.Some.Contains(says), Lines(run));
             Assert.That(Count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'settings_probe'"), Is.EqualTo(1), "the deploy went on");
         });
     }

@@ -18,6 +18,10 @@ namespace SchemaQuench.UnitTests;
 [TestFixture]
 public class DatabaseQuenchTests
 {
+    // The helper check reads the target; these tests mock the target and are about other steps.
+    [SetUp]
+    public void NoHelperCheck() => FactoryContainer.Register<IHelperVerifier>(NSubstitute.Substitute.For<IHelperVerifier>());
+
     [TearDown]
     public void TearDown()
     {
@@ -276,7 +280,32 @@ public class DatabaseQuenchTests
         Assert.That(quench.GetRelativeScriptPath("Templates/Main/Before Scripts/00-Init.sql"), Is.EqualTo("Before Scripts/00-Init.sql"));
     }
 
-    // A database a zipped package was deployed to on Windows before 2.9 holds the long key; it still counts as run there.
+    // The summary, drift report and preview list are meant to be shared and compared: a script is named by where it sits in
+    // the package, never by where this machine keeps the package.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void GetPackageScriptPath_IsThePathInsideThePackage(bool absolute)
+    {
+        var root = absolute ? System.IO.Path.Join(System.IO.Path.GetTempPath(), "someone", "Package") : System.IO.Path.Join(".", "Package");
+        var product = new Product { Name = "Test", Platform = Platform.SqlServer, FilePath = System.IO.Path.Join(root, "Product.json") };
+        var template = new Template { Name = "Main", FilePath = System.IO.Path.Join(root, "Templates", "Main", "Template.json") };
+        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false }, null);
+
+        var script = System.IO.Path.Join(root, "Templates", "Main", "Procedures", "recyclebin.CleanupJob.sql");
+        Assert.That(quench.GetPackageScriptPath(script), Is.EqualTo("Templates/Main/Procedures/recyclebin.CleanupJob.sql"));
+    }
+
+    [Test]
+    public void GetPackageScriptPath_ForAZippedPackage_IsTheEntryPath()
+    {
+        var product = new Product { Name = "Test", Platform = Platform.SqlServer, FilePath = "Product.json" };
+        var quench = new DatabaseQuench(product, new Template { Name = "Main", FilePath = "Templates/Main/Template.json" },
+            new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false }, null);
+
+        Assert.That(quench.GetPackageScriptPath("Templates/Main/Views/dbo.V.sql"), Is.EqualTo("Templates/Main/Views/dbo.V.sql"));
+    }
+
+    // A database a zipped package was deployed to on Windows before 2026.12.0 holds the long key; it still counts as run there.
     [Test]
     public void GetPreZipFixScriptPath_IsTheKeyAWindowsZipRecorded_OrNullWhereTheyAgree()
     {
@@ -379,9 +408,9 @@ public class DatabaseQuenchTests
 
         var sql = quench.GetSelectCompletedScriptsSql("MyProduct", "Before", "T", "");
         Assert.That(sql, Does.Contain("WITH (NOLOCK)"));
-        Assert.That(sql, Does.Contain("[template_name] = N'T'"));
-        Assert.That(sql, Does.Not.Contain("IN ('',"), "the completed-scripts read is scoped strictly to the active template");
-        Assert.That(sql, Does.Contain("[schema_name] = N''"));
+        // The active template and schema, plus the blank names of rows written before those columns existed.
+        Assert.That(sql, Does.Contain("[template_name] IN (N'', N'T')"));
+        Assert.That(sql, Does.Contain("[schema_name] IN (N'', N'')"));
     }
 
     [Test]
@@ -393,9 +422,8 @@ public class DatabaseQuenchTests
         var sql = quench.GetSelectCompletedScriptsSql("MyProduct", "Before", "T", "tenant_acme");
         Assert.That(sql, Does.Not.Contain("NOLOCK"));
         Assert.That(sql, Does.Contain("\"SchemaSmith\".\"CompletedMigrationScripts\""));
-        Assert.That(sql, Does.Contain("template_name = 'T'"));
-        Assert.That(sql, Does.Not.Contain("IN ('',"), "the completed-scripts read is scoped strictly to the active template");
-        Assert.That(sql, Does.Contain("schema_name = 'tenant_acme'"));
+        Assert.That(sql, Does.Contain("template_name IN ('', 'T')"));
+        Assert.That(sql, Does.Contain("schema_name IN ('', 'tenant_acme')"));
     }
 
     [Test]
@@ -1042,6 +1070,9 @@ public class DatabaseQuenchTests
             if (sent[^1].StartsWith("CREATE TRIGGER")) throw new Exception("Referenced trigger 'z' for the given action time and event type does not exist");
         });
 
+        // The deploy lock is the old session's; the new one takes it again.
+        mockCmd.ExecuteScalar().Returns(_ => sent[^1].Contains("GET_LOCK") ? 1L : null);
+
         Assert.That(mockCmd.Connection, Is.Not.Null);
         Assert.That(mockCmd.Connection.State, Is.EqualTo(ConnectionState.Broken), "precondition");
 
@@ -1051,7 +1082,35 @@ public class DatabaseQuenchTests
         Assert.That(script.Error?.Message, Does.Contain("Referenced trigger"), script.Error?.ToString());
         mockCmd.Connection.Received(1).Close();
         mockCmd.Connection.Received(1).Open();
-        Assert.That(sent.Last(), Does.StartWith("USE "), "the reopened session must be put back on the target database");
+        var afterReopen = sent.SkipWhile(s => !s.StartsWith("CREATE TRIGGER")).Skip(1).ToList();
+        Assert.That(afterReopen.FirstOrDefault() ?? "(nothing sent)", Does.StartWith("USE "), "the reopened session must be put back on the target database");
+        Assert.That(afterReopen.Skip(1).FirstOrDefault() ?? "(nothing sent)", Does.Contain("GET_LOCK"),
+            "the reopened session must hold the deploy lock again before anything else runs on it; sent after the reopen: " + string.Join(" | ", afterReopen));
+    }
+
+    // The deploy lock went with the old session; another deploy that took it in the gap owns the target now.
+    [Test]
+    public void QuenchOneScript_AReopenedSessionWhoseDeployLockAnotherDeployTook_StopsTheTarget()
+    {
+        var product = new Product { Name = "Test", Platform = Platform.MariaDb };
+        var template = new Template { Name = "T" };
+        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, null);
+        var script = new SqlScript { Name = "a_follows_z.sql" };
+        script.Batches.Add("CREATE TRIGGER a BEFORE INSERT ON t FOR EACH ROW FOLLOWS z SET NEW.x = 1");
+        var mockCmd = CreateMockCommand();
+        mockCmd.Connection.State.Returns(ConnectionState.Broken);
+        var sent = new List<string>();
+        mockCmd.When(c => c.CommandText = Arg.Any<string>()).Do(ci => sent.Add(ci.ArgAt<string>(0)));
+        mockCmd.When(c => c.ExecuteNonQuery()).Do(_ =>
+        {
+            if (sent[^1].StartsWith("CREATE TRIGGER")) throw new Exception("Referenced trigger 'z' for the given action time and event type does not exist");
+        });
+        mockCmd.ExecuteScalar().Returns(_ => sent[^1].Contains("GET_LOCK") ? 0L : null);
+
+        var refused = Assert.Throws<DeployLockedException>(() => quench.QuenchOneScript(mockCmd, script, false, false));
+        // The script's own error comes first; then that the deploy could not take its lock back, never "changed nothing".
+        Assert.That(refused!.Message, Does.StartWith("Unable to quench '").And.Contain("Referenced trigger 'z'")
+            .And.Contain("This deploy could not take its deploy lock on db back, so it stopped.").And.Not.Contain("changed nothing"));
     }
 
     [Test]
@@ -1163,10 +1222,10 @@ public class DatabaseQuenchTests
 
     #endregion
 
-    #region QuenchDatabaseObjects Tests
+    #region Object loop Tests
 
     [Test]
-    public void QuenchDatabaseObjects_AllSucceed_AllMarkedQuenched()
+    public void ObjectLoop_AllSucceed_AllMarkedQuenched()
     {
         var product = new Product { Name = "Test", Platform = Platform.SqlServer };
         var template = new Template { Name = "T" };
@@ -1182,13 +1241,13 @@ public class DatabaseQuenchTests
 
         var mockCmd = CreateMockCommand();
 
-        quench.QuenchDatabaseObjects(mockCmd, scripts, false);
+        quench.QuenchDatabaseObjectsWithCheckpoint(mockCmd, scripts, false, DatabaseScriptSlot.Object);
 
         Assert.That(scripts.All(s => s.HasBeenQuenched), Is.True);
     }
 
     [Test]
-    public void QuenchDatabaseObjects_DependencyLoop_RetriesUntilResolved()
+    public void ObjectLoop_DependencyLoop_RetriesUntilResolved()
     {
         var product = new Product { Name = "Test", Platform = Platform.SqlServer };
         var template = new Template { Name = "T" };
@@ -1210,7 +1269,7 @@ public class DatabaseQuenchTests
         });
 
         var scripts = new List<SqlScript> { script1, script2 };
-        quench.QuenchDatabaseObjects(mockCmd, scripts, false);
+        quench.QuenchDatabaseObjectsWithCheckpoint(mockCmd, scripts, false, DatabaseScriptSlot.Object);
 
         Assert.That(scripts.All(s => s.HasBeenQuenched), Is.True);
     }
@@ -1951,8 +2010,8 @@ public class DatabaseQuenchTests
         var sql = quench.GetSelectCompletedScriptsSql(
             quench.ProductName, "Before", "TenantBody", quench.SchemaName);
 
-        Assert.That(sql, Does.Contain("[schema_name] = N'tenant_acme'"));
-        Assert.That(sql, Does.Contain("[template_name] = N'TenantBody'"));
+        Assert.That(sql, Does.Contain("[schema_name] IN (N'', N'tenant_acme')"));
+        Assert.That(sql, Does.Contain("[template_name] IN (N'', N'TenantBody')"));
     }
 
     [Test]
@@ -1965,7 +2024,7 @@ public class DatabaseQuenchTests
         var sql = quench.GetSelectCompletedScriptsSql(
             quench.ProductName, "Before", "Core", quench.SchemaName);
 
-        Assert.That(sql, Does.Contain("[schema_name] = N''"));
+        Assert.That(sql, Does.Contain("[schema_name] IN (N'', N'')"));
     }
 
     [Test]
@@ -2313,11 +2372,11 @@ public class DatabaseQuenchTests
 
             var scripts = new List<SqlScript> { script };
 
-            // Act — drive through QuenchDatabaseObjects(showErrors: true). The mock command
+            // Act — drive through the deploy's object loop with showErrors. The mock command
             // throws so the script stays unquenched, then LogScriptErrors fires and throws.
             var mockCmd = CreateMockCommand();
             mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => throw new Exception("SQL error"));
-            var ex = Assert.Throws<ScriptQuenchException>(() => quench.QuenchDatabaseObjects(mockCmd, scripts, showErrors: true));
+            var ex = Assert.Throws<ScriptQuenchException>(() => quench.QuenchDatabaseObjectsWithCheckpoint(mockCmd, scripts, true, DatabaseScriptSlot.Object));
             Assert.That(ex!.Message, Does.Contain("Unable to quench all scripts"));
 
             // Assert: artifact file received the raw SQL batch body.
@@ -2383,7 +2442,7 @@ public class DatabaseQuenchTests
             var mockCmd = CreateMockCommand();
             mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => throw new Exception("SQL error"));
             Assert.Throws<ScriptQuenchException>(() =>
-                quench.QuenchDatabaseObjects(mockCmd, new List<SqlScript> { script }, showErrors: true));
+                quench.QuenchDatabaseObjectsWithCheckpoint(mockCmd, new List<SqlScript> { script }, true, DatabaseScriptSlot.Object));
 
             // #576: scrubbing left runnable SQL that wrote the placeholder; the deprecated setting does nothing now.
             Assert.That(capturedContent, Is.Not.Null, "Expected WriteAllText to be called");
@@ -2587,6 +2646,71 @@ public class DatabaseQuenchTests
 
     #endregion
 
+    #region Deploy lock release
+
+    // A step failed, and the release that followed failed too (an aborted PostgreSQL transaction refuses every statement);
+    // the release's error escaped the finally and the run reported it in place of the step's.
+    [Test]
+    public void AFailedLockRelease_DoesNotReplaceTheErrorThatEndedTheUnit()
+    {
+        Schema.Utility.LogFactory.Clear();
+        try
+        {
+            var warnings = new List<string>();
+            var progressLog = Substitute.For<log4net.ILog>();
+            progressLog.When(l => l.Warn(Arg.Any<object>())).Do(ci => warnings.Add(ci.Arg<object>().ToString()));
+            Schema.Utility.LogFactory.Register("ProgressLog", progressLog);
+            Schema.Utility.LogFactory.Register("ErrorLog", Substitute.For<log4net.ILog>());
+            FactoryContainer.Register<IFile>(Substitute.For<IFile>());
+            FactoryContainer.Register<Schema.Isolators.IDirectory>(Substitute.For<Schema.Isolators.IDirectory>());
+            var config = Substitute.For<IConfigurationRoot>();
+            config["Target:User"].Returns("u");
+            config["Target:Password"].Returns("p");
+            FactoryContainer.Register<IConfigurationRoot>(config);
+
+            var connection = Substitute.For<System.Data.IDbConnection>();
+            connection.State.Returns(System.Data.ConnectionState.Open);
+            var command = CreateMockCommand();
+            command.Connection.Returns(connection);
+            command.ExecuteScalar().Returns(_ => (command.CommandText ?? "").Contains("pg_try_advisory_lock") ? "true" : "160000");
+            command.When(c => c.ExecuteNonQuery()).Do(_ =>
+            {
+                var text = command.CommandText ?? "";
+                if (text.StartsWith("SET schemasmith")) return;
+                if (text.Contains("pg_advisory_unlock")) throw new InvalidOperationException("current transaction is aborted");
+                throw new InvalidOperationException("the step's own failure");
+            });
+            connection.CreateCommand().Returns(command);
+            connection.Database.Returns("pgdb");
+            var factory = Substitute.For<Schema.DataAccess.IDbConnectionFactory>();
+            factory.GetDbConnection(Arg.Any<string>()).Returns(connection);
+            FactoryContainer.Register<Schema.DataAccess.IDbConnectionFactory>(factory);
+
+            var template = new Template { Name = "T" };
+            template.Tables.Add(new Schema.Domain.Table { Name = "Orders" });
+            var checkpointing = Substitute.For<Schema.Checkpointing.ICheckpointing>();
+            checkpointing.GetDatabaseCheckpointSummary(Arg.Any<Schema.Checkpointing.TrackingScope>()).Returns(Schema.Checkpointing.DatabaseCheckpointSummary.Empty);
+            checkpointing.When(c => c.Track(Arg.Any<Schema.Checkpointing.TrackingScope>(), Arg.Any<string>(), Arg.Any<Action>())).Do(ci => ci.ArgAt<Action>(2)());
+
+            var quench = new DatabaseQuench(new Product { Name = "P", Platform = Platform.PostgreSQL }, template,
+                new DatabaseQuenchOptions { Server = "pghost", DatabaseName = "pgdb", SuppressKindling = true, DeliverData = false }, checkpointing);
+            quench.Execute();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(quench.LastFailure, Is.Not.Null, "the unit failed");
+                Assert.That(quench.LastFailure?.Error, Does.Contain("the step's own failure").And.Not.Contain("transaction is aborted"));
+                Assert.That(warnings, Has.Some.Contains("deploy lock could not be released"));
+            });
+        }
+        finally
+        {
+            Schema.Utility.LogFactory.Clear();
+        }
+    }
+
+    #endregion
+
     #region Outer-Catch Debug-Path Surfacing (PG/MySQL)
 
     [Test]
@@ -2627,13 +2751,24 @@ public class DatabaseQuenchTests
             // The mock command throws on ExecuteNonQuery, forcing the generated-SQL step to fail.
             var mockConn = Substitute.For<System.Data.IDbConnection>();
             var mockCmd = CreateMockCommand();
-            mockCmd.ExecuteScalar().Returns("160000"); // PG version detection (D3: TargetVersionDetector)
+            // PG version detection (TargetVersionDetector), and the deploy lock, free.
+            mockCmd.ExecuteScalar().Returns(_ => (mockCmd.CommandText ?? "") switch
+            {
+                var t when t.Contains("pg_try_advisory_lock") => "true",
+                // The deploy lock is still this session's; its session id.
+                var t when t.Contains("pg_locks") && t.Contains("pg_backend_pid()") => 1L,
+                var t when t.Contains("SELECT pg_backend_pid()") => 4242L,
+                _ => "160000"
+            });
             // The per-connection session GUCs (SET schemasmith.unsupported_policy / version_override) run
             // on this same mock during connection setup; on a real server they succeed. Only the
             // generated-SQL step should fail here, so let the SET statements through.
             mockCmd.When(c => c.ExecuteNonQuery()).Do(_ =>
             {
-                if (mockCmd.CommandText?.StartsWith("SET schemasmith") == true) return;
+                // The working-table check succeeds for an account that may create temporary tables, as this one may.
+                if (mockCmd.CommandText?.StartsWith("SET schemasmith") == true || mockCmd.CommandText?.Contains("pg_advisory_unlock") == true
+                    || mockCmd.CommandText?.Contains("pg_advisory_lock_shared") == true
+                    || mockCmd.CommandText?.Contains("schemasmith_working_table_check") == true) return;
                 throw new Exception("simulated generated-SQL failure");
             });
             mockConn.CreateCommand().Returns(mockCmd);
@@ -2710,6 +2845,23 @@ public class DatabaseQuenchTests
         quench.QuenchModifiedTables(mockCmd);
 
         Assert.That(mockCmd.CommandText, Does.Contain("p_DropColumnsRemovedFromProduct := true"));
+    }
+
+    // The deploy session reads a backslash in a literal as an escape, so a name ending in a backslash before a quote
+    // must reach the procedure as written, not end the literal early.
+    [Test]
+    public void QuenchModifiedTables_MySQL_PassesNamesWithABackslashAndAQuote_AsWritten()
+    {
+        RegisterMockFileWrapper();
+        var product = new Product { Name = @"P\'x", Platform = Platform.MySQL };
+        var template = new Template { Name = "T" };
+        template.Tables.Add(new Schema.Domain.Table { Name = "[T1]" });
+        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = @"a\'b", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, null);
+
+        var mockCmd = CreateMockCommand();
+        quench.QuenchModifiedTables(mockCmd);
+
+        Assert.That(mockCmd.CommandText, Does.StartWith(@"CALL SchemaSmith_ModifiedTableQuench('P\\''x', 'a\\''b', "));
     }
 
     [Test]
@@ -3019,6 +3171,130 @@ public class DatabaseQuenchTests
         return commandText.Substring(open + 1, close - open - 1).Split(',').Select(a => a.Trim()).ToArray();
     }
 
+    private sealed class PassingDbException(string message) : System.Data.Common.DbException(message);
+
+    // A grants read that fails refuses its dropping script for that pass only. When a later pass runs (another script went
+    // through, or the next preview step comes) and the read now works, the script goes on: the earlier refusal is not left
+    // standing to fail the run. Covered on both paths the product runs: the deploy's object loop and the preview.
+    private static (DatabaseQuench Quench, SqlScript Dropping, SqlScript Other, IDbCommand Cmd, Func<int> Reads) AGrantsReadThatFails(int failures = 1)
+    {
+        RegisterMockConfig();
+        var product = new Product { Name = "P", Platform = Platform.PostgreSQL };
+        var quench = new DatabaseQuench(product, new Template { Name = "T" }, new DatabaseQuenchOptions { Server = "s", DatabaseName = "d", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, null);
+        var dropping = new SqlScript { Name = "p.sql", FilePath = "Procedures/p.sql" };
+        dropping.Batches.Add("DROP PROCEDURE IF EXISTS public.p();\nCREATE PROCEDURE public.p() LANGUAGE sql AS $$ SELECT 1 $$;");
+        var other = new SqlScript { Name = "v.sql", FilePath = "Views/v.sql" };
+        other.Batches.Add("CREATE OR REPLACE VIEW public.v AS SELECT 1 AS x;");
+        var cmd = CreateMockCommand();
+        var reads = 0;
+        // Only the grants read fails, and only the first `failures` times; anything else the loop reads returns nothing.
+        cmd.ExecuteScalar().Returns(_ => cmd.CommandText != null && cmd.CommandText.Contains("CapturePermissions") && ++reads <= failures
+            ? throw new PassingDbException("permission denied for schema SchemaSmith") : null);
+        return (quench, dropping, other, cmd, () => reads);
+    }
+
+    [Test]
+    public void ACaptureRefusal_DoesNotOutliveARead_ThatWorksOnALaterPass_OfTheDeploy()
+    {
+        var (quench, dropping, other, cmd, reads) = AGrantsReadThatFails();
+
+        Assert.DoesNotThrow(() => quench.QuenchDatabaseObjectsWithCheckpoint(cmd, [dropping, other], true, DatabaseScriptSlot.Object));
+        Assert.Multiple(() =>
+        {
+            Assert.That(reads(), Is.GreaterThanOrEqualTo(2), "the read was tried again on the second pass");
+            Assert.That(dropping.HasBeenQuenched, Is.True, "the script ran once its read worked");
+            Assert.That(dropping.Error, Is.Null, "and no refusal from the first pass is left on it");
+        });
+    }
+
+    [Test]
+    public void ACaptureRefusal_DoesNotOutliveARead_ThatWorksAtALaterPreviewStep()
+    {
+        var (quench, dropping, _, cmd, reads) = AGrantsReadThatFails();
+
+        quench.WhatIfLogScripts([dropping], DatabaseScriptSlot.Object, cmd);
+        Assert.That(dropping.Error, Is.Not.Null, "setup: the first preview step refused the script");
+
+        Assert.DoesNotThrow(() => quench.WhatIfLogScripts([dropping], DatabaseScriptSlot.AfterTablesObject, cmd, finalPass: true),
+            "the final pass reads again, succeeds, and does not fail the target over the first step's refusal");
+        Assert.Multiple(() =>
+        {
+            Assert.That(reads(), Is.EqualTo(2));
+            Assert.That(dropping.Error, Is.Null);
+        });
+    }
+
+    // A refused script is reported with the final object pass's failures; a target that fails at an earlier step (a Before
+    // slot it cannot read the run-once record for) never gets there, so a refusal still standing when it fails is said then.
+    private static (DatabaseQuench Quench, SqlScript Dropping, SqlScript Other, IDbCommand Cmd, List<string> Errors, Func<int> Reads) ARefusalWithItsLog(int failures)
+    {
+        Schema.Utility.LogFactory.Clear();
+        var errors = new List<string>();
+        var progressLog = Substitute.For<log4net.ILog>();
+        progressLog.When(l => l.Error(Arg.Any<object>())).Do(ci => errors.Add(ci.Arg<object>().ToString()));
+        Schema.Utility.LogFactory.Register("ProgressLog", progressLog);
+        Schema.Utility.LogFactory.Register("ErrorLog", Substitute.For<log4net.ILog>());
+        var (quench, dropping, other, cmd, reads) = AGrantsReadThatFails(failures);
+        return (quench, dropping, other, cmd, errors, reads);
+    }
+
+    private static int Refusals(List<string> errors) =>
+        errors.Count(e => e.Contains("Unable to quench '") && e.Contains("p.sql':") && e.Contains("Could not read the grants on") && e.Contains("so the script was not run"));
+
+    [Test]
+    public void ARefusalStillStanding_WhenTheTargetFailsEarly_IsReportedOnce()
+    {
+        try
+        {
+            var (quench, dropping, other, cmd, errors, reads) = ARefusalWithItsLog(int.MaxValue);
+            quench.QuenchDatabaseObjectsWithCheckpoint(cmd, [dropping, other], false, DatabaseScriptSlot.Object);
+            quench.WhatIfLogScripts([dropping], DatabaseScriptSlot.Object, cmd);
+            Assert.That(Refusals(errors), Is.Zero, "setup: nothing is reported while the run goes on");
+
+            quench.ReportOutstandingRefusals();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(reads(), Is.GreaterThanOrEqualTo(3), "setup: refused on every pass and step");
+                Assert.That(Refusals(errors), Is.EqualTo(1), string.Join("\n", errors));
+            });
+        }
+        finally { Schema.Utility.LogFactory.Clear(); }
+    }
+
+    // A read that failed for a passing reason and worked on a later pass leaves no failure behind.
+    [Test]
+    public void ARefusalThatALaterReadCleared_IsNotReported()
+    {
+        try
+        {
+            var (quench, dropping, other, cmd, errors, _) = ARefusalWithItsLog(1);
+            quench.QuenchDatabaseObjectsWithCheckpoint(cmd, [dropping, other], false, DatabaseScriptSlot.Object);
+            Assert.That(dropping.HasBeenQuenched, Is.True, "setup: the second pass ran it");
+
+            quench.ReportOutstandingRefusals();
+
+            Assert.That(Refusals(errors), Is.Zero, string.Join("\n", errors));
+        }
+        finally { Schema.Utility.LogFactory.Clear(); }
+    }
+
+    // A target that reached the final object pass has reported the refusal there; it is not said twice.
+    [Test]
+    public void ARefusalTheFinalPassReported_IsNotReportedAgain()
+    {
+        try
+        {
+            var (quench, dropping, other, cmd, errors, _) = ARefusalWithItsLog(int.MaxValue);
+            Assert.Throws<ScriptQuenchException>(() => quench.QuenchDatabaseObjectsWithCheckpoint(cmd, [dropping, other], true, DatabaseScriptSlot.Object));
+            Assert.That(Refusals(errors), Is.EqualTo(1), "setup: the final pass reported it");
+
+            quench.ReportOutstandingRefusals();
+
+            Assert.That(Refusals(errors), Is.EqualTo(1), string.Join("\n", errors));
+        }
+        finally { Schema.Utility.LogFactory.Clear(); }
+    }
     private static IDbCommand CreateMockCommand()
     {
         var mockCmd = Substitute.For<IDbCommand>();
@@ -3074,13 +3350,27 @@ public class DatabaseQuenchTests
     public void RunOnceReadFailure_StatesTheStopAndTheGrantInOneLine_ThenTheEngineError()
     {
         var lines = DatabaseQuench.RunOnceReadFailure("Before", "\"SchemaSmith\".\"CompletedMigrationScripts\"",
-            "42501: permission denied for schema SchemaSmith\n\nPOSITION: 26").Split(Environment.NewLine);
+            "\"SchemaSmith\".\"CompletedMigrationScripts\" (and USAGE on the schema)", "42501: permission denied for schema SchemaSmith\n\nPOSITION: 26").Split(Environment.NewLine);
 
         Assert.That(lines, Is.EqualTo(new[]
         {
             "Cannot read which Before scripts have already run from \"SchemaSmith\".\"CompletedMigrationScripts\". Nothing in the slot was " +
-            "run, because a run-once script would run again. Grant the deploy login SELECT, INSERT and DELETE on \"SchemaSmith\".\"CompletedMigrationScripts\".",
+            "run, because a run-once script would run again. Grant the deploy login SELECT, INSERT and DELETE on \"SchemaSmith\".\"CompletedMigrationScripts\" (and USAGE on the schema).",
             "  42501: permission denied for schema SchemaSmith"
+        }));
+    }
+
+    [Test]
+    public void RunOncePruneFailure_SaysTheScriptsRanAndNamesTheGrant_ThenTheEngineError()
+    {
+        var lines = DatabaseQuench.RunOncePruneFailure("Before", "SchemaSmith_CompletedMigrationScripts",
+            "SchemaSmith_CompletedMigrationScripts", "DELETE command denied to user 'df'@'h' for table 'SchemaSmith_CompletedMigrationScripts'").Split(Environment.NewLine);
+
+        Assert.That(lines, Is.EqualTo(new[]
+        {
+            "The Before scripts ran and were recorded, but the run-once records of scripts no longer in the package could not be " +
+            "removed from SchemaSmith_CompletedMigrationScripts. Grant the deploy login SELECT, INSERT and DELETE on SchemaSmith_CompletedMigrationScripts.",
+            "  DELETE command denied to user 'df'@'h' for table 'SchemaSmith_CompletedMigrationScripts'"
         }));
     }
 

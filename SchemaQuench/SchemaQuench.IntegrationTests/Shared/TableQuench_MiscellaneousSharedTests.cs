@@ -144,12 +144,12 @@ public abstract class TableQuench_MiscellaneousSharedTests : BaseTableQuenchTest
             }]
             """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         var ex = Assert.Throws<MySqlException>(() =>
         {
-            cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ValidateTableOwnership('{_productName}', '{TestSchema}')";
+            cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ValidateTableOwnership('{_productName}', '{TestSchema}')";
             TransientRetry.Run(() => cmd.ExecuteNonQuery());
         });
         Assert.That(ex!.Message, Does.Contain("already owned by another product").IgnoreCase);
@@ -214,7 +214,7 @@ public abstract class TableQuench_MiscellaneousSharedTests : BaseTableQuenchTest
         // Create a table and register it with the unique product
         cmd.CommandText = $@"
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`TableToBeDropped` (`Column1` INT NOT NULL);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{uniqueProductName}', '', '{TestSchema}', 'TABLE', 'TableToBeDropped');
 ";
         cmd.ExecuteNonQuery();
@@ -229,15 +229,15 @@ VALUES ('{uniqueProductName}', '', '{TestSchema}', 'TABLE', 'TableToBeDropped');
             }]
             """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // DropTables=1; index-drop flags (trailing 0, 0) off — this test is about table removal, and
         // nothing here recreates an index.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{uniqueProductName}', '{TestSchema}', 0, 1, 1, 1, 1, 1, 0, 0, 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{uniqueProductName}', '{TestSchema}', 0, 1, 1, 1, 1, 1, 0, 0, 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Table should be dropped
@@ -263,61 +263,62 @@ VALUES ('{uniqueProductName}', '', '{TestSchema}', 'TABLE', 'TableToBeDropped');
 
         cmd.CommandText = $"CREATE DATABASE `{TestSchema}`";
         cmd.ExecuteNonQuery();
+        ScratchDatabaseHelpers.KindleInto(cmd, Platform, TestSchema);
 
         cmd.CommandTimeout = 300;
         cmd.CommandText = $@"
 -- TableQuench_ShouldRenameIndex
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`DebugRename` (`Id` INT NOT NULL);
 CREATE INDEX `IDX_WrongName` ON `{TestSchema}`.`DebugRename` (`Id`) COMMENT 'kept on rename';
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'DebugRename');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'DebugRename.IDX_WrongName');
 -- TableQuench_ShouldRenameUniqueConstraint
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`RenameMyUniqueConstraint` (`Id` INT NOT NULL);
 CREATE UNIQUE INDEX `UQ_OldName` ON `{TestSchema}`.`RenameMyUniqueConstraint` (`Id`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'RenameMyUniqueConstraint');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'RenameMyUniqueConstraint.UQ_OldName');
 -- TableQuench_ShouldHandleRemovingForeignKey
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`DropFK` (`Column1` INT NOT NULL PRIMARY KEY, `Column2` INT NOT NULL);
 CREATE UNIQUE INDEX `UQ_Column2` ON `{TestSchema}`.`DropFK` (`Column2`);
 ALTER TABLE `{TestSchema}`.`DropFK` ADD CONSTRAINT `FK_DropFK_SelfRef` FOREIGN KEY (`Column2`) REFERENCES `{TestSchema}`.`DropFK` (`Column1`);
 ALTER TABLE `{TestSchema}`.`DropFK` ADD CONSTRAINT `FK_DropFK_SelfRef2` FOREIGN KEY (`Column2`) REFERENCES `{TestSchema}`.`DropFK` (`Column1`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'DropFK');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'DropFK.FK_DropFK_SelfRef');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'DropFK.FK_DropFK_SelfRef2');
 -- ShouldDropIndexNoLongerPartOfProduct
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`IndexNoLongerInProduct` (`Column1` INT NOT NULL);
 CREATE INDEX `IDX_DropMe` ON `{TestSchema}`.`IndexNoLongerInProduct` (`Column1`);
 CREATE INDEX `IDX_Custom` ON `{TestSchema}`.`IndexNoLongerInProduct` (`Column1`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'IndexNoLongerInProduct');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'IndexNoLongerInProduct.IDX_DropMe');
 
 -- Index Only
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`DebugRenameIO` (`Id` INT NOT NULL);
 CREATE INDEX `IDX_WrongNameIO` ON `{TestSchema}`.`DebugRenameIO` (`Id`) COMMENT 'kept on rename';
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'DebugRenameIO');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'DebugRenameIO.IDX_WrongNameIO');
 -- ShouldDropIndexNoLongerPartOfProductIndexOnly
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`IndexNoLongerInProductIO` (`Column1` INT NOT NULL);
 CREATE INDEX `IDX_DropMeIO` ON `{TestSchema}`.`IndexNoLongerInProductIO` (`Column1`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'IndexNoLongerInProductIO');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'IndexNoLongerInProductIO.IDX_DropMeIO');
 
 -- Exception Cases
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`TableOwnedByOtherProduct` (`Column1` INT NOT NULL);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('OtherProduct', '', '{TestSchema}', 'TABLE', 'TableOwnedByOtherProduct');
 ";
         cmd.ExecuteNonQuery();
@@ -369,23 +370,23 @@ VALUES ('OtherProduct', '', '{TestSchema}', 'TABLE', 'TableOwnedByOtherProduct')
             ]
             """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Trailing 1, 1 are DropUnknownIndexes and DropIndexesRemovedFromProduct — the flags
         // MissingIndexesAndConstraintsQuench used to carry. Index removal happens HERE, so this is the
         // call that drops IDX_DropMe (owned, removed from the definition) and IDX_Custom (out-of-band)
         // for ShouldDropIndexNoLongerPartOfProduct, and that renames IDX_WrongName / UQ_OldName.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 1, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 1, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ForeignKeyQuench('{_productName}', '{TestSchema}', 0, 1, 1)"; // DropUnknown=1
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ForeignKeyQuench('{_productName}', '{TestSchema}', 0, 1, 1)"; // DropUnknown=1
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Index Only
@@ -403,10 +404,10 @@ VALUES ('OtherProduct', '', '{TestSchema}', 'TABLE', 'TableOwnedByOtherProduct')
             ]
             """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{jsonIO.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{jsonIO.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_IndexOnlyQuench('{_productName}', '{TestSchema}', 0, 1, 1)"; // DropUnknown=1
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_IndexOnlyQuench('{_productName}', '{TestSchema}', 0, 1, 1)"; // DropUnknown=1
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         conn.Close();
@@ -709,6 +710,294 @@ INSERT INTO `{_mainDb}`.`{tableName}` (id, price) VALUES (1, 100.00);
         Assert.That(Convert.ToInt64(cmd.ExecuteScalar()), Is.EqualTo(0), "Old-named unique index should be gone");
 
         conn.Close();
+    }
+
+    // A package keeps OldName after the table rename has deployed, and a later release renames the index.
+    // The later deploy must still find the index it owns under the renamed table.
+    [Test]
+    public void ShouldRenameIndexOnALaterDeployThatStillDeclaresTheTablesOldName()
+    {
+        var productName = Guid.NewGuid().ToString();
+        var uniqueId = Guid.NewGuid().ToString("N")[..8];
+        var oldTableName = $"kr_old_{uniqueId}";
+        var newTableName = $"kr_new_{uniqueId}";
+        var oldIndexName = $"kr_idx_a_{uniqueId}";
+        var newIndexName = $"kr_idx_b_{uniqueId}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        DropTables(cmd, oldTableName, newTableName);
+        try
+        {
+            DeployTables(cmd, productName, TableJson(oldTableName, null, oldIndexName));
+            DeployTables(cmd, productName, TableJson(newTableName, oldTableName, oldIndexName));
+            Assert.That(NonPrimaryIndexNames(cmd, newTableName), Is.EqualTo(oldIndexName), "Precondition: the table was renamed with its index");
+            DeployTables(cmd, productName, TableJson(newTableName, oldTableName, newIndexName));
+
+            Assert.That(NonPrimaryIndexNames(cmd, newTableName), Is.EqualTo(newIndexName),
+                "The index should have been renamed, leaving one unique index on code under its new name");
+        }
+        finally
+        {
+            CleanUp(cmd, productName, oldTableName, newTableName);
+        }
+    }
+
+    // Two renames in one deploy: one table was renamed by an earlier deploy that the package still declares OldName
+    // for, and one is renamed now. Clearing what is left under the fresh rename's new name must not touch the rows the
+    // earlier rename already moved.
+    [Test]
+    public void ShouldKeepAnEarlierRenamesOwnershipWhenAnotherTableIsRenamedInTheSameDeploy()
+    {
+        var productName = Guid.NewGuid().ToString();
+        var uniqueId = Guid.NewGuid().ToString("N")[..8];
+        var (aOld, aNew, aIdx, aIdxNew) = ($"kpa_old_{uniqueId}", $"kpa_new_{uniqueId}", $"kpa_idx_a_{uniqueId}", $"kpa_idx_b_{uniqueId}");
+        var (bOld, bNew, bIdx) = ($"kpb_old_{uniqueId}", $"kpb_new_{uniqueId}", $"kpb_idx_{uniqueId}");
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        DropTables(cmd, aOld, aNew, bOld, bNew);
+        try
+        {
+            DeployTables(cmd, productName, TableJson(aOld, null, aIdx), TableJson(bOld, null, bIdx));
+            DeployTables(cmd, productName, TableJson(aNew, aOld, aIdx), TableJson(bOld, null, bIdx));
+            Assert.That(NonPrimaryIndexNames(cmd, aNew), Is.EqualTo(aIdx), "Precondition: the first table was renamed with its index");
+            DeployTables(cmd, productName, TableJson(aNew, aOld, aIdxNew), TableJson(bNew, bOld, bIdx));
+
+            Assert.That(NonPrimaryIndexNames(cmd, aNew), Is.EqualTo(aIdxNew),
+                "The earlier-renamed table's index should have been renamed, leaving one unique index on code");
+            Assert.That(NonPrimaryIndexNames(cmd, bNew), Is.EqualTo(bIdx), "The table renamed in this deploy should keep its index");
+        }
+        finally
+        {
+            CleanUp(cmd, productName, aOld, aNew, bOld, bNew);
+        }
+    }
+
+    // The same package shape, and a later release removes the index from the package: the deploy must drop the
+    // index it owns rather than lose track of it.
+    [Test]
+    public void ShouldDropAnIndexRemovedOnALaterDeployThatStillDeclaresTheTablesOldName()
+    {
+        var productName = Guid.NewGuid().ToString();
+        var uniqueId = Guid.NewGuid().ToString("N")[..8];
+        var oldTableName = $"kd_old_{uniqueId}";
+        var newTableName = $"kd_new_{uniqueId}";
+        var indexName = $"kd_idx_{uniqueId}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        DropTables(cmd, oldTableName, newTableName);
+        try
+        {
+            DeployTables(cmd, productName, TableJson(oldTableName, null, indexName));
+            DeployTables(cmd, productName, TableJson(newTableName, oldTableName, indexName));
+            Assert.That(NonPrimaryIndexNames(cmd, newTableName), Is.EqualTo(indexName), "Precondition: the table was renamed with its index");
+            DeployTables(cmd, productName, TableJson(newTableName, oldTableName, null));
+
+            Assert.That(TableExists(cmd, newTableName), Is.True, "The renamed table should still exist");
+            Assert.That(NonPrimaryIndexNames(cmd, newTableName), Is.Empty,
+                "The index removed from the package should have been dropped from the renamed table");
+        }
+        finally
+        {
+            CleanUp(cmd, productName, oldTableName, newTableName);
+        }
+    }
+
+    // As above for a foreign key and a check constraint: removed from the package after the table rename has deployed,
+    // with OldName still declared, both are dropped.
+    [Test]
+    public void ShouldDropAForeignKeyAndCheckRemovedOnALaterDeployThatStillDeclaresTheTablesOldName()
+    {
+        var productName = Guid.NewGuid().ToString();
+        var uniqueId = Guid.NewGuid().ToString("N")[..8];
+        var parent = $"kf_par_{uniqueId}";
+        var oldTableName = $"kf_old_{uniqueId}";
+        var newTableName = $"kf_new_{uniqueId}";
+        var fkName = $"kf_fk_{uniqueId}";
+        var checkName = $"kf_ck_{uniqueId}";
+
+        string Parent() => $$"""
+        { "Name": "{{parent}}",
+          "Columns": [ {"Name": "id", "DataType": "INT", "Nullable": false} ],
+          "Indexes": [ {"Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id"} ] }
+        """;
+        string Child(string tableName, string oldName, bool withConstraints)
+        {
+            var oldNameProperty = oldName == null ? "" : $"\"OldName\": \"{oldName}\",";
+            var constraints = withConstraints
+                ? $",\n\"ForeignKeys\": [ {{\"Name\": \"{fkName}\", \"Columns\": \"par_id\", \"RelatedTable\": \"{parent}\", \"RelatedColumns\": \"id\"}} ],\n\"CheckConstraints\": [ {{\"Name\": \"{checkName}\", \"Expression\": \"`code` > 0\"}} ]"
+                : "";
+            return $$"""
+            { "Name": "{{tableName}}", {{oldNameProperty}}
+              "Columns": [ {"Name": "id", "DataType": "INT", "Nullable": false},
+                           {"Name": "par_id", "DataType": "INT", "Nullable": true},
+                           {"Name": "code", "DataType": "INT", "Nullable": false} ],
+              "Indexes": [ {"Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id"},
+                           {"Name": "ix_par_{{uniqueId}}", "IndexColumns": "par_id"} ]{{constraints}} }
+            """;
+        }
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        DropTables(cmd, oldTableName, newTableName, parent);
+        try
+        {
+            DeployTables(cmd, productName, Parent(), Child(oldTableName, null, true));
+            DeployTables(cmd, productName, Parent(), Child(newTableName, oldTableName, true));
+            var expected = TargetSupportsCheckConstraints() ? $"{checkName},{fkName}" : fkName;
+            Assert.That(ConstraintNames(cmd, newTableName), Is.EqualTo(expected), "Precondition: the table was renamed with its foreign key and check");
+            DeployTables(cmd, productName, Parent(), Child(newTableName, oldTableName, false));
+
+            Assert.That(TableExists(cmd, newTableName), Is.True, "The renamed table should still exist");
+            Assert.That(ConstraintNames(cmd, newTableName), Is.Empty,
+                "The foreign key and check removed from the package should have been dropped from the renamed table");
+        }
+        finally
+        {
+            CleanUp(cmd, productName, oldTableName, newTableName, parent);
+        }
+    }
+
+    // A table the product owned is dropped by hand, and a table the product never owned is then renamed onto its name
+    // through OldName. The ownership rows the dropped table left under that name describe objects that no longer exist;
+    // they must not make the deploy drop the renamed table's own index, which the package does not declare. (Foreign keys
+    // and checks are not part of this: a deploy drops any the package does not declare on its tables, owned or not.)
+    [Test]
+    public void ShouldKeepAnUndeclaredIndexOnANeverOwnedTableRenamedOntoAHandDroppedOwnedTablesName()
+    {
+        var productName = Guid.NewGuid().ToString();
+        var uniqueId = Guid.NewGuid().ToString("N")[..8];
+        var oldTableName = $"kn_old_{uniqueId}";
+        var newTableName = $"kn_new_{uniqueId}";
+        var indexName = $"kn_ix_{uniqueId}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        DropTables(cmd, oldTableName, newTableName);
+        try
+        {
+            DeployTables(cmd, productName, TableJson(newTableName, null, indexName));
+            DropTables(cmd, newTableName);
+            cmd.CommandText = $"CREATE TABLE `{_mainDb}`.`{oldTableName}` (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, code INT NOT NULL, UNIQUE KEY `{indexName}` (code))";
+            cmd.ExecuteNonQuery();
+
+            DeployTables(cmd, productName, TableJson(newTableName, oldTableName, null));
+
+            Assert.That(TableExists(cmd, newTableName), Is.True, "The never-owned table should have been renamed");
+            Assert.That(NonPrimaryIndexNames(cmd, newTableName), Is.EqualTo(indexName),
+                "The renamed table's own index, which the package never declared, was dropped");
+        }
+        finally
+        {
+            CleanUp(cmd, productName, oldTableName, newTableName);
+        }
+    }
+
+    // A table the product owned is dropped by hand, a later deploy creates it again without the index it once had, and
+    // an index of that old name is then added by hand. The rows the dropped table left must not make the next deploy
+    // drop that index, which the package does not declare.
+    [Test]
+    public void ShouldKeepAHandAddedIndexOnATableRecreatedAfterAHandDrop()
+    {
+        var productName = Guid.NewGuid().ToString();
+        var uniqueId = Guid.NewGuid().ToString("N")[..8];
+        var tableName = $"kr_t_{uniqueId}";
+        var indexName = $"kr_ix_{uniqueId}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        DropTables(cmd, tableName);
+        try
+        {
+            DeployTables(cmd, productName, TableJson(tableName, null, indexName));
+            DropTables(cmd, tableName);
+            DeployTables(cmd, productName, TableJson(tableName, null, null));
+            Assert.That(TableExists(cmd, tableName), Is.True, "Precondition: the table was created again");
+            cmd.CommandText = $"CREATE UNIQUE INDEX `{indexName}` ON `{_mainDb}`.`{tableName}` (code)";
+            cmd.ExecuteNonQuery();
+
+            DeployTables(cmd, productName, TableJson(tableName, null, null));
+
+            Assert.That(NonPrimaryIndexNames(cmd, tableName), Is.EqualTo(indexName),
+                "The index added by hand, which the package never declared, was dropped");
+        }
+        finally
+        {
+            CleanUp(cmd, productName, tableName);
+        }
+    }
+
+    private string ConstraintNames(System.Data.IDbCommand cmd, string tableName)
+    {
+        cmd.CommandText = $"SELECT COALESCE(GROUP_CONCAT(CONSTRAINT_NAME ORDER BY CONSTRAINT_NAME), '') FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = '{_mainDb}' AND TABLE_NAME = '{tableName}' AND CONSTRAINT_TYPE IN ('FOREIGN KEY', 'CHECK')";
+        return cmd.ExecuteScalar()?.ToString();
+    }
+
+    private static string TableJson(string tableName, string oldName, string indexName)
+    {
+        var oldNameProperty = oldName == null ? "" : $"\"OldName\": \"{oldName}\",";
+        var indexEntry = indexName == null ? "" : $",\n{{\"Name\": \"{indexName}\", \"Unique\": true, \"IndexColumns\": \"code\"}}";
+        return $$"""
+        {
+            "Name": "{{tableName}}", {{oldNameProperty}}
+            "Columns": [
+                {"Name": "id", "DataType": "INT", "Nullable": false, "AutoIncrement": true},
+                {"Name": "code", "DataType": "INT", "Nullable": false}
+            ],
+            "Indexes": [
+                {"Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id"}{{indexEntry}}
+            ]
+        }
+        """;
+    }
+
+    private void DeployTables(System.Data.IDbCommand cmd, string productName, params string[] tables)
+    {
+        var json = "[" + string.Join(",", tables) + "]";
+        cmd.CommandText = $"CALL SchemaSmith_TableQuench('{productName}', '{_mainDb}', '{json.Replace("'", "''")}', 0, 0, 1)";
+        TransientRetry.Run(() => cmd.ExecuteNonQuery());
+    }
+
+    private string NonPrimaryIndexNames(System.Data.IDbCommand cmd, string tableName)
+    {
+        cmd.CommandText = $"SELECT COALESCE(GROUP_CONCAT(DISTINCT INDEX_NAME ORDER BY INDEX_NAME), '') FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME = '{tableName}' AND INDEX_NAME <> 'PRIMARY'";
+        return cmd.ExecuteScalar()?.ToString();
+    }
+
+    private bool TableExists(System.Data.IDbCommand cmd, string tableName)
+    {
+        cmd.CommandText = $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME = '{tableName}'";
+        return Convert.ToInt64(cmd.ExecuteScalar()) == 1;
+    }
+
+    private void CleanUp(System.Data.IDbCommand cmd, string productName, params string[] tableNames)
+    {
+        DropTables(cmd, tableNames);
+        cmd.CommandText = $"DELETE FROM `{_mainDb}`.SchemaSmith_ProductOwnership WHERE ProductName = '{productName}'";
+        cmd.ExecuteNonQuery();
+    }
+
+    private void DropTables(System.Data.IDbCommand cmd, params string[] tableNames)
+    {
+        foreach (var tableName in tableNames)
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS `{_mainDb}`.`{tableName}`";
+            cmd.ExecuteNonQuery();
+        }
     }
 
     // A single deploy that BOTH renames the table (via OldName) AND adds a brand-new column. The

@@ -8,8 +8,19 @@ namespace SchemaQuench.UnitTests;
 
 // The plan is what decides whether a blocked module change proceeds: every dependent the package declares is dropped
 // in an order SQL Server accepts, and one it does not declare stops everything before anything is dropped.
-public class SchemaBoundDependentsTests
+// Once on the machine's culture and once under Turkish, where i and I are different letters (HostCulture).
+[TestFixture("")]
+[TestFixture("tr-TR")]
+public class SchemaBoundDependentsTests(string culture)
 {
+    private System.Globalization.CultureInfo _savedCulture;
+
+    [SetUp]
+    public void UseTheCulture() => _savedCulture = HostCulture.Use(culture);
+
+    [TearDown]
+    public void RestoreTheCulture() => System.Globalization.CultureInfo.CurrentCulture = _savedCulture;
+
     private static SchemaBoundDependent Module(string name, int depth = 1, bool encrypted = false, string type = "view") =>
         new(SchemaBoundDependentKind.Module, "dbo", name, null, null, null, depth, encrypted, type, []);
 

@@ -9,6 +9,7 @@ CREATE FUNCTION `SchemaSmith_SupportsSystemTimePartitionCount`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   RETURN IF(VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1005, 1, 0);
 END //

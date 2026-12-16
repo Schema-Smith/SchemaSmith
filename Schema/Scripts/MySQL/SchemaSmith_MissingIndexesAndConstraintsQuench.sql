@@ -20,7 +20,7 @@ CREATE PROCEDURE SchemaSmith_MissingIndexesAndConstraintsQuench(
     IN p_WhatIf TINYINT,
     IN p_DropCheckConstraintsRemovedFromProduct TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- Names compare through their keys (SchemaSmith_IdentifierKey for tables, SchemaSmith_NameKeyCI for indexes and
     -- constraints). Every catalog read lands in a snapshot that stores the keys, so no correlated subquery has to
@@ -162,7 +162,7 @@ BEGIN
     SELECT CONVERT(s.TABLE_NAME USING utf8mb4), CONVERT(s.INDEX_NAME USING utf8mb4),
            SchemaSmith_IdentifierKey(s.TABLE_NAME), SchemaSmith_NameKeyCI(s.INDEX_NAME)
     FROM INFORMATION_SCHEMA.STATISTICS s
-    WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+    WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
       AND s.SEQ_IN_INDEX = 1;
 
     -- A modified index a foreign key needs was left in place by ModifiedTableQuench and is replaced below in one ALTER,
@@ -349,7 +349,7 @@ BEGIN
             IF @ss_versioned = 1 THEN CALL SchemaSmith_KeepHistoryForNewVersionedTable(0); END IF;
             IF @ss_fk_needs_index = 1 THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-                VALUES (CONNECTION_ID(), CONCAT('  Kept index ', @ss_auditname, ' unchanged: a foreign key needs its current columns'));
+                VALUES (CONNECTION_ID(), CONCAT('  WARNING: Kept index ', @ss_auditname, ' unchanged: a foreign key needs its current columns'));
             ELSE
                 -- Object-change audit (#243 E5): after EXECUTE, before DEALLOCATE (crash-safe #337 point).
                 IF @ss_swap = 1 THEN
@@ -403,12 +403,14 @@ SELECT
     SchemaSmith_StripBacktickWrapping(c.ConstraintName) AS ConstraintName
 FROM _SchemaSmith_CheckConstraints c
 JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-    ON tc.TABLE_SCHEMA = @v_mcDbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = @v_mcDbKey
+    ON tc.TABLE_SCHEMA = @v_mcDbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = @v_mcDbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(@v_mcDbKey USING utf8mb3)) */
+    AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
     AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = c.TableKey
     AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = c.ConstraintKey
     AND tc.CONSTRAINT_TYPE = ''CHECK''
 JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc
     ON cc.CONSTRAINT_SCHEMA = @v_mcDbCi AND SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA) = @v_mcDbKey
+    /*M! AND (@ss_exempt_held IS NULL OR cc.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(cc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) */
     AND SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME) = c.ConstraintKey', SchemaSmith_CheckTableJoin(), '
 WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING utf8mb4)) AS BINARY)
     != CAST(SchemaSmith_NormalizeCheckExpression(c.Expression) AS BINARY)
@@ -493,7 +495,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
         SELECT CONVERT(tc.TABLE_NAME USING utf8mb4), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4),
                SchemaSmith_IdentifierKey(tc.TABLE_NAME), SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME)
         FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-        WHERE tc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey
+        WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND tc.CONSTRAINT_TYPE = 'CHECK';
 
         INSERT INTO _SchemaSmith_WouldDropChecks (TableName, ConstraintName)
@@ -557,7 +559,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
         SELECT CONVERT(tc.TABLE_NAME USING utf8mb4), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4),
                SchemaSmith_IdentifierKey(tc.TABLE_NAME), SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME)
         FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-        WHERE tc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey
+        WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND tc.CONSTRAINT_TYPE = 'CHECK';
 
         INSERT INTO _SchemaSmith_ChecksToDropByAbsence (TableName, ConstraintName)
@@ -660,7 +662,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
         SELECT CONVERT(tc.TABLE_NAME USING utf8mb4), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4),
                SchemaSmith_IdentifierKey(tc.TABLE_NAME), SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME)
         FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-        WHERE tc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey
+        WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND tc.CONSTRAINT_TYPE = 'CHECK';
     END IF;
 
@@ -825,7 +827,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
         SELECT CONVERT(s.TABLE_NAME USING utf8mb4), CONVERT(s.INDEX_NAME USING utf8mb4),
                SchemaSmith_IdentifierKey(s.TABLE_NAME), SchemaSmith_NameKeyCI(s.INDEX_NAME)
         FROM INFORMATION_SCHEMA.STATISTICS s
-        WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+        WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND s.SEQ_IN_INDEX = 1;
 
         -- Rebuild the CHECK existence snapshot to the post-create state (the create passes above saw the
@@ -844,7 +846,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             SELECT CONVERT(tc.TABLE_NAME USING utf8mb4), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4),
                    SchemaSmith_IdentifierKey(tc.TABLE_NAME), SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME)
             FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-            WHERE tc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey
+            WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
               AND tc.CONSTRAINT_TYPE = 'CHECK';
         END IF;
 

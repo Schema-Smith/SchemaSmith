@@ -308,8 +308,42 @@ public class SchemaGeneratorTests
             Assert.That(Regex.IsMatch("XInsertY", mergePattern!), Is.False, "and it must be anchored");
         });
 
+        // Matched rather than pinned: the deploy reads the action in any case, and "" is the default action as
+        // PostgreSQL extraction writes it.
         var fkItems = schema["properties"]?["ForeignKeys"]?["items"];
-        Assert.That(fkItems?["properties"]?["DeleteAction"]?["pattern"]?.ToString(), Is.EqualTo("^(NO ACTION|RESTRICT|CASCADE|SET NULL|SET DEFAULT)?$"));
+        foreach (var action in new[] { "DeleteAction", "UpdateAction" })
+        {
+            var pattern = fkItems?["properties"]?[action]?["pattern"]?.ToString();
+            Assert.That(pattern, Is.Not.Null, action);
+            Assert.Multiple(() =>
+            {
+                foreach (var value in new[] { "NO ACTION", "no action", "Cascade", "SET NULL", "set default", "restrict", "" })
+                    Assert.That(Regex.IsMatch(value, pattern!), Is.True, $"{action} '{value}' against {pattern}");
+                foreach (var value in new[] { "XCASCADE", "CASCADE ", "SET  NULL", "DELETE" })
+                    Assert.That(Regex.IsMatch(value, pattern!), Is.False, $"{action} '{value}' against {pattern}");
+            });
+        }
+    }
+
+    // The deploy reads both in any case (MySQL compares UPPER of each side, MariaDB lowercases the declared type), and
+    // MySQL keeps COMPRESSION='LZ4' as written, so SchemaTongs extracts "LZ4" -- which --Validate then rejected.
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlTable), "Compression", "LZ4", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlTable), "Compression", "Zlib", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlTable), "Compression", "none", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlTable), "Compression", "lz5", false)]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlTable), "Compression", "xlz4", false)]
+    [TestCase(typeof(Schema.Domain.MySQL.MariaDbSequence), "DataType", "BIGINT", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MariaDbSequence), "DataType", "Int Unsigned", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MariaDbSequence), "DataType", "integer unsigned", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MariaDbSequence), "DataType", "tinyint", true)]
+    [TestCase(typeof(Schema.Domain.MySQL.MariaDbSequence), "DataType", "bigint signed", false)]
+    [TestCase(typeof(Schema.Domain.MySQL.MariaDbSequence), "DataType", "unsigned", false)]
+    public void AValueTheDeployReadsInAnyCase_PassesTheSchemaInAnyCase(Type type, string property, string value, bool accepted)
+    {
+        var pattern = SchemaGenerator.GenerateSchema(type)["properties"]?[property]?["pattern"]?.ToString();
+
+        Assert.That(pattern, Is.Not.Null, $"{type.Name}.{property} has no pattern");
+        Assert.That(Regex.IsMatch(value, pattern!), Is.EqualTo(accepted), $"'{value}' against {pattern}");
     }
 
     [Test]
@@ -528,6 +562,31 @@ public class SchemaGeneratorTests
         Assert.That(ext, Is.Not.Null, $"Extensions fragment marked '{marker}' should be preserved");
         Assert.That(ext!["required"]?[0]?.ToString(), Is.EqualTo(marker));
         Assert.That(ext["properties"]?[marker], Is.Not.Null);
+    }
+
+    // A fragment that requires keys requires the bag that holds them, at the level it was authored, so an editor and
+    // --Validate both refuse an object with no Extensions. A second merge changes nothing, and a fragment without a
+    // required list adds nothing.
+    [Test]
+    public void MergeExtensions_AFragmentRequiringKeys_RequiresExtensionsAtItsLevel_AndIsStable()
+    {
+        var generated = SchemaGenerator.GenerateSchema(typeof(SqlServerTable), FullSsResolver);
+        var existing = (JObject)generated.DeepClone();
+        InjectAtItems(existing, "Columns", Frag("Classification"));
+        ((JObject)existing["properties"]!)["Extensions"] = Frag("OwningTeam");
+        InjectAtItems(existing, "Indexes", new JObject { ["type"] = "object" });
+
+        var merged = SchemaGenerator.MergeExtensionsDefinition(generated, existing);
+        var again = SchemaGenerator.MergeExtensionsDefinition(SchemaGenerator.GenerateSchema(typeof(SqlServerTable), FullSsResolver), (JObject)merged.DeepClone());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(merged["required"]!.Select(r => (string)r), Does.Contain("Extensions"), "table level");
+            Assert.That(merged["properties"]!["Columns"]!["items"]!["required"]!.Select(r => (string)r), Does.Contain("Extensions"), "column level");
+            Assert.That(merged["properties"]!["Indexes"]!["items"]!["required"]?.Select(r => (string)r) ?? [], Does.Not.Contain("Extensions"),
+                "an index fragment that requires nothing does not require the bag");
+            Assert.That(JToken.DeepEquals(again, merged), Is.True, "merging the written file again changes nothing");
+        });
     }
 
     [Test]
@@ -967,6 +1026,9 @@ public class SchemaGeneratorTests
                 Does.Not.Contain("ValidationScript"));
             Assert.That(schema["properties"]!["ValidationScript"]!["description"]!.Value<string>(),
                 Does.Contain("Recommended"));
+            // It said "run after deployment", and every editor showed that, but SchemaQuench runs it first, before any work.
+            Assert.That(schema["properties"]!["ValidationScript"]!["description"]!.Value<string>(),
+                Does.Contain("before any deployment work").And.Not.Contain("after deployment"));
         });
     }
 

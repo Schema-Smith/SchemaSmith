@@ -130,6 +130,7 @@ internal static class DeadlockClassifier
             {
                 case SqlException { Number: -2 }:
                 case NpgsqlException { InnerException: TimeoutException }:
+                case Schema.DataAccess.ScriptTimeoutException:
                     return true;
                 case MySqlException my when my.ErrorCode == MySqlErrorCode.CommandTimeoutExpired:
                     return true;

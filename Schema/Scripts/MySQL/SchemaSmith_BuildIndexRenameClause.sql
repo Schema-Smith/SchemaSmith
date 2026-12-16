@@ -14,6 +14,7 @@ CREATE FUNCTION `SchemaSmith_BuildIndexRenameClause`(
 )
 RETURNS TEXT CHARSET utf8mb4
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
   -- One ALTER TABLE clause that renames an index. On MySQL 8.0 / MariaDB 10.5.2+ this is the
   -- metadata-only `RENAME INDEX old TO new`. Below that (MariaDB 10.2-10.5, which lack the syntax)

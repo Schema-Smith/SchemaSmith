@@ -86,7 +86,8 @@ public class ChangeAuditReaderTests
 
         ChangeAuditReader.DiscardStale(Platform.SqlServer, cmd);
 
-        Assert.That(executed.Single(), Does.StartWith("IF OBJECT_ID(N'SchemaSmith.ChangeAudit', N'U') IS NOT NULL DELETE FROM"));
+        // And only for a login that may delete there: SQL Server reports a refused DELETE as an error message on the connection.
+        Assert.That(executed.Single(), Does.StartWith("IF OBJECT_ID(N'SchemaSmith.ChangeAudit', N'U') IS NOT NULL AND HAS_PERMS_BY_NAME(N'SchemaSmith.ChangeAudit', N'OBJECT', N'DELETE') = 1 DELETE FROM"));
     }
 
     [Test]
@@ -99,8 +100,86 @@ public class ChangeAuditReaderTests
         Assert.DoesNotThrow(() => ChangeAuditReader.DiscardStale(Platform.SqlServer, cmd));
     }
 
+    private static IDbCommand CommandReturningOneRow(List<string> selects, List<string> nonQueries, Exception onNonQuery = null)
+    {
+        var reader = Substitute.For<IDataReader>();
+        reader.Read().Returns(true, false);
+        reader.FieldCount.Returns(6);
+        reader.GetString(0).Returns("column");
+        reader.GetString(1).Returns("t.note");
+        reader.GetString(2).Returns("altered");
+        reader.GetString(3).Returns("instant");
+        reader.GetString(4).Returns("detail");
+        reader.GetValue(5).Returns(3L);
+        reader.IsDBNull(Arg.Any<int>()).Returns(false);
+        var cmd = Substitute.For<IDbCommand>();
+        cmd.Parameters.Returns(Substitute.For<IDataParameterCollection>());
+        cmd.ExecuteReader().Returns(_ => { selects.Add(cmd.CommandText); return reader; });
+        cmd.When(c => c.ExecuteNonQuery()).Do(_ =>
+        {
+            nonQueries.Add(cmd.CommandText);
+            if (onNonQuery != null) throw onNonQuery;
+        });
+        return cmd;
+    }
+
+    // An account that may read the audit but not delete from it still gets the rows it read: a refused DELETE was taken
+    // for a failed read, which a drift check reported as "the change audit could not be read".
+    [TestCase(Platform.SqlServer)]
+    [TestCase(Platform.PostgreSQL)]
+    [TestCase(Platform.MySQL)]
+    public void ReadAndDrain_WhenTheDeleteIsRefused_StillReturnsTheRowsRead(Platform platform)
+    {
+        var cmd = CommandReturningOneRow([], [], new TestDbException("DELETE command denied"));
+
+        var rows = ChangeAuditReader.ReadAndDrain(platform, cmd);
+
+        Assert.That(rows, Is.Not.Null, "the rows read were discarded because the DELETE after them was refused");
+        Assert.That(rows.Single().ObjectName, Is.EqualTo("t.note"));
+    }
+
+    // A drift check deletes nothing: its transaction is rolled back, and a preview account needs no DELETE right.
+    [TestCase(Platform.SqlServer)]
+    [TestCase(Platform.PostgreSQL)]
+    [TestCase(Platform.MySQL)]
+    public void ReadAndDrain_WithoutDrain_SendsNoDelete(Platform platform)
+    {
+        var nonQueries = new List<string>();
+        var cmd = CommandReturningOneRow([], nonQueries);
+
+        var rows = ChangeAuditReader.ReadAndDrain(platform, cmd, afterId: 7, drain: false);
+
+        Assert.That(rows, Has.Count.EqualTo(1));
+        Assert.That(nonQueries, Is.Empty, "a DELETE was sent although the read was told not to drain");
+    }
+
+    // Rows an earlier session left under a recycled session id sit below the watermark taken when this work unit started.
+    [TestCase(Platform.SqlServer, "WHERE SessionId = @@SPID AND Id > 41 ORDER BY Id")]
+    [TestCase(Platform.PostgreSQL, "WHERE \"SessionId\" = pg_backend_pid() AND \"Id\" > 41 ORDER BY \"Id\"")]
+    [TestCase(Platform.MySQL, "WHERE SessionId = CONNECTION_ID() AND Id > 41 ORDER BY Id")]
+    public void ReadAndDrain_AboveAWatermark_ReadsOnlyThisSessionsRowsAboveIt(Platform platform, string expected)
+    {
+        var selects = new List<string>();
+        var cmd = CommandReturningOneRow(selects, []);
+
+        ChangeAuditReader.ReadAndDrain(platform, cmd, afterId: 41);
+
+        Assert.That(selects.First(), Does.EndWith(expected));
+    }
+
     private sealed class TestDbException : DbException
     {
         public TestDbException(string message) : base(message) { }
     }
+
+    // A foreign key another deploy set aside, and still has to put back, is recorded only as waiting; the reason says why.
+    [TestCase("waiting", null, "setAsideByARunningDeploy")]
+    [TestCase("created", null, null)]
+    [TestCase("wouldCreate", null, null)]
+    // A foreign key a stopped run recorded disabled or not trusted (not validated, not enforced) comes back stronger than it was.
+    [TestCase("created", "restoredStrongerThanRecorded", "restoredStrongerThanRecorded")]
+    [TestCase("wouldCreate", "restoredStrongerThanRecorded", "restoredStrongerThanRecorded")]
+    [TestCase("created", "something else", null)]
+    public void AForeignKeyRow_CarriesItsReason(string action, string detail, string reason) =>
+        Assert.That(ChangeAuditReader.ReasonFor(action, detail), Is.EqualTo(reason));
 }

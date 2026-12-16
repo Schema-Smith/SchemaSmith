@@ -21,6 +21,66 @@ public class SqlBodyRewriterTests
 
     #region §7.3 — Source-schema-qualified reference rewriting
 
+    // PostgreSQL folds an unquoted name to lowercase, so ACME.orders is acme's; a quoted "ACME" is another schema.
+    [Test]
+    public void OnPostgreSql_AnUnquotedNameInAnotherCase_IsTheSourceSchema_AQuotedOneIsNot()
+    {
+        var body = SqlBodyRewriter.Rewrite("SELECT * FROM ACME.orders JOIN Acme.lines USING (id) JOIN \"ACME\".notes USING (id)", "acme",
+            replacement: "\"{{SchemaName}}\"", foldUnquoted: true).Body;
+
+        Assert.That(body, Is.EqualTo("SELECT * FROM \"{{SchemaName}}\".orders JOIN \"{{SchemaName}}\".lines USING (id) JOIN \"ACME\".notes USING (id)"));
+    }
+
+    // One delimited name that happens to contain the schema and a dot is a name, not a qualifier.
+    [TestCase("SELECT [acme.x] FROM [acme].[t]", "SELECT [acme.x] FROM [{{SchemaName}}].[t]")]
+    [TestCase("SELECT \"acme.x\" FROM \"acme\".t", "SELECT \"acme.x\" FROM [{{SchemaName}}].t")]
+    public void ADelimitedNameContainingTheSchema_IsLeftAlone(string body, string expected)
+    {
+        Assert.That(SqlBodyRewriter.Rewrite(body, "acme", ignoreCase: true, replacement: "[{{SchemaName}}]").Body, Is.EqualTo(expected));
+    }
+
+    // On PostgreSQL [ opens an array or a subscript, not a name, so a reference inside one is still the schema's.
+    [Test]
+    public void OnPostgreSql_AReferenceInsideAnArray_IsRewritten()
+    {
+        var body = SqlBodyRewriter.Rewrite("SELECT ARRAY[acme.next_id()], a[acme.idx(1)]", "acme", replacement: "\"{{SchemaName}}\"", foldUnquoted: true).Body;
+
+        Assert.That(body, Is.EqualTo("SELECT ARRAY[\"{{SchemaName}}\".next_id()], a[\"{{SchemaName}}\".idx(1)]"));
+    }
+
+    // An unquoted name folds to lowercase, so it can never be a source schema spelled with a capital letter.
+    [Test]
+    public void OnPostgreSql_AMixedCaseSource_IsReachedOnlyQuoted()
+    {
+        var body = SqlBodyRewriter.Rewrite("SELECT * FROM \"TenantA\".t JOIN TenantA.u USING (id) JOIN tenanta.v USING (id)", "TenantA",
+            replacement: "\"{{SchemaName}}\"", foldUnquoted: true).Body;
+
+        Assert.That(body, Is.EqualTo("SELECT * FROM \"{{SchemaName}}\".t JOIN TenantA.u USING (id) JOIN tenanta.v USING (id)"));
+    }
+
+    [Test]
+    public void AVariableOrTempTableNamedLikeTheSchema_IsLeftAlone()
+    {
+        const string body = "SELECT @sales.value('/x', 'int'), #sales.id FROM sales.Orders";
+
+        Assert.That(SqlBodyRewriter.Rewrite(body, "sales", ignoreCase: true).Body,
+            Is.EqualTo("SELECT @sales.value('/x', 'int'), #sales.id FROM {{SchemaName}}.Orders"));
+    }
+
+    [Test]
+    public void AnotherCase_IsTheSourceSchema_OnlyWhenTheEngineIgnoresCase()
+    {
+        const string body = "CHECK ([TENANT_SEED].[fn_Ok]([Qty]) = 1 AND Tenant_Seed.fn_Two() = 1)";
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(SqlBodyRewriter.Rewrite(body, "tenant_seed", ignoreCase: true).Body,
+                Is.EqualTo("CHECK ({{SchemaName}}.[fn_Ok]([Qty]) = 1 AND {{SchemaName}}.fn_Two() = 1)"));
+            Assert.That(SqlBodyRewriter.Rewrite(body, "tenant_seed").Body, Is.EqualTo(body),
+                "where case matters (a quoted PostgreSQL name), another spelling is another schema");
+        });
+    }
+
     [Test]
     public void Bracketed_SourceSchemaQualified_Rewritten()
     {

@@ -476,6 +476,12 @@
             "string",
             "null"
           ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -940,6 +946,18 @@
             "string",
             "null"
           ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1214,6 +1232,18 @@
               "type": "null"
             }
           ]
+        },
+        "tableScope": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         }
       },
       "required": [
@@ -1234,7 +1264,8 @@
         "package",
         "source",
         "ci",
-        "host"
+        "host",
+        "tableScope"
       ],
       "additionalProperties": false
     },
@@ -1382,6 +1413,53 @@
       ],
       "additionalProperties": false
     },
+    "TargetEngine": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "versionComparable": {
+          "type": "integer"
+        },
+        "patchComparable": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "edition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "editionText": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compatibilityLevel": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "versionComparable",
+        "patchComparable",
+        "edition",
+        "editionText",
+        "compatibilityLevel"
+      ],
+      "additionalProperties": false
+    },
     "TargetSlotTiming": {
       "type": "object",
       "properties": {
@@ -1437,7 +1515,8 @@
           "enum": [
             "Success",
             "Failed",
-            "Skipped"
+            "Skipped",
+            "Incomplete"
           ]
         },
         "durationMs": {
@@ -1476,6 +1555,22 @@
             "string",
             "null"
           ]
+        },
+        "port": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "engine": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TargetEngine"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1488,7 +1583,9 @@
         "slots",
         "databaseSource",
         "schemaSource",
-        "connectedAs"
+        "connectedAs",
+        "port",
+        "engine"
       ],
       "additionalProperties": false
     },
@@ -1569,6 +1666,24 @@
             "string",
             "null"
           ]
+        },
+        "server": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "database": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schema": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1612,6 +1727,12 @@
           ]
         },
         "script": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
           "type": [
             "string",
             "null"

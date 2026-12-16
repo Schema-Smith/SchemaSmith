@@ -39,12 +39,13 @@ BEGIN TRY
   DROP TABLE IF EXISTS #TableDefinitions
   SELECT [Schema] = SchemaSmith.fn_SafeBracketWrap([Schema]), [Name] = SchemaSmith.fn_SafeBracketWrap([Name]), [CompressionType] = ISNULL([CompressionType], 'NONE'),
          [UpdateFillFactor] = ISNULL([UpdateFillFactor], 0), [Indexes], [XmlIndexes], [SpatialIndexes], [JsonIndexes], [Statistics], [FullTextIndex], [DropIndexesRemovedFromProduct],
-         [OnlineApply] = CONVERT(VARCHAR(10), UPPER(NULLIF(LTRIM(RTRIM([OnlineApply])), '')))
+         [OnlineApply] = CONVERT(VARCHAR(10), UPPER(NULLIF(LTRIM(RTRIM([OnlineApply])), '') COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT), [XmlCompression] = ISNULL([XmlCompression], 0)
     INTO #TableDefinitions
     FROM OPENJSON(@TableDefinitions) WITH (
       [Schema] NVARCHAR(500) '$.Schema',
       [Name] NVARCHAR(500) '$.Name',
       [CompressionType] NVARCHAR(100) '$.CompressionType',
+      [XmlCompression] BIT '$.XmlCompression',
       [UpdateFillFactor] BIT '$.UpdateFillFactor',
 	  [Indexes] NVARCHAR(MAX) '$.Indexes' AS JSON,
 	  [XmlIndexes] NVARCHAR(MAX) '$.XmlIndexes' AS JSON,
@@ -57,7 +58,7 @@ BEGIN TRY
       ) t;
   
   DROP TABLE IF EXISTS #Tables
-  SELECT [Schema], [Name], [CompressionType], [UpdateFillFactor], [DropIndexesRemovedFromProduct], [OnlineApply],
+  SELECT [Schema], [Name], [CompressionType], [UpdateFillFactor], [DropIndexesRemovedFromProduct], [OnlineApply], [XmlCompression],
          CONVERT(BIT, CASE WHEN OBJECT_ID([Schema] + '.' + [Name], 'U') IS NULL THEN 1 ELSE 0 END) AS MissingTable
     INTO #Tables
     FROM #TableDefinitions WITH (NOLOCK)
@@ -79,14 +80,14 @@ BEGIN TRY
          [IndexColumns] = (SELECT STRING_AGG(CAST(CASE WHEN RTRIM([value]) LIKE '% DESC'
                                                        THEN SchemaSmith.fn_SafeBracketWrap(SUBSTRING(RTRIM([value]), 1, LEN(RTRIM([value])) - 5)) + ' DESC'
                                                        ELSE SchemaSmith.fn_SafeBracketWrap([value])
-                                                       END AS NVARCHAR(MAX)), ',') 
+                                                       END AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal]) 
                              FROM SchemaSmith.fn_SplitList(i.[IndexColumns], ',') 
                              WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
          [IncludeColumns] = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY SchemaSmith.fn_SafeBracketWrap([value]))
                                FROM SchemaSmith.fn_SplitList(i.[IncludeColumns], ',') 
                                WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
          [IgnoreDuplicateKey] = ISNULL(i.[IgnoreDuplicateKey], 0), [PadIndex] = ISNULL(i.[PadIndex], 0), [Disabled] = ISNULL(i.[Disabled], 0),
-         [Order] = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',')
+         [Order] = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal])
                       FROM SchemaSmith.fn_SplitList(i.[Order], ',')
                      WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
          i.[ShouldApplyExpression], i.[VariantName], [Description] = COALESCE(i.[Description], i.[LegacyDescription])
@@ -170,7 +171,7 @@ BEGIN TRY
   SELECT [_RowId] = ROW_NUMBER() OVER (ORDER BY (SELECT NULL)),
          t.[Schema], t.[Name] AS [TableName], [IndexName] = SchemaSmith.fn_SafeBracketWrap(i.[IndexName]), i.[IsPrimary],
          [Column] = SchemaSmith.fn_SafeBracketWrap(i.[Column]), [PrimaryIndex] = SchemaSmith.fn_SafeBracketWrap(i.[PrimaryIndex]),
-         i.[SecondaryIndexType], [XmlCompression] = ISNULL(i.[XmlCompression], 0), i.[ShouldApplyExpression], i.[VariantName],
+         [SecondaryIndexType] = UPPER(i.[SecondaryIndexType] COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT, [XmlCompression] = ISNULL(i.[XmlCompression], 0), i.[ShouldApplyExpression], i.[VariantName],
          i.[Selective], i.[ForPath], [KindPrefix] = CAST(NULL AS NVARCHAR(20)), [KindSuffix] = CAST(NULL AS NVARCHAR(MAX)), i.[Description]
     INTO #XmlIndexes
     FROM #TableDefinitions t WITH (NOLOCK)
@@ -253,13 +254,13 @@ BEGIN TRY
   UPDATE #SpatialIndexes
      SET [IndexName]    = SchemaSmith.fn_SafeBracketWrap([IndexName]),
          [Column]       = SchemaSmith.fn_SafeBracketWrap([Column]),
-         [Tessellation] = UPPER(NULLIF(RTRIM([Tessellation]), '')),
-         [Level1]       = UPPER(NULLIF(RTRIM([Level1]), '')),
-         [Level2]       = UPPER(NULLIF(RTRIM([Level2]), '')),
-         [Level3]       = UPPER(NULLIF(RTRIM([Level3]), '')),
-         [Level4]       = UPPER(NULLIF(RTRIM([Level4]), '')),
+         [Tessellation] = UPPER(NULLIF(RTRIM([Tessellation]), '') COLLATE Latin1_General_BIN2),
+         [Level1]       = UPPER(NULLIF(RTRIM([Level1]), '') COLLATE Latin1_General_BIN2),
+         [Level2]       = UPPER(NULLIF(RTRIM([Level2]), '') COLLATE Latin1_General_BIN2),
+         [Level3]       = UPPER(NULLIF(RTRIM([Level3]), '') COLLATE Latin1_General_BIN2),
+         [Level4]       = UPPER(NULLIF(RTRIM([Level4]), '') COLLATE Latin1_General_BIN2),
          [FillFactor]   = NULLIF([FillFactor], 0),
-         [CompressionType] = UPPER(NULLIF(RTRIM([CompressionType]), ''));
+         [CompressionType] = UPPER(NULLIF(RTRIM([CompressionType]), '') COLLATE Latin1_General_BIN2);
 
   -- Identify SpatialIndexes to skip based on ShouldApply expression (scoped by [_RowId])
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('DELETE FROM #SpatialIndexes WHERE [_RowId] = ' + CAST([_RowId] AS NVARCHAR(20)) + ' AND NOT (' + SchemaSmith.fn_StripLeadingSelect([ShouldApplyExpression]) + ');' AS NVARCHAR(MAX))
@@ -278,7 +279,7 @@ BEGIN TRY
   DROP TABLE IF EXISTS #Statistics
   SELECT [_RowId] = ROW_NUMBER() OVER (ORDER BY (SELECT NULL)),
          t.[Schema], t.[Name] AS [TableName], [StatisticName] = SchemaSmith.fn_SafeBracketWrap(s.[StatisticName]), [SampleSize] = ISNULL(s.[SampleSize], 0), s.[FilterExpression],
-         [Columns] = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',') FROM SchemaSmith.fn_SplitList(s.[Columns], ',') WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
+         [Columns] = (SELECT STRING_AGG(CAST(SchemaSmith.fn_SafeBracketWrap([value]) AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal]) FROM SchemaSmith.fn_SplitList(s.[Columns], ',') WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
          s.[ShouldApplyExpression], s.[VariantName]
     INTO #Statistics
     FROM #TableDefinitions t WITH (NOLOCK)
@@ -316,7 +317,7 @@ BEGIN TRY
          -- default is AUTO, but an explicit "ChangeTracking": null in a table file overwrites it. 'AUTO'
          -- here matches that C# default, so an omitted and an explicitly-null value behave the same.
          [ChangeTracking] = COALESCE(NULLIF(RTRIM(f.[ChangeTracking]), ''), 'AUTO'),
-         [StopList] = CASE WHEN UPPER(SchemaSmith.fn_StripBracketWrapping(RTRIM(f.[StopList]))) = 'OFF' THEN 'OFF' ELSE SchemaSmith.fn_SafeBracketWrap(COALESCE(NULLIF(RTRIM(f.[StopList]), ''), 'SYSTEM')) END,
+         [StopList] = CASE WHEN UPPER(SchemaSmith.fn_StripBracketWrapping(RTRIM(f.[StopList])) COLLATE Latin1_General_BIN2) = 'OFF' THEN 'OFF' ELSE SchemaSmith.fn_SafeBracketWrap(COALESCE(NULLIF(RTRIM(f.[StopList]), ''), 'SYSTEM')) END,
          -- Full-text LANGUAGE churn: a per-column "LANGUAGE nnnn" suffix must round-trip byte-identical
          -- against the live-side build below (drift compares these as strings). Peel it off before
          -- bracket-wrapping the column (+ optional TYPE COLUMN) part -- same shape as the " DESC" handling
@@ -331,7 +332,7 @@ BEGIN TRY
                                                         THEN SchemaSmith.fn_SafeBracketWrapFullTextColumn(LEFT(RTRIM([value]), CHARINDEX(' STATISTICAL_SEMANTICS', RTRIM([value])) - 1)) +
                                                              ' STATISTICAL_SEMANTICS'
                                                    ELSE SchemaSmith.fn_SafeBracketWrapFullTextColumn([value])
-                                                   END AS NVARCHAR(MAX)), ',') FROM SchemaSmith.fn_SplitList(f.[Columns], ',') WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
+                                                   END AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal]) FROM SchemaSmith.fn_SplitList(f.[Columns], ',') WHERE SchemaSmith.fn_StripBracketWrapping(RTRIM(LTRIM([value]))) <> ''),
          f.[ShouldApplyExpression], f.[VariantName]
     INTO #FullTextIndexes
     FROM #TableDefinitions t WITH (NOLOCK)
@@ -362,6 +363,48 @@ BEGIN TRY
   END
 
   IF EXISTS (SELECT 1 FROM #FullTextIndexes WITH (NOLOCK)) EXEC SchemaSmith.DegradeUnsupportedFullText
+
+  -- The package's names reach the server through this database's code page: a letter the page cannot hold arrives as '?' or
+  -- a look-alike. So where the package declares a stored column whose name the page cannot hold, the declaration arrives under
+  -- the folded name and cannot name it: deploying the table would add a column under that name and move or drop what is
+  -- defined on the stored one. Refused before any change. A stored column so named that the package does not declare even
+  -- folded is not refused: it is dropped as removed from the package, or kept, as the settings say.
+  RAISERROR('Validate stored column names survive the code page', 10, 100) WITH NOWAIT
+  DECLARE @v_CpTable NVARCHAR(1010) = NULL, @v_CpColumns NVARCHAR(MAX) = NULL
+  SELECT TOP 1 @v_CpTable = t.[Schema] + '.' + QUOTENAME(c.TABLE_NAME),
+               @v_CpColumns = STUFF((SELECT ', ' + QUOTENAME(c2.COLUMN_NAME)
+                                       FROM INFORMATION_SCHEMA.COLUMNS c2
+                                       WHERE c2.TABLE_SCHEMA = c.TABLE_SCHEMA AND c2.TABLE_NAME = c.TABLE_NAME
+                                         AND CAST(CAST(CAST(c2.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(CAST(c2.COLUMN_NAME AS NVARCHAR(MAX)) AS VARBINARY(MAX))
+                                         AND EXISTS (SELECT 1 FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = t.[Schema] AND i.[TableName] = t.[Name]
+                                                         AND CHARINDEX(QUOTENAME(CAST(c2.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))), ISNULL(i.[IndexColumns], '') + ',' + ISNULL(i.[IncludeColumns], '')) > 0)
+                                       ORDER BY c2.ORDINAL_POSITION
+                                       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+    FROM #Tables t WITH (NOLOCK)
+    JOIN INFORMATION_SCHEMA.COLUMNS c ON t.[Schema] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_SCHEMA)
+                                     AND t.[Name] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_NAME)
+    WHERE CAST(CAST(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(CAST(c.COLUMN_NAME AS NVARCHAR(MAX)) AS VARBINARY(MAX))
+      AND EXISTS (SELECT 1 FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = t.[Schema] AND i.[TableName] = t.[Name]
+                                                     AND CHARINDEX(QUOTENAME(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))), ISNULL(i.[IndexColumns], '') + ',' + ISNULL(i.[IncludeColumns], '')) > 0)
+    ORDER BY t.[Schema], c.TABLE_NAME
+  IF @v_CpTable IS NOT NULL
+    RAISERROR('Table %s holds columns whose stored names have a letter this database''s code page cannot hold: %s. The package declares them, but each name reaches the server as the code page gives it and cannot name the stored column, so the table is not deployed: it would gain a column under that name, and what is defined on the stored column would be moved or dropped. Rename those columns to names the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_CpTable, @v_CpColumns)
+
+  -- Two declared names the server needs unique that reach it alike: a name with letters the code page cannot hold arrives
+  -- changed, so two can arrive the same (or a look-alike and a plain one), and the package can also declare a name twice.
+  -- Deploying would drop what the stored names carry and stop part way at the second name. Refused before any change.
+  DECLARE @v_DupKind NVARCHAR(20) = NULL, @v_DupScope NVARCHAR(1010) = NULL, @v_DupName NVARCHAR(500) = NULL
+  ;WITH d AS (
+    SELECT CAST('indexes' AS NVARCHAR(20)) AS [Kind], CAST(i.[Schema] + '.' + i.[TableName] AS NVARCHAR(1010)) AS [Scope], CAST(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) AS NVARCHAR(500)) COLLATE DATABASE_DEFAULT AS [Nm] FROM #Indexes i WITH (NOLOCK)
+  )
+  SELECT TOP 1 @v_DupKind = d.[Kind], @v_DupScope = d.[Scope], @v_DupName = d.[Nm]
+    FROM d
+    WHERE ISNULL(d.[Nm], '') <> ''
+    GROUP BY d.[Kind], d.[Scope], d.[Nm]
+    HAVING COUNT(*) > 1
+    ORDER BY d.[Kind], d.[Scope], d.[Nm]
+  IF @v_DupName IS NOT NULL
+    RAISERROR('The package declares two %s in %s that reach the server under the same name, %s. A name with letters this database''s code page cannot hold arrives changed, so two names can arrive alike; or the package declares the name twice. Nothing is deployed. Rename one so that the two differ in letters the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_DupKind, @v_DupScope, @v_DupName)
 
   -- Handle index compression changes
   -- OnlineApply: each table's mode (OFF for one the deploy does not find), how each index is built, a REQUIRE this server
@@ -420,6 +463,31 @@ BEGIN TRY
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
       SELECT @@SPID, 'index', f.[Schema] + '.' + f.[TableName] + '.' + f.[IndexName], 'wouldModify'
         FROM #IndexCompressionFixups f WITH (NOLOCK)
+
+  -- As the table quench does it: only where the server can report the setting, or it would rebuild on every deploy.
+  IF {{XmlCompressionCanRead}} = 1
+  BEGIN
+    RAISERROR('Fixup Index XML Compression', 10, 100) WITH NOWAIT
+    SELECT @v_SQL = STRING_AGG(CAST('RAISERROR(''  Altering index XML compression for ' + REPLACE(REPLACE(i.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[IndexName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+                                    'ALTER INDEX ' + i.[IndexName] + ' ON ' + i.[Schema] + '.' + i.[TableName] + ' REBUILD PARTITION=ALL WITH (XML_COMPRESSION=' + CASE WHEN w.[XmlCompression] = 1 THEN 'ON' ELSE 'OFF' END + CASE WHEN ol.[Form] IN ('online', 'resumable') THEN ', ONLINE = ON' ELSE '' END + ');' + CHAR(13) + CHAR(10) +
+                                    'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''' + REPLACE(CASE WHEN si.is_primary_key = 1 OR si.is_unique_constraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((i.[Schema] + '.' + i.[TableName] + '.' + i.[IndexName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'');' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
+      FROM #Indexes i WITH (NOLOCK)
+      JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
+                         AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
+      LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = i.[Schema] AND ol.[TableName] = i.[TableName]
+                                             AND ol.[IndexName] = si.[name] COLLATE DATABASE_DEFAULT
+      -- The clustered index is the table's storage, so the table's setting is its setting too.
+      LEFT JOIN #Tables t WITH (NOLOCK) ON t.[Schema] = i.[Schema] AND t.[Name] = i.[TableName]
+      CROSS APPLY (SELECT [XmlCompression] = CONVERT(TINYINT, CASE WHEN ISNULL(i.[XmlCompression], 0) = 1
+                                                                     OR (si.[index_id] = 1 AND ISNULL(t.[XmlCompression], 0) = 1) THEN 1 ELSE 0 END)) w
+      -- Once per index, not once per partition.
+      WHERE EXISTS (SELECT 1 FROM sys.partitions p
+                     WHERE p.[object_id] = si.[object_id] AND p.index_id = si.index_id
+                       AND COALESCE(CONVERT(TINYINT, {{XmlCompressionRead}}), 0) <> w.[XmlCompression])
+        -- A columnstore index has no XML compression (16210), and a memory-optimized table's indexes are never rebuilt.
+        AND si.[type] NOT IN (5, 6) AND ISNULL(OBJECTPROPERTY(si.[object_id], 'TableIsMemoryOptimized'), 0) = 0
+    IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
+  END
 
   RAISERROR('Collect Existing Index Definitions', 10, 100) WITH NOWAIT
   DROP TABLE IF EXISTS #ExistingIndexes
@@ -620,14 +688,49 @@ BEGIN TRY
                                                                   'XML INDEX [IndexName] ON ' COLLATE DATABASE_DEFAULT + i.[Schema] + '.' + i.[TableName] + ' (' + i.[Column] + ')' + 
                                                                   i.[KindSuffix] + CASE WHEN {{XmlCompressionCanRead}} = 1 AND i.[XmlCompression] = 1 THEN ' WITH (XML_COMPRESSION = ON)' ELSE '' END
 
+  -- sp_rename carries a primary's secondaries over, so a secondary whose only difference is the new name of the primary
+  -- it is built on is not a change; dropping it would rebuild it for nothing.
+  DELETE c
+    FROM #XmlIndexChanges c
+    JOIN #XmlIndexes i WITH (NOLOCK) ON i.[Schema] = c.[Schema] AND i.[TableName] = c.[TableName] AND i.[IndexName] = c.[IndexName]
+    JOIN #ExistingXmlIndexes ei WITH (NOLOCK) ON ei.[xSchema] = i.[Schema] AND ei.[xTableName] = i.[TableName]
+                                             AND ei.[xIndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
+    JOIN #XmlIndexRenames ir WITH (NOLOCK) ON ir.[Schema] = i.[Schema] AND ir.[TableName] = i.[TableName]
+                                          AND SchemaSmith.fn_StripBracketWrapping(ir.[NewName]) = SchemaSmith.fn_StripBracketWrapping(i.[PrimaryIndex])
+    WHERE REPLACE(ei.IndexScript, ' USING XML INDEX ' + QUOTENAME(ir.[OldName]) + ' ', ' USING XML INDEX ' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(ir.[NewName])) + ' ') =
+          'CREATE ' + i.[KindPrefix] + 'XML INDEX ' + i.[IndexName] COLLATE DATABASE_DEFAULT + ' ON ' + i.[Schema] + '.' + i.[TableName] + ' (' + i.[Column] + ')' +
+          i.[KindSuffix] + CASE WHEN {{XmlCompressionCanRead}} = 1 AND i.[XmlCompression] = 1 THEN ' WITH (XML_COMPRESSION = ON)' ELSE '' END
+
   RAISERROR('Handle Renamed Xml Indexes', 10, 100) WITH NOWAIT
+  -- Recorded as the index renames are: under the new name, the old in Detail, read before the renames run.
+  DROP TABLE IF EXISTS #XmlIndexRenameAudit
+  SELECT [ObjectName] = (ir.[Schema] + '.' + ir.[TableName] + '.' + ir.[NewName]) COLLATE DATABASE_DEFAULT,
+         [OldObjectName] = (ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT
+    INTO #XmlIndexRenameAudit
+    FROM #XmlIndexRenames ir WITH (NOLOCK)
+    WHERE INDEXPROPERTY(OBJECT_ID(ir.[Schema] + '.' + ir.[TableName]), SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), 'IndexID') IS NULL
   SELECT @v_SQL = STRING_AGG(CAST('RAISERROR(''  Renaming ' + REPLACE(REPLACE([OldName], '''', ''''''), '%', '%%') + ' to ' + REPLACE(REPLACE([NewName], '''', ''''''), '%', '%%') + ' ON ' + REPLACE(REPLACE(ir.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ir.[TableName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   CASE WHEN INDEXPROPERTY(OBJECT_ID(ir.[Schema] + '.' + ir.[TableName]), SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), 'IndexID') IS NULL
                                        THEN 'EXEC sp_rename N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), '''', '''''') + ''', N''INDEX'';'
-                                       ELSE 'DROP INDEX IF EXISTS ' + QUOTENAME(ir.[OldName]) + ' ON ' + ir.[Schema] + '.' + ir.[TableName] + ';'
+                                       ELSE 'IF INDEXPROPERTY(OBJECT_ID(N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + '''), N''' + REPLACE(ir.[OldName], '''', '''''') + ''', ''IndexID'') IS NOT NULL BEGIN DROP INDEX ' + QUOTENAME(ir.[OldName]) + ' ON ' + ir.[Schema] + '.' + ir.[TableName] + '; ' +
+                                            'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''xmlIndex'', N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped''); END'
                                        END AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
     FROM #XmlIndexRenames ir WITH (NOLOCK)
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
+  INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT @@SPID, 'xmlIndex', [ObjectName], CASE WHEN @WhatIf = 1 THEN 'wouldRename' ELSE 'renamed' END, [OldObjectName]
+      FROM #XmlIndexRenameAudit WITH (NOLOCK)
+  -- #781: as for the indexes, under WhatIf the declaration takes the name the XML index has; a secondary names its primary.
+  IF @WhatIf = 1
+  BEGIN
+    UPDATE i SET [PrimaryIndex] = QUOTENAME(ir.[OldName])
+      FROM #XmlIndexes i
+      JOIN #XmlIndexRenames ir WITH (NOLOCK) ON ir.[Schema] = i.[Schema] AND ir.[TableName] = i.[TableName]
+                                          AND SchemaSmith.fn_StripBracketWrapping(ir.[NewName]) = SchemaSmith.fn_StripBracketWrapping(i.[PrimaryIndex])
+    UPDATE i SET [IndexName] = QUOTENAME(ir.[OldName])
+      FROM #XmlIndexes i
+      JOIN #XmlIndexRenames ir WITH (NOLOCK) ON ir.[Schema] = i.[Schema] AND ir.[TableName] = i.[TableName] AND ir.[NewName] = i.[IndexName]
+  END
     
   -- JSON indexes (2025): the live set, read dynamically because sys.json_indexes exists only there.
   RAISERROR('Collect Existing JSON Index Definitions', 10, 100) WITH NOWAIT
@@ -849,22 +952,42 @@ BEGIN TRY
   -- Every index rename and drop this run will make is known from here on, and none has run yet.
   IF EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND is_cdc_enabled = 1)
      AND EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) JOIN sys.tables st ON st.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) WHERE st.is_tracked_by_cdc = 1)
-    EXEC SchemaSmith.CdcIndexGuard @DropIndexesRemovedFromProduct = @DropIndexesRemovedFromProduct, @DropUnknownIndexes = @DropUnknownIndexes
+    EXEC SchemaSmith.CdcIndexGuard @DropIndexesRemovedFromProduct = @DropIndexesRemovedFromProduct, @DropUnknownIndexes = @DropUnknownIndexes, @ProductName = @ProductName
 
   RAISERROR('Handle Renamed Indexes And Unique Constraints', 10, 100) WITH NOWAIT
+  -- Recorded as the table quench records them: under the new name, the old in Detail, read before the renames run.
+  DROP TABLE IF EXISTS #IndexRenameAudit
+  SELECT [ObjectType] = CAST(CASE WHEN ir.IsConstraint = 1 THEN 'constraint' ELSE 'index' END AS VARCHAR(20)),
+         [ObjectName] = (ir.[Schema] + '.' + ir.[TableName] + '.' + ir.[NewName]) COLLATE DATABASE_DEFAULT,
+         [OldObjectName] = (ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT
+    INTO #IndexRenameAudit
+    FROM #IndexRenames ir WITH (NOLOCK)
+    WHERE CASE WHEN ir.IsConstraint = 1 THEN CASE WHEN OBJECT_ID(ir.[Schema] + '.' + ir.[NewName]) IS NULL THEN 1 ELSE 0 END
+               ELSE CASE WHEN INDEXPROPERTY(OBJECT_ID(ir.[Schema] + '.' + ir.[TableName]), SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), 'IndexID') IS NULL THEN 1 ELSE 0 END END = 1
   SELECT @v_SQL = STRING_AGG(CAST('RAISERROR(''  Renaming ' + REPLACE(REPLACE([OldName], '''', ''''''), '%', '%%') + ' to ' + REPLACE(REPLACE([NewName], '''', ''''''), '%', '%%') + ' ON ' + REPLACE(REPLACE(ir.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ir.[TableName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   CASE WHEN IsConstraint = 1
                                        THEN CASE WHEN OBJECT_ID(ir.[Schema] + '.' + ir.[NewName]) IS NULL
                                                  THEN 'EXEC sp_rename N''' + REPLACE((ir.[Schema] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), '''', '''''') + ''', N''OBJECT'';'
-                                                 ELSE 'ALTER TABLE ' + ir.[Schema] + '.' + ir.[TableName] + ' DROP CONSTRAINT IF EXISTS ' + QUOTENAME(ir.[OldName]) + ';'
+                                                 ELSE 'IF OBJECT_ID(N''' + REPLACE((ir.[Schema] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL BEGIN ALTER TABLE ' + ir.[Schema] + '.' + ir.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(ir.[OldName]) + '; ' +
+                                                      'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped''); END'
                                                  END
                                        ELSE CASE WHEN INDEXPROPERTY(OBJECT_ID(ir.[Schema] + '.' + ir.[TableName]), SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), 'IndexID') IS NULL
                                                  THEN 'EXEC sp_rename N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), '''', '''''') + ''', N''INDEX'';'
-                                                 ELSE 'DROP INDEX IF EXISTS ' + QUOTENAME(ir.[OldName]) + ' ON ' + ir.[Schema] + '.' + ir.[TableName] + ';'
+                                                 ELSE 'IF INDEXPROPERTY(OBJECT_ID(N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + '''), N''' + REPLACE(ir.[OldName], '''', '''''') + ''', ''IndexID'') IS NOT NULL BEGIN DROP INDEX ' + QUOTENAME(ir.[OldName]) + ' ON ' + ir.[Schema] + '.' + ir.[TableName] + '; ' +
+                                                      'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''index'', N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped''); END'
                                                  END
                                        END AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
     FROM #IndexRenames ir WITH (NOLOCK)
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
+  INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT @@SPID, [ObjectType], [ObjectName], CASE WHEN @WhatIf = 1 THEN 'wouldRename' ELSE 'renamed' END, [OldObjectName]
+      FROM #IndexRenameAudit WITH (NOLOCK)
+  -- #781: a preview only prints the renames, so the later passes would find the index under its old name and plan a drop
+  -- and a create. Under WhatIf the declaration takes the name the index has, as it has the declared one after a deploy.
+  IF @WhatIf = 1
+    UPDATE i SET [IndexName] = QUOTENAME(ir.[OldName])
+      FROM #Indexes i
+      JOIN #IndexRenames ir WITH (NOLOCK) ON ir.[Schema] = i.[Schema] AND ir.[TableName] = i.[TableName] AND ir.[NewName] = i.[IndexName]
 
   -- Again after the renames: ownership and the drop set read the indexes' current names.
   RAISERROR('Collect index level extended properties', 10, 100) WITH NOWAIT
@@ -922,6 +1045,8 @@ BEGIN TRY
   SELECT [Schema] = CAST([xSchema] AS NVARCHAR(500)), [TableName] = CAST([xTableName] AS NVARCHAR(500)), [IndexName] = CAST([xIndexName] AS NVARCHAR(500)), IsConstraint, IsUnique, IsClustered
     FROM #ExistingIndexes di WITH (NOLOCK)
     WHERE @DropUnknownIndexes = 1
+      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = di.[xSchema] AND xp.[TableName] = di.[xTableName] AND xp.[IndexName] = di.[xIndexName] AND xp.[value] = @ProductName)
       AND NOT EXISTS (SELECT * FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = di.[xSchema] AND i.[TableName] = di.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = di.[xIndexName])
       -- Not an index that was just RENAMED: it is still in the pre-rename snapshot under its old name,
       -- and without this the deploy logged dropping it (or listed it as a suppressed drop) after renaming it.
@@ -935,6 +1060,8 @@ BEGIN TRY
   SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
     FROM #ExistingXmlIndexes ei WITH (NOLOCK)
     WHERE @DropUnknownIndexes = 1
+      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
       AND NOT EXISTS (SELECT * FROM #XmlIndexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
       -- Not an index that was just RENAMED: it is still in the pre-rename snapshot under its old name,
       -- and without this the deploy logged dropping it (or listed it as a suppressed drop) after renaming it.
@@ -948,6 +1075,8 @@ BEGIN TRY
   SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
     FROM #ExistingSpatialIndexes ei WITH (NOLOCK)
     WHERE @DropUnknownIndexes = 1
+      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
       AND NOT EXISTS (SELECT * FROM #SpatialIndexes s WITH (NOLOCK) WHERE s.[Schema] = ei.[xSchema] AND s.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(s.[IndexName]) = ei.[xIndexName])
   UNION
   -- Spatial indexes where a declared attribute differs
@@ -958,6 +1087,8 @@ BEGIN TRY
   SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
     FROM #ExistingJsonIndexes ei WITH (NOLOCK)
     WHERE @DropUnknownIndexes = 1
+      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
       AND NOT EXISTS (SELECT * FROM #JsonIndexes j WITH (NOLOCK) WHERE j.[Schema] = ei.[xSchema] AND j.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(j.[IndexName]) = ei.[xIndexName])
   UNION
   SELECT [Schema], [TableName], SchemaSmith.fn_StripBracketWrapping([IndexName]), [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
@@ -1088,7 +1219,8 @@ BEGIN TRY
         SELECT CAST(di.[xSchema] AS NVARCHAR(500)), CAST(di.[xTableName] AS NVARCHAR(500)), CAST(di.[xIndexName] AS NVARCHAR(500)),
                CASE WHEN di.[IsConstraint] = 1 THEN 'constraint' ELSE 'index' END
           FROM #ExistingIndexes di WITH (NOLOCK)
-          WHERE NOT EXISTS (SELECT * FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = di.[xSchema] AND i.[TableName] = di.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = di.[xIndexName])
+          WHERE NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = di.[xSchema] AND xp.[TableName] = di.[xTableName] AND xp.[IndexName] = di.[xIndexName] AND xp.[value] = @ProductName)
+            AND NOT EXISTS (SELECT * FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = di.[xSchema] AND i.[TableName] = di.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = di.[xIndexName])
             -- Not an index that was just RENAMED: it is still in the pre-rename snapshot under its old name,
             -- and without this the deploy logged dropping it (or listed it as a suppressed drop) after renaming it.
             AND NOT EXISTS (SELECT * FROM #IndexRenames rn WITH (NOLOCK) WHERE rn.[Schema] = di.[xSchema] AND rn.[TableName] = di.[xTableName] AND rn.[OldName] = di.[xIndexName])
@@ -1096,7 +1228,8 @@ BEGIN TRY
         -- Unknown xml indexes (minus the @DropUnknownIndexes gate)
         SELECT CAST(ei.[xSchema] AS NVARCHAR(500)), CAST(ei.[xTableName] AS NVARCHAR(500)), CAST(ei.[xIndexName] AS NVARCHAR(500)), 'index'
           FROM #ExistingXmlIndexes ei WITH (NOLOCK)
-          WHERE NOT EXISTS (SELECT * FROM #XmlIndexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
+          WHERE NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
+            AND NOT EXISTS (SELECT * FROM #XmlIndexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
             -- Not an index that was just RENAMED: it is still in the pre-rename snapshot under its old name,
             -- and without this the deploy logged dropping it (or listed it as a suppressed drop) after renaming it.
             AND NOT EXISTS (SELECT * FROM #XmlIndexRenames rn WITH (NOLOCK) WHERE rn.[Schema] = ei.[xSchema] AND rn.[TableName] = ei.[xTableName] AND rn.[OldName] = ei.[xIndexName])
@@ -1104,12 +1237,14 @@ BEGIN TRY
         -- Unknown spatial indexes (minus the @DropUnknownIndexes gate)
         SELECT CAST(ei.[xSchema] AS NVARCHAR(500)), CAST(ei.[xTableName] AS NVARCHAR(500)), CAST(ei.[xIndexName] AS NVARCHAR(500)), 'index'
           FROM #ExistingSpatialIndexes ei WITH (NOLOCK)
-          WHERE NOT EXISTS (SELECT * FROM #SpatialIndexes s WITH (NOLOCK) WHERE s.[Schema] = ei.[xSchema] AND s.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(s.[IndexName]) = ei.[xIndexName])
+          WHERE NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
+            AND NOT EXISTS (SELECT * FROM #SpatialIndexes s WITH (NOLOCK) WHERE s.[Schema] = ei.[xSchema] AND s.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(s.[IndexName]) = ei.[xIndexName])
         UNION
         -- Unknown JSON indexes (minus the @DropUnknownIndexes gate)
         SELECT CAST(ei.[xSchema] AS NVARCHAR(500)), CAST(ei.[xTableName] AS NVARCHAR(500)), CAST(ei.[xIndexName] AS NVARCHAR(500)), 'index'
           FROM #ExistingJsonIndexes ei WITH (NOLOCK)
-          WHERE NOT EXISTS (SELECT * FROM #JsonIndexes j WITH (NOLOCK) WHERE j.[Schema] = ei.[xSchema] AND j.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(j.[IndexName]) = ei.[xIndexName])
+          WHERE NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
+            AND NOT EXISTS (SELECT * FROM #JsonIndexes j WITH (NOLOCK) WHERE j.[Schema] = ei.[xSchema] AND j.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(j.[IndexName]) = ei.[xIndexName])
       ) w
     IF @v_SQL IS NOT NULL EXEC(@v_SQL)
   END
@@ -1120,28 +1255,36 @@ BEGIN TRY
                                        THEN 'ALTER TABLE ' + di.[Schema] + '.' + di.[TableName] + ' DROP CONSTRAINT IF EXISTS ' + QUOTENAME(di.[IndexName]) + od.[With] + ';'
                                        ELSE 'DROP INDEX IF EXISTS ' + QUOTENAME(di.[IndexName]) + ' ON ' + di.[Schema] + '.' + di.[TableName] + od.[With] + ';'
                                        END + CHAR(13) + CHAR(10) +
-                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, N''' + REPLACE(CASE WHEN IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', ''' + REPLACE((di.[Schema] + '.' + di.[TableName] + '.' + QUOTENAME(di.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'', ' + CASE WHEN od.[With] <> '' THEN '''online''' ELSE 'NULL' END + ');' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10)) WITHIN GROUP (ORDER BY CASE WHEN [IsClustered] = 0 THEN 0 ELSE 1 END)
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, N''' + REPLACE(dk.[Kind], '''', '''''') + ''', ''' + REPLACE((di.[Schema] + '.' + di.[TableName] + '.' + QUOTENAME(di.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'', ' + CASE WHEN od.[With] <> '' THEN '''online''' ELSE 'NULL' END + ');' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10)) WITHIN GROUP (ORDER BY CASE WHEN [IsClustered] = 0 THEN 0 ELSE 1 END)
     FROM #IndexesToDrop di WITH (NOLOCK)
     -- Only a clustered index can be dropped online (3745); its heap is then built without blocking.
     CROSS APPLY (SELECT [With] = CASE WHEN di.[IsClustered] = 1 AND SchemaSmith.fn_OnlineOperationsAvailable() = 1
                                            AND EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = di.[Schema] AND ot.[Name] = di.[TableName] AND ot.[Mode] <> 'OFF')
                                       THEN ' WITH (ONLINE = ON)' ELSE '' END) od
+    -- An XML index is recorded as xmlIndex, as its create is, so a re-created one reads as one object.
+    CROSS APPLY (SELECT [Kind] = CASE WHEN di.IsConstraint = 1 THEN 'constraint'
+                                      WHEN EXISTS (SELECT 1 FROM sys.xml_indexes x WHERE x.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND x.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT) THEN 'xmlIndex'
+                                      ELSE 'index' END) dk
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 
   IF @WhatIf = 1
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode)
-      SELECT @@SPID, CASE WHEN IsConstraint = 1 THEN 'constraint' ELSE 'index' END, di.[Schema] + '.' + di.[TableName] + '.' + QUOTENAME(di.[IndexName]), 'wouldDrop',
+      SELECT @@SPID, dk.[Kind], di.[Schema] + '.' + di.[TableName] + '.' + QUOTENAME(di.[IndexName]), 'wouldDrop',
              CASE WHEN od.[With] <> '' THEN 'online' END
         FROM #IndexesToDrop di WITH (NOLOCK)
         -- Only a clustered index can be dropped online (3745); its heap is then built without blocking.
         CROSS APPLY (SELECT [With] = CASE WHEN di.[IsClustered] = 1 AND SchemaSmith.fn_OnlineOperationsAvailable() = 1
                                                AND EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = di.[Schema] AND ot.[Name] = di.[TableName] AND ot.[Mode] <> 'OFF')
                                           THEN ' WITH (ONLINE = ON)' ELSE '' END) od
+        CROSS APPLY (SELECT [Kind] = CASE WHEN di.IsConstraint = 1 THEN 'constraint'
+                                          WHEN EXISTS (SELECT 1 FROM sys.xml_indexes x WHERE x.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND x.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT) THEN 'xmlIndex'
+                                          ELSE 'index' END) dk
 
   RAISERROR('Fixup Modified Fillfactors', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STRING_AGG(CAST('RAISERROR(''  Fixup ' + REPLACE(REPLACE(CASE WHEN IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' fillfactor in ' + REPLACE(REPLACE(i.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[IndexName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT; ' + 
                                   'ALTER INDEX ' + i.[IndexName] + ' ON ' + i.[Schema] + '.' + i.[TableName] + ' REBUILD WITH (FILLFACTOR = ' + CONVERT(NVARCHAR(5), i.[FillFactor]) + ', SORT_IN_TEMPDB = ON' +
-                                  CASE WHEN ol.[Form] IN ('online', 'resumable') THEN ', ONLINE = ON' ELSE '' END + ');' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
+                                  CASE WHEN ol.[Form] IN ('online', 'resumable') THEN ', ONLINE = ON' ELSE '' END + ');' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''' + REPLACE(CASE WHEN ei.IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((i.[Schema] + '.' + i.[TableName] + '.' + i.[IndexName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'');' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
     FROM #ExistingIndexes ei WITH (NOLOCK)
     JOIN #Indexes i WITH (NOLOCK) ON ei.[xSchema] = i.[Schema]
                                  AND ei.[xTableName] = i.[TableName]
@@ -1151,8 +1294,12 @@ BEGIN TRY
     WHERE i.[UpdateFillFactor] = 1
       AND ei.[FillFactor] <> i.[FillFactor]
       AND INDEXPROPERTY(OBJECT_ID(i.[Schema] + '.' + i.[TableName]), ei.[xIndexName], 'IndexID') IS NOT NULL
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
-  
+      -- A preview leaves a modified index in place; the deploy has dropped it by now and rebuilds nothing.
+      AND (@WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                       WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
+                                         AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(ei.[xIndexName])))
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
+
   RAISERROR('Collect Existing Statistics Definitions', 10, 100) WITH NOWAIT
   DROP TABLE IF EXISTS #ExistingStats
   SELECT t.[Schema], [TableName] = t.[Name], [StatsName] = si.[Name] COLLATE DATABASE_DEFAULT,
@@ -1186,9 +1333,10 @@ BEGIN TRY
   
   RAISERROR('Drop Modified Statistics', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STRING_AGG(CAST('RAISERROR(''  Dropping statistics ' + REPLACE(REPLACE(sc.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(sc.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(sc.[StatisticName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'DROP STATISTICS ' + sc.[Schema] + '.' + sc.[TableName] + '.' + sc.[StatisticName] + ';' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
+                                  'DROP STATISTICS ' + sc.[Schema] + '.' + sc.[TableName] + '.' + sc.[StatisticName] + ';' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''statistic'', N''' + REPLACE((sc.[Schema] + '.' + sc.[TableName] + '.' + sc.[StatisticName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
     FROM #StatsChanges sc WITH (NOLOCK)
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   
   -- A table can hold only one clustered index. When the product declares a clustered index that
   -- doesn't yet exist by name and a DIFFERENT clustered index already occupies the slot, drop the
@@ -1211,11 +1359,16 @@ BEGIN TRY
                                   CASE WHEN si.is_primary_key = 1 OR si.is_unique_constraint = 1
                                        THEN 'ALTER TABLE ' + mct.[Schema] + '.' + mct.[TableName] + ' DROP CONSTRAINT IF EXISTS ' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT) + ';'
                                        ELSE 'DROP INDEX IF EXISTS ' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT) + ' ON ' + mct.[Schema] + '.' + mct.[TableName] + ';'
-                                       END AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
+                                       END + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''' + REPLACE(CASE WHEN si.is_primary_key = 1 OR si.is_unique_constraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((mct.[Schema] + '.' + mct.[TableName] + '.' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT)) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
     FROM #MissingClusteredIndexTables mct WITH (NOLOCK)
     JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(mct.[Schema] + '.' + mct.[TableName])
                                      AND si.[type] IN (1, 5)
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+    -- A preview drops nothing, so a clustered index an earlier pass would drop is still here; count it once.
+    WHERE @WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                      WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
+                                        AND a.ObjectName = mct.[Schema] + '.' + mct.[TableName] + '.' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT))
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
 
   -- Filegroup placement (#filegroups): a NEW index declaring a filegroup name that does not exist on this
   -- target must fail loudly BEFORE any DDL runs, naming both the index and the filegroup -- same contract as
@@ -1335,10 +1488,14 @@ BEGIN TRY
     FROM #Indexes i WITH (NOLOCK)
     LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = i.[Schema] AND ol.[TableName] = i.[TableName]
                                            AND ol.[IndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
-    WHERE NOT EXISTS (SELECT * 
+    WHERE NOT EXISTS (SELECT *
                         FROM sys.indexes si
-                        WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName]) 
-                          AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))    
+                        WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
+                          AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
+      -- Under WhatIf a paused build is still missing from sys.indexes, but the real run resumes it rather than creating it.
+      AND NOT (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                        WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldCreate' AND a.ObjectType = 'index' AND a.Mode = 'resumable'
+                                          AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))))
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
   IF @WhatIf = 1
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode)
@@ -1346,13 +1503,17 @@ BEGIN TRY
         FROM #Indexes i WITH (NOLOCK)
         LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = i.[Schema] AND ol.[TableName] = i.[TableName]
                                                AND ol.[IndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
-        WHERE NOT EXISTS (SELECT * FROM sys.indexes si
-                            WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
-                              AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
-              -- Under WhatIf a modified index was not really dropped, but the real run re-creates it.
-              OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
-                          WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
-                            AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName])))
+        WHERE (NOT EXISTS (SELECT * FROM sys.indexes si
+                             WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
+                               AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
+               -- Under WhatIf a modified index was not really dropped, but the real run re-creates it.
+               OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                           WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
+                             AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))))
+          -- The resume step already listed a paused build it finishes.
+          AND NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                           WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldCreate' AND a.ObjectType = 'index' AND a.Mode = 'resumable'
+                             AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName])))
 
   RAISERROR('Resume System Versioning Suspended For A Primary Key Rebuild', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Resuming system versioning on ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
@@ -1386,10 +1547,14 @@ BEGIN TRY
     FROM #XmlIndexes i WITH (NOLOCK)
     LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'xmlIndex' AND ol.[Schema] = i.[Schema] AND ol.[TableName] = i.[TableName]
                                            AND ol.[IndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
-    WHERE NOT EXISTS (SELECT * 
+    WHERE NOT EXISTS (SELECT *
                         FROM sys.xml_indexes si
-                        WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName]) 
-                          AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))    
+                        WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
+                          AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
+          -- Under WhatIf a changed XML index was not really dropped, but the real run re-creates it.
+          OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                       WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'xmlIndex'
+                                         AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))))
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
   IF @WhatIf = 1
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode)
@@ -1400,6 +1565,9 @@ BEGIN TRY
         WHERE NOT EXISTS (SELECT * FROM sys.xml_indexes si
                             WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
                               AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
+              OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                          WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'xmlIndex'
+                            AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName])))
 
   RAISERROR('Add missing ProductName extended property to xml indexes', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STRING_AGG(CAST('EXEC sp_addextendedproperty @name = N''ProductName'', @value = N''' + REPLACE(@ProductName, '''', '''''') + ''', ' +
@@ -1435,10 +1603,14 @@ BEGIN TRY
                    CASE WHEN s.[FillFactor] IS NOT NULL THEN ', FILLFACTOR = ' + CONVERT(NVARCHAR(10), s.[FillFactor]) ELSE '' END +
                    CASE WHEN s.[CompressionType] IS NOT NULL THEN ', DATA_COMPRESSION = ' + s.[CompressionType] ELSE '' END) o
     WHERE OBJECT_ID(s.[Schema] + '.' + s.[TableName]) IS NOT NULL
-      AND INDEXPROPERTY(OBJECT_ID(s.[Schema] + '.' + s.[TableName]), SchemaSmith.fn_StripBracketWrapping(s.[IndexName]), 'IndexID') IS NULL
+      AND (INDEXPROPERTY(OBJECT_ID(s.[Schema] + '.' + s.[TableName]), SchemaSmith.fn_StripBracketWrapping(s.[IndexName]), 'IndexID') IS NULL
+           -- Under WhatIf a changed spatial index was not really dropped, but the real run re-creates it.
+           OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                        WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'index'
+                                          AND a.ObjectName = s.[Schema] + '.' + s.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(s.[IndexName])))))
     ORDER BY s.[Schema], s.[TableName], s.[IndexName]
     FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
 
   RAISERROR('Add missing ProductName extended property to spatial indexes', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('EXEC sp_addextendedproperty @name = N''ProductName'', @value = N''' + REPLACE(@ProductName, '''', '''''') + ''', ' +
@@ -1454,7 +1626,7 @@ BEGIN TRY
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 
-{{CreateMissingJsonIndexes}}  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+{{CreateMissingJsonIndexes}}  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
 
   RAISERROR('Add missing ProductName extended property to JSON indexes', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('EXEC sp_addextendedproperty @name = N''ProductName'', @value = N''' + REPLACE(@ProductName, '''', '''''') + ''', ' +
@@ -1474,13 +1646,40 @@ BEGIN TRY
   SELECT @v_SQL = STRING_AGG(CAST('RAISERROR(''  Creating statistics ' + REPLACE(REPLACE(s.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(s.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(s.[StatisticName], '''', ''''''), '%', '%%') + REPLACE(CASE WHEN RTRIM(ISNULL(s.[VariantName], '')) <> '' THEN ' (variant: ' + REPLACE(RTRIM(s.[VariantName]), '''', '''''') + ')' ELSE '' END, '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'CREATE STATISTICS ' + s.[StatisticName] + ' ON ' + s.[Schema] + '.' + s.[TableName] + ' (' + s.[Columns] + ')' +
                                   CASE WHEN RTRIM(ISNULL(s.[FilterExpression], '')) <> '' THEN ' WHERE ' + s.[FilterExpression] ELSE '' END +
-                                  CASE WHEN ISNULL(s.[SampleSize], 0) > 0 THEN ' WITH SAMPLE ' + CAST(s.[SampleSize] AS NVARCHAR(20)) + ' PERCENT' ELSE '' END + ';' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
+                                  CASE WHEN ISNULL(s.[SampleSize], 0) > 0 THEN ' WITH SAMPLE ' + CAST(s.[SampleSize] AS NVARCHAR(20)) + ' PERCENT' ELSE '' END + ';' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''statistic'', N''' + REPLACE((s.[Schema] + '.' + s.[TableName] + '.' + s.[StatisticName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'');' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
     FROM #Statistics s WITH (NOLOCK)
-    WHERE NOT EXISTS (SELECT * 
+    WHERE NOT EXISTS (SELECT *
                         FROM sys.stats ss
-                        WHERE ss.[object_id] = OBJECT_ID(s.[Schema] + '.' + s.[TableName]) 
+                        WHERE ss.[object_id] = OBJECT_ID(s.[Schema] + '.' + s.[TableName])
                           AND ss.[name] = SchemaSmith.fn_StripBracketWrapping(s.[StatisticName]))
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+          -- Under WhatIf a modified statistic was not really dropped, but the real run re-creates it.
+          OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                       WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'statistic'
+                                         AND a.ObjectName = s.[Schema] + '.' + s.[TableName] + '.' + s.[StatisticName]))
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
+
+  -- No-drop protection tier (#270): a full-text index the package no longer declares is kept, and recorded as
+  -- 'dropSuppressed' for the manifest. Taking it off the existing set keeps the pass below from comparing it with a
+  -- declaration that is not there; a declared one that changed is still rebuilt. One an earlier pass had to drop is
+  -- not listed as kept. Audit rows only -- no DDL -- so this runs regardless of @WhatIf.
+  IF @CaptureWouldDrop = 1
+  BEGIN
+    RAISERROR('Capture full-text indexes suppressed by PreventDrop (would drop by absence)', 10, 100) WITH NOWAIT
+    SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST(
+      'RAISERROR(''  Full-text index on ' + REPLACE(REPLACE(ei.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ei.[TableName], '''', ''''''), '%', '%%') + ' removed from product but PreventDrop is active -- skipping drop (protected)'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+      'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''fullTextIndex'', N''' + REPLACE((ei.[Schema] + '.' + ei.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropSuppressed'');' AS NVARCHAR(MAX))
+      FROM #ExistingFullTextIndexes ei WITH (NOLOCK)
+      JOIN sys.fulltext_indexes ft ON ft.[object_id] = OBJECT_ID(ei.[Schema] + '.' + ei.[TableName])
+      WHERE NOT EXISTS (SELECT 1 FROM #FullTextIndexes fi WITH (NOLOCK) WHERE fi.[Schema] = ei.[Schema] AND fi.[TableName] = ei.[TableName])
+        AND NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                         WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'fullTextIndex'
+                           AND a.ObjectName = ei.[Schema] + '.' + ei.[TableName])
+      FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+    IF @v_SQL IS NOT NULL EXEC(@v_SQL)
+    DELETE ei FROM #ExistingFullTextIndexes ei
+      WHERE NOT EXISTS (SELECT 1 FROM #FullTextIndexes fi WITH (NOLOCK) WHERE fi.[Schema] = ei.[Schema] AND fi.[TableName] = ei.[TableName])
+  END
 
   -- A full-text index's columns are a set: the order they are declared in is not a change.
   RAISERROR('Drop Modified or Removed FullText Indexes', 10, 100) WITH NOWAIT
@@ -1507,12 +1706,16 @@ BEGIN TRY
         LEFT JOIN #FullTextIndexes fi WITH (NOLOCK) ON fi.[Schema] = ei.[Schema]
                                                    AND fi.[TableName] = ei.[TableName]
         JOIN sys.fulltext_indexes ft ON ft.[object_id] = OBJECT_ID(ei.[Schema] + '.' + ei.[TableName])
-        WHERE (EXISTS (SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(fi.[Columns], ''), ',') EXCEPT SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(ei.[Columns], ''), ',')) OR EXISTS (SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(ei.[Columns], ''), ',') EXCEPT SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(fi.[Columns], ''), ',')))
+        WHERE ((EXISTS (SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(fi.[Columns], ''), ',') EXCEPT SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(ei.[Columns], ''), ',')) OR EXISTS (SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(ei.[Columns], ''), ',') EXCEPT SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(fi.[Columns], ''), ',')))
            OR SchemaSmith.fn_StripBracketWrapping(fi.[FullTextCatalog]) <> SchemaSmith.fn_StripBracketWrapping(ei.[FullTextCatalog])
            OR SchemaSmith.fn_StripBracketWrapping(fi.[KeyIndex]) <> SchemaSmith.fn_StripBracketWrapping(ei.[KeyIndex])
            OR fi.[ChangeTracking] <> ei.[ChangeTracking]
            OR RTRIM(ISNULL(fi.[StopList], '')) <> RTRIM(ISNULL(ei.[StopList], ''))
-           OR fi.[TableName] IS NULL
+           OR fi.[TableName] IS NULL)
+          -- A preview drops nothing, so one the key-index pass above would drop is still here; count it once.
+          AND NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                           WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'fullTextIndex'
+                             AND a.ObjectName = ei.[Schema] + '.' + ei.[TableName])
 
   RAISERROR('Add Missing FullText Indexes', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STRING_AGG(CAST('RAISERROR(''  Adding fulltext index on ' + REPLACE(REPLACE(fi.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(fi.[TableName], '''', ''''''), '%', '%%') + REPLACE(CASE WHEN RTRIM(ISNULL(fi.[VariantName], '')) <> '' THEN ' (variant: ' + REPLACE(RTRIM(fi.[VariantName]), '''', '''''') + ')' ELSE '' END, '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
@@ -1522,6 +1725,10 @@ BEGIN TRY
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''fullTextIndex'', N''' + REPLACE((fi.[Schema] + '.' + fi.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'');' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
     FROM #FullTextIndexes fi WITH (NOLOCK)
     WHERE NOT EXISTS (SELECT * FROM sys.fulltext_indexes ft WHERE ft.[object_id] = OBJECT_ID(fi.[Schema] + '.' + fi.[TableName]))
+          -- Under WhatIf a changed full-text index was not really dropped, but the real run re-creates it.
+          OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                       WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'fullTextIndex'
+                                         AND a.ObjectName = fi.[Schema] + '.' + fi.[TableName]))
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 
   -- #363: WhatIf twin of the embedded 'fullTextIndex'/'created' audit above; same predicate.
@@ -1530,6 +1737,9 @@ BEGIN TRY
       SELECT @@SPID, 'fullTextIndex', fi.[Schema] + '.' + fi.[TableName], 'wouldCreate'
         FROM #FullTextIndexes fi WITH (NOLOCK)
         WHERE NOT EXISTS (SELECT * FROM sys.fulltext_indexes ft WHERE ft.[object_id] = OBJECT_ID(fi.[Schema] + '.' + fi.[TableName]))
+              OR EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                          WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'fullTextIndex'
+                            AND a.ObjectName = fi.[Schema] + '.' + fi.[TableName])
 
   -- Once every index exists: a declared Disabled state is state on an index that must already be there.
   IF EXISTS (SELECT 1 FROM #Indexes WITH (NOLOCK) WHERE [Disabled] = 1)

@@ -43,9 +43,5 @@ internal static class SessionLogin
         {
             return Unread(server, ex, warn);
         }
-        catch (SqlServerErrorException ex)
-        {
-            return Unread(server, ex, warn);
-        }
     }
 }

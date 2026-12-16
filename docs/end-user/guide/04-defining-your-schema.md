@@ -36,7 +36,7 @@ Your team needs a `Promotions` table to track discount campaigns. Here's what yo
 }
 ```
 
-That's the entire table definition. Every column, every constraint, every index -- all in one readable file. For every property available in a table JSON file on every platform, see the [Schema Packages Reference](../reference/schema-packages.md#table-json-format----shared-properties).
+That's the entire table definition. Every column, every constraint, every index -- all in one readable file. For every property available in a table JSON file on every platform, see the [Schema Packages Reference](../reference/table-json.md#table-json-format----shared-properties).
 
 **2. Quench it.** Run SchemaQuench against your development database:
 
@@ -290,11 +290,11 @@ When you toggle `IsTemporal` back to `false`, SchemaSmith emits `SET (SYSTEM_VER
 
 **Columnstore indexes.** Analytic queries that scan millions of rows for aggregations and reports are where row-store indexes struggle. Add `"ColumnStore": true` to any index definition and SchemaSmith creates a columnstore index instead of the default B-tree structure. SQL Server also supports `"CompressionType": "COLUMNSTORE_ARCHIVE"` for maximum compression on cold data. No separate DDL, no separate tooling -- just a flag on the index object you already know.
 
-**Full-text search.** Natural-language search over text columns requires a full-text index -- a catalog-backed structure that SQL Server manages separately from its B-tree indexes. Declare it as a `FullTextIndex` object on the table, specifying the catalog, the unique key index, the columns to index, and the change-tracking mode. SQL Server allows one full-text index per table, but that one index can cover multiple text columns at once. For the full property set, variant rules, and conditional-application patterns, see the [Full-Text Index (SQL Server) reference](../reference/schema-packages.md#full-text-index-sql-server).
+**Full-text search.** Natural-language search over text columns requires a full-text index -- a catalog-backed structure that SQL Server manages separately from its B-tree indexes. Declare it as a `FullTextIndex` object on the table, specifying the catalog, the unique key index, the columns to index, and the change-tracking mode. SQL Server allows one full-text index per table, but that one index can cover multiple text columns at once. For the full property set, variant rules, and conditional-application patterns, see the [Full-Text Index (SQL Server) reference](../reference/table-json.md#full-text-index-sql-server).
 
-**CDC -- brief note.** Set `"EnableCDC": true` on any table to enable Change Data Capture. When you later add a column, or replace one (an identity or column-set change), SchemaSmith adds a *second* capture instance covering the new column set and leaves the original one in place, holding everything it has captured so far. That is SQL Server's own pattern for changing the shape of a tracked table without losing history. A column altered in place -- a wider type, a nullability or collation change -- needs no rotation: SQL Server carries it into the change table itself. To keep change tables off the default filegroup, add `"CdcFilegroup": "<filegroup>"` to the table or to `Template.json` -- see [Where change tables go](../reference/schema-packages.md#where-change-tables-go).
+**CDC -- brief note.** Set `"EnableCDC": true` on any table to enable Change Data Capture. When you later add a column, or replace one (an identity or column-set change), SchemaSmith adds a *second* capture instance covering the new column set and leaves the original one in place, holding everything it has captured so far. That is SQL Server's own pattern for changing the shape of a tracked table without losing history. A column altered in place -- a wider type, a nullability or collation change -- needs no rotation: SQL Server carries it into the change table itself. To keep change tables off the default filegroup, add `"CdcFilegroup": "<filegroup>"` to the table or to `Template.json` -- see [Where change tables go](../reference/table-json.md#where-change-tables-go).
 
-**Change tracking -- brief note.** Set `"EnableChangeTracking": true` to have SQL Server record *which rows* changed since a given version -- lighter than CDC, and enough when a reader just needs to re-fetch what moved. Add `"TrackColumnsUpdated": true` to record which columns changed too. Both CDC and change tracking have to be switched on at the database level first; SchemaSmith tells you when a table asked for one and the database has not got it, rather than deploying green and leaving it off. See [Change Tracking](../reference/schema-packages.md#change-tracking-sql-server).
+**Change tracking -- brief note.** Set `"EnableChangeTracking": true` to have SQL Server record *which rows* changed since a given version -- lighter than CDC, and enough when a reader just needs to re-fetch what moved. Add `"TrackColumnsUpdated": true` to record which columns changed too. Both CDC and change tracking have to be switched on at the database level first; SchemaSmith tells you when a table asked for one and the database has not got it, rather than deploying green and leaving it off. See [Change Tracking](../reference/table-json.md#change-tracking-sql-server).
 
 > **Action required:** The old capture instance is yours to retire, because only you know when your readers have finished with it. Once they have, drop it with `EXEC sys.sp_cdc_disable_table @source_schema = N'dbo', @source_name = N'YourTable', @capture_instance = N'<name>'` -- the deploy log names the instance for you. SQL Server allows only two capture instances per table, so until you drop it the next column change on that table will be refused, with a message telling you which tables are affected. The deploy stops before changing or dropping anything, on any table, so nothing is half-applied. Neither a column option (`NOT FOR REPLICATION`, `ROWGUIDCOL`, a mask) nor a dropped column rotates.
 
@@ -313,9 +313,9 @@ When you toggle `IsTemporal` back to `false`, SchemaSmith emits `SET (SYSTEM_VER
 }
 ```
 
-Declare these in the `ExcludeConstraints` array on the table. This is something a unique index simply cannot express -- it requires a different constraint type entirely. For the full property set including deferrable options, see the [Exclude Constraints (PostgreSQL) reference](../reference/schema-packages.md#exclude-constraints-postgresql).
+Declare these in the `ExcludeConstraints` array on the table. This is something a unique index simply cannot express -- it requires a different constraint type entirely. For the full property set including deferrable options, see the [Exclude Constraints (PostgreSQL) reference](../reference/table-json.md#exclude-constraints-postgresql).
 
-**Materialized views.** Some queries are too expensive to compute on every request -- reporting aggregations, denormalized read models, dashboards pulling from many joined tables. Materialize the result: PostgreSQL computes the query once, stores it as a physical table, and you refresh it on demand. SchemaSmith manages the create/drop lifecycle and the view's own indexes in a `Materialized Views/` folder alongside your regular tables. For the full shape including `WithData`, `Tablespace`, and index declarations, see the [Materialized View reference](../reference/schema-packages.md#materialized-view-json-format-postgresql).
+**Materialized views.** Some queries are too expensive to compute on every request -- reporting aggregations, denormalized read models, dashboards pulling from many joined tables. Materialize the result: PostgreSQL computes the query once, stores it as a physical table, and you refresh it on demand. SchemaSmith manages the create/drop lifecycle and the view's own indexes in a `Materialized Views/` folder alongside your regular tables. For the full shape including `WithData`, `Tablespace`, and index declarations, see the [Materialized View reference](../reference/declared-objects.md#materialized-view-json-format-postgresql).
 
 **Generated columns.** A generated column derives its value from an expression over other columns in the same row -- the engine maintains the value for you. By default it's persisted on disk (STORED); set `"Virtual": true` on the column and PostgreSQL recomputes it on every read instead (VIRTUAL). Declare it with `GenerationExpression`:
 
@@ -325,7 +325,7 @@ Declare these in the `ExcludeConstraints` array on the table. This is something 
 
 The engine keeps the value current on every insert and update. No triggers, no application-layer logic.
 
-> **Note:** PostgreSQL also supports `"RowLevelSecurity": true` and `"ForceRowLevelSecurity": true` on the table, together with a `"Policies"` array declaring the policies themselves. **Both halves matter:** a table with row-level security enabled and no policy returns no rows to anyone but its owner, so enabling the flag without declaring a policy locks the table. SchemaSmith creates declared policies that are missing, drops ones the package no longer declares, and applies an edited `USING` or `WITH CHECK` expression in place with `ALTER POLICY`. See [Row-Level Security Policies](../reference/schema-packages.md#row-level-security-policies-postgresql).
+> **Note:** PostgreSQL also supports `"RowLevelSecurity": true` and `"ForceRowLevelSecurity": true` on the table, together with a `"Policies"` array declaring the policies themselves. **Both halves matter:** a table with row-level security enabled and no policy returns no rows to anyone but its owner, so enabling the flag without declaring a policy locks the table. SchemaSmith creates declared policies that are missing, drops ones the package no longer declares, and applies an edited `USING` or `WITH CHECK` expression in place with `ALTER POLICY`. See [Row-Level Security Policies](../reference/table-json.md#row-level-security-policies-postgresql).
 
 > **PostgreSQL:** Advanced index methods -- GIN for JSONB and arrays, GiST for ranges and geometry, BRIN for append-only time-series -- are available via `"AccessMethod"` on any index definition (e.g., `"AccessMethod": "gin"`). SchemaSmith emits the appropriate `USING` clause.
 
@@ -339,7 +339,7 @@ The engine keeps the value current on every insert and update. No triggers, no a
 
 Use `"Generated": "STORED"` or `"Generated": "VIRTUAL"` to control whether the value is persisted on disk or recomputed on every read.
 
-**Full-text indexes.** Unlike SQL Server, MySQL allows multiple full-text indexes per table -- which is why the property is `FullTextIndexes` (an array). Each index can specify a custom parser: `"Parser": "ngram"` for CJK and other non-space-delimited languages, for example. SchemaSmith creates each full-text index with `CREATE FULLTEXT INDEX ... WITH PARSER` when a parser is specified. For the full property set, see the [Full-Text Indexes (MySQL) reference](../reference/schema-packages.md#full-text-indexes-mysql).
+**Full-text indexes.** Unlike SQL Server, MySQL allows multiple full-text indexes per table -- which is why the property is `FullTextIndexes` (an array). Each index can specify a custom parser: `"Parser": "ngram"` for CJK and other non-space-delimited languages, for example. SchemaSmith creates each full-text index with `CREATE FULLTEXT INDEX ... WITH PARSER` when a parser is specified. For the full property set, see the [Full-Text Indexes (MySQL) reference](../reference/table-json.md#full-text-indexes-mysql).
 
 **Spatial indexes.** Index geometry columns for spatial queries by setting `"IndexType": "SPATIAL"` on the index definition. SchemaSmith emits the appropriate `CREATE SPATIAL INDEX` DDL. Pair with a geometry-typed column and MySQL's spatial functions for proximity searches, bounding-box queries, and GIS workloads.
 
@@ -347,13 +347,108 @@ Use `"Generated": "STORED"` or `"Generated": "VIRTUAL"` to control whether the v
 
 A MariaDB package carries every MySQL property above -- generated columns, full-text and spatial indexes -- plus the features MariaDB has and MySQL does not.
 
-**Sequences.** MariaDB has a native `SEQUENCE` object, so a MariaDB template gets a `Sequences/` folder that MySQL packages do not. Declare one as JSON -- `Start`, `Increment`, `MinValue`, `MaxValue`, `Cache`, `Cycle` -- and SchemaQuench creates it and converges an edited `Increment` or `MaxValue` in place, the same declared-and-converged treatment PostgreSQL sequences get. See [Sequence JSON Format](../reference/schema-packages.md#sequence-json-format-postgresql-sql-server-mariadb).
+**Sequences.** MariaDB has a native `SEQUENCE` object, so a MariaDB template gets a `Sequences/` folder that MySQL packages do not. Declare one as JSON -- `Start`, `Increment`, `MinValue`, `MaxValue`, `Cache`, `Cycle` -- and SchemaQuench creates it and converges an edited `Increment` or `MaxValue` in place, the same declared-and-converged treatment PostgreSQL sequences get. See [Sequence JSON Format](../reference/declared-objects.md#sequence-json-format-postgresql-sql-server-mariadb).
 
 **System versioning.** Set `"IsSystemVersioned": true` and the table keeps its own row history (`WITH SYSTEM VERSIONING`, MariaDB 10.3+). A new table is created versioned; an existing ordinary table that starts declaring it converges through `ALTER TABLE ... ADD SYSTEM VERSIONING`. Removing the flag is refused by name, because MariaDB's `DROP SYSTEM VERSIONING` purges the history rather than switching the attribute off. Mark a high-churn column `"WithoutSystemVersioning": true` to keep it out of the history. See [System-versioned tables (MariaDB)](../reference/configuration.md#system-versioned-tables-mariadb).
 
 **Application periods.** Declare a `Periods` array on the table -- each entry names the period and its start and end columns -- and MariaDB maintains `PERIOD FOR` over them. Put `"WithoutOverlaps": true` on a primary key or unique key whose last part is the period and you have a temporal key: two rows with the same other key values may not have overlapping periods (MariaDB 10.5.3+). See [Application-time periods](../reference/configuration.md#application-time-periods).
 
-**Vector indexes.** `"IndexType": "VECTOR"` over one `NOT NULL` `VECTOR(n)` column deploys `CREATE VECTOR INDEX` (MariaDB 11.7+) for nearest-neighbour search with `VEC_DISTANCE`; `M` and `Distance` set the index options. Because MariaDB cannot alter either option, a changed `M` or `Distance` rebuilds the index. See [Indexes](../reference/schema-packages.md#indexes).
+**Vector indexes.** `"IndexType": "VECTOR"` over one `NOT NULL` `VECTOR(n)` column deploys `CREATE VECTOR INDEX` (MariaDB 11.7+) for nearest-neighbour search with `VEC_DISTANCE`; `M` and `Distance` set the index options. Because MariaDB cannot alter either option, a changed `M` or `Distance` rebuilds the index. See [Indexes](../reference/table-json.md#indexes).
+
+## Partitioning
+
+A table that grows without end -- orders, events, ledger entries -- is usually partitioned so old data can be managed apart from new. The partitioning lives in the same table file as the columns, on every engine. One rule holds everywhere, and it is worth knowing before you declare anything:
+
+> **Note:** SchemaSmith creates a table with the partitioning you declare and checks it on every deploy after that. It never repartitions a table that already holds rows. A declaration that disagrees with the deployed table stops the deploy and names both, because changing a partition layout rewrites every row and no comparison of two layouts can tell a split from a merge. Repartition by hand, then correct the file to match.
+
+Leave partitioning undeclared and SchemaSmith does not manage it at all: a table someone partitioned by hand is left exactly as it is.
+
+**SQL Server.** A table points at a partition scheme by name and names the column the scheme's function is applied to. The scheme and its function are yours to create; SchemaSmith places the table on them.
+
+```json
+{
+  "Schema": "[dbo]",
+  "Name": "[LedgerEntry]",
+  "PartitionScheme": "ps_vault_year",
+  "PartitionColumn": "[EntryYear]",
+  "Columns": [
+    { "Name": "[EntryId]", "DataType": "BIGINT", "Nullable": false },
+    { "Name": "[EntryYear]", "DataType": "INT", "Nullable": false }
+  ]
+}
+```
+
+When SchemaTongs extracts a database with partitioned tables, it writes the functions and schemes to `Prerequisites/PartitionSchemes.sql`, so the package deploys to an empty database. An index takes the same two properties and does not have to follow its table.
+
+**PostgreSQL.** `Partitioning` names the method (`RANGE`, `LIST` or `HASH`), the key, and the partitions, each with its bound written the way `\d+` shows it. A partition that is partitioned again carries its own `Partitioning` one level down.
+
+```json
+{
+  "Name": "events",
+  "Columns": [
+    { "Name": "id", "DataType": "bigint", "Nullable": false },
+    { "Name": "created_at", "DataType": "timestamp with time zone", "Nullable": false }
+  ],
+  "Partitioning": {
+    "Method": "RANGE",
+    "Expression": "created_at",
+    "Partitions": [
+      { "Name": "events_2026", "Bound": "FOR VALUES FROM ('2026-01-01 00:00:00+00') TO ('2027-01-01 00:00:00+00')" },
+      { "Name": "events_rest", "Bound": "DEFAULT" }
+    ]
+  }
+}
+```
+
+Add a partition to the file and the next deploy creates it. A partition the package does not name is reported and left alone -- never dropped, never detached -- so a partition manager that creates partitions on a schedule can keep doing so.
+
+**MySQL.** The whole definition rides in the table: `Method` (`RANGE`, `LIST`, `HASH`, `KEY` and their `COLUMNS` and `LINEAR` forms), `Expression`, and either the named `Partitions` or a `PartitionCount`.
+
+```json
+{
+  "Name": "`order_history`",
+  "Columns": [
+    { "Name": "`Id`", "DataType": "int", "Nullable": false },
+    { "Name": "`Placed`", "DataType": "date", "Nullable": false }
+  ],
+  "Indexes": [
+    { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "`Id`" }
+  ],
+  "Partitioning": {
+    "Method": "RANGE",
+    "Expression": "Id",
+    "Partitions": [
+      { "Name": "p_early", "Values": "1000000" },
+      { "Name": "p_rest", "Values": "MAXVALUE" }
+    ]
+  }
+}
+```
+
+> **MySQL and MariaDB:** every primary and unique key must contain every partitioning column, and a partitioned InnoDB table can have no foreign keys in either direction. Those are the engine's rules; `--Validate` reports both before a deploy does (`SS-PART-005`, `SS-PART-008`).
+
+**MariaDB.** Everything MySQL has, plus one method of its own: `SYSTEM_TIME` splits the history of a system-versioned table, so old row versions move out of the way of current ones.
+
+```json
+{
+  "Name": "`price`",
+  "IsSystemVersioned": true,
+  "Columns": [
+    { "Name": "`Id`", "DataType": "int", "Nullable": false },
+    { "Name": "`Amount`", "DataType": "decimal(10,2)", "Nullable": false }
+  ],
+  "Partitioning": {
+    "Method": "SYSTEM_TIME",
+    "SystemTime": { "Interval": "1 MONTH", "Auto": true }
+  }
+}
+```
+
+Not every MariaDB version accepts every form; an older server gets the table without what it cannot have, and the deployment summary records the difference.
+
+One more protection comes with a partitioned table: taking it out of the package does not drop it. Where a deploy would drop a table the package no longer declares, it stops and names the partitioned table instead. With `DropTablesRemovedFromProduct` off nothing is dropped anyway, and the table is simply left in place.
+
+Every property, the comparison rules and the checks `--Validate` runs are in the Table JSON reference: [SQL Server placement](../reference/table-json.md#sql-server-sqlservertable), [Partitioning (PostgreSQL)](../reference/table-json.md#partitioning-postgresql), [Partitioning (MySQL / MariaDB)](../reference/table-json.md#partitioning-mysql--mariadb) and [History partitioning (MariaDB)](../reference/table-json.md#history-partitioning-mariadb).
 
 ---
 

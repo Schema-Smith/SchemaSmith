@@ -142,62 +142,63 @@ public abstract class TableQuench_ModifyConstraintSharedTests : BaseTableQuenchT
 
         cmd.CommandText = $"CREATE DATABASE `{TestSchema}`";
         cmd.ExecuteNonQuery();
+        ScratchDatabaseHelpers.KindleInto(cmd, Platform, TestSchema);
 
         cmd.CommandTimeout = 300;
         cmd.CommandText = $@"
 -- TableQuench_ShouldModifyDefault
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyMyDefault` (`Id` INT NOT NULL DEFAULT 10);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyMyDefault');
 -- TableQuench_ShouldModifyTableLevelCheckConstraint
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyMyTableCheck` (`Id` INT NOT NULL, `Col2` INT);
 ALTER TABLE `{TestSchema}`.`ModifyMyTableCheck` ADD CONSTRAINT `CHK_ModifyMyTableCheck_MyCheck` CHECK (`Id` > 0);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyMyTableCheck');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'CHECK CONSTRAINT', 'ModifyMyTableCheck.CHK_ModifyMyTableCheck_MyCheck');
 -- TableQuench_ShouldModifyForeignKeyForColumnChange
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyFKColumn` (`Id` INT NOT NULL PRIMARY KEY, `Col2` INT, `Col3` INT);
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyFKColumnRef` (`Id` INT NOT NULL PRIMARY KEY);
 ALTER TABLE `{TestSchema}`.`ModifyFKColumn` ADD CONSTRAINT `FK_ModifyFKColumn_ModifyFKColumnRef` FOREIGN KEY (`Col3`) REFERENCES `{TestSchema}`.`ModifyFKColumnRef` (`Id`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyFKColumn');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyFKColumnRef');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModifyFKColumn.FK_ModifyFKColumn_ModifyFKColumnRef');
 -- TableQuench_ShouldModifyForeignKeyForReferenceTableChange
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyFKRefTbl` (`Id` INT NOT NULL PRIMARY KEY, `Col2` INT, `Col3` INT);
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyFKRefTblRef` (`Id` INT NOT NULL PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyFKRefTblRefNew` (`Id` INT NOT NULL PRIMARY KEY);
 ALTER TABLE `{TestSchema}`.`ModifyFKRefTbl` ADD CONSTRAINT `FK_ModifyFKRefTbl_Ref` FOREIGN KEY (`Col3`) REFERENCES `{TestSchema}`.`ModifyFKRefTblRef` (`Id`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyFKRefTbl');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyFKRefTblRef');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyFKRefTblRefNew');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModifyFKRefTbl.FK_ModifyFKRefTbl_Ref');
 -- TableQuench_ShouldModifyForeignKeyForCascadeDeleteChange
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModFKCascDel` (`Id` INT NOT NULL PRIMARY KEY, `Col2` INT, `Col3` INT);
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModFKCascDelRef` (`Id` INT NOT NULL PRIMARY KEY);
 ALTER TABLE `{TestSchema}`.`ModFKCascDel` ADD CONSTRAINT `FK_ModFKCascDel_Ref` FOREIGN KEY (`Col3`) REFERENCES `{TestSchema}`.`ModFKCascDelRef` (`Id`) ON DELETE CASCADE;
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModFKCascDel');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModFKCascDelRef');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascDel.FK_ModFKCascDel_Ref');
 -- TableQuench_ShouldModifyForeignKeyForCascadeUpdateChange
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModFKCascUpd` (`Id` INT NOT NULL PRIMARY KEY, `Col2` INT, `Col3` INT);
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModFKCascUpdRef` (`Id` INT NOT NULL PRIMARY KEY);
 ALTER TABLE `{TestSchema}`.`ModFKCascUpd` ADD CONSTRAINT `FK_ModFKCascUpd_Ref` FOREIGN KEY (`Col3`) REFERENCES `{TestSchema}`.`ModFKCascUpdRef` (`Id`) ON UPDATE CASCADE;
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModFKCascUpd');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModFKCascUpdRef');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_ModFKCascUpd_Ref');
 ";
         cmd.ExecuteNonQuery();
@@ -301,22 +302,22 @@ VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_Mo
         ]
         """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Trailing 0, 1 are DropUnknownIndexes and DropIndexesRemovedFromProduct: index removal now
         // happens here, and the 1 carries over from the MissingIndexesAndConstraintsQuench call below,
         // which keeps DropCheckConstraintsRemovedFromProduct as its 4th and last argument.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ForeignKeyQuench('{_productName}', '{TestSchema}', 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ForeignKeyQuench('{_productName}', '{TestSchema}', 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         conn.Close();
@@ -406,7 +407,7 @@ VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_Mo
         }
         finally
         {
-            DropPrivateDdlDatabase(cmd, schema, product);
+            DropPrivateDdlDatabase(cmd, schema);
         }
         conn.Close();
     }
@@ -484,7 +485,7 @@ VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_Mo
         }
         finally
         {
-            DropPrivateDdlDatabase(cmd, schema, product);
+            DropPrivateDdlDatabase(cmd, schema);
         }
         conn.Close();
     }
@@ -524,7 +525,7 @@ VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_Mo
         }
         finally
         {
-            DropPrivateDdlDatabase(cmd, schema, product);
+            DropPrivateDdlDatabase(cmd, schema);
         }
         conn.Close();
     }
@@ -623,7 +624,7 @@ VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_Mo
         }
         finally
         {
-            DropPrivateDdlDatabase(cmd, schema, product);
+            DropPrivateDdlDatabase(cmd, schema);
         }
         conn.Close();
     }
@@ -654,7 +655,7 @@ VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_Mo
         }
         finally
         {
-            DropPrivateDdlDatabase(cmd, schema, product);
+            DropPrivateDdlDatabase(cmd, schema);
         }
         conn.Close();
     }
@@ -696,7 +697,7 @@ VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_Mo
         }
         finally
         {
-            DropPrivateDdlDatabase(cmd, schema, product);
+            DropPrivateDdlDatabase(cmd, schema);
         }
         conn.Close();
     }
@@ -744,7 +745,7 @@ VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_Mo
         }
         finally
         {
-            DropPrivateDdlDatabase(cmd, schema, product);
+            DropPrivateDdlDatabase(cmd, schema);
         }
         conn.Close();
     }
@@ -760,9 +761,7 @@ VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_Mo
     /// <para>Reproduced at <c>NUnit.NumberOfTestWorkers=2</c>; it is one of the two races that forced
     /// the assembly to <c>LevelOfParallelism(1)</c>. Serialising the tests would hide it rather than
     /// fix it -- the real defect is two concurrent DDL streams in one database, so each gets
-    /// its own. This is cheap: the target database is never kindled (the SchemaSmith procedures live in
-    /// the suite database and take the target as a parameter), so this is one CREATE DATABASE, not a
-    /// kindle and a plan compile.</para>
+    /// its own, kindled as a target is: the helpers answer only for the database they live in.</para>
     /// </summary>
     private string CreatePrivateDdlDatabase(System.Data.IDbCommand cmd, string tag)
     {
@@ -771,36 +770,32 @@ VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_Mo
         cmd.ExecuteNonQuery();
         cmd.CommandText = $"CREATE DATABASE `{schema}`";
         cmd.ExecuteNonQuery();
+        ScratchDatabaseHelpers.KindleInto(cmd, Platform, schema);
         return schema;
     }
 
     /// <summary>
-    /// Drops the private database AND the ownership rows that pointed into it. Those rows live in the
-    /// suite database, so dropping the target alone would leave them behind forever: the product name is
-    /// a fresh GUID each run, so no later quench ever names it again and the catalog-reconcile prune --
-    /// which is product-scoped -- can never reclaim them.
+    /// Drops the private database, and with it the ownership rows its own helpers kept.
     /// </summary>
-    private void DropPrivateDdlDatabase(System.Data.IDbCommand cmd, string schema, string product)
+    private void DropPrivateDdlDatabase(System.Data.IDbCommand cmd, string schema)
     {
         cmd.CommandText = $"DROP DATABASE IF EXISTS `{schema}`";
-        TransientRetry.Run(() => cmd.ExecuteNonQuery());
-        cmd.CommandText = $"DELETE FROM `{_mainDb}`.SchemaSmith_ProductOwnership WHERE ProductName = '{product}'";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
 
     private void RunFullQuench(System.Data.IDbCommand cmd, string json, string product, string schema)
     {
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{schema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{schema}`.SchemaSmith_ParseTableJson('{schema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{schema}', 0)";
+        cmd.CommandText = $"CALL `{schema}`.SchemaSmith_MissingTableAndColumnQuench('{schema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
         // Trailing 0, 1 are DropUnknownIndexes and DropIndexesRemovedFromProduct: index removal now
         // happens here, and the 1 carries over from the MissingIndexesAndConstraintsQuench call below.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{product}', '{schema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
+        cmd.CommandText = $"CALL `{schema}`.SchemaSmith_ModifiedTableQuench('{product}', '{schema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{product}', '{schema}', 0, 1)";
+        cmd.CommandText = $"CALL `{schema}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{product}', '{schema}', 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ForeignKeyQuench('{product}', '{schema}', 0, 0, 1)";
+        cmd.CommandText = $"CALL `{schema}`.SchemaSmith_ForeignKeyQuench('{product}', '{schema}', 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
 

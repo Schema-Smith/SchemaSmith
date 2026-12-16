@@ -20,7 +20,7 @@ data.
 ## Data handling
 
 **What the tools read.** Schema definitions from your schema package (table JSON,
-`Project.json`, configuration), and database catalog metadata from the targets you point
+`Product.json`, configuration), and database catalog metadata from the targets you point
 them at.
 
 **Credentials.** Connection settings come from your configuration files or from
@@ -37,12 +37,19 @@ HTTP client and open no sockets of their own.
 ## Secure development
 
 - **Change review.** Product code reaches the default branch through pull requests.
-- **Static analysis.** CodeQL runs on a weekly schedule using the extended query suite,
-  covering C#, GitHub Actions workflows, and Python.
+- **Static analysis.** CodeQL, with the extended query suite, scans C#, GitHub Actions
+  workflows, Python, and JavaScript on every pull request and every push to the default branch
+  outside documentation, and the whole repository weekly. A change confined to documentation,
+  demo packages (whose samples are not shipped) or Markdown does not start a scan of its own; the
+  next scan covers it, the weekly one at the latest.
 - **Secret scanning.** Enabled, with push protection, on the public repository.
 - **Test gate.** Unit tests and a full integration suite run against SQL Server,
-  PostgreSQL, MySQL, and MariaDB in containers on every push and pull request, including a
-  supported-floor version leg for PostgreSQL and MariaDB alongside the current release.
+  PostgreSQL, MySQL, and MariaDB in containers on every pull request and every push to the
+  default branch that changes code or tests. A pull request runs each engine's oldest supported
+  and newest version; a merge runs 27 legs covering every supported version line. Before a
+  release, maintainers also run local sweeps CI cannot: the patch-level version floors,
+  genuine SQL Server 2008 R2-2016 binaries, Linux and case-folded-name legs, and tests that
+  change server settings. [How We Test](docs/end-user/reference/how-we-test.md) lists every leg.
 - **Dependency monitoring.** Dependency and GitHub Actions updates are tracked
   automatically, with security advisories surfaced against the repository's dependency
   graph.
@@ -52,9 +59,9 @@ HTTP client and open no sockets of their own.
 - **Build provenance and reproducibility.** Releases are built by a GitHub Actions
   workflow from a tagged commit in the public repository. Every action used in the build
   is pinned to a specific commit SHA rather than a mutable tag.
-- **Release gate.** A release cannot be produced unless every check CI runs on a merge to
+- **Release gate.** A release cannot be produced unless each of these checks from a merge to
   `main` is green on the release commit: `Build & Unit Tests`; the integration legs for
-  SQL Server 2017, 2019, 2022 and 2025, PostgreSQL 12 through 18, MySQL 5.7.16, 5.7,
+  SQL Server 2017, 2019, 2022 and 2025, PostgreSQL 12 through 19, MySQL 5.7.16, 5.7,
   8.0.11, 8.0, 8.4, 9.7 and 26, MariaDB 10.2, 10.6, 11.4, 11.8, 12.3 and 13, plus the
   MySQL 8.0 and MariaDB 11.4 `lower_case_table_names=1` legs; `Genuine Sweep Record`;
   `Engine Ceiling Ratchet`; `Coverage Gate`; and `check-headers`. The list the release

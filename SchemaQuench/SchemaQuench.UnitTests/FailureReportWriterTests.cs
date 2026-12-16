@@ -45,4 +45,36 @@ public class FailureReportWriterTests
         };
         Assert.That(FailureReportWriter.Render(records), Does.Contain("none captured"));
     }
+
+    // A deploy refused for another deploy's lock ran no SQL, and its card still said to rerun with --WriteDebugSql.
+    [Test]
+    public void Render_ADeployLockRefusal_OffersNoDebugSql()
+    {
+        var records = new List<FailureRecord>
+        {
+            new("Template:Main", "[primary].[Db]", "Another deploy of product 'Orders' (template 'Main') is running against Db.", new string[0], null, "deployLocked"),
+        };
+
+        Assert.That(FailureReportWriter.Render(records), Does.Not.Contain("Debug SQL"));
+    }
+
+    // A failed baseline's context repeated the log's hint under the entry's own Debug SQL line, which already gives it.
+    [Test]
+    public void Render_WithoutAFile_SaysHowToGetItOnce()
+    {
+        var records = new List<FailureRecord>
+        {
+            new("Template:Main", "[primary].[Db]", "Invalid baseline for this release",
+                new[] { "  Validate Baseline", "    " + DebugSql.HowToGetIt("C:/work"), "FAILED to quench:", "Invalid baseline for this release" }, null),
+        };
+
+        var report = FailureReportWriter.Render(records);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report, Does.Contain("Debug SQL: rerun with --WriteDebugSql to write it"));
+            Assert.That(report.Split("--WriteDebugSql").Length - 1, Is.EqualTo(1), report);
+            Assert.That(report, Does.Contain("  Validate Baseline").And.Contain("Context (last 3 lines):"), "the rest of the context stays");
+        });
+    }
 }

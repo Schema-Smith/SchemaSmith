@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -7,6 +8,7 @@ using System.Data.Common;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using log4net;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json.Linq;
@@ -88,6 +90,7 @@ public class DataTongs
             var overrideConnection = overrideFactory.GetDbConnection(
                 ConnectionString.WithSourceCommandTimeout(connectionStringOverride, _platform, FactoryContainer.ResolveOrCreate<IConfigurationRoot>()));
             overrideConnection.Open();
+            SourceLockTimeout.Apply(overrideConnection, _platform, FactoryContainer.ResolveOrCreate<IConfigurationRoot>());
             return overrideConnection;
         }
 
@@ -107,6 +110,8 @@ public class DataTongs
         var connectionFactory = GetConnectionFactory();
         var connection = connectionFactory.GetDbConnection(connectionString);
         connection.Open();
+        // A table another session's DDL holds would otherwise keep a read waiting as long as the server's lock wait.
+        SourceLockTimeout.Apply(connection, _platform, config);
         return connection;
     }
 
@@ -173,7 +178,8 @@ public class DataTongs
         }
         catch (DbException e)
         {
-            throw new RunFailedException($"Unable to connect to the source database {run.SourceDb}: {e.Message}", e);
+            var fromOverride = !string.IsNullOrEmpty(CommandLineParser.ValueOfSwitch("ConnectionString", null));
+            throw new RunFailedException(SourceConnection.FailureMessage(_platform, run.SourceDb, e, fromOverride), e);
         }
         using var sourceConnectionScope = sourceConnection;
         var cmd = sourceConnection.CreateCommand();
@@ -200,7 +206,10 @@ public class DataTongs
             {
                 errors++;
                 Failed = true;
-                _progressLog.Error($"  Error processing table {table.TableName}: {ex.Message}");
+                var held = IsLockTimeout(ex)
+                    ? $" Another session holds the table, and DataTongs stopped waiting for it within {SourceLockTimeout.Seconds(FactoryContainer.ResolveOrCreate<IConfigurationRoot>()).ToString(CultureInfo.InvariantCulture)} seconds ({SettingsKeys.SourceLockTimeoutSeconds}). Run again once it lets go, or wait longer with that setting."
+                    : "";
+                _progressLog.Error($"  Error processing table {table.TableName}: {ex.Message}{held}");
                 _errorLog.Error($"Error processing table {table.TableName}", ex);
             }
         }
@@ -209,20 +218,52 @@ public class DataTongs
         LogSummary(tablesProcessed, errors);
     }
 
+    // On MySQL 5.7 and MariaDB the catalog reads a table another session's DDL holds as absent, or with no columns or keys,
+    // past the lock wait (5.7 without even a warning). Opening the table tells them apart: a held one raises the lock-wait
+    // error, which the table's error reports; any other answer leaves the catalog's verdict standing.
+    private void StopIfHeld(IDbCommand cmd, string database, string table)
+    {
+        if (_platform.GetBasePlatform() != Platform.MySQL) return;
+        var previous = cmd.CommandText;
+        try
+        {
+            cmd.CommandText = $"SELECT 1 FROM `{database.Replace("`", "``")}`.`{table.Replace("`", "``")}` LIMIT 0";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) { }
+        }
+        catch (MySqlConnector.MySqlException ex) when (ex.Number != 1205)
+        {
+            // Not held: the catalog's verdict stands.
+        }
+        finally
+        {
+            cmd.CommandText = previous;
+        }
+    }
+
+    // Source:LockTimeoutSeconds ran out on a lock another session holds: SQL Server 1222, PostgreSQL 55P03, MySQL family 1205.
+    private static bool IsLockTimeout(Exception ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+            if (e is Microsoft.Data.SqlClient.SqlException { Number: 1222 } or Npgsql.PostgresException { SqlState: "55P03" } or MySqlConnector.MySqlException { Number: 1205 })
+                return true;
+        return false;
+    }
+
     private CastRun ReadCastSettings(IConfigurationRoot config)
     {
         // OPT-IN, unlike its siblings, because this is the one flag in the family whose "on" state DESTROYS DATA: it
         // emits the delete branch, which removes target rows the extracted source does not contain. An absent key must
         // not mean Insert/Update/Delete.
-        var mergeDelete = config[SettingsKeys.ShouldCast.MergeDelete]?.ToLower() == "true";
+        var mergeDelete = config[SettingsKeys.ShouldCast.MergeDelete]?.ToLowerInvariant() == "true";
 
         var outputScriptsSetting = config[SettingsKeys.ShouldCast.OutputScripts];
-        var outputScripts = outputScriptsSetting?.ToLower() != "false";
-        var outputContents = config[SettingsKeys.ShouldCast.OutputContentFiles]?.ToLower() != "false";
-        var contentsPath = config[SettingsKeys.ContentPath] ?? ".";
+        var outputScripts = outputScriptsSetting?.ToLowerInvariant() != "false";
+        var outputContents = config[SettingsKeys.ShouldCast.OutputContentFiles]?.ToLowerInvariant() != "false";
+        var contentsPath = ConfigHelper.PathSetting(config, SettingsKeys.ContentPath);
         var scriptPath = ConfigHelper.PathSetting(config, SettingsKeys.ScriptPath);
         var configureDataDelivery = CommandLineParser.ContainsSwitch("ConfigureDataDelivery")
-            || config[SettingsKeys.ShouldCast.ConfigureDataDelivery]?.ToLower() == "true";
+            || config[SettingsKeys.ShouldCast.ConfigureDataDelivery]?.ToLowerInvariant() == "true";
 
         // Delivery content can be extracted as Xml (default Json), so a package can deploy on a SQL Server below the
         // OPENJSON cliff, or a consumer can read the file as XML. Resolved once the source is open
@@ -285,12 +326,12 @@ public class DataTongs
 
         return new CastRun
         {
-            DisableTriggers = config[SettingsKeys.ShouldCast.DisableTriggers]?.ToLower() == "true",
-            TokenizeScripts = config[SettingsKeys.ShouldCast.TokenizeScripts]?.ToLower() != "false",
-            MergeUpdate = config[SettingsKeys.ShouldCast.MergeUpdate]?.ToLower() != "false",
+            DisableTriggers = config[SettingsKeys.ShouldCast.DisableTriggers]?.ToLowerInvariant() == "true",
+            TokenizeScripts = config[SettingsKeys.ShouldCast.TokenizeScripts]?.ToLowerInvariant() != "false",
+            MergeUpdate = config[SettingsKeys.ShouldCast.MergeUpdate]?.ToLowerInvariant() != "false",
             MergeDelete = mergeDelete,
-            DisableRules = config[SettingsKeys.ShouldCast.DisableRules]?.ToLower() == "true",
-            UpdateDescendents = config[SettingsKeys.ShouldCast.UpdateDescendents]?.ToLower() != "false",
+            DisableRules = config[SettingsKeys.ShouldCast.DisableRules]?.ToLowerInvariant() == "true",
+            UpdateDescendents = config[SettingsKeys.ShouldCast.UpdateDescendents]?.ToLowerInvariant() != "false",
             OutputContents = outputContents,
             OutputScripts = outputScripts,
             ContentsPath = contentsPath,
@@ -398,6 +439,7 @@ public class DataTongs
         var (exists, isGraphEdge) = SourceTableState(cmd, querySchema, tableName);
         if (!exists)
         {
+            StopIfHeld(cmd, querySchema, tableName);
             SkipTable($"  Table {displayName} does not exist in source database. Skipping table.");
             return false;
         }
@@ -416,6 +458,7 @@ public class DataTongs
 
         if (string.IsNullOrWhiteSpace(keyColumns))
         {
+            StopIfHeld(cmd, querySchema, tableName);
             SkipTable($"  No match columns found for {displayName}. Skipping table.");
             return false;
         }
@@ -441,7 +484,7 @@ public class DataTongs
 
         if (string.IsNullOrEmpty(tableData) || tableData == "null" || tableData == "[]" || tableData == "<rows></rows>" || tableData == "<rows/>")
         {
-            _progressLog.Info($"    No rows found for {table.TableName}. Skipping merge script.");
+            _progressLog.Info($"    No rows found for {displayName}. Skipping merge script.");
 
             if (run.OutputContents)
             {
@@ -722,7 +765,7 @@ public class DataTongs
 
         // Reject JSON array syntax: starts with ["
         var trimmed = keyColumns.TrimStart();
-        if (trimmed.StartsWith("[\"") || trimmed == "[]") return false;
+        if (trimmed.StartsWith("[\"", StringComparison.Ordinal) || trimmed == "[]") return false;
 
         // Split on comma and verify each segment is non-empty after trimming
         var segments = keyColumns.Split(',');
@@ -741,7 +784,7 @@ public class DataTongs
         var id = SqlServerObjectId(schemaOrDb, tableName);
         cmd.CommandText = $"SELECT CASE WHEN {id} IS NULL THEN 0 WHEN {MergeScriptHelper.SqlServerIsGraphTable(id)} " +
                           $"AND EXISTS (SELECT 1 FROM sys.columns e WHERE e.[object_id] = {id} AND e.[name] LIKE '$edge[_]id[_]%') THEN 2 ELSE 1 END";
-        var state = Convert.ToInt32(cmd.ExecuteScalar() ?? 0);
+        var state = Convert.ToInt32(cmd.ExecuteScalar() ?? 0, CultureInfo.InvariantCulture);
         return (state > 0, state == 2);
     }
 
@@ -787,7 +830,7 @@ SELECT EXISTS (
       AND TABLE_TYPE = 'BASE TABLE'
 );";
         var result = cmd.ExecuteScalar();
-        return Convert.ToInt64(result) == 1;
+        return Convert.ToInt64(result, CultureInfo.InvariantCulture) == 1;
     }
 
     #endregion
@@ -929,6 +972,10 @@ SELECT GROUP_CONCAT(
     private static string GetTableDataJsonSqlServer(IDbCommand cmd, string selectColumns, string tableSchema,
         string tableName, string orderColumns, string filter)
     {
+        var floats = FloatColumnsSqlServer(cmd, tableSchema, tableName);
+        selectColumns = ReplaceNamedColumns(selectColumns, floats, n => $"N'{FloatMark}' + CONVERT(VARCHAR(30), CAST({n} AS FLOAT), 3) AS {n}");
+        // By the column, not by the text of the same name in the select list.
+        orderColumns = ReplaceNamedColumns(orderColumns, floats, n => $"[{Identifier.EscapeDelimited(tableName, Platform.SqlServer)}].{n}");
         cmd.CommandText = $@"
 SELECT CAST((
 SELECT {selectColumns}
@@ -937,7 +984,36 @@ SELECT {selectColumns}
   ORDER BY {orderColumns}
   FOR JSON AUTO) AS NVARCHAR(MAX))
 ";
-        return FormatJsonResult(cmd.ExecuteScalar()?.ToString() ?? "");
+        return FormatJsonResult(MarkedFloat.Replace(cmd.ExecuteScalar()?.ToString() ?? "", "$1"));
+    }
+
+    // FOR JSON writes a float with 16 significant digits, where about one double in four needs 17, and a real with 8, where
+    // some need 9. Style 3 (SQL Server 2016, as FOR JSON is) writes enough for both, but only as text, so the text is marked
+    // and then written as the number it is. The mark is this process's own, so no stored value can hold it.
+    private static readonly string FloatMark = $"float-{Guid.NewGuid():N}:";
+    private static readonly Regex MarkedFloat = new($"\"{FloatMark}([-+.0-9e]+)\"", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static HashSet<string> FloatColumnsSqlServer(IDbCommand cmd, string tableSchema, string tableName)
+    {
+        cmd.CommandText = $@"
+SELECT c.COLUMN_NAME
+  FROM INFORMATION_SCHEMA.COLUMNS c
+  WHERE c.TABLE_SCHEMA = N'{tableSchema.Replace("'", "''")}' AND c.TABLE_NAME = N'{tableName.Replace("'", "''")}' AND c.DATA_TYPE IN ('float', 'real')";
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read()) names.Add(reader.GetString(0));
+        return names;
+    }
+
+    // Only an item that is a column's name alone: a configured SelectColumns may hold an expression, which stays as written.
+    private static string ReplaceNamedColumns(string list, HashSet<string> names, Func<string, string> replacement)
+    {
+        if (names.Count == 0) return list;
+        return string.Join(", ", Identifier.SplitDelimitedList(list, Platform.SqlServer).Select(item =>
+        {
+            var name = Identifier.Unwrap(item, item.StartsWith('"') ? Platform.PostgreSQL : Platform.SqlServer);
+            return names.Contains(name) ? replacement($"[{Identifier.EscapeDelimited(name, Platform.SqlServer)}]") : item;
+        }));
     }
 
     private static string GetTableDataJsonPostgreSql(IDbCommand cmd, string selectColumns, string tableSchema,
@@ -977,7 +1053,7 @@ SELECT JSON_AGG(ROW_TO_JSON(tbl))
         }
 
         var mariaDb = isMariaDb ?? IsMariaDb(cmd);
-        var jsonObjectArgs = columns.Select(c => FormatColumnForJsonObject(c, quoteDecimals: !mariaDb)).ToList();
+        var jsonObjectArgs = columns.Select(c => FormatColumnForJsonObject(c, mariaDb)).ToList();
         var jsonObjectClause = string.Join(",\n            ", jsonObjectArgs);
         var whereClause = string.IsNullOrWhiteSpace(filter) ? "" : $"WHERE {filter}";
 
@@ -1033,7 +1109,7 @@ ORDER BY {orderColumns};";
         // Style 3 (17 significant digits, lossless) is SQL Server 2016+, and an unknown style is an error, so it is
         // chosen here rather than in the query. 2008-2014 get style 2, 16 digits, the closest they offer.
         cmd.CommandText = "SELECT CAST(PARSENAME(CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(128)), 4) AS INT)";
-        var floatStyle = Convert.ToInt32(cmd.ExecuteScalar()) >= 13 ? 3 : 2;
+        var floatStyle = Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) >= 13 ? 3 : 2;
         var fragments = string.Join(",\r\n        ", columns.Select(c => BuildSqlServerXmlValueFragment(c, floatStyle)));
         var whereClause = string.IsNullOrWhiteSpace(filter) ? "" : $"WHERE {filter}";
 
@@ -1142,14 +1218,14 @@ ORDER BY c.ORDINAL_POSITION;";
             {
                 Name = reader.GetString(0),
                 DataType = reader.GetString(1),
-                ZeroFill = Convert.ToInt32(reader.GetValue(2)) == 1,
-                DatetimePrecision = Convert.ToInt32(reader.GetValue(3))
+                ZeroFill = Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture) == 1,
+                DatetimePrecision = Convert.ToInt32(reader.GetValue(3), CultureInfo.InvariantCulture)
             });
         }
         return columns;
     }
 
-    internal static string FormatColumnForJsonObject(ColumnInfo column, bool quoteDecimals = false)
+    internal static string FormatColumnForJsonObject(ColumnInfo column, bool mariaDb = true)
     {
         var quotedName = MySqlNameMatch.Literal(column.Name);
         var columnRef = $"`{Identifier.EscapeDelimited(column.Name, Platform.MySQL)}`";
@@ -1163,7 +1239,7 @@ ORDER BY c.ORDINAL_POSITION;";
                 => $"{quotedName}, CONCAT(DATE_FORMAT({columnRef}, '%Y-%m-%dT%H:%i:%s.'), LEFT(DATE_FORMAT({columnRef}, '%f'), {column.DatetimePrecision}))",
             "datetime" or "timestamp" => $"{quotedName}, DATE_FORMAT({columnRef}, '%Y-%m-%dT%H:%i:%s')",
             "time" when column.DatetimePrecision > 0
-                => $"{quotedName}, CONCAT(TIME_FORMAT({columnRef}, '%H:%i:%s.'), LEFT(TIME_FORMAT({columnRef}, '%f'), {column.DatetimePrecision}))",
+                => $"{quotedName}, CONCAT(TIME_FORMAT({columnRef}, '%H:%i:%s.'), LEFT(REPLACE(TIME_FORMAT({columnRef}, '%f'), '-', ''), {column.DatetimePrecision}))",
             "time" => $"{quotedName}, TIME_FORMAT({columnRef}, '%H:%i:%s')",
             // A vector goes as its raw bytes too: the engines' text form keeps six significant digits, which changes a float32.
             "binary" or "varbinary" or "tinyblob" or "blob" or "mediumblob" or "longblob" or "vector"
@@ -1176,9 +1252,16 @@ ORDER BY c.ORDINAL_POSITION;";
                 => $"{quotedName}, ST_AsText({columnRef}), {MySqlNameMatch.Literal(column.Name + ".STSrid")}, ST_SRID({columnRef})",
             "bit" => $"{quotedName}, CAST({columnRef} AS UNSIGNED)",
             // As a string: MySQL reads a JSON number back as a double, so delivery would round a DECIMAL wider than one.
-            "decimal" or "numeric" when quoteDecimals => $"{quotedName}, CAST({columnRef} AS CHAR)",
+            "decimal" or "numeric" when !mariaDb => $"{quotedName}, CAST({columnRef} AS CHAR)",
+            // MariaDB writes a FLOAT with six significant digits; as a double, which holds it exactly, it is written in full.
+            "float" when mariaDb => $"{quotedName}, {columnRef} + 0e0",
+            // As strings too: the JSON parser of MySQL 8.0 and 8.4 reads some numbers of 16 or 17 digits one bit off. Their text as JSON is
+            // exact; CAST to CHAR alone writes a FLOAT with six digits and cuts the longest doubles short.
+            "float" or "double" when !mariaDb => $"{quotedName}, CAST(CAST({columnRef} AS JSON) AS CHAR)",
             // MariaDB's JSON_OBJECT writes a ZEROFILL number with its padding (MDEV-30962) -- 00007, which is not JSON,
             // so delivery failed parsing the file. Adding zero yields the plain number.
+            // MariaDB writes the year 0 as 0000, which is not JSON, and MySQL 5.7 and early 8.0 write any year as "base64:type13:...".
+            "year" => $"{quotedName}, {columnRef} + 0",
             _ when column.ZeroFill => $"{quotedName}, {columnRef} + 0",
             _ => $"{quotedName}, {columnRef}"
         };

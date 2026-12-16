@@ -8,6 +8,7 @@ CREATE FUNCTION SchemaSmith_CleanCheckClause(
 ) RETURNS TEXT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     -- A check expression as it is declared: the catalog writes its string literals with the client character set's
     -- introducer and their quotes backslash-escaped (_utf8mb4\'x\'), and a package extracted from it carries the same.

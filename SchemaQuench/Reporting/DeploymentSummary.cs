@@ -3,6 +3,8 @@
 using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using Schema.Reporting;
+using Schema.Utility;
 
 namespace SchemaQuench.Reporting;
 
@@ -69,7 +71,10 @@ public sealed record RunInfo(
     PackageIdentity Package = null,
     RunSource Source = null,
     CiInfo Ci = null,
-    RunHost Host = null);
+    RunHost Host = null,
+    // 1.4: the tables a preview was limited to (Target:Tables), as the package declares them; null when it checked every table.
+    // A scoped run checks only these tables, so it never says the whole template matches.
+    IReadOnlyList<string> TableScope = null);
 
 public sealed record RunSettings(int CommandTimeoutSeconds, int? LockTimeoutSeconds, int ContentionRetryAttempts);
 
@@ -91,7 +96,33 @@ public sealed record TargetSummary(
     string DatabaseSource = "",
     string SchemaSource = "",
     // 1.4: the login the engine reported for the session; null when it could not be read.
-    string ConnectedAs = null);
+    string ConnectedAs = null,
+    // 1.4: the port the connection used when Target:Port set it apart from Server; null when Server carries it or none
+    // was set. Two servers on one host differ only here.
+    string Port = null,
+    // 1.4: the engine as the target reported it; null when the unit ended before the version was detected.
+    TargetEngine Engine = null);
+
+/// <summary>
+/// <see cref="VersionComparable"/> is the number the capability registry compares against, and so the key to join on;
+/// <see cref="Version"/> is for people. <see cref="Edition"/> is a token (<c>Enterprise</c>, <c>Developer</c>,
+/// <c>Evaluation</c>, <c>Standard</c>, <c>Web</c>, <c>Express</c>, <c>AzureSqlDatabase</c>, <c>ManagedInstance</c>,
+/// <c>Community</c>), null where the engine has no editions or names none; <see cref="EditionText"/> is the engine's own
+/// words. <see cref="PatchComparable"/> is the MySQL family's; <see cref="CompatibilityLevel"/> is SQL Server's.
+/// </summary>
+public sealed record TargetEngine(
+    string Version,
+    int VersionComparable,
+    long? PatchComparable,
+    string Edition,
+    string EditionText,
+    int? CompatibilityLevel)
+{
+    public static TargetEngine From(TargetVersionInfo info, ServerEngineFacts facts) => new(
+        TargetVersionDetector.VersionText(info, facts), info.ServerComparable,
+        VersionHelper.ParsePatchComparable(info.RawVersion, info.Platform), facts?.Edition, facts?.EditionText,
+        info.CompatibilityLevel);
+}
 
 /// <summary>Per-target slot timing — distinct from E1's aggregate <see cref="SlotTiming"/>.</summary>
 public sealed record TargetSlotTiming(string Slot, long DurationMs, int ScriptsRun);
@@ -125,7 +156,9 @@ public sealed record WhatIfSummary(
     IReadOnlyList<WhatIfEntry> WouldSkip,
     IReadOnlyList<WhatIfEntry> WouldDeliver);
 
-public sealed record WhatIfEntry(string Scope, string Script);
+// Reason: why an object script would run (see ModuleRunReason); left out for anything else.
+public sealed record WhatIfEntry(string Scope, string Script,
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Reason = null);
 
 public sealed record ObjectChangeSummary(
     bool Instrumented,
@@ -156,7 +189,10 @@ public sealed record ObjectChangeDetail(string ObjectType, string ObjectName, st
     [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Mode = null,
     [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Server = null,
     [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Database = null,
-    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Schema = null);
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Schema = null,
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Reason = null,
+    // A rename's old name, spelled as ObjectName is.
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string From = null);
 
 /// <summary>
 /// No-drop protection tier manifest (#270 Slice E). Present only when the environment-level
@@ -185,7 +221,11 @@ public sealed record WouldDropEntry(string ObjectType, string ObjectName);
 public sealed record UnsupportedDowngradeSummary(
     IReadOnlyList<UnsupportedDowngradeEntry> Downgrades);
 
-public sealed record UnsupportedDowngradeEntry(string Feature, string ObjectName);
+// Server, Database and Schema say on which target the feature was downgraded; a run can reach several.
+public sealed record UnsupportedDowngradeEntry(string Feature, string ObjectName,
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Server = null,
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Database = null,
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Schema = null);
 
 public enum RunMode
 {
@@ -208,5 +248,7 @@ public enum TargetOutcome
 {
     Success,
     Failed,
-    Skipped
+    Skipped,
+    // Finished, but a feature was downgraded on it, or something the run needed could not be checked (notChecked).
+    Incomplete
 }

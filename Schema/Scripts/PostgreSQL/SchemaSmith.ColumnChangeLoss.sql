@@ -21,8 +21,8 @@ DECLARE
   time_types TEXT[] := ARRAY['date', 'timestamp', 'timestamptz', 'time', 'timetz'];
 BEGIN
   -- One spelling per type: lower case, the SQL-standard multi-word names folded, a COLLATE dropped.
-  f := LOWER(TRIM(COALESCE(p_From, '')));
-  t := LOWER(TRIM(COALESCE(p_To, '')));
+  f := LOWER(TRIM(COALESCE(p_From, '')) COLLATE "C");
+  t := LOWER(TRIM(COALESCE(p_To, '')) COLLATE "C");
   f := REGEXP_REPLACE(f, '\s+collate\s+.*$', '');
   t := REGEXP_REPLACE(t, '\s+collate\s+.*$', '');
   f := REGEXP_REPLACE(f, '^pg_catalog\.', '');

@@ -17,7 +17,7 @@ BEGIN
     RETURN 'OFF';
   END IF;
   SELECT NULLIF(tt."OnlineApply", '') INTO v_mode FROM temp_tables tt WHERE tt."Schema" = p_Schema AND tt."Name" = p_Table LIMIT 1;
-  RETURN COALESCE(v_mode, UPPER(NULLIF(TRIM(p_OnlineApply), '')), 'OFF');
+  RETURN COALESCE(v_mode, UPPER(NULLIF(TRIM(p_OnlineApply), '') COLLATE "C"), 'OFF');
 END $$;
 
 -- Why a statement of this kind on this table has no lower-lock form, or NULL when it has one (probed on 12, 17, 18).

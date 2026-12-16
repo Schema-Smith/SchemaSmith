@@ -123,6 +123,33 @@ public class LogBackupTests
         }
     }
 
+    // The switch was read by its presence alone, so --ExitNonZeroOnWarning:false turned it on. The command line wins over a
+    // settings file, as it does for every setting.
+    [TestCase("app.exe --ExitNonZeroOnWarning:false", null, 0)]
+    [TestCase("app.exe --ExitNonZeroOnWarning:false", "true", 0)]
+    [TestCase("app.exe --ExitNonZeroOnWarning:true", null, 1)]
+    [TestCase("app.exe --ExitNonZeroOnWarning", null, 1)]
+    [TestCase("app.exe", "true", 1)]
+    public void ExitNonZeroOnWarning_SetToFalseOnTheCommandLine_IsOff(string commandLine, string setting, int expected)
+    {
+        _mockEnvironment.CommandLine.Returns(commandLine);
+        var values = new System.Collections.Generic.Dictionary<string, string>();
+        if (setting != null) values["ExitNonZeroOnWarning"] = setting;
+        FactoryContainer.Register<Microsoft.Extensions.Configuration.IConfigurationRoot>(
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(values).Build());
+        lock (FactoryContainer.SharedLockObject)
+        {
+            WarningCounter.Reset();
+            try
+            {
+                new WarningCounter().DoAppend(new log4net.Core.LoggingEvent(
+                    new log4net.Core.LoggingEventData { Level = log4net.Core.Level.Warn, Message = "a warning" }));
+                Assert.That(LogBackup.EffectiveExitCode(0), Is.EqualTo(expected));
+            }
+            finally { WarningCounter.Reset(); }
+        }
+    }
+
     // --Validate prints its board as plain lines, so a board of warnings logged nothing at Warn and exited 0 with the
     // switch on. Its Warning findings are passed in and count the same.
     [TestCase(true, 2, 0, 1)]
@@ -412,6 +439,22 @@ public class LogBackupTests
         _mockEnvironment.Received().Exit(4);
     }
 
+    // A failed run whose logs could not be archived exited 4, so a pipeline that treats 2 as "the deploy failed" read it as
+    // a log problem. Exit 4 is for a run that otherwise succeeded; any other outcome keeps its own code.
+    [TestCase(1)]
+    [TestCase(2)]
+    [TestCase(3)]
+    public void BackupLogsAndExit_ARunThatDidNotSucceed_KeepsItsCodeWhenTheLogsCannotBeArchived(int runCode)
+    {
+        _mockDirectory.Exists(Arg.Any<string>()).Returns(false);
+        _mockDirectory.CreateDirectory(Arg.Any<string>()).Returns(_ => throw new UnauthorizedAccessException("denied"));
+
+        LogBackup.BackupLogsAndExit("TestApp", runCode);
+
+        _mockEnvironment.Received(1).Exit(runCode);
+        _mockEnvironment.DidNotReceive().Exit(4);
+    }
+
     [Test]
     public void BackupLogsAndExit_UsesLogPathSwitch()
     {
@@ -459,7 +502,7 @@ public class LogBackupTests
 
         LogBackup.UnhandledExceptionLogger("TestApp", args);
 
-        mockProgressLog.Received().Error(Arg.Is<string>(s => s.Contains("EXCEPTION")));
+        mockProgressLog.Received().Error(Arg.Is<string>(s => s.StartsWith("Unexpected failure - see the error log:")));
         mockErrorLog.Received().Error(exception);
     }
 
@@ -479,6 +522,27 @@ public class LogBackupTests
 
         LogBackup.UnhandledExceptionLogger("TestApp", args);
 
+        _mockEnvironment.Received().Exit(3);
+    }
+
+    // An account that cannot install the helpers is not a defect: the user reads the reason once, with no "Unexpected failure"
+    // and no stack trace, and the run still exits 3. The detail stays in the error log.
+    [Test]
+    public void UnhandledExceptionLogger_ForAnAccountThatCannotInstallTheHelpers_SaysWhyOnce_AndExits3()
+    {
+        var mockProgressLog = Substitute.For<ILog>();
+        var mockErrorLog = Substitute.For<ILog>();
+        LogFactory.Register("ProgressLog", mockProgressLog);
+        LogFactory.Register("ErrorLog", mockErrorLog);
+        _mockDirectory.Exists(Arg.Any<string>()).Returns(false);
+        _mockDirectory.GetFiles(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SearchOption>()).Returns(Array.Empty<string>());
+        var refused = new KindleRefusedException("SchemaSmith installs its helper routines in db before it uses them …", new InvalidOperationException("denied"));
+
+        LogBackup.UnhandledExceptionLogger("TestApp", new UnhandledExceptionEventArgs(refused, false));
+
+        mockProgressLog.Received(1).Error(refused.Message);
+        mockProgressLog.DidNotReceive().Error(Arg.Is<string>(s => s.Contains("Unexpected failure")));
+        mockErrorLog.Received(1).Error(refused.Message, refused);
         _mockEnvironment.Received().Exit(3);
     }
 }

@@ -58,7 +58,7 @@ public class DowngradeLogDeployTests : ObjectScriptDeployFixture
         CleanUp();
         try
         {
-            string Table(string type) => $$"""
+            static string Table(string type) => $$"""
                 { "Schema": "public", "Name": "downgrade_log_probe",
                   "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": false }, { "Name": "b", "DataType": "{{type}}" } ] }
                 """;

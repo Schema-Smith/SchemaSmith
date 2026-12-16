@@ -31,6 +31,7 @@ public abstract class TableQuench_LargeSchemaSharedTests : BaseTableQuenchTests
         cmd.ExecuteNonQuery();
         cmd.CommandText = $"CREATE DATABASE `{TestSchema}`";
         cmd.ExecuteNonQuery();
+        ScratchDatabaseHelpers.KindleInto(cmd, Platform, TestSchema);
 
         // Create 16 tables matching a Sakila-like structure (without FK constraints in DDL,
         // as the TestUser may lack REFERENCES privilege on ad-hoc databases).
@@ -41,7 +42,7 @@ public abstract class TableQuench_LargeSchemaSharedTests : BaseTableQuenchTests
 
         // Verify we actually created 16 tables
         cmd.CommandText = $@"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
-            WHERE TABLE_SCHEMA = '{TestSchema}' AND TABLE_TYPE = 'BASE TABLE'";
+            WHERE TABLE_SCHEMA = '{TestSchema}' AND TABLE_TYPE = 'BASE TABLE' AND LEFT(TABLE_NAME, 12) <> 'SchemaSmith_'";
         Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(16), "Setup should create 16 tables");
         cmd.ExecuteNonQuery();
 
@@ -339,21 +340,21 @@ public abstract class TableQuench_LargeSchemaSharedTests : BaseTableQuenchTests
         // Run the full quench pipeline - this is the critical test.
         // Without the INFORMATION_SCHEMA snapshot fix, this will fail with "Table already exists"
         // because ParseTableJson incorrectly marks existing tables as NewTable=1.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Trailing 0, 1 are DropUnknownIndexes and DropIndexesRemovedFromProduct: index removal now
         // happens here, and the 1 carries over from the MissingIndexesAndConstraintsQuench call below.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ForeignKeyQuench('{_productName}', '{TestSchema}', 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ForeignKeyQuench('{_productName}', '{TestSchema}', 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         conn.Close();
@@ -377,7 +378,7 @@ public abstract class TableQuench_LargeSchemaSharedTests : BaseTableQuenchTests
         cmd.CommandText = $@"
             SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
             WHERE TABLE_SCHEMA = '{TestSchema}'
-              AND TABLE_TYPE = 'BASE TABLE'";
+              AND TABLE_TYPE = 'BASE TABLE' AND LEFT(TABLE_NAME, 12) <> 'SchemaSmith_'";
         var tableCount = Convert.ToInt32(cmd.ExecuteScalar());
         Assert.That(tableCount, Is.EqualTo(16), "All 16 tables should exist after quench");
 
@@ -444,25 +445,25 @@ public abstract class TableQuench_LargeSchemaSharedTests : BaseTableQuenchTests
         var json = BuildSakilaJson();
 
         // This second run should succeed without errors (idempotent)
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Trailing 0, 1 are DropUnknownIndexes and DropIndexesRemovedFromProduct: index removal now
         // happens here, and the 1 carries over from the MissingIndexesAndConstraintsQuench call below.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Verify tables still intact after second run
         cmd.CommandText = $@"
             SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
             WHERE TABLE_SCHEMA = '{TestSchema}'
-              AND TABLE_TYPE = 'BASE TABLE'";
+              AND TABLE_TYPE = 'BASE TABLE' AND LEFT(TABLE_NAME, 12) <> 'SchemaSmith_'";
         Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(16));
 
         conn.Close();
@@ -482,30 +483,30 @@ public abstract class TableQuench_LargeSchemaSharedTests : BaseTableQuenchTests
         // ones that are not, and create none.
         int BaseTables()
         {
-            cmd.CommandText = $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{TestSchema}' AND TABLE_TYPE = 'BASE TABLE'";
+            cmd.CommandText = $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{TestSchema}' AND TABLE_TYPE = 'BASE TABLE' AND LEFT(TABLE_NAME, 12) <> 'SchemaSmith_'";
             return Convert.ToInt32(cmd.ExecuteScalar());
         }
         var before = BaseTables();
-        cmd.CommandText = $"DELETE FROM `{_mainDb}`.SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()";
+        cmd.CommandText = $"DELETE FROM `{TestSchema}`.SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()";
         cmd.ExecuteNonQuery();
 
         // WhatIf mode (p_WhatIf = 1) should produce no errors
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{json.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Trailing 0, 1 are DropUnknownIndexes and DropIndexesRemovedFromProduct: index removal now
         // happens here, and the 1 carries over from the MissingIndexesAndConstraintsQuench call below.
         // WhatIf=1 keeps both procedures read-only regardless.
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 1, 0, 1, 1, 1, 1, 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 1, 0, 1, 1, 1, 1, 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 1, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 1, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"SELECT COUNT(*) FROM `{_mainDb}`.SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'table' AND ActionType = 'wouldCreate'";
+        cmd.CommandText = $"SELECT COUNT(*) FROM `{TestSchema}`.SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'table' AND ActionType = 'wouldCreate'";
         var wouldCreate = Convert.ToInt32(cmd.ExecuteScalar());
         Assert.Multiple(() =>
         {

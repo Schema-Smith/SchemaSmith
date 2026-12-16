@@ -114,7 +114,8 @@ public class ToolLogFormatTests
             log.Info("[db]      Quenching x.sql");
             log.Warn("[db]      Unresolved token: {{name}}");
             log.Warn("[db]      " + LevelPrefixConverter.WithoutWarningPrefix("  WARNING: Kept dbo.T.IX as it is"));
-            log.Error("FAILED: the run stopped");
+            log.Error("the run stopped");
+            log.Error(LevelPrefixConverter.ReleasedFailedLead + "Settings file not found");
         }
         finally
         {
@@ -130,23 +131,110 @@ public class ToolLogFormatTests
                 "[db]      Quenching x.sql",
                 "WARNING: [db]      Unresolved token: {{name}}",
                 "WARNING: [db]        Kept dbo.T.IX as it is",
-                "ERROR: FAILED: the run stopped",
+                "ERROR: the run stopped",
+                // The exit-2 line as released: its own lead, no level prefix in front of it.
+                "FAILED: Settings file not found",
             }), $"{tool}'s {name}");
     }
 
-    // The layout already puts WARNING: in front of a warning line, so a message that says it too prints it twice.
+    // Every logger a tool configures, on every sink it writes (each log file and the console): a warning says WARNING: once,
+    // an error says ERROR: once, and a line at any other level says neither.
+    [TestCase("SchemaQuench")]
+    [TestCase("SchemaTongs")]
+    [TestCase("DataTongs")]
+    [TestCase("SchemaShears")]
+    public void OnEverySink_AWarningSaysWarningOnce_AnErrorSaysErrorOnce_AndProgressSaysNeither(string tool)
+    {
+        var configFile = Path.Join(RepoRoot(), tool, "Log4Net.config");
+        var loggers = XDocument.Load(configFile).Descendants("logger").Select(l => (string)l.Attribute("name")).ToList();
+        Directory.CreateDirectory(_logDir);
+        GlobalContext.Properties["LogPath"] = _logDir;
+        var repository = (Hierarchy)LogManager.CreateRepository($"{tool}-{Guid.NewGuid():N}");
+        XmlConfigurator.Configure(repository, new FileInfo(configFile));
+        var stdout = new StringWriter();
+        var old = Console.Out;
+        Console.SetOut(stdout);
+        try
+        {
+            foreach (var name in loggers)
+            {
+                var log = LogManager.GetLogger(repository.Name, name);
+                log.Info($"{name}-info-mark");
+                log.Warn($"{name}-warn-mark");
+                log.Error($"{name}-error-mark");
+            }
+        }
+        finally
+        {
+            Console.SetOut(old);
+            repository.Shutdown();
+        }
+
+        var sinks = Directory.GetFiles(_logDir).Select(f => (Sink: Path.GetFileName(f), Lines: File.ReadAllLines(f)))
+            .Append((Sink: "console", Lines: stdout.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray())).ToList();
+        Assert.That(sinks.Count, Is.GreaterThan(1), "log files written");
+        Assert.Multiple(() =>
+        {
+            foreach (var (sink, lines) in sinks)
+            foreach (var line in lines.Where(l => l.Contains("-mark")))
+            {
+                var (warnings, errors) = (Occurrences(line, "WARNING: "), Occurrences(line, "ERROR: "));
+                var expected = line.Contains("-warn-mark") ? (1, 0) : line.Contains("-error-mark") ? (0, 1) : (0, 0);
+                Assert.That((warnings, errors), Is.EqualTo(expected), $"{tool}, {sink}: {line}");
+            }
+            foreach (var name in loggers)
+                Assert.That(sinks.Any(s => s.Lines.Any(l => l.Contains($"{name}-error-mark"))), Is.True, $"{tool}: the {name} logger reached a sink");
+        });
+    }
+
+    private static int Occurrences(string text, string word) => (text.Length - text.Replace(word, "").Length) / word.Length;
+
+    // The layout already puts WARNING: or ERROR: in front of a line at that level, so a message that says it too (or says
+    // FAILED or EXCEPTION) prints two severity words.
+    // Anywhere in the message, and through the tools' own helpers (SafeProgressLogWarn, logError and the like). The named
+    // exceptions are released markers inside a sentence, not severity prefixes: readers, scripts, the docs and the training
+    // search for them, so they keep their wording.
+    private static readonly string[] ReleasedMarkers =
+    [
+        "FAILED to quench:", "*** FAILED [Template:", "Pre-flight FAILED: ", "**CONNECTION FAILED**",
+        "One or more database quenches FAILED", "Database enumeration FAILED for template", "Schema discovery FAILED for template",
+        "Database existence check FAILED for", "Database provisioning FAILED for",
+    ];
+
     [Test]
     public void NoToolLogsAWarningThatCarriesItsOwnWarningPrefix()
     {
-        var doubled = new[] { "SchemaQuench", "SchemaTongs", "DataTongs", "SchemaShears", "Schema" }
-            .SelectMany(tool => Directory.GetFiles(Path.Join(RepoRoot(), tool), "*.cs", SearchOption.AllDirectories)
-                .Where(f => !f.Contains($"Tests{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"))
-                .SelectMany(f => File.ReadLines(f).Select((line, i) => (File: Path.GetRelativePath(RepoRoot(), f), Line: i + 1, Text: line))))
-            .Where(l => System.Text.RegularExpressions.Regex.IsMatch(l.Text, @"\.Warn(Format)?\(\$?""\s*WARNING: "))
-            .Select(l => $"{l.File}:{l.Line}").ToList();
+        var doubled = SourceLines()
+            .Where(l => System.Text.RegularExpressions.Regex.IsMatch(l.Text,
+                @"\b\w*(Warn|Warning|Error|Fatal)(Format)?\s*\(\s*\$?@?""[^""]*\b(WARNING|ERROR|FAILED|EXCEPTION)\b"))
+            .Where(l => !ReleasedMarkers.Any(l.Text.Contains))
+            .Select(l => $"{l.File}:{l.Line}: {l.Text.Trim()}").ToList();
 
         Assert.That(doubled, Is.Empty);
     }
+
+    // The other side: a line that calls itself a warning or an error but is logged at Info carries no level, so the console
+    // colour, --ExitNonZeroOnWarning and the JSON log's level all miss it.
+    [Test]
+    public void NoToolLogsAWarningOrAnErrorAtInfo()
+    {
+        var unlevelled = SourceLines()
+            .Where(l => System.Text.RegularExpressions.Regex.IsMatch(l.Text,
+                @"(\.Info(Format)?|\bSafeProgressLog|\bProgressLog|\blog|\bLog)\s*\(\s*\$?@?""\s*(\{[^}""]*\}\s*)?(WARNING|ERROR)\s*:"))
+            .Select(l => $"{l.File}:{l.Line}: {l.Text.Trim()}").ToList();
+
+        Assert.That(unlevelled, Is.Empty);
+    }
+
+    private static IEnumerable<(string File, int Line, string Text)> SourceLines() =>
+        new[] { "SchemaQuench", "SchemaTongs", "DataTongs", "SchemaShears", "Schema" }
+            .SelectMany(tool => Directory.GetFiles(Path.Join(RepoRoot(), tool), "*.cs", SearchOption.AllDirectories)
+                .Where(f => !f.Contains($"Tests{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"))
+                .SelectMany(f => JoinSplitCalls(File.ReadAllLines(f)).Select(l => (File: Path.GetRelativePath(RepoRoot(), f), l.Line, l.Text))));
+
+    // A call that ends its line at the open parenthesis carries its message on the next line; read the two as one.
+    private static IEnumerable<(int Line, string Text)> JoinSplitCalls(string[] lines) =>
+        lines.Select((line, i) => (Line: i + 1, Text: line.TrimEnd().EndsWith('(') && i + 1 < lines.Length ? line.TrimEnd() + lines[i + 1].Trim() : line));
 
     [Test]
     public void ALineTheToolPrintsItself_GoesToStandardErrorUnderJson_AndToStandardOutputOtherwise()

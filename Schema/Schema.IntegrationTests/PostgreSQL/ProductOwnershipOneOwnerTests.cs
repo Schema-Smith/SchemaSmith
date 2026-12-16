@@ -128,6 +128,35 @@ public class ProductOwnershipOneOwnerTests
         Assert.That(Convert.ToInt32(_command.ExecuteScalar()), Is.EqualTo(2));
     }
 
+    // #752: tables moved into another template (or a renamed template) failed every later deploy on PK_ProductOwnership,
+    // because an index already owned under the old template name did not count as owned.
+    [Test]
+    public void AnIndexOwnedUnderAnotherTemplate_KeepsItsOneOwner_WhenTheTableMovesTemplates()
+    {
+        _command.CommandText = @"
+            CREATE TEMP TABLE temp_tables (""Schema"" TEXT, ""Name"" TEXT) ON COMMIT PRESERVE ROWS;
+            CREATE TEMP TABLE temp_indexes (""TableSchema"" TEXT, ""TableName"" TEXT, ""Name"" TEXT) ON COMMIT PRESERVE ROWS;
+            INSERT INTO temp_tables VALUES ('dbo', 'OneOwnerProbe');
+            INSERT INTO temp_indexes VALUES ('dbo', 'OneOwnerProbe', 'IX_OneOwnerProbe');
+            INSERT INTO ""SchemaSmith"".""ProductOwnership"" (""Schema"", ""TableName"", ""IndexName"", ""ProductName"", template_name)
+            VALUES ('dbo', 'OneOwnerProbe', 'IX_OneOwnerProbe', 'ProductA', 'Main');";
+        _command.ExecuteNonQuery();
+        try
+        {
+            _command.CommandText = @"CALL ""SchemaSmith"".""FixupIndexOwnership""('ProductA', FALSE, 'Tenant', '')";
+            Assert.DoesNotThrow(() => _command.ExecuteNonQuery(), "a redeploy with the table under its new template must not fail");
+
+            _command.CommandText = @"SELECT COUNT(*) FROM ""SchemaSmith"".""ProductOwnership""
+                                      WHERE ""TableName"" = 'OneOwnerProbe' AND ""IndexName"" = 'IX_OneOwnerProbe'";
+            Assert.That(Convert.ToInt32(_command.ExecuteScalar()), Is.EqualTo(1), "the index still has exactly one owner");
+        }
+        finally
+        {
+            _command.CommandText = "DROP TABLE IF EXISTS temp_tables, temp_indexes";
+            _command.ExecuteNonQuery();
+        }
+    }
+
     [Test]
     public void ReKindling_LeavesTheIndexInPlace()
     {

@@ -13,7 +13,7 @@ CREATE PROCEDURE SchemaSmith_DestructiveChangeGate(
     IN p_DropTables TINYINT,
     IN p_DropColumns TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 gate: BEGIN
     -- H3. What this step removes -- tables and columns dropped because the package no longer declares them -- with each
     -- table's rows from the catalog (TABLE_ROWS, never COUNT(*), which would scan exactly the big tables this is for),
@@ -38,6 +38,9 @@ gate: BEGIN
         EstimatedRows BIGINT NULL,
         Disposition VARCHAR(16) NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    -- As ModifiedTableQuench creates it (#753), for a caller that calls this directly.
+    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_TablesDeclaredElsewhere (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(256) NOT NULL)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     IF p_DropTables = 1 THEN
         INSERT INTO _SchemaSmith_Destructive (Kind, TableName, ObjectName, TableKey)
@@ -51,20 +54,22 @@ gate: BEGIN
           AND EXISTS (SELECT 1 FROM _SchemaSmith_ExistingBaseTables ist
                        WHERE ist.TableKey = CONVERT(IF(@@lower_case_table_names = 0, po.ObjectName, LOWER(po.ObjectName)) USING utf8mb4) COLLATE utf8mb4_bin)
           AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Tables t
-                           WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
+                           WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName))
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TablesDeclaredElsewhere e WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
 
         -- A partitioned table removed from the product is refused by name by STEP 8's guard, so it is left off this list and
         -- that is the message it stops on. Every other change in the step is still judged here: STEP 8 comes after the
         -- column passes.
-        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GatePartitioned;
-        CREATE TEMPORARY TABLE _SchemaSmith_GatePartitioned (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB
-            SELECT DISTINCT CONVERT(SchemaSmith_IdentifierKey(ip.TABLE_NAME) USING utf8mb4) COLLATE utf8mb4_bin AS TableKey
-              FROM INFORMATION_SCHEMA.PARTITIONS ip
-             WHERE ip.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ip.TABLE_SCHEMA) = v_DbKey
-               AND ip.PARTITION_NAME IS NOT NULL;
+        -- Each candidate is waited for before it is read (SchemaSmith_PartitionedAfterWait): a skipped read listed a partitioned table as a plain drop.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LockTables;
+        CREATE TEMPORARY TABLE _SchemaSmith_LockTables (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        -- The key names the table: it is the name itself under lower_case_table_names 0, and any case finds it otherwise.
+        INSERT INTO _SchemaSmith_LockTables (TABLE_NAME)
+        SELECT d.TableKey FROM _SchemaSmith_Destructive d WHERE d.Kind = 'table drop';
+        CALL SchemaSmith_PartitionedAfterWait(p_DatabaseName);
         DELETE d FROM _SchemaSmith_Destructive d
-         WHERE d.Kind = 'table drop' AND d.TableKey IN (SELECT TableKey FROM _SchemaSmith_GatePartitioned);
-        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GatePartitioned;
+         WHERE d.Kind = 'table drop' AND d.TableKey IN (SELECT TableKey FROM _SchemaSmith_CatPartitioned WHERE Partitioned = 1);
     END IF;
 
     IF p_DropColumns = 1 THEN
@@ -102,7 +107,7 @@ gate: BEGIN
                IF(@@SESSION.sql_mode LIKE '%STRICT_ALL_TABLES%'
                   OR (@@SESSION.sql_mode LIKE '%STRICT_TRANS_TABLES%' AND it.ENGINE = 'InnoDB'), 1, 0) AS Strict
           FROM INFORMATION_SCHEMA.TABLES it
-         WHERE it.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey;
+         WHERE it.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR it.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(it.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */;
     INSERT INTO _SchemaSmith_Destructive (Kind, TableName, ObjectName, TableKey, Detail)
     SELECT IF(ch.Replaced = 1, 'column replaced', 'type change'), ch.TableName, ch.ObjectName, ch.TableKey,
            LEFT(IF(ch.Replaced = 1,
@@ -146,11 +151,32 @@ gate: BEGIN
         DEALLOCATE PREPARE ss_gate_stmt;
     END IF;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateRows;
-    CREATE TEMPORARY TABLE _SchemaSmith_GateRows (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB
-        SELECT CONVERT(IF(@@lower_case_table_names = 0, it.TABLE_NAME, LOWER(it.TABLE_NAME)) USING utf8mb4) COLLATE utf8mb4_bin AS TableKey,
-               CASE WHEN it.ENGINE IN ('InnoDB', 'MyISAM', 'Aria') THEN it.TABLE_ROWS END AS EstimatedRows
-          FROM INFORMATION_SCHEMA.TABLES it
-         WHERE it.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey;
+    CREATE TEMPORARY TABLE _SchemaSmith_GateRows (RowId INT AUTO_INCREMENT PRIMARY KEY,
+        TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL, EstimatedRows BIGINT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    -- One table at a time, by its exact name. With fresh statistics the catalog opens every table it reports on, and a
+    -- read of the whole database would wait on any table another session's DDL holds, whether this deploy changes it or not.
+    gate_rows: BEGIN
+        DECLARE v_GrDone TINYINT DEFAULT 0;
+        DECLARE v_GrKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+        DECLARE v_GrName VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+        DECLARE cur_GateTables CURSOR FOR SELECT DISTINCT TableKey FROM _SchemaSmith_Destructive;
+        DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_GrDone = 1;
+        OPEN cur_GateTables;
+        gate_rows_loop: LOOP
+            FETCH cur_GateTables INTO v_GrKey;
+            IF v_GrDone = 1 THEN
+                LEAVE gate_rows_loop;
+            END IF;
+            SET v_GrName = v_GrKey;
+            INSERT INTO _SchemaSmith_GateRows (TableKey, EstimatedRows)
+            SELECT v_GrKey, CASE WHEN it.ENGINE IN ('InnoDB', 'MyISAM', 'Aria') THEN it.TABLE_ROWS END
+              FROM INFORMATION_SCHEMA.TABLES it
+             WHERE it.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR it.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(it.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+               AND it.TABLE_NAME = v_GrName
+               AND CONVERT(IF(@@lower_case_table_names = 0, it.TABLE_NAME, LOWER(it.TABLE_NAME)) USING utf8mb4) COLLATE utf8mb4_bin = v_GrKey;
+        END LOOP;
+        CLOSE cur_GateTables;
+    END gate_rows;
     UPDATE _SchemaSmith_Destructive d JOIN _SchemaSmith_GateRows r ON r.TableKey = d.TableKey SET d.EstimatedRows = r.EstimatedRows;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateRows;
 
@@ -170,7 +196,8 @@ gate: BEGIN
                                        CASE Kind WHEN 'table drop' THEN CONCAT('table ', ObjectName, ' dropped')
                                                  WHEN 'column drop' THEN CONCAT('column ', ObjectName, ' dropped')
                                                  ELSE CONCAT(Kind, ' ', ObjectName, ' ', COALESCE(Detail, '')) END,
-                                       IF(EstimatedRows IS NULL, '', CONCAT(' (about ', EstimatedRows, ' rows)')))
+                                       -- Grouped by thousands (1,200), as the summary writes it, whatever the session's locale.
+                                       IF(EstimatedRows IS NULL, '', CONCAT(' (about ', FORMAT(EstimatedRows, 0, 'en_US'), IF(EstimatedRows = 1, ' row)', ' rows)'))))
           FROM _SchemaSmith_Destructive WHERE Disposition = 'refused';
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Destructive;
         -- Keep < 128 chars: MySQL refuses an over-long MESSAGE_TEXT. SchemaQuench reports the full list from the audit.

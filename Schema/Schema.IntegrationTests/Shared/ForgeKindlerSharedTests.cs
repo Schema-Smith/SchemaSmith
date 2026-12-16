@@ -51,7 +51,7 @@ public abstract class ForgeKindlerSharedTests
         using (var reader = command.ExecuteReader())
             while (reader.Read()) columns.Add(reader.GetString(0));
 
-        Assert.That(columns, Is.EqualTo(new[] { "Id", "RunId", "Product", "Template", "SchemaName", "StartedUtc", "FinishedUtc", "Outcome", "ChangesApplied", "ToolVersion", "PackageHash", "SourceCommit", "SourceBranch", "RunLabel", "PipelineUrl", "Actor", "DeployedAs", "ResumedFromRunId" }));
+        Assert.That(columns, Is.EqualTo(new[] { "Id", "RunId", "Product", "Template", "SchemaName", "StartedUtc", "FinishedUtc", "Outcome", "ChangesApplied", "ToolVersion", "PackageHash", "SourceCommit", "SourceBranch", "RunLabel", "PipelineUrl", "Actor", "DeployedAs", "ResumedFromRunId", "EngineVersion", "EngineEdition", "CompatibilityLevel" }));
     }
 
     [Test]
@@ -383,7 +383,7 @@ public abstract class ForgeKindlerSharedTests
         {
             _connection.ChangeDatabase(db);
             ForgeKindler.KindleTheForge(command, Platform);
-            Assert.That(ForgeKindler.MissingMySqlHelperCount(command, Platform, IngestEncoding.Json), Is.Zero,
+            Assert.That(ForgeKindler.MissingHelperCount(command, Platform, IngestEncoding.Json), Is.Zero,
                 "after a kindle every routine the scripts create is present, so a current stamp still skips");
 
             var routines = new List<(string Type, string Name)>();

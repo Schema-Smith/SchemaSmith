@@ -17,6 +17,7 @@ DROP FUNCTION IF EXISTS SchemaSmith_InnodbName//
 CREATE FUNCTION SchemaSmith_InnodbName(p_Name VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
 RETURNS VARCHAR(400) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC NO SQL
+SQL SECURITY DEFINER
 BEGIN
     DECLARE v_out VARCHAR(400) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT '';
     DECLARE v_i INT DEFAULT 1;
@@ -45,6 +46,7 @@ DROP FUNCTION IF EXISTS SchemaSmith_InnodbNamePattern//
 CREATE FUNCTION SchemaSmith_InnodbNamePattern(p_Name VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
 RETURNS VARCHAR(1600) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC NO SQL
+SQL SECURITY DEFINER
 BEGIN
     DECLARE v_out VARCHAR(1600) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT '';
     DECLARE v_i INT DEFAULT 1;
@@ -74,6 +76,7 @@ CREATE PROCEDURE SchemaSmith_InnodbTableName(
 )
 SQL SECURITY DEFINER
 BEGIN
+    CALL SchemaSmith_RequireOwnDatabase(p_Schema);
     SET p_Name = CONCAT(SchemaSmith_InnodbName(p_Schema), '/', SchemaSmith_InnodbName(p_Table));
     IF CHAR_LENGTH(CONCAT(p_Schema, p_Table)) <> LENGTH(CONCAT(p_Schema, p_Table)) THEN
         SET @ss_itn_pattern = CONCAT('^', SchemaSmith_InnodbNamePattern(p_Schema), '/', SchemaSmith_InnodbNamePattern(p_Table), '$');

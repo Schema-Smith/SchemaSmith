@@ -7,6 +7,7 @@ using System.Data.Common;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
+using Schema.Domain;
 using Schema.Domain.Settings;
 using Schema.Settings;
 
@@ -19,8 +20,20 @@ public sealed record SettingsStepResult(IReadOnlyList<SettingEvaluation> Evaluat
 /// report-only Error setting has drifted, apply the fixes, re-read, and grade each outcome from what the server now says.
 /// Matching settings are silent. Nothing is written under WhatIf.
 /// </summary>
-public sealed class SettingsStep(Func<string, ISettingDescriptor> descriptorFor, TimeSpan? settle = null)
+public sealed class SettingsStep(Func<string, ISettingDescriptor> descriptorFor, TimeSpan? settle = null,
+    Func<string, string, string, string> refusal = null)
 {
+    /// <summary>
+    /// Why the target's version does not take a value (kind, name, value), or null: MySQL and MariaDB take a number out of
+    /// range as the nearest in range, so sending max_connections = 0 left the deploy unable to connect. Null when the catalog
+    /// has no capture of the target's version, which then decides for itself.
+    /// </summary>
+    public static Func<string, string, string, string> CatalogRefusal(Platform platform, SettingScope scope, int serverComparable)
+    {
+        var version = SettingCatalog.VersionKey(platform, serverComparable);
+        return version == null ? null : (kind, name, value) => SettingCatalog.Check(platform, scope, kind, name, value, version);
+    }
+
     // How long a re-read that does not match yet is retried: some changes land a moment after the statement returns
     // (MySQL 5.7 resizes the buffer pool in the background).
     private readonly TimeSpan _settle = settle ?? TimeSpan.FromSeconds(5);
@@ -44,12 +57,18 @@ public sealed class SettingsStep(Func<string, ISettingDescriptor> descriptorFor,
             var descriptor = descriptorFor(setting.Kind);
             var before = SafeRead(descriptor, cmd, setting.Name, database);
             var outcome = Initial(setting, descriptor, before);
+            var detail = before.UnfixableReason;
+            if (outcome == SettingOutcome.FixedActive && refusal?.Invoke(setting.Kind, setting.Name, setting.Value) is { } refused)
+            {
+                outcome = SettingOutcome.Unfixable;
+                detail = $"{refused} on this server's version, so it is not sent";
+            }
             if (outcome == SettingOutcome.FixedActive)
             {
                 toFix.Add(new Pending(setting, descriptor, before));
                 outcome = SettingOutcome.WouldChange;
             }
-            evaluations.Add(new SettingEvaluation(setting, file.Scope, outcome, before.Configured, before.Running, before.UnfixableReason));
+            evaluations.Add(new SettingEvaluation(setting, file.Scope, outcome, before.Configured, before.Running, detail));
         }
 
         var stopper = evaluations.FirstOrDefault(SettingsPolicy.StopsBeforeChanges);
@@ -106,11 +125,6 @@ public sealed class SettingsStep(Func<string, ISettingDescriptor> descriptorFor,
         {
             return Failed(p, scope, e);
         }
-        // SQL Server reports an error through InfoMessage on SchemaQuench's connections, not by throwing.
-        catch (SqlServerErrorException e)
-        {
-            return Failed(p, scope, e);
-        }
     }
 
     // Graded from what the server now reports, never from the absence of an error.
@@ -155,10 +169,6 @@ public sealed class SettingsStep(Func<string, ISettingDescriptor> descriptorFor,
             return descriptor.Read(cmd, name, database);
         }
         catch (DbException e)
-        {
-            return SettingReading.Missing(e.Message);
-        }
-        catch (SqlServerErrorException e)
         {
             return SettingReading.Missing(e.Message);
         }

@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System.Collections.Generic;
+using System.Threading;
 using Microsoft.Extensions.Configuration;
 using Schema.Configuration;
 
@@ -27,7 +28,7 @@ public sealed class FailureContext
     private readonly string _scopeKey;
     private readonly int _capacity;
     private readonly LinkedList<string> _lines = new();
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
 
     public FailureContext(string phase, string scopeKey, int capacity)
     {

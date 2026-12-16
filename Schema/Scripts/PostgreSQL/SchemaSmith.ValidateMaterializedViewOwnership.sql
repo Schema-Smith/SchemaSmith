@@ -3,7 +3,7 @@
 -- Redistribution outside of SchemaSmith product usage is prohibited.
 
 -- Same template_name scoping as ValidateTableOwnership. The conflict-detection JOIN
--- intentionally does NOT filter on template_name — a cross-product conflict is a cross-product
+-- intentionally does NOT filter on template_name - a cross-product conflict is a cross-product
 -- conflict regardless of which template was claiming the materialized view.
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."ValidateMaterializedViewOwnership"
 (p_ProductName VARCHAR(50),

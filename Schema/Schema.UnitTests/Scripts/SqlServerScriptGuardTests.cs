@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
 using Schema.Capabilities;
@@ -44,10 +45,41 @@ public class SqlServerScriptGuardTests
     /// <summary>
     /// Strip line comments before scanning. These scripts explain themselves in prose, and several of
     /// them discuss the NOLOCK removal by name — a comment saying "no longer read WITH (NOLOCK)" must not
-    /// be read as a catalog read that carries the hint.
+    /// be read as a catalog read that carries the hint. A '--' inside a string literal ('PreventDrop is active --
+    /// skipping') is text, and an apostrophe inside a comment opens no literal, so the scan tracks quotes: a plain
+    /// regex cuts such a literal short and every later quote in the file is read inside out. Block comments become a space.
     /// </summary>
-    private static string WithoutLineComments(string sql) =>
-        Regex.Replace(sql, @"--[^\r\n]*", string.Empty);
+    private static string WithoutLineComments(string sql)
+    {
+        var text = new StringBuilder(sql.Length);
+        var quoted = false;
+        for (var i = 0; i < sql.Length; i++)
+        {
+            if (quoted)
+            {
+                text.Append(sql[i]);
+                quoted = sql[i] != '\'';
+            }
+            else if (sql[i] == '\'')
+            {
+                text.Append(sql[i]);
+                quoted = true;
+            }
+            else if (string.CompareOrdinal(sql, i, "--", 0, 2) == 0)
+            {
+                var end = sql.IndexOf('\n', i);
+                i = (end < 0 ? sql.Length : end) - 1;
+            }
+            else if (string.CompareOrdinal(sql, i, "/*", 0, 2) == 0)
+            {
+                var end = sql.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                i = end < 0 ? sql.Length : end + 1;
+                text.Append(' ');
+            }
+            else text.Append(sql[i]);
+        }
+        return text.ToString();
+    }
 
     /// <summary>
     /// The body of each <c>CREATE TABLE #X (...)</c>, so a scan can look at columns that are actually
@@ -126,6 +158,462 @@ public class SqlServerScriptGuardTests
             }
         }
         yield return list[start..];
+    }
+
+    /// <summary>
+    /// The scripts an old server is given (the XML kindle list) use nothing it lacks, in their own statements or in the ones
+    /// they build: THROW, IIF and CONCAT are SQL Server 2012's, STRING_AGG 2017's, and before 2016 a COLLATE around an
+    /// expression that already names another collation is refused (Msg 445). No CI server is that old, so each of these
+    /// once passed every check here and failed every deploy there.
+    /// </summary>
+    [Test]
+    public void TheScriptsAnOldServerIsGiven_UseNothingNewerThanSqlServer2008R2()
+    {
+        var offenders = new List<string>();
+        var scripts = ForgeKindler.GetKindlingScripts(Platform.SqlServer, IngestEncoding.Xml);
+        foreach (var script in scripts)
+        {
+            var text = WithoutLineComments(ForgeKindler.ResolveKindleScript(script.FileName, Platform.SqlServer, script.ReplaceParseJson, script.ReplaceTableDef, IngestEncoding.Xml));
+            foreach (Match newer in Regex.Matches(text, @"\b(?:THROW(?=\s*(?:;|\d|@|END\b))|(?:IIF|CONCAT|CONCAT_WS|STRING_AGG|TRY_CONVERT|TRY_CAST|FORMAT|TRIM)\s*\()"))
+                offenders.Add($"{script.FileName}: {Around(text, newer.Index)}");
+            foreach (var at in CollateOverAnotherCollation(text))
+                offenders.Add($"{script.FileName}: {Around(text, at)}");
+        }
+
+        Assert.That(scripts, Has.Length.GreaterThan(40), "too few scripts; the list is not the one an old server is given");
+        Assert.That(offenders, Is.Empty, "SQL Server 2008 R2 to 2014 refuse these:\n  " + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>
+    /// A list split with fn_SplitList and joined again with STRING_AGG keeps its order only when the STRING_AGG says
+    /// WITHIN GROUP: without it SQL Server joins the items in whatever order the plan reads them. A key list joined out of
+    /// order builds the index, foreign key or statistic over the same columns in another order, at exit 0; it was seen
+    /// building a clustered key declared [V],[W] as (W,V). The FOR XML PATH form needs its ORDER BY for the same reason.
+    /// </summary>
+    [Test]
+    public void EveryListSplitAndJoinedAgain_KeepsAStatedOrder()
+    {
+        var offenders = new List<string>();
+        var joins = 0;
+        foreach (var (name, sql) in SqlServerScripts())
+        {
+            var text = WithoutLineComments(sql);
+            foreach (var at in UnorderedJoinsOfASplitList(text, ref joins))
+                offenders.Add($"{name}: {Around(text, at)}");
+        }
+
+        Assert.That(joins, Is.GreaterThan(15), "too few split lists joined again were found; the scan is broken");
+        Assert.That(offenders, Is.Empty,
+            "A list split with fn_SplitList is joined again with no stated order, so its items can come back in any order. "
+            + "Add WITHIN GROUP (ORDER BY [Ordinal]) to the STRING_AGG, or ORDER BY [Ordinal] to the FOR XML PATH:\n  "
+            + string.Join("\n  ", offenders));
+    }
+
+    [TestCase("(SELECT STRING_AGG([value], ',') FROM SchemaSmith.fn_SplitList(@x, ','))", 1)]
+    [TestCase("(SELECT STRING_AGG([value], ',') WITHIN GROUP (ORDER BY [Ordinal]) FROM SchemaSmith.fn_SplitList(@x, ','))", 0)]
+    [TestCase("STUFF((SELECT ',' + [value] FROM SchemaSmith.fn_SplitList(@x, ',') FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')", 1)]
+    [TestCase("STUFF((SELECT ',' + [value] FROM SchemaSmith.fn_SplitList(@x, ',') ORDER BY [Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')", 0)]
+    [TestCase("(SELECT STRING_AGG(name, ',') FROM sys.columns), (SELECT COUNT(*) FROM SchemaSmith.fn_SplitList(@x, ','))", 0)]
+    [TestCase("SELECT @s = STRING_AGG('DELETE FROM #T', ';') FROM #Rows\nSELECT x = (SELECT COUNT(*) FROM SchemaSmith.fn_SplitList(@x, ','))", 0)]
+    public void AnUnorderedJoinOfASplitList_IsFoundByTheScan(string sql, int expected)
+    {
+        var joins = 0;
+        Assert.That(UnorderedJoinsOfASplitList(sql, ref joins).Count, Is.EqualTo(expected));
+    }
+
+    // Each STRING_AGG, and each FOR XML PATH subquery, whose own FROM is fn_SplitList and which states no order.
+    private static List<int> UnorderedJoinsOfASplitList(string text, ref int joins)
+    {
+        var found = new List<int>();
+        foreach (Match agg in Regex.Matches(text, @"\bSTRING_AGG\s*\(", RegexOptions.IgnoreCase))
+        {
+            var rest = AggregateQueryRest(text, Closing(text, agg.Index + agg.Length - 1) + 1);
+            if (!rest.ReadsASplit) continue;
+            joins++;
+            if (!Regex.IsMatch(rest.Text, @"^\s*WITHIN\s+GROUP\b", RegexOptions.IgnoreCase)) found.Add(agg.Index);
+        }
+        foreach (Match xml in Regex.Matches(text, @"\bFOR\s+XML\s+PATH\b", RegexOptions.IgnoreCase))
+        {
+            var open = Opening(text, xml.Index);
+            if (open < 0) continue;
+            var query = text[open..xml.Index];
+            var from = Regex.Match(query, @"\bFROM\s+SchemaSmith\.fn_SplitList\b", RegexOptions.IgnoreCase);
+            // Only a query whose own FROM is the split (not one that merely mentions it in a nested subquery).
+            if (!from.Success || query[..from.Index].Count(c => c == '(') != query[..from.Index].Count(c => c == ')') + 1) continue;
+            joins++;
+            if (!Regex.IsMatch(query[from.Index..], @"\bORDER\s+BY\b", RegexOptions.IgnoreCase)) found.Add(xml.Index);
+        }
+        return found;
+    }
+
+    private static int Closing(string text, int open)
+    {
+        var depth = 0;
+        for (var i = open; i < text.Length; i++)
+        {
+            if (text[i] == '(') depth++;
+            else if (text[i] == ')' && --depth == 0) return i;
+        }
+        return text.Length - 1;
+    }
+
+    private static int Opening(string text, int at)
+    {
+        var depth = 0;
+        for (var i = at - 1; i >= 0; i--)
+        {
+            if (text[i] == ')') depth++;
+            else if (text[i] == '(' && depth-- == 0) return i;
+        }
+        return -1;
+    }
+
+    // The text after an aggregate's closing parenthesis, and whether the aggregate's own query reads fn_SplitList: its
+    // first FROM at the aggregate's own depth (a FROM inside a nested subquery or a string is not its own).
+    private static (string Text, bool ReadsASplit) AggregateQueryRest(string text, int from)
+    {
+        var depth = 0;
+        var quoted = false;
+        for (var i = from; i < text.Length; i++)
+        {
+            if (quoted) { quoted = text[i] != '\''; continue; }
+            if (text[i] == '\'') quoted = true;
+            else if (text[i] == '(') depth++;
+            else if (text[i] == ')' && --depth < 0) return (text[from..i], false);
+            else if (depth == 0 && Regex.IsMatch(text[i..Math.Min(text.Length, i + 5)], @"^FROM\b", RegexOptions.IgnoreCase)
+                     && (i == 0 || !char.IsLetterOrDigit(text[i - 1]) && text[i - 1] != '_'))
+                return (text[from..i], Regex.IsMatch(text[i..], @"^FROM\s+SchemaSmith\.fn_SplitList\b", RegexOptions.IgnoreCase));
+        }
+        return (text[from..], false);
+    }
+
+    [TestCase("UPPER(x COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT", 1)]
+    [TestCase("ISNULL(UPPER(RTRIM(x) COLLATE Latin1_General_BIN2), '') COLLATE DATABASE_DEFAULT", 1)]
+    [TestCase("UPPER((UPPER(x COLLATE Latin1_General_BIN2) + y) COLLATE Latin1_General_BIN2)", 0)]
+    [TestCase("(a + QUOTENAME(b COLLATE DATABASE_DEFAULT)) COLLATE DATABASE_DEFAULT", 0)]
+    [TestCase("CASE UPPER(x COLLATE Latin1_General_BIN2) WHEN 'A' THEN 1 END", 0)]
+    public void ACollateOverAnotherCollation_IsFoundByTheScan(string sql, int expected) =>
+        Assert.That(CollateOverAnotherCollation(sql).Count(), Is.EqualTo(expected));
+
+    // Where a parenthesised expression naming one collation is given a different one. A collation reached through a derived
+    // column is out of its sight; scripts/run-genuine-sweep.sh runs the statements on the old servers themselves.
+    private static IEnumerable<int> CollateOverAnotherCollation(string text)
+    {
+        foreach (Match outer in Regex.Matches(text, @"\)\s*COLLATE\s+(\w+)"))
+        {
+            var depth = 0;
+            var open = outer.Index;
+            for (; open >= 0; open--)
+            {
+                if (text[open] == ')') depth++;
+                else if (text[open] == '(' && --depth == 0) break;
+            }
+            if (open >= 0 && Regex.Matches(text[open..outer.Index], @"COLLATE\s+(\w+)").Any(inner => inner.Groups[1].Value != outer.Groups[1].Value))
+                yield return outer.Index;
+        }
+    }
+
+    private static string Around(string text, int at) =>
+        Regex.Replace(text[Math.Max(0, at - 60)..Math.Min(text.Length, at + 60)], @"\s+", " ");
+
+    /// <summary>
+    /// SELECT ... INTO gives each column the collation of the expression it selects, so a value the deploy upper-cases
+    /// under Latin1_General_BIN2 makes a binary column. That column then meets the database's own columns as two
+    /// implicit collations, and the comparison, concatenation or CASE fails: "Cannot resolve collation conflict" on
+    /// every deploy that reaches the statement, whatever the database's collation. A derived table, APPLY, CTE or UNION
+    /// branch passes the explicit collation through to the column it feeds, so every SELECT list in the statement, from
+    /// its first CTE to its last UNION branch, is checked, and so is every INTO target that is not a declared table
+    /// (INSERT, MERGE and OUTPUT store into declared columns, which convert). A binary fold in those lists is either
+    /// only compared (with a literal, in CASE ... WHEN, IN, LIKE, or handed to a function that returns a number) or
+    /// given back the database's collation with COLLATE DATABASE_DEFAULT. Dynamic SQL is not scanned.
+    /// </summary>
+    [Test]
+    public void EverySelectIntoCharacterColumn_KeepsTheDatabaseCollation()
+    {
+        var offenders = new List<string>();
+        var unresolved = new List<string>();
+        var statements = 0;
+        var foldsChecked = 0;
+        foreach (var (name, sql) in SqlServerScripts())
+        {
+            var text = WithoutLineComments(sql);
+            var quotedAt = QuotedPositions(text);
+            var seen = new HashSet<int>();
+            foreach (Match into in Regex.Matches(text, @"\bINTO\s+(?!@)", RegexOptions.IgnoreCase))
+            {
+                if (quotedAt[into.Index] || Regex.IsMatch(text[Math.Max(0, into.Index - 12)..into.Index], @"\b(?:INSERT|MERGE)\s+$", RegexOptions.IgnoreCase))
+                    continue;
+                var select = OwningSelect(text, quotedAt, into.Index);
+                if (select == OutputClause) continue;
+                if (select < 0)
+                {
+                    unresolved.Add($"{name}: {Regex.Replace(text[into.Index..Math.Min(text.Length, into.Index + 60)], @"\s+", " ")}");
+                    continue;
+                }
+                statements++;
+                var start = CteStart(text, quotedAt, select);
+                var lists = SelectLists(text, quotedAt, start, StatementEnd(text, quotedAt, into.Index)).ToList();
+                // The INTO's own list and its UNION branches are stored; a CTE or derived table list reaches the table
+                // only through a name one of those selects.
+                var stored = lists.Where(l => ParenthesisDepth(text, quotedAt, start, l.At) == 0).Select(l => l.List).ToList();
+                foreach (var (listAt, list) in lists)
+                foreach (var (itemAt, item) in TopLevelItemsOutsideLiterals(list))
+                foreach (Match fold in Regex.Matches(item, @"COLLATE\s+Latin1_General_BIN2\b", RegexOptions.IgnoreCase))
+                {
+                    if (!seen.Add(listAt + itemAt + fold.Index)) continue;
+                    foldsChecked++;
+                    if (!stored.Contains(list) && !SelectedByName(item, stored)) continue;
+                    if (!StaysBinaryOnlyInAComparison(item, fold.Index + fold.Length))
+                        offenders.Add($"{name}: {Regex.Replace(item, @"\s+", " ").Trim()}");
+                }
+            }
+        }
+
+        Assert.That(unresolved, Is.Empty, "an INTO whose SELECT the scan could not find, so its columns went unchecked:\n  " + string.Join("\n  ", unresolved));
+        Assert.That(statements, Is.GreaterThan(130), "too few SELECT ... INTO statements found; the scan is broken");
+        Assert.That(foldsChecked, Is.GreaterThan(75), "too few binary folds found in SELECT ... INTO statements; the scan is broken");
+        Assert.That(offenders.Distinct(), Is.Empty,
+            "A SELECT ... INTO column takes Latin1_General_BIN2 from the value it stores, and fails against the "
+            + "database's columns. End the fold with COLLATE DATABASE_DEFAULT:\n  " + string.Join("\n  ", offenders.Distinct()));
+    }
+
+    private const int OutputClause = -2;
+
+    private static int ParenthesisDepth(string sql, bool[] quotedAt, int from, int to)
+    {
+        var depth = 0;
+        for (var i = from; i < to; i++)
+            if (!quotedAt[i]) depth += sql[i] == '(' ? 1 : sql[i] == ')' ? -1 : 0;
+        return depth;
+    }
+
+    // Whether a stored list selects this item's column, by name or with a *. An item with no name it can be selected
+    // by counts as selected.
+    private static bool SelectedByName(string item, List<string> stored)
+    {
+        var named = Regex.Match(item, @"^\s*(?:\[(?<n>[^\]]+)\]|(?<n>\w+))\s*=(?!=)");
+        if (!named.Success) named = Regex.Match(item, @"(?:\bAS\s+|^\s*(?:\w+\.)?)(?:\[(?<n>[^\]]+)\]|(?<n>\w+))\s*$", RegexOptions.IgnoreCase);
+        if (!named.Success) return true;
+        var name = Regex.Escape(named.Groups["n"].Value);
+        return stored.Any(list => Regex.IsMatch(list, $@"\*|\[{name}\]|(?<![\w\[@#]){name}(?![\w\]])", RegexOptions.IgnoreCase));
+    }
+
+    // The SELECT that owns the INTO at position, walking back over its select list; OutputClause for OUTPUT ... INTO,
+    // -1 when no SELECT is found.
+    private static int OwningSelect(string sql, bool[] quotedAt, int position)
+    {
+        var depth = 0;
+        for (var i = position - 1; i >= 0; i--)
+        {
+            if (quotedAt[i]) continue;
+            if (sql[i] == ')') depth++;
+            else if (sql[i] == '(' && depth-- == 0) return -1;
+            else if (depth == 0 && WordAt(sql, quotedAt, i) is { } word)
+            {
+                if (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase)) return i;
+                if (word.Equals("OUTPUT", StringComparison.OrdinalIgnoreCase)) return OutputClause;
+            }
+        }
+        return -1;
+    }
+
+    // Where a statement starts when its SELECT follows one or more CTEs: the WITH; otherwise the SELECT itself.
+    private static int CteStart(string sql, bool[] quotedAt, int select)
+    {
+        var p = select - 1;
+        while (p >= 0 && char.IsWhiteSpace(sql[p])) p--;
+        while (p >= 0 && sql[p] == ')' && !quotedAt[p])
+        {
+            var open = EnclosingParenthesis(sql, p);
+            if (open < 0) break;
+            var head = Regex.Match(sql[..open], @"(?:\bWITH|,)\s*(?:\[[^\]]+\]|\w+)\s*(?:\([^()]*\))?\s*AS\s*$", RegexOptions.IgnoreCase);
+            if (!head.Success) break;
+            if (sql[head.Index] != ',') return head.Index;
+            p = head.Index - 1;
+            while (p >= 0 && char.IsWhiteSpace(sql[p])) p--;
+        }
+        return select;
+    }
+
+    private static readonly HashSet<string> StatementWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "IF", "ELSE", "WHILE", "BEGIN", "END", "SET", "DECLARE", "EXEC",
+        "EXECUTE", "RAISERROR", "THROW", "PRINT", "RETURN", "CREATE", "DROP", "ALTER", "TRUNCATE", "COMMIT", "ROLLBACK",
+        "BREAK", "CONTINUE", "GOTO", "WITH",
+    };
+
+    // The end of the statement holding the INTO at position: a ';', a parenthesis it did not open, or the next statement's
+    // first word at its own depth. A SELECT after UNION, EXCEPT or INTERSECT, END closing a CASE and WITH opening a table
+    // hint belong to the statement.
+    private static int StatementEnd(string sql, bool[] quotedAt, int position)
+    {
+        var depth = 0;
+        var cases = 0;
+        string previous = null;
+        for (var i = position; i < sql.Length; i++)
+        {
+            if (quotedAt[i]) continue;
+            if (sql[i] == '(') depth++;
+            else if (sql[i] == ')' && --depth < 0) return i;
+            else if (sql[i] == ';' && depth == 0) return i;
+            else if (WordAt(sql, quotedAt, i) is { } word)
+            {
+                if (depth == 0)
+                {
+                    if (word.Equals("CASE", StringComparison.OrdinalIgnoreCase)) cases++;
+                    else if (word.Equals("END", StringComparison.OrdinalIgnoreCase) && cases > 0) cases--;
+                    else if (cases > 0) { }
+                    else if (word.Equals("WITH", StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(sql[(i + 4)..], @"^\s*\(")) { }
+                    else if (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase) && previous is not null
+                             && Regex.IsMatch(previous, "^(?:UNION|ALL|EXCEPT|INTERSECT)$", RegexOptions.IgnoreCase)) { }
+                    else if (StatementWords.Contains(word)) return i;
+                }
+                previous = word;
+                i += word.Length - 1;
+            }
+        }
+        return sql.Length;
+    }
+
+    private static readonly Regex ListEndWord = new("^(?:FROM|INTO|WHERE|UNION|EXCEPT|INTERSECT|GROUP|ORDER|HAVING|FOR|OPTION)$", RegexOptions.IgnoreCase);
+
+    // The select list of every SELECT in [start, end), nested ones included, with where each list starts.
+    private static IEnumerable<(int At, string List)> SelectLists(string sql, bool[] quotedAt, int start, int end)
+    {
+        for (var s = start; s < end; s++)
+        {
+            if (WordAt(sql, quotedAt, s) is not { } word) continue;
+            if (!word.Equals("SELECT", StringComparison.OrdinalIgnoreCase)) { s += word.Length - 1; continue; }
+            var from = s + word.Length;
+            var depth = 0;
+            var i = from;
+            for (; i < end; i++)
+            {
+                if (quotedAt[i]) continue;
+                if (sql[i] == '(') depth++;
+                else if (sql[i] == ')' && --depth < 0) break;
+                else if (depth == 0 && WordAt(sql, quotedAt, i) is { } next)
+                {
+                    if (ListEndWord.IsMatch(next)) break;
+                    i += next.Length - 1;
+                }
+            }
+            yield return (from, sql[from..i]);
+            s += word.Length - 1;
+        }
+    }
+
+    // The word starting at position, outside literals; null when position is not the start of one.
+    private static string WordAt(string sql, bool[] quotedAt, int position)
+    {
+        if (quotedAt[position] || !char.IsLetter(sql[position])) return null;
+        if (position > 0 && (char.IsLetterOrDigit(sql[position - 1]) || sql[position - 1] is '_' or '@' or '#' or '.' or '[')) return null;
+        var end = position;
+        while (end < sql.Length && (char.IsLetterOrDigit(sql[end]) || sql[end] == '_')) end++;
+        return sql[position..end];
+    }
+
+    // Comparisons and CASE ... WHEN are where a binary fold belongs; anything else carries it into the column.
+    private static bool StaysBinaryOnlyInAComparison(string item, int afterCollate)
+    {
+        if (InsideACaseCondition(item, afterCollate)) return true;
+        var rest = item[afterCollate..];
+        var before = item[..afterCollate];
+        // COLLATE written inside UPPER(...)/LOWER(...) applies to the call's result too: step past the closing parenthesis.
+        var call = Regex.Match(rest, @"^\s*\)");
+        var open = call.Success ? EnclosingParenthesis(item, afterCollate) : -1;
+        if (open > 0 && Regex.IsMatch(item[..open], @"\b(?:UPPER|LOWER)\s*$", RegexOptions.IgnoreCase))
+        {
+            before = Regex.Replace(item[..open], @"\b(?:UPPER|LOWER)\s*$", "", RegexOptions.IgnoreCase);
+            rest = rest[call.Length..];
+        }
+        const string literal = @"N?'(?:[^']|'')*'";
+        // Handed straight to a function that returns a number (TYPE_ID(LOWER(...)), CHARINDEX('X', UPPER(...))).
+        var argumentEnd = item.Length - rest.Length;
+        var argumentOf = Regex.IsMatch(rest, @"^\s*[,)]") ? EnclosingParenthesis(item, argumentEnd) : -1;
+        if (argumentOf > 0 && Regex.IsMatch(item[..argumentOf], @"\b(?:TYPE_ID|CHARINDEX|PATINDEX|LEN|DATALENGTH|OBJECT_ID|SCHEMA_ID)\s*$", RegexOptions.IgnoreCase))
+            return true;
+        return Regex.IsMatch(rest, @"^\s*COLLATE\s+DATABASE_DEFAULT\b", RegexOptions.IgnoreCase)
+               || Regex.IsMatch(rest, $@"^\s*(?:=|<>|!=)\s*{literal}", RegexOptions.IgnoreCase)
+               || Regex.IsMatch(rest, $@"^\s*(?:NOT\s+)?IN\s*\(\s*{literal}(?:\s*,\s*{literal})*\s*\)", RegexOptions.IgnoreCase)
+               || Regex.IsMatch(rest, $@"^\s*(?:NOT\s+)?LIKE\s+{literal}", RegexOptions.IgnoreCase)
+               || (Regex.IsMatch(before, @"\bCASE\s*$", RegexOptions.IgnoreCase) && Regex.IsMatch(rest, $@"^\s*WHEN\s+{literal}", RegexOptions.IgnoreCase));
+    }
+
+    // Between WHEN and THEN the fold is a condition (or a value CASE compares with), never what CASE returns; a CASE that
+    // returns the fold inside another CASE's condition is compared all the same. Walking back from the fold, at its own
+    // nesting or an enclosing one, past whole CASE ... END expressions, the first WHEN outside a THEN or ELSE says so.
+    private static bool InsideACaseCondition(string item, int position)
+    {
+        var quotedAt = QuotedPositions(item);
+        var depth = 0;
+        var outermost = 0;
+        var wholeCases = 0;
+        var inResult = false;
+        for (var i = position - 1; i >= 0; i--)
+        {
+            if (quotedAt[i]) continue;
+            if (item[i] == ')') depth++;
+            else if (item[i] == '(') outermost = Math.Min(outermost, --depth);
+            else if (depth == outermost && WordAt(item, quotedAt, i) is { } word)
+            {
+                switch (word.ToUpperInvariant())
+                {
+                    case "END": wholeCases++; break;
+                    case "CASE" when wholeCases > 0: wholeCases--; break;
+                    case "CASE": inResult = false; break;
+                    case "THEN" or "ELSE" when wholeCases == 0: inResult = true; break;
+                    case "WHEN" when wholeCases == 0 && !inResult: return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // The '(' that encloses position, skipping parentheses inside string literals; -1 when there is none.
+    private static int EnclosingParenthesis(string text, int position)
+    {
+        var depth = 0;
+        var quoted = text[..position].Count(c => c == '\'') % 2 == 1;
+        for (var i = position - 1; i >= 0; i--)
+        {
+            if (text[i] == '\'') quoted = !quoted;
+            else if (!quoted && text[i] == ')') depth++;
+            else if (!quoted && text[i] == '(' && depth-- == 0) return i;
+        }
+        return -1;
+    }
+
+    // True at every character inside a '...' literal, the quotes included; a doubled '' stays inside.
+    private static bool[] QuotedPositions(string sql)
+    {
+        var quoted = new bool[sql.Length];
+        var inside = false;
+        for (var i = 0; i < sql.Length; i++)
+        {
+            if (sql[i] == '\'') { quoted[i] = true; inside = !inside; continue; }
+            quoted[i] = inside;
+        }
+        return quoted;
+    }
+
+    private static IEnumerable<(int At, string Item)> TopLevelItemsOutsideLiterals(string list)
+    {
+        var quotedAt = QuotedPositions(list);
+        var depth = 0;
+        var start = 0;
+        for (var i = 0; i < list.Length; i++)
+        {
+            if (quotedAt[i]) continue;
+            if (list[i] == '(') depth++;
+            else if (list[i] == ')') depth--;
+            else if (list[i] == ',' && depth == 0)
+            {
+                yield return (start, list[start..i]);
+                start = i + 1;
+            }
+        }
+        yield return (start, list[start..]);
     }
 
     /// <summary>
@@ -208,6 +696,53 @@ public class SqlServerScriptGuardTests
             Assert.That(Regex.IsMatch("XInsertY", mergeType), Is.False, "and it must still be anchored");
             Assert.That(Regex.IsMatch("never", mode), Is.True, "the product upper-cases before comparing");
             Assert.That(Regex.IsMatch("XNEVERY", mode), Is.False);
+        });
+    }
+
+    // Each of these is read in any case by the deploy (traced per property, the drift comparison included; the four
+    // SQL Server ones upper-case or canonicalise at ingest), so --Validate must accept every value in lower case too.
+    [TestCase(typeof(Schema.Delivery.DataDelivery), "ContentEncoding")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlColumn), "Generated")]
+    [TestCase(typeof(Schema.Domain.MariaDb.MariaDbColumn), "GeneratedAlways")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlIndex), "IndexType")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlPartitioning), "Method")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlSubpartitioning), "Method")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlTable), "Encryption")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlEvent), "ScheduleType")]
+    [TestCase(typeof(Schema.Domain.MySQL.MySqlEvent), "Status")]
+    [TestCase(typeof(Schema.Domain.SqlServer.EdgeConstraint), "DeleteAction")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SqlServerTable), "Durability")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SqlServerTable), "GraphType")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SqlServerTable), "Ledger")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SqlServerColumn), "GeneratedAlways")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SqlServerColumn), "EncryptionType")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SpatialIndex), "Tessellation")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SpatialGrids), "Level1")]
+    [TestCase(typeof(Schema.Domain.SqlServer.SpatialGrids), "Level4")]
+    [TestCase(typeof(Schema.Domain.SqlServer.XmlIndex), "SecondaryIndexType")]
+    [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlTable), "ReplicaIdentity")]
+    [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlSequence), "DataType")]
+    [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlPartitioning), "Method")]
+    [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlForeignKey), "MatchType")]
+    [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlPolicy), "Permissive")]
+    [TestCase(typeof(Schema.Domain.PostgreSQL.PostgreSqlPolicy), "Command")]
+    public void APropertyTheDeployReadsInAnyCase_AcceptsEveryValueInLowerAndUpperCase(Type type, string property)
+    {
+        if (type.GetProperty(property)?.GetCustomAttribute<Schema.Domain.SchemaPropertyAttribute>() is not { Pattern.Length: > 0 } attr)
+        {
+            Assert.Fail($"{type.Name}.{property} has no declared pattern");
+            return;
+        }
+        var emitted = Schema.Utility.SchemaGenerator.DeclaredPatternForTest(attr.Pattern, attr.PatternIgnoreCase);
+
+        Assert.Multiple(() =>
+        {
+            foreach (var value in attr.Pattern.Split('|'))
+            {
+                Assert.That(Regex.IsMatch(value.ToLowerInvariant(), emitted), Is.True, $"'{value.ToLowerInvariant()}' against {emitted}");
+                Assert.That(Regex.IsMatch(value.ToUpperInvariant(), emitted), Is.True, $"'{value.ToUpperInvariant()}' against {emitted}");
+            }
+            Assert.That(Regex.IsMatch("X" + attr.Pattern.Split('|')[0], emitted), Is.False, "still anchored");
         });
     }
 
@@ -323,6 +858,25 @@ public class SqlServerScriptGuardTests
             + "produces a MERGE keyed on the wrong columns -- no error, wrong rows updated or deleted. "
             + "Reads of the user's own data tables are intentional and are not matched. Offenders:\n  "
             + string.Join("\n  ", offenders));
+    }
+
+    // A command the client's timeout stops ends its batch but, without XACT_ABORT, leaves its transaction open, holding
+    // its locks until the connection closes. Every script that opens a transaction of its own sets XACT_ABORT ON first;
+    // a savepoint inside a caller's transaction is the caller's to set.
+    [Test]
+    public void EveryScriptThatOpensATransaction_SetsXactAbortFirst()
+    {
+        var missing = new List<string>();
+        var opening = 0;
+        foreach (var (name, sql) in SqlServerScripts())
+            foreach (Match m in Regex.Matches(sql, @"\bBEGIN\s+TRAN(SACTION)?\b", RegexOptions.IgnoreCase))
+            {
+                opening++;
+                if (!Regex.IsMatch(sql[..m.Index], @"\bSET\s+XACT_ABORT\s+ON\b", RegexOptions.IgnoreCase))
+                    missing.Add(name.Split('.').Reverse().Skip(1).First());
+            }
+        Assert.That(opening, Is.GreaterThan(0), "setup: no script opens a transaction");
+        Assert.That(missing.Distinct(), Is.Empty, "scripts that open a transaction without setting XACT_ABORT ON before it");
     }
 
     [Test]

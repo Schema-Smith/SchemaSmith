@@ -17,11 +17,15 @@ internal static class KindleGateTestHelpers
     /// <para>Answering it matters because the mocks return table JSON for any scalar query they do not
     /// recognise, and <c>Convert.ToInt32</c> on JSON throws <c>FormatException</c> — which is how this
     /// surfaced. Every fixture here models a WRITABLE target, so the honest answer is 0.</para>
+    /// <para>Two more of the kindle's numeric questions are answered 0 here: SQL Server's kindle lock (sp_getapplock returns 0
+    /// when the lock is granted) and whether the stamp table exists (these fixtures model none, so nothing is marked).</para>
     /// </summary>
     public static bool IsReadOnlyProbe(string sql) =>
         sql != null && (sql.Contains("pg_is_in_recovery")
                         || sql.Contains("Updateability")
-                        || sql.Contains("@@read_only"));
+                        || sql.Contains("@@read_only")
+                        || sql.Contains("sp_getapplock")
+                        || sql.Contains("OBJECT_ID('[SchemaSmith].[KindleStamp]'"));
 
     /// <summary>
     /// Stub an NSubstitute IDbCommand mock so a SchemaTongs unit test flowing through

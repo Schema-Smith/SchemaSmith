@@ -88,7 +88,7 @@ public class CiTestedPathsTests
             Assert.That(copies, Has.Count.EqualTo(2), "a paths list on the push trigger and on the pull_request trigger");
             foreach (var copy in copies)
                 Assert.That(copy, Is.EqualTo(unitTested), "the trigger's paths, in order, are .github/ci-tested-paths.txt's [unit-tested] lines");
-            Assert.That(workflow, Does.Contain("--filter \"FullyQualifiedName~CapabilityDocumentationTests|FullyQualifiedName~SettingsDocumentationTests\""),
+            Assert.That(workflow, Does.Contain("--filter \"FullyQualifiedName~CapabilityDocumentationTests|FullyQualifiedName~SettingsDocumentationTests|FullyQualifiedName~BreakingChangesDataTests\""),
                 "the workflow runs the tests that read those files");
         });
     }
@@ -151,25 +151,72 @@ public class CiTestedPathsTests
         return files;
     }
 
-    internal static (int Exit, string Output) Python(params string[] args)
+    // Windows puts a placeholder named python3 on PATH that starts, says Python was not found and ends with an error.
+    [Test]
+    public void APythonThatStartsButDoesNotRun_IsPassedOverForTheNextName()
     {
-        foreach (var exe in new[] { "python3", "python" })
+        using var placeholder = new PlaceholderCommand();
+        Assert.That(FirstPythonThatRuns(placeholder.Path, Interpreter), Is.EqualTo(Interpreter));
+    }
+
+    [Test]
+    public void WhenNoNameRuns_TheFailureNamesEachAndSaysWhatItDid()
+    {
+        using var placeholder = new PlaceholderCommand();
+        var failure = Assert.Throws<InvalidOperationException>(() => FirstPythonThatRuns(placeholder.Path, "ss-no-such-python"));
+        Assert.That(failure.Message, Does.Contain(placeholder.Path).And.Contain("Python was not found").And.Contain("ss-no-such-python"));
+    }
+
+    private sealed class PlaceholderCommand : IDisposable
+    {
+        private readonly string _folder = Directory.CreateTempSubdirectory("ss-python-").FullName;
+
+        public string Path { get; }
+
+        public PlaceholderCommand()
+        {
+            Path = System.IO.Path.Join(_folder, OperatingSystem.IsWindows() ? "python3.cmd" : "python3");
+            File.WriteAllText(Path, OperatingSystem.IsWindows()
+                ? "@echo Python was not found 1>&2\r\n@exit /b 9009\r\n"
+                : "#!/bin/sh\necho Python was not found >&2\nexit 49\n");
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(Path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        public void Dispose() => Directory.Delete(_folder, true);
+    }
+
+    private static readonly Lazy<string> FoundInterpreter = new(() => FirstPythonThatRuns("python3", "python"));
+    private static string Interpreter => FoundInterpreter.Value;
+
+    // Asked its version first, so a script's own failure is never taken for an interpreter that does not run.
+    private static string FirstPythonThatRuns(params string[] names)
+    {
+        var tried = new List<string>();
+        foreach (var name in names)
         {
             try
             {
-                var psi = new ProcessStartInfo(exe) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-                foreach (var a in args) psi.ArgumentList.Add(a);
-                using var process = Process.Start(psi)!;
-                var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
-                process.WaitForExit();
-                return (process.ExitCode, output);
+                var (exit, output) = Run(name, "--version");
+                if (exit == 0 && output.StartsWith("Python 3", StringComparison.Ordinal)) return name;
+                tried.Add($"{name} (exit {exit}: {output.Trim()})");
             }
-            catch (System.ComponentModel.Win32Exception)
+            catch (System.ComponentModel.Win32Exception e)
             {
-                // Not on this machine under that name; try the next.
+                tried.Add($"{name} ({e.Message})");
             }
         }
-        Assert.Fail("no python3 or python on PATH; the CI path matcher cannot be checked");
-        return (-1, "");
+        throw new InvalidOperationException("No Python 3 runs here, and these tests need one. Tried " + string.Join(", ", tried));
+    }
+
+    internal static (int Exit, string Output) Python(params string[] args) => Run(Interpreter, args);
+
+    private static (int Exit, string Output) Run(string exe, params string[] args)
+    {
+        var psi = new ProcessStartInfo(exe) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var process = Process.Start(psi)!;
+        var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        return (process.ExitCode, output);
     }
 }

@@ -15,6 +15,7 @@ DELIMITER //
 --   refused here rather than at the constraints step, which runs after tables and columns have been created without it.
 --   Under warn the constraints step records the skip.
 CREATE PROCEDURE `SchemaSmith_DegradeUnsupportedColumnFeatures`()
+SQL SECURITY DEFINER
 BEGIN
   DECLARE v_List TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
 

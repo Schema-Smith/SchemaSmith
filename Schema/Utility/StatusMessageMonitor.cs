@@ -27,9 +27,10 @@ public class StatusMessageMonitor : IDisposable
     private readonly Timer _timer;
     private IDbConnection _connection;
     private bool _warned;
+    private int _reconnecting;
     private long _lastId;
     private bool _disposed;
-    private readonly object _pollLock = new();
+    private readonly Lock _pollLock = new();
 
     /// <summary>
     /// Creates a new monitor that polls for status messages from the given session.
@@ -98,6 +99,23 @@ public class StatusMessageMonitor : IDisposable
             {
                 PollFailed(e);
             }
+            // prepush-allow: generic-catch -- on the timer thread an escaping exception of any kind ends the process; the caller's own failure (its callback) is said once
+            catch (Exception e)
+            {
+                WarnOnce(e.Message);
+            }
+        }
+
+        // Outside the lock: a server slow to accept a connection holds a reconnect for the whole connect timeout, and a
+        // flush after each step takes the same lock.
+        try
+        {
+            if (_connection == null) TryReconnect();
+        }
+        // prepush-allow: generic-catch -- on the timer thread an escaping exception of any kind ends the process
+        catch (Exception e)
+        {
+            WarnOnce(e.Message);
         }
     }
 
@@ -106,7 +124,14 @@ public class StatusMessageMonitor : IDisposable
         // A flush through the session's own connection still delivers what this poll missed. Before kindling the
         // table is not there yet, which is not a lost message.
         if (_sessionConnection != null && failure is not MySqlException { ErrorCode: MySqlErrorCode.NoSuchTable }) WarnOnce(failure.Message);
-        TryReconnect();
+        var broken = _connection;
+        _connection = null;
+        try
+        {
+            broken?.Dispose();
+        }
+        catch (DbException) { /* already gone */ }
+        catch (InvalidOperationException) { }
     }
 
     internal void PollOnce() => PollThrough(ReadConnection);
@@ -150,21 +175,38 @@ public class StatusMessageMonitor : IDisposable
         }
     }
 
+    // One attempt at a time; the ticks in between find no connection and read nothing.
     private void TryReconnect()
     {
+        if (Interlocked.CompareExchange(ref _reconnecting, 1, 0) != 0) return;
         try
         {
-            _connection?.Close();
-            _connection?.Dispose();
-        }
-        catch { /* ignore */ }
+            var connection = DbConnectionFactory.ForPlatform(Domain.Platform.MySQL).GetDbConnection(_connectionString);
+            try
+            {
+                connection.Open();
+            }
+            catch (DbException)
+            {
+                connection.Dispose();
+                return;
+            }
+            catch (InvalidOperationException)
+            {
+                connection.Dispose();
+                return;
+            }
 
-        try
-        {
-            _connection = DbConnectionFactory.ForPlatform(Domain.Platform.MySQL).GetDbConnection(_connectionString);
-            _connection.Open();
+            lock (_pollLock)
+            {
+                if (_disposed || _connection != null) connection.Dispose();
+                else _connection = connection;
+            }
         }
-        catch { /* ignore - will retry on next poll */ }
+        finally
+        {
+            Interlocked.Exchange(ref _reconnecting, 0);
+        }
     }
 
     /// <summary>

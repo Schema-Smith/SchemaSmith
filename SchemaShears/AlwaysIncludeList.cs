@@ -23,6 +23,9 @@ public static class AlwaysIncludeList
             if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal)) continue;
 
             var normalized = line.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+            // As the manifest checks it: an entry that leaves the source would be copied outside the patch.
+            if (Path.IsPathRooted(normalized) || Array.Exists(normalized.Split(Path.DirectorySeparatorChar), segment => segment == ".."))
+                throw new PatchBuildException($"Always-include entry must name a file inside the source: '{line}'.");
             var absolute = Path.Join(sourcePath, normalized);
 
             if (FileWrapper.GetFromFactory().Exists(absolute))

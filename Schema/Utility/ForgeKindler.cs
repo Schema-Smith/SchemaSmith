@@ -26,6 +26,11 @@ public static class ForgeKindler
 {
     private static readonly ILog Log = LogFactory.GetLogger("ProgressLog");
     private const string KindleLockResource = "SchemaSmith_Kindle";
+    internal const string KindleInProgressStamp = "kindling";
+
+    // How long a run that does not set Target:LockTimeoutSeconds waits for another run's kindle (SQL Server and the MySQL
+    // family; PostgreSQL then waits without a limit).
+    private const int UnsetKindleLockWaitSeconds = 60;
 
     // SQL Server legacy (XML) encoding kindle-list transforms: below the OPENJSON compat cliff the model is
     // ingested/compared as XML, so each OPENJSON/FOR JSON proc is swapped for its FOR XML PATH / .nodes() twin
@@ -53,15 +58,25 @@ public static class ForgeKindler
     /// </summary>
     public static void KindleTheForge(IDbCommand command, Platform platform, bool forceReKindle = false,
         IngestEncoding encoding = IngestEncoding.Json, int serverMajorVersion = 0, string policy = "warn",
-        bool allowReadOnlyTarget = false)
+        bool allowReadOnlyTarget = false, bool inTransaction = false, int? lockWaitSeconds = null, bool callerRights = false)
     {
-        AcquireKindleLock(command, platform); // throws ArgumentException for unsupported platforms (before the try)
+        if (platform.GetBasePlatform() is not (Platform.SqlServer or Platform.PostgreSQL or Platform.MySQL))
+            throw new ArgumentException($"Unsupported platform for kindling: {platform}", nameof(platform));
+        // A stored routine keeps the sql_mode it was created under, so the kindle session's mode is every kindled
+        // procedure's mode for good. Kindle under the parse-neutral form of the server's mode, and stamp it, so a
+        // server whose mode changes re-kindles rather than reusing routines created under another.
+        using var sqlMode = platform.GetBasePlatform() == Platform.MySQL ? MySqlSessionSettings.UseParseNeutralSqlMode(command) : null;
+        // Current helpers need no lock: the stamp is written last, so a current one means a kindle at this version has
+        // finished. Taking the lock first made every run wait out any other run's kindle, and fail when that took longer
+        // than the lock wait, although it had nothing to kindle itself.
+        if (!forceReKindle && HelpersCurrentOrRefused(command, platform, encoding, serverMajorVersion, policy, sqlMode?.Mode, out var currentStamp, callerRights))
+        {
+            Log.Info($"  Kindle stamp current ({currentStamp[..12]}…) — skipping kindle");
+            return;
+        }
+        AcquireKindleLock(command, platform, lockWaitSeconds);
         try
         {
-            // A stored routine keeps the sql_mode it was created under, so the kindle session's mode is every kindled
-            // procedure's mode for good. Kindle under the parse-neutral form of the server's mode, and stamp it, so a
-            // server whose mode changes re-kindles rather than reusing routines created under another.
-            using var sqlMode = platform.GetBasePlatform() == Platform.MySQL ? MySqlSessionSettings.UseParseNeutralSqlMode(command) : null;
             // Footgun kill: a caller that does not supply the server version must NOT silently get the
             // serverMajorVersion == 0 ("assume OLD") branch on a modern server. That branch composes the
             // pre-2025 xml_compression reference (CONVERT(BIT, NULL)) into GenerateTableJSON and disables
@@ -74,13 +89,14 @@ public static class ForgeKindler
             // detected value flows into ComputeKindleStamp below and KindleScripts, keeping the stamp and
             // the resolved helpers consistent (a disagreement between them was the original 2025 defect).
             var (expected, xmlCompressionReadable, checkConstraintsReadable) =
-                ExpectedStamp(command, platform, encoding, ref serverMajorVersion, policy, sqlMode?.Mode);
+                ExpectedStamp(command, platform, encoding, ref serverMajorVersion, policy, sqlMode?.Mode, callerRights);
             var current = ReadStamp(command, platform);
             if (!forceReKindle && string.Equals(current, expected, StringComparison.Ordinal))
             {
-                // A MySQL-family dump made without --routines (the default) restores the stamp table and no routine, so a
-                // current stamp alone left every later deploy failing on a missing helper until --ForceReKindle.
-                var missing = platform.GetBasePlatform() == Platform.MySQL ? MissingMySqlHelperCount(command, platform, encoding) : 0;
+                // A copy that took the tables without the routines (a MySQL-family dump without --routines, the default; a
+                // tables-only copy on any engine) restores the stamp and no routine, so a current stamp alone left every later
+                // deploy failing on a missing helper until --ForceReKindle.
+                var missing = MissingHelperCount(command, platform, encoding);
                 if (missing <= 0)
                 {
                     Log.Info($"  Kindle stamp current ({expected[..12]}…) — skipping kindle");
@@ -103,14 +119,43 @@ public static class ForgeKindler
                 return;
             }
 
-            if (platform == Platform.PostgreSQL)
-                DropSupersededPostgreSqlOverloads(command);
+            // PostgreSQL drops every overload of the helpers before it creates them again, so a kindle that failed partway
+            // left the rest missing until the next one. Its DDL is transactional: one transaction keeps the helpers as they
+            // were until the kindle has finished. A caller already inside a transaction (a drift check) is left to end it.
+            var ownTransaction = platform == Platform.PostgreSQL && !inTransaction;
+            if (ownTransaction) Execute(command, "BEGIN");
+            try
+            {
+                // Other runs read the stamp without the lock, so it must not read as current while helpers are being replaced:
+                // it is marked in progress before any helper changes, and the version is written last. A kindle that stops
+                // partway leaves the mark, and the next run kindles again.
+                if (KindleStampStoreExists(command, platform)) WriteStamp(command, platform, KindleInProgressStamp);
+                if (platform == Platform.PostgreSQL)
+                    DropSupersededPostgreSqlOverloads(command, encoding);
 
-            KindleScripts(command, platform, encoding, serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable);
-            if (platform.GetBasePlatform() == Platform.MySQL)
-                CleanupMySqlStatusMessages(command);
+                KindleScripts(command, platform, encoding, serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, callerRights);
+                if (platform.GetBasePlatform() == Platform.MySQL)
+                    CleanupMySqlStatusMessages(command);
 
-            WriteStamp(command, platform, expected);
+                WriteStamp(command, platform, expected);
+                if (ownTransaction) Execute(command, "COMMIT");
+            }
+            // An account without the rights to install the helpers is told so once, in place of the first refused statement.
+            catch (DbException e) when (KindleRefusedException.IsRefusal(e))
+            {
+                if (ownTransaction) RollBack(command);
+                throw KindleRefusedException.For(platform, command.Connection?.Database, current, e);
+            }
+            catch (KindleScriptException e) when (KindleRefusedException.IsRefusal(e))
+            {
+                if (ownTransaction) RollBack(command);
+                throw KindleRefusedException.For(platform, command.Connection?.Database, current, e);
+            }
+            catch when (ownTransaction)
+            {
+                RollBack(command);
+                throw;
+            }
         }
         finally
         {
@@ -118,76 +163,169 @@ public static class ForgeKindler
         }
     }
 
+    // An account that cannot read SchemaSmith's tables is told so once, not given the engine's first refusal and a stack.
+    private static bool HelpersCurrentOrRefused(IDbCommand command, Platform platform, IngestEncoding encoding, int serverMajorVersion, string policy,
+        string sqlMode, out string stamp, bool callerRights = false)
+    {
+        try
+        {
+            return HelpersCurrent(command, platform, encoding, serverMajorVersion, policy, sqlMode, out stamp, callerRights);
+        }
+        catch (DbException e) when (KindleRefusedException.IsRefusal(e))
+        {
+            throw KindleRefusedException.ForRead(platform, command.Connection?.Database, e);
+        }
+    }
+
+    // The stamp is this build's and every helper routine is there. Reads only.
+    private static bool HelpersCurrent(IDbCommand command, Platform platform, IngestEncoding encoding, int serverMajorVersion, string policy,
+        string sqlMode, out string stamp, bool callerRights = false)
+    {
+        (stamp, _, _) = ExpectedStamp(command, platform, encoding, ref serverMajorVersion, policy, sqlMode, callerRights);
+        return string.Equals(ReadStamp(command, platform), stamp, StringComparison.Ordinal) && MissingHelperCount(command, platform, encoding) <= 0;
+    }
+
     private static (string Stamp, bool? XmlCompressionReadable, bool? CheckConstraintsReadable) ExpectedStamp(IDbCommand command,
-        Platform platform, IngestEncoding encoding, ref int serverMajorVersion, string policy, string sqlMode)
+        Platform platform, IngestEncoding encoding, ref int serverMajorVersion, string policy, string sqlMode, bool callerRights = false)
     {
         if (platform == Platform.SqlServer && serverMajorVersion == 0)
             serverMajorVersion = TargetVersionDetector.TryDetect(command, Platform.SqlServer)?.ServerComparable ?? 0;
         bool? xmlCompressionReadable = platform == Platform.SqlServer ? ReportsXmlCompression(command) : null;
         bool? checkConstraintsReadable = platform == Platform.MariaDb ? ReportsCheckConstraints(command) : null;
-        return (ComputeKindleStamp(platform, encoding, serverMajorVersion, policy, sqlMode, xmlCompressionReadable, checkConstraintsReadable),
+        return (ComputeKindleStamp(platform, encoding, serverMajorVersion, policy, sqlMode, xmlCompressionReadable, checkConstraintsReadable, callerRights),
             xmlCompressionReadable, checkConstraintsReadable);
     }
 
+    /// <summary>What a run without kindling is, for the wording of its helper check.</summary>
+    public enum NoKindleRun { Drift, WhatIf, Deploy }
+
     /// <summary>
-    /// H1 drift without kindling: the helpers already on the target answer the question, so they must be the ones this build
-    /// would kindle. Missing or out of date stops the target -- the C# passes parameters older procedures may not declare, and
-    /// a drift answer from mismatched helpers is worse than none. Present but unverifiable is a warning.
+    /// A run without kindling uses the helpers already on the target, so they must be the ones this build would kindle.
+    /// Missing, out of date or unreadable stops the target before it changes anything -- the C# passes parameters older
+    /// procedures may not declare, so a run on them can fail partway after earlier steps committed, or answer wrongly.
     /// </summary>
-    public static void VerifyForDrift(IDbCommand command, Platform platform, IngestEncoding encoding = IngestEncoding.Json,
-        int serverMajorVersion = 0, string policy = "warn")
+    public static void VerifyWithoutKindling(IDbCommand command, Platform platform, NoKindleRun run, string databaseName,
+        IngestEncoding encoding = IngestEncoding.Json, int serverMajorVersion = 0, string policy = "warn")
     {
         using var sqlMode = platform.GetBasePlatform() == Platform.MySQL ? MySqlSessionSettings.UseParseNeutralSqlMode(command) : null;
         var (expected, _, _) = ExpectedStamp(command, platform, encoding, ref serverMajorVersion, policy, sqlMode?.Mode);
         var exists = KindleStampStoreExists(command, platform);
         var current = exists ? ReadStamp(command, platform) : null;
         var state = ClassifyReadOnlyKindle(exists, () => current, expected);
-        var line = DriftKindleCheck(state, current, expected);
-        if (state == ReadOnlyKindleState.Unverifiable) Log.Warn(line);
-        else Log.Info(line);
+        var missingHelpers = state == ReadOnlyKindleState.Current ? MissingHelperCount(command, platform, encoding) : 0;
+        Log.Info(run == NoKindleRun.Drift
+            ? DriftKindleCheck(state, current, expected, missingHelpers)
+            : NoKindleCheck(run, databaseName, state, current, expected, missingHelpers));
     }
 
-    /// <summary>The line a drift check logs for the helpers' state; throws for missing or out of date.</summary>
-    internal static string DriftKindleCheck(ReadOnlyKindleState state, string currentStamp, string expectedStamp) => state switch
+    /// <summary>
+    /// The line a preview or deploy without kindling logs for current helpers; throws, saying nothing was changed and how to
+    /// put the helpers right, for missing, out of date or unreadable helpers and for a current stamp over missing routines.
+    /// </summary>
+    internal static string NoKindleCheck(NoKindleRun run, string databaseName, ReadOnlyKindleState state, string currentStamp,
+        string expectedStamp, int missingHelpers = 0)
     {
+        var (subject, effect) = run == NoKindleRun.WhatIf ? ("A preview (WhatIf)", "preview") : ("A deploy", "change");
+        const string remedy = "Deploy once with KindleTheForge on (or with --ForceReKindle) using this version and these settings, then run again.";
+        return state switch
+        {
+            ReadOnlyKindleState.Current when missingHelpers > 0 => throw new RunFailedException(
+                $"KindleTheForge is false, but {missingHelpers} of the routines this version kindles are missing from {databaseName} "
+                + "although its kindle stamp is current (a copy that took the tables without the routines leaves this, such as a "
+                + $"mysqldump or mariadb-dump made without --routines). {subject} runs on them, so no object in {databaseName} was "
+                + $"changed. {remedy}"),
+            ReadOnlyKindleState.NotKindled => throw new RunFailedException(
+                $"KindleTheForge is false, but {databaseName} has never been kindled (there is no SchemaSmith kindle stamp this "
+                + $"account can see). {subject} runs on SchemaSmith's helpers, and kindling is what installs them, so no object in "
+                + $"{databaseName} was changed. {remedy}"),
+            // The stamp folds in the settings the helpers were kindled under (the unsupported-feature policy, MySQL's sql_mode),
+            // so a different version or different settings both land here, and the same remedy clears both.
+            ReadOnlyKindleState.Stale => throw new RunFailedException(
+                $"KindleTheForge is false, but the SchemaSmith helpers in {databaseName} are not the ones this version kindles with "
+                + $"these settings (found {Abbreviate(currentStamp)}, this version expects {Abbreviate(expectedStamp)}). {subject} on "
+                + $"them could fail partway or {effect} the wrong thing, so no object in {databaseName} was changed. {remedy}"),
+            ReadOnlyKindleState.Unverifiable => throw new RunFailedException(
+                $"KindleTheForge is false, but the version of the SchemaSmith helpers in {databaseName} cannot be read (the kindle "
+                + "stamp is empty -- a schema-only copy of the database leaves it so, and so does a kindle still running). "
+                + $"{subject} on them could fail partway or {effect} the wrong thing, so no object in {databaseName} was changed. {remedy}"),
+            _ => $"  SchemaSmith helpers are current ({Abbreviate(expectedStamp)})",
+        };
+    }
+
+    /// <summary>
+    /// The line a drift check logs for current helpers; throws for missing, out of date or unreadable, and for a current
+    /// stamp over routines that are not all there.
+    /// </summary>
+    internal static string DriftKindleCheck(ReadOnlyKindleState state, string currentStamp, string expectedStamp, int missingHelpers = 0) => state switch
+    {
+        // A copy that took the tables and not the routines carries the stamp row over none of them.
+        ReadOnlyKindleState.Current when missingHelpers > 0 => throw new RunFailedException(
+            $"Drift with KindleTheForge false reads the SchemaSmith helpers already on the target, and {missingHelpers} of the "
+            + "routines this build kindles are missing although the kindle stamp is current (a copy that took the tables without "
+            + "the routines leaves this, such as a mysqldump or mariadb-dump made without --routines). Deploy with this version "
+            + "(it puts them back), then check again."),
         ReadOnlyKindleState.NotKindled => throw new RunFailedException(
             "Drift with KindleTheForge false reads the SchemaSmith helpers already on the target, and there are none here. Deploy "
             + "once (or run a drift check with kindling on, on SQL Server and PostgreSQL) so the helpers are in place."),
         ReadOnlyKindleState.Stale => throw new RunFailedException(
             $"Drift with KindleTheForge false needs the SchemaSmith helpers this build kindles, and the ones here are out of date "
-            + $"(found {Abbreviate(currentStamp)}, this build expects {Abbreviate(expectedStamp)}): an answer from them could be wrong. "
-            + "Deploy with this version to bring them up to date, then check again."),
-        ReadOnlyKindleState.Unverifiable => "  Drift: the SchemaSmith helpers are present but their version cannot be read; the answer "
-                                            + "assumes they are the ones this build kindles.",
+            + $"or were kindled with other settings (found {Abbreviate(currentStamp)}, this build expects {Abbreviate(expectedStamp)}): an answer from them could be wrong. "
+            + "Deploy with this version and these settings to bring them up to date, then check again."),
+        // Older helpers under an empty stamp (a schema-only copy of an older release's database) answer wrongly with exit 0.
+        ReadOnlyKindleState.Unverifiable => throw new RunFailedException(
+            "Drift with KindleTheForge false needs to confirm the SchemaSmith helpers are the ones this build kindles, and their "
+            + "version cannot be read here (the kindle stamp is empty -- a schema-only copy of the database leaves it so, and so "
+            + "does a kindle still running): an answer from them could be wrong. Deploy with this version, or check with kindling "
+            + "on (on MySQL and MariaDB, with Target:DriftHelperDatabase), then check again."),
         _ => $"  Drift: SchemaSmith helpers are current ({Abbreviate(expectedStamp)})",
     };
 
     private static void KindleScripts(IDbCommand command, Platform platform, IngestEncoding encoding,
-        int serverMajorVersion, string policy, bool? xmlCompressionReadable, bool? checkConstraintsReadable)
+        int serverMajorVersion, string policy, bool? xmlCompressionReadable, bool? checkConstraintsReadable, bool callerRights = false)
     {
         var existingRoutines = platform.GetBasePlatform() == Platform.MySQL ? ReadMySqlRoutines(command) : null;
         foreach (var s in GetKindlingScripts(platform, encoding))
+        {
+            if (s.FileName == "Kindling_RebuildSetAsideForeignKeys_Table.sql") SetAsideTableShape.RetireOldShape(command, platform);
             KindleOneFile(command, s.FileName, platform, s.ReplaceParseJson, s.ReplaceTableDef, encoding,
-                serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, existingRoutines);
+                serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, existingRoutines, callerRights);
+        }
     }
 
-    // One scalar on the skip path: how many of the routines this build kindles the database lacks.
-    internal static int MissingMySqlHelperCount(IDbCommand command, Platform platform, IngestEncoding encoding)
+    // One scalar: how many of the routines this build kindles the database lacks. A copy that took the tables without the
+    // routines (mysqldump without --routines, a tables-only copy on any engine) carries a current stamp over none of them.
+    internal static int MissingHelperCount(IDbCommand command, Platform platform, IngestEncoding encoding)
     {
-        var expected = KindledMySqlRoutines(platform, encoding);
-        command.CommandText = "SELECT COUNT(DISTINCT ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME IN ("
-                              + string.Join(", ", expected.Select(r => "'" + r + "'")) + ")";
+        var expected = KindledRoutines(platform, encoding);
+        var names = string.Join(", ", expected.Select(r => "'" + r + "'"));
+        command.CommandText = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => "SELECT COUNT(DISTINCT o.name) FROM sys.objects o WHERE o.schema_id = SCHEMA_ID('SchemaSmith') "
+                                  + $"AND o.type IN ('P', 'PC', 'FN', 'IF', 'TF', 'FS', 'FT') AND o.name IN ({names})",
+            Platform.PostgreSQL => "SELECT COUNT(DISTINCT p.proname) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+                                   + $"WHERE n.nspname = 'SchemaSmith' AND p.proname IN ({names})",
+            Platform.MySQL => $"SELECT COUNT(DISTINCT ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME IN ({names})",
+            _ => throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform))
+        };
         return expected.Length - Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
     private static readonly ConcurrentDictionary<(Platform, IngestEncoding), string[]> KindledRoutineNames = new();
 
-    /// <summary>The routines a MySQL-family kindle creates, read from the scripts it runs.</summary>
-    internal static string[] KindledMySqlRoutines(Platform platform, IngestEncoding encoding) =>
-        KindledRoutineNames.GetOrAdd((platform, encoding), key => GetKindlingScripts(key.Item1, key.Item2)
-            .SelectMany(s => MySqlCreateRoutine.Matches(ResourceLoader.Load(s.FileName, key.Item1)).Select(m => m.Groups["name"].Value))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray());
+    /// <summary>The routines a kindle creates, read from the top-level CREATE statements of the scripts it runs.</summary>
+    internal static string[] KindledRoutines(Platform platform, IngestEncoding encoding) =>
+        platform == Platform.PostgreSQL ? KindledPostgreSqlRoutines(encoding) : KindledRoutineNames.GetOrAdd((platform, encoding), key =>
+        {
+            var create = key.Item1.GetBasePlatform() == Platform.SqlServer ? SqlServerCreateRoutine : MySqlCreateRoutine;
+            return GetKindlingScripts(key.Item1, key.Item2)
+                .SelectMany(s => create.Matches(ResourceLoader.Load(s.FileName, key.Item1)).Select(m => m.Groups["name"].Value))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        });
+
+    private static readonly Regex SqlServerCreateRoutine = new(
+        @"^\s*CREATE\s+(?:OR\s+ALTER\s+)?(?:PROCEDURE|PROC|FUNCTION)\s+\[?SchemaSmith\]?\.\[?(?<name>[A-Za-z0-9_]+)\]?",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline | RegexOptions.Compiled);
 
     // Every MySQL-family routine script drops before it creates. On a fresh database none of them exists, and those
     // drops were a round trip each, a third of the kindle; a drop is skipped only for a routine the database lacks.
@@ -201,13 +339,13 @@ public static class ForgeKindler
     }
 
     private static readonly Regex MySqlDropRoutine = new(@"^DROP\s+(?:PROCEDURE|FUNCTION)\s+IF\s+EXISTS\s+`?(?<name>[A-Za-z0-9_$]+)`?\s*;?$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex MySqlCreateRoutine = new(@"^\s*CREATE\s+(?:DEFINER\s*=\s*\S+\s+)?(?:PROCEDURE|FUNCTION)\s+`?(?<name>[A-Za-z0-9_$]+)`?",
-        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline | RegexOptions.Compiled);
 
     internal static bool IsDropOfAbsentRoutine(string batch, ISet<string> existingRoutines)
     {
-        var statement = string.Join("\n", batch.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("--")));
+        var statement = string.Join("\n", batch.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("--", StringComparison.Ordinal)));
         var drop = MySqlDropRoutine.Match(statement);
         return drop.Success && !existingRoutines.Contains(drop.Groups["name"].Value);
     }
@@ -276,7 +414,8 @@ public static class ForgeKindler
     /// </summary>
     internal static string ResolveKindleScript(string fileName, Platform platform,
         bool replaceParseJson, bool replaceTableDef, IngestEncoding encoding = IngestEncoding.Json,
-        int serverMajorVersion = 0, string policy = "warn", bool? xmlCompressionReadable = null, bool? checkConstraintsReadable = null)
+        int serverMajorVersion = 0, string policy = "warn", bool? xmlCompressionReadable = null, bool? checkConstraintsReadable = null,
+        bool callerRights = false)
     {
         // MariaDB's column-level check reads INFORMATION_SCHEMA.CHECK_CONSTRAINTS, and a function naming a view the server
         // lacks fails to CREATE. Below 10.2.22 it takes the MySQL body, which reads nothing.
@@ -304,6 +443,13 @@ public static class ForgeKindler
         // the two SQL Server helper functions, so these replaces are a no-op on every other script.
         script = script.Replace("{{ServerMajorVersion}}", serverMajorVersion.ToString(CultureInfo.InvariantCulture))
                        .Replace("{{UnsupportedPolicy}}", policy);
+
+        // MySQL and MariaDB. In a drift helper database every routine runs with the caller's rights, so it may take another
+        // database's name and still do only what its caller may; everywhere else the routines that read with the installer's
+        // rights answer only for their own database. The resolved text differs by mode, so the stamp does too, and a helper
+        // set kindled one way is replaced when the other is wanted.
+        script = script.Replace("{{OwnDatabaseOnly}}", callerRights ? "0" : "1");
+        if (callerRights && platform.GetBasePlatform() == Platform.MySQL) script = MySqlRoutineSecurity.Invoker(script);
 
         // {{XmlCompressionRead}} is a COLUMN REFERENCE, not a value, and that is why it is resolved here
         // rather than guarded at runtime. sys.partitions.xml_compression is missing on 2022 CU25 (the column
@@ -361,12 +507,13 @@ public static class ForgeKindler
     public static void KindleOneFile(IDbCommand command, string fileName, Platform platform,
         bool replaceParseJsonToken = false, bool replaceTableDefToken = false,
         IngestEncoding encoding = IngestEncoding.Json, int serverMajorVersion = 0, string policy = "warn",
-        bool? xmlCompressionReadable = null, bool? checkConstraintsReadable = null, ISet<string> existingRoutines = null)
+        bool? xmlCompressionReadable = null, bool? checkConstraintsReadable = null, ISet<string> existingRoutines = null,
+        bool callerRights = false)
     {
         try
         {
             var script = ResolveKindleScript(fileName, platform, replaceParseJsonToken, replaceTableDefToken,
-                encoding, serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable);
+                encoding, serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, callerRights);
 
             if (platform.GetBasePlatform() == Platform.MySQL)
             {
@@ -405,7 +552,7 @@ public static class ForgeKindler
         }
         catch (Exception e)
         {
-            throw new Exception($"Error occurred while kindling '{fileName}'. {e.Message}", e);
+            throw new KindleScriptException($"Error occurred while kindling '{fileName}'. {e.Message}", e);
         }
     }
 
@@ -728,7 +875,11 @@ public static class ForgeKindler
         "  LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'jsonIndex' AND ol.[Schema] = j.[Schema] AND ol.[TableName] = j.[TableName]\n" +
         "                                         AND ol.[IndexName] = SchemaSmith.fn_StripBracketWrapping(j.[IndexName])\n" +
         "  WHERE OBJECT_ID(j.[Schema] + '.' + j.[TableName]) IS NOT NULL\n" +
-        "    AND INDEXPROPERTY(OBJECT_ID(j.[Schema] + '.' + j.[TableName]), SchemaSmith.fn_StripBracketWrapping(j.[IndexName]), 'IndexID') IS NULL\n" +
+        "    AND (INDEXPROPERTY(OBJECT_ID(j.[Schema] + '.' + j.[TableName]), SchemaSmith.fn_StripBracketWrapping(j.[IndexName]), 'IndexID') IS NULL\n" +
+        // Under WhatIf a changed JSON index was not really dropped, but the real run re-creates it.
+        "         OR (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a\n" +
+        "                                      WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'index'\n" +
+        "                                        AND a.ObjectName = j.[Schema] + '.' + j.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(j.[IndexName])))))\n" +
         "  ORDER BY j.[Schema], j.[TableName], j.[IndexName]\n" +
         "  FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')\n";
 
@@ -770,6 +921,8 @@ public static class ForgeKindler
                 new("SchemaSmith.fn_StripBracketWrapping.sql"),
                 new("SchemaSmith.fn_NormalizeDataType.sql"),
                 new("SchemaSmith.fn_SafeBracketWrap.sql"),
+                // An alias type's name parts as extraction writes them; before GenerateTableJson / GenerateTableXml.
+                new("SchemaSmith.fn_QuoteNameIfNeeded.sql"),
                 // Full-text columns are not always ONE identifier ([Doc] TYPE COLUMN [DocType]), so the
                 // split has to happen inside the wrap. Must follow fn_SafeBracketWrap, which it calls.
                 new("SchemaSmith.fn_SafeBracketWrapFullTextColumn.sql"),
@@ -995,6 +1148,14 @@ public static class ForgeKindler
                 // case-insensitively on every setting.
                 new("SchemaSmith_IdentifierKey.sql"),
                 new("SchemaSmith_NameKeyCI.sql"),
+                // Uses IdentifierKey; every routine that reads with the installer's rights calls it first.
+                new("SchemaSmith_RequireOwnDatabase.sql"),
+                // Uses IdentifierKey; the declared-table visibility check reads it.
+                new("SchemaSmith_TableColumnCount.sql"),
+                // Uses IdentifierKey, NameKeyCI and QuoteIdentifier; the foreign-key pass reads it.
+                new("SchemaSmith_SetAsideColumns.sql"),
+                // SchemaTongs compares it with its own catalog to name what the account cannot see.
+                new("SchemaSmith_ObjectNames.sql"),
                 new("SchemaSmith_BootstrapTableQuench.sql"),
                 new("Kindling_KindleStamp_Table.sql", ReplaceTableDef: true),
                 new("Kindling_ScriptStamp_Table.sql", ReplaceTableDef: true),
@@ -1199,7 +1360,7 @@ public static class ForgeKindler
 
     /// <summary>
     /// Does the kindle-stamp store exist at all? Distinguishes "never kindled here" (a hard error on a
-    /// read-only target) from "kindled, but currency unknown" (a warning). ReadStamp collapses both to
+    /// read-only target) from "kindled, but currency unknown" (a warning there; a refusal for drift). ReadStamp collapses both to
     /// null, which is right for its own callers and wrong for this one.
     /// </summary>
     internal static bool KindleStampStoreExists(IDbCommand command, Platform platform)
@@ -1218,7 +1379,7 @@ public static class ForgeKindler
             _ => throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform))
         };
         var raw = command.ExecuteScalar();
-        return raw != null && raw != DBNull.Value && Convert.ToInt64(raw) > 0;
+        return raw != null && raw != DBNull.Value && Convert.ToInt64(raw, CultureInfo.InvariantCulture) > 0;
     }
 
     /// <summary>What a read-only target's helper objects are, relative to this build.</summary>
@@ -1226,7 +1387,7 @@ public static class ForgeKindler
     {
         /// <summary>Never kindled here. Nothing to extract with — a hard error.</summary>
         NotKindled,
-        /// <summary>Kindled, but the stamp cannot be read. Usable, currency unknown — warn and say so.</summary>
+        /// <summary>Kindled, but the stamp cannot be read. Currency unknown — a read-only extraction warns and goes on; a drift check refuses.</summary>
         Unverifiable,
         /// <summary>Kindled at a different version than this build. Usable but possibly incomplete — warn.</summary>
         Stale,
@@ -1317,7 +1478,7 @@ public static class ForgeKindler
                 "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
                 "WHERE n.nspname = 'SchemaSmith' AND c.relname = 'KindleStamp' AND c.relkind = 'r'";
             var existsScalar = command.ExecuteScalar();
-            var exists = existsScalar != null && existsScalar != DBNull.Value && Convert.ToInt64(existsScalar) > 0;
+            var exists = existsScalar != null && existsScalar != DBNull.Value && Convert.ToInt64(existsScalar, CultureInfo.InvariantCulture) > 0;
             if (!exists) return null;
 
             // Table confirmed present — safe to reference it directly.
@@ -1328,28 +1489,29 @@ public static class ForgeKindler
 
         if (platform.GetBasePlatform() == Platform.MySQL)
         {
-            // MySQL validates all table references at parse time — even inside a subquery behind a
-            // WHERE EXISTS guard — so a single-statement existence-gated read raises 1146 on a fresh
-            // install before SchemaSmith_KindleStamp has been created. Use the same two-query pattern
-            // as the PostgreSQL path: confirm existence via information_schema first, then read.
-            command.CommandText =
-                "SELECT COUNT(*) FROM information_schema.tables " +
-                "WHERE table_schema = DATABASE() AND table_name = 'SchemaSmith_KindleStamp'";
-            var mysqlExistsScalar = command.ExecuteScalar();
-            var mysqlExists = mysqlExistsScalar != null && mysqlExistsScalar != DBNull.Value
-                              && Convert.ToInt64(mysqlExistsScalar) > 0;
-            if (!mysqlExists) return null;
-
+            // Read the table itself: information_schema hides it from an account with no right on it, which then read as
+            // "no helpers yet". Only "no such table" (1146) means there is no stamp; a refusal goes to the caller.
             command.CommandText = "SELECT Stamp FROM SchemaSmith_KindleStamp LIMIT 1";
-            var mysqlValue = command.ExecuteScalar();
-            return mysqlValue == null || mysqlValue == DBNull.Value ? null : mysqlValue.ToString();
+            try
+            {
+                var mysqlValue = command.ExecuteScalar();
+                return mysqlValue == null || mysqlValue == DBNull.Value ? null : mysqlValue.ToString();
+            }
+            catch (MySqlConnector.MySqlException e) when (e.Number == 1146)
+            {
+                return null;
+            }
         }
 
         command.CommandText = platform.GetBasePlatform() switch
         {
+            // OBJECT_ID is NULL for a table hidden from the account, which read as "no helpers yet". Only "invalid object
+            // name" (208) means there is no stamp; any other error is raised by
+            // reading again, not by THROW, which SQL Server 2008 R2 does not have. sp_executesql so the CATCH sees error 208.
             Platform.SqlServer =>
-                "IF OBJECT_ID('[SchemaSmith].[KindleStamp]', 'U') IS NULL SELECT CAST(NULL AS VARCHAR(64)) " +
-                "ELSE SELECT TOP 1 [Stamp] FROM [SchemaSmith].[KindleStamp]",
+                "BEGIN TRY EXEC sp_executesql N'SELECT TOP 1 [Stamp] FROM [SchemaSmith].[KindleStamp]' END TRY " +
+                "BEGIN CATCH IF ERROR_NUMBER() = 208 SELECT CAST(NULL AS VARCHAR(64)) " +
+                "ELSE EXEC sp_executesql N'SELECT TOP 1 [Stamp] FROM [SchemaSmith].[KindleStamp]' END CATCH",
             _ => throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform))
         };
         var value = command.ExecuteScalar();
@@ -1394,7 +1556,7 @@ public static class ForgeKindler
     /// </summary>
     public static string ComputeKindleStamp(Platform platform, IngestEncoding encoding = IngestEncoding.Json,
         int serverMajorVersion = 0, string policy = "warn", string sqlMode = null, bool? xmlCompressionReadable = null,
-        bool? checkConstraintsReadable = null)
+        bool? checkConstraintsReadable = null, bool callerRights = false)
     {
         var sb = new StringBuilder();
         if (!string.IsNullOrEmpty(sqlMode))
@@ -1403,7 +1565,7 @@ public static class ForgeKindler
         // resolved text — and therefore the stamp — already differs from Json; no extra discriminator needed.
         foreach (var s in GetKindlingScripts(platform, encoding))
             sb.Append(ResolveKindleScript(s.FileName, platform, s.ReplaceParseJson, s.ReplaceTableDef, encoding,
-                serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable));
+                serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, callerRights));
 
         using var sha = SHA256.Create();
         var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()));
@@ -1418,80 +1580,166 @@ public static class ForgeKindler
     /// locks are cluster-global; MySQL GET_LOCK names are server-global). Released in KindleTheForge's
     /// finally on the same connection.
     /// </summary>
-    internal static void AcquireKindleLock(IDbCommand command, Platform platform)
+    internal static void AcquireKindleLock(IDbCommand command, Platform platform, int? waitSeconds = null)
     {
+        // Target:LockTimeoutSeconds when the run sets it; otherwise 60 s, and on PostgreSQL no limit, as released.
+        var seconds = waitSeconds ?? UnsetKindleLockWaitSeconds;
         switch (platform.GetBasePlatform())
         {
             case Platform.SqlServer:
                 command.CommandText =
                     "DECLARE @r INT; " +
                     $"EXEC @r = sp_getapplock @Resource = '{KindleLockResource}', " +
-                    "@LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 60000; " +
-                    // RAISERROR (not THROW) so the guard CREATEs/runs on the SQL Server 2008 floor — THROW is
-                    // 2012+. Severity 16 surfaces as a SqlException to the caller, matching THROW's abort intent.
-                    "IF @r < 0 RAISERROR('Could not acquire the SchemaSmith kindle lock.', 16, 1);";
-                command.ExecuteNonQuery();
+                    $"@LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = {seconds * 1000L}; SELECT @r;";
+                // sp_getapplock: -1 is a timeout; any other negative result is a cancel, a deadlock or an error.
+                var result = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+                if (result == -1) throw KindleLockTimedOut(command, platform, seconds);
+                if (result < 0) throw new InvalidOperationException($"Could not acquire the SchemaSmith kindle lock (sp_getapplock returned {result}).");
                 break;
             case Platform.PostgreSQL:
-                // PG advisory locks have no native wait-cap argument (unlike SQL Server's
-                // @LockTimeout=60000 and MySQL's GET_LOCK(...,60)). A wedged holder will block
-                // this acquire indefinitely. Worth a roadmap follow-up to add a try-loop with
-                // backoff; for now the kindle is fast and contention is rare, so the asymmetry is
-                // acceptable. Documented so a future reader doesn't think it's an oversight.
-                command.CommandText =
-                    $"SELECT pg_advisory_lock(hashtext(current_database() || ':{KindleLockResource}'))";
-                command.ExecuteNonQuery();
+                // An advisory lock has no wait argument: lock_timeout bounds it, set for the acquire when the run asks
+                // for a limit and put back after. A timeout (55P03) is not contention to retry: the other run is kindling.
+                var lockSql = $"SELECT pg_advisory_lock(hashtext(current_database() || ':{KindleLockResource}'))";
+                string previous = null;
+                if (waitSeconds != null)
+                {
+                    command.CommandText = "SELECT current_setting('lock_timeout')";
+                    previous = Convert.ToString(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+                    command.CommandText = $"SELECT set_config('lock_timeout', '{waitSeconds}s', false)";
+                    command.ExecuteScalar();
+                }
+                try
+                {
+                    command.CommandText = lockSql;
+                    command.ExecuteNonQuery();
+                }
+                catch (Npgsql.PostgresException e) when (e.SqlState == "55P03")
+                {
+                    throw KindleLockTimedOut(command, platform, waitSeconds);
+                }
+                finally
+                {
+                    if (previous != null)
+                    {
+                        command.CommandText = $"SELECT set_config('lock_timeout', '{previous.Replace("'", "''")}', false)";
+                        // In a transaction the timeout aborted (a drift check's), the rollback puts the setting back; trying here
+                        // raised 25P02 in place of the timeout's own message.
+                        try { command.ExecuteScalar(); }
+                        catch (Npgsql.PostgresException e) when (e.SqlState == "25P02") { /* the rollback restores it */ }
+                    }
+                }
                 break;
             case Platform.MySQL:
-                command.CommandText = $"SELECT GET_LOCK('{GetMySqlKindleLockName(command)}', 60)";
+                command.CommandText = $"SELECT GET_LOCK('{GetMySqlKindleLockName(command)}', {seconds})";
                 var got = command.ExecuteScalar();
-                if (got == null || got == DBNull.Value || Convert.ToInt64(got) != 1)
-                    throw new TimeoutException("Could not acquire the SchemaSmith kindle lock (MySQL GET_LOCK timed out).");
+                if (got == null || got == DBNull.Value || Convert.ToInt64(got, CultureInfo.InvariantCulture) != 1)
+                    throw KindleLockTimedOut(command, platform, seconds);
                 break;
             default:
                 throw new ArgumentException($"Unsupported platform for kindling: {platform}", nameof(platform));
         }
     }
 
-    /// <summary>
-    /// Drop the prior signatures of the five PostgreSQL ownership procs that gained
-    /// p_TemplateName/p_SchemaName params in schema-templates. PostgreSQL overloads by signature,
-    /// so CREATE OR REPLACE of the new signature would otherwise ADD a second overload on an
-    /// upgraded database and make every call ambiguous (42725). IF EXISTS makes this a no-op on
-    /// fresh installs. Runs once per stamp change, under the kindle lock — no "doesn't exist" window.
-    /// </summary>
-    internal static void DropSupersededPostgreSqlOverloads(IDbCommand command)
+    // What a run that waited out its turn is told: another run is kindling, and who, where the account may see it.
+    private static TimeoutException KindleLockTimedOut(IDbCommand command, Platform platform, int? seconds)
     {
-        string[] drops =
-        [
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"ValidateTableOwnership\"(varchar, boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"FixupTableOwnership\"(varchar)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"ValidateMaterializedViewOwnership\"(varchar, boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"FixupMaterializedViewOwnership\"(varchar)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"FixupIndexOwnership\"(varchar)",
-            // The pre-RebuildPolicy arities. PostgreSQL keys a procedure by its argument TYPES, so
-            // CREATE OR REPLACE with three extra defaulted parameters leaves the old signature in place
-            // as a second overload — and every existing call site passes named arguments that BOTH
-            // overloads can satisfy, which resolves as "procedure is not unique" rather than picking one.
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"ModifiedTableQuench\"(boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"TableQuench\"(varchar, text, boolean, boolean, boolean, boolean)",
-            // The pre-OnlineApply arities, for the same reason.
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"ModifiedTableQuench\"(boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, text, integer, boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"TableQuench\"(varchar, text, boolean, boolean, boolean, boolean, text, integer, boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"IndexOnlyQuench\"(varchar, text, boolean, boolean, boolean, boolean, boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"MissingIndexesAndConstraintsQuench\"(boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"ForeignKeyQuench\"(boolean)",
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"ConstraintStateQuench\"(boolean)",
-            // Took no OnlineApply before declared partitioning, which adding a partition is subject to.
-            "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"MissingTableAndColumnQuench\"(boolean)",
-            // Took the column's sequence; it now takes the column's schema, table and name, and the old one is left unused.
-            "DROP FUNCTION IF EXISTS \"SchemaSmith\".\"IdentityOptionChanges\"(text, regclass)",
-        ];
-        foreach (var sql in drops)
+        var database = command.Connection?.Database;
+        var waited = seconds is { } s ? $"Waited {s} s" : "Waited";
+        return new TimeoutException($"{waited} for the SchemaSmith kindle lock on {database}: another SchemaSmith run is installing its helpers "
+                                    + $"there{KindleLockHolder(command, platform)}. Run again once it has finished, or raise Target:LockTimeoutSeconds.");
+    }
+
+    // Best effort: the session holding the kindle lock, as far as this account can see sessions. Never fails the run and
+    // needs no right the run does not already hold; when nothing can be read, it says nothing.
+    internal static string KindleLockHolder(IDbCommand command, Platform platform)
+    {
+        try
         {
-            command.CommandText = sql;
-            command.ExecuteNonQuery();
+            command.CommandText = platform.GetBasePlatform() switch
+            {
+                Platform.SqlServer => $"""
+                    SELECT TOP (1) 'session ' + CAST(s.session_id AS NVARCHAR(10)) + ', login ' + s.login_name + ', host ' + ISNULL(s.host_name, '')
+                                   + ', program ' + ISNULL(s.program_name, '') + ', connected ' + CAST(DATEDIFF(SECOND, s.login_time, GETDATE()) AS NVARCHAR(12)) + ' s'
+                      FROM sys.dm_tran_locks l JOIN sys.dm_exec_sessions s ON s.session_id = l.request_session_id
+                     WHERE l.resource_type = 'APPLICATION' AND l.request_status = 'GRANT' AND l.resource_database_id = DB_ID()
+                       AND l.resource_description LIKE '%{KindleLockResource}%' AND l.request_session_id <> @@SPID
+                    """,
+                Platform.MySQL => $"""
+                    SELECT CONCAT('connection ', p.ID, ', user ', p.USER, ', host ', p.HOST, ', in its current state ', p.TIME, ' s')
+                      FROM information_schema.PROCESSLIST p WHERE p.ID = IS_USED_LOCK('{GetMySqlKindleLockName(command)}')
+                    """,
+                _ => $"""
+                    SELECT 'process ' || a.pid || ', role ' || a.usename || COALESCE(', client ' || host(a.client_addr), '')
+                           || COALESCE(', application ' || NULLIF(a.application_name, ''), '') || ', connected ' || floor(extract(epoch FROM now() - a.backend_start)) || ' s'
+                      FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+                     WHERE l.locktype = 'advisory' AND l.granted AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+                       AND l.objid = (hashtext(current_database() || ':{KindleLockResource}')::bigint & 4294967295)::oid AND l.pid <> pg_backend_pid()
+                     LIMIT 1
+                    """,
+            };
+            var holder = command.ExecuteScalar();
+            return holder == null || holder == DBNull.Value ? "" : $" (held by {holder})";
         }
+        catch (DbException)
+        {
+            return "";
+        }
+    }
+
+    /// <summary>
+    /// Drops every overload of every routine this kindle creates, before it creates them. PostgreSQL keys a routine by its
+    /// argument types, so CREATE OR REPLACE with a changed parameter list adds a second overload beside the one an earlier
+    /// build kindled, and a named-argument call that both can take fails as ambiguous (42725). A list of superseded
+    /// signatures has to be kept in step with every such change and was not (2026.12.0's first ModifiedTableQuench), so the
+    /// names come from the scripts themselves. A routine another object depends on is left for its script to replace.
+    /// Runs once per stamp change, under the kindle lock.
+    /// </summary>
+    internal static void DropSupersededPostgreSqlOverloads(IDbCommand command, IngestEncoding encoding)
+    {
+        var names = KindledPostgreSqlRoutines(encoding);
+        if (names.Length == 0) return;
+        command.CommandText = $$"""
+            DO $$
+            DECLARE r RECORD;
+            BEGIN
+              FOR r IN SELECT p.oid::regprocedure AS sig, p.prokind
+                         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                        WHERE n.nspname = 'SchemaSmith'
+                          AND p.proname = ANY (ARRAY[{{string.Join(", ", names.Select(n => "'" + n.Replace("'", "''") + "'"))}}])
+              LOOP
+                BEGIN
+                  EXECUTE format('DROP %s %s', CASE r.prokind WHEN 'p' THEN 'PROCEDURE' WHEN 'a' THEN 'AGGREGATE' ELSE 'FUNCTION' END, r.sig);
+                EXCEPTION WHEN dependent_objects_still_exist THEN NULL;
+                END;
+              END LOOP;
+            END $$;
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    private static readonly Regex PostgreSqlCreateRoutine = new(@"CREATE\s+(?:OR\s+REPLACE\s+)?(?:PROCEDURE|FUNCTION|AGGREGATE)\s+""SchemaSmith""\.""(?<name>[^""]+)""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly ConcurrentDictionary<IngestEncoding, string[]> KindledPostgreSqlRoutineNames = new();
+
+    /// <summary>The routines a PostgreSQL kindle creates, read from the scripts it runs.</summary>
+    internal static string[] KindledPostgreSqlRoutines(IngestEncoding encoding) =>
+        KindledPostgreSqlRoutineNames.GetOrAdd(encoding, e => GetKindlingScripts(Platform.PostgreSQL, e)
+            .SelectMany(s => PostgreSqlCreateRoutine.Matches(ResourceLoader.Load(s.FileName, Platform.PostgreSQL)).Select(m => m.Groups["name"].Value))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray());
+
+    private static void Execute(IDbCommand command, string sql)
+    {
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    // Best effort: the error that ended the kindle is the one to report.
+    private static void RollBack(IDbCommand command)
+    {
+        try { Execute(command, "ROLLBACK"); }
+        catch (System.Data.Common.DbException) { /* the connection may be gone; the server rolls the transaction back with it */ }
     }
 
     /// <summary>Release the session-scoped kindle lock. Best-effort; failures here must not mask a kindle error.</summary>
@@ -1523,7 +1771,8 @@ public static class ForgeKindler
     /// </summary>
     internal static string GetMySqlKindleLockName(IDbCommand command)
     {
-        var dbName = command.Connection?.Database ?? "";
+        // Lower-cased: a server that folds names takes two spellings as one database, and both must wait on one lock.
+        var dbName = (command.Connection?.Database ?? "").ToLowerInvariant();
         var dbHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dbName)))[..16].ToLowerInvariant();
         return $"{KindleLockResource}_{dbHash}"; // 19 + 1 + 16 = 36 chars, well under MySQL's 64
     }

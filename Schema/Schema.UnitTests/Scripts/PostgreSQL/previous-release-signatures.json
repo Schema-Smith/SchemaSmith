@@ -1,0 +1,1164 @@
+{
+ "release": "v2.8.0",
+ "signatures": {
+  "AfterOnlineBuild": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_index",
+     "default": false
+    },
+    {
+     "name": "p_description",
+     "default": false
+    },
+    {
+     "name": "p_statement",
+     "default": false
+    }
+   ]
+  ],
+  "BareColumnList": [
+   [
+    {
+     "name": "p_list",
+     "default": false
+    }
+   ]
+  ],
+  "BareName": [
+   [
+    {
+     "name": "p_name",
+     "default": false
+    }
+   ]
+  ],
+  "BootstrapTableQuench": [
+   [
+    {
+     "name": "p_tabledefinitions",
+     "default": false
+    }
+   ]
+  ],
+  "BuildExistingIndexesSnapshot": [
+   []
+  ],
+  "CapturePermissions": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_name",
+     "default": false
+    },
+    {
+     "name": "p_kind",
+     "default": false
+    }
+   ]
+  ],
+  "CheckPredicate": [
+   [
+    {
+     "name": "p_conoid",
+     "default": false
+    }
+   ]
+  ],
+  "CollateClause": [
+   [
+    {
+     "name": "p_collation",
+     "default": false
+    }
+   ]
+  ],
+  "ColumnCollation": [
+   [
+    {
+     "name": "p_collationschema",
+     "default": false
+    },
+    {
+     "name": "p_collationname",
+     "default": false
+    }
+   ]
+  ],
+  "ColumnCompression": [
+   [
+    {
+     "name": "p_attrelid",
+     "default": false
+    },
+    {
+     "name": "p_attnum",
+     "default": false
+    }
+   ]
+  ],
+  "ColumnDataType": [
+   [
+    {
+     "name": "p_datatype",
+     "default": false
+    },
+    {
+     "name": "p_udtschema",
+     "default": false
+    },
+    {
+     "name": "p_udtname",
+     "default": false
+    },
+    {
+     "name": "p_domainschema",
+     "default": false
+    },
+    {
+     "name": "p_domainname",
+     "default": false
+    },
+    {
+     "name": "p_charactermaxlength",
+     "default": false
+    },
+    {
+     "name": "p_numericprecision",
+     "default": false
+    },
+    {
+     "name": "p_numericscale",
+     "default": false
+    },
+    {
+     "name": "p_datetimeprecision",
+     "default": false
+    },
+    {
+     "name": "p_typeid",
+     "default": false
+    },
+    {
+     "name": "p_typemod",
+     "default": false
+    }
+   ]
+  ],
+  "ColumnTypeArguments": [
+   [
+    {
+     "name": "p_domainname",
+     "default": false
+    },
+    {
+     "name": "p_udtname",
+     "default": false
+    },
+    {
+     "name": "p_charactermaxlength",
+     "default": false
+    },
+    {
+     "name": "p_numericprecision",
+     "default": false
+    },
+    {
+     "name": "p_numericscale",
+     "default": false
+    },
+    {
+     "name": "p_datetimeprecision",
+     "default": false
+    }
+   ]
+  ],
+  "ConstraintEnforced": [
+   [
+    {
+     "name": "p_conoid",
+     "default": false
+    }
+   ]
+  ],
+  "ConstraintStateQuench": [
+   [
+    {
+     "name": "p_whatif",
+     "default": false
+    },
+    {
+     "name": "p_onlineapply",
+     "default": true
+    }
+   ]
+  ],
+  "ConstraintWithoutOverlaps": [
+   [
+    {
+     "name": "p_conoid",
+     "default": false
+    }
+   ]
+  ],
+  "DeferOnlineWork": [
+   [
+    {
+     "name": "p_description",
+     "default": false
+    },
+    {
+     "name": "p_statement",
+     "default": false
+    },
+    {
+     "name": "p_cleanupindex",
+     "default": false
+    },
+    {
+     "name": "p_followup",
+     "default": false
+    }
+   ]
+  ],
+  "DescriptionQuench": [
+   [
+    {
+     "name": "p_whatif",
+     "default": false
+    },
+    {
+     "name": "p_indexesonly",
+     "default": true
+    }
+   ]
+  ],
+  "DomainTypeQuench": [
+   [
+    {
+     "name": "p_productname",
+     "default": false
+    },
+    {
+     "name": "p_domaintypes",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": true
+    }
+   ]
+  ],
+  "EnumTypeQuench": [
+   [
+    {
+     "name": "p_productname",
+     "default": false
+    },
+    {
+     "name": "p_enumtypes",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": true
+    }
+   ]
+  ],
+  "ExecuteOrDebug": [
+   [
+    {
+     "name": "p_script",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": false
+    }
+   ]
+  ],
+  "ExpressionMapAdopt": [
+   [
+    {
+     "name": "p_whatif",
+     "default": true
+    }
+   ]
+  ],
+  "ExpressionMapRecord": [
+   [
+    {
+     "name": "p_whatif",
+     "default": true
+    }
+   ]
+  ],
+  "ExpressionMapUnchanged": [
+   [
+    {
+     "name": "p_objectschema",
+     "default": false
+    },
+    {
+     "name": "p_objecttable",
+     "default": false
+    },
+    {
+     "name": "p_objectkind",
+     "default": false
+    },
+    {
+     "name": "p_objectname",
+     "default": false
+    },
+    {
+     "name": "p_slot",
+     "default": false
+    },
+    {
+     "name": "p_authored",
+     "default": false
+    },
+    {
+     "name": "p_livecanonical",
+     "default": false
+    }
+   ]
+  ],
+  "FixupIndexOwnership": [
+   [
+    {
+     "name": "p_productname",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": true
+    },
+    {
+     "name": "p_templatename",
+     "default": true
+    },
+    {
+     "name": "p_schemaname",
+     "default": true
+    }
+   ]
+  ],
+  "FixupMaterializedViewOwnership": [
+   [
+    {
+     "name": "p_productname",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": true
+    },
+    {
+     "name": "p_templatename",
+     "default": true
+    },
+    {
+     "name": "p_schemaname",
+     "default": true
+    }
+   ]
+  ],
+  "FixupTableOwnership": [
+   [
+    {
+     "name": "p_productname",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": true
+    },
+    {
+     "name": "p_templatename",
+     "default": true
+    },
+    {
+     "name": "p_schemaname",
+     "default": true
+    }
+   ]
+  ],
+  "ForeignKeyQuench": [
+   [
+    {
+     "name": "p_whatif",
+     "default": true
+    },
+    {
+     "name": "p_onlineapply",
+     "default": true
+    }
+   ]
+  ],
+  "ForeignKeySetNullColumns": [
+   [
+    {
+     "name": "p_conoid",
+     "default": false
+    }
+   ]
+  ],
+  "FormatJson": [
+   [
+    {
+     "name": "p_json",
+     "default": false
+    },
+    {
+     "name": "p_indent_size",
+     "default": true
+    },
+    {
+     "name": "p_step",
+     "default": true
+    }
+   ]
+  ],
+  "GenerateDomainTypeJSON": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_name",
+     "default": false
+    }
+   ]
+  ],
+  "GenerateEnumTypeJSON": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_name",
+     "default": false
+    }
+   ]
+  ],
+  "GenerateMaterializedViewJson": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_matview",
+     "default": false
+    }
+   ]
+  ],
+  "GenerateSequenceJSON": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_name",
+     "default": false
+    }
+   ]
+  ],
+  "GenerateTableJSON": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_table",
+     "default": false
+    },
+    {
+     "name": "p_objectorder",
+     "default": true
+    }
+   ]
+  ],
+  "IdentityOptionChanges": [
+   [
+    {
+     "name": "p_generated",
+     "default": false
+    },
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_table",
+     "default": false
+    },
+    {
+     "name": "p_column",
+     "default": false
+    }
+   ]
+  ],
+  "IndexFillFactorDefault": [
+   [
+    {
+     "name": "p_access_method",
+     "default": false
+    }
+   ]
+  ],
+  "IndexKeyCanonical": [
+   [
+    {
+     "name": "p_item",
+     "default": false
+    },
+    {
+     "name": "p_quote",
+     "default": false
+    }
+   ]
+  ],
+  "IndexKeyDeclared": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_table",
+     "default": false
+    },
+    {
+     "name": "p_access_method",
+     "default": false
+    },
+    {
+     "name": "p_item",
+     "default": false
+    }
+   ]
+  ],
+  "IndexKeyItems": [
+   [
+    {
+     "name": "p_indexrelid",
+     "default": false
+    }
+   ]
+  ],
+  "IndexKeyList": [
+   [
+    {
+     "name": "p_indexrelid",
+     "default": false
+    }
+   ]
+  ],
+  "IndexKeyParts": [
+   [
+    {
+     "name": "p_item",
+     "default": false
+    }
+   ]
+  ],
+  "IndexNullsNotDistinct": [
+   [
+    {
+     "name": "p_indexrelid",
+     "default": false
+    }
+   ]
+  ],
+  "IndexOnlyQuench": [
+   [
+    {
+     "name": "p_productname",
+     "default": false
+    },
+    {
+     "name": "p_tabledefinitions",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": true
+    },
+    {
+     "name": "p_dropunknownindexes",
+     "default": true
+    },
+    {
+     "name": "p_dropindexesremovedfromproduct",
+     "default": true
+    },
+    {
+     "name": "p_updatefillfactor",
+     "default": true
+    },
+    {
+     "name": "p_capturewoulddrop",
+     "default": true
+    },
+    {
+     "name": "p_onlineapply",
+     "default": true
+    }
+   ]
+  ],
+  "IndexWithClause": [
+   [
+    {
+     "name": "p_fill_factor_declared",
+     "default": false
+    },
+    {
+     "name": "p_fill_factor",
+     "default": false
+    },
+    {
+     "name": "p_access_method",
+     "default": false
+    },
+    {
+     "name": "p_storage_parameters",
+     "default": false
+    }
+   ]
+  ],
+  "ListName": [
+   [
+    {
+     "name": "p_name",
+     "default": false
+    }
+   ]
+  ],
+  "MaterializedViewQuench": [
+   [
+    {
+     "name": "p_productname",
+     "default": false
+    },
+    {
+     "name": "p_viewdefinitions",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": true
+    },
+    {
+     "name": "p_updatefillfactor",
+     "default": true
+    },
+    {
+     "name": "p_templatename",
+     "default": true
+    },
+    {
+     "name": "p_schemaname",
+     "default": true
+    }
+   ]
+  ],
+  "MissingIndexesAndConstraintsQuench": [
+   [
+    {
+     "name": "p_whatif",
+     "default": true
+    },
+    {
+     "name": "p_onlineapply",
+     "default": true
+    }
+   ]
+  ],
+  "MissingMaterializedViewIndexesQuench": [
+   [
+    {
+     "name": "p_whatif",
+     "default": true
+    },
+    {
+     "name": "p_updatefillfactor",
+     "default": true
+    }
+   ]
+  ],
+  "MissingTableAndColumnQuench": [
+   [
+    {
+     "name": "p_whatif",
+     "default": true
+    }
+   ]
+  ],
+  "ModifiedTableQuench": [
+   [
+    {
+     "name": "p_whatif",
+     "default": true
+    },
+    {
+     "name": "p_dropunknownindexes",
+     "default": true
+    },
+    {
+     "name": "p_droptablesremovedfromproduct",
+     "default": true
+    },
+    {
+     "name": "p_dropcolumnsremovedfromproduct",
+     "default": true
+    },
+    {
+     "name": "p_dropforeignkeysremovedfromproduct",
+     "default": true
+    },
+    {
+     "name": "p_dropcheckconstraintsremovedfromproduct",
+     "default": true
+    },
+    {
+     "name": "p_dropexcludeconstraintsremovedfromproduct",
+     "default": true
+    },
+    {
+     "name": "p_dropstatisticsremovedfromproduct",
+     "default": true
+    },
+    {
+     "name": "p_dropindexesremovedfromproduct",
+     "default": true
+    },
+    {
+     "name": "p_capturewoulddrop",
+     "default": true
+    },
+    {
+     "name": "p_rebuildpolicymode",
+     "default": true
+    },
+    {
+     "name": "p_rebuildpolicythreshold",
+     "default": true
+    },
+    {
+     "name": "p_rebuildpolicyonordermismatch",
+     "default": true
+    },
+    {
+     "name": "p_onlineapply",
+     "default": true
+    }
+   ]
+  ],
+  "NormalizeIndexColumnList": [
+   [
+    {
+     "name": "p_list",
+     "default": false
+    }
+   ],
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_table",
+     "default": false
+    },
+    {
+     "name": "p_access_method",
+     "default": false
+    },
+    {
+     "name": "p_list",
+     "default": false
+    }
+   ]
+  ],
+  "NormalizeStatisticsColumnList": [
+   [
+    {
+     "name": "p_list",
+     "default": false
+    }
+   ]
+  ],
+  "NormalizeStatisticsKind": [
+   [
+    {
+     "name": "p_kind",
+     "default": false
+    }
+   ]
+  ],
+  "OnlineApplyForm": [
+   [
+    {
+     "name": "p_onlineapply",
+     "default": false
+    },
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_table",
+     "default": false
+    },
+    {
+     "name": "p_kind",
+     "default": false
+    }
+   ]
+  ],
+  "OnlineApplyMode": [
+   [
+    {
+     "name": "p_onlineapply",
+     "default": false
+    },
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_table",
+     "default": false
+    }
+   ]
+  ],
+  "OnlineBuildQueued": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_index",
+     "default": false
+    }
+   ]
+  ],
+  "OnlineUnavailableReason": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_table",
+     "default": false
+    },
+    {
+     "name": "p_kind",
+     "default": false
+    }
+   ]
+  ],
+  "ParseTableJson": [
+   [
+    {
+     "name": "p_tabledefinitions",
+     "default": false
+    },
+    {
+     "name": "p_updatefillfactor",
+     "default": true
+    }
+   ]
+  ],
+  "QuoteColumnList": [
+   [
+    {
+     "name": "p_list",
+     "default": false
+    }
+   ]
+  ],
+  "QuoteIndexColumnList": [
+   [
+    {
+     "name": "p_list",
+     "default": false
+    }
+   ]
+  ],
+  "QuoteName": [
+   [
+    {
+     "name": "p_name",
+     "default": false
+    }
+   ]
+  ],
+  "ReapplyPermissions": [
+   [
+    {
+     "name": "p_script",
+     "default": false
+    },
+    {
+     "name": "p_objecttype",
+     "default": false
+    },
+    {
+     "name": "p_objectname",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": false
+    }
+   ]
+  ],
+  "RebuildBlockedReason": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_table",
+     "default": false
+    }
+   ]
+  ],
+  "RebuildTable": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_table",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": true
+    }
+   ]
+  ],
+  "RecordWouldChanges": [
+   [
+    {
+     "name": "p_script",
+     "default": false
+    }
+   ]
+  ],
+  "RefuseUnmetOnlineRequire": [
+   [
+    {
+     "name": "p_onlineapply",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": false
+    },
+    {
+     "name": "p_indexesonly",
+     "default": false
+    }
+   ]
+  ],
+  "ReplicaIdentityQuench": [
+   [
+    {
+     "name": "p_whatif",
+     "default": true
+    }
+   ]
+  ],
+  "SequenceQuench": [
+   [
+    {
+     "name": "p_productname",
+     "default": false
+    },
+    {
+     "name": "p_sequences",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": true
+    }
+   ]
+  ],
+  "ServerVersionNum": [
+   []
+  ],
+  "SplitTopLevelList": [
+   [
+    {
+     "name": "p_list",
+     "default": false
+    }
+   ]
+  ],
+  "StatisticsExpressionColumns": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_stxname",
+     "default": false
+    }
+   ]
+  ],
+  "StatisticsKindClause": [
+   [
+    {
+     "name": "p_kind",
+     "default": false
+    }
+   ]
+  ],
+  "StatisticsLiveColumns": [
+   [
+    {
+     "name": "p_statoid",
+     "default": false
+    }
+   ]
+  ],
+  "StatisticsTargetQuench": [
+   [
+    {
+     "name": "p_whatif",
+     "default": false
+    }
+   ]
+  ],
+  "StripLeadingSelect": [
+   [
+    {
+     "name": "p_text",
+     "default": false
+    }
+   ]
+  ],
+  "StripParenWrapping": [
+   [
+    {
+     "name": "p_text",
+     "default": false
+    }
+   ]
+  ],
+  "StripTypeCast": [
+   [
+    {
+     "name": "p_text",
+     "default": false
+    }
+   ]
+  ],
+  "TableQuench": [
+   [
+    {
+     "name": "p_productname",
+     "default": false
+    },
+    {
+     "name": "p_tabledefinitions",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": true
+    },
+    {
+     "name": "p_dropunknownindexes",
+     "default": true
+    },
+    {
+     "name": "p_droptablesremovedfromproduct",
+     "default": true
+    },
+    {
+     "name": "p_updatefillfactor",
+     "default": true
+    },
+    {
+     "name": "p_rebuildpolicymode",
+     "default": true
+    },
+    {
+     "name": "p_rebuildpolicythreshold",
+     "default": true
+    },
+    {
+     "name": "p_rebuildpolicyonordermismatch",
+     "default": true
+    },
+    {
+     "name": "p_onlineapply",
+     "default": true
+    }
+   ]
+  ],
+  "UnsupportedFeaturePolicy": [
+   []
+  ],
+  "ValidateMaterializedViewOwnership": [
+   [
+    {
+     "name": "p_productname",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": true
+    },
+    {
+     "name": "p_templatename",
+     "default": true
+    }
+   ]
+  ],
+  "ValidateTableOwnership": [
+   [
+    {
+     "name": "p_productname",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": true
+    },
+    {
+     "name": "p_templatename",
+     "default": true
+    },
+    {
+     "name": "p_schemaname",
+     "default": true
+    }
+   ]
+  ]
+ }
+}

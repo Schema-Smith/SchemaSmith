@@ -98,7 +98,7 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
             Exec($"DROP DATABASE IF EXISTS `{OtherDb}`");
             Exec($"DROP TABLE IF EXISTS `{Other}`, `{Child}`, `unrel_{Uid}`");
             Exec($"DROP TABLE IF EXISTS `{Parent}`, `{Parent}_SchemaSmithRebuild`, `{Parent}_SchemaSmithOld`");
-            Exec($"DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE ChildTable IN ('{Other}', '{Child}', '{Parent}')");
+            Exec($"DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE ChildTable IN ('{Other}', '{Child}', '{Parent}') OR KeyName LIKE '%{Uid}%'");
             Conn.Dispose();
         }
     }
@@ -264,20 +264,27 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
         });
     }
 
-    [Test]
-    public void AnUndeclaredKeyOnTheProductsOwnTable_IsKept_AsTheInPlacePathKeepsIt()
+    // A declared table's undeclared key is dropped, as on every engine, unless the table sets
+    // DropForeignKeysRemovedFromProduct to false; the rebuild of the table it references changes neither outcome.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void AnUndeclaredKeyOnTheProductsOwnTable_FollowsDropForeignKeysRemovedFromProduct_AsTheInPlacePathDoes(bool dropRemoved)
     {
         using var r = Seeded();
-        Deploy(r, r.Json("VARCHAR(50)", child: true));
+        string Json(string valType) => dropRemoved
+            ? r.Json(valType, child: true)
+            : r.Json(valType, child: true).Replace($"\"Name\": \"{r.Child}\",", $"\"Name\": \"{r.Child}\", \"DropForeignKeysRemovedFromProduct\": false,");
+        Assert.That(Json("VARCHAR(50)"), dropRemoved ? Does.Not.Contain("DropForeignKeysRemovedFromProduct") : Does.Contain("DropForeignKeysRemovedFromProduct"));
+        Deploy(r, Json("VARCHAR(50)"));
         r.Exec($"ALTER TABLE `{r.Child}` ADD CONSTRAINT `fk_extra_{r.Uid}` FOREIGN KEY (`ParentId`) REFERENCES `{r.Parent}` (`Id`)");
 
-        Deploy(r, r.Json("VARCHAR(60)", child: true));
+        Deploy(r, Json("VARCHAR(60)"));
 
         Assert.Multiple(() =>
         {
             Assert.That(r.Key(r.Child, r.ChildKey), Is.Not.Null, "the declared key is back" + r.Why());
-            Assert.That(r.Key(r.Child, $"fk_extra_{r.Uid}"), Is.Not.Null,
-                "a key this product never declared is not its to drop, rebuild or not");
+            Assert.That(r.Key(r.Child, $"fk_extra_{r.Uid}"), dropRemoved ? Is.Null : Is.Not.Null,
+                dropRemoved ? "an undeclared key on a declared table is dropped" : "the table keeps keys the package does not declare");
             Assert.That(r.SetAside(r.Child), Is.EqualTo("0"));
         });
     }
@@ -343,9 +350,9 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
         lockCmd.CommandText = $"SELECT GET_LOCK(CONCAT('ss_rbfk_', LEFT(SHA2(CONCAT('{r.Db}', '.', '{r.Parent}'), 256), 32)), 5)";
         Assert.That(Convert.ToInt32(lockCmd.ExecuteScalar()), Is.EqualTo(1), "setup: the rebuild's lock is held");
         // Recorded under the lock, as a rebuild records: another worker's pass would otherwise clear it first.
-        r.Exec($@"INSERT INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ReferencedColumns, Definition, Declared)
-                  VALUES ('{r.Db}', '{r.Other}', 'fk_mid_{r.Uid}', '{r.Db}', '{r.Parent}', '`Id`',
-                          'FOREIGN KEY (`ParentId`) REFERENCES `{r.Parent}` (`Id`)', 0)");
+        r.Exec($@"INSERT INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared)
+                  VALUES ('{r.Db}', '{r.Other}', 'fk_mid_{r.Uid}', '{r.Db}', '{r.Parent}', '[""ParentId""]',
+                          '[""Id""]', 'RESTRICT', 'RESTRICT', 0)");
 
         r.Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
         Deploy(r, $$"""
@@ -367,6 +374,39 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
             Assert.That(r.SetAside(r.Other), Is.EqualTo("0"), "once it has finished, a key on its table is done with");
             Assert.That(r.Key(r.Other, $"fk_mid_{r.Uid}"), Is.Not.Null, r.Why());
         });
+    }
+
+    // A deploy reads a set-aside record and then waits for its lock; the deploy holding the lock can clear the record as a
+    // key its product removed. The waiting deploy then restored the key from its own copy and undid the removal.
+    [Test]
+    public void ARecordClearedWhileAnotherDeployWaitsForItsLock_IsNotRestoredByThatDeploy()
+    {
+        using var r = Seeded();
+        var key = $"fk_cleared_{r.Uid}";
+        var lockName = $"CONCAT('ss_rbfk_', LEFT(SHA2(CONCAT('{r.Db}', '.', '{r.Parent}'), 256), 32))";
+        r.Exec($"CREATE TABLE `{r.Other}` (`Id` INT NOT NULL PRIMARY KEY, `ParentId` INT NULL)");
+        using var holder = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        holder.Open();
+        using var holderCmd = holder.CreateCommand();
+        holderCmd.CommandText = $"USE `{r.Db}`; SELECT GET_LOCK({lockName}, 5)";
+        Assert.That(Convert.ToInt32(holderCmd.ExecuteScalar()), Is.EqualTo(1), "setup: the lock is held");
+        r.Exec($@"INSERT INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared)
+                  VALUES ('{r.Db}', '{r.Other}', '{key}', '{r.Db}', '{r.Parent}', '[""ParentId""]', '[""Id""]', 'RESTRICT', 'RESTRICT', 0)");
+        var deployId = r.Scalar("SELECT CONNECTION_ID()");
+
+        var deploy = System.Threading.Tasks.Task.Run(() => Deploy(r, $$"""
+[ { "Name": "unrel_{{r.Uid}}", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false } ] } ]
+""", productName: $"Unrelated_{r.Uid}"));
+        holderCmd.CommandText = $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.PROCESSLIST WHERE ID = {deployId} AND STATE LIKE '%User lock%'";
+        var waiting = System.Diagnostics.Stopwatch.StartNew();
+        while (Convert.ToInt64(holderCmd.ExecuteScalar()) == 0 && !deploy.IsCompleted && waiting.Elapsed < TimeSpan.FromSeconds(8))
+            System.Threading.Thread.Sleep(50);
+        Assert.That(deploy.IsCompleted, Is.False, "setup: the deploy should be waiting for the lock" + (deploy.Exception == null ? "" : ": " + deploy.Exception.GetBaseException().Message));
+        holderCmd.CommandText = $"DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE ChildTable = '{r.Other}' AND KeyName = '{key}'; SELECT RELEASE_LOCK({lockName})";
+        holderCmd.ExecuteScalar();
+
+        Assert.DoesNotThrow(() => deploy.Wait(TimeSpan.FromMinutes(2)));
+        Assert.That(r.Key(r.Other, key), Is.Null, "a record cleared while this deploy waited is not restored by it" + r.Why());
     }
 
     // A deploy that declares a key a rebuild set aside found it missing and added it in its batch; another deploy's
@@ -396,8 +436,8 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
         otherCmd.ExecuteNonQuery();
         // Recorded only now: every deploy restores every set-aside key, so a row visible before the lock let another test's
         // deploy put the key back first and left this one nothing to wait on.
-        r.Exec($@"INSERT INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ReferencedColumns, Definition, Declared)
-                  VALUES ('{r.Db}', '{r.Other}', '{key}', '{r.Db}', '{r.Parent}', '`Id`', 'FOREIGN KEY (`ParentId`) REFERENCES `{r.Parent}` (`Id`)', 1)");
+        r.Exec($@"INSERT INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared)
+                  VALUES ('{r.Db}', '{r.Other}', '{key}', '{r.Db}', '{r.Parent}', '[""ParentId""]', '[""Id""]', 'RESTRICT', 'RESTRICT', 1)");
 
         // Retried as a deploy retries it: another worker's DDL in the shared database can make its catalog read skip a
         // table (1684), which a deploy recovers from.
@@ -443,9 +483,9 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
         lockCmd.CommandText = $"SELECT GET_LOCK(CONCAT('ss_rbfk_', LEFT(SHA2(CONCAT('{r.Db}', '.', '{r.Parent}'), 256), 32)), 5)";
         Assert.That(Convert.ToInt32(lockCmd.ExecuteScalar()), Is.EqualTo(1), "setup: the rebuild's lock is held");
         // Recorded under the lock, as a rebuild records: another worker's pass would otherwise clear it first.
-        r.Exec($@"INSERT INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ReferencedColumns, Definition, Declared)
-                  VALUES ('{r.Db}', '{r.Other}', 'fk_wait_{r.Uid}', '{r.Db}', '{r.Parent}', '`Id`',
-                          'FOREIGN KEY (`ParentId`) REFERENCES `{r.Parent}` (`Id`)', 0)");
+        r.Exec($@"INSERT INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared)
+                  VALUES ('{r.Db}', '{r.Other}', 'fk_wait_{r.Uid}', '{r.Db}', '{r.Parent}', '[""ParentId""]',
+                          '[""Id""]', 'RESTRICT', 'RESTRICT', 0)");
 
         // The rebuild finishes while the deploy is under way: its key dropped, then its lock released.
         var finish = System.Threading.Tasks.Task.Run(() =>
@@ -465,6 +505,142 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
         {
             Assert.That(r.Key(r.Other, $"fk_wait_{r.Uid}"), Is.Not.Null, r.Why());
             Assert.That(r.SetAside(r.Other), Is.EqualTo("0"));
+        });
+    }
+
+    // ---- rows the deploy did not write -------------------------------------------------------------------------------
+    // The table of set-aside keys is writable by any account with data rights on the database, and the next deploy runs
+    // with the rights of whoever deploys. A row this run did not write is restored only from checked parts, and only when
+    // its table is in this database; anything else is named, left in place and not run.
+
+    private const string Unrelated = """[ { "Name": "unrel_{0}", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false } ] } ]""";
+
+    private void DeployUnrelated(Run r) => Deploy(r, Unrelated.Replace("{0}", r.Uid), productName: $"Unrelated_{r.Uid}");
+
+    private static string Lit(string value) => "'" + value.Replace("\\", "\\\\").Replace("'", "''") + "'";
+
+    private static void Plant(Run r, string childSchema, string childTable, string key, string parentSchema,
+                              string childColumns, string referencedColumns, string deleteRule, string updateRule = "RESTRICT")
+        => r.Exec("INSERT INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, "
+                  + "ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared) VALUES ("
+                  + $"{Lit(childSchema)}, {Lit(childTable)}, {Lit(key)}, {Lit(parentSchema)}, {Lit(r.Parent)}, "
+                  + $"{Lit(childColumns)}, {Lit(referencedColumns)}, {Lit(deleteRule)}, {Lit(updateRule)}, 0)");
+
+    private static string Recorded(Run r, string key) => r.Scalar($"SELECT COUNT(*) FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE KeyName = {Lit(key)}") ?? "";
+
+    // Each is what an account with data rights could write to make the next deploy run more than a foreign key: an extra
+    // clause in the action, the columns or the referenced columns, a second statement, a referenced table elsewhere.
+    [TestCase("action", "[\"ParentId\"]", "[\"Id\"]", "CASCADE, DROP COLUMN `Secret`", "is not one a foreign key can have")]
+    [TestCase("second", "[\"ParentId\"]", "[\"Id\"]", "RESTRICT; DROP TABLE {other}", "is not one a foreign key can have")]
+    [TestCase("columns", "[\"ParentId`) REFERENCES `{parent}` (`Id`), DROP COLUMN `Secret`, ADD INDEX (`ParentId\"]", "[\"Id\"]", "RESTRICT", "are not columns of")]
+    [TestCase("refcols", "[\"ParentId\"]", "[\"Id`), DROP COLUMN `Secret\"]", "RESTRICT", "referenced columns are not columns of")]
+    [TestCase("notlist", "[\"ParentId\"]", "`Id`) , DROP COLUMN `Secret`", "RESTRICT", "referenced columns are not columns of")]
+    [TestCase("parent", "[\"ParentId\"]", "[\"Id\"]", "RESTRICT", "outside this database")]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing(string shape, string childColumns, string referencedColumns,
+                                                                                    string deleteRule, string expected)
+    {
+        using var r = Seeded();
+        var key = $"fk_{shape}_{r.Uid}";
+        r.Exec($"CREATE TABLE `{r.Other}` (`Id` INT NOT NULL PRIMARY KEY, `ParentId` INT NULL, `Secret` INT NULL, KEY (`ParentId`))");
+        if (shape == "parent") r.Exec($"CREATE DATABASE `{r.OtherDb}`; CREATE TABLE `{r.OtherDb}`.`{r.Parent}` (`Id` INT NOT NULL PRIMARY KEY)");
+        Plant(r, r.Db, r.Other, key, shape == "parent" ? r.OtherDb : r.Db,
+              childColumns.Replace("{parent}", r.Parent), referencedColumns, deleteRule.Replace("{other}", r.Other));
+        r.Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+
+        DeployUnrelated(r);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '{r.Db}' AND TABLE_NAME = '{r.Other}' AND COLUMN_NAME = 'Secret'"),
+                Is.EqualTo("1"), "the planted clause ran: the column is gone" + r.Why());
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = '{r.Db}' AND CONSTRAINT_NAME = '{key}'"),
+                Is.EqualTo("0"), "a key was added from the planted row");
+            Assert.That(r.Log(), Does.Contain(key).And.Contain(expected), "the row is named, with why it is not restored");
+            Assert.That(Recorded(r, key), Is.EqualTo("1"), "the row is left for a person to review");
+        });
+    }
+
+    // On MySQL and MariaDB a key in another database can reference this one. A row naming one that this run did not set
+    // aside could add, with checks off, a CASCADE key that deletes rows in a table the writer has no rights on.
+    [Test]
+    public void ARowTheDeployDidNotWrite_ForAKeyInAnotherDatabase_IsReportedWithItsStatement_NotAdded()
+    {
+        using var r = Seeded();
+        var key = $"fk_planted_xdb_{r.Uid}";
+        r.Exec($"CREATE DATABASE `{r.OtherDb}`; CREATE TABLE `{r.OtherDb}`.`c` (`Id` INT NOT NULL PRIMARY KEY, `ParentId` INT NULL, KEY (`ParentId`))");
+        Plant(r, r.OtherDb, "c", key, r.Db, "[\"ParentId\"]", "[\"Id\"]", "CASCADE");
+        r.Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+
+        DeployUnrelated(r);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = '{r.OtherDb}' AND CONSTRAINT_NAME = '{key}'"),
+                Is.EqualTo("0"), "the key was added to a table in another database" + r.Why());
+            Assert.That(r.Log(), Does.Contain($"WARNING: Not restoring foreign key {r.OtherDb}.c.{key}").And.Contain("another database")
+                .And.Contain($"ALTER TABLE `{r.OtherDb}`.`c` ADD CONSTRAINT `{key}` FOREIGN KEY (`ParentId`) REFERENCES `{r.Db}`.`{r.Parent}` (`Id`) ON DELETE CASCADE ON UPDATE RESTRICT"));
+            Assert.That(Recorded(r, key), Is.EqualTo("1"), "the row is left for a person to review");
+        });
+    }
+
+    // A row can outlive its database. It names a table that no longer exists, so it is cleared, and it does not stop the
+    // deploy: one unreadable row failed every foreign-key pass in the database until someone deleted it.
+    [Test]
+    public void ARowForADatabaseThatIsGone_IsCleared_AndDoesNotStopTheDeploy()
+    {
+        using var r = Seeded();
+        var key = $"fk_gone_db_{r.Uid}";
+        Plant(r, r.OtherDb, "c", key, r.Db, "[\"ParentId\"]", "[\"Id\"]", "RESTRICT");
+
+        Assert.DoesNotThrow(() => DeployUnrelated(r), "a row for a database that is gone failed the deploy" + r.Why());
+
+        Assert.That(Recorded(r, key), Is.EqualTo("0"), "the row names a table that no longer exists, so it is cleared");
+    }
+
+    // A run that stopped after setting its keys aside leaves rows no later session wrote; one whose table is in this
+    // database and whose parts check out is put back by the next deploy, from another session.
+    [Test]
+    public void AKeySetAsideByARunThatStopped_IsRestoredByADeployInAnotherSession()
+    {
+        using var r = Seeded();
+        var key = $"fk_left_{r.Uid}";
+        r.Exec($@"CREATE TABLE `{r.Other}` (`Id` INT NOT NULL PRIMARY KEY, `ParentId` INT NULL,
+                    CONSTRAINT `{key}` FOREIGN KEY (`ParentId`) REFERENCES `{r.Parent}` (`Id`) ON DELETE SET NULL)");
+        using (var stopped = new Run(Platform, _connectionString, _mainDb))
+        {
+            stopped.Exec($"CALL SchemaSmith_ParseTableJson('{r.Db}', '{r.Json("VARCHAR(60)").Replace("'", "''")}')");
+            stopped.Exec($"CALL SchemaSmith_RebuildTable('{r.Db}', '{r.Parent}', 0)");
+        }
+        Assert.That(r.Key(r.Other, key), Is.Null, "setup: the run stopped with the key set aside");
+
+        DeployUnrelated(r);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key(r.Other, key), Is.EqualTo("SET NULL"), "the key is back, with its action" + r.Why());
+            Assert.That(Recorded(r, key), Is.EqualTo("0"));
+        });
+    }
+
+    // This run's own keys come back as it read them from the catalog, not as the table says by the time the pass reads it.
+    [Test]
+    public void AKeyThisRunSetAside_IsRestoredFromItsOwnCopy_WhateverItsRowSaysByThen()
+    {
+        using var r = Seeded();
+        var key = $"fk_own_{r.Uid}";
+        r.Exec($@"CREATE TABLE `{r.Other}` (`Id` INT NOT NULL PRIMARY KEY, `ParentId` INT NULL,
+                    CONSTRAINT `{key}` FOREIGN KEY (`ParentId`) REFERENCES `{r.Parent}` (`Id`) ON DELETE CASCADE)");
+        r.Exec($"CALL SchemaSmith_ParseTableJson('{r.Db}', '{r.Json("VARCHAR(60)").Replace("'", "''")}')");
+        r.Exec($"CALL SchemaSmith_RebuildTable('{r.Db}', '{r.Parent}', 0)");
+        using (var writer = new Run(Platform, _connectionString, _mainDb))
+            writer.Exec($"UPDATE SchemaSmith_RebuildSetAsideForeignKeys SET ChildColumnNames = '[\"Secret\"]' WHERE KeyName = {Lit(key)}");
+
+        TransientRetry.Run(() => r.Exec($"CALL SchemaSmith_ForeignKeyQuench('Own_{r.Uid}', '{r.Db}', 0, 0, 1)"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key(r.Other, key), Is.EqualTo("CASCADE"), "the key this run set aside is back as it was" + r.Why());
+            Assert.That(Recorded(r, key), Is.EqualTo("0"));
         });
     }
 }

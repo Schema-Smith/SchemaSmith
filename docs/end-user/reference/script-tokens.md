@@ -44,13 +44,21 @@ Tokens are replaced in every place SchemaSmith processes script content -- both 
 - `DatabaseIdentificationScript`
 - `VersionStampScript`
 
-**Table-component expression fields** (table JSON files):
+**Table-component expression fields** (table, indexed-view and materialized-view JSON files). Script tokens are substituted in these fields and no others:
 
-- `CheckExpression` on columns
-- `Default` on columns
-- `Expression` on table-level check constraints
-- `FilterExpression` on indexes (where supported)
-- `ShouldApplyExpression` on tables, columns, indexes, foreign keys, check constraints, indexed views, materialized views, data deliveries, and other supported components
+| Field | Where |
+|---|---|
+| `ShouldApplyExpression` | Every engine: the table, and every column, index, foreign key and check constraint. SQL Server: XML, spatial and JSON indexes, statistics and full-text index variants. PostgreSQL: statistics, exclude constraints and policies. An indexed or materialized view and its indexes |
+| `Default` | Every column, every engine |
+| `Expression` | Table-level check constraints, every engine |
+| `CheckExpression`, `ComputedExpression` | SQL Server columns |
+| `GenerationExpression` | PostgreSQL, MySQL and MariaDB columns |
+| `FilterExpression` | SQL Server indexes and statistics; PostgreSQL indexes, exclude constraints and materialized-view indexes |
+| `UsingExpression`, `WithCheckExpression` | PostgreSQL policies |
+
+**Not on the list.** A column's `CheckExpression` on PostgreSQL and MariaDB, the `ShouldApplyExpression` of a MySQL or MariaDB `FullTextIndexes` entry, and the `ShouldApplyExpression` of a SQL Server `EdgeConstraints` entry are not substituted: a script token written there reaches the server as literal text. A data delivery's `ShouldApplyExpression` resolves three tokens only -- see [Conditional Application](schema-packages.md#conditional-application).
+
+**Three tokens reach every field.** `{{SchemaName}}`, `{{ServerMajorVersion}}` and `{{CompatibilityLevel}}` are substituted across the whole table definition at deploy time, so they resolve in any field of a table file, the ones above included.
 
 **SQL script files** in every product and template script folder:
 
@@ -134,7 +142,7 @@ SchemaSmith adds these tokens automatically. You don't define them -- they appea
 | `{{EventSchema}}` | Full serialized JSON of every **declared** scheduled event in the current template -- the `.json` files in `Events/` (MySQL, MariaDB). Scripted `.sql` events are not in it. `[]` on a template with none, which includes every SQL Server and PostgreSQL template | Template scripts |
 | `{{DomainTypeSchema}}` | Full serialized JSON of every declared domain type -- the `.json` files in `Domain Types/` (PostgreSQL). `[]` elsewhere | Template scripts |
 | `{{EnumTypeSchema}}` | Full serialized JSON of every declared enum type -- the `.json` files in `Enum Types/` (PostgreSQL). `[]` elsewhere | Template scripts |
-| `{{SequenceSchema}}` | Full serialized JSON of every declared sequence -- the `.json` files in `Sequences/`: the PostgreSQL sequences on PostgreSQL, the MariaDB sequences on MariaDB. `[]` on SQL Server and MySQL, which load no declared sequences | Template scripts |
+| `{{SequenceSchema}}` | Full serialized JSON of every declared sequence -- the `.json` files in `Sequences/` -- in the package's own engine shape (PostgreSQL, SQL Server or MariaDB). `[]` on a template with none, which includes every MySQL template: MySQL has no sequence | Template scripts |
 | `{{TableXml}}` | XML twin of `{{TableSchema}}` — the same table model as ingest XML, for shredding with `.nodes()`/`.value()` on a below-compat-130 SQL Server where `OPENJSON` parse-errors. See [Model-payload XML twins](#model-payload-xml-twins) | Template scripts |
 | `{{IndexedViewXml}}` | XML twin of `{{IndexedViewSchema}}` | Template scripts |
 | `{{MaterializedViewXml}}` | XML twin of `{{MaterializedViewSchema}}` | Template scripts |
@@ -183,7 +191,7 @@ That expression combines metadata on the parent table with a script token each e
 
 Schema templates make the active iteration's schema name available everywhere tokens resolve — script bodies, JSON field values, table data references, and dependent token values. Without `{{SchemaName}}`, deploying a product to dozens or hundreds of tenant schemas would require either per-tenant script files or a complex external preprocessing step. With it, a single set of scripts fans out to every schema in one quench, and each iteration sees a fully-qualified, unambiguous version of every object reference it touches.
 
-`{{SchemaName}}` is a built-in token set by the engine at the start of each schema-template iteration. You don't define it in `ScriptTokens` — it appears automatically when the engine is running inside a schema template's iteration context.
+`{{SchemaName}}` is a built-in token set by the engine at the start of each schema-template iteration. You don't define it in `ScriptTokens` — it appears automatically when the engine is running inside a schema template's iteration context. A regular template has no iteration, so there `{{SchemaName}}` has no value and would reach the database as written; `--Validate` reports it (`SS-TOK-001`) unless the package declares its own `SchemaName` in `ScriptTokens`.
 
 ### Availability
 
@@ -238,6 +246,8 @@ $$;
 ```
 
 Notice that `{{SchemaName}}` qualifies the procedure itself, the insert target, and also appears as a plain string value in the `GlobalAuditLog` insert — recording which tenant's schema this event came from. `{{SchemaName}}` substitutes as text before the script executes, so it can play both roles: identifier qualifier and string literal.
+
+**Quote it where it names an object:** `[{{SchemaName}}]` on SQL Server, `"{{SchemaName}}"` on PostgreSQL, as above. The substitution is plain text, so a bare `{{SchemaName}}.customers` becomes `TenantB.customers`, which PostgreSQL folds to `tenantb` and does not find, and which SQL Server cannot parse for a tenant named with a space or a hyphen. Inside a string, leave it bare: a quote in the tenant's name is doubled where the token directly follows the string's opening quote. `--Validate` reports a bare token that names an object as `SS-TOK-005`.
 
 Cross-schema references like `[dbo].[GlobalAuditLog]` and `public.global_audit_log` are hard-coded with their literal schema prefix. Shared tables that span tenants are not in the iteration schema, so they stay fully qualified with their actual schema name.
 
@@ -296,7 +306,7 @@ Version-adaptive packages need to gate on what the target can actually do — ap
 
 These are two different questions, and confusing them is a real footgun. A modern binary can host a database left at an old compatibility level — a SQL Server 2022 server (`{{ServerMajorVersion}}` = `16`) with a database at compatibility level 100 (`{{CompatibilityLevel}}` = `100`). Compatibility-level-gated **syntax** — `STRING_SPLIT` and `OPENJSON` (compat 130), `TRY_CONVERT` and `STRING_AGG`'s optional `WITHIN GROUP (ORDER BY …)` clause (compat 110) — parse-errors on that database even though the binary is brand new. So:
 
-> **Warning:** `STRING_AGG` itself is *not* compatibility-level gated. The function requires **SQL Server 2017** (server major 14) and parses at every compatibility level down to 100 on a server that has it — so it is a `{{ServerMajorVersion}}` gate, not a `{{CompatibilityLevel}}` one. Only its optional `WITHIN GROUP (ORDER BY …)` clause carries a compatibility-level requirement (110). A compat-only gate lets `STRING_AGG` through to a SQL Server 2016 server, which reports compatibility level 130 while having no `STRING_AGG` at all — see [SchemaQuench — the encoding switch](schemaquench.md#version-adaptive-code-generation).
+> **Warning:** `STRING_AGG` itself is *not* compatibility-level gated. The function requires **SQL Server 2017** (server major 14) and parses at every compatibility level down to 100 on a server that has it — so it is a `{{ServerMajorVersion}}` gate, not a `{{CompatibilityLevel}}` one. Only its optional `WITHIN GROUP (ORDER BY …)` clause carries a compatibility-level requirement (110). A compat-only gate lets `STRING_AGG` through to a SQL Server 2016 server, which reports compatibility level 130 while having no `STRING_AGG` at all — see [SchemaQuench — the encoding switch](engine-compatibility.md#version-adaptive-code-generation).
 
 - **Syntax availability** follows the database's compatibility level → gate on `{{CompatibilityLevel}}`.
 - **Server features** (a new engine capability, a version-only DDL form) follow the binary → gate on `{{ServerMajorVersion}}`.
@@ -307,7 +317,7 @@ These are two different questions, and confusing them is a real footgun. A moder
 
 Both tokens resolve everywhere template-scoped tokens resolve — script bodies in every slot, and the `Default` / `CheckExpression` / `Expression` / `FilterExpression` / `ShouldApplyExpression` JSON fields — and they are resolved **per target database**, after SchemaSmith connects and detects the version. They are not available in product-level scripts (`Product.json` `BaselineValidationScript` / `VersionStampScript`), which run at server scope before any database is selected.
 
-A product folder's own `ShouldApplyExpression` (the `Before`/`After` entries in `Product.json`'s top-level `ScriptFolders`) is a narrower case: it runs at **product scope**, on the same open server connection but before any database is selected. `{{ServerMajorVersion}}` resolves there — the server connection already exists — but `{{CompatibilityLevel}}` (a property of a database) and `{{SchemaName}}` (a template-iteration concept) do not exist yet at that scope, so they are left unresolved. Referencing either in a product-folder gate reaches the target as literal, unresolved text and fails there, the same way any genuinely unresolvable token does — it does not silently evaluate to a wrong-but-plausible comparison.
+A product folder (the `Before`/`After` entries in `Product.json`'s top-level `ScriptFolders`) is a narrower case: its `ShouldApplyExpression` and the bodies of its scripts run at **product scope**, on each server's connection but before any database is selected. `{{ServerMajorVersion}}` resolves there, to that server's version — the server connection already exists — but `{{CompatibilityLevel}}` (a property of a database) and `{{SchemaName}}` (a template-iteration concept) do not exist yet at that scope, so they are left unresolved. Referencing either in a product-folder gate reaches the target as literal, unresolved text and fails there, the same way any genuinely unresolvable token does — it does not silently evaluate to a wrong-but-plausible comparison.
 
 > **SQL Server:** `CompatibilityLevel` is a SQL Server concept. On PostgreSQL, MySQL, and MariaDB there is no separate compatibility level, so `{{CompatibilityLevel}}` resolves to the same value as `{{ServerMajorVersion}}` — one portable expression shape works across the per-platform packages, and the syntax-vs-feature distinction above only bites on SQL Server.
 
@@ -566,6 +576,8 @@ Add a `ScriptTokens` section to your tool's settings file (e.g., `SchemaQuench.s
 ```
 
 Config overrides only apply to tokens that **already exist** in `Product.json`. You can't introduce new tokens via configuration alone -- the package declares the contract, the environment fills in the values.
+
+An empty override is ignored and the package's value stands, so a token cannot be blanked for one environment. That is deliberate: a pipeline that fills an override from a secret or variable that is missing passes an empty string, and blanking the token then would deploy with it empty. To vary a token down to nothing, give the package an empty default and set the value where it is wanted.
 
 ---
 

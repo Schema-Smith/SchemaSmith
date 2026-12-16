@@ -31,6 +31,93 @@ namespace SchemaQuench.IntegrationTests.Shared;
 [Category("Integration")]
 public abstract class EventQuench_DropByAbsenceSharedTests : BaseTableQuenchTests
 {
+    // Names are data in the statements the procedure generates: an apostrophe in an event's name, or in a
+    // name recorded in the ownership table, is a character of that name and never ends the literal it sits in.
+    [Test]
+    public void EventQuench_AnEventWhoseNameHasAnApostrophe_IsCreatedAndDroppedByAbsence()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var product = $"EvtQuoteProduct_{uid}";
+        var evt = $"evt_o'q_{uid}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+
+        try
+        {
+            RunEventQuench(cmd, OneEvent(evt), product, dropRemoved: true);
+            Assert.That(LiveEventExists(cmd, evt.Replace("'", "''")), Is.True, "Setup: the declared event must deploy.");
+
+            RunEventQuench(cmd, "[]", product, dropRemoved: true);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(LiveEventExists(cmd, evt.Replace("'", "''")), Is.False, "the event whose name holds an apostrophe was not dropped");
+                Assert.That(OwnershipRows(cmd, product), Is.Zero, "its ownership row was not removed");
+            });
+        }
+        finally
+        {
+            DropEvent(cmd, evt);
+            DeleteOwnership(cmd, product);
+        }
+        conn.Close();
+    }
+
+    // The recorded name goes into the statements the drop runs (DROP EVENT, the ownership DELETE, the audit INSERT). A name
+    // that closes its quote works inside that one statement: pasted into the DELETE as text, it would widen it to another
+    // product's rows. That product's row survives only while the name is passed as a value.
+    [Test]
+    public void EventQuench_ANameRecordedInTheOwnershipTable_NeverRunsAsAStatement()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var product = $"EvtPlantProduct_{uid}";
+        var victim = $"EvtVictim_{uid}";
+        var planted = $"x' OR ProductName = '{victim}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+
+        try
+        {
+            cmd.CommandText = "INSERT INTO SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectType, ObjectSchema, ObjectName) "
+                              + $"VALUES ('{product}', 'Main', 'EVENT', '{_mainDb}', '{planted.Replace("'", "''")}'), "
+                              + $"('{victim}', 'Main', 'EVENT', '{_mainDb}', 'kept_{uid}')";
+            var planted2 = cmd.ExecuteNonQuery();
+
+            Assert.DoesNotThrow(() => RunEventQuench(cmd, "[]", product, dropRemoved: true), "the drop over the planted name");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(planted2, Is.EqualTo(2), "both rows were planted");
+                Assert.That(OwnershipRows(cmd, victim), Is.EqualTo(1), "a name recorded in the ownership table widened the statement it went into");
+                Assert.That(OwnershipRows(cmd, product), Is.Zero, "the row for the absent name was not removed");
+            });
+        }
+        finally
+        {
+            DeleteOwnership(cmd, product);
+            DeleteOwnership(cmd, victim);
+        }
+        conn.Close();
+    }
+
+    private static int OwnershipRows(IDbCommand cmd, string product)
+    {
+        cmd.CommandText = $"SELECT COUNT(*) FROM SchemaSmith_ProductOwnership WHERE ProductName = '{product}'";
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    private static void DeleteOwnership(IDbCommand cmd, string product)
+    {
+        cmd.CommandText = $"DELETE FROM SchemaSmith_ProductOwnership WHERE ProductName = '{product}'";
+        cmd.ExecuteNonQuery();
+    }
+
     [Test]
     public void EventQuench_RemovingTheLastDeclaredEvent_StillDropsIt()
     {

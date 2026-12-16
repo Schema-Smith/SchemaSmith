@@ -20,8 +20,9 @@ DROP PROCEDURE IF EXISTS SchemaSmith_ExpressionMapAdopt//
 -- written DDL: a preview reports such an object as it always has, as one it would apply.
 CREATE PROCEDURE SchemaSmith_ExpressionMapAdopt(
     IN p_DatabaseName VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
-    IN p_WhatIf TINYINT(1)
+    IN p_WhatIf TINYINT
 )
+SQL SECURITY INVOKER
 proc: BEGIN
     DECLARE v_WorkingSetMissing TINYINT DEFAULT 0;
     DECLARE v_Probe INT;
@@ -128,7 +129,7 @@ proc: BEGIN
                CONCAT(''ALTER TABLE {probe} ADD CONSTRAINT {check} CHECK ('', c.Expression, '')''), ''check''
           FROM _SchemaSmith_CheckConstraints c
           JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-            ON tc.TABLE_SCHEMA = @v_eaDbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = @v_eaDbKey
+            ON tc.TABLE_SCHEMA = @v_eaDbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = @v_eaDbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(@v_eaDbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = c.TableKey
            AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = c.ConstraintKey
            AND tc.CONSTRAINT_TYPE = ''CHECK''
@@ -148,10 +149,20 @@ proc: BEGIN
     SET v_ProbeTable = CONCAT('_schemasmith_probe_', CONNECTION_ID());
     SET @v_eaProbeCi = CONVERT(v_ProbeTable USING utf8mb4) COLLATE utf8mb4_general_ci;
     SET v_Qualified = CONCAT('`', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', SchemaSmith_EscapeBackticks(v_ProbeTable), '`');
-    SET @v_eaSql = CONCAT('DROP TABLE IF EXISTS ', v_Qualified);
-    PREPARE stmt FROM @v_eaSql;
-    EXECUTE stmt;
-    DEALLOCATE PREPARE stmt;
+    -- The probe needs CREATE and DROP on the database. An account without them adopts nothing and the deploy applies those
+    -- objects, as it always has: adopting is an optimisation, never a reason to stop.
+    SET @v_eaProbeAllowed = 1;
+    BEGIN
+        -- Only the missing right: a lock wait or deadlock goes to the caller, which retries it.
+        DECLARE CONTINUE HANDLER FOR 1044, 1142 SET @v_eaProbeAllowed = 0;
+        SET @v_eaSql = CONCAT('DROP TABLE IF EXISTS ', v_Qualified);
+        PREPARE stmt FROM @v_eaSql;
+        EXECUTE stmt;
+        DEALLOCATE PREPARE stmt;
+    END;
+    IF @v_eaProbeAllowed = 0 THEN
+        LEAVE proc;
+    END IF;
 
     OPEN cur;
     probe_loop: LOOP
@@ -175,7 +186,7 @@ proc: BEGIN
             IF v_ReadKind = 'generated' OR v_ReadKind = 'default' THEN
                 SELECT IF(v_ReadKind = 'generated', GENERATION_EXPRESSION, COLUMN_DEFAULT) INTO @v_eaRendered
                   FROM INFORMATION_SCHEMA.COLUMNS
-                 WHERE TABLE_SCHEMA = @v_eaDbCi AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = @v_eaDbKey
+                 WHERE TABLE_SCHEMA = @v_eaDbCi AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = @v_eaDbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(@v_eaDbKey USING utf8mb3)) */
                    AND TABLE_NAME = @v_eaProbeCi
                    AND SchemaSmith_NameKeyCI(COLUMN_NAME) = SchemaSmith_NameKeyCI(v_Name);
             ELSEIF v_ReadKind = 'colcheck' THEN
@@ -203,15 +214,24 @@ proc: BEGIN
 
         -- Byte for byte.
         IF @v_eaRendered IS NOT NULL AND CAST(@v_eaRendered AS BINARY) = CAST(v_Live AS BINARY) THEN
-            INSERT INTO SchemaSmith_ExpressionMap
-                (ObjectSchema, ObjectTable, ObjectKind, ObjectName, Slot, AuthoredText, CanonicalText,
-                 PlatformName, EngineVersion, CompatLevel, UpdatedUtc)
-            VALUES (p_DatabaseName, v_Table, v_Kind, v_Name, v_Slot, v_Authored, v_Live, 'MySQL', VERSION(), NULL, UTC_TIMESTAMP(3))
-                ON DUPLICATE KEY UPDATE
-                   AuthoredText = VALUES(AuthoredText),
-                   CanonicalText = VALUES(CanonicalText),
-                   EngineVersion = VALUES(EngineVersion),
-                   UpdatedUtc = VALUES(UpdatedUtc);
+            -- The map is not among the rights a deploy account must hold, and these routines write it with the caller's:
+            -- an account that may not write it adopts nothing, and the deploy applies those objects, as for the probe above.
+            SET @v_eaMapAllowed = 1;
+            BEGIN
+                DECLARE CONTINUE HANDLER FOR 1142, 1143 SET @v_eaMapAllowed = 0;
+                INSERT INTO SchemaSmith_ExpressionMap
+                    (ObjectSchema, ObjectTable, ObjectKind, ObjectName, Slot, AuthoredText, CanonicalText,
+                     PlatformName, EngineVersion, CompatLevel, UpdatedUtc)
+                VALUES (p_DatabaseName, v_Table, v_Kind, v_Name, v_Slot, v_Authored, v_Live, 'MySQL', VERSION(), NULL, UTC_TIMESTAMP(3))
+                    ON DUPLICATE KEY UPDATE
+                       AuthoredText = VALUES(AuthoredText),
+                       CanonicalText = VALUES(CanonicalText),
+                       EngineVersion = VALUES(EngineVersion),
+                       UpdatedUtc = VALUES(UpdatedUtc);
+            END;
+            IF @v_eaMapAllowed = 0 THEN
+                LEAVE probe_loop;
+            END IF;
             SET v_Adopted = v_Adopted + 1;
         END IF;
     END LOOP;

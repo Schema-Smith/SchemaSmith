@@ -13,6 +13,7 @@ CREATE PROCEDURE `SchemaSmith_GenerateTableJSON`(
     IN p_Schema VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_Table VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 )
+SQL SECURITY DEFINER
 BEGIN
     DECLARE v_json LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_columns LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -22,6 +23,13 @@ BEGIN
     DECLARE v_fulltext_indexes LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_tablespace VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_datadirectory VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_held INT DEFAULT 0;
+    -- A table another session's DDL holds past the lock wait reads short on MySQL 5.7 and MariaDB, with only a warning
+    -- (5.7 leaves none for the caller to see), so the read is refused below rather than returned as the whole table.
+    -- The handler has its own block so that the refusal, raised outside it, is not caught by it.
+    reading: BEGIN
+    DECLARE EXIT HANDLER FOR 1205, 1684 SET v_held = 1;
+    CALL SchemaSmith_RequireOwnDatabase(p_Schema);
 
     -- Set session variables for proper GROUP_CONCAT handling
     SET SESSION group_concat_max_len = 1000000;
@@ -108,8 +116,8 @@ BEGIN
                             THEN TRUE ELSE NULL END
     ) INTO v_json
     FROM INFORMATION_SCHEMA.TABLES t
-    WHERE t.TABLE_SCHEMA = p_Schema
-      AND t.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+    WHERE t.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR t.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(t.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
+      AND t.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR t.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
       -- MariaDB reports a system-versioned table as 'SYSTEM VERSIONED', not 'BASE TABLE'. Filtering on
       -- BASE TABLE alone silently omitted such a table from the extracted package -- no error, no warning,
       -- and the deploy-side twin of this filter was fixed separately. MySQL never reports this type.
@@ -208,13 +216,14 @@ BEGIN
                 WHEN c.EXTRA LIKE '%STORED GENERATED%' THEN 'STORED'
                 ELSE NULL
             END,
-            'GenerationExpression', CASE WHEN c.GENERATION_EXPRESSION = '' OR c.GENERATION_EXPRESSION IN ('ROW START', 'ROW END') THEN NULL ELSE c.GENERATION_EXPRESSION END,
+            -- As SQL: MySQL's catalog text has every quote escaped and each literal's introducer, as a default's has.
+            'GenerationExpression', CASE WHEN c.GENERATION_EXPRESSION = '' OR c.GENERATION_EXPRESSION IN ('ROW START', 'ROW END') THEN NULL ELSE SchemaSmith_ExpressionDefaultText(c.GENERATION_EXPRESSION) END,
             'CharacterSet', CASE WHEN SchemaSmith_IsJsonAliasColumn(p_Schema, p_Table, c.COLUMN_NAME) = 1 THEN NULL
                                  ELSE c.CHARACTER_SET_NAME END,
             'Collation', CASE
                 WHEN SchemaSmith_IsJsonAliasColumn(p_Schema, p_Table, c.COLUMN_NAME) = 1 THEN NULL
                 WHEN c.COLLATION_NAME = (SELECT TABLE_COLLATION FROM INFORMATION_SCHEMA.TABLES
-                                         WHERE TABLE_SCHEMA = p_Schema AND TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table))
+                                         WHERE TABLE_SCHEMA = p_Schema AND TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */)
                 THEN NULL  -- Don't include if same as table default
                 ELSE c.COLLATION_NAME
             END,
@@ -245,8 +254,8 @@ BEGIN
         SEPARATOR ','
     ), ']') INTO v_columns
     FROM INFORMATION_SCHEMA.COLUMNS c
-    WHERE c.TABLE_SCHEMA = p_Schema
-      AND c.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+    WHERE c.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR c.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(c.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
+      AND c.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
       -- The key the server generated for a table created without one is the server's, not the package's.
       AND SchemaSmith_IsGeneratedInvisiblePrimaryKey(p_Schema, p_Table, c.COLUMN_NAME) = 0;
       -- A system-versioned table's explicit ROW START / ROW END columns are written with their role (GeneratedAlways);
@@ -335,10 +344,10 @@ BEGIN
             -- below, where the key reads back as a plain unique key over the period's columns).
             LEFT JOIN (SELECT DISTINCT s2.INDEX_NAME, SchemaSmith_IndexPeriodJson(p_Schema, p_Table, s2.INDEX_NAME) AS PeriodJson
                          FROM INFORMATION_SCHEMA.STATISTICS s2
-                        WHERE s2.TABLE_SCHEMA = p_Schema AND s2.TABLE_NAME = p_Table AND s2.NON_UNIQUE = 0) pj
+                        WHERE s2.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR s2.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s2.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND s2.TABLE_NAME = p_Table AND s2.NON_UNIQUE = 0) pj
                    ON pj.INDEX_NAME = s.INDEX_NAME
-            WHERE s.TABLE_SCHEMA = p_Schema
-              AND s.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+            WHERE s.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
+              AND s.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
               AND s.INDEX_TYPE != 'FULLTEXT'
               -- MariaDB adds a versioned table's ROW END column to its unique keys itself, so a unique key is written
               -- without it; the deploy compares the two as one. Any other index naming a period column keeps it.
@@ -376,10 +385,10 @@ BEGIN
             -- below, where the key reads back as a plain unique key over the period's columns).
             LEFT JOIN (SELECT DISTINCT s2.INDEX_NAME, SchemaSmith_IndexPeriodJson(p_Schema, p_Table, s2.INDEX_NAME) AS PeriodJson
                          FROM INFORMATION_SCHEMA.STATISTICS s2
-                        WHERE s2.TABLE_SCHEMA = p_Schema AND s2.TABLE_NAME = p_Table AND s2.NON_UNIQUE = 0) pj
+                        WHERE s2.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR s2.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s2.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND s2.TABLE_NAME = p_Table AND s2.NON_UNIQUE = 0) pj
                    ON pj.INDEX_NAME = s.INDEX_NAME
-            WHERE s.TABLE_SCHEMA = p_Schema
-              AND s.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+            WHERE s.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
+              AND s.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
               AND s.INDEX_TYPE != 'FULLTEXT'
               -- MariaDB adds a versioned table's ROW END column to its unique keys itself, so a unique key is written
               -- without it; the deploy compares the two as one. Any other index naming a period column keeps it.
@@ -397,9 +406,9 @@ BEGIN
             'Columns', (
                 SELECT GROUP_CONCAT(SchemaSmith_QuoteIdentifier(kcu2.COLUMN_NAME) ORDER BY kcu2.ORDINAL_POSITION SEPARATOR ',')
                 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu2
-                WHERE kcu2.CONSTRAINT_SCHEMA = p_Schema
+                WHERE kcu2.CONSTRAINT_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR kcu2.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu2.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
                   AND kcu2.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
-                  AND kcu2.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(kcu2.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+                  AND kcu2.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(kcu2.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR kcu2.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
             ),
             'RelatedTableSchema', CASE
                 WHEN rc.UNIQUE_CONSTRAINT_SCHEMA = p_Schema THEN ''
@@ -410,9 +419,9 @@ BEGIN
             'RelatedColumns', (
                 SELECT GROUP_CONCAT(SchemaSmith_QuoteIdentifier(COALESCE(CASE WHEN SchemaSmith_ServerVersionPatchNum() BETWEEN 80000 AND 80013 THEN (SELECT c.COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = kcu3.REFERENCED_TABLE_SCHEMA AND c.TABLE_NAME = kcu3.REFERENCED_TABLE_NAME AND c.COLUMN_NAME = kcu3.REFERENCED_COLUMN_NAME LIMIT 1) END, kcu3.REFERENCED_COLUMN_NAME)) ORDER BY kcu3.ORDINAL_POSITION SEPARATOR ',')
                 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu3
-                WHERE kcu3.CONSTRAINT_SCHEMA = p_Schema
+                WHERE kcu3.CONSTRAINT_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR kcu3.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu3.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
                   AND kcu3.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
-                  AND kcu3.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(kcu3.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+                  AND kcu3.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(kcu3.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR kcu3.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
             ),
             'DeleteAction', rc.DELETE_RULE,
             'UpdateAction', rc.UPDATE_RULE
@@ -424,8 +433,8 @@ BEGIN
           AND tc.CONSTRAINT_NAME = rc.CONSTRAINT_NAME
           -- Foreign-key names are unique per table from MariaDB 12.1, so the name alone matches other tables' keys.
           AND tc.TABLE_NAME = rc.TABLE_NAME
-        WHERE tc.TABLE_SCHEMA = p_Schema
-          AND tc.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+        WHERE tc.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
+          AND tc.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
           AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY'
     ) fk_subquery;
 
@@ -447,7 +456,7 @@ JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
   AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME', SchemaSmith_CheckTableJoin(), '
 WHERE tc.TABLE_SCHEMA = @v_ccSchema
-  AND tc.TABLE_NAME = @v_ccTable AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(@v_ccTable)
+  AND tc.TABLE_NAME = @v_ccTable AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(@v_ccTable) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, @v_ccTable, LOWER(@v_ccTable)) USING utf8mb3)) */
   AND tc.CONSTRAINT_TYPE = ''CHECK''',
   -- A MariaDB check named after a column of the table is that column's own (column-level) check, written on the column above.
   IF(VERSION() LIKE '%MariaDB%', '
@@ -475,8 +484,8 @@ WHERE tc.TABLE_SCHEMA = @v_ccSchema
         ) AS ft_json,
                s.INDEX_NAME AS ft_name
         FROM INFORMATION_SCHEMA.STATISTICS s
-        WHERE s.TABLE_SCHEMA = p_Schema
-          AND s.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table)
+        WHERE s.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
+          AND s.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
           AND s.INDEX_TYPE = 'FULLTEXT'
         GROUP BY CAST(s.INDEX_NAME AS BINARY), s.INDEX_NAME
     ) ft_subquery;
@@ -532,7 +541,11 @@ WHERE tc.TABLE_SCHEMA = @v_ccSchema
         -- JSON_EXTRACT yields as a JSON null value -- so JSON_TYPE, not IS NULL, is what detects it.
         CASE WHEN COALESCE(JSON_TYPE(JSON_EXTRACT(v_json, '$.Partitioning')), 'NULL') = 'NULL' THEN '$.Partitioning' ELSE '$.___dummy___' END
     );
+    END reading;
 
+    IF v_held = 1 THEN
+        SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = 1205, MESSAGE_TEXT = 'Lock wait timeout exceeded: the table is held by another session''s DDL and could not be read in full';
+    END IF;
     SELECT v_json AS TableJson;
 END //
 

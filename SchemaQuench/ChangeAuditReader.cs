@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -18,12 +19,68 @@ namespace SchemaQuench;
 /// </summary>
 public static class ChangeAuditReader
 {
-    public static IReadOnlyList<ChangeAuditRow> ReadAndDrain(Platform platform, IDbCommand command) =>
-        SessionSql(platform) is { } sql ? ReadRows(command, sql.Select, sql.Delete) : null;
+    // The rows were read: an account without DELETE on the audit table leaves them for the next run's watermark to pass
+    // over, rather than losing the ones this run wrote.
+    private static void TryDelete(IDbCommand command, string deleteSql)
+    {
+        try
+        {
+            command.CommandText = deleteSql;
+            command.ExecuteNonQuery();
+        }
+        catch (DbException)
+        {
+            // Not this run's rows to keep: the next run reads above its own watermark.
+        }
+    }
+
+    /// <param name="afterId">Only rows above this Id: the table's highest Id when the work unit started (see
+    /// <see cref="Watermark"/>), so rows an earlier session left under a recycled session id are not read as this run's.</param>
+    /// <param name="drain">False for a drift check: its transaction is rolled back, which removes the rows, and an account
+    /// that may only preview needs no DELETE right.</param>
+    public static IReadOnlyList<ChangeAuditRow> ReadAndDrain(Platform platform, IDbCommand command, long? afterId = null, bool drain = true) =>
+        SessionSql(platform, afterId) is { } sql ? ReadRows(command, sql.Select, drain ? sql.Delete : null) : null;
 
     /// <summary>This session's rows so far, left in place for the drain at the end of the work unit.</summary>
-    public static IReadOnlyList<ChangeAuditRow> Peek(Platform platform, IDbCommand command) =>
-        SessionSql(platform) is { } sql ? ReadRows(command, sql.Select, null) : null;
+    public static IReadOnlyList<ChangeAuditRow> Peek(Platform platform, IDbCommand command, long? afterId = null) =>
+        SessionSql(platform, afterId) is { } sql ? ReadRows(command, sql.Select, null) : null;
+
+    /// <summary>The audit table's highest Id now, or null when it cannot be read (absent before kindling: then nothing in it
+    /// is stale). Every row this session writes afterwards has a higher Id.</summary>
+    public static long? Watermark(Platform platform, IDbCommand command)
+    {
+        var table = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => "SchemaSmith.ChangeAudit",
+            Platform.PostgreSQL => "\"SchemaSmith\".\"ChangeAudit\"",
+            Platform.MySQL => "SchemaSmith_ChangeAudit",
+            _ => null
+        };
+        if (table == null) return null;
+        try
+        {
+            command.Parameters.Clear();
+            // Whether the table is there is asked first, in a statement of its own: before the first kindle it is not, and a
+            // read of it is an error SQL Server reports as a message on the connection, which the run logs although nothing failed.
+            command.CommandText = platform.GetBasePlatform() switch
+            {
+                Platform.SqlServer => $"SELECT CASE WHEN OBJECT_ID(N'{table}', N'U') IS NULL THEN 0 ELSE 1 END",
+                Platform.PostgreSQL => $"SELECT CASE WHEN to_regclass('{table}') IS NULL THEN 0 ELSE 1 END",
+                // lower_case_table_names stores the name in lower case.
+                _ => $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = LOWER('{table}')",
+            };
+            if (Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 0) return 0;
+            command.CommandText = platform.GetBasePlatform() == Platform.PostgreSQL
+                ? $"SELECT COALESCE(MAX(\"Id\"), 0) FROM {table}"
+                : $"SELECT COALESCE(MAX(Id), 0) FROM {table}";
+            var value = command.ExecuteScalar();
+            return value == null || value == DBNull.Value ? 0 : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+        }
+        catch (DbException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Discards rows already carrying this connection's session id before the work unit writes any. They belong to an
@@ -31,32 +88,22 @@ public static class ChangeAuditReader
     /// id to this one; read at the end, they would be reported as this deploy's changes. Best-effort, like the drain:
     /// before kindling the table does not exist yet, and then there is nothing stale to discard.
     /// </summary>
-    public static void DiscardStale(Platform platform, IDbCommand command)
-    {
-        if (SessionSql(platform) is not { } sql) return;
-        try
-        {
-            command.Parameters.Clear();
-            // SQL Server's table connection reports user errors as info messages, which the run logs as errors, instead
-            // of throwing -- so the missing table is checked for rather than caught.
-            command.CommandText = platform.GetBasePlatform() == Platform.SqlServer
-                ? $"IF OBJECT_ID(N'SchemaSmith.ChangeAudit', N'U') IS NOT NULL {sql.Delete}"
-                : sql.Delete;
-            command.ExecuteNonQuery();
-        }
-        catch (DbException)
-        {
-            // Audit table absent (kindling not yet run, or suppressed): nothing to discard.
-        }
-    }
+    public static void DiscardStale(Platform platform, IDbCommand command) => Schema.DataAccess.ChangeAuditSession.DiscardStale(platform, command);
 
-    // Detail and EstimatedRows arrived with 2.9; an audit table kindled before them is read without them (see ReadRows).
+    // Detail and EstimatedRows arrived with 2026.12.0; an audit table kindled before them is read without them (see ReadRows).
+    private static (string Select, string Delete)? SessionSql(Platform platform, long? afterId) =>
+        SessionSql(platform) is { } sql && afterId is { } id
+            ? (sql.Select.Replace(" ORDER BY", platform.GetBasePlatform() == Platform.PostgreSQL
+                ? $" AND \"Id\" > {id.ToString(CultureInfo.InvariantCulture)} ORDER BY"
+                : $" AND Id > {id.ToString(CultureInfo.InvariantCulture)} ORDER BY", StringComparison.Ordinal), sql.Delete)
+            : SessionSql(platform);
+
     private static (string Select, string Delete)? SessionSql(Platform platform) =>
         platform.GetBasePlatform() switch
         {
             Platform.SqlServer => (
                 "SELECT ObjectType, ObjectName, ActionType, Mode, Detail, EstimatedRows FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID ORDER BY Id",
-                "DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID"),
+                "IF HAS_PERMS_BY_NAME(N'SchemaSmith.ChangeAudit', N'OBJECT', N'DELETE') = 1 DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID"),
             Platform.PostgreSQL => (
                 "SELECT \"ObjectType\", \"ObjectName\", \"ActionType\", \"Mode\", \"Detail\", \"EstimatedRows\" FROM \"SchemaSmith\".\"ChangeAudit\" WHERE \"SessionId\" = pg_backend_pid() ORDER BY \"Id\"",
                 "DELETE FROM \"SchemaSmith\".\"ChangeAudit\" WHERE \"SessionId\" = pg_backend_pid()"),
@@ -72,6 +119,15 @@ public static class ChangeAuditReader
         // version): the four columns it has.
         ?? TryReadRows(command, selectSql.Replace(", Detail, EstimatedRows", "").Replace(", \"Detail\", \"EstimatedRows\"", ""), deleteSql);
 
+    // The procedures record why only where the action alone does not say it: a foreign key left to the deploy that set it aside.
+    // The foreign-key pass writes the reason code itself in Detail for a key it put back stronger than a stopped run recorded it.
+    internal static string ReasonFor(string action, string detail = null) => action switch
+    {
+        "waiting" => ModuleRunReason.SetAsideByARunningDeploy,
+        "created" or "wouldCreate" when detail == ModuleRunReason.RestoredStrongerThanRecorded => ModuleRunReason.RestoredStrongerThanRecorded,
+        _ => null,
+    };
+
     private static IReadOnlyList<ChangeAuditRow> TryReadRows(IDbCommand command, string selectSql, string deleteSql)
     {
         try
@@ -85,14 +141,11 @@ public static class ChangeAuditReader
                     rows.Add(new ChangeAuditRow(reader.GetString(0), reader.GetString(1), reader.GetString(2),
                         reader.IsDBNull(3) ? null : reader.GetString(3),
                         Detail: reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : null,
-                        EstimatedRows: reader.FieldCount > 5 && !reader.IsDBNull(5) ? System.Convert.ToInt64(reader.GetValue(5)) : null));
+                        EstimatedRows: reader.FieldCount > 5 && !reader.IsDBNull(5) ? System.Convert.ToInt64(reader.GetValue(5), CultureInfo.InvariantCulture) : null,
+                        Reason: ReasonFor(reader.GetString(2), reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : null)));
             }
 
-            if (deleteSql != null)
-            {
-                command.CommandText = deleteSql;
-                command.ExecuteNonQuery();
-            }
+            if (deleteSql != null) TryDelete(command, deleteSql);
             return rows;
         }
         catch (DbException)

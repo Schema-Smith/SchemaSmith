@@ -26,6 +26,13 @@ namespace Schema.Domain.MySQL
             {
                 var scriptTokens = tableTokens.Concat(GetCustomTokens(column.Extensions)).ToList();
                 column.GenerationExpression = TableTokenReplace(column.GenerationExpression, scriptTokens);
+                if (column is Schema.Domain.MariaDb.MariaDbColumn mariaDbColumn)
+                    mariaDbColumn.CheckExpression = TableTokenReplace(mariaDbColumn.CheckExpression, scriptTokens);
+            }
+            foreach (var fullTextIndex in FullTextIndexes)
+            {
+                var scriptTokens = tableTokens.Concat(GetCustomTokens(fullTextIndex.Extensions)).ToList();
+                fullTextIndex.ShouldApplyExpression = TableTokenReplace(fullTextIndex.ShouldApplyExpression, scriptTokens);
             }
         }
 
@@ -61,7 +68,7 @@ namespace Schema.Domain.MySQL
         // InnoDB transparent page compression. MariaDB has no COMPRESSION table option at all -- it spells
         // the same idea PAGE_COMPRESSED, on MariaDbTable -- so this is scoped to MySQL rather than left to
         // advertise a setting MariaDB would reject.
-        [SchemaProperty(Pattern = "zlib|lz4|none", Platforms = [Platform.MySQL],
+        [SchemaProperty(Pattern = "zlib|lz4|none", PatternIgnoreCase = true, Platforms = [Platform.MySQL],
             Description = "MySQL only. InnoDB transparent page compression for the table's tablespace file. MariaDB spells this PAGE_COMPRESSED instead.")]
         [JsonProperty(Order = 107, NullValueHandling = NullValueHandling.Ignore)]
         public string Compression { get; set; }
@@ -85,7 +92,7 @@ namespace Schema.Domain.MySQL
         // ENCRYPTION='Y'/'N' string, so this stays scoped to MySQL rather than offer MariaDB a setting its
         // grammar rejects. Order starts at 115, not 110: MariaDbTable (a subclass of this type) already
         // occupies 110-114, so anything added here must clear that range or collide (SharedTypeSerializationOrderTests).
-        [SchemaProperty(Pattern = "Y|N", Platforms = [Platform.MySQL],
+        [SchemaProperty(Pattern = "Y|N", PatternIgnoreCase = true, Platforms = [Platform.MySQL],
             Description = "MySQL only. InnoDB at-rest tablespace encryption ('Y' or 'N'). MariaDB spells this ENCRYPTED=YES/NO instead.")]
         [JsonProperty(Order = 115, NullValueHandling = NullValueHandling.Ignore)]
         public string Encryption { get; set; }

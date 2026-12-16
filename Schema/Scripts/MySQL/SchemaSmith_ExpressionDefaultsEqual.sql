@@ -10,6 +10,7 @@ CREATE FUNCTION SchemaSmith_ExpressionDefaultsEqual(
 ) RETURNS TINYINT
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     -- Does a declared expression default equal the live one, by the one fold the renderings justify (#520)? The
     -- engine keeps a single outer pair of parentheses on an operator expression and none on a function call, while a

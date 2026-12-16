@@ -189,22 +189,22 @@ internal class ScriptValidator
         {
             Platform.SqlServer => new Regex(
                 @"(?:CREATE\s+(OR\s+ALTER\s+)?|(?<alter>ALTER\s+))(?<kind>FUNCTION|VIEW|PROCEDURE|PROC)\b\s+((\[(?:[^\]]|\]\])+\]|\w+)\s*\.\s*)?(?<name>\[(?:[^\]]|\]\])+\]|\w+)",
-                RegexOptions.IgnoreCase | RegexOptions.Singleline),
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline),
             Platform.PostgreSQL => new Regex(
                 @"CREATE\s+(OR\s+REPLACE\s+)?(?<kind>FUNCTION|VIEW|PROCEDURE|AGGREGATE)\s+((""(?:[^""]|"""")+""|\w+)\s*\.\s*)?(?<name>""(?:[^""]|"""")+""|\w+)",
-                RegexOptions.IgnoreCase | RegexOptions.Singleline),
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline),
             // The engine's own text: OR REPLACE, ALGORITHM=, SQL SECURITY, AGGREGATE, JSON [RELATIONAL] DUALITY, and
             // identifiers rendered with double quotes when the routine was created under ANSI_QUOTES.
             Platform.MySQL => new Regex(
                 @"CREATE\s+(OR\s+REPLACE\s+)?(ALGORITHM\s*=\s*\w+\s+)?(DEFINER\s*=\s*\S+\s+)?(SQL\s+SECURITY\s+\w+\s+)?(AGGREGATE\s+)?(JSON\s+(RELATIONAL\s+)?DUALITY\s+)?(?<kind>FUNCTION|VIEW|PROCEDURE)\s+(?<name>`[^`]+`|""[^""]+""|[\w]+)",
-                RegexOptions.IgnoreCase | RegexOptions.Singleline),
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline),
             _ => throw new ArgumentException($"Unsupported platform: {platform}")
         };
     }
 
     private static readonly Regex MySqlDropPattern = new(
         @"DROP\s+(?<kind>FUNCTION|VIEW|PROCEDURE)\s+(IF\s+EXISTS\s+)?(?<name>`[^`]+`|""[^""]+""|[\w]+)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static string QuoteTempName(string tempName, Platform platform)
     {

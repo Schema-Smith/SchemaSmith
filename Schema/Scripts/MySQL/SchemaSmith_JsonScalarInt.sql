@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_JsonScalarInt`(p_val JSON)
 RETURNS BIGINT
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- Convert a JSON scalar (as returned by JSON_EXTRACT) into a clean SQL integer for a numeric/boolean
   -- column: JSON boolean -> 1/0, JSON number or quoted number -> its value, JSON null / SQL NULL -> NULL.

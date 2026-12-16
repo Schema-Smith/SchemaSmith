@@ -14,6 +14,10 @@
                ([CompilerGenerated]: async state machines, lambdas) and explicit opt-outs are
                excluded. Do NOT add GeneratedCodeAttribute here. -->
           <ExcludeByAttribute>CompilerGeneratedAttribute,ExcludeFromCodeCoverage</ExcludeByAttribute>
+          <!-- The regex source generator ([GeneratedRegex]) emits the .NET regex engine itself as source, one matcher per
+               pattern. Before [GeneratedRegex] that engine ran inside the BCL, outside this count, so its output is excluded
+               by file; our patterns are still exercised by the tests that use them. Other generated code stays counted. -->
+          <ExcludeByFile>**/RegexGenerator.g.cs</ExcludeByFile>
         </Configuration>
       </DataCollector>
     </DataCollectors>

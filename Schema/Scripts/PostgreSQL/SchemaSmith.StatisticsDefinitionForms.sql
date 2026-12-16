@@ -36,9 +36,9 @@ CREATE OR REPLACE FUNCTION "SchemaSmith"."NormalizeStatisticsKind"(p_Kind TEXT)
     IMMUTABLE
 AS $$
   SELECT COALESCE(NULLIF(ARRAY_TO_STRING(
-           ARRAY(SELECT DISTINCT UPPER(TRIM(k))
+           ARRAY(SELECT DISTINCT UPPER(TRIM(k) COLLATE "C")
                    FROM UNNEST(STRING_TO_ARRAY(COALESCE(p_Kind, ''), ',')) AS k
-                  WHERE UPPER(TRIM(k)) NOT IN ('', 'EXPRESSIONS')
+                  WHERE UPPER(TRIM(k) COLLATE "C") NOT IN ('', 'EXPRESSIONS')
                   ORDER BY 1), ','), ''), 'DEPENDENCIES,MCV,NDISTINCT')
 $$;
 
@@ -50,9 +50,9 @@ CREATE OR REPLACE FUNCTION "SchemaSmith"."StatisticsKindClause"(p_Kind TEXT)
     IMMUTABLE
 AS $$
   SELECT COALESCE(' (' || NULLIF(ARRAY_TO_STRING(
-           ARRAY(SELECT UPPER(TRIM(k))
+           ARRAY(SELECT UPPER(TRIM(k) COLLATE "C")
                    FROM UNNEST(STRING_TO_ARRAY(COALESCE(p_Kind, ''), ',')) AS k
-                  WHERE UPPER(TRIM(k)) NOT IN ('', 'EXPRESSIONS')), ','), '') || ')', '')
+                  WHERE UPPER(TRIM(k) COLLATE "C") NOT IN ('', 'EXPRESSIONS')), ','), '') || ')', '')
 $$;
 
 -- The live statistics object in the normalised column form above.

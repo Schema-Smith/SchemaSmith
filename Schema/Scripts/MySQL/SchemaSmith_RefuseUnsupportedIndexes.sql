@@ -7,6 +7,7 @@ DROP PROCEDURE IF EXISTS `SchemaSmith_RefuseUnsupportedIndexes`;
 DELIMITER //
 
 CREATE PROCEDURE `SchemaSmith_RefuseUnsupportedIndexes`()
+SQL SECURITY DEFINER
 BEGIN
   -- Index declarations no supported degrade can rescue, refused by name before anything is created, under either
   -- unsupported-feature policy. Reads the caller's _SchemaSmith_Indexes and _SchemaSmith_Tables; called first by

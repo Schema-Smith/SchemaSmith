@@ -64,6 +64,7 @@
       "Target:SecondaryServers",
       "Target:Server",
       "Target:SkipUnchangedObjects",
+      "Target:Tables",
       "Target:Templates",
       "Target:TemplateTargets",
       "Target:UnsupportedFeaturePolicy",
@@ -131,6 +132,7 @@
       "Source:ConnectionProperties",
       "Source:Database",
       "Source:IntegratedSecurity",
+      "Source:LockTimeoutSeconds",
       "Source:Password",
       "Source:Platform",
       "Source:Port",
@@ -168,6 +170,7 @@
       "Source:ConnectionProperties",
       "Source:Database",
       "Source:IntegratedSecurity",
+      "Source:LockTimeoutSeconds",
       "Source:Password",
       "Source:Platform",
       "Source:Port",
@@ -207,9 +210,11 @@
   ],
   "arrayKeys": [
     "Tables",
+    "Target:AcceptDestructive",
     "Target:Databases",
     "Target:Schemas",
     "Target:SecondaryServers",
+    "Target:Tables",
     "Target:Templates"
   ]
 }

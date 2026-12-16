@@ -78,7 +78,7 @@ Each connection key falls back to its `Target:` twin when the `Source:` key is a
 
 The `--ConnectionString` switch bypasses all `Source` settings and passes the provided value directly to the platform-appropriate driver. `Source:Platform` (or its `Target:Platform` twin) is still required so the right script generator is used.
 
-A source below the [supported engine floor](schemaquench.md#engine-version-compatibility) is refused before anything is extracted, naming the detected version.
+A source below the [supported engine floor](engine-compatibility.md) is refused before anything is extracted, naming the detected version.
 
 ### Output paths
 
@@ -100,6 +100,8 @@ The typical placement inside a schema package is `ScriptPath` pointing at `Templ
 | `Filter` | string | _(empty)_ | SQL `WHERE` clause (without the `WHERE` keyword) to filter which rows are extracted. Also applied to the delete clause when `MergeDelete` is enabled. |
 | `MergeType` | string | _(derived)_ | Per-table override for the `DataDelivery:MergeType` default. Values: `None`, `Insert`, `Insert/Update`, `Insert/Update/Delete`. When blank, derived from global `ShouldCast:MergeUpdate` + `ShouldCast:MergeDelete`. |
 
+| `VariantName` | string | _(empty)_ | Used by `--ConfigureDataDelivery` only, and only when the table's `DataDelivery` is an array: names the one delivery in the array, by its `VariantName` (case-insensitive), that this extraction updates. Blank, an array is left untouched. It is not used, and not written, when `DataDelivery` is a single object or absent. See [What it does](#what-it-does). |
+
 ### Script generation flags (ShouldCast)
 
 | Key | Type | Default | Description |
@@ -112,8 +114,9 @@ The typical placement inside a schema package is `ScriptPath` pointing at `Templ
 | `ShouldCast:ConfigureDataDelivery` | bool | `false` | After extraction, write a `DataDelivery` block into each matching table's JSON file. See [--ConfigureDataDelivery](#--configuredatadelivery). |
 | `ShouldCast:TokenizeScripts` | bool | `true` | **All source engines.** Embeds each table's extracted row data in the merge script as a `{{<table>.tabledata}}` content token instead of inline JSON/XML text, matching SchemaTongs' tokenization behavior. DataTongs wires the matching `ScriptTokens` entry automatically -- see [Content-file tokenization](#tokenizescripts). Set to `false` to inline the literal row data in generated scripts instead. |
 | `ShouldCast:DeliveryEncoding` | string | `Json` (`Xml` from a SQL Server source older than 2017) | `Xml` extracts each table's content in the XML delivery encoding (the shape a SQL Server database below compatibility level 130 shreds natively; SchemaQuench also converts a `Json` delivery there at deploy time), on any source engine, and stamps `"ContentEncoding": "Xml"` on the configured `DataDelivery`. Also settable per run with `--DeliveryEncoding=Xml`. See [Delivery encoding](#delivery-encoding-xml-for-legacy-sql-server). **Not the same setting as `Source:CompatEncoding`** — see the next row. |
-| `Source:CommandTimeoutSeconds` | int | `0` | How long one extraction command may run; `0` is no limit. A large table's data is read in one command, so a limit shorter than that read fails the table. A command timeout set in `Source:ConnectionProperties` or a `--ConnectionString` takes precedence. |
-| `Source:CompatEncoding` | string | `auto` | SQL Server only. Forces the form of the catalog queries DataTongs builds its delivery script from — `legacy` uses the pre-`STRING_AGG` form a SQL Server 2008–2016 source needs, `modern` the current one. `auto` detects it. It changes how the script is built, not what it contains: the generated script and the content files come out the same either way. To produce a delivery a SQL Server 2008–2016 consumer can run, set `DeliveryEncoding` above to `Xml`. See [Forcing the encoding](schemaquench.md#forcing-the-encoding). |
+| `Source:CommandTimeoutSeconds` | int | `0` | How long one extraction command may run; `0` is no limit, and at most `2000000` (about 23 days). A large table's data is read in one command, so a limit shorter than that read fails the table. A command timeout set in `Source:ConnectionProperties` or a `--ConnectionString` takes precedence. |
+| `Source:LockTimeoutSeconds` | int | `30` | The longest DataTongs waits for a table another session holds, 1--86400; on MySQL and MariaDB a read gives up after about half of it. Then the table fails, its error naming the setting (`Another session holds the table, and DataTongs stopped waiting for it within <n> seconds (Source:LockTimeoutSeconds). …`), nothing is written for it, the other tables go on, and the run exits `2`. |
+| `Source:CompatEncoding` | string | `auto` | SQL Server only. Forces the form of the catalog queries DataTongs builds its delivery script from — `legacy` uses the pre-`STRING_AGG` form a SQL Server 2008–2016 source needs, `modern` the current one. `auto` detects it. It changes how the script is built, not what it contains: the generated script and the content files come out the same either way. To produce a delivery a SQL Server 2008–2016 consumer can run, set `DeliveryEncoding` above to `Xml`. See [Forcing the encoding](engine-compatibility.md#forcing-the-encoding). |
 | `ShouldCast:DisableRules` | bool | `false` | **PostgreSQL only.** Wraps the delivery in `ALTER TABLE ... DISABLE RULE` / `ENABLE RULE`. |
 | `ShouldCast:UpdateDescendents` | bool | `true` | **PostgreSQL only.** When `false`, the generated `MERGE` uses `MERGE INTO ... ONLY`, which writes the table's own rows and not an inheritance child's. Leave it `true` for a partitioned table: it holds no rows of its own, so `ONLY` writes nothing there. Extraction reads a partitioned table's rows either way. |
 
@@ -248,7 +251,7 @@ SET SESSION time_zone = @ss_saved_time_zone;
 
 The script runs in the `+00:00` time zone it was extracted in, so `TIMESTAMP` values arrive unchanged, and puts the session's zone back afterwards. Tables are named without their database, so a script writes into the database it is deployed to, not the one the data came from.
 
-The row source depends on the source's version. MariaDB 10.2-10.5 has no `JSON_TABLE`, so a script from one reads the rows with a recursive CTE instead, and when the rows are inlined a large table is delivered in chunks. MariaDB patches whose `JSON_TABLE` misreads strings get the same CTE. MySQL 5.7 has neither, so DataTongs writes no script for a 5.7 source and logs why; deliver data there with manual data scripts. See [Engine Version Compatibility](schemaquench.md#engine-version-compatibility).
+The row source depends on the source's version. MariaDB 10.2-10.5 has no `JSON_TABLE`, so a script from one reads the rows with a recursive CTE instead, and when the rows are inlined a large table is delivered in chunks. MariaDB patches whose `JSON_TABLE` misreads strings get the same CTE. MySQL 5.7 has neither, so DataTongs writes no script for a 5.7 source and logs why; deliver data there with manual data scripts. See [Engine Version Compatibility](engine-compatibility.md).
 
 ---
 
@@ -326,7 +329,7 @@ The generated scripts are plain SQL files -- you can edit them to disable specif
 
 When enabled, the script updates existing rows whose data has changed. When disabled, the script only inserts new rows and (if `MergeDelete` is on) deletes missing rows -- existing rows are left untouched regardless of whether their data differs.
 
-On MySQL and MariaDB a row already present exactly as delivered is left out of the upsert altogether. That matters for triggers: `INSERT ... ON DUPLICATE KEY UPDATE` fires a row's `AFTER UPDATE` trigger even when it changes nothing (always on MySQL; on MariaDB from 10.11.17 and 11.4.11), so without this every redeploy of unchanged data would fire it for every row. Text is compared byte for byte, so a change that only a case-insensitive collation would call equal is still applied. One exception: a table in a foreign-key cycle with another table is delivered in two passes, which really do update each row twice, so its triggers fire on every delivery. A table that only references itself is not affected.
+On MySQL and MariaDB a row already present exactly as delivered is left out of the upsert altogether. That matters for triggers: `INSERT ... ON DUPLICATE KEY UPDATE` fires a row's `AFTER UPDATE` trigger even when it changes nothing (always on MySQL; on MariaDB from 10.11.17 and 11.4.11), so without this every redeploy of unchanged data would fire it for every row. Text is compared byte for byte, so a change that only a case-insensitive collation would call equal is still applied. One exception: a table in a foreign-key cycle with another table is delivered in two passes, which really do update each row twice, so its triggers fire on every delivery. A table that only references itself is not affected. On MariaDB 10.5 and later, a row whose JSON column holds a top-level JSON string (`"abc"`, not an object or array) is also updated on every delivery, and its triggers fire.
 
 ### MergeDelete
 
@@ -364,6 +367,7 @@ DataTongs detects column types and applies the correct extraction and restoratio
 - **Geometry** -- the same round-trip as geography: WKT plus the SRID captured separately.
 - **HierarchyID** -- canonical string round-trip.
 - **Vector** (SQL Server 2025) -- carried as its text form (`[0.1,0.2]`), which SQL Server writes exactly, so every float32 arrives with the bits it left with.
+- **FLOAT / REAL** -- written as JSON numbers with every digit the value needs, so each arrives with the bits it left with. From SQL Server 2008 R2 to 2014 a `FLOAT` is written with 16 significant digits, and a value that needs 17 changes in its last one.
 - **XML / NTEXT / TEXT / IMAGE** -- mapped through the OPENJSON layer with type-appropriate cast for change detection.
 - **ROWGUIDCOL columns** -- extracted and delivered like any other column, so a row keeps its GUID rather than taking a new one from the column's default.
 - **Memory-optimized tables** -- SQL Server refuses `MERGE` on them, so delivery to one runs the same work as separate `UPDATE`, `INSERT` and `DELETE` statements. The result is the same.
@@ -391,6 +395,7 @@ DataTongs detects column types and applies the correct extraction and restoratio
 - **Vector** (MySQL 9.0+, MariaDB 11.7+) -- carried as its raw bytes in base64, like a binary column. The engines' text form (`VECTOR_TO_STRING`, `VEC_ToText`) keeps six significant digits, which would change a stored float32; base64 keeps it exact.
 - **TEXT / BLOB families** -- text is carried as a string, and binary as base64 that the script decodes with `FROM_BASE64`.
 - **DECIMAL / NUMERIC** -- written as JSON strings (`"12345678901234567890.123456789012345678"`). MySQL reads a JSON number back as a double, so a value with more digits than a double holds would be rounded on delivery. A file that carries a decimal as a number -- one written by hand, by another tool or by an earlier DataTongs -- is converted the same way when SchemaQuench delivers it.
+- **FLOAT / DOUBLE** -- on MySQL, written as JSON strings too (`"1.5"`): the JSON parser of MySQL 8.0 and 8.4 reads some numbers of 16 or 17 digits slightly wrong. SchemaQuench converts a file that carries them as numbers when it delivers it, but a script that reads its file through a token takes the file as it stands, so extract again for one of those. On MariaDB they are written as JSON numbers, with every digit the value needs.
 
 When a column is excluded from extraction, DataTongs logs a warning naming the table, the column, and the underlying type so you know exactly what was skipped.
 
@@ -406,7 +411,9 @@ DataTongs extracts data using a deterministic query. The exact form differs per 
 
 - **Read-friendly hints** -- Where the platform supports a non-blocking read hint (`WITH (NOLOCK)` on SQL Server, no special hint needed on PostgreSQL, MySQL, or MariaDB), DataTongs uses it to avoid blocking production workloads. This is appropriate because DataTongs is extracting a snapshot of reference data, not transactional data requiring strict consistency.
 - **Deterministic order** -- Results are ordered by the key columns to produce diff-friendly output. Run DataTongs twice against unchanged data and you get identical files.
-- **Empty tables** -- When the query returns no data, DataTongs skips script generation for that table entirely.
+- **Empty tables** -- When the query returns no data, DataTongs writes no merge script for that table, and `--ConfigureDataDelivery` writes it no `DataDelivery` block; with `OutputContentFiles` on it still writes the empty `.tabledata` file. This is deliberate: a delivery built from an empty extract would, under `MergeDelete`, empty that table on every target it deploys to. Once the table has rows, a later extraction configures it normally.
+- **JSON nulls** -- The data file writes a stored JSON `null` and a SQL NULL the same way, so a JSON `null` stored in a nullable column is delivered as SQL NULL. On PostgreSQL, and on MySQL 8.0.21 and later, a NOT NULL JSON column refuses it and the delivery fails.
+- **JSON strings on PostgreSQL** -- When a `json` or `jsonb` column's whole value is a JSON string, delivery reads the string's text as JSON: `"1"` arrives as the number 1 and `"{}"` as an object, and text that is not JSON (`"abc"`) fails the table. Objects, arrays, numbers and booleans arrive with the same value, and so do strings inside an object or array; a `json` column's spacing and line breaks can differ.
 
 ---
 
@@ -500,7 +507,7 @@ The switch can also be enabled via configuration:
 
 ### What it does
 
-For every table that produces output, DataTongs finds the table's JSON file in the template's `Tables/` folder -- `<table>.json` first, then `<schema>.<table>.json`, then either name matched case-insensitively -- and writes (or overwrites) a `DataDelivery` block with:
+For every table that produces output, DataTongs finds the table's JSON file in the template's `Tables/` folder -- `<table>.json` first, then `<schema>.<table>.json`, then either name matched case-insensitively anywhere under `Tables/`, subfolders included, then the file whose declared `Name` and `Schema` are the table's, whatever the file is called -- and writes (or overwrites) a `DataDelivery` block with:
 
 | Property | Value |
 |---|---|
@@ -508,6 +515,8 @@ For every table that produces output, DataTongs finds the table's JSON file in t
 | `MergeType` | Either the per-table `MergeType` from config, or a default derived from `ShouldCast:MergeUpdate` + `ShouldCast:MergeDelete` (see below). |
 | `MatchColumns` | The per-table `KeyColumns`, if one was specified. Otherwise `MatchColumns` is left out, and SchemaQuench detects the key on the target at deploy, with the same logic that drives the generated script (see [Key columns](#key-columns)). |
 | `MergeFilter` | The per-table `Filter`, if one was specified. |
+
+| `Columns` | **SQL Server.** The comma-separated columns the content file was extracted with, written when the table's `SelectColumns` is blank and removed when it is set. SQL Server leaves a column that is NULL in every row out of the extracted data, so this list is how delivery knows the column is there. See [Schema Packages -- DataDelivery](table-json.md#datadelivery). |
 | `MergeDisableTriggers` | Mirrors `ShouldCast:DisableTriggers`. |
 | `MergeDisableRules` | **PostgreSQL.** Mirrors `ShouldCast:DisableRules`. |
 | `MergeUpdateDescendents` | **PostgreSQL.** Mirrors `ShouldCast:UpdateDescendents` (default `true`). |
@@ -516,7 +525,7 @@ For every table that produces output, DataTongs finds the table's JSON file in t
 
 Tables whose JSON file doesn't exist in the template are skipped with a warning. No file is created from scratch -- this tool configures existing tables, it doesn't scaffold new ones (use SchemaTongs for that).
 
-**Authored arrays of gated deliveries are left alone.** If a table's `DataDelivery` is already an array of two or more deliveries -- hand-authored gating or environment variants, see [Schema Packages -- Multiple Deliveries](schema-packages.md#multiple-deliveries) -- `--ConfigureDataDelivery` does not touch it. There's no single-delivery identity to reconcile extraction output against, so the array survives untouched and a warning is logged noting it was left as-is. Configure the single-object form first, then hand-edit it into a gated array once you need per-target variants or additive slices.
+**Arrays need a name.** If a table's `DataDelivery` is already an array -- hand-authored gating or environment variants, see [Schema Packages -- Multiple Deliveries](table-json.md#multiple-deliveries) -- `--ConfigureDataDelivery` updates one delivery in it: the one whose `VariantName` matches the `VariantName` on the table's `Tables[]` entry, compared case-insensitively. The other deliveries are not touched. The whole array is left untouched, with a warning that says why, when the `Tables[]` entry has no `VariantName`, when no delivery in the array carries that name, or when more than one does. Extraction never adds a delivery to an array. Configure the single-object form first, then hand-edit it into a gated array once you need per-target variants or additive slices.
 
 ### Default MergeType derivation
 
@@ -540,7 +549,7 @@ A per-table `MergeType` on the `Tables[]` entry always wins over the derived def
 
 `ShouldCast:OutputScripts` defaults to producing merge scripts, so with `--ConfigureDataDelivery` on, and without this rule, a table would get delivered twice -- once through the `DataDelivery` block, once through a generated merge script carrying the same rows. When delivery is actually configured for a table this run, DataTongs does not also emit that table's merge script.
 
-The check is per table, not a global switch: `--ConfigureDataDelivery` can decline for an individual table (its `Tables/<name>.json` isn't found, or its `DataDelivery` is an authored array with no matching `VariantName`), and a table delivery never covered still gets its script normally. A table whose delivery genuinely was configured -- freshly written or already up to date -- is the only one that loses its script.
+The check is per table, not a global switch: `--ConfigureDataDelivery` can decline for an individual table (no file under `Tables/` declares it, or its `DataDelivery` is an authored array with no matching `VariantName`), and a table delivery never covered still gets its script normally. A table whose delivery genuinely was configured -- freshly written or already up to date -- is the only one that loses its script.
 
 DataTongs logs this once at startup, not per table (the per-table `Updated data delivery config for <table>` message already covers the detail):
 
@@ -562,7 +571,7 @@ or in `DataTongs.settings.json`:
 { "ShouldCast": { "DeliveryEncoding": "Xml" } }
 ```
 
-With `Xml`, DataTongs writes each `.tabledata` file in the [XML delivery shape](schema-packages.md#content-encoding) -- `<rows><row><c n="Col">value</c>...</row></rows>`, with the database's native text forms (binary base64, geometry WKT + an SRID companion, ISO-8601 dates) and `NULL` columns omitted -- and, when `--ConfigureDataDelivery` is on, stamps `"ContentEncoding": "Xml"` on the reconciled `DataDelivery` entry so the extract → deploy round-trip works against a compatibility-level-100 database.
+With `Xml`, DataTongs writes each `.tabledata` file in the [XML delivery shape](table-json.md#content-encoding) -- `<rows><row><c n="Col">value</c>...</row></rows>`, with the database's native text forms (binary base64, geometry WKT + an SRID companion, ISO-8601 dates) and `NULL` columns omitted -- and, when `--ConfigureDataDelivery` is on, stamps `"ContentEncoding": "Xml"` on the reconciled `DataDelivery` entry so the extract → deploy round-trip works against a compatibility-level-100 database.
 
 **A SQL Server source older than 2017 extracts XML by default.** The JSON extraction uses `FOR JSON` (2016) and `STRING_AGG` (2017), so with `DeliveryEncoding` unset, DataTongs extracts XML from SQL Server 2008 through 2016 and logs why. Setting `DeliveryEncoding` to `Json` against such a source stops the run with a message naming the setting.
 
@@ -606,7 +615,7 @@ If nothing is found, DataTongs logs a warning and skips the configuration step -
 3. Commit the generated `.tabledata` files and the updated table JSONs.
 4. SchemaQuench deploys them in FK order via the [Table Data Delivery](schemaquench.md#table-data-delivery) step -- no hand-written merge scripts required.
 
-See [Schema Packages -- DataDelivery](schema-packages.md#datadelivery) for the full property reference and the schema validation that catches misconfigurations at authoring time.
+See [Schema Packages -- DataDelivery](table-json.md#datadelivery) for the full property reference and the schema validation that catches misconfigurations at authoring time.
 
 ---
 

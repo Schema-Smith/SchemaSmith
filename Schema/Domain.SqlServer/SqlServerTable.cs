@@ -57,6 +57,11 @@ namespace Schema.Domain.SqlServer
                 var scriptTokens = tableTokens.Concat(GetCustomTokens(fullTextIndex.Extensions)).ToList();
                 fullTextIndex.ShouldApplyExpression = TableTokenReplace(fullTextIndex.ShouldApplyExpression, scriptTokens);
             }
+            foreach (var edge in EdgeConstraints)
+            {
+                var scriptTokens = tableTokens.Concat(GetCustomTokens(edge.Extensions)).ToList();
+                edge.ShouldApplyExpression = TableTokenReplace(edge.ShouldApplyExpression, scriptTokens);
+            }
         }
 
         // Default resolution moved to SchemaDefaultResolver (called from Template.Load) so schema
@@ -225,7 +230,7 @@ namespace Schema.Domain.SqlServer
         //
         // The system-generated pseudo-columns SQL Server adds ($node_id, $edge_id, graph_id and the edge
         // *_id pair) are excluded from extraction via sys.columns.graph_type; see #402.
-        [SchemaProperty(Pattern = "None|Node|Edge")]
+        [SchemaProperty(Pattern = "None|Node|Edge", PatternIgnoreCase = true)]
         [JsonProperty(Order = 115, NullValueHandling = NullValueHandling.Ignore)]
         public string GraphType { get; set; }
         // Ledger tables (#ledger, SQL Server 2022): "AppendOnly" or "Updatable". Null or "Off" is an
@@ -242,7 +247,7 @@ namespace Schema.Domain.SqlServer
         // Note that DROP on a ledger table is not a drop: SQL Server retains it as
         // MSSQL_DroppedLedgerTable_<name>_<guid>. Those retained objects are excluded from extraction
         // (#403).
-        [SchemaProperty(Pattern = "Off|AppendOnly|Updatable")]
+        [SchemaProperty(Pattern = "Off|AppendOnly|Updatable", PatternIgnoreCase = true)]
         [JsonProperty(Order = 116, NullValueHandling = NullValueHandling.Ignore)]
         public string Ledger { get; set; }
 
@@ -298,7 +303,7 @@ namespace Schema.Domain.SqlServer
         // or "SCHEMA_ONLY" (only the schema survives; rows are transient). Meaningless unless
         // MemoryOptimized is true. Create-time only like MemoryOptimized -- no ALTER exists (error 102) --
         // so a change on a deployed table is refused rather than attempted.
-        [SchemaProperty(Pattern = "SCHEMA_AND_DATA|SCHEMA_ONLY",
+        [SchemaProperty(Pattern = "SCHEMA_AND_DATA|SCHEMA_ONLY", PatternIgnoreCase = true,
             Description = "Memory-optimized durability: SCHEMA_AND_DATA (default, data persists) or SCHEMA_ONLY (rows are transient). Only meaningful with MemoryOptimized. Create-time only.")]
         [JsonProperty(Order = 122, NullValueHandling = NullValueHandling.Ignore)]
         public string Durability { get; set; }

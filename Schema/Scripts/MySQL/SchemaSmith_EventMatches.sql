@@ -16,6 +16,7 @@ CREATE FUNCTION `SchemaSmith_EventMatches`(
 RETURNS TINYINT
 NOT DETERMINISTIC
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
   -- 1 when the deployed event already matches the declaration, 0 when it differs or is absent.
   --

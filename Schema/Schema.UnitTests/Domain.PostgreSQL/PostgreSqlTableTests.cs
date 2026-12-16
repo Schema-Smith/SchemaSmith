@@ -10,6 +10,20 @@ namespace Schema.UnitTests.Domain.PostgreSQL
     [TestFixture]
     public class PostgreSqlTableTests
     {
+        // The reference offered "TEMPORARY", which PostgreSQL refuses for a table in a schema and cannot ALTER a table to,
+        // so it passed --Validate and failed at deploy.
+        [TestCase("Unlogged", true)]
+        [TestCase("LOGGED", true)]
+        [TestCase("Temporary", false)]
+        [TestCase("TEMP", false)]
+        public void PersistenceType_AcceptsOnlyWhatPostgreSqlCanApply(string value, bool accepted)
+        {
+            var schema = Schema.Utility.SchemaGenerator.GenerateSchema(typeof(PostgreSqlTable));
+            var pattern = schema["properties"]?["PersistenceType"]?["pattern"]?.ToString();
+            Assert.That(pattern, Is.Not.Null, "the property declares a pattern");
+            Assert.That(System.Text.RegularExpressions.Regex.IsMatch(value, pattern!), Is.EqualTo(accepted));
+        }
+
         [Test]
         public void InheritsFromTable()
         {

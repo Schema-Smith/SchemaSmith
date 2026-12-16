@@ -11,6 +11,7 @@ CREATE FUNCTION SchemaSmith_NormalizeColumnDefault(
 ) RETURNS TEXT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     -- MariaDb variant override. MariaDB reports INFORMATION_SCHEMA.COLUMN_DEFAULT differently from
     -- MySQL in three ways that each phantom-modify an unchanged column; fold them to the MySQL

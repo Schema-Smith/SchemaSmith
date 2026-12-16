@@ -616,12 +616,15 @@ public class ResolvedSqlArtifactIntegrationTests
                     "Progress log must contain the 'Resolved SQL written to:' reference for the BaselineValidationScript failure.");
                 Assert.That(progressOutput, Does.Contain(_artifactDir),
                     "Progress log must contain the artifact directory path.");
-                Assert.That(progressOutput, Does.Not.Contain("baseline_validation_artifact_probe_marker"),
-                    "Progress log must NOT contain the raw SQL marker — SQL must stay in the file, not the log.");
+                // The refusal quotes the script as written; a token's value stays in the artifact.
+                Assert.That(progressOutput, Does.Contain("did not return true: -- baseline_validation_artifact_probe_marker AdminPassword={{AdminPassword}}"),
+                    "The refusal must quote the BaselineValidationScript as written, tokens unresolved.");
+                Assert.That(progressOutput, Does.Not.Contain("sup3rs3cr3t_baseline_probe"),
+                    "Progress log must NOT contain a token's value; the resolved SQL stays in the file.");
 
                 var errorOutput = string.Join("\n", errorLogLines);
-                Assert.That(errorOutput, Does.Not.Contain("baseline_validation_artifact_probe_marker"),
-                    "Error log must NOT contain the raw SQL marker.");
+                Assert.That(errorOutput, Does.Not.Contain("sup3rs3cr3t_baseline_probe"),
+                    "Error log must NOT contain a token's value.");
             }
             finally
             {
@@ -631,6 +634,51 @@ public class ResolvedSqlArtifactIntegrationTests
                 cfg["ArtifactPath"] = null;
                 cfg["WriteDebugSql"] = null;
                 cfg["ScrubArtifacts"] = null;
+                cfg["SchemaPackagePath"] = null;
+            }
+        }
+    }
+
+    // A failed baseline without WriteDebugSql said how to get the file three times in the closing failure list.
+    [Test]
+    public void BaselineValidationScriptFailure_WithoutWriteDebugSql_SaysHowToGetTheFileOnce()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            var progressLogLines = new List<string>();
+            var failureLogLines = new List<string>();
+            SetupSharedMocks(progressLogLines, null);
+            var failureLog = Substitute.For<ILog>();
+            failureLog.When(l => l.Info(Arg.Any<object>()))
+                .Do(ci => failureLogLines.Add(ci.Arg<object>().ToString()!));
+            LogFactory.Register("FailureLog", failureLog);
+
+            var cfg = FactoryContainer.Resolve<IConfigurationRoot>();
+            cfg["SchemaPackagePath"] = TestHelper.GetTestProductPath("PostgreSQL", "BaselineValidationArtifactProbe");
+            cfg["ArtifactPath"] = _artifactDir;
+
+            try
+            {
+                RunSchemaQuench();
+
+                _environment.Received(1).Exit(2);
+                var progressOutput = string.Join("\n", progressLogLines);
+                var failureOutput = string.Join("\n", failureLogLines);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(progressOutput, Does.Contain("did not return true"), "setup: the baseline refused");
+                    Assert.That(progressLogLines.Count(l => l.Contains("Rerun with --WriteDebugSql")), Is.EqualTo(1),
+                        "the run's log says how to get the file once:\n" + progressOutput);
+                    Assert.That(failureOutput, Does.Contain("─── FAILED"), "setup: the closing failure list has the failure");
+                    Assert.That(failureOutput.Split("--WriteDebugSql").Length - 1, Is.EqualTo(1),
+                        "the closing failure list says how to get the file once:\n" + failureOutput);
+                });
+            }
+            finally
+            {
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+                cfg["ArtifactPath"] = null;
                 cfg["SchemaPackagePath"] = null;
             }
         }

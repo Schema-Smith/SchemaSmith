@@ -382,6 +382,129 @@ public class TableQuench_OnlineApplyTests : BaseTableQuenchTests
         });
     }
 
+    // An XML compression change, the table's (its clustered index's) or an index's, is rebuilt online like any other rebuild.
+    [TestCase("PREFER", false)]
+    [TestCase("PREFER", true)]
+    [TestCase("REQUIRE", false)]
+    [TestCase("REQUIRE", true)]
+    public void AnXmlCompressionChange_IsRebuiltOnline(string online, bool indexOnly)
+    {
+        var t = Unique("OnXml");
+        WithTable(t, (conn, cmd) =>
+        {
+            if (Convert.ToInt32(Scalar(cmd, "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'")) == 0)
+                Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
+            string Version(bool on) =>
+                Json(t, Pk(t) + "," + Index($"IX_{t}", "[V]", $", \"XmlCompression\": {(on ? "true" : "false")}"), ", { \"Name\": \"[Doc]\", \"DataType\": \"XML\", \"Nullable\": true }")
+                    .Replace($"\"Name\": \"[{t}]\",", $"\"Name\": \"[{t}]\", \"XmlCompression\": {(on ? "true" : "false")},");
+            Quench(cmd, Version(false));
+            var printed = Printed(conn, cmd, Version(true), online, indexOnly: indexOnly);
+            Quench(cmd, Version(true), online, indexOnly: indexOnly);
+            Assert.Multiple(() =>
+            {
+                Assert.That(printed, Does.Contain("WITH (XML_COMPRESSION=ON, ONLINE = ON)"));
+                Assert.That(printed, Does.Not.Contain("WITH (XML_COMPRESSION=ON)"));
+                Assert.That(Scalar(cmd, $"EXEC('SELECT CAST(MAX(CAST(xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions WHERE [object_id] = OBJECT_ID(''dbo.{t}'') AND index_id = 1')"),
+                    Is.EqualTo("1"), "the table");
+                Assert.That(Scalar(cmd, $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions p JOIN sys.indexes i ON i.[object_id] = p.[object_id] AND i.index_id = p.index_id WHERE i.[object_id] = OBJECT_ID(''dbo.{t}'') AND i.[name] = ''IX_{t}''')"),
+                    Is.EqualTo("1"), "the index");
+            });
+        });
+    }
+
+    // A heap has no index to take a form from: its rebuild is the table's, and is online as the table's setting says.
+    [TestCase("PREFER")]
+    [TestCase("REQUIRE")]
+    public void AHeapsXmlCompressionChange_IsRebuiltOnline(string online)
+    {
+        var t = Unique("OnXmlHeap");
+        WithTable(t, (conn, cmd) =>
+        {
+            if (Convert.ToInt32(Scalar(cmd, "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'")) == 0)
+                Assert.Ignore("This server cannot report sys.partitions.xml_compression (SQL Server 2022 CU26+ / 2025).");
+            string Version(bool on) =>
+                Json(t, Index($"IX_{t}", "[V]"), ", { \"Name\": \"[Doc]\", \"DataType\": \"XML\", \"Nullable\": true }")
+                    .Replace($"\"Name\": \"[{t}]\",", $"\"Name\": \"[{t}]\", \"XmlCompression\": {(on ? "true" : "false")},");
+            Quench(cmd, Version(false));
+            var printed = Printed(conn, cmd, Version(true), online);
+            Quench(cmd, Version(true), online);
+            Assert.Multiple(() =>
+            {
+                Assert.That(printed, Does.Contain($"ALTER TABLE [dbo].[{t}] REBUILD PARTITION=ALL WITH (XML_COMPRESSION=ON, ONLINE = ON)"));
+                Assert.That(Scalar(cmd, $"EXEC('SELECT CAST(MAX(CAST(xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions WHERE [object_id] = OBJECT_ID(''dbo.{t}'') AND index_id = 0')"),
+                    Is.EqualTo("1"), "the heap");
+            });
+        });
+    }
+
+    // A heap's own compression is the table's: its rebuild is online as the table's setting says, in every statement when
+    // only some partitions differ.
+    [TestCase("PREFER", false)]
+    [TestCase("REQUIRE", false)]
+    [TestCase("REQUIRE", true)]
+    public void AHeapsCompressionChange_IsRebuiltOnline_InEveryPartitionStatement(string online, bool partitioned)
+    {
+        var t = Unique("OnCmpHeap");
+        var function = $"PF_{t}";
+        var scheme = $"PS_{t}";
+        WithTable(t, (conn, cmd) =>
+        {
+            try
+            {
+                var partitioning = "";
+                if (partitioned)
+                {
+                    Scalar(cmd, $"CREATE PARTITION FUNCTION [{function}] (INT) AS RANGE RIGHT FOR VALUES (10, 20, 30); " +
+                                $"CREATE PARTITION SCHEME [{scheme}] AS PARTITION [{function}] ALL TO ([PRIMARY]); SELECT 1");
+                    partitioning = $"\"PartitionScheme\": \"[{scheme}]\", \"PartitionColumn\": \"[Id]\", ";
+                }
+                string Version(string compression) =>
+                    Json(t, Index($"IX_{t}", "[V]")).Replace($"\"Name\": \"[{t}]\",", $"\"Name\": \"[{t}]\", {partitioning}\"CompressionType\": \"{compression}\",");
+                Quench(cmd, Version("NONE"));
+                if (partitioned)
+                    Scalar(cmd, $"ALTER TABLE dbo.[{t}] REBUILD PARTITION = 1 WITH (DATA_COMPRESSION = PAGE); SELECT 1");
+                var printed = Printed(conn, cmd, Version("PAGE"), online);
+                Quench(cmd, Version("PAGE"), online);
+                var rebuilds = printed.Split('\n').Where(l => l.Contains($"ALTER TABLE [dbo].[{t}] REBUILD PARTITION=")).ToList();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(rebuilds, partitioned ? Has.Count.EqualTo(3) : Has.Count.EqualTo(1), printed);
+                    Assert.That(rebuilds, Has.All.Contain("WITH (DATA_COMPRESSION=PAGE, ONLINE = ON)"), printed);
+                    Assert.That(Scalar(cmd, $"SELECT STRING_AGG(data_compression_desc, ',') FROM sys.partitions WHERE [object_id] = OBJECT_ID('dbo.{t}') AND index_id = 0"),
+                        Is.EqualTo(partitioned ? "PAGE,PAGE,PAGE,PAGE" : "PAGE"), "the heap");
+                });
+            }
+            finally
+            {
+                Scalar(cmd, $"DROP TABLE IF EXISTS dbo.[{t}]; IF EXISTS (SELECT 1 FROM sys.partition_schemes WHERE [name] = '{scheme}') DROP PARTITION SCHEME [{scheme}]; " +
+                            $"IF EXISTS (SELECT 1 FROM sys.partition_functions WHERE [name] = '{function}') DROP PARTITION FUNCTION [{function}]; SELECT 1");
+            }
+        });
+    }
+
+    // A nonclustered columnstore index does not stop the table's own rebuild from running online (measured on 2022).
+    [TestCase("PREFER", false)]
+    [TestCase("REQUIRE", false)]
+    [TestCase("REQUIRE", true)]
+    public void ATableWithANonclusteredColumnstore_HasItsOwnRebuildsBuiltOnline(string online, bool clustered)
+    {
+        var t = Unique("OnNcci");
+        WithTable(t, (conn, cmd) =>
+        {
+            var xmlReadable = Convert.ToInt32(Scalar(cmd, "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'")) == 1;
+            string Version(bool changed) =>
+                Json(t, (clustered ? Pk(t) + "," : "") + $$"""{ "Name": "[NCCI_{{t}}]", "ColumnStore": true, "IncludeColumns": "[Id],[W]" }""",
+                        ", { \"Name\": \"[Doc]\", \"DataType\": \"XML\", \"Nullable\": true }")
+                    .Replace($"\"Name\": \"[{t}]\",", $"\"Name\": \"[{t}]\", \"CompressionType\": \"{(changed && !clustered ? "PAGE" : "NONE")}\"{(xmlReadable ? $", \"XmlCompression\": {(changed ? "true" : "false")}" : "")},");
+            Quench(cmd, Version(false));
+            var printed = Printed(conn, cmd, Version(true), online);
+            Assert.DoesNotThrow(() => Quench(cmd, Version(true), online), printed);
+            var rebuilds = printed.Split('\n').Where(l => l.Contains($"ALTER TABLE [dbo].[{t}] REBUILD")).ToList();
+            if (rebuilds.Count == 0) Assert.Ignore("Neither table rebuild applies on this server.");
+            Assert.That(rebuilds, Has.All.Contain(", ONLINE = ON)"), printed);
+        });
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public void AConstraintsIgnoreDupKeyChange_IsStillDroppedAndCreated(bool indexOnly)

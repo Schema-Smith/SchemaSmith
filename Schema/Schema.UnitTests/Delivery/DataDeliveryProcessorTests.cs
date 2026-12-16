@@ -46,11 +46,27 @@ public class DataDeliveryProcessorTests
         _mockCommand?.Dispose();
     }
 
+    // The view an account holding PROCESS reads, or null for one that cannot read InnoDB's catalog.
+    private string _innoDbReadable;
+    private string _lastSql;
+
+    private sealed class NoProcessException() : System.Data.Common.DbException("Access denied; you need (at least one of) the PROCESS privilege(s) for this operation");
+
     [SetUp]
     public void SetUp()
     {
+        _innoDbReadable = null;
         _mockHelper = Substitute.For<IMergeScriptHelper>();
         _mockCommand = Substitute.For<IDbCommand>();
+        // The delivery account sees every table, unless a test says otherwise (DataDeliveryProcessor.ForeignKeyViewGap).
+        _mockCommand.ExecuteScalar().Returns(1L);
+        // ... and cannot read InnoDB's foreign-key catalog (no PROCESS) unless a test gives it that.
+        _lastSql = null;
+        _mockCommand.When(c => c.CommandText = Arg.Any<string>()).Do(ci => _lastSql = ci.Arg<string>());
+        _mockCommand.When(c => c.ExecuteReader()).Do(_ =>
+        {
+            if (_innoDbReadable == null && (_lastSql ?? "").Contains("INNODB_", StringComparison.Ordinal)) throw new NoProcessException();
+        });
         _executedScripts = new List<string>();
         _logs = new List<string>();
 
@@ -592,6 +608,55 @@ public class DataDeliveryProcessorTests
         Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(MakeContext(tables)));
     }
 
+    // An encoding the deploy does not know was read as JSON; like a MergeType it does not know, it stops the delivery
+    // before any table delivers, whether or not that delivery's gate would pass.
+    [TestCase("Csv", null)]
+    [TestCase("Jsn", null)]
+    [TestCase("Csv", "1 = 0")]
+    public void DeliverTables_UnknownContentEncoding_StopsBeforeAnyTableDelivers(string encoding, string gate)
+    {
+        var processor = new DataDeliveryProcessor();
+        var tables = new List<IDeliverableTable>
+        {
+            new TestTable { Name = "Roles", Schema = "dbo", DataDeliveries = [new DataDelivery { MergeType = "Insert", ContentFile = "roles.json" }] },
+            new TestTable
+            {
+                Name = "Users", Schema = "dbo",
+                DataDeliveries = [new DataDelivery { MergeType = "Insert", ContentFile = "users.json", ContentEncoding = encoding, ShouldApplyExpression = gate }]
+            }
+        };
+
+        var ex = Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(MakeContext(tables)));
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain("ContentEncoding"));
+            Assert.That(_logs, Has.Some.Contains("Users").And.Contains($"'{encoding}'").And.Contains("Json, Xml"));
+            Assert.That(_executedScripts, Is.Empty, "no table delivers");
+        });
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("Json")]
+    [TestCase("json")]
+    [TestCase("XML")]
+    public void DeliverTables_AKnownContentEncoding_InAnyCase_Delivers(string encoding)
+    {
+        var processor = new DataDeliveryProcessor();
+        var tables = new List<IDeliverableTable>
+        {
+            new TestTable
+            {
+                Name = "Users", Schema = "dbo",
+                DataDeliveries = [new DataDelivery { MergeType = "Insert", ContentFile = "users.json", ContentEncoding = encoding }]
+            }
+        };
+
+        processor.DeliverTables(MakeContext(tables));
+
+        Assert.That(_logs, Has.Some.EqualTo("    Delivering dbo.Users"));
+    }
+
     [Test]
     public void DeliverTables_DependencyOrder_ParentBeforeChild()
     {
@@ -684,7 +749,7 @@ public class DataDeliveryProcessorTests
             _executedScripts.Add(script);
         };
 
-        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context));
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
 
         Assert.That(tasksRuns, Is.EqualTo(2), "pass 1 and pass 2 both ran");
         Assert.That(recorded, Is.EqualTo(new[] { "dbo.Employees" }));
@@ -790,6 +855,131 @@ public class DataDeliveryProcessorTests
         Assert.That(errors, Is.Empty);
     }
 
+    // InnoDB's catalog lists every foreign key on the server to an account that can read it (PROCESS), whatever its rights on
+    // the child's table: such an account's view is complete, so it is not refused for want of a server-wide table right.
+    [TestCase("MySQL")]
+    [TestCase("MariaDb")]
+    public void ForeignKeyViewGap_AnAccountThatReadsInnoDbsCatalog_IsNotRefused(string platform)
+    {
+        _innoDbReadable = "INNODB_FOREIGN";
+        _mockCommand.ExecuteScalar().Returns(0L);
+        _mockCommand.ExecuteReader().Returns(Substitute.For<IDataReader>());
+
+        Assert.That(DataDeliveryProcessor.ForeignKeyViewGap(_mockCommand, platform, "appdb"), Is.Null);
+    }
+
+    // A server-wide REFERENCES held through a role is in no information_schema privilege view; SHOW GRANTS states it.
+    [TestCase("MySQL", "GRANT REFERENCES ON *.* TO `r_dly`")]
+    [TestCase("MariaDb", "GRANT REFERENCES ON `%`.* TO `r_dly`")]
+    public void ForeignKeyViewGap_AServerWideRightHeldThroughARole_IsSeen(string platform, string grantLine)
+    {
+        _mockCommand.ExecuteScalar().Returns(0L);
+        var grants = Substitute.For<IDataReader>();
+        grants.Read().Returns(true, false);
+        grants.GetString(0).Returns(grantLine);
+        _mockCommand.ExecuteReader().Returns(grants);
+
+        Assert.That(DataDeliveryProcessor.ForeignKeyViewGap(_mockCommand, platform, "appdb"), Is.Null);
+    }
+
+    [TestCase("MySQL")]
+    [TestCase("MariaDb")]
+    public void ForeignKeyViewGap_WithoutAServerWideRightOrInnoDbsCatalog_NamesBothGrants(string platform)
+    {
+        _mockCommand.ExecuteScalar().Returns(0L);
+
+        Assert.That(DataDeliveryProcessor.ForeignKeyViewGap(_mockCommand, platform, "appdb"),
+            Does.Contain("GRANT REFERENCES ON *.*").And.Contain("or GRANT PROCESS ON *.*"));
+    }
+
+    // Read from InnoDB's catalog, a cascading foreign key from a table in another database, which the account cannot see
+    // through information_schema, is reported; only ON DELETE CASCADE is asked for (TYPE bit 1).
+    [Test]
+    public void ValidateDeleteCascade_MySql_FromInnoDbsCatalog_ReportsACascadeFromAnotherDatabase()
+    {
+        _innoDbReadable = "INNODB_FOREIGN";
+        var rows = Substitute.For<IDataReader>();
+        rows.Read().Returns(true, false);
+        rows.GetString(0).Returns("other/child_ibfk_1");
+        rows.GetString(1).Returns("other/child");
+        // The first read tries the view; the second asks it for the foreign keys.
+        _mockCommand.ExecuteReader().Returns(Substitute.For<IDataReader>(), rows);
+
+        var errors = DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "MySQL", "appdb", new List<(string, string)> { ("appdb", "parent") });
+
+        var sql = _mockCommand.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "set_CommandText").Select(c => (string)c.GetArguments()[0]).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(errors, Has.Count.EqualTo(1));
+            Assert.That(errors.FirstOrDefault() ?? "", Does.Contain("`child_ibfk_1`").And.Contain("`other`.`child`").And.Contain("`parent`"));
+            Assert.That(sql, Has.Some.Contains("FROM information_schema.INNODB_FOREIGN WHERE REF_NAME = @ss_fk_parent AND (TYPE & 1) = 1"),
+                "only a cascade is asked for");
+            Assert.That(sql, Has.None.Contains("REFERENTIAL_CONSTRAINTS"), "the incomplete view was read as well");
+        });
+    }
+
+    // MySQL 8.0.0-8.0.15 give every key TYPE 0 in INNODB_FOREIGN whatever its rules (measured on 8.0.11-8.0.15; right from
+    // 8.0.16, and in 5.7's and MariaDB's INNODB_SYS_FOREIGN), so the catalog cannot say there which key cascades.
+    [TestCase("8.0.11", false)]
+    [TestCase("8.0.15-log", false)]
+    [TestCase("8.0.16", true)]
+    [TestCase("8.0.46", true)]
+    [TestCase("8.4.3", true)]
+    [TestCase("5.7.16-log", true)]
+    [TestCase("10.2.13-MariaDB-10.2.13+maria~jessie", true)]
+    [TestCase(null, true)]
+    public void InnoDbForeignKeyRuleIsRecorded_ByServerVersion(string serverVersion, bool expected)
+        => Assert.That(DataDeliveryProcessor.InnoDbForeignKeyRuleIsRecorded(serverVersion), Is.EqualTo(expected));
+
+    // On those patches the catalog still lists every key into the table, so it still proves none is hidden; each key's rule
+    // is read from information_schema, and a key whose rule the account cannot read there is refused by name.
+    private List<string> ValidateOnMySql8015WithAKeyFromAnotherDatabase(object deleteRule, out List<string> sql)
+    {
+        _innoDbReadable = "INNODB_FOREIGN";
+        var keys = Substitute.For<IDataReader>();
+        keys.Read().Returns(true, false);
+        keys.GetString(0).Returns("other/child_ibfk_1");
+        keys.GetString(1).Returns("other/child");
+        _mockCommand.ExecuteReader().Returns(Substitute.For<IDataReader>(), keys);
+        _mockCommand.ExecuteScalar().Returns("8.0.15", deleteRule);
+
+        var errors = DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "MySQL", "appdb", new List<(string, string)> { ("appdb", "parent") });
+
+        sql = _mockCommand.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "set_CommandText").Select(c => (string)c.GetArguments()[0]).ToList();
+        return errors;
+    }
+
+    [Test]
+    public void ValidateDeleteCascade_OnMySqlBefore8016_ReadsTheRuleFromInformationSchema_AndRefusesACascade()
+    {
+        var errors = ValidateOnMySql8015WithAKeyFromAnotherDatabase("CASCADE", out var sql);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(errors, Has.Count.EqualTo(1));
+            Assert.That(errors.FirstOrDefault() ?? "", Does.Contain("`child_ibfk_1`").And.Contain("`other`.`child`").And.Contain("ON DELETE CASCADE"));
+            Assert.That(sql, Has.None.Contains("(TYPE & 1)"), "the catalog's TYPE was trusted");
+            Assert.That(sql, Has.Some.Contains("FROM information_schema.REFERENTIAL_CONSTRAINTS").And.Contains("CONSTRAINT_NAME"), "the key's rule was not read");
+        });
+    }
+
+    [Test]
+    public void ValidateDeleteCascade_OnMySqlBefore8016_AKeyThatDoesNotCascade_IsNoReasonToRefuse()
+        => Assert.That(ValidateOnMySql8015WithAKeyFromAnotherDatabase("RESTRICT", out _), Is.Empty);
+
+    [Test]
+    public void ValidateDeleteCascade_OnMySqlBefore8016_AKeyWhoseRuleCannotBeRead_IsRefusedByName()
+    {
+        var errors = ValidateOnMySql8015WithAKeyFromAnotherDatabase(null, out _);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(errors, Has.Count.EqualTo(1));
+            Assert.That(errors.FirstOrDefault() ?? "", Does.Contain("`child_ibfk_1`").And.Contain("`other`.`child`").And.Contain("`parent`")
+                .And.Contain("cannot read").And.Contain("REFERENCES"));
+        });
+    }
+
     [Test]
     public void ValidateDeleteCascade_MySql_CascadeFKFound_ReturnsError()
     {
@@ -862,7 +1052,17 @@ public class DataDeliveryProcessorTests
         DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "MySQL", "testdb",
             new List<(string, string)> { ("testdb", "Users"), ("testdb", "Orders") });
 
-        _mockCommand.Received(2).ExecuteReader();
+        // One cascade query per table (the account cannot read InnoDB's catalog, so it is the visible-constraints query).
+        var cascadeQueries = _mockCommand.ReceivedCalls()
+            .Where(c => c.GetMethodInfo().Name == "set_CommandText")
+            .Select(c => (string)c.GetArguments()[0])
+            .Where(sql => sql.Contains("REFERENTIAL_CONSTRAINTS", StringComparison.Ordinal)).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(cascadeQueries, Has.Count.EqualTo(2));
+            Assert.That(cascadeQueries, Has.One.Contains(Schema.Utility.MySqlNameMatch.Literal("Users")));
+            Assert.That(cascadeQueries, Has.One.Contains(Schema.Utility.MySqlNameMatch.Literal("Orders")));
+        });
     }
 
     [Test]
@@ -915,7 +1115,7 @@ public class DataDeliveryProcessorTests
     }
 
     [Test]
-    public void ValidateDeleteCascade_PostgreSql_UsesStandardJoinQuery()
+    public void ValidateDeleteCascade_PostgreSql_ReadsPgConstraint()
     {
         var mockReader = Substitute.For<IDataReader>();
         mockReader.Read().Returns(false);
@@ -924,7 +1124,9 @@ public class DataDeliveryProcessorTests
         DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "PostgreSQL", "testdb",
             new List<(string, string)> { ("public", "Users") });
 
-        Assert.That(_mockCommand.CommandText, Does.Contain("INFORMATION_SCHEMA.TABLE_CONSTRAINTS"));
+        // information_schema lists a foreign key only to a role with a right on its table; pg_constraint lists every one.
+        Assert.That(_mockCommand.CommandText, Does.Contain("pg_catalog.pg_constraint"));
+        Assert.That(_mockCommand.CommandText, Does.Not.Contain("information_schema").IgnoreCase);
         Assert.That(_mockCommand.CommandText, Does.Contain("'public'"));
         Assert.That(_mockCommand.CommandText, Does.Contain("'Users'"));
         Assert.That(_mockCommand.CommandText, Does.Not.Contain("BINARY"));
@@ -947,6 +1149,59 @@ public class DataDeliveryProcessorTests
         Assert.That(errors[0], Does.Contain("\"FK_Orders_Users\""));
         Assert.That(errors[0], Does.Contain("\"Orders\""));
         Assert.That(errors[0], Does.Contain("CASCADE"));
+    }
+
+    // An engine lists a foreign key only to an account with a right on the table holding it, so a delete merge run by an
+    // account that cannot see every table could pass the cascade check and delete rows from a table it cannot see. Such a
+    // merge is refused, naming the least grant that makes the view complete; nothing is delivered.
+    [TestCase("MySQL", "GRANT REFERENCES ON *.* to this account")]
+    [TestCase("MariaDb", "GRANT REFERENCES ON *.* to this account")]
+    [TestCase("SqlServer", "GRANT VIEW DEFINITION to this account in the database")]
+    public void DeliverTables_DeleteMerge_ByAnAccountThatCannotSeeEveryTable_IsRefused_NamingTheGrant(string platform, string grant)
+    {
+        _mockCommand.ExecuteScalar().Returns(0L);
+        var tables = new List<IDeliverableTable>
+        {
+            new TestTable { Name = "Users", Schema = "dbo", DataDeliveries = new List<DataDelivery> { new DataDelivery { MergeType = "Insert/Update/Delete", ContentFile = "users.json" } } }
+        };
+        var context = MakeContext(tables);
+        context.Platform = platform;
+
+        var refused = Assert.Throws<InvalidOperationException>(() => new DataDeliveryProcessor().DeliverTables(context));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused!.Message, Does.Contain("cannot see every table"));
+            Assert.That(_logs, Has.Some.Contains("Users").And.Contains(grant));
+            Assert.That(_executedScripts, Is.Empty, "nothing may be delivered");
+        });
+    }
+
+    // Only a merge that can delete is checked: the same account's Insert/Update delivery goes ahead.
+    [TestCase("MySQL")]
+    [TestCase("SqlServer")]
+    public void DeliverTables_InsertUpdateMerge_ByAnAccountThatCannotSeeEveryTable_IsDelivered(string platform)
+    {
+        _mockCommand.ExecuteScalar().Returns(0L);
+        var tables = new List<IDeliverableTable>
+        {
+            new TestTable { Name = "Users", Schema = "dbo", DataDeliveries = new List<DataDelivery> { new DataDelivery { MergeType = "Insert/Update", ContentFile = "users.json" } } }
+        };
+        var context = MakeContext(tables);
+        context.Platform = platform;
+
+        new DataDeliveryProcessor().DeliverTables(context);
+
+        Assert.That(_executedScripts, Has.Count.EqualTo(1));
+    }
+
+    // PostgreSQL's check reads pg_constraint, which lists every foreign key to every role: no proof is asked for.
+    [Test]
+    public void ForeignKeyViewGap_PostgreSql_NeedsNoProof()
+    {
+        _mockCommand.ExecuteScalar().Returns(0L);
+        Assert.That(DataDeliveryProcessor.ForeignKeyViewGap(_mockCommand, "PostgreSQL", "db"), Is.Null);
+        _mockCommand.DidNotReceive().ExecuteScalar();
     }
 
     [Test]
@@ -1022,7 +1277,7 @@ public class DataDeliveryProcessorTests
         processor.DeliverTables(context);
 
         _mockCommand.Received().ExecuteReader();
-        Assert.That(_mockCommand.CommandText, Does.Contain("INFORMATION_SCHEMA.TABLE_CONSTRAINTS"));
+        Assert.That(_mockCommand.CommandText, Does.Contain("pg_catalog.pg_constraint"));
         Assert.That(_executedScripts, Has.Count.EqualTo(1));
     }
 
@@ -1376,7 +1631,7 @@ public class DataDeliveryProcessorTests
 
         // Act: the permanent failure is logged + artifact-written per table, then aggregated into a
         // single throw at the end so the deploy fails (#334). The artifact write happens before the throw.
-        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context));
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
 
         // Assert: callback fired EXACTLY ONCE despite the table being attempted in both the while
         // loop and the circular-fallback loop, and carried the table key + generated merge SQL.
@@ -1425,7 +1680,7 @@ public class DataDeliveryProcessorTests
         context.WriteResolvedSqlArtifact = (label, sql) => invocations.Add((label, sql));
 
         // The child's permanent deferred-merge failure is aggregated into a throw at the end (#334).
-        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context));
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
 
         Assert.That(invocations, Has.Count.EqualTo(1),
             "Deferred-path failure must write exactly one artifact for the failing table");
@@ -1485,7 +1740,7 @@ public class DataDeliveryProcessorTests
         context.ExecuteScript = (name, script) => throw new Exception("permanent failure");
         context.WriteResolvedSqlArtifact = (label, sql) => invocations.Add(label);
 
-        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context));
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
 
         Assert.That(invocations, Has.Count.EqualTo(1), "A permanently-failed delivery must write exactly one artifact");
         Assert.That(invocations[0], Does.Contain("Broken"));
@@ -1511,9 +1766,38 @@ public class DataDeliveryProcessorTests
 
         // The permanent failure aggregates into a throw at the end (#334); the per-table error log
         // must still fire before that.
-        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context));
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
 
         Assert.That(_logs, Has.Some.Contains("ERROR:").And.Some.Contains("Error delivering"));
+    }
+
+    // A failed delivery is tried again after the tables it may depend on; each attempt logged the same line, so one
+    // failing table read as several deliveries.
+    [Test]
+    public void DeliverTables_ATableTriedAgain_SaysSoOnTheRetry()
+    {
+        var processor = new DataDeliveryProcessor();
+        var tables = new List<IDeliverableTable>
+        {
+            new TestTable
+            {
+                Name = "Products", Schema = "dbo",
+                DataDeliveries = new List<DataDelivery> { new DataDelivery { MergeType = "Insert", ContentFile = "products.json" } }
+            }
+        };
+        var context = MakeContext(tables);
+        context.ExecuteScript = (name, script) => throw new Exception("DB error");
+        context.WriteResolvedSqlArtifact = (_, _) => { };
+
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
+
+        var attempts = _logs.Where(l => l.Contains("Delivering dbo.Products")).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(attempts, Has.Count.GreaterThan(1), "the table is tried again: " + string.Join(" | ", attempts));
+            Assert.That(attempts[0], Does.Not.Contain("(retry)"), "the first attempt");
+            Assert.That(attempts.Skip(1), Has.All.Contains("(retry)"), "and every later one says it is a retry");
+        });
     }
 
     [Test]
@@ -1536,7 +1820,7 @@ public class DataDeliveryProcessorTests
         context.ExecuteScript = (name, script) => throw new Exception("DB error");
         context.WriteResolvedSqlArtifact = null;
 
-        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context),
+        Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context),
             "A permanent delivery failure must fail the deploy via the aggregate exception, not an NRE");
     }
 

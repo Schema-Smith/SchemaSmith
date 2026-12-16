@@ -32,22 +32,22 @@ public sealed class ModuleScriptIdentity
 
     private static readonly Regex SqlServerCreate = new(
         $@"(?<!\w)(?:CREATE\s+(?:OR\s+ALTER\s+)?|ALTER\s+)(?<kind>PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\s+(?<name>{SqlServerToken}(\s*\.\s*{SqlServerToken})?)(?<rest>[\s\S]*)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex PostgreSqlCreate = new(
         $@"(?<!\w)CREATE\s+(OR\s+REPLACE\s+)?(CONSTRAINT\s+)?(?<kind>PROCEDURE|FUNCTION|VIEW|TRIGGER)\s+(?<name>{PostgreSqlToken}(\s*\.\s*{PostgreSqlToken})?)(?<rest>[\s\S]*)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex MySqlCreate = new(
         $@"(?<!\w)CREATE\s+(OR\s+REPLACE\s+)?(ALGORITHM\s*=\s*\w+\s+)?(DEFINER\s*=\s*\S+\s+)?(SQL\s+SECURITY\s+\w+\s+)?(AGGREGATE\s+)?(?<kind>PROCEDURE|FUNCTION|VIEW|TRIGGER|EVENT)\s+(?<name>{MySqlToken}(\s*\.\s*{MySqlToken})?)(?<rest>[\s\S]*)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex SqlServerDrop = new(
         $@"(?<!\w)DROP\s+(?<kind>PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\s+(?:IF\s+EXISTS\s+)?(?<name>{SqlServerToken}(\s*\.\s*{SqlServerToken})?)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex PostgreSqlDrop = new(
         $@"(?<!\w)DROP\s+(?<kind>PROCEDURE|FUNCTION|VIEW|TRIGGER)\s+(?:IF\s+EXISTS\s+)?(?<name>{PostgreSqlToken}(\s*\.\s*{PostgreSqlToken})?)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex MySqlDrop = new(
         $@"(?<!\w)DROP\s+(?<kind>PROCEDURE|FUNCTION|VIEW|TRIGGER|EVENT)\s+(?:IF\s+EXISTS\s+)?(?<name>{MySqlToken}(\s*\.\s*{MySqlToken})?)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public static ModuleScriptIdentity Parse(IReadOnlyList<string> batches, Platform platform)
     {
@@ -73,7 +73,7 @@ public sealed class ModuleScriptIdentity
         string tableSchema = null, tableName = null;
         if (kind == ModuleKind.Trigger)
         {
-            var on = Regex.Match(match.Groups["rest"].Value, $@"\bON\s+(?<table>{(basePlatform == Platform.SqlServer ? SqlServerToken : basePlatform == Platform.PostgreSQL ? PostgreSqlToken : MySqlToken)}(\s*\.\s*{(basePlatform == Platform.SqlServer ? SqlServerToken : basePlatform == Platform.PostgreSQL ? PostgreSqlToken : MySqlToken)})?)", RegexOptions.IgnoreCase);
+            var on = Regex.Match(match.Groups["rest"].Value, $@"\bON\s+(?<table>{(basePlatform == Platform.SqlServer ? SqlServerToken : basePlatform == Platform.PostgreSQL ? PostgreSqlToken : MySqlToken)}(\s*\.\s*{(basePlatform == Platform.SqlServer ? SqlServerToken : basePlatform == Platform.PostgreSQL ? PostgreSqlToken : MySqlToken)})?)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (on.Success) (tableSchema, tableName) = SplitName(on.Groups["table"].Value, basePlatform);
             // A PostgreSQL trigger lives in its table's schema and is never schema-qualified itself.
             if (basePlatform == Platform.PostgreSQL) schema = tableSchema;

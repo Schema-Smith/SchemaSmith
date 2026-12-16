@@ -154,6 +154,43 @@ ALTER TABLE dbo.Booking SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.Booking
         conn.Close();
     }
 
+    // An alias type's name, each part bracketed only where DDL needs it, the same from both tiers.
+    [Test]
+    public void GenerateTableXml_AliasTypeNames_AreBracketedOnlyWhereNeeded_AsBy_GenerateTableJson()
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_testConnectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+IF SCHEMA_ID('xeq808') IS NULL EXEC('CREATE SCHEMA xeq808');
+EXEC('CREATE TYPE xeq808.Code FROM INT NULL'); EXEC('CREATE TYPE xeq808.[My Code] FROM INT NULL');
+EXEC('CREATE TYPE xeq808.[Order] FROM INT NULL'); EXEC('CREATE TYPE dbo.[xeq808 Plain] FROM INT NULL');";
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = @"CREATE TABLE dbo.XmlEquivAlias (Id INT NOT NULL PRIMARY KEY, A xeq808.Code NULL, B xeq808.[My Code] NULL,
+                                                         C xeq808.[Order] NULL, D dbo.[xeq808 Plain] NULL);";
+        cmd.ExecuteNonQuery();
+        try
+        {
+            var jsonModel = PlatformDeserializer.DeserializeTable(GenerateTableJson(cmd, "dbo", "XmlEquivAlias"), Platform.SqlServer);
+            var xmlModel = PlatformDeserializer.DeserializeTable(
+                ModelXmlSerializer.FromIngestXml(GenerateTableXml(cmd, "dbo", "XmlEquivAlias")), Platform.SqlServer);
+            static string Types(Table t) => string.Join("|", t.Columns.Where(c => c.Name != "[Id]").Select(c => c.DataType));
+            Assert.Multiple(() =>
+            {
+                Assert.That(Types(jsonModel), Is.EqualTo("xeq808.Code|xeq808.[My Code]|xeq808.[Order]|[xeq808 Plain]"));
+                Assert.That(Types(xmlModel), Is.EqualTo(Types(jsonModel)), "the XML tier writes the same names");
+            });
+        }
+        finally
+        {
+            cmd.CommandText = @"DROP TABLE IF EXISTS dbo.XmlEquivAlias;
+DROP TYPE IF EXISTS xeq808.Code; DROP TYPE IF EXISTS xeq808.[My Code]; DROP TYPE IF EXISTS xeq808.[Order]; DROP TYPE IF EXISTS dbo.[xeq808 Plain];
+IF SCHEMA_ID('xeq808') IS NOT NULL EXEC('DROP SCHEMA xeq808');";
+            cmd.ExecuteNonQuery();
+            conn.Close();
+        }
+    }
+
     [Test]
     public void GenerateTableXml_TypedXmlColumn_ExtractsSameTwoPartCollectionNameAs_GenerateTableJson()
     {

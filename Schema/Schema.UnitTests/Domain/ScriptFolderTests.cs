@@ -228,6 +228,37 @@ namespace Schema.UnitTests.Domain
 
         // ---- ShouldApplyExpression script-token resolution (#260 bug: gate expressions skipped the token pass) ----
 
+        // A folder's scripts run in the order they load. The order followed the host's culture: a Turkish one put Ib before
+        // ia (I is not the capital of i there) and a Danish one put aa after z (aa is the letter å). Every host now takes
+        // the order an English host has always used.
+        [TestCase("tr-TR")]
+        [TestCase("da-DK")]
+        [TestCase("en-US")]
+        public void LoadSqlFiles_OrdersTheScriptsTheSameOnEveryHostCulture(string culture)
+        {
+            var basePath = NonexistentBasePath();
+            var folder = Path.Join(basePath, "Ordered");
+            Directory.CreateDirectory(folder);
+            var saved = System.Globalization.CultureInfo.CurrentCulture;
+            try
+            {
+                foreach (var name in new[] { "z_2", "Ib_x", "aa_1", "ia_y", "b_3" })
+                    File.WriteAllText(Path.Join(folder, name + ".sql"), "SELECT 1");
+                System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo(culture);
+                var scriptFolder = new TemplateFolder { FolderPath = "Ordered", QuenchSlot = TemplateQuenchSlot.Before };
+
+                scriptFolder.LoadSqlFiles(basePath, []);
+
+                Assert.That(scriptFolder.Scripts.ConvertAll(s => Path.GetFileNameWithoutExtension(s.FilePath)),
+                    Is.EqualTo(new[] { "aa_1", "b_3", "ia_y", "Ib_x", "z_2" }));
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentCulture = saved;
+                Directory.Delete(basePath, true);
+            }
+        }
+
         private static string NonexistentBasePath() =>
             Path.Combine(Path.GetTempPath(), "ss-folder-gate-" + Guid.NewGuid().ToString("N"));
 

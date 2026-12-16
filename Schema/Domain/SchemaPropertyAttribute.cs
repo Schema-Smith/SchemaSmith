@@ -23,8 +23,8 @@ namespace Schema.Domain
         /// compares <c>OrdinalIgnoreCase</c> and <c>RebuildPolicy.Mode</c> upper-cases before comparing, so
         /// both accept <c>never</c> / <c>insert/update</c> while a case-sensitive pattern rejected them.
         /// <para>
-        /// Opt-in per property BECAUSE IT MUST BE MEASURED, not assumed: only these two had their
-        /// product-side reads read. Applying case-folding to a property the product compares exactly would
+        /// Opt-in per property BECAUSE IT MUST BE MEASURED, not assumed: set it only after reading every
+        /// product-side read, the drift comparison included. Applying case-folding to a property the product compares exactly would
         /// be the same class of mistake in the other direction. Valid only on a plain literal alternation.
         /// </para>
         /// </summary>

@@ -1,0 +1,17 @@
+{
+  "name": "schemasmith",
+  "description": "SchemaSmith command-line tools for Claude Code",
+  "owner": { "name": "Schema-Smith" },
+  "plugins": [
+    {
+      "name": "schemasmith",
+      "description": "Operates the SchemaSmith command-line tools from a conversation",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/Schema-Smith/SchemaSmith.git",
+        "path": "plugin",
+        "ref": "v2026.12.0"
+      }
+    }
+  ]
+}

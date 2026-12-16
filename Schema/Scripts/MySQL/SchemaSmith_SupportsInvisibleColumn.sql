@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_SupportsInvisibleColumn`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when the target supports hiding a column from SELECT * / INSERT-without-column-list via the
   -- INVISIBLE keyword (`ALTER TABLE t ADD c INT INVISIBLE`). Unlike the invisible-INDEX feature

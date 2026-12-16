@@ -156,6 +156,37 @@ public class DatabaseDescriptorTests
         Assert.That(new MySqlOptionDescriptor().Equivalent(declared, new SettingReading(true, current, current, false, null)), Is.EqualTo(equal));
     }
 
+    // A typo in DatabaseSettings.json ("CHARSET") rendered and applied as a COLLATE change.
+    [TestCase("CHARSET")]
+    [TestCase("NO_SUCH_OPTION")]
+    [TestCase(null)]
+    public void MySqlOption_AnUnknownName_IsRefused_NotTreatedAsCollate(string name)
+    {
+        var (cmd, sql, _) = Recorder();
+        var d = new MySqlOptionDescriptor();
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => d.RenderScript(name, "utf8mb4", "d"), Throws.InstanceOf<SettingValueException>().With.Message.Contains("CHARACTER SET or COLLATE"));
+            Assert.That(() => d.Apply(cmd, name, "utf8mb4", "d"), Throws.InstanceOf<SettingValueException>());
+            Assert.That(sql, Is.Empty, "nothing runs");
+        });
+    }
+
+    // Every other descriptor refuses a missing name with SettingValueException, so the deploy reports it as a finding.
+    [Test]
+    public void PostgreSqlParameter_ANullName_IsRefused_NotANullReference()
+    {
+        var (cmd, sql, _) = Recorder();
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => new PostgreSqlDatabaseParameterDescriptor().RenderScript(null, "on", "d"), Throws.InstanceOf<SettingValueException>());
+            Assert.That(() => new PostgreSqlDatabaseParameterDescriptor().Apply(cmd, null, "on", "d"), Throws.InstanceOf<SettingValueException>());
+            Assert.That(() => new PostgreSqlServerParameterDescriptor().RenderScript(null, "on", "d"), Throws.InstanceOf<SettingValueException>());
+            Assert.That(() => new PostgreSqlServerParameterDescriptor().Apply(cmd, null, "on", "d"), Throws.InstanceOf<SettingValueException>());
+            Assert.That(sql, Is.Empty);
+        });
+    }
+
     [Test]
     public void MySqlOption_CharacterSetIsAppliedBeforeCollate()
     {

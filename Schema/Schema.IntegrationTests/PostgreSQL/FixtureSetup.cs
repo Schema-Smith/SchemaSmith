@@ -2,12 +2,14 @@
 
 using System.Data.Common;
 using System.Globalization;
+using System.Threading;
 using System;
 using System.Collections.Generic;
 using System.Data;
 using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
+using Schema.IntegrationTests.Shared;
 
 namespace Schema.IntegrationTests.PostgreSQL;
 
@@ -23,7 +25,7 @@ public class FixtureSetup
     private static string _password = "";
     private static Dictionary<string, string> _connectionProperties = new();
     private static bool _initialized;
-    private static readonly object _lock = new();
+    private static readonly Lock _lock = new();
 
     public static string MainDb
     {
@@ -172,6 +174,7 @@ public class FixtureSetup
         using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_postgresConnectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = $@"CREATE DATABASE ""{_integrationMainDb}"";";
         cmd.ExecuteNonQuery();
 
@@ -200,6 +203,7 @@ FROM pg_stat_activity
 WHERE datname = '{_integrationMainDb}' AND pid <> pg_backend_pid();";
         cmd.ExecuteNonQuery();
 
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = $@"DROP DATABASE IF EXISTS ""{_integrationMainDb}"";";
         cmd.ExecuteNonQuery();
 

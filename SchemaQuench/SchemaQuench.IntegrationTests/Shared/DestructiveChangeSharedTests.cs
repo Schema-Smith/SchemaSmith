@@ -5,6 +5,7 @@ using System.Linq;
 using Microsoft.Extensions.Configuration;
 using NUnit.Framework;
 using Schema.Configuration;
+using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
 
@@ -63,6 +64,29 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
         var settings = new Dictionary<string, string> { ["Target:DestructiveChangePolicy"] = policy };
         if (accept != null) settings["Target:AcceptDestructive"] = accept;
         return settings;
+    }
+
+    // An in-process caller of the combined TableQuench could not apply the policy: the procedure took no policy and left
+    // ModifiedTableQuench at its 'allow' default. Passing nothing must still behave as before.
+    [Test]
+    public void TheCombinedTableQuench_AppliesThePolicyItIsGiven_AndAllowsWhenGivenNone()
+    {
+        if (Platform.GetBasePlatform() == Schema.Domain.Platform.MySQL)
+            Assert.Ignore("MySQL and MariaDB read the policy from the @schemasmith_destructive_policy session variable, not a parameter.");
+        var json = TableJson(Kept, "a").Replace("'", "''");
+        string Call(string policy) => Platform == Schema.Domain.Platform.SqlServer
+            ? $"EXEC SchemaSmith.TableQuench @ProductName = N'{ProductName}', @TableDefinitions = N'{json}'{(policy == null ? "" : $", @DestructiveChangePolicy = '{policy}'")}"
+            : $"CALL \"SchemaSmith\".\"TableQuench\"(p_ProductName := '{ProductName}', p_TableDefinitions := '{json}'{(policy == null ? "" : $", p_DestructiveChangePolicy := '{policy}'")})";
+
+        var refused = Assert.Catch(() => Exec(Call("fail")));
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused?.Message, Does.Contain("Destructive change refused").And.Contain(".b"));
+            Assert.That(ColumnExists(Kept, "b"), Is.True, "the refused column is still there");
+        });
+
+        Exec(Call(null));
+        Assert.That(ColumnExists(Kept, "b"), Is.False, "with no policy given the procedure allows the drop, as before");
     }
 
     [Test]
@@ -126,6 +150,41 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
             Assert.That(result.Failure?.Error, Does.Contain("would be refused").And.Contain(Qualified(Kept) + ".b").And.Contain(Qualified(Gone)));
             Assert.That(ColumnExists(Kept, "b"), Is.True);
             Assert.That(RowCount(Gone), Is.EqualTo(1));
+        });
+    }
+
+    // The refusal is read by people: a row count is grouped by thousands, as the summary writes it, and one row is a row.
+    [Test]
+    public void TheRefusal_GroupsTheRowCountByThousands()
+    {
+        var gone = Qualified(Gone);
+        Exec(Platform.GetBasePlatform() switch
+        {
+            Schema.Domain.Platform.SqlServer => $"INSERT INTO {gone} (a) SELECT TOP 5000 1 FROM sys.all_objects x CROSS JOIN sys.all_objects y",
+            Schema.Domain.Platform.PostgreSQL => $"INSERT INTO {gone} (a) SELECT 1 FROM generate_series(1, 5000) g; ANALYZE {gone}",
+            _ => $"INSERT INTO {gone} (a) SELECT 1 FROM information_schema.COLLATIONS x, information_schema.COLLATIONS y LIMIT 5000",
+        });
+        if (Platform.GetBasePlatform() == Schema.Domain.Platform.MySQL) Exec($"ANALYZE TABLE {gone}");
+        StopDeclaringColumnBAndTableGone();
+
+        var result = Deploy(expectSuccess: false, dropRemovedTables: true, settings: Policy("fail"));
+
+        // The run reports its own rendering of the refused changes. The engine's text, which an in-process caller of the
+        // procedure sees, follows it on the error-log line as the exception's message; MySQL and MariaDB cap that message,
+        // so they list the changes as status lines in the run log instead.
+        var grouped = $@"{System.Text.RegularExpressions.Regex.Escape(gone)} dropped \(about \d{{1,3}}(,\d{{3}})+ rows\)";
+        var reported = result.Failure?.Error;
+        Assert.That(reported, Is.Not.Null, "the deploy was refused");
+        var engineText = Platform.GetBasePlatform() == Schema.Domain.Platform.MySQL
+            ? string.Join("\n", result.Log.Where(l => l != null && l.Contains("  Destructive change refused: ")))
+            : result.Log.Where(l => l != null && l.StartsWith(ErrorLogMark + reported + " ")).Select(l => l[(ErrorLogMark.Length + reported.Length + 1)..]).FirstOrDefault();
+        Assert.That(engineText, Is.Not.Null, "the engine's refusal does not follow the run's report on the error-log line");
+        Assert.Multiple(() =>
+        {
+            Assert.That(reported, Does.Match(grouped), "the table's rows, grouped, in the run's report");
+            Assert.That(reported, Does.Contain($"{Qualified(Kept)}.b dropped (about 1 row)"), "one row, in the run's report");
+            Assert.That(engineText, Does.Match(grouped), "the table's rows, grouped, in the engine's refusal");
+            Assert.That(engineText, Does.Contain($"{Qualified(Kept)}.b dropped (about 1 row)"), "one row, in the engine's refusal");
         });
     }
 

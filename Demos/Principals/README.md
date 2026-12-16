@@ -46,10 +46,10 @@ scripts don't read the token, so later deploys run without it. A first deploy th
 script runs, because `BaselineValidationScript` asks "does the login exist, or is the password set?":
 
 ```
-ERROR: FAILED: Invalid baseline for this release
+ERROR: FAILED: Invalid baseline for this release: product PrincipalsDemo's BaselineValidationScript did not return true: SELECT CAST(CASE WHEN EXISTS (SELECT * FROM sys.server_principals WHERE [name] = N'shop_app') OR N'{{AppLoginPassword}}' <> N'' THEN 1 ELSE 0 END AS BIT)
 ```
 
-That's the whole message; in this package it means the password is missing. Keep single quotes out of the
+That is SQL Server's; each engine quotes its own script, as written, with the token unresolved. In this package it means the password is missing. Keep single quotes out of the
 password, since the scripts place it inside a string literal.
 
 ## Run it

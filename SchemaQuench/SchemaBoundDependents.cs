@@ -40,7 +40,7 @@ public sealed record DeclaredObjects(ISet<string> Modules, ISet<string> IndexedV
 
     private static readonly Regex CreateSecurityPolicy = new(
         @"CREATE\s+SECURITY\s+POLICY\s+(?:(?<schema>\[(?:[^\]]|\]\])+\]|\w+)\s*\.\s*)?(?<name>\[(?:[^\]]|\]\])+\]|\w+)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>The key of each security policy a script creates.</summary>
     public static IEnumerable<string> SecurityPoliciesCreatedBy(IEnumerable<string> batches) =>

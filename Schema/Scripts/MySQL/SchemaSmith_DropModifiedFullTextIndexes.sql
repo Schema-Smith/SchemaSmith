@@ -13,6 +13,7 @@ CREATE PROCEDURE SchemaSmith_DropModifiedFullTextIndexes(
     IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_WhatIf TINYINT
 )
+SQL SECURITY INVOKER
 BEGIN
     DECLARE v_DbCi VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_DatabaseName;
     DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_DatabaseName);
@@ -33,7 +34,7 @@ BEGIN
            CONVERT(GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(LOWER(s.COLUMN_NAME)), '`') ORDER BY s.SEQ_IN_INDEX SEPARATOR ',') USING utf8mb4),
            CONVERT(MAX(s.INDEX_COMMENT) USING utf8mb4)
     FROM INFORMATION_SCHEMA.STATISTICS s
-    WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+    WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
       AND s.INDEX_TYPE = 'FULLTEXT'
     GROUP BY CAST(s.TABLE_NAME AS BINARY), CAST(s.INDEX_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
 

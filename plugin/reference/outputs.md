@@ -14,7 +14,7 @@ Reading `Summary.json`:
 
 - `run.mode` is `Quench`, `WhatIf` or `Drift`; `run.outcome` is `Success`, `Incomplete`, `PartialFailure` or `Aborted`; `run.exitCode` is the code the run ended with.
 - `targets[]` has one entry per server, database and schema, each with its `outcome`.
-- `objectChanges.created`, `modified` and `dropped` count tables, columns, indexes, constraints and foreign keys; `objectChanges.details[]` names each change. In a preview the actions are `wouldCreate`, `wouldModify` and `wouldDrop`.
+- `objectChanges.created`, `modified` and `dropped` count tables, columns, indexes, constraints and foreign keys; `objectChanges.details[]` names each change. In a preview the actions are `wouldCreate`, `wouldModify` and `wouldDrop`. `objectChanges.instrumented: false` means the run read no audit, so its zero counts say nothing; in a preview of a database that does not exist yet, `details[]` holds that database (`wouldCreate`), and every object the package declares would be created in it.
 - `whatIf.wouldApply` lists the scripts a deployment would run.
 - `destructive.changes[]` lists each change that removes data, and `outcome` says whether it was applied, refused, or would be.
 - `failures[]` has each failed target's `error`.

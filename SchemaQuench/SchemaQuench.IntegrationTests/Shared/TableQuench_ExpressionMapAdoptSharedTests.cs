@@ -91,7 +91,8 @@ public abstract class TableQuench_ExpressionMapAdoptSharedTests : BaseTableQuenc
             {
                 Assert.That(Audits(cmd, t), Is.Empty, "nothing re-applied: the CHECK, generated column and default are the declared ones");
                 Assert.That(Verified(cmd, Expected), Is.EqualTo(1), "and the deploy says what it verified");
-                Assert.That(Scalar(cmd, $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME LIKE '\\_schemasmith\\_probe\\_%'"),
+                // Its own copy only: a fixture running beside this one may hold its own copy at this moment.
+                Assert.That(Scalar(cmd, $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME = CONCAT('_schemasmith_probe_', CONNECTION_ID())"),
                     Is.EqualTo("0"), "and leaves no copy behind");
             });
 
@@ -154,6 +155,44 @@ public abstract class TableQuench_ExpressionMapAdoptSharedTests : BaseTableQuenc
     // A row recorded under another rendering of the same declaration: a 2.7.x session with ANSI_QUOTES had MariaDB report
     // "Id" where SchemaSmith's own sessions now read `Id` (SP-5 finding 9). The live text no longer matches the row, which
     // reads as drift; the declared text renders to the live text on the copy, so the row is re-recorded, not re-applied.
+    // A recorded text is only ever compared here, never run. A routine runs one statement per PREPARE, so the planted text
+    // works inside the one statement it would be pasted into: it closes the scratch copy's CHECK and renames the copy to
+    // the marker's name, which outlives the copy's cleanup. Were the text ever rendered in place of the declared expression,
+    // the marker table would be left behind.
+    [Test]
+    public void ARecordedTextThatWouldEndTheStatement_NeverRuns()
+    {
+        var t = $"adoptinj_{Guid.NewGuid():N}"[..20];
+        var marker = $"mk_{t}";
+        WithTable(t, cmd =>
+        {
+            try
+            {
+                Exec(cmd, Create(t));
+                RunTableQuenchProc(cmd, Json(t));
+                Exec(cmd, $"ALTER TABLE `{_mainDb}`.`{t}` DROP {(Platform == Platform.MariaDb ? "CONSTRAINT" : "CHECK")} `ck_{t}`");
+                Exec(cmd, $"ALTER TABLE `{_mainDb}`.`{t}` ADD CONSTRAINT `ck_{t}` CHECK (`Id` > 7)");
+                cmd.CommandText = $"UPDATE SchemaSmith_ExpressionMap SET CanonicalText = '1=1), RENAME TO `{marker}`, ADD CHECK (1=1' WHERE ObjectTable = '{t}' AND ObjectKind = 'CHECK' AND ObjectName = 'ck_{t}'";
+                var planted = cmd.ExecuteNonQuery();
+
+                Assert.DoesNotThrow(() => RunTableQuenchProc(cmd, Json(t)), "the deploy over the planted row");
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(planted, Is.EqualTo(1), "the text was planted in the check's row");
+                    Assert.That(Scalar(cmd, $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME = '{marker}'"),
+                        Is.EqualTo("0"), "a recorded expression text ran inside a statement; " + Scalar(cmd, "SELECT GROUP_CONCAT(Message SEPARATOR ' || ') FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()"));
+                    Assert.That(Scalar(cmd, $"SELECT CHECK_CLAUSE FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = '{_mainDb}' AND CONSTRAINT_NAME = 'ck_{t}'"),
+                        Does.Not.Contain("7").And.Contain("Tag"), "the check ends as declared");
+                });
+            }
+            finally
+            {
+                Exec(cmd, $"DROP TABLE IF EXISTS `{_mainDb}`.`{marker}`");
+            }
+        });
+    }
+
     [Test]
     public void ARowRecordedUnderAnotherRendering_IsReRecorded_NotReApplied()
     {

@@ -2,7 +2,9 @@
 -- Licensed for use and modification with SchemaSmith products only.
 -- Redistribution outside of SchemaSmith product usage is prohibited.
 
-CREATE OR REPLACE PROCEDURE "SchemaSmith"."MissingTableAndColumnQuench"(p_WhatIf BOOLEAN = FALSE, p_OnlineApply TEXT = 'OFF')
+-- No defaults: an older release's kindle leaves its own one-argument version beside this one, and with defaults here its
+-- one-argument call matched both and failed as "not unique". Every caller passes both.
+CREATE OR REPLACE PROCEDURE "SchemaSmith"."MissingTableAndColumnQuench"(p_WhatIf BOOLEAN, p_OnlineApply TEXT)
     LANGUAGE plpgsql
   -- JIT off: see the measurement in SchemaSmith.TableQuench.sql. Every procedure carries this, not just
   -- the ones that look like entry points -- the product CALLs ModifiedTableQuench and its siblings
@@ -15,29 +17,104 @@ DECLARE
   restored_table TEXT;
   saved_time_zone TEXT;
   refused_partitions TEXT;
+  renamed_column RECORD;
   -- The database's own default tablespace, which a partitioned table may not name.
   db_default_tablespace TEXT = (SELECT t.spcname FROM pg_catalog.pg_tablespace t JOIN pg_catalog.pg_database d ON d.dattablespace = t.oid
                               WHERE d.datname = current_database());
 BEGIN
   RAISE NOTICE 'Handle Table Renames';
+  -- #781: the renames this step makes, recorded once it has made them (or, under WhatIf, would make them).
+  DROP TABLE IF EXISTS temp_renamed_tables;
+  CREATE TEMPORARY TABLE temp_renamed_tables AS
+    SELECT tt."Schema", tt."OldName", tt."Name"
+      FROM temp_tables tt
+     WHERE NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."Name" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'))
+       AND tt."OldName" IS NOT NULL
+       AND EXISTS(SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."OldName" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'));
+  -- A rename runs only where no table has the new name, so any ownership row under that name, whichever product wrote
+  -- it, describes a table that is gone (one dropped by hand). Cleared before the rename, it cannot claim an index on
+  -- the renamed table. The working set was read before this step, so it is cleared there too.
+  IF NOT p_WhatIf AND EXISTS (SELECT 1 FROM temp_renamed_tables) THEN
+    DELETE FROM "SchemaSmith"."ProductOwnership" po
+      USING temp_renamed_tables r
+     WHERE po."Schema" = r."Schema" AND po."TableName" = r."Name";
+    IF to_regclass('pg_temp.temp_product_ownership') IS NOT NULL THEN
+      DELETE FROM temp_product_ownership tp
+        USING temp_renamed_tables r
+       WHERE tp."Schema" = r."Schema" AND tp."TableName" = r."Name";
+    END IF;
+  END IF;
   SELECT STRING_AGG('RAISE NOTICE ''  Rename Table %.% to %'', ''' || REPLACE((tt."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tt."OldName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tt."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     'ALTER TABLE ' || "SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."OldName") || ' RENAME TO ' || "SchemaSmith"."QuoteName"(tt."Name") || ';', CHR(10))
     INTO sql_script
     FROM temp_tables tt
-    WHERE NOT EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name")
+    WHERE NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."Name" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'))
       AND tt."OldName" IS NOT NULL
-      AND EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."OldName");
+      AND EXISTS(SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."OldName" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'));
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+    SELECT pg_backend_pid(), 'table', r."Schema" || '.' || r."Name", CASE WHEN p_WhatIf THEN 'wouldRename' ELSE 'renamed' END, r."Schema" || '.' || r."OldName"
+      FROM temp_renamed_tables r;
+
+  -- #781: a preview only prints a rename, so every later step would find the table under its old name and nothing under
+  -- the new one, and plan a create and a drop. Under WhatIf the working set names it as the server still does, so the
+  -- preview plans what the deploy does after the rename; its audit rows are respelled to the new name in SchemaQuench.
+  IF p_WhatIf AND EXISTS (SELECT 1 FROM temp_renamed_tables) THEN
+    UPDATE temp_tables x SET "Name" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."Schema" AND r."Name" = x."Name";
+    UPDATE temp_columns x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_indexes x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_checks x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_fks x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_fks x SET "RelatedTable" = r."OldName" FROM temp_renamed_tables r
+     WHERE r."Schema" = COALESCE(NULLIF(x."RelatedTableSchema", ''), x."TableSchema") AND r."Name" = x."RelatedTable";
+    UPDATE temp_statistics x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_excludes x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_policies x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_partitions x SET "TableName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."TableName";
+    UPDATE temp_partitions x SET "ParentName" = r."OldName" FROM temp_renamed_tables r WHERE r."Schema" = x."TableSchema" AND r."Name" = x."ParentName";
+  END IF;
 
   RAISE NOTICE 'Handle Column Renames';
+  DROP TABLE IF EXISTS temp_renamed_columns;
+  CREATE TEMPORARY TABLE temp_renamed_columns AS
+    SELECT tc."TableSchema", tc."TableName", tc."OldName", tc."Name"
+      FROM temp_columns tc
+     WHERE NOT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tc."TableSchema" AND pc.relname = tc."TableName" AND pa.attname = tc."Name" AND pa.attnum > 0 AND NOT pa.attisdropped)
+       AND tc."OldName" IS NOT NULL
+       AND EXISTS(SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tc."TableSchema" AND pc.relname = tc."TableName" AND pa.attname = tc."OldName" AND pa.attnum > 0 AND NOT pa.attisdropped);
   SELECT STRING_AGG('RAISE NOTICE ''  Rename Column %.%.% to %'', ''' || REPLACE((tc."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."OldName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     'ALTER TABLE ' || "SchemaSmith"."QuoteName"(tc."TableSchema") || '.' || "SchemaSmith"."QuoteName"(tc."TableName") || ' RENAME COLUMN ' || "SchemaSmith"."QuoteName"(tc."OldName") || ' TO ' || "SchemaSmith"."QuoteName"(tc."Name") || ';', CHR(10))
     INTO sql_script
     FROM temp_columns tc
-    WHERE NOT EXISTS(SELECT * FROM information_schema.columns c WHERE c.table_schema = tc."TableSchema" AND c.table_name = tc."TableName" AND c.column_name = tc."Name")
+    WHERE NOT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tc."TableSchema" AND pc.relname = tc."TableName" AND pa.attname = tc."Name" AND pa.attnum > 0 AND NOT pa.attisdropped)
       AND tc."OldName" IS NOT NULL
-      AND EXISTS(SELECT * FROM information_schema.columns c WHERE c.table_schema = tc."TableSchema" AND c.table_name = tc."TableName" AND c.column_name = tc."OldName");
+      AND EXISTS(SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tc."TableSchema" AND pc.relname = tc."TableName" AND pa.attname = tc."OldName" AND pa.attnum > 0 AND NOT pa.attisdropped);
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+    SELECT pg_backend_pid(), 'column', r."TableSchema" || '.' || r."TableName" || '.' || r."Name", CASE WHEN p_WhatIf THEN 'wouldRename' ELSE 'renamed' END,
+           r."TableSchema" || '.' || r."TableName" || '.' || r."OldName"
+      FROM temp_renamed_columns r;
+
+  -- #781: as for tables above, under WhatIf the working set names a renamed column as the server still does, in its own
+  -- row and in each column list where it is an entry's first word (bare or quoted). Expressions are left as written.
+  IF p_WhatIf THEN
+    FOR renamed_column IN SELECT * FROM temp_renamed_columns LOOP
+      UPDATE temp_columns SET "Name" = renamed_column."OldName"
+       WHERE "TableSchema" = renamed_column."TableSchema" AND "TableName" = renamed_column."TableName" AND "Name" = renamed_column."Name";
+      UPDATE temp_indexes
+         SET "IndexColumns" = "SchemaSmith"."RenameInList"("IndexColumns", renamed_column."Name", renamed_column."OldName"),
+             "IncludeColumns" = "SchemaSmith"."RenameInList"("IncludeColumns", renamed_column."Name", renamed_column."OldName")
+       WHERE "TableSchema" = renamed_column."TableSchema" AND "TableName" = renamed_column."TableName";
+      UPDATE temp_excludes SET "IncludeColumns" = "SchemaSmith"."RenameInList"("IncludeColumns", renamed_column."Name", renamed_column."OldName")
+       WHERE "TableSchema" = renamed_column."TableSchema" AND "TableName" = renamed_column."TableName";
+      UPDATE temp_statistics SET "StatisticsColumns" = "SchemaSmith"."RenameInList"("StatisticsColumns", renamed_column."Name", renamed_column."OldName")
+       WHERE "TableSchema" = renamed_column."TableSchema" AND "TableName" = renamed_column."TableName";
+      UPDATE temp_fks SET "Columns" = "SchemaSmith"."RenameInList"("Columns", renamed_column."Name", renamed_column."OldName")
+       WHERE "TableSchema" = renamed_column."TableSchema" AND "TableName" = renamed_column."TableName";
+      UPDATE temp_fks SET "RelatedColumns" = "SchemaSmith"."RenameInList"("RelatedColumns", renamed_column."Name", renamed_column."OldName")
+       WHERE COALESCE(NULLIF("RelatedTableSchema", ''), "TableSchema") = renamed_column."TableSchema" AND "RelatedTable" = renamed_column."TableName";
+    END LOOP;
+  END IF;
 
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_namespace n ON p.pronamespace = n.oid WHERE p.proname = 'CustomTableRestore' AND n.nspname = 'SchemaSmith' ) THEN
     RAISE NOTICE 'Handle Custom Table Restore';
@@ -45,18 +122,18 @@ BEGIN
                       'CALL "SchemaSmith"."CustomTableRestore"(''' || REPLACE((tt."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tt."Name")::TEXT, '''', '''''') || ''');', CHR(10))
       INTO sql_script
       FROM temp_tables tt
-      WHERE NOT EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name");
+      WHERE NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."Name" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'));
     -- Which of them the hook brought back, as SQL Server says: the create step below now leaves them alone.
     SELECT ARRAY_AGG(tt."Schema" || '.' || tt."Name")
       INTO restore_candidates
       FROM temp_tables tt
-      WHERE NOT EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name");
+      WHERE NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."Name" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
     IF NOT p_WhatIf THEN
       FOR restored_table IN SELECT tt."Schema" || '.' || tt."Name"
                               FROM temp_tables tt
                               WHERE tt."Schema" || '.' || tt."Name" = ANY(restore_candidates)
-                                AND EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name")
+                                AND EXISTS(SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."Name" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'))
       LOOP
         RAISE NOTICE '  % Restored', restored_table;
       END LOOP;
@@ -79,20 +156,20 @@ BEGIN
   IF "SchemaSmith"."ServerVersionNum"() < 17
      AND EXISTS (SELECT 1 FROM temp_tables tt
                   WHERE tt."PartitionMethod" <> '' AND COALESCE(tt."AccessMethod", '') <> ''
-                    AND NOT EXISTS (SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name")) THEN
+                    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."Name" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'))) THEN
     IF "SchemaSmith"."UnsupportedFeaturePolicy"() = 'fail' THEN
       RAISE EXCEPTION 'A table access method on a partitioned table requires PostgreSQL 17 (detected major %); table(s): %',
         "SchemaSmith"."ServerVersionNum"(),
         (SELECT STRING_AGG(tt."Schema" || '.' || tt."Name", ', ')
            FROM temp_tables tt
           WHERE tt."PartitionMethod" <> '' AND COALESCE(tt."AccessMethod", '') <> ''
-            AND NOT EXISTS (SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name"));
+            AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."Name" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f')));
     END IF;
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
       SELECT pg_backend_pid(), 'table access method on a partitioned table (PG17)', tt."Schema" || '.' || tt."Name", 'downgraded'
         FROM temp_tables tt
        WHERE tt."PartitionMethod" <> '' AND COALESCE(tt."AccessMethod", '') <> ''
-         AND NOT EXISTS (SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name");
+         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."Name" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'));
   END IF;
 
   RAISE NOTICE 'Add New Tables';
@@ -106,7 +183,7 @@ BEGIN
                        FROM temp_columns tc
                        WHERE tc."TableSchema" = tt."Schema" AND tc."TableName" = tt."Name"
                          -- Defer computed (GENERATED ALWAYS AS expression) columns to the "Add New Computed
-                         -- Columns" step (parity with SQL Server / MySQL) — they may reference columns not yet
+                         -- Columns" step (parity with SQL Server / MySQL) - they may reference columns not yet
                          -- present at CREATE time, and inlining them here created a plain column then churned
                          -- it to generated via a drop-and-re-add. Identity columns are NOT deferred.
                          AND NOT (COALESCE(tc."Generated", 'NEVER') = 'ALWAYS' AND COALESCE(tc."GenerationExpression", '') <> '')) || ')' ||
@@ -130,7 +207,7 @@ BEGIN
                     'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''table'', ''' || REPLACE((tt."Schema" || '.' || tt."Name")::TEXT, '''', '''''') || ''', ''created'');', CHR(10))
     INTO sql_script
     FROM temp_tables tt
-    WHERE NOT EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name");
+    WHERE NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."Name" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'));
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   -- #363: WhatIf twin of the embedded 'table'/'created' audit above; same source.
@@ -138,7 +215,7 @@ BEGIN
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
       SELECT pg_backend_pid(), 'table', tt."Schema" || '.' || tt."Name", 'wouldCreate'
         FROM temp_tables tt
-        WHERE NOT EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name");
+        WHERE NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."Name" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'));
   END IF;
 
   -- Each declared partition the database lacks, parents before children and DEFAULT last at each level (a partition
@@ -166,9 +243,11 @@ BEGIN
                     CASE WHEN p."Method" <> '' THEN ' PARTITION BY ' || p."Method" || ' (' || p."Expression" || ')' ELSE '' END ||
                     CASE WHEN eff."Tablespace" IS NOT NULL AND NOT (p."Method" <> '' AND eff."Tablespace" = db_default_tablespace)
                          THEN ' TABLESPACE ' || "SchemaSmith"."QuoteName"(eff."Tablespace") ELSE '' END || ';' || CHR(10) ||
-                    'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''partition'', ''' ||
-                    REPLACE(p."TableSchema" || '.' || p."ParentName" || '.' || p."Name", '''', '''''') || ''', ''created'', ' ||
-                    COALESCE('''' || REPLACE("SchemaSmith"."OnlineApplyForm"(p_OnlineApply, p."TableSchema", p."TableName", 'partition'), '''', '''''') || '''', 'NULL') || ');', CHR(10)
+                    -- Mode comes before ActionType so the row ends in a quoted value: a preview's printed script leaves out the
+                    -- change rows by matching that ending (ExecuteOrDebug), and a trailing NULL would print the row.
+                    'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Mode", "ActionType") VALUES (pg_backend_pid(), ''partition'', ''' ||
+                    REPLACE(p."TableSchema" || '.' || p."ParentName" || '.' || p."Name", '''', '''''') || ''', ' ||
+                    COALESCE('''' || REPLACE("SchemaSmith"."OnlineApplyForm"(p_OnlineApply, p."TableSchema", p."TableName", 'partition'), '''', '''''') || '''', 'NULL') || ', ''created'');', CHR(10)
                     ORDER BY p."TableSchema", p."TableName", p."Depth", p."IsDefault", p."Position")
     INTO sql_script
     FROM temp_partitions p
@@ -205,7 +284,7 @@ BEGIN
                        FROM temp_columns tc
                        WHERE tc."TableSchema" = tt."Schema" AND tc."TableName" = tt."Name"
                          AND (COALESCE(tc."Generated", 'NEVER') = 'NEVER' OR COALESCE(tc."Generated", '') LIKE 'GENERATED%IDENTITY%')
-                         AND NOT EXISTS (SELECT 1 FROM information_schema.columns ic WHERE ic.table_name = tc."TableName" AND ic.table_schema = tc."TableSchema" AND ic.column_name = tc."Name")))::TEXT, '''', '''''') || ''';' || CHR(10) ||
+                         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tc."TableSchema" AND pc.relname = tc."TableName" AND pa.attname = tc."Name" AND pa.attnum > 0 AND NOT pa.attisdropped)))::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     'ALTER TABLE ' || "SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name") || ' ' ||
                     (SELECT STRING_AGG('ADD ' || "SchemaSmith"."QuoteName"(tc."Name") || ' ' || CASE WHEN tc."IsSerial" THEN tc."SerialKeyword" ELSE tc."DataType" END ||
                             "SchemaSmith"."CollateClause"(tc."Collation") ||
@@ -215,21 +294,21 @@ BEGIN
                        FROM temp_columns tc
                        WHERE tc."TableSchema" = tt."Schema" AND tc."TableName" = tt."Name"
                          AND (COALESCE(tc."Generated", 'NEVER') = 'NEVER' OR COALESCE(tc."Generated", '') LIKE 'GENERATED%IDENTITY%')
-                         AND NOT EXISTS (SELECT 1 FROM information_schema.columns ic WHERE ic.table_name = tc."TableName" AND ic.table_schema = tc."TableSchema" AND ic.column_name = tc."Name")) || ';' || CHR(10) ||
+                         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tc."TableSchema" AND pc.relname = tc."TableName" AND pa.attname = tc."Name" AND pa.attnum > 0 AND NOT pa.attisdropped)) || ';' || CHR(10) ||
                     -- Object-change audit (#243 E5): one row per physical column added (folded ALTER above).
                     COALESCE((SELECT STRING_AGG('INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''column'', ''' || REPLACE((tt."Schema" || '.' || tt."Name" || '.' || tc."Name")::TEXT, '''', '''''') || ''', ''created'');', CHR(10))
                                 FROM temp_columns tc
                                 WHERE tc."TableSchema" = tt."Schema" AND tc."TableName" = tt."Name"
                                   AND (COALESCE(tc."Generated", 'NEVER') = 'NEVER' OR COALESCE(tc."Generated", '') LIKE 'GENERATED%IDENTITY%')
-                                  AND NOT EXISTS (SELECT 1 FROM information_schema.columns ic WHERE ic.table_name = tc."TableName" AND ic.table_schema = tc."TableSchema" AND ic.column_name = tc."Name")), ''), CHR(10))
+                                  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tc."TableSchema" AND pc.relname = tc."TableName" AND pa.attname = tc."Name" AND pa.attnum > 0 AND NOT pa.attisdropped)), ''), CHR(10))
     INTO sql_script
     FROM temp_tables tt
-    WHERE EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name")
+    WHERE EXISTS(SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."Name" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'))
       AND EXISTS (SELECT 1
                     FROM temp_columns tc
                     WHERE tc."TableSchema" = tt."Schema" AND tc."TableName" = tt."Name"
                       AND (COALESCE(tc."Generated", 'NEVER') = 'NEVER' OR COALESCE(tc."Generated", '') LIKE 'GENERATED%IDENTITY%')
-                      AND NOT EXISTS (SELECT 1 FROM information_schema.columns ic WHERE ic.table_name = tc."TableName" AND ic.table_schema = tc."TableSchema" AND ic.column_name = tc."Name"));
+                      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tc."TableSchema" AND pc.relname = tc."TableName" AND pa.attname = tc."Name" AND pa.attnum > 0 AND NOT pa.attisdropped));
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   -- #363: WhatIf twin of the embedded 'column'/'created' audit above; same predicate.
@@ -238,9 +317,9 @@ BEGIN
       SELECT pg_backend_pid(), 'column', tt."Schema" || '.' || tt."Name" || '.' || tc."Name", 'wouldCreate'
         FROM temp_tables tt
         JOIN temp_columns tc ON tc."TableSchema" = tt."Schema" AND tc."TableName" = tt."Name"
-        WHERE EXISTS(SELECT * FROM information_schema.tables t WHERE t.table_schema = tt."Schema" AND t.table_name = tt."Name")
+        WHERE EXISTS(SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tt."Schema" AND pc.relname = tt."Name" AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'))
           AND (COALESCE(tc."Generated", 'NEVER') = 'NEVER' OR COALESCE(tc."Generated", '') LIKE 'GENERATED%IDENTITY%')
-          AND NOT EXISTS (SELECT 1 FROM information_schema.columns ic WHERE ic.table_name = tc."TableName" AND ic.table_schema = tc."TableSchema" AND ic.column_name = tc."Name");
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = tc."TableSchema" AND pc.relname = tc."TableName" AND pa.attname = tc."Name" AND pa.attnum > 0 AND NOT pa.attisdropped);
   END IF;
 END
 $$;

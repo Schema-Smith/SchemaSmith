@@ -68,18 +68,18 @@ BEGIN
     -- here too: NULLIF(TRIM(...), '') normalizes a blank OldName to "no rename", not a bogus empty name.
     v_old_name := NULLIF(TRIM(v_def->>'OldName'), '');
     IF v_old_name IS NOT NULL THEN
-        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = v_schema AND table_name = v_old_name)
-           AND EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = v_schema AND table_name = v_name) THEN
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_old_name AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'))
+           AND EXISTS (SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pc.relkind IN ('r', 'p', 'v', 'm', 'f')) THEN
             RAISE EXCEPTION 'BootstrapTableQuench: both "%"."%" (OldName) and "%"."%" already exist; resolve manually before bootstrap can rename.',
                 v_schema, v_old_name, v_schema, v_name;
-        ELSIF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = v_schema AND table_name = v_old_name)
-          AND NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = v_schema AND table_name = v_name) THEN
+        ELSIF EXISTS (SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_old_name AND pc.relkind IN ('r', 'p', 'v', 'm', 'f'))
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class pc JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pc.relkind IN ('r', 'p', 'v', 'm', 'f')) THEN
             EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_old_name || '" RENAME TO "' || v_name || '"';
         END IF;
     END IF;
 
     -- Step 2: CREATE TABLE IF NOT EXISTS, built from Columns + optional inline PK.
-    -- We always emit CREATE TABLE IF NOT EXISTS — it is a no-op against existing tables.
+    -- We always emit CREATE TABLE IF NOT EXISTS - it is a no-op against existing tables.
     FOR v_col IN SELECT * FROM jsonb_array_elements(v_def->'Columns')
     LOOP
         v_col_name := v_col->>'Name';
@@ -118,12 +118,12 @@ BEGIN
         v_col_name := v_col->>'Name';
         v_col_old_name := NULLIF(TRIM(v_col->>'OldName'), '');
         IF v_col_old_name IS NOT NULL THEN
-            IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = v_schema AND table_name = v_name AND column_name = v_col_old_name)
-               AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = v_schema AND table_name = v_name AND column_name = v_col_name) THEN
+            IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pa.attname = v_col_old_name AND pa.attnum > 0 AND NOT pa.attisdropped)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pa.attname = v_col_name AND pa.attnum > 0 AND NOT pa.attisdropped) THEN
                 RAISE EXCEPTION 'BootstrapTableQuench: both "%"."%"."%" (OldName) and "%" already exist; resolve manually before bootstrap can rename.',
                     v_schema, v_name, v_col_old_name, v_col_name;
-            ELSIF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = v_schema AND table_name = v_name AND column_name = v_col_old_name)
-              AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = v_schema AND table_name = v_name AND column_name = v_col_name) THEN
+            ELSIF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pa.attname = v_col_old_name AND pa.attnum > 0 AND NOT pa.attisdropped)
+              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pa.attname = v_col_name AND pa.attnum > 0 AND NOT pa.attisdropped) THEN
                 EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_name || '" RENAME COLUMN "' || v_col_old_name || '" TO "' || v_col_name || '"';
             END IF;
         END IF;
@@ -143,9 +143,7 @@ BEGIN
              ', ' ORDER BY ord)
       INTO v_sql
       FROM jsonb_array_elements(v_def->'Columns') WITH ORDINALITY AS t(col, ord)
-      WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c
-                          WHERE c.table_schema = v_schema AND c.table_name = v_name
-                            AND c.column_name = (col->>'Name'));
+      WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute pa JOIN pg_catalog.pg_class pc ON pc.oid = pa.attrelid JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = v_schema AND pc.relname = v_name AND pa.attname = (col->>'Name') AND pa.attnum > 0 AND NOT pa.attisdropped);
     IF v_sql IS NOT NULL THEN
         EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_name || '" ' || v_sql;
     END IF;
@@ -181,9 +179,9 @@ BEGIN
             -- The DECLARED column list, which carries its own quoting -- an unquoted name would be folded
             -- to lower case and the pre-check would fail with "column does not exist" on a correct table -- but
             -- with any sort direction removed, which GROUP BY does not accept.
-            SELECT string_agg(CASE WHEN lower(right(btrim(x), 5)) = ' desc'
+            SELECT string_agg(CASE WHEN lower(right(btrim(x), 5) COLLATE "C") = ' desc'
                                         THEN btrim(left(btrim(x), length(btrim(x)) - 5))
-                                   WHEN lower(right(btrim(x), 4)) = ' asc'
+                                   WHEN lower(right(btrim(x), 4) COLLATE "C") = ' asc'
                                         THEN btrim(left(btrim(x), length(btrim(x)) - 4))
                                    ELSE btrim(x) END, ',')
               INTO v_group_cols
@@ -195,8 +193,8 @@ BEGIN
                     v_schema, v_name, v_expected_sig;
             END IF;
             RAISE NOTICE '  Rebuilding PRIMARY KEY %.%: the deployed key does not match its declaration', v_schema, v_name;
-            EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_name || '" DROP CONSTRAINT "' || v_pk_name ||
-                    '", ADD CONSTRAINT "' || v_idx_name || '" PRIMARY KEY (' || (v_idx->>'IndexColumns') || ')';
+            EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_name || '" DROP CONSTRAINT ' || quote_ident(v_pk_name) ||
+                    ', ADD CONSTRAINT "' || v_idx_name || '" PRIMARY KEY (' || (v_idx->>'IndexColumns') || ')';
         END IF;
     END LOOP;
 
@@ -262,7 +260,7 @@ BEGIN
                         THEN 'COALESCE(' || btrim(k.col) || '::text, '''')'
                         -- An explicit ASC is what the catalog renders as nothing, so it is dropped rather than
                         -- compared. Plain string functions, not a regex, so nothing rests on the regex dialect.
-                        WHEN lower(right(btrim(k.col), 4)) = ' asc'
+                        WHEN lower(right(btrim(k.col), 4) COLLATE "C") = ' asc'
                              THEN btrim(left(btrim(k.col), length(btrim(k.col)) - 4))
                         ELSE btrim(k.col) END,
                    ' ', ''), '"', ''), '::text', ''), '(', ''), ')', ''),
@@ -283,7 +281,7 @@ BEGIN
               FROM pg_constraint con
              WHERE con.conindid = v_oid AND con.contype IN ('p', 'u', 'x');
             IF v_conname IS NOT NULL THEN
-                EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_name || '" DROP CONSTRAINT "' || v_conname || '"';
+                EXECUTE 'ALTER TABLE "' || v_schema || '"."' || v_name || '" DROP CONSTRAINT ' || quote_ident(v_conname);
             ELSE
                 EXECUTE 'DROP INDEX "' || v_schema || '"."' || v_idx_name || '"';
             END IF;

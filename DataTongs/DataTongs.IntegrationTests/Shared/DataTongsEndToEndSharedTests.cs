@@ -621,6 +621,51 @@ public abstract class DataTongsEndToEndSharedTests
         }
     }
 
+    // MariaDB's JSON_OBJECT writes the year 0 as 0000, which is not JSON, so DataTongs wrote a file delivery could not parse. MySQL 5.7
+    // and early 8.0 write any year as "base64:type13:...".
+    // It must go as the number: a YEAR column reads the text '0' as 2000.
+    [Test]
+    public void EndToEnd_RoundTrip_YearColumn()
+    {
+        using var command = _connection.CreateCommand();
+        var sourceTable = $"_e2e_yr_s_{Guid.NewGuid():N}".Substring(0, 30);
+        var targetTable = $"_e2e_yr_t_{Guid.NewGuid():N}".Substring(0, 30);
+        try
+        {
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{sourceTable}` (id INT PRIMARY KEY, n YEAR NULL)";
+            command.ExecuteNonQuery();
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{targetTable}` (id INT PRIMARY KEY, n YEAR NULL)";
+            command.ExecuteNonQuery();
+            command.CommandText = $"INSERT INTO `{_testDb}`.`{sourceTable}` VALUES (1, 0), (2, 1901), (3, 2155), (4, NULL), (5, 2000)";
+            command.ExecuteNonQuery();
+
+            var selectColumns = _dataTongs.GetSelectColumns(command, _testDb, sourceTable);
+            var json = _dataTongs.GetTableDataJson(command, selectColumns, _testDb, sourceTable, "`id`", null);
+            Assert.DoesNotThrow(() => JsonText.ParseArray(json), "the extracted file must be valid JSON: " + json);
+            Assert.That(json.Replace(" ", ""), Does.Match("\"n\":0[,}]"));
+            if (!TargetHasNativeJsonTable)
+                Assert.Ignore("Extracted as JSON. Delivery requires native JSON_TABLE (MySQL 8.0 / MariaDB 10.6).");
+            var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, targetTable, json, "`id`",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: DeliveryVersionNum);
+            foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (string.IsNullOrWhiteSpace(batch)) continue;
+                command.CommandText = batch;
+                command.ExecuteNonQuery();
+            }
+
+            command.CommandText = $"SELECT GROUP_CONCAT(COALESCE(n + 0, 'NULL') ORDER BY id) FROM `{_testDb}`.`{targetTable}`";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo("0,1901,2155,NULL,2000"));
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{sourceTable}`";
+            command.ExecuteNonQuery();
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{targetTable}`";
+            command.ExecuteNonQuery();
+        }
+    }
+
     // MariaDB's JSON_ARRAYAGG is cut off at group_concat_max_len (1 MiB by default) with only a warning, so a table whose
     // extracted JSON passed 1 MiB was written unterminated and delivery failed parsing it. 1,200 rows of 1,000 characters.
     [Test]
@@ -752,6 +797,266 @@ public abstract class DataTongsEndToEndSharedTests
             command.ExecuteNonQuery();
             command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{targetTable}`";
             command.ExecuteNonQuery();
+        }
+    }
+
+    // The JSON parser of MySQL 8.0 and 8.4 reads some numbers of 16 or 17 digits one bit off: 1.4809999999999999 is one, and several of the
+    // sums below are others.
+    private static readonly double[] Doubles =
+        [0.1 + 0.2, 1.0000000000000002, 123456789.12345678, 2.2250738585072014e-308, double.MaxValue, -double.MaxValue, 0.1, 1d / 3, Math.PI, 0,
+            1.4809999999999999, .. Enumerable.Range(0, 899).Select(i => 1 + i * 37 / 10000d)];
+
+    private static readonly float[] Singles =
+        [123456.7890625f, 16777215f, 1.0000001f, 3.1415927f, 0.1f, float.MaxValue, -float.MaxValue, 1.17549435e-38f, 0f, -1.5f,
+            .. Enumerable.Range(0, 900).Select(i => 1000 + i / 100f)];
+
+    private void CreateFloats(IDbCommand command, string table)
+    {
+        command.CommandText = $"CREATE TABLE `{_testDb}`.`{table}` (id INT PRIMARY KEY, f FLOAT NULL, d DOUBLE NULL)";
+        command.ExecuteNonQuery();
+        command.CommandText = $"INSERT INTO `{_testDb}`.`{table}` VALUES " + string.Join(", ", Singles.Select((f, i) =>
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"({i}, {(double)f:E16}, {Doubles[i]:E16})"))) + $", ({Singles.Length}, NULL, NULL)";
+        command.ExecuteNonQuery();
+    }
+
+    // MariaDB's JSON_OBJECT writes a FLOAT with six significant digits, so 16777215 was extracted as 16777200. MySQL's are
+    // strings, as its decimals are: a tokenized script hands it the file as it is.
+    [Test]
+    public void TableDataJson_FloatAndDouble_AreWrittenExactly()
+    {
+        using var command = _connection.CreateCommand();
+        var table = $"_e2e_flt_{Guid.NewGuid():N}".Substring(0, 30);
+        try
+        {
+            CreateFloats(command, table);
+
+            var json = _dataTongs.GetTableDataJsonMySql(command, _testDb, table, "`id`", null, null);
+
+            var rows = JArray.Parse(json);
+            Assert.Multiple(() =>
+            {
+                Assert.That(rows.Take(Singles.Length).Select(r => (float)(double)r["f"]), Is.EqualTo(Singles), json);
+                Assert.That(rows.Take(Doubles.Length).Select(r => (double)r["d"]), Is.EqualTo(Doubles), json);
+                Assert.That(rows.Last!["f"]!.Type, Is.EqualTo(JTokenType.Null));
+                Assert.That(rows.Last!["d"]!.Type, Is.EqualTo(JTokenType.Null));
+                var type = Platform == Platform.MariaDb ? JTokenType.Integer : JTokenType.String;
+                Assert.That(rows[1]["f"]!.Type, Is.EqualTo(type), "16777215");
+            });
+        }
+        finally
+        {
+            DropTables(command, table);
+        }
+    }
+
+    // A file from an earlier version, or written by hand, carries them as numbers.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void EndToEnd_RoundTrip_FloatAndDouble(bool asNumbers)
+    {
+        if (!TargetHasNativeJsonTable)
+            Assert.Ignore("Data delivery requires native JSON_TABLE (MySQL 8.0 / MariaDB 10.6).");
+        using var command = _connection.CreateCommand();
+        var sourceTable = $"_e2e_flts_{Guid.NewGuid():N}".Substring(0, 30);
+        var targetTable = $"_e2e_fltt_{Guid.NewGuid():N}".Substring(0, 30);
+        try
+        {
+            CreateFloats(command, sourceTable);
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{targetTable}` (id INT PRIMARY KEY, f FLOAT NULL, d DOUBLE NULL)";
+            command.ExecuteNonQuery();
+
+            var json = _dataTongs.GetTableDataJsonMySql(command, _testDb, sourceTable, "`id`", null, null);
+            if (asNumbers) json = FloatsAsNumbers(json);
+            var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, targetTable, json, "`id`",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: DeliveryVersionNum);
+            foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+            {
+                command.CommandText = batch;
+                command.ExecuteNonQuery();
+            }
+
+            // Compared as doubles: the engine's own text of a FLOAT has six digits.
+            command.CommandText = $@"SELECT COUNT(*) FROM `{_testDb}`.`{sourceTable}` s JOIN `{_testDb}`.`{targetTable}` t ON t.id = s.id
+                WHERE t.f + 0e0 <=> s.f + 0e0 AND t.d <=> s.d";
+            Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(Singles.Length + 1), json);
+        }
+        finally
+        {
+            DropTables(command, sourceTable, targetTable);
+        }
+    }
+
+    // The substituted script is the file as it stands, so only the strings DataTongs writes can arrive exactly on MySQL.
+    [Test]
+    public void TokenizedScript_DeliversFloatAndDoubleExactly()
+    {
+        if (!TargetHasNativeJsonTable)
+            Assert.Ignore("Data delivery requires native JSON_TABLE (MySQL 8.0 / MariaDB 10.6).");
+        using var command = _connection.CreateCommand();
+        var sourceTable = $"_e2e_fltk_{Guid.NewGuid():N}".Substring(0, 30);
+        var targetTable = $"_e2e_fltu_{Guid.NewGuid():N}".Substring(0, 30);
+        try
+        {
+            CreateFloats(command, sourceTable);
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{targetTable}` (id INT PRIMARY KEY, f FLOAT NULL, d DOUBLE NULL)";
+            command.ExecuteNonQuery();
+            var json = _dataTongs.GetTableDataJsonMySql(command, _testDb, sourceTable, "`id`", null, null);
+            var token = $"{targetTable}.tabledata";
+            var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, targetTable, json, "`id`",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: true, mergeFilter: null, contentFileToken: token, mySqlServerVersionNum: DeliveryVersionNum);
+
+            int Delivered(string content)
+            {
+                command.CommandText = $"DELETE FROM `{_testDb}`.`{targetTable}`";
+                command.ExecuteNonQuery();
+                var resolved = Schema.Domain.SqlScript.TokenReplace(script, new List<KeyValuePair<string, string>> { new(token, content) }, Platform);
+                foreach (var batch in resolved.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+                {
+                    command.CommandText = batch;
+                    command.ExecuteNonQuery();
+                }
+                command.CommandText = $@"SELECT COUNT(*) FROM `{_testDb}`.`{sourceTable}` s JOIN `{_testDb}`.`{targetTable}` t ON t.id = s.id
+                    WHERE t.f + 0e0 <=> s.f + 0e0 AND t.d <=> s.d";
+                return Convert.ToInt32(command.ExecuteScalar());
+            }
+
+            Assert.That(Delivered(json), Is.EqualTo(Singles.Length + 1));
+            // An earlier version's file, with numbers: extracted again, it arrives exactly. MySQL 9 reads the numbers right too.
+            if (Platform == Platform.MySQL && _serverVersionNum < 900)
+                AssertEarlierFileMeetsTheStatedLimit(command, sourceTable, targetTable, () => Delivered(FloatsAsNumbers(json)));
+        }
+        finally
+        {
+            DropTables(command, sourceTable, targetTable);
+        }
+    }
+
+    // MySQL before 9 reads a file whose FLOAT and DOUBLE values are JSON numbers in one of two ways, by version:
+    //  - 8.0.11 to 8.0.20, where delivery reads each value as JSON text, refuse the largest FLOATs, whose text has one digit
+    //    too few (error 1264, SQLSTATE 22003), and deliver no row;
+    //  - 8.0.21 and later deliver every row, with the largest FLOATs as NULL and some DOUBLEs one step off in the last digit.
+    // Anything else fails: a row lost without an error, a wrong FLOAT, a DOUBLE further off, or a NULL elsewhere.
+    private void AssertEarlierFileMeetsTheStatedLimit(IDbCommand command, string sourceTable, string targetTable, Func<int> deliver)
+    {
+        DbException refused = null;
+        try { deliver(); }
+        catch (DbException ex) { refused = ex; }
+
+        command.CommandText = $@"SELECT s.id, s.f + 0e0, t.f + 0e0, s.d, t.d, t.id IS NULL FROM `{_testDb}`.`{sourceTable}` s
+            LEFT JOIN `{_testDb}`.`{targetTable}` t ON t.id = s.id ORDER BY s.id";
+        var rows = new List<(int Id, double? SourceF, double? TargetF, double? SourceD, double? TargetD, bool Missing)>();
+        using (var reader = command.ExecuteReader())
+            while (reader.Read())
+                rows.Add((reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetDouble(1), reader.IsDBNull(2) ? null : reader.GetDouble(2),
+                    reader.IsDBNull(3) ? null : reader.GetDouble(3), reader.IsDBNull(4) ? null : reader.GetDouble(4), Convert.ToInt32(reader.GetValue(5)) == 1));
+
+        if (refused != null)
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused.SqlState, Is.EqualTo("22003"), refused.Message);
+                Assert.That(refused.Message, Does.Contain("Out of range value for column 'f'"));
+                Assert.That(rows.Count(r => !r.Missing), Is.Zero, "a refused file delivers no row");
+            });
+            return;
+        }
+
+        var largest = new[] { Array.IndexOf(Singles, float.MaxValue), Array.IndexOf(Singles, -float.MaxValue) };
+        // Compared by their bits: exactly equal, or adjacent doubles (one step off).
+        static long? Bits(double? value) => value.HasValue ? BitConverter.DoubleToInt64Bits(value.Value) : null;
+        static bool WithinOneStep(double? source, double? target) =>
+            Bits(source) == Bits(target) || (source.HasValue && target.HasValue && Math.Abs(Bits(source)!.Value - Bits(target)!.Value) == 1);
+        Assert.Multiple(() =>
+        {
+            Assert.That(rows.Where(r => r.Missing).Select(r => r.Id), Is.Empty, "a row lost without an error");
+            Assert.That(rows.Where(r => largest.Contains(r.Id)).Select(r => r.TargetF), Is.All.Null, "the largest FLOATs arrive as NULL");
+            Assert.That(rows.Where(r => !largest.Contains(r.Id) && Bits(r.TargetF) != Bits(r.SourceF)).Select(r => r.Id), Is.Empty, "a FLOAT arrived changed");
+            Assert.That(rows.Where(r => !WithinOneStep(r.SourceD, r.TargetD)).Select(r => r.Id), Is.Empty, "a DOUBLE more than one step off");
+        });
+    }
+
+    private static string FloatsAsNumbers(string json) =>
+        System.Text.RegularExpressions.Regex.Replace(json, "(\"[fd]\": ?)\"([^\"]+)\"", "$1$2");
+
+    private const string NegativeTimeColumns = "id INT PRIMARY KEY, t1 TIME(1) NULL, t3 TIME(3) NULL, t6 TIME(6) NULL, t0 TIME NULL";
+
+    private static readonly string[][] NegativeTimes =
+    [
+        ["-00:00:01.5", "-00:00:01.500", "-00:00:01.500000", "-00:00:01"],
+        ["-10:00:00.2", "-10:00:00.250", "-10:00:00.250001", "-10:00:00"],
+        ["-00:00:00.1", "-00:00:00.001", "-00:00:00.000001", "00:00:00"],
+        ["-838:59:58.9", "-838:59:58.999", "-838:59:58.999999", "-838:59:59"],
+        ["01:02:03.4", "01:02:03.456", "01:02:03.456789", "01:02:03"]
+    ];
+
+    private void CreateNegativeTimes(IDbCommand command, string table)
+    {
+        command.CommandText = $"CREATE TABLE `{_testDb}`.`{table}` ({NegativeTimeColumns})";
+        command.ExecuteNonQuery();
+        command.CommandText = $"INSERT INTO `{_testDb}`.`{table}` VALUES "
+                              + string.Join(", ", NegativeTimes.Select((row, i) => $"({i + 1}, '{string.Join("', '", row)}')"));
+        command.ExecuteNonQuery();
+    }
+
+    private void DropTables(IDbCommand command, params string[] tables)
+    {
+        foreach (var table in tables)
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{table}`";
+            command.ExecuteNonQuery();
+        }
+    }
+
+    // A negative TIME's '%f' begins with a minus sign of its own, so -00:00:01.500 was extracted as -00:00:01.-50.
+    [Test]
+    public void TableDataJson_NegativeTimeWithAFraction_IsWrittenAsStored()
+    {
+        using var command = _connection.CreateCommand();
+        var table = $"_e2e_neg_{Guid.NewGuid():N}".Substring(0, 30);
+        try
+        {
+            CreateNegativeTimes(command, table);
+
+            var json = _dataTongs.GetTableDataJsonMySql(command, _testDb, table, "`id`", null, null);
+
+            var rows = JArray.Parse(json).Select(row => new[] { (string)row["t1"], (string)row["t3"], (string)row["t6"], (string)row["t0"] }).ToArray();
+            Assert.That(rows, Is.EqualTo(NegativeTimes), json);
+        }
+        finally
+        {
+            DropTables(command, table);
+        }
+    }
+
+    [Test]
+    public void EndToEnd_RoundTrip_NegativeTimeWithAFraction()
+    {
+        if (!TargetHasNativeJsonTable)
+            Assert.Ignore("Data delivery requires native JSON_TABLE (MySQL 8.0 / MariaDB 10.6).");
+        using var command = _connection.CreateCommand();
+        var sourceTable = $"_e2e_negs_{Guid.NewGuid():N}".Substring(0, 30);
+        var targetTable = $"_e2e_negt_{Guid.NewGuid():N}".Substring(0, 30);
+        try
+        {
+            CreateNegativeTimes(command, sourceTable);
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{targetTable}` ({NegativeTimeColumns})";
+            command.ExecuteNonQuery();
+
+            var json = _dataTongs.GetTableDataJsonMySql(command, _testDb, sourceTable, "`id`", null, null);
+            var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, targetTable, json, "`id`",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: DeliveryVersionNum);
+            foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+            {
+                command.CommandText = batch;
+                command.ExecuteNonQuery();
+            }
+
+            command.CommandText = $"SELECT GROUP_CONCAT(CONCAT_WS(' ', t1, t3, t6, t0) ORDER BY id SEPARATOR ', ') FROM `{_testDb}`.`{targetTable}`";
+            Assert.That(Convert.ToString(command.ExecuteScalar()), Is.EqualTo(string.Join(", ", NegativeTimes.Select(row => string.Join(" ", row)))), json);
+        }
+        finally
+        {
+            DropTables(command, sourceTable, targetTable);
         }
     }
 

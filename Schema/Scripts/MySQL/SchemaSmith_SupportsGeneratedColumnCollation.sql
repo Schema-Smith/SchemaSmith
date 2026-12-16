@@ -9,6 +9,7 @@ CREATE FUNCTION `SchemaSmith_SupportsGeneratedColumnCollation`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   DECLARE v_Patch INT DEFAULT SchemaSmith_ServerVersionPatchNum();
   IF VERSION() NOT LIKE '%MariaDB%' THEN

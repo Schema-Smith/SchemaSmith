@@ -1,0 +1,3266 @@
+{
+ "engine": "SqlServer",
+ "versions": [
+  "10",
+  "11",
+  "12",
+  "13",
+  "14",
+  "15",
+  "16",
+  "17"
+ ],
+ "exact": {
+  "10": "10.50.4000.0",
+  "11": "11.0.7001.0",
+  "12": "12.0.6024.0",
+  "13": "13.0.6404.1",
+  "14": "14.0.3560.2",
+  "15": "15.0.4500.2",
+  "16": "16.0.4260.1",
+  "17": "17.0.5015.4"
+ },
+ "kinds": [
+  {
+   "scope": "Database",
+   "kind": "Option",
+   "settings": [
+    {
+     "name": "ACCELERATED_DATABASE_RECOVERY",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ALLOW_SNAPSHOT_ISOLATION",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ANSI_NULLS",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ANSI_PADDING",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ANSI_WARNINGS",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ARITHABORT",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "AUTO_CLOSE",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "AUTO_CREATE_STATISTICS",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "AUTO_SHRINK",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "AUTO_UPDATE_STATISTICS",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "AUTO_UPDATE_STATISTICS_ASYNC",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "COMPATIBILITY_LEVEL",
+     "domains": [
+      {
+       "versions": [
+        "10"
+       ],
+       "type": "integer",
+       "values": [
+        "80",
+        "90",
+        "100"
+       ],
+       "restart": false
+      },
+      {
+       "versions": [
+        "11"
+       ],
+       "type": "integer",
+       "values": [
+        "90",
+        "100",
+        "110"
+       ],
+       "restart": false
+      },
+      {
+       "versions": [
+        "12"
+       ],
+       "type": "integer",
+       "values": [
+        "100",
+        "110",
+        "120"
+       ],
+       "restart": false
+      },
+      {
+       "versions": [
+        "13"
+       ],
+       "type": "integer",
+       "values": [
+        "100",
+        "110",
+        "120",
+        "130"
+       ],
+       "restart": false
+      },
+      {
+       "versions": [
+        "14"
+       ],
+       "type": "integer",
+       "values": [
+        "100",
+        "110",
+        "120",
+        "130",
+        "140"
+       ],
+       "restart": false
+      },
+      {
+       "versions": [
+        "15"
+       ],
+       "type": "integer",
+       "values": [
+        "100",
+        "110",
+        "120",
+        "130",
+        "140",
+        "150"
+       ],
+       "restart": false
+      },
+      {
+       "versions": [
+        "16"
+       ],
+       "type": "integer",
+       "values": [
+        "100",
+        "110",
+        "120",
+        "130",
+        "140",
+        "150",
+        "160"
+       ],
+       "restart": false
+      },
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "values": [
+        "100",
+        "110",
+        "120",
+        "130",
+        "140",
+        "150",
+        "160",
+        "170"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "CONCAT_NULL_YIELDS_NULL",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "DELAYED_DURABILITY",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "DISABLED",
+        "ALLOWED",
+        "FORCED"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "NUMERIC_ROUNDABORT",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "PAGE_VERIFY",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "CHECKSUM",
+        "TORN_PAGE_DETECTION",
+        "NONE"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "PARAMETERIZATION",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "SIMPLE",
+        "FORCED"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "QUOTED_IDENTIFIER",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "READ_COMMITTED_SNAPSHOT",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "RECOVERY",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "FULL",
+        "BULK_LOGGED",
+        "SIMPLE"
+       ],
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "TARGET_RECOVERY_TIME",
+     "domains": [
+      {
+       "versions": [
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "TRUSTWORTHY",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "enum",
+       "values": [
+        "ON",
+        "OFF"
+       ],
+       "restart": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "scope": "Database",
+   "kind": "ScopedConfiguration",
+   "settings": [
+    {
+     "name": "ACCELERATED_PLAN_FORCING",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ASYNC_STATS_UPDATE_WAIT_AT_LOW_PRIORITY",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "BATCH_MODE_ADAPTIVE_JOINS",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "BATCH_MODE_MEMORY_GRANT_FEEDBACK",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "BATCH_MODE_ON_ROWSTORE",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "CE_FEEDBACK",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "CE_FEEDBACK_FOR_EXPRESSIONS",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "DEFERRED_COMPILATION_TV",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "DOP_FEEDBACK",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "DW_COMPATIBILITY_LEVEL",
+     "domains": [
+      {
+       "versions": [
+        "16"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ELEVATE_ONLINE",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ELEVATE_RESUMABLE",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "EXEC_QUERY_STATS_FOR_SCALAR_FUNCTIONS",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "FORCE_SHOWPLAN_RUNTIME_PARAMETER_COLLECTION",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "FULLTEXT_INDEX_VERSION",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "GLOBAL_TEMPORARY_TABLE_AUTO_DROP",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "IDENTITY_CACHE",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "INTERLEAVED_EXECUTION_TVF",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ISOLATE_SECURITY_POLICY_CARDINALITY",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "LAST_QUERY_PLAN_STATS",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "LEDGER_DIGEST_STORAGE_ENDPOINT",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "LEGACY_CARDINALITY_ESTIMATION",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "LIGHTWEIGHT_QUERY_PROFILING",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "MAXDOP",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "MEMORY_GRANT_FEEDBACK_PERCENTILE_GRANT",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "MEMORY_GRANT_FEEDBACK_PERSISTENCE",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "OPTIMIZE_FOR_AD_HOC_WORKLOADS",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "OPTIMIZED_PLAN_FORCING",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "OPTIMIZED_SP_EXECUTESQL",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "OPTIONAL_PARAMETER_OPTIMIZATION",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "PARAMETER_SENSITIVE_PLAN_OPTIMIZATION",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "PARAMETER_SNIFFING",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "PAUSED_RESUMABLE_INDEX_ABORT_DURATION_MINUTES",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "QUERY_OPTIMIZER_HOTFIXES",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "READABLE_SECONDARY_TEMPORARY_STATS_AUTO_CREATE",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "READABLE_SECONDARY_TEMPORARY_STATS_AUTO_UPDATE",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "ROW_MODE_MEMORY_GRANT_FEEDBACK",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "TSQL_SCALAR_UDF_INLINING",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "VERBOSE_TRUNCATION_WARNINGS",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "XTP_PROCEDURE_EXECUTION_STATISTICS",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "XTP_QUERY_EXECUTION_STATISTICS",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "scope": "Server",
+   "kind": "Configuration",
+   "settings": [
+    {
+     "name": "access check cache bucket count",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "65536",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "access check cache quota",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "Ad Hoc Distributed Queries",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ADR cleaner lock timeout (s)",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ADR cleaner retry timeout (min)",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ADR Cleaner Thread Count",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ADR Preallocation Factor",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "affinity I/O mask",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "-2147483648",
+       "max": "2147483647",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "affinity mask",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "-2147483648",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "affinity64 I/O mask",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "-2147483648",
+       "max": "2147483647",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "affinity64 mask",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "-2147483648",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "Agent XPs",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "allow filesystem enumeration",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "allow polybase export",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "allow server scoped db credentials",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "allow updates",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "automatic soft-NUMA disabled",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "availability group commit time (ms)",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "10",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "awe enabled",
+     "domains": [
+      {
+       "versions": [
+        "10"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "backup checksum default",
+     "domains": [
+      {
+       "versions": [
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "backup compression algorithm",
+     "domains": [
+      {
+       "versions": [
+        "16"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2",
+       "restart": false
+      },
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "3",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "backup compression default",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "blocked process threshold (s)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "86400",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "c2 audit mode",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "clr enabled",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "clr strict security",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "column encryption enclave type",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "common criteria compliance enabled",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "contained database authentication",
+     "domains": [
+      {
+       "versions": [
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "cost threshold for parallelism",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "cross db ownership chaining",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "cursor threshold",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "Data processed daily limit in TB",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "Data processed monthly limit in TB",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "Data processed weekly limit in TB",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "Database Mail XPs",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default full-text language",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default language",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "9999",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "default trace enabled",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "disallow results from triggers",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "EKM provider enabled",
+     "domains": [
+      {
+       "versions": [
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "external AI runtimes enabled",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "external rest endpoint enabled",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "external scripts enabled",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      },
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "external xtp dll gen util enabled",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "filestream access level",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "fill factor (%)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "100",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "ft crawl bandwidth (max)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ft crawl bandwidth (min)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ft notify bandwidth (max)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "ft notify bandwidth (min)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "hadoop connectivity",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "7",
+       "restart": true
+      },
+      {
+       "versions": [
+        "15"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "8",
+       "restart": true
+      },
+      {
+       "versions": [
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "8",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "hardware offload config",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "255",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "hardware offload enabled",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "hardware offload mode",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "255",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "in-doubt xact resolution",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "index create memory (KB)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "704",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "lightweight pooling",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "locks",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "5000",
+       "max": "2147483647",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max degree of parallelism",
+     "domains": [
+      {
+       "versions": [
+        "10"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1024",
+       "restart": false
+      },
+      {
+       "versions": [
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max full-text crawl range",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "256",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max lock manager cache memory (%)",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "min": "20",
+       "max": "60",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max RPC request params (KB)",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max server memory (MB)",
+     "domains": [
+      {
+       "versions": [
+        "10"
+       ],
+       "type": "integer",
+       "min": "16",
+       "max": "2147483647",
+       "restart": false
+      },
+      {
+       "versions": [
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "128",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max server tiered memory (MB)",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max text repl size (B)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "max UCS send boxcars",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "min": "256",
+       "max": "2048",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "max worker threads",
+     "domains": [
+      {
+       "versions": [
+        "10"
+       ],
+       "type": "integer",
+       "min": "128",
+       "max": "32767",
+       "restart": true
+      },
+      {
+       "versions": [
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "128",
+       "max": "65535",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "media retention",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "365",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "min memory per query (KB)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "512",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "min server memory (MB)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "nested triggers",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "network packet size (B)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "512",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "Ole Automation Procedures",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "open objects",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "openrowset auto_create_statistics",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "optimize for ad hoc workloads",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "PH timeout (s)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "3600",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "polybase enabled",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "polybase network encryption",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      },
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "precompute rank",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "priority boost",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "query governor cost limit",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "query wait (s)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "-1",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "recovery interval (min)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "remote access",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "remote admin connections",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "remote data archive",
+     "domains": [
+      {
+       "versions": [
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "remote login timeout (s)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "remote proc trans",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "remote query timeout (s)",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "Replication XPs",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "scan for startup procs",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "server trigger recursion",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "set working set size",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "show advanced options",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "SLOG memory quota (%)",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "min": "1",
+       "max": "100",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "SMO and DMO XPs",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "SQL Mail XPs",
+     "domains": [
+      {
+       "versions": [
+        "10"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "suppress recovery model errors",
+     "domains": [
+      {
+       "versions": [
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "tempdb metadata memory-optimized",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "tiered memory enabled",
+     "domains": [
+      {
+       "versions": [
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "transform noise words",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "two digit year cutoff",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "1753",
+       "max": "9999",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "user connections",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "32767",
+       "restart": true
+      }
+     ]
+    },
+    {
+     "name": "user instance timeout",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13"
+       ],
+       "type": "integer",
+       "min": "5",
+       "max": "65535",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "user instances enabled",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "user options",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "32767",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "version high part of SQL Server",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "-2147483648",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "version low part of SQL Server",
+     "domains": [
+      {
+       "versions": [
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "-2147483648",
+       "max": "2147483647",
+       "restart": false
+      }
+     ]
+    },
+    {
+     "name": "xp_cmdshell",
+     "domains": [
+      {
+       "versions": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17"
+       ],
+       "type": "integer",
+       "min": "0",
+       "max": "1",
+       "restart": false
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

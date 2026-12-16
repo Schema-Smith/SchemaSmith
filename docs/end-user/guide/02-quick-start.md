@@ -102,6 +102,8 @@ Now let's go the other direction. Pretend you already have a database and want t
 
 > **PostgreSQL, MySQL, or MariaDB?** Three edits. Set `"Platform"` to `"PostgreSQL"`, `"MySQL"`, or `"MariaDb"`. Replace the SQL Server-style `"Server": "localhost,1440"` with `"Server": "localhost"` plus a `"Port"` entry (`5432`, `3306`, or `3317` for the Docker demos). Drop the `ConnectionProperties` block -- `TrustServerCertificate` is a SQL Server driver key; the other engines take their own keys there (`SslMode`, for instance) and need none for the demo containers. The `Database` is lowercase `northwind` on MySQL and MariaDB. The `ShouldCast` flags you don't need are simply ignored: schemas, sequences, materialized views, exclude constraints, full-text indexes, events -- all the per-platform object types are toggled from the same flag list.
 
+> **Tip:** The password sits in this file to keep the walkthrough to one step. Outside a local demo, leave `Password` out of the file and set it in your shell instead -- `SmithySettings_Source__Password` here, `SmithySettings_Target__Password` for SchemaQuench in Step 4. Any setting can come from a `SmithySettings_` environment variable, and it overrides the file. See [Environment Variables](../reference/configuration.md#environment-variables), and the project's [security posture](../../../SECURITY-POSTURE.md) for how the tools handle credentials.
+
 Run the extraction:
 
 ```bash

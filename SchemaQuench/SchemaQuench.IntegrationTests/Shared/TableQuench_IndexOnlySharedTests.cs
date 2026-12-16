@@ -908,7 +908,10 @@ public abstract class TableQuench_IndexOnlySharedTests
     private string CreateScratchDb(IDbCommand cmd, string ddl)
     {
         var db = $"IdxOnlyFk_{Guid.NewGuid():N}"[..22];
-        cmd.CommandText = $"CREATE DATABASE `{db}`; {ddl.Replace("{db}", db)}";
+        cmd.CommandText = $"CREATE DATABASE `{db}`";
+        cmd.ExecuteNonQuery();
+        ScratchDatabaseHelpers.KindleInto(cmd, Platform, db);
+        cmd.CommandText = ddl.Replace("{db}", db);
         cmd.ExecuteNonQuery();
         return db;
     }
@@ -916,8 +919,8 @@ public abstract class TableQuench_IndexOnlySharedTests
     private void RunIndexOnly(IDbCommand cmd, string db, string json, bool whatIf = false)
     {
         cmd.CommandTimeout = 300;
-        cmd.CommandText = $"CALL `{MainDb}`.SchemaSmith_ParseTableJson('{db}', '{json.Replace("'", "''")}'); " +
-                          $"CALL `{MainDb}`.SchemaSmith_IndexOnlyQuench('IdxOnlyFkProduct', '{db}', {(whatIf ? 1 : 0)}, 1, 1);";
+        cmd.CommandText = $"CALL `{db}`.SchemaSmith_ParseTableJson('{db}', '{json.Replace("'", "''")}'); " +
+                          $"CALL `{db}`.SchemaSmith_IndexOnlyQuench('IdxOnlyFkProduct', '{db}', {(whatIf ? 1 : 0)}, 1, 1);";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
 
@@ -927,13 +930,13 @@ public abstract class TableQuench_IndexOnlySharedTests
         return cmd.ExecuteScalar()?.ToString();
     }
 
-    private string IndexAudit(IDbCommand cmd) => Scalar(cmd,
-        $"SELECT GROUP_CONCAT(CONCAT(ObjectName, ' ', ActionType) ORDER BY ObjectName, ActionType SEPARATOR '; ') FROM `{MainDb}`.SchemaSmith_ChangeAudit " +
+    private static string IndexAudit(IDbCommand cmd, string db) => Scalar(cmd,
+        $"SELECT GROUP_CONCAT(CONCAT(ObjectName, ' ', ActionType) ORDER BY ObjectName, ActionType SEPARATOR '; ') FROM `{db}`.SchemaSmith_ChangeAudit " +
         "WHERE SessionId = CONNECTION_ID() AND ObjectType = 'index'") ?? "";
 
     private void DropScratchDb(IDbCommand cmd, string db)
     {
-        cmd.CommandText = $"DROP DATABASE IF EXISTS `{db}`; DELETE FROM `{MainDb}`.SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID();";
+        cmd.CommandText = $"DROP DATABASE IF EXISTS `{db}`";
         cmd.ExecuteNonQuery();
     }
 
@@ -1043,8 +1046,6 @@ public abstract class TableQuench_IndexOnlySharedTests
             """);
         try
         {
-            cmd.CommandText = $"DELETE FROM `{MainDb}`.SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()";
-            cmd.ExecuteNonQuery();
             RunIndexOnly(cmd, db, """
                 [ { "Name": "T", "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "IndexColumns": "Id" },
                                               { "Name": "idx_old", "IndexColumns": "B" },
@@ -1052,10 +1053,58 @@ public abstract class TableQuench_IndexOnlySharedTests
                 """, whatIf);
 
             // An index the package does not declare is named as the server spells its table: `t` under lower_case_table_names=1.
-            Assert.That(IndexAudit(cmd), Is.EqualTo(expected).IgnoreCase);
+            Assert.That(IndexAudit(cmd, db), Is.EqualTo(expected).IgnoreCase);
         }
         finally
         {
+            DropScratchDb(cmd, db);
+        }
+    }
+
+    // A rename was recorded as made before its ALTER ran, so a rename that failed (here another session's open
+    // transaction has read the table, so the ALTER waits past the lock wait) still left "renamed" in the audit, and the
+    // deployment summary reported it. The full table quench recorded its index renames the same way.
+    [TestCase(true, TestName = "IndexOnlyQuench_ARenameThatFails_IsNotRecordedAsMade")]
+    [TestCase(false, TestName = "TableQuench_AnIndexRenameThatFails_IsNotRecordedAsMade")]
+    public void ARenameThatFails_IsNotRecordedAsMade(bool indexOnly)
+    {
+        using var cmd = _connection.CreateCommand();
+        var db = CreateScratchDb(cmd, """
+            CREATE TABLE `{db}`.`T` (`Id` INT NOT NULL PRIMARY KEY, `A` INT, INDEX `idx_old` (`A`));
+            """);
+        // Only an index the product owns is renamed rather than replaced.
+        cmd.CommandText = $"INSERT INTO `{db}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName) " +
+                          $"VALUES ('IdxOnlyFkProduct', '', '{db}', 'INDEX', 'T.idx_old')";
+        cmd.ExecuteNonQuery();
+        using var holder = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
+        holder.Open();
+        try
+        {
+            using (var hold = holder.CreateCommand())
+            {
+                hold.CommandText = $"START TRANSACTION; SELECT COUNT(*) FROM `{db}`.`T`";
+                hold.ExecuteNonQuery();
+            }
+            cmd.CommandText = "SET SESSION lock_wait_timeout = 2";
+            cmd.ExecuteNonQuery();
+            cmd.CommandTimeout = 300;
+            const string json = """[ { "Name": "T", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false }, { "Name": "A", "DataType": "INT", "Nullable": true } ], "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "IndexColumns": "Id" }, { "Name": "idx_new", "IndexColumns": "A" } ] } ]""";
+            cmd.CommandText = indexOnly
+                ? $"CALL `{db}`.SchemaSmith_ParseTableJson('{db}', '{json}'); CALL `{db}`.SchemaSmith_IndexOnlyQuench('IdxOnlyFkProduct', '{db}', 0, 1, 1);"
+                : $"CALL `{db}`.SchemaSmith_TableQuench('IdxOnlyFkProduct', '{db}', '{json}', 0, 1, 0);";
+            var stop = Assert.Catch<Exception>(() => cmd.ExecuteNonQuery(), "the held table did not stop the rename");
+
+            Assert.That(IndexAudit(cmd, db), Does.Not.Contain("renamed"), $"a rename that did not run was recorded as made ({stop.Message})");
+        }
+        finally
+        {
+            using (var release = holder.CreateCommand())
+            {
+                release.CommandText = "ROLLBACK";
+                release.ExecuteNonQuery();
+            }
+            cmd.CommandText = "SET SESSION lock_wait_timeout = DEFAULT";
+            cmd.ExecuteNonQuery();
             DropScratchDb(cmd, db);
         }
     }

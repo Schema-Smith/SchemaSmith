@@ -78,15 +78,139 @@ self-hosted runner with SchemaQuench pre-installed required. Modes: `deploy`,
 pass the password via env, never on the command line; outputs include
 `exit-code`, `log-dir`, `summary-path` and `summary-json-path`.
 
+**Inputs.** Every input is optional and is passed as text.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `version` | the action's tag | The SchemaSmith release to run, written as its tag (`v2026.12.0`) or `latest`. Left blank, the action uses the tag it was pinned to; pinned to anything else (`@main`, a commit), it uses the latest release. |
+| `mode` | `deploy` | `deploy`, `whatif`, `drift`, `validate`, `test-connection` or `preview-targets`. Any other value fails the step. |
+| `product-path` | `.` | The schema package: the folder that holds `Product.json`, or a zip of it. The step fails if the path does not exist. |
+| `server` | _(blank)_ | The target server. Required in every mode except `validate`. |
+| `user` | _(blank)_ | The target login. Blank means Windows authentication on SQL Server. |
+| `password` | _(blank)_ | The login's password. It reaches SchemaQuench as an environment variable, never on the command line. |
+| `step-summary` | `true` | Writes the deployment summary to the job's page. `false` turns it off. |
+| `pr-comment` | `false` | `true` posts the summary on the pull request and updates that comment on later runs. Needs `permissions: pull-requests: write`, and does nothing on a run that is not for a pull request. |
+| `extra-args` | _(blank)_ | Further SchemaQuench switches, as `--Key=value` separated by spaces: `--Target:Port=5432`, `--Target:ConnectionProperties:TrustServerCertificate=True`, `--MaxThreads=4`. |
+
+`extra-args` is split on spaces, so a value that contains one cannot go through it. Set that setting as a `SmithySettings_` environment variable on the step or the job instead -- the action passes the environment through to SchemaQuench.
+
+**Outputs.**
+
+| Output | Meaning |
+|---|---|
+| `exit-code` | SchemaQuench's exit code: `0` success; `1` finished with something not applied; `2` failed; `3` unexpected error; `4` logs could not be archived; `5` drift found. The step ends with the same code, so any non-zero code fails it. |
+| `log-dir` | The folder that holds the run's logs and summary, under the runner's temp directory. |
+| `summary-path` | The path of `SchemaQuench - Summary.md`; empty when the run wrote none. |
+| `summary-json-path` | The path of `SchemaQuench - Summary.json`; empty when the run wrote none. |
+
+`deploy`, `whatif` and `drift` write the summary. Read an output from a later step as `${{ steps.<id>.outputs.exit-code }}`, where `<id>` is the `id` you gave the action's step.
+
 The run reports itself on the workflow run with no extra steps:
 
 - **Job summary.** The deployment summary appears on the job's page (turn it off with `step-summary: false`).
 - **Annotations.** Each failed target is an error annotation, placed on the failing script when it is in the repository, so it shows on that file in the pull request. Drift, features the target could not take, and changes the destructive-change policy refused are warnings. GitHub shows ten of each per step; the rest are in the summary.
-- **Pull-request comment.** With `pr-comment: true` on a pull request, the summary is posted as a comment and the same comment is updated on later runs. The workflow needs `permissions: pull-requests: write`; a pull request from a fork cannot have it, and then the run notes that and carries on.
+- **Pull-request comment.** With `pr-comment: true` on a pull request, the summary is posted as a comment and the same comment is updated on later runs. A `WhatIf` run's comment names each object it would create, change or drop, so the review covers the database change along with the code. The workflow needs `permissions: pull-requests: write`; a pull request from a fork cannot have it, and then the run notes that and carries on.
 
 On a self-hosted runner, the annotations and the comment need `jq`, which GitHub-hosted runners already have; without it the run still deploys, and a notice says what was skipped. On Windows the action runs in Git Bash, so a Windows runner needs Git for Windows.
 
 `mode: drift` runs a [drift check](../reference/schemaquench.md#drift-checks) and fails the step with exit code `5` when a target has drifted; add `continue-on-error: true` to report drift without failing the job.
+
+**A complete workflow.** One file covers the three jobs most teams want: validate and preview on a pull request, deploy on a merge to `main`, and check for drift on a schedule. Save it as `.github/workflows/schema.yml`, change `./schema` to your package folder, and replace the tag with the release you run.
+
+```yaml
+name: Database schema
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'schema/**'
+  push:
+    branches: [main]
+    paths:
+      - 'schema/**'
+  schedule:
+    - cron: '0 6 * * *'        # every day at 06:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write     # lets the preview be posted on the pull request
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Validate the package
+        uses: Schema-Smith/schemasmith-deploy@v2026.12.0
+        with:
+          mode: validate
+          product-path: ./schema
+
+      - name: Preview the change
+        uses: Schema-Smith/schemasmith-deploy@v2026.12.0
+        with:
+          mode: whatif
+          product-path: ./schema
+          server: ${{ secrets.DB_SERVER }}
+          user: ${{ secrets.DB_USER }}
+          password: ${{ secrets.DB_PASSWORD }}
+          pr-comment: true
+
+  deploy:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production    # add required reviewers to this environment to gate the deploy
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Deploy
+        id: deploy
+        uses: Schema-Smith/schemasmith-deploy@v2026.12.0
+        with:
+          mode: deploy
+          product-path: ./schema
+          server: ${{ secrets.DB_SERVER }}
+          user: ${{ secrets.DB_USER }}
+          password: ${{ secrets.DB_PASSWORD }}
+
+      - name: Keep the deployment summary
+        if: always() && steps.deploy.outputs.summary-json-path != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: deployment-summary
+          path: |
+            ${{ steps.deploy.outputs.summary-path }}
+            ${{ steps.deploy.outputs.summary-json-path }}
+
+  drift:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check for drift
+        uses: Schema-Smith/schemasmith-deploy@v2026.12.0
+        with:
+          mode: drift
+          product-path: ./schema
+          server: ${{ secrets.DB_SERVER }}
+          user: ${{ secrets.DB_USER }}
+          password: ${{ secrets.DB_PASSWORD }}
+```
+
+Create three secrets -- `DB_SERVER`, `DB_USER` and `DB_PASSWORD` -- in the repository, or in the `production` environment so only the gated job can read the production login. Then fit the workflow to your setup:
+
+- **Reach the database.** A GitHub-hosted runner connects from GitHub's network. If the server is not reachable from there, change `runs-on` to `self-hosted`.
+- **Port and certificate.** A server on a non-default port takes `extra-args: --Target:Port=5432`. A SQL Server with a self-signed certificate takes `extra-args: --Target:ConnectionProperties:TrustServerCertificate=True`.
+- **What the preview hits.** `mode: whatif` previews against the server the secrets name. It changes none of your objects, but it installs SchemaSmith's helper objects there, so the login needs the same rights as a deploy.
+- **Forks.** A pull request from a fork gets no secrets, so the preview step fails for lack of a server. Validation still runs.
+- **MySQL and MariaDB.** A drift check there needs one of two settings; see [Drift check](#drift-check) below.
+- **Report, don't fail.** The drift job fails with exit code `5` when a target has drifted. Add `continue-on-error: true` to that step to record the drift without a red run.
 
 ### Jenkins
 
@@ -300,7 +424,7 @@ The standard deployment profile. Structural changes land, helper procedures stay
 }
 ```
 
-`DropTablesRemovedFromProduct` is environment-dependent. Set `true` in CI and staging to catch removals early. In production many teams set it `false` for rollback safety — the next release can always clean it up once the window passes. See [DropTablesRemovedFromProduct](../reference/schemaquench.md#droptablesremovedfromproduct) and the rollback guidance in [Chapter 08](08-rollback-and-recovery.md) for the full reasoning.
+`DropTablesRemovedFromProduct` is environment-dependent. Set `true` in CI and staging to catch removals early. In production many teams set it `false` for rollback safety — the next release can always clean it up once the window passes. See [DropTablesRemovedFromProduct](../reference/configuration.md#droptablesremovedfromproduct) and the rollback guidance in [Chapter 08](08-rollback-and-recovery.md) for the full reasoning.
 
 ### Datafix patch pipeline
 
@@ -329,9 +453,14 @@ SchemaQuench --Drift
 ```
 
 `--DriftFailOn:drop` narrows the gate to removals, and `--DriftFailOn:migrations` fails a target whose release is not
-deployed yet. On MySQL and MariaDB, either set `KindleTheForge: false` against targets that have been deployed, or point
-`Target:DriftHelperDatabase` at a database of its own so the target is not touched. See
+deployed yet. On MySQL and MariaDB, either set `KindleTheForge: false` against targets deployed with this version, or
+point `Target:DriftHelperDatabase` at a database of its own so the target is not touched. See
 [Drift Checks](../reference/schemaquench.md#drift-checks).
+
+A job that turns kindling off -- a drift check, or a preview or deploy that updates tables -- first checks that the helpers
+in each database are the ones its SchemaQuench version installs with the job's settings, and stops that target with exit
+code `2`, changing no object, when they are not. So when you upgrade the tools, let one deploy with kindling on, using the
+settings those jobs use, reach each database before the jobs that turn it off. See [KindleTheForge](../reference/schemaquench.md#kindletheforge).
 
 ### Idempotency CI check
 
@@ -356,6 +485,63 @@ SchemaQuench --RunLabel:2026.11.3
 ```
 
 Archive `SchemaQuench - Summary.json` with the build, and any summary found later says which release, commit and pipeline run it came from. Two targets whose `run.package.contentHash` match received the same package, even when it was deployed from an artifact with no commit to compare. The fields: [Run identity](../reference/deployment-summary-report.md#run-identity).
+
+## Structured logs
+
+A pipeline's logs usually end up in a log platform, and a platform wants fields, not prose. Set `LogFormat` to `json` and every tool writes one JSON object per line, to the console and to its log files:
+
+```bash
+SchemaQuench --LogFormat:json
+```
+
+```json
+{"timestamp":"2026-11-09T14:03:22.123Z","level":"info","message":"Quenching tables","tool":"SchemaQuench","runId":"5d2c1a0e-7f3b-4a55-9a0c-1c2f6f0e8b11","logger":"progress","server":"sql01","database":"Billing_0042","template":"Tenant"}
+```
+
+The fields are the ones collectors pick up without parse rules -- `timestamp`, `level`, `message` -- plus what you would otherwise have to cut out of the text: the `tool`, the `runId`, and on a target's lines the `server`, `database`, `schema` and `template`. So "every error from last night's deploy to tenant 42" is a filter, not a regular expression.
+
+Two things make it safe to switch on in an existing pipeline. The log files keep their names, so a collector already tailing `SchemaQuench - Progress.log` keeps working. And `runId` is the same id the deployment summary carries, so a log line and a `Summary.json` join on it.
+
+The setting works in all four tools and, like any setting, can come from the settings file, the `SmithySettings_LogFormat` environment variable, or the command line. The default is `text`. The field list is in [Structured logs](../reference/configuration.md#structured-logs).
+
+## Deployment record
+
+The deployment summary is a file, and files end up somewhere else. So every deployment also leaves a row in the target itself, in `SchemaSmith.DeploymentHistory` (`SchemaSmith_DeploymentHistory` on MySQL and MariaDB): one row per template deployed to a database, or per schema for a schema template. Months later, with no build artifacts to hand, the database can still say when it was last deployed, from which commit, by whom, and how that ended.
+
+**What a row holds.** The run's id, the product, template and schema; when it started and finished (UTC); the outcome and how many changes the run applied; the SchemaQuench version and the package's content hash; the commit, branch, run label and pipeline link from the [run identity](../reference/deployment-summary-report.md#run-identity); who ran it and the login the database saw. Names only -- never a credential.
+
+**How a row ends.** It is written as `Started` before the first change, so a run that dies a moment later still leaves it. When the target finishes it becomes `Success`, `Failed`, or `Incomplete` (the target lacked a feature the package declares). A row still `Started` is a run that never finished, or one still going.
+
+The last deployments to a database:
+
+```sql
+-- SQL Server
+SELECT TOP (5) StartedUtc, Outcome, Template, RunLabel, SourceCommit, DeployedAs
+  FROM SchemaSmith.DeploymentHistory ORDER BY StartedUtc DESC;
+```
+
+```sql
+-- PostgreSQL
+SELECT "StartedUtc", "Outcome", "Template", "RunLabel", "SourceCommit", "DeployedAs"
+  FROM "SchemaSmith"."DeploymentHistory" ORDER BY "StartedUtc" DESC LIMIT 5;
+```
+
+```sql
+-- MySQL and MariaDB
+SELECT StartedUtc, Outcome, Template, RunLabel, SourceCommit, DeployedAs
+  FROM SchemaSmith_DeploymentHistory ORDER BY StartedUtc DESC LIMIT 5;
+```
+
+The row's `RunId` is the `run.id` of that run's `Summary.json`, and the `runId` on its JSON log lines, so the three find each other.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `DeploymentHistory` | `on` | `off` writes no rows. |
+| `DeploymentHistoryRetentionDays` | `400` | After each deployment, this product's rows that started longer ago than this are removed. `0` keeps everything. |
+
+> **Note:** The record is evidence, never a gate. SchemaQuench does not read the table to decide anything, and a row that cannot be written is one warning in the log -- the deploy goes on. Preview and check runs (`--WhatIf`, `--Drift`) write nothing.
+
+Every column and more queries are in [Deployment Record](../reference/schemaquench.md#deployment-record).
 
 ## Secret management
 
@@ -385,6 +571,8 @@ The pattern is the same regardless of platform: store the credential in the plat
 **Build once, deploy the same artifact.** Zip your schema package, version it, store it. Deploy that same zip to dev, staging, and production. If you rebuild per environment, you're not testing what you're deploying.
 
 **Keep SchemaQuench on the runner, not in the pipeline.** Pre-install the binary on your self-hosted runners or agents. This keeps pipeline definitions clean and avoids downloading tools on every run.
+
+**One deploy per target.** Give each target one deployment at a time, with a pipeline concurrency group or a lock on the environment. A second deploy of the same product that overlaps the first fails that target at once and changes nothing, but only the pipeline can keep releases in order; see [Two deploys at once](11-edge-cases.md#two-deploys-at-once).
 
 ---
 

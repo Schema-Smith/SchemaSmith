@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_ServerVersionNum`()
 RETURNS INT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   DECLARE v_raw VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   -- Override (test affordance) wins; otherwise parse VERSION() to major*100+minor.

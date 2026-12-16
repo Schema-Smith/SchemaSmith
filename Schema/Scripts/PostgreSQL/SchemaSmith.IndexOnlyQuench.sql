@@ -50,11 +50,11 @@ BEGIN
            -- temp_tables rather than reusing ParseTableJsonIntoTempTables', so every column a
            -- batch-mate reads has to be declared in both. Same rule the temp_indexes comment below
            -- states for index columns. Empty string means "not declared, leave the server alone".
-           COALESCE(UPPER(elem ->> 'ReplicaIdentity'), '') AS "ReplicaIdentity",
+           COALESCE(UPPER((elem ->> 'ReplicaIdentity') COLLATE "C"), '') AS "ReplicaIdentity",
            COALESCE(elem ->> 'ReplicaIdentityIndex', '') AS "ReplicaIdentityIndex",
            CASE WHEN p_UpdateFillFactor THEN true ELSE COALESCE((elem ->> 'UpdateFillFactor')::BOOLEAN, false) END AS "UpdateFillFactor",
            (elem ->> 'DropIndexesRemovedFromProduct')::BOOLEAN AS "DropIndexesRemovedFromProduct",
-           UPPER(NULLIF(TRIM(elem ->> 'OnlineApply'), '')) AS "OnlineApply"
+           UPPER(NULLIF(TRIM(elem ->> 'OnlineApply'), '') COLLATE "C") AS "OnlineApply"
       FROM my_tables, JSON_ARRAY_ELEMENTS(arr) WITH ORDINALITY AS te(elem, ord);
 
     SELECT STRING_AGG('DELETE FROM temp_tables WHERE "_RowId" = ' || "_RowId"::TEXT || ' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
@@ -136,7 +136,7 @@ BEGIN
     missing_tablespaces := (SELECT STRING_AGG(d.what || ' declares tablespace ' || d.ts, '; ' ORDER BY d.what)
                               FROM (SELECT 'index ' || i."TableSchema" || '.' || i."TableName" || '.' || i."Name" AS what, i."Tablespace" AS ts
                                   FROM temp_indexes i JOIN temp_tables t ON t."Schema" = i."TableSchema" AND t."Name" = i."TableName") d
-                             WHERE d.ts <> '' AND NOT EXISTS (SELECT 1 FROM pg_tablespace s WHERE s.spcname IN (d.ts, LOWER(d.ts))));
+                             WHERE d.ts <> '' AND NOT EXISTS (SELECT 1 FROM pg_tablespace s WHERE s.spcname IN (d.ts, LOWER(d.ts COLLATE "C"))));
     IF missing_tablespaces IS NOT NULL THEN
       RAISE EXCEPTION 'Tablespace not found: %. Create it, or remove Tablespace from the declaration.', missing_tablespaces;
     END IF;
@@ -288,6 +288,19 @@ BEGIN
       INTO sql_script
       FROM temp_index_renames rn;
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    -- Recorded as the table quench records it: under the new name, the old in Detail.
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+      SELECT pg_backend_pid(), CASE WHEN rn."PrimaryKey" OR rn."UniqueConstraint" THEN 'constraint' ELSE 'index' END,
+             rn."TableSchema" || '.' || rn."TableName" || '.' || rn."NewName", CASE WHEN p_WhatIf THEN 'wouldRename' ELSE 'renamed' END,
+             rn."TableSchema" || '.' || rn."TableName" || '.' || rn."OldName"
+        FROM temp_index_renames rn;
+    -- #781: a preview only prints the renames, so the later passes would find the index under its old name and plan an
+    -- add. Under WhatIf the declaration takes the name the index has, as it has the declared one after a deploy.
+    IF p_WhatIf THEN
+      UPDATE temp_indexes i SET "Name" = rn."OldName"
+        FROM temp_index_renames rn
+       WHERE rn."TableSchema" = i."TableSchema" AND rn."TableName" = i."TableName" AND rn."NewName" = i."Name";
+    END IF;
 
     RAISE NOTICE 'Identify Unknown, Removed, and Modified Indexes to Drop';
     DROP TABLE IF EXISTS temp_indexes_to_drop;
@@ -302,6 +315,7 @@ BEGIN
                           WHERE rn."TableSchema" = ei."TableSchema" AND rn."TableName" = ei."TableName"
                             AND rn."OldName" = ei."IndexName")
           AND ((p_DropUnknownIndexes 
+           AND NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ProductOwnership" tp WHERE tp."ProductName" = p_ProductName AND tp."IndexName" = ei."IndexName" AND tp."Schema" = ei."TableSchema" AND tp."TableName" = ei."TableName") -- An index this product owns is DropIndexesRemovedFromProduct's, under the table's own setting
            AND NOT EXISTS (SELECT 1 -- Unknown Index
                              FROM temp_indexes i
                              WHERE i."TableSchema" = ei."TableSchema"
@@ -387,11 +401,12 @@ BEGIN
           WHERE NOT EXISTS (SELECT 1 FROM temp_index_renames rn
                           WHERE rn."TableSchema" = ei."TableSchema" AND rn."TableName" = ei."TableName"
                             AND rn."OldName" = ei."IndexName")
-            AND (NOT EXISTS (SELECT 1 -- Unknown Index (minus the p_DropUnknownIndexes gate)
+            AND ((NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ProductOwnership" tp WHERE tp."ProductName" = p_ProductName AND tp."IndexName" = ei."IndexName" AND tp."Schema" = ei."TableSchema" AND tp."TableName" = ei."TableName") -- An index this product owns is DropIndexesRemovedFromProduct's, under the table's own setting
+                  AND NOT EXISTS (SELECT 1 -- Unknown Index (minus the p_DropUnknownIndexes gate)
                               FROM temp_indexes i
                               WHERE i."TableSchema" = ei."TableSchema"
                                 AND i."TableName" = ei."TableName"
-                                AND i."Name" = ei."IndexName")
+                                AND i."Name" = ei."IndexName"))
              OR (COALESCE((SELECT tt."DropIndexesRemovedFromProduct" FROM temp_tables tt WHERE tt."Schema" = ei."TableSchema" AND tt."Name" = ei."TableName"), TRUE) -- Index Removed from Product (minus the p_DropIndexesRemovedFromProduct gate; per-table opt-out kept)
                  AND EXISTS (SELECT 1
                                FROM "SchemaSmith"."ProductOwnership" tp
@@ -474,7 +489,8 @@ BEGIN
 
     RAISE NOTICE 'Fixup Any Modified Index Fill Factors';
     SELECT STRING_AGG('RAISE NOTICE ''  Modify Fillfactor for %.%'', ''' || REPLACE((ti."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ti."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                      'ALTER INDEX ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."Name") || ' SET (fillfactor = ' || ti."FillFactor" || ');', CHR(10))
+                      'ALTER INDEX ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."Name") || ' SET (fillfactor = ' || ti."FillFactor" || ');' || CHR(10) ||
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''' || REPLACE(CASE WHEN ei."PrimaryKey" OR ei."UniqueConstraint" THEN 'constraint' ELSE 'index' END, '''', '''''') || ''', ''' || REPLACE((ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name")::TEXT, '''', '''''') || ''', ''modified'');', CHR(10))
       INTO sql_script
       FROM temp_indexes ti
       JOIN temp_existing_indexes ei ON ei."TableSchema" = ti."TableSchema"
@@ -485,10 +501,16 @@ BEGIN
                      AND i.relname = ti."Name"
       WHERE ti."UpdateFillFactor"
         AND ei."FillFactor" != ti."FillFactor"
-        -- Positive gate on AMs verified to accept fillfactor (see the CREATE-path comment below) —
+        -- Positive gate on AMs verified to accept fillfactor (see the CREATE-path comment below) -
         -- an extension AM that rejects the option never reaches an ALTER INDEX SET here either.
-        AND COALESCE(ti."AccessMethod", 'btree') IN ('btree', 'gist', 'hash', 'spgist');
+        AND COALESCE(ti."AccessMethod", 'btree') IN ('btree', 'gist', 'hash', 'spgist')
+        -- A preview leaves a modified index in place; the deploy has dropped it by now and the add pass builds it new.
+        AND NOT (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                                       WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop'
+                                         AND a."ObjectType" IN ('index', 'constraint')
+                                         AND a."ObjectName" = ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name"));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
     RAISE NOTICE 'Add Missing Indexes'; -- Includes Primary Keys and Unique Constraints
     SELECT STRING_AGG('RAISE NOTICE ''  Add missing %.%.%'', ''' || REPLACE((CASE WHEN ti."UniqueConstraint" OR ti."PrimaryKey" THEN 'Constraint ' ELSE 'Index ' END || ti."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ti."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ti."Name" || CASE WHEN COALESCE(ti."VariantName", '') <> '' THEN ' (variant: ' || REPLACE(ti."VariantName", '''', '''''') || ')' ELSE '' END ||
@@ -581,7 +603,9 @@ BEGIN
                         'ALTER TABLE ' || "SchemaSmith"."QuoteName"(t."Schema") || '.' || "SchemaSmith"."QuoteName"(t."Name") || ' ' ||
                         CASE WHEN new_clust."NewCluster" IS NOT NULL
                              THEN 'CLUSTER ON ' || "SchemaSmith"."QuoteName"("NewCluster")
-                             ELSE 'SET WITHOUT CLUSTER' END || ';'), CHR(10))
+                             ELSE 'SET WITHOUT CLUSTER' END || ';') || CHR(10) ||
+                      -- Recorded as the table quench records it: a change to the table.
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''table'', ''' || REPLACE((t."Schema" || '.' || t."Name")::TEXT, '''', '''''') || ''', ''modified'');', CHR(10))
       INTO sql_script
       FROM temp_tables t
       LEFT JOIN (SELECT ti."TableSchema", ti."TableName", ti."Name" AS "NewCluster"
@@ -592,8 +616,13 @@ BEGIN
                    FROM temp_existing_indexes ei
                    WHERE ei."Clustered") AS old_clust ON old_clust."TableSchema" = t."Schema"
                                                      AND old_clust."TableName" = t."Name"
-      WHERE COALESCE("NewCluster", '') != COALESCE("OldCluster", '');
+      WHERE COALESCE("NewCluster", '') != COALESCE("OldCluster", '')
+        -- The snapshot predates the renames: a clustered index renamed above is still the one the table clusters on.
+        AND NOT EXISTS (SELECT 1 FROM temp_index_renames rn
+                         WHERE rn."TableSchema" = t."Schema" AND rn."TableName" = t."Name"
+                           AND rn."OldName" = old_clust."OldCluster" AND rn."NewName" = new_clust."NewCluster");
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
     -- A statistics object whose definition changed was never detected in index-only mode -- only a missing one was
     -- created -- so an edited statistic silently kept its old definition. Same-named and changed is dropped here
@@ -630,7 +659,9 @@ BEGIN
 
     RAISE NOTICE 'Drop Modified Statistics';
     SELECT STRING_AGG('RAISE NOTICE ''  Statistics %.% modified'', ''' || REPLACE((es."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((es."StatisticsName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                      'DROP STATISTICS IF EXISTS ' || "SchemaSmith"."QuoteName"(es."StatisticsSchema") || '.' || "SchemaSmith"."QuoteName"(es."StatisticsName") || ' CASCADE;', CHR(10))
+                      'DROP STATISTICS IF EXISTS ' || "SchemaSmith"."QuoteName"(es."StatisticsSchema") || '.' || "SchemaSmith"."QuoteName"(es."StatisticsName") || ' CASCADE;' || CHR(10) ||
+                      -- Named as the create pass names it, so a changed statistic previews as a drop and a create of one object.
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''statistic'', ''' || REPLACE((es."TableSchema" || '.' || es."TableName" || '.' || es."StatisticsName")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
       INTO sql_script
       FROM temp_existing_statistics es
       JOIN temp_statistics ts ON ts."TableSchema" = es."TableSchema"
@@ -639,6 +670,7 @@ BEGIN
      WHERE es."Kind" != "SchemaSmith"."NormalizeStatisticsKind"(ts."Kind")
         OR es."StatisticsColumns" != "SchemaSmith"."NormalizeStatisticsColumnList"(ts."StatisticsColumns");
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
   -- Unsupported-feature policy: expression statistics require PostgreSQL 14 (see MissingIndexesAndConstraintsQuench).
   IF "SchemaSmith"."ServerVersionNum"() < 14 THEN
@@ -666,18 +698,24 @@ BEGIN
                     -- EXPRESSIONS is not a kind CREATE STATISTICS accepts; an extracted package carries it.
                     "SchemaSmith"."StatisticsKindClause"(ts."Kind") ||
                     ' ON ' || "SchemaSmith"."QuoteIndexColumnList"(ts."StatisticsColumns") ||
-                    ' FROM ' || "SchemaSmith"."QuoteName"(ts."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ts."TableName") || ';', CHR(10))
+                    ' FROM ' || "SchemaSmith"."QuoteName"(ts."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ts."TableName") || ';' || CHR(10) ||
+                    'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''statistic'', ''' || REPLACE((ts."TableSchema" || '.' || ts."TableName" || '.' || ts."Name")::TEXT, '''', '''''') || ''', ''created'');', CHR(10))
     INTO sql_script
     FROM temp_statistics ts
-    WHERE NOT EXISTS (SELECT 1
-                        FROM pg_statistic_ext ste
-                        JOIN pg_class rel ON rel.oid = ste.stxrelid
-                        JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
-                                             AND nsp.nspname = ts."TableSchema"
-                                             AND rel.relname = ts."TableName"
-                        WHERE ste.stxname = ts."Name")
+    WHERE (NOT EXISTS (SELECT 1
+                         FROM pg_statistic_ext ste
+                         JOIN pg_class rel ON rel.oid = ste.stxrelid
+                         JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+                                              AND nsp.nspname = ts."TableSchema"
+                                              AND rel.relname = ts."TableName"
+                         WHERE ste.stxname = ts."Name")
+           -- Under WhatIf a modified statistic was not really dropped, but the real run re-creates it.
+           OR (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                                     WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'statistic'
+                                       AND a."ObjectName" = ts."TableSchema" || '.' || ts."TableName" || '.' || ts."Name")))
       AND NOT ("SchemaSmith"."ServerVersionNum"() < 14 AND ts."StatisticsColumns" LIKE '%(%');
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
   CALL "SchemaSmith"."StatisticsTargetQuench"(p_WhatIf);
 

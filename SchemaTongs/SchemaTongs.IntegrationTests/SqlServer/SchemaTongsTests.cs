@@ -53,7 +53,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.SqlServer);
             tongs.CastTemplate();
 
-            file.Received(8).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(9).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(5).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -97,7 +98,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.SqlServer);
             tongs.CastTemplate();
 
-            file.Received(8).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(9).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(5).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -131,7 +133,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.SqlServer);
             tongs.CastTemplate();
 
-            file.Received(8).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(9).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(5).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -164,7 +167,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.SqlServer);
             tongs.CastTemplate();
 
-            file.Received(8).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(9).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(5).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -197,7 +201,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.SqlServer);
             tongs.CastTemplate();
 
-            file.Received(9).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(10).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(5).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -231,7 +236,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.SqlServer);
             tongs.CastTemplate();
 
-            file.Received(8).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(9).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(5).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -264,7 +270,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.SqlServer);
             tongs.CastTemplate();
 
-            file.Received(8).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(9).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(5).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -297,7 +304,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.SqlServer);
             tongs.CastTemplate();
 
-            file.Received(8).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(9).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(5).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -330,7 +338,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.SqlServer);
             tongs.CastTemplate();
 
-            file.Received(8).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(9).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(5).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -363,7 +372,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.SqlServer);
             tongs.CastTemplate();
 
-            file.Received(8).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(9).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(5).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -396,7 +406,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.SqlServer);
             tongs.CastTemplate();
 
-            file.Received(8).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(9).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(5).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());

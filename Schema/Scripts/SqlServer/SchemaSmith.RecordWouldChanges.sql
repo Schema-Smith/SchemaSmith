@@ -5,9 +5,9 @@
 IF OBJECT_ID('[SchemaSmith].[RecordWouldChanges]', 'P') IS NOT NULL DROP PROCEDURE [SchemaSmith].[RecordWouldChanges]
 GO
 -- Under WhatIf a quench script is printed, not run, so the change rows it carries are never written. This writes each
--- one with its preview action instead (created -> wouldCreate, modified -> wouldModify, dropped -> wouldDrop), so the
--- preview lists exactly the changes the real run would record, from the same statement. A row that also names its
--- OnlineApply mode carries that mode into the preview.
+-- one with its preview action instead (created -> wouldCreate, modified -> wouldModify, dropped -> wouldDrop,
+-- renamed -> wouldRename), so the preview lists exactly the changes the real run would record, from the same statement.
+-- A row that also names its OnlineApply mode carries that mode into the preview.
 CREATE PROCEDURE [SchemaSmith].[RecordWouldChanges]
   @Script NVARCHAR(MAX)
 AS
@@ -70,10 +70,11 @@ BEGIN
       SET @v_Field = @v_Field + 1
     END
 
-    IF @v_Field > 3 AND @v_Action IN (N'created', N'modified', N'dropped')
+    IF @v_Field > 3 AND @v_Action IN (N'created', N'modified', N'dropped', N'renamed')
       INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode)
         VALUES (@@SPID, @v_Type, @v_Name,
-                CASE @v_Action WHEN N'created' THEN N'wouldCreate' WHEN N'modified' THEN N'wouldModify' ELSE N'wouldDrop' END,
+                CASE @v_Action WHEN N'created' THEN N'wouldCreate' WHEN N'modified' THEN N'wouldModify'
+                               WHEN N'renamed' THEN N'wouldRename' ELSE N'wouldDrop' END,
                 @v_Mode)
 
     SET @v_Pos = CHARINDEX(@v_Marker, @Script, @v_Pos + LEN(@v_Marker))

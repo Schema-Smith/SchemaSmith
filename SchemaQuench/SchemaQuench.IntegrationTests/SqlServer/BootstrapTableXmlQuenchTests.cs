@@ -71,6 +71,50 @@ namespace SchemaQuench.IntegrationTests.SqlServer
             }
         }
 
+        // A primary key the bootstrap rebuilds is dropped and added again in one transaction. Without XACT_ABORT a failed
+        // ADD (here a key declared on a nullable column) left the DROP to be committed, and the table without a key. The
+        // XML twin, used below compatibility level 130, lacked the fix the JSON one had.
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AKeyRebuildWhoseAddFails_LeavesTheTableItsKey(bool xml)
+        {
+            var table = xml ? "BootstrapKeepKeyXml" : "BootstrapKeepKeyJson";
+            var xmlScript = ResourceOrThrow().Replace("SchemaSmith.BootstrapTableQuench", "SchemaSmith.BootstrapTableQuenchXmlTest");
+            var declared = @"{ ""Schema"":""dbo"",""Name"":""" + table + @""",
+  ""Columns"":[ {""Name"":""Id"",""DataType"":""INT"",""Nullable"":false}, {""Name"":""Label"",""DataType"":""NVARCHAR(100)"",""Nullable"":true} ],
+  ""Indexes"":[ {""Name"":""PK_" + table + @""",""PrimaryKey"":true,""Unique"":true,""Clustered"":true,""IndexColumns"":""Label""} ] }";
+
+            using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+            conn.Open();
+            conn.ChangeDatabase(_mainDb);
+            Exec(conn, "DROP TABLE IF EXISTS dbo." + table + "; DROP PROCEDURE IF EXISTS SchemaSmith.BootstrapTableQuenchXmlTest;");
+            Exec(conn, "CREATE TABLE dbo." + table + " (Id INT NOT NULL CONSTRAINT PK_" + table + " PRIMARY KEY CLUSTERED, Label NVARCHAR(100) NULL)");
+            try
+            {
+                if (xml) foreach (var b in SqlServerBatchSplitter.Split(xmlScript)) Exec(conn, b);
+                System.Exception refused = null;
+                try
+                {
+                    if (xml) Exec(conn, "EXEC SchemaSmith.BootstrapTableQuenchXmlTest @TableDefinitions = @p", ("@p", ModelXmlSerializer.ToIngestXmlObject(declared, "Table")));
+                    else Exec(conn, "EXEC SchemaSmith.BootstrapTableQuench @TableDefinitions = @p", ("@p", declared));
+                }
+                catch (System.Data.Common.DbException e) { refused = e; }
+
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*) FROM sys.key_constraints WHERE type = 'PK' AND parent_object_id = OBJECT_ID('dbo." + table + "')";
+                var keys = System.Convert.ToInt32(cmd.ExecuteScalar());
+                Assert.Multiple(() =>
+                {
+                    Assert.That(refused, Is.Not.Null, "setup: the declared key's ADD did not fail");
+                    Assert.That(keys, Is.EqualTo(1), "the failed rebuild left the table without its primary key");
+                });
+            }
+            finally
+            {
+                Exec(conn, "DROP TABLE IF EXISTS dbo." + table + "; DROP PROCEDURE IF EXISTS SchemaSmith.BootstrapTableQuenchXmlTest;");
+            }
+        }
+
         private static string ResourceOrThrow() =>
             ResourceLoader.Load("SchemaSmith.BootstrapTableXmlQuench.sql", Platform.SqlServer)
             ?? throw new System.Exception("SchemaSmith.BootstrapTableXmlQuench.sql not found");

@@ -23,7 +23,7 @@ That makes it safe to start small. Declare one setting you care about, report-on
 }
 ```
 
-`Kind` says which catalog the setting lives in -- a SQL Server `Configuration` or `TraceFlag`, a PostgreSQL `Parameter`, a MySQL or MariaDB `Variable` for the server; a SQL Server `Option` or `ScopedConfiguration`, a PostgreSQL `Parameter`, or a MySQL `CHARACTER SET` / `COLLATE` `Option` for a database. The [reference](../reference/schema-packages.md#server-and-database-settings) lists every kind and how each one is compared: `ON`, `1` and `true` are the same value, and a PostgreSQL `128MB` matches the `16384` pages the server reports.
+`Kind` says which catalog the setting lives in -- a SQL Server `Configuration` or `TraceFlag`, a PostgreSQL `Parameter`, a MySQL or MariaDB `Variable` for the server; a SQL Server `Option` or `ScopedConfiguration`, a PostgreSQL `Parameter`, or a MySQL or MariaDB `CHARACTER SET` / `COLLATE` `Option` for a database. The [reference](../reference/schema-packages.md#server-and-database-settings) lists every kind and how each one is compared: `ON`, `1` and `true` are the same value, and a PostgreSQL `128MB` matches the `16384` pages the server reports.
 
 ## Pick a policy per setting
 

@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Schema.Configuration;
 
 namespace SchemaQuench.Reporting;
 
@@ -42,7 +43,8 @@ public static class DeploymentSummaryAssembler
         string destructivePolicy = null,
         DriftReport drift = null,
         int? driftTier = null,
-        RunIdentity identity = null)
+        RunIdentity identity = null,
+        IReadOnlyList<string> tableScope = null)
     {
         var run = new RunInfo(
             Product: product,
@@ -62,7 +64,8 @@ public static class DeploymentSummaryAssembler
             Package: identity?.Package,
             Source: identity?.Source,
             Ci: identity?.Ci,
-            Host: identity?.Host);
+            Host: identity?.Host,
+            TableScope: tableScope is { Count: > 0 } ? tableScope : null);
 
         var mappedTargets = targets
             .Select(tr => new TargetSummary(
@@ -75,7 +78,9 @@ public static class DeploymentSummaryAssembler
                 Slots: timing.SlotsForScope(tr.ScopeKey),
                 DatabaseSource: tr.DatabaseSource,
                 SchemaSource: tr.SchemaSource,
-                ConnectedAs: tr.ConnectedAs))
+                ConnectedAs: tr.ConnectedAs,
+                Port: tr.Port,
+                Engine: tr.Engine))
             .ToList();
 
         var mappedMigrationScripts = migrationScripts
@@ -154,7 +159,7 @@ public static class DeploymentSummaryAssembler
 
         var downgrades = changeAudit.Snapshot()
             .Where(r => r.Action == "downgraded")
-            .Select(r => new UnsupportedDowngradeEntry(r.ObjectType, r.ObjectName))
+            .Select(r => new UnsupportedDowngradeEntry(r.ObjectType, r.ObjectName, r.Target?.Server, r.Target?.Database, r.Target?.Schema))
             .ToArray();
 
         return downgrades.Length == 0 ? null : new UnsupportedDowngradeSummary(downgrades);
@@ -219,6 +224,8 @@ public static class DeploymentSummaryAssembler
     /// </summary>
     private static ObjectChangeSummary BuildObjectChanges(ChangeAuditCapture changeAudit)
     {
+        // A database or schema CreateIfMissing creates is recorded before any audit is read, and a WhatIf into a new
+        // database reads none, so that row is the whole of its preview.
         if (changeAudit is not { Instrumented: true })
             return new ObjectChangeSummary(
                 Instrumented: false,
@@ -226,23 +233,25 @@ public static class DeploymentSummaryAssembler
                 Modified: new ModifiedCounts(0, 0),
                 Dropped: new DroppedCounts(0, 0, 0, 0, 0),
                 ScriptsRan: 0,
-                Details: Array.Empty<ObjectChangeDetail>());
+                Details: (changeAudit?.Snapshot() ?? []).Where(r => r.ObjectType is "database" or "schema").Select(ToDetail).ToArray());
 
         var rows = changeAudit.Snapshot();
-
-        int Count(string type, string action) =>
-            rows.Count(r => r.ObjectType == type && r.Action == action);
 
         // WhatIf preview actions (#363) map into the same buckets as their executed counterparts:
         // wouldCreate -> created, wouldModify -> modified, wouldDrop -> dropped. The run's mode field
         // tells a reader whether these are previews or executed changes.
-        int Count2(string type, string executed, string previewed) =>
-            rows.Count(r => r.ObjectType == type && (r.Action == executed || r.Action == previewed));
+        // Objects, not rows: a table can carry one row per option that changed.
+        int Count2(string type, params string[] actions) =>
+            rows.Where(r => r.ObjectType == type && actions.Contains(r.Action))
+                .Select(r => (r.Target, r.ObjectName)).Distinct().Count();
+        // XML and full-text indexes are recorded under their own types, but each is an index the deploy made or removed.
+        int Indexes(params string[] actions) =>
+            Count2("index", actions) + Count2("xmlIndex", actions) + Count2("fullTextIndex", actions);
 
         var created = new CreatedCounts(
             Tables: Count2("table", "created", "wouldCreate"),
             Columns: Count2("column", "created", "wouldCreate"),
-            Indexes: Count2("index", "created", "wouldCreate"),
+            Indexes: Indexes("created", "wouldCreate"),
             Constraints: Count2("constraint", "created", "wouldCreate"),
             ForeignKeys: Count2("foreignKey", "created", "wouldCreate"),
             Procedures: 0,
@@ -250,13 +259,13 @@ public static class DeploymentSummaryAssembler
             Functions: 0);
 
         var modified = new ModifiedCounts(
-            Tables: Count2("table", "modified", "wouldModify") + Count("table", "renamed"),
-            Columns: Count2("column", "modified", "wouldModify"));
+            Tables: Count2("table", "modified", "wouldModify", "renamed", "wouldRename"),
+            Columns: Count2("column", "modified", "wouldModify", "renamed", "wouldRename"));
 
         var dropped = new DroppedCounts(
             Tables: Count2("table", "dropped", "wouldDrop"),
             Columns: Count2("column", "dropped", "wouldDrop"),
-            Indexes: Count2("index", "dropped", "wouldDrop"),
+            Indexes: Indexes("dropped", "wouldDrop"),
             Constraints: Count2("constraint", "dropped", "wouldDrop"),
             ForeignKeys: Count2("foreignKey", "dropped", "wouldDrop"));
 
@@ -268,11 +277,15 @@ public static class DeploymentSummaryAssembler
         // rows ARE previewed changes and stay in the detail.
         var details = rows
             .Where(r => r.Action != "dropSuppressed" && r.Action != "downgraded" && r.Action != DestructiveLog.Action)
-            .Select(r => new ObjectChangeDetail(r.ObjectType, r.ObjectName, r.Action, r.Mode, r.Target?.Server, r.Target?.Database, r.Target?.Schema))
+            .Select(ToDetail)
             .ToArray();
 
         return new ObjectChangeSummary(true, created, modified, dropped, scriptsRan, details, scriptsUnchanged);
     }
+
+    private static ObjectChangeDetail ToDetail(ChangeAuditRow r) =>
+        new(r.ObjectType, r.ObjectName, r.Action, r.Mode, r.Target?.Server, r.Target?.Database, r.Target?.Schema, r.Reason,
+            r.Action is "renamed" or "wouldRename" ? r.Detail : null);
 
     /// <summary>
     /// Object-script WhatIf logging (<c>WhatIfLogScripts</c> in <see cref="DatabaseQuench"/>) runs
@@ -294,7 +307,7 @@ public static class DeploymentSummaryAssembler
             {
                 if (w.Category != category || !seen.Add((w.Scope, w.Script)))
                     continue;
-                result.Add(new WhatIfEntry(w.Scope, w.Script));
+                result.Add(new WhatIfEntry(w.Scope, w.Script, w.Reason));
             }
             return result;
         }

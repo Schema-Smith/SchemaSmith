@@ -86,7 +86,8 @@ public static class LogBackup
             ConsoleOutput.Line();
             ConsoleOutput.Line($"UNABLE TO BACKUP LOG FILES TO {backupDir}");
             ConsoleOutput.Line(e.ToString());
-            EnvironmentWrapper.GetFromFactory().Exit(4);
+            // 4 says the work succeeded and only the archive failed; a run that did not succeed keeps its own code.
+            EnvironmentWrapper.GetFromFactory().Exit(exitCode == 0 ? 4 : exitCode);
         }
     }
 
@@ -96,7 +97,7 @@ public static class LogBackup
     /// </summary>
     public static void FailedRunExit(string appName, RunFailedException e)
     {
-        LogFactory.GetLogger("ProgressLog").Error($"FAILED: {e.Message}");
+        LogFactory.GetLogger("ProgressLog").Error(LevelPrefixConverter.ReleasedFailedLead + e.Message);
         LogFactory.GetLogger("ErrorLog").Error(e.Message, e);
         BackupLogsAndExit(appName, 2);
     }
@@ -106,14 +107,24 @@ public static class LogBackup
     public static int EffectiveExitCode(int exitCode, int unloggedWarnings = 0) =>
         exitCode == 0 && WarningCounter.Count + unloggedWarnings > 0 && ExitNonZeroOnWarning() ? 1 : exitCode;
 
+    // The command line wins over a settings file, so --ExitNonZeroOnWarning:false is off whatever the file says.
     private static bool ExitNonZeroOnWarning() =>
-        CommandLineParser.ContainsSwitch(SettingsKeys.ExitNonZeroOnWarning) ||
-        string.Equals(FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.ExitNonZeroOnWarning], "true",
-            StringComparison.OrdinalIgnoreCase);
+        CommandLineParser.ContainsSwitch(SettingsKeys.ExitNonZeroOnWarning)
+            ? CommandLineParser.SwitchIsOn(SettingsKeys.ExitNonZeroOnWarning)
+            : string.Equals(FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.ExitNonZeroOnWarning], "true",
+                StringComparison.OrdinalIgnoreCase);
 
     public static void UnhandledExceptionLogger(string appName, UnhandledExceptionEventArgs e)
     {
-        LogFactory.GetLogger("ProgressLog").Error($"EXCEPTION - See the error log:\r\n{e.ExceptionObject}");
+        // Not a defect: the account could not install the helpers. The message says what and why; the detail is in the error log.
+        if (e.ExceptionObject is KindleRefusedException refused)
+        {
+            LogFactory.GetLogger("ProgressLog").Error(refused.Message);
+            LogFactory.GetLogger("ErrorLog").Error(refused.Message, refused);
+            BackupLogsAndExit(appName, 3);
+            return;
+        }
+        LogFactory.GetLogger("ProgressLog").Error($"Unexpected failure - see the error log:\r\n{e.ExceptionObject}");
         LogFactory.GetLogger("ErrorLog").Error(e.ExceptionObject);
 
         BackupLogsAndExit(appName, 3);

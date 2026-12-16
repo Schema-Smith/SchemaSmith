@@ -35,7 +35,7 @@ AS
 BEGIN
   -- UPPER because sys.types names are lower case and a case-sensitive database compares them as written. The names
   -- are exact: an alias type (dbo.ShortChar) carries its own width, and SQL Server refuses one stated with it.
-  DECLARE @type NVARCHAR(128) = UPPER(@p_UserType)
+  DECLARE @type NVARCHAR(128) = UPPER(@p_UserType COLLATE Latin1_General_BIN2)
   RETURN CASE WHEN @type IN ('CHAR', 'VARCHAR', 'NCHAR', 'NVARCHAR', 'BINARY', 'VARBINARY')
               THEN '(' + CASE WHEN @p_CharacterMaxLength = -1 THEN 'MAX' ELSE CONVERT(NVARCHAR(20), @p_CharacterMaxLength) END + ')'
               WHEN @type IN ('NUMERIC', 'DECIMAL')

@@ -40,7 +40,7 @@ BEGIN
          (elem ->> 'MaxValue')::BIGINT AS "MaxValue",
          COALESCE((elem ->> 'Cache')::BIGINT, 1) AS "Cache",
          COALESCE((elem ->> 'Cycle')::BOOLEAN, false) AS "Cycle",
-         LOWER(NULLIF(TRIM(elem ->> 'PersistenceType'), '')) AS "PersistenceType",
+         LOWER(NULLIF(TRIM(elem ->> 'PersistenceType'), '') COLLATE "C") AS "PersistenceType",
          COALESCE(elem ->> 'ShouldApplyExpression', '') AS "ShouldApplyExpression",
          elem ->> 'Description' AS "Description"
     FROM src, JSON_ARRAY_ELEMENTS(arr) AS elem;
@@ -137,8 +137,8 @@ BEGIN
   -- Persistence is its own statement (ALTER SEQUENCE ... SET LOGGED / UNLOGGED, PostgreSQL 15+). Only a declared
   -- value is converged, so a package that leaves it out never touches an existing sequence.
   RAISE NOTICE 'Fixup Sequence Persistence';
-  SELECT STRING_AGG('RAISE NOTICE ''  Setting sequence %.% %'', ''' || REPLACE((s."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((s."Name")::TEXT, '''', '''''') || ''', ''' || REPLACE((UPPER(s."PersistenceType"))::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                    'ALTER SEQUENCE ' || "SchemaSmith"."QuoteName"(s."Schema") || '.' || "SchemaSmith"."QuoteName"(s."Name") || ' SET ' || UPPER(s."PersistenceType") || ';' || CHR(10) ||
+  SELECT STRING_AGG('RAISE NOTICE ''  Setting sequence %.% %'', ''' || REPLACE((s."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((s."Name")::TEXT, '''', '''''') || ''', ''' || REPLACE((UPPER(s."PersistenceType" COLLATE "C"))::TEXT, '''', '''''') || ''';' || CHR(10) ||
+                    'ALTER SEQUENCE ' || "SchemaSmith"."QuoteName"(s."Schema") || '.' || "SchemaSmith"."QuoteName"(s."Name") || ' SET ' || UPPER(s."PersistenceType" COLLATE "C") || ';' || CHR(10) ||
                     'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") ' ||
                     'VALUES (pg_backend_pid(), ''sequence'', ''' || REPLACE((s."Schema" || '.' || s."Name")::TEXT, '''', '''''') || ''', ''modified'');', CHR(10))
     INTO sql_script

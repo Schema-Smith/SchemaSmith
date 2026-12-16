@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../.json-schemas/tables.postgresql.schema",
+  "Name": "customers",
+  "Columns": [
+    { "Name": "id", "DataType": "integer" }
+  ],
+  "Indexes": [
+    { "Name": "pk_customers", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" }
+  ],
+  "ForeignKeys": [],
+  "CheckConstraints": []
+}

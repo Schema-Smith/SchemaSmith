@@ -1226,7 +1226,7 @@ SELECT p.state_desc COLLATE DATABASE_DEFAULT + ' ' + p.permission_name COLLATE D
 SELECT ISNULL(c.name COLLATE DATABASE_DEFAULT + ':', '') + ep.name COLLATE DATABASE_DEFAULT + '=' + CONVERT(NVARCHAR(200), ep.value) COLLATE DATABASE_DEFAULT
   FROM sys.extended_properties ep
   LEFT JOIN sys.columns c ON c.object_id = ep.major_id AND c.column_id = ep.minor_id
- WHERE ep.class = 1 AND ep.major_id = OBJECT_ID('[{_schema}].[vTestSummary]') AND ep.name <> 'SchemaSmith_Product'
+ WHERE ep.class = 1 AND ep.major_id = OBJECT_ID('[{_schema}].[vTestSummary]') AND ep.name NOT IN ('SchemaSmith_Product', 'SchemaSmith_Template')
  ORDER BY 1";
         return ReadStrings(cmd);
     }

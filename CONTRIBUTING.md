@@ -31,7 +31,7 @@ The CLI tools target:
 
 - **.NET:** `net10.0` (single target, set in `Directory.Build.props`)
 - **IDEs:** Visual Studio 2026 or JetBrains Rider (both with full ReSharper / built-in analyzer support)
-- **Databases tested in CI:** SQL Server 2017, 2019, 2022 and 2025; PostgreSQL 12 through 18; MySQL 5.7.16, 5.7, 8.0.11, 8.0, 8.4, 9.7 and 26; MariaDB 10.2, 10.6, 11.4, 11.8, 12.3 and 13, plus MySQL 8.0 and MariaDB 11.4 with `lower_case_table_names=1`. A pull request runs a subset (the oldest and newest of each); a merge to `main` runs them all. The supported floors are SQL Server 2008 (database compatibility level 100+), PostgreSQL 12, MySQL 5.7.16 and 8.0.11, and MariaDB 10.2.13.
+- **Databases tested in CI:** SQL Server 2017, 2019, 2022 and 2025; PostgreSQL 12 through 19; MySQL 5.7.16, 5.7, 8.0.11, 8.0, 8.4, 9.7 and 26; MariaDB 10.2, 10.6, 11.4, 11.8, 12.3 and 13, plus MySQL 8.0 and MariaDB 11.4 with `lower_case_table_names=1`. A pull request runs a subset (the oldest and newest of each, and PostgreSQL 18); a merge to `main` runs them all. The supported floors are SQL Server 2008 (database compatibility level 100+), PostgreSQL 12, MySQL 5.7.16 and 8.0.11, and MariaDB 10.2.13.
 
 ### Running Locally with Docker
 
@@ -65,7 +65,9 @@ From the repo root:
 dotnet test SchemaSmith.sln
 ```
 
-Integration tests require live database containers. The Docker compose stack above is the supported way to run them locally; CI runs against fresh containers for each push.
+Integration tests require live database containers. The Docker compose stack above is the supported way to run them locally. CI then runs the full engine matrix, from each engine's oldest supported version to its newest, against fresh containers. [How We Test](docs/end-user/reference/how-we-test.md) lists every CI leg, the version-floor and old-SQL-Server sweeps maintainers run before a release, and the principles a test has to meet.
+
+The same local gates the maintainers run are open to you. Run `python3 scripts/pretest.py` first: it checks lint and copyright headers in seconds, and every gate script refuses to start until it has passed on your tree. Then `bash scripts/run-gate.sh` runs the unit tests and the full four-engine integration suite against the compose stacks. To have the pre-push hook enforce the gates your changes reach, install it once with `bash scripts/install-git-hooks.sh`.
 
 ## Project and Solution Organization
 
@@ -198,7 +200,7 @@ Common types: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `perf`, `ci`. 
 
 ### Pull Request Guidelines
 
-- **One concern per PR.** A 2,000-line PR mixing a feature, a refactor, and a bug fix is harder to review than three smaller PRs.
+- **Keep related work in one PR.** Review time is the scarcest thing this project has, so one complete PR is easier for us than a series of partial ones. Make it readable with clean commits, one per concern, and a description that walks a reviewer through them.
 - **Tests in the same PR as the behavior.** Don't promise "tests in a follow-up."
 - **Reference related issues** in the PR description (`Fixes #42`, `Part of #100`).
 - **PR description matters.** Summarize the change and the reasoning, list any user-visible behavior changes, call out anything reviewers should pay extra attention to (security implications, performance considerations, OS portability or Database Platform parity concerns, coverage changes).

@@ -237,7 +237,7 @@ public class DeployPathTableFeatureTests
         const string setup = "EXEC('CREATE SCHEMA sec'); EXEC('CREATE FUNCTION sec.fn_rep(@Rep AS NVARCHAR(200)) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS ok WHERE @Rep = USER_NAME()');";
         RunScenario("DeployRlsChange", null, (deploy, db, cmd) =>
         {
-            string Table(string type) => $$"""
+            static string Table(string type) => $$"""
                 { "Schema": "[dbo]", "Name": "[DeployProbe]",
                   "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[SalesRep]", "DataType": "{{type}}", "Nullable": false } ],
                   "Indexes": [ { "Name": "[PK_DeployProbe]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[Id]" } ] }
@@ -265,7 +265,7 @@ public class DeployPathTableFeatureTests
     {
         RunScenario("DeployContained", null, (deploy, db, cmd) =>
         {
-            string Table(string labelType) => $$"""
+            static string Table(string labelType) => $$"""
                 { "Schema": "[dbo]", "Name": "[DeployProbe]",
                   "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false },
                                { "Name": "[Qty]", "DataType": "INT", "Nullable": false, "Default": "0", "CheckExpression": "[Qty] >= 0" },
@@ -458,6 +458,29 @@ public class DeployPathTableFeatureTests
             cmd.CommandText = "SELECT is_disabled FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.DeployProbe') AND [name] = 'IX_DeployProbe_Code'";
             Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(0), "an index disabled by hand is enabled again");
         });
+    }
+
+    // An edge table needs no columns of its own, and SQL Server takes it only without a column list. Its empty column list made
+    // the whole CREATE TABLE NULL, which dropped it from the batch: the deploy succeeded and the table was never created.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AnEdgeTableWithNoColumnsOfItsOwn_IsCreatedByARealDeploy(bool xmlIngest)
+    {
+        using (var conn = OpenMaster())
+        using (var probe = conn.CreateCommand())
+        {
+            probe.CommandText = "SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))";
+            if (Convert.ToInt32(probe.ExecuteScalar()) < 14) Assert.Ignore("Graph tables are SQL Server 2017.");
+        }
+        RunScenario("DeployBareEdge", null, (deploy, db, cmd) =>
+        {
+            const string edge = """{ "Schema": "[dbo]", "Name": "[DeployProbe]", "GraphType": "Edge", "Columns": [] }""";
+            deploy(edge);
+            deploy(edge);
+
+            cmd.CommandText = "SELECT is_edge FROM sys.tables WHERE [object_id] = OBJECT_ID('dbo.DeployProbe')";
+            Assert.That(cmd.ExecuteScalar(), Is.EqualTo(true), "the edge table is created, and a second deploy leaves it be");
+        }, xmlIngest: xmlIngest);
     }
 
     // The last edge constraint leaving the package is still dropped: the package then declares none, and the step runs
@@ -1008,6 +1031,7 @@ public class DeployPathTableFeatureTests
             cmd.CommandTimeout = 300;
             var savedPath = config["SchemaPackagePath"];
             var savedEncoding = config["Target:CompatEncoding"];
+            var savedPolicy = config["Target:UnsupportedFeaturePolicy"];
             var shared = !freshDatabase && !contained && _sharedDatabases.ContainsKey(key);
             var containmentWas = 1;
             var db = shared ? _sharedDatabases[key] : prefix + "_" + Guid.NewGuid().ToString("N")[..12];
@@ -1040,6 +1064,9 @@ public class DeployPathTableFeatureTests
                 // Objects a scenario needs that say nothing about the database itself; ResetProbe removes them again.
                 if (setupObjects != null) ExecuteWithDeadlockRetry(cmd, setupObjects);
                 config["SchemaPackagePath"] = tempDir;
+                // The deploy runs without kindling on the helpers kindled above, so it runs with the policy they were kindled
+                // under: a different one is refused (the helpers' stamp covers it).
+                config["Target:UnsupportedFeaturePolicy"] = policy;
                 // The encoding is chosen during version detection, which SkipKindlingForge also skips.
                 if (xmlIngest) config["Target:CompatEncoding"] = "legacy";
 
@@ -1069,6 +1096,7 @@ public class DeployPathTableFeatureTests
             {
                 config["SchemaPackagePath"] = savedPath;
                 config["Target:CompatEncoding"] = savedEncoding;
+                config["Target:UnsupportedFeaturePolicy"] = savedPolicy;
                 if (freshDatabase || contained) DropDatabase(cmd, db);
                 // Left on: fixtures in other shard processes create contained databases too, and switching it off under them fails both.
                 conn.Close();

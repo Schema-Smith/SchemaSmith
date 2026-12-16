@@ -13,7 +13,7 @@ CREATE PROCEDURE SchemaSmith_IndexOnlyQuench(
     IN p_DropUnknownIndexes TINYINT,
     IN p_DropIndexesRemovedFromProduct TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- Names compare through their keys (SchemaSmith_IdentifierKey for tables, SchemaSmith_NameKeyCI for indexes). Catalog
     -- reads use a case-insensitive schema prefilter and then the exact key compare; correlated subqueries compare stored
@@ -197,7 +197,7 @@ BEGIN
                ),
                CONVERT(MAX(s.INDEX_COMMENT) USING utf8mb4)
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+         WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
          GROUP BY CAST(s.TABLE_NAME AS BINARY), CAST(s.INDEX_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
     ELSE
         INSERT INTO _SchemaSmith_IdxDetectSnap (TableName, IndexName, NonUnique, IndexType, NormColumns, IndexComment)
@@ -214,7 +214,7 @@ BEGIN
                ),
                CONVERT(MAX(s.INDEX_COMMENT) USING utf8mb4)
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+         WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
          GROUP BY CAST(s.TABLE_NAME AS BINARY), CAST(s.INDEX_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
     END IF;
 
@@ -296,8 +296,12 @@ BEGIN
       AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 AND SchemaSmith_SupportsWithoutOverlaps() = 1 AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1))
       AND i.IsUnique = (snap.NonUnique = 0);
 
-    -- Handle renames
+    -- Handle renames. Recorded under the new name with the old one in Detail, as the table quench records them; a
+    -- rename is recorded once its table's ALTER has run, so one that failed is not reported as made.
     IF p_WhatIf = 1 THEN
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'index', CONCAT(TableName, '.', NewIndexName), 'wouldRename', CONCAT(TableName, '.', OldIndexName)
+        FROM _SchemaSmith_IndexRenames;
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Handle index renames');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ',
@@ -311,20 +315,24 @@ BEGIN
 
         -- Fold each table's index renames into one multi-clause ALTER, materialize, execute.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_IndexRenameStmts;
-        CREATE TEMPORARY TABLE _SchemaSmith_IndexRenameStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
+        CREATE TEMPORARY TABLE _SchemaSmith_IndexRenameStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(128) COLLATE utf8mb4_bin, Stmt TEXT)
             ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        INSERT INTO _SchemaSmith_IndexRenameStmts (Stmt)
-        SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ',
+        INSERT INTO _SchemaSmith_IndexRenameStmts (TableName, Stmt)
+        SELECT TableName, CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ',
                       GROUP_CONCAT(SchemaSmith_BuildIndexRenameClause(p_DatabaseName, TableName, OldIndexName, NewIndexName) ORDER BY OldIndexName SEPARATOR ', '))
         FROM _SchemaSmith_IndexRenames
         GROUP BY TableName;
 
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_IndexRenameStmts) INTO @v_rename_id;
         WHILE @v_rename_id IS NOT NULL DO
-            SELECT Stmt INTO @exec_sql FROM _SchemaSmith_IndexRenameStmts WHERE RowId = @v_rename_id;
+            SELECT TableName, Stmt INTO @v_rename_table, @exec_sql FROM _SchemaSmith_IndexRenameStmts WHERE RowId = @v_rename_id;
             PREPARE stmt FROM @exec_sql;
             EXECUTE stmt;
             DEALLOCATE PREPARE stmt;
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            SELECT CONNECTION_ID(), 'index', CONCAT(TableName, '.', NewIndexName), 'renamed', CONCAT(TableName, '.', OldIndexName)
+            FROM _SchemaSmith_IndexRenames
+            WHERE CAST(TableName AS BINARY) = CAST(@v_rename_table AS BINARY);
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_IndexRenameStmts WHERE RowId > @v_rename_id) INTO @v_rename_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_IndexRenameStmts;
@@ -363,11 +371,14 @@ BEGIN
     -- affects (10.6.0-.25, 10.11.0-.16, 11.4.0-.10), and drop/re-create also keeps its full declared definition.
     -- =========================================================================
     IF VERSION() NOT LIKE '%MariaDB%' THEN
+        -- Each is recorded once its rename has run (a preview records them all up front).
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_IndexCaseRenames;
-        CREATE TEMPORARY TABLE _SchemaSmith_IndexCaseRenames (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT)
+        CREATE TEMPORARY TABLE _SchemaSmith_IndexCaseRenames (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT, AuditName TEXT, AuditDetail TEXT)
             ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        INSERT INTO _SchemaSmith_IndexCaseRenames (LogMsg, Stmt)
-        SELECT CONCAT('  Rename index (spelling): ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName,
+        INSERT INTO _SchemaSmith_IndexCaseRenames (AuditName, AuditDetail, LogMsg, Stmt)
+        SELECT CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName)),
+               CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName),
+               CONCAT('  Rename index (spelling): ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName,
                       ' -> ', SchemaSmith_StripBacktickWrapping(i.IndexName)),
                CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`',
                       SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(i.TableName)), '` RENAME INDEX `', SchemaSmith_EscapeBackticks(snap.IndexName), '` TO `',
@@ -380,6 +391,8 @@ BEGIN
            AND CAST(snap.IndexName AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(i.IndexName) AS BINARY);
 
         IF p_WhatIf = 1 THEN
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            SELECT CONNECTION_ID(), 'index', AuditName, 'wouldRename', AuditDetail FROM _SchemaSmith_IndexCaseRenames ORDER BY RowId;
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             SELECT CONNECTION_ID(), Stmt FROM _SchemaSmith_IndexCaseRenames ORDER BY RowId;
         ELSE
@@ -390,6 +403,8 @@ BEGIN
                 PREPARE stmt FROM @exec_sql;
                 EXECUTE stmt;
                 DEALLOCATE PREPARE stmt;
+                INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+                SELECT CONNECTION_ID(), 'index', AuditName, 'renamed', AuditDetail FROM _SchemaSmith_IndexCaseRenames WHERE RowId = @ss_id;
                 SELECT (SELECT MIN(RowId) FROM _SchemaSmith_IndexCaseRenames WHERE RowId > @ss_id) INTO @ss_id;
             END WHILE;
         END IF;
@@ -405,14 +420,18 @@ BEGIN
                                                        ColumnKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
                                                        PRIMARY KEY (TableKey, ColumnKey)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     IF SchemaSmith_CaseRespellKeepsOldSpelling() = 1 THEN
+        IF EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i JOIN _SchemaSmith_IdxDetectSnap snap ON snap.TableKey = i.TableKey AND snap.IndexKey = i.IndexKey
+                    WHERE i.IsPrimaryKey = 0 AND CAST(snap.IndexName AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(i.IndexName) AS BINARY)) THEN
+            CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'an index respelling');
+        END IF;
         INSERT IGNORE INTO _SchemaSmith_FkKeyedColumns (TableKey, ColumnKey)
         SELECT SchemaSmith_IdentifierKey(TABLE_NAME), SchemaSmith_NameKeyCI(COLUMN_NAME)
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
-         WHERE TABLE_SCHEMA = v_DbCi AND REFERENCED_TABLE_NAME IS NOT NULL;
+         WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND REFERENCED_TABLE_NAME IS NOT NULL;
         INSERT IGNORE INTO _SchemaSmith_FkKeyedColumns (TableKey, ColumnKey)
         SELECT SchemaSmith_IdentifierKey(REFERENCED_TABLE_NAME), SchemaSmith_NameKeyCI(REFERENCED_COLUMN_NAME)
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
-         WHERE REFERENCED_TABLE_SCHEMA = v_DbCi;
+         WHERE REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  WARNING: index ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName,
                       ' keeps its spelling, not ', SchemaSmith_StripBacktickWrapping(i.IndexName),
@@ -576,7 +595,7 @@ BEGIN
         INSERT INTO _SchemaSmith_WouldDropIdxCat (TableName, IndexName)
         SELECT CONVERT(s.TABLE_NAME USING utf8mb4), CONVERT(s.INDEX_NAME USING utf8mb4)
         FROM INFORMATION_SCHEMA.STATISTICS s
-        WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+        WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND s.SEQ_IN_INDEX = 1;
 
         -- Defined-index snapshot (table.index pairs from the current definition). Mirrors STEP 3's _SchemaSmith_DefinedIndexes.
@@ -688,7 +707,7 @@ BEGIN
         INSERT INTO _SchemaSmith_IdxOnlyIdx (TableName, IndexName, NonUnique)
         SELECT CONVERT(s.TABLE_NAME USING utf8mb4), CONVERT(s.INDEX_NAME USING utf8mb4), s.NON_UNIQUE
         FROM INFORMATION_SCHEMA.STATISTICS s
-        WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+        WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND s.SEQ_IN_INDEX = 1;
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_IndexesToDrop;
@@ -827,7 +846,7 @@ BEGIN
             WHILE @v_indexdrop_id IS NOT NULL DO
                 SELECT LogMsg, Stmt, AuditName, TableName, AlterStmt, OnlineMode INTO @ss_log, @exec_sql, @ss_auditname, @ss_tbl, @ss_online_sql_alter, @ss_online_mode
                   FROM _SchemaSmith_IndexDropStmts WHERE RowId = @v_indexdrop_id;
-                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @ss_log);
+                -- Said once the drop happened: an index the engine keeps for a foreign key gets only its Kept line.
                 PREPARE stmt FROM @exec_sql;
                 SET @ss_fk_needs_index := 0;
                 SET @ss_online_form := NULL;
@@ -840,11 +859,19 @@ BEGIN
                     END IF;
                 END;
                 IF @ss_fk_needs_index = 1 THEN
+                    -- A kept index the product owns is a declared removal the deploy did not apply: a warning, as on the other
+                    -- engines. One it does not own (the index the engine made for a foreign key) is information.
+                    SELECT (SELECT COUNT(*) FROM SchemaSmith_ProductOwnership po
+                                            WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                                              AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+                                              AND po.ObjectType COLLATE utf8mb4_unicode_ci = 'INDEX' COLLATE utf8mb4_unicode_ci
+                                              AND po.ObjectName COLLATE utf8mb4_unicode_ci = CONVERT(@ss_auditname USING utf8mb4) COLLATE utf8mb4_unicode_ci) INTO @ss_kept_owned;
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-                    VALUES (CONNECTION_ID(), CONCAT('  Kept index ', @ss_auditname, ': a foreign key needs it'));
+                    VALUES (CONNECTION_ID(), CONCAT(IF(@ss_kept_owned > 0, '  WARNING: Kept index ', '  Kept index '), @ss_auditname, ': a foreign key needs it'));
                     DELETE FROM _SchemaSmith_IndexesToDrop
                      WHERE CONCAT(TableName, '.', IndexName) = CONVERT(@ss_auditname USING utf8mb4) COLLATE utf8mb4_bin;
                 ELSE
+                    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @ss_log);
                     INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (CONNECTION_ID(), 'index', @ss_auditname, 'dropped', @ss_online_form);
                 END IF;
                 DEALLOCATE PREPARE stmt;
@@ -1003,7 +1030,7 @@ BEGIN
             END;
             IF @ss_fk_needs_index = 1 THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-                VALUES (CONNECTION_ID(), CONCAT('  Kept index ', @ss_auditname, ' unchanged: a foreign key needs its current columns'));
+                VALUES (CONNECTION_ID(), CONCAT('  WARNING: Kept index ', @ss_auditname, ' unchanged: a foreign key needs its current columns'));
             ELSE
                 IF @ss_swap = 1 THEN
                     INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (CONNECTION_ID(), 'index', @ss_auditname, 'dropped', @ss_online_form);

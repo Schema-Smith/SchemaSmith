@@ -41,6 +41,8 @@ NUGET_VOLUME='schemasmith-linux-leg-nuget'
 
 legs=("$@")
 [ ${#legs[@]} -eq 0 ] && legs=(mysql57 mariadb102)
+. scripts/gate-ledger.sh
+gate_require_pretest --commit "${LEG_REF:-HEAD}" || exit 1
 
 stamp=$(date +%Y%m%d-%H%M%S)
 results="TestResults/linux-leg/$stamp"
@@ -109,8 +111,10 @@ for leg in "${legs[@]}"; do
   engines+=("$engine")
   out="$results/$leg"; mkdir -p "$out"
   echo "== $leg ($image)"
-  # 4g: MySQL 8.0 was killed for memory at 2g partway through the suite (CI's service containers are not capped).
-  docker run -d --name "$engine" --memory 4g --memory-swap 4g "${dbenv[@]}" "$image" "${args[@]}" >/dev/null || { overall=1; continue; }
+  # 10g, as the floor sweep gives every MySQL and MariaDB band: MySQL 8.0 was killed for memory at 2g partway through the
+  # suite, and a MySQL or MariaDB server keeps growing with the tables the suite opens (see run-floor-sweep.sh). CI's
+  # service containers are not capped.
+  docker run -d --name "$engine" --memory 10g --memory-swap 10g "${dbenv[@]}" "$image" "${args[@]}" >/dev/null || { overall=1; continue; }
 
   # CI's own setup step, through CI's client, inside the engine's network namespace.
   if ! setup_out=$(ci_mysql_family_setup "container:$engine" 127.0.0.1 3306 "$image" ${args:+lctn1} 2>&1); then
@@ -138,4 +142,11 @@ for leg in "${legs[@]}"; do
 done
 
 echo "Logs: $results"
+# These legs test a commit, so the pass is the commit's; only the default legs and the lctn1 pair are gates.
+if [ "$overall" = "0" ]; then
+  case "${legs[*]}" in
+    "mysql57 mariadb102") gate_record --commit "$ref" linux ;;
+    "mysql80lctn1 mariadb114lctn1") gate_record --commit "$ref" lctn1 ;;
+  esac
+fi
 exit $overall

@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_SupportsCheckConstraints`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when the target enforces CHECK constraints AND exposes INFORMATION_SCHEMA.CHECK_CONSTRAINTS:
   --   * MariaDB: enforcement since 10.2.1, the view since 10.2.22.

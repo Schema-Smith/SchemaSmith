@@ -20,6 +20,10 @@ namespace SchemaQuench.UnitTests;
 [NonParallelizable]
 public class SessionTimeoutsTests
 {
+    // The helper check reads the target; these tests mock the target and are about other steps.
+    [SetUp]
+    public void NoHelperCheck() => FactoryContainer.Register<IHelperVerifier>(NSubstitute.Substitute.For<IHelperVerifier>());
+
     [TearDown]
     public void TearDown() => FactoryContainer.Clear();
 
@@ -40,6 +44,8 @@ public class SessionTimeoutsTests
 
     [TestCase("Target:CommandTimeoutSeconds", "-1")]
     [TestCase("Target:CommandTimeoutSeconds", "ten")]
+    [TestCase("Target:CommandTimeoutSeconds", "2000001")]
+    [TestCase("Target:CommandTimeoutSeconds", "4294968")]
     [TestCase("Target:LockTimeoutSeconds", "0")]
     [TestCase("Target:LockTimeoutSeconds", "1.5")]
     [TestCase("Target:ContentionRetryAttempts", "0")]
@@ -48,6 +54,21 @@ public class SessionTimeoutsTests
     {
         var ex = Assert.Throws<RunFailedException>(() => SessionTimeouts.Read(Config(new() { [key] = value })));
         Assert.That(ex!.Message, Does.Contain(key).And.Contain(value));
+    }
+
+    // The top of the range is a limit, as 2000001 is not.
+    [Test]
+    public void TheLargestCommandLimit_IsAccepted() =>
+        Assert.That(SessionTimeouts.Read(Config(new() { ["Target:CommandTimeoutSeconds"] = "2000000" })).CommandTimeoutSeconds, Is.EqualTo(2000000));
+
+    // A command limit past what the clients take in milliseconds failed with the client's own error, naming no setting.
+    [TestCase("Target:CommandTimeoutSeconds", "-1", "it must be a whole number from 0 to 2000000.")]
+    [TestCase("Target:CommandTimeoutSeconds", "4294968", "it must be a whole number from 0 to 2000000.")]
+    [TestCase("Target:ContentionRetryAttempts", "101", "it must be a whole number from 1 to 100.")]
+    public void TheRefusal_StatesTheRangeInWords(string key, string value, string expected)
+    {
+        var ex = Assert.Throws<RunFailedException>(() => SessionTimeouts.Read(Config(new() { [key] = value })));
+        Assert.That(ex!.Message, Does.EndWith(expected));
     }
 
     [TestCase(Platform.SqlServer, "SET LOCK_TIMEOUT 7000")]

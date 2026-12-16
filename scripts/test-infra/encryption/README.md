@@ -6,11 +6,21 @@ cannot mount the required plugin config. So encryption integration tests run loc
 `scripts/run-encryption-sweep.sh`, the same pattern as the genuine-binary sweep, not in CI.
 
 - **`mariadb/`** — WORKING. `file_key_management` plugin + a fixed TEST key. `run-encryption-sweep.sh`
-  builds this image and runs the `Encryption` MariaDB tests against it.
-- **`mysql/`** — BLOCKED. `component_keyring_file` will not initialize inside the Oracle `mysql:8.0`
-  entrypoint (Component_status stays `Disabled`; MySQL bug #108197 family). MySQL encryption integration
-  tests are `[Explicit]`/skipped with a documented reason until a custom-entrypoint workaround (init the
-  datadir without the keyring, then start with it) or a pre-baked keyring is added here. The encryption
-  emit/parse/converge CODE is engine-symmetric and covered by the MariaDB tests + review meanwhile.
+  builds this image and runs the `Encryption` MariaDB tests against it, then runs the MySQL leg below.
+- **MySQL** — WORKS with the older `keyring_file` plugin, loaded early, on the stock `mysql:8.0` image (8.4
+  removed the plugin):
+
+  ```bash
+  MSYS_NO_PATHCONV=1 docker run -d --name mysql-enc --memory 2g --memory-swap 2g -p 13499:3306 \
+    -e MYSQL_ROOT_PASSWORD=... -e MYSQL_ROOT_HOST=% mysql:8.0 \
+    --early-plugin-load=keyring_file.so --keyring_file_data=/var/lib/mysql-keyring/keyring
+  ```
+
+  `MSYS_NO_PATHCONV=1` matters from Git Bash: without it the `--keyring_file_data` path reaches Docker
+  rewritten to a Windows path, the plugin fails to initialize, and every `ENCRYPTION='Y'` is refused with
+  "Can't find master key from keyring". `run-encryption-sweep.sh` starts this container, checks that an
+  `ENCRYPTION='Y'` table can be created, and runs `Schema.IntegrationTests.MySQL.EncryptionQuenchTests` by name; the
+  fixture is `[Explicit]` because no CI container has a keyring. `mysql/` holds an earlier attempt with
+  `component_keyring_file`, which stayed `Disabled` inside the image's entrypoint.
 
 The keys here are TEST-ONLY fixtures (like the TestUser password), not secrets.

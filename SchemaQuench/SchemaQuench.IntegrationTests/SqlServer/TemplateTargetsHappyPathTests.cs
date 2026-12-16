@@ -439,6 +439,57 @@ public class TemplateTargetsHappyPathTests
         }
     }
 
+    // The edition is read once per server, the compatibility level per database: two databases of one server at different
+    // levels, deployed in one run, each report their own.
+    [Test]
+    public void TwoDatabasesAtDifferentCompatibilityLevels_EachReportItsOwnInTheSummary()
+    {
+        var olderDb = MakeTransientDbName("ttdb_eng130");
+        var defaultDb = MakeTransientDbName("ttdb_engdef");
+
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetupSharedMocks();
+            ClearCheckpointsForProduct();
+            var config = FactoryContainer.Resolve<IConfigurationRoot>();
+            try
+            {
+                CreateDatabaseAtCompatLevel(defaultDb, GetCompatLevel("model"));
+                if (GetCompatLevel(defaultDb) <= 130) Assert.Ignore("needs a server whose default compatibility level is above 130");
+                CreateDatabaseAtCompatLevel(olderDb, 130);
+                config["SchemaPackagePath"] = TestHelper.GetTestProductPath("SqlServer", ProductName);
+                ClearTargetFilters(config);
+                ClearTemplateTargets(config);
+                config["Target:Templates:0"] = "Shared";
+                config["Target:TemplateTargets:Shared:Databases:0"] = olderDb;
+                config["Target:TemplateTargets:Shared:Databases:1"] = defaultDb;
+
+                RunSchemaQuenchWithKindling();
+
+                var targets = (Newtonsoft.Json.Linq.JObject.Parse(System.IO.File.ReadAllText(
+                    System.IO.Path.Join(Schema.Utility.ConfigHelper.ResolveLogPath(), "SchemaQuench - Summary.json")))["targets"] as Newtonsoft.Json.Linq.JArray ?? [])
+                    .ToDictionary(t => (string)t["database"], t => t["engine"]);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(targets.Keys, Is.SupersetOf(new[] { olderDb, defaultDb }));
+                    Assert.That((int?)targets.GetValueOrDefault(olderDb)?["compatibilityLevel"], Is.EqualTo(130));
+                    Assert.That((int?)targets.GetValueOrDefault(defaultDb)?["compatibilityLevel"], Is.EqualTo(GetCompatLevel(defaultDb)));
+                    Assert.That((string)targets.GetValueOrDefault(olderDb)?["edition"], Is.Not.Null.And.EqualTo((string)targets.GetValueOrDefault(defaultDb)?["edition"]),
+                        "one server, one edition");
+                });
+            }
+            finally
+            {
+                ClearTemplateTargets(config);
+                ClearTargetFilters(config);
+                DropTransientDb(olderDb);
+                DropTransientDb(defaultDb);
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+            }
+        }
+    }
+
     // #550: WhatIf reported the database it would create, then tried to open it and failed the unit, so a preview of
     // onboarding a new database always exited 2 though the real run succeeds. The unit now previews the deploy into the
     // new, empty database without connecting to it.
@@ -468,12 +519,53 @@ public class TemplateTargetsHappyPathTests
                 _progressLog.DidNotReceive().Error(Arg.Any<string>());
                 _environment.DidNotReceive().Exit(Arg.Is<int>(code => code != 0));
                 _progressLog.Received().Info(Arg.Is<string>(s => s.Contains("Would create database") && s.Contains(transientDb)));
+                Assert.That(SummaryRecords("database", transientDb, "wouldCreate"), Is.True,
+                    "the preview's summary must name the database it would create");
                 _progressLog.Received().Info(Arg.Is<string>(s => s.Contains(transientDb) && s.Contains("new, empty database")));
                 Assert.That(DatabaseExists(transientDb), Is.False, "WhatIf creates nothing");
             }
             finally
             {
                 config["WhatIfONLY"] = null;
+                ClearTemplateTargets(config);
+                ClearTargetFilters(config);
+                DropTransientDb(transientDb);
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+            }
+        }
+    }
+
+    // KindleTheForge off on a database that was never kindled stopped on the engine's own "Invalid object name
+    // 'SchemaSmith.ChangeAudit'", which says nothing about what to do.
+    [Test]
+    public void KindleTheForgeOff_IntoANewDatabase_SaysTheDatabaseWasNeverKindled()
+    {
+        var transientDb = MakeTransientDbName("ttdb_nokindle");
+
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetupSharedMocks();
+            ClearCheckpointsForProduct();
+            DropTransientDb(transientDb);
+            var config = FactoryContainer.Resolve<IConfigurationRoot>();
+            config["SchemaPackagePath"] = TestHelper.GetTestProductPath("SqlServer", ProductName);
+            ClearTargetFilters(config);
+            ClearTemplateTargets(config);
+
+            config["Target:Templates:0"] = "Shared";
+            config["Target:TemplateTargets:Shared:Databases:0"] = transientDb;
+            config["Target:TemplateTargets:Shared:CreateIfMissing"] = "true";
+
+            try
+            {
+                RunSchemaQuench();
+                _environment.Received().Exit(2);
+                _progressLog.Received().Error(Arg.Is<string>(s => s.Contains("KindleTheForge is false") && s.Contains(transientDb)
+                    && s.Contains("has never been kindled")));
+            }
+            finally
+            {
                 ClearTemplateTargets(config);
                 ClearTargetFilters(config);
                 DropTransientDb(transientDb);

@@ -10,7 +10,7 @@ CREATE PROCEDURE SchemaSmith_ParseTableJson(
     IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_TableDefinitions LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- Loop counters for the JSON_EXTRACT-based shred of p_TableDefinitions (MySQL 5.7 / MariaDB 10.2
     -- compatible replacement for JSON_TABLE, which does not exist on those versions). One outer/inner
@@ -491,7 +491,7 @@ BEGIN
                                       (SELECT co.CHARACTER_SET_NAME FROM information_schema.COLLATIONS co WHERE co.COLLATION_NAME = TRIM(t.Collation) LIMIT 1),
                                       (SELECT co.CHARACTER_SET_NAME FROM information_schema.TABLES it
                                          JOIN information_schema.COLLATIONS co ON co.COLLATION_NAME = it.TABLE_COLLATION
-                                        WHERE it.TABLE_SCHEMA = p_DatabaseName AND it.TABLE_NAME = SchemaSmith_StripBacktickWrapping(c.TableName) LIMIT 1),
+                                        WHERE it.TABLE_SCHEMA = p_DatabaseName AND (@ss_exempt_held IS NULL OR it.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(it.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND it.TABLE_NAME = SchemaSmith_StripBacktickWrapping(c.TableName) LIMIT 1),
                                       (SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = p_DatabaseName LIMIT 1)),
                              '_bin'),
         c.DataType = TRIM(LEFT(TRIM(c.DataType), CHAR_LENGTH(TRIM(c.DataType)) - CHAR_LENGTH('BINARY')))
@@ -514,7 +514,7 @@ BEGIN
                                       (SELECT co.CHARACTER_SET_NAME FROM information_schema.COLLATIONS co WHERE co.COLLATION_NAME = TRIM(t.Collation) LIMIT 1),
                                       (SELECT co.CHARACTER_SET_NAME FROM information_schema.TABLES it
                                          JOIN information_schema.COLLATIONS co ON co.COLLATION_NAME = it.TABLE_COLLATION
-                                        WHERE it.TABLE_SCHEMA = p_DatabaseName AND it.TABLE_NAME = SchemaSmith_StripBacktickWrapping(c.TableName) LIMIT 1),
+                                        WHERE it.TABLE_SCHEMA = p_DatabaseName AND (@ss_exempt_held IS NULL OR it.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(it.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND it.TABLE_NAME = SchemaSmith_StripBacktickWrapping(c.TableName) LIMIT 1),
                                       (SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = p_DatabaseName LIMIT 1)),
                              '_', TRIM(c.Collation))
     WHERE EXISTS (SELECT 1 FROM information_schema.COLLATIONS co WHERE co.COLLATION_NAME = TRIM(c.Collation) AND co.CHARACTER_SET_NAME IS NULL);
@@ -555,6 +555,17 @@ BEGIN
                SUBSTRING(TRIM(DataType), LENGTH(SUBSTRING_INDEX(TRIM(DataType), ' ', 1)) + 1))
     WHERE UPPER(SUBSTRING_INDEX(TRIM(DataType), ' ', 1)) IN ('DECIMAL', 'CHAR', 'BIT', 'BINARY')
       AND LEFT(TRIM(SUBSTRING(TRIM(DataType), LENGTH(SUBSTRING_INDEX(TRIM(DataType), ' ', 1)) + 1)), 1) <> '(';
+
+    -- A decimal with a precision and no scale has scale 0, which the catalog reports: DECIMAL(18) is decimal(18,0).
+    -- String functions rather than REGEXP_REPLACE, which MySQL 5.7 lacks.
+    UPDATE _SchemaSmith_Columns
+    SET DataType = CONCAT(LEFT(TRIM(DataType), LOCATE(')', TRIM(DataType)) - 1), ',0', SUBSTRING(TRIM(DataType), LOCATE(')', TRIM(DataType))))
+    WHERE UPPER(TRIM(DataType)) REGEXP '^DECIMAL *\\( *[0-9]+ *\\)';
+
+    -- A fractional-second precision of 0 is the bare type, which is how the catalog reports it: DATETIME(0) is datetime.
+    UPDATE _SchemaSmith_Columns
+    SET DataType = TRIM(CONCAT(TRIM(LEFT(TRIM(DataType), LOCATE('(', TRIM(DataType)) - 1)), SUBSTRING(TRIM(DataType), LOCATE(')', TRIM(DataType)) + 1)))
+    WHERE UPPER(TRIM(DataType)) REGEXP '^(DATETIME|TIMESTAMP|TIME) *\\( *0 *\\)';
 
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'ParseTableJson: Identify new columns');
 
@@ -775,9 +786,15 @@ BEGIN
         UPDATE _SchemaSmith_SystemPeriods sp
            SET sp.LiveEndColumn = (SELECT CONCAT('`', SchemaSmith_EscapeBackticks(c.COLUMN_NAME), '`')
                                      FROM INFORMATION_SCHEMA.COLUMNS c
-                                    WHERE c.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName)
+                                    WHERE c.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR c.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(c.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName) /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, p_DatabaseName, LOWER(p_DatabaseName)) USING utf8mb3)) */
                                       AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(sp.TableName))
                                       AND c.GENERATION_EXPRESSION = 'ROW END' LIMIT 1);
+        -- A table this deploy creates gets its declared ROW END column, and MariaDB adds that to its unique keys, so its
+        -- keys compare with it as an existing table's do with its live one.
+        UPDATE _SchemaSmith_SystemPeriods sp
+          JOIN _SchemaSmith_Tables t ON t.TableName = sp.TableName
+           SET sp.LiveEndColumn = sp.EndColumn
+         WHERE t.NewTable = 1 AND sp.LiveEndColumn IS NULL;
         DELETE c FROM _SchemaSmith_Columns c
           JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
          WHERE t.NewTable = 0 AND c.SystemTimeRole IS NOT NULL;
@@ -935,7 +952,9 @@ BEGIN
                     SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Name')))) AS TableName,
                     SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Indexes[', v_IxInnerIdx, '].Name')))) AS IndexName,
                     COALESCE(SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Indexes[', v_IxInnerIdx, '].PrimaryKey'))), 0) AS IsPrimaryKey,
-                    COALESCE(SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Indexes[', v_IxInnerIdx, '].Unique'))), SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Indexes[', v_IxInnerIdx, '].PrimaryKey'))), 0) AS IsUnique,
+                    -- A unique index and a UNIQUE constraint are one object here, so UniqueConstraint makes the index unique too.
+                    GREATEST(COALESCE(SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Indexes[', v_IxInnerIdx, '].Unique'))), SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Indexes[', v_IxInnerIdx, '].PrimaryKey'))), 0),
+                             COALESCE(SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Indexes[', v_IxInnerIdx, '].UniqueConstraint'))), 0)) AS IsUnique,
                     COALESCE(NULLIF(TRIM(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Indexes[', v_IxInnerIdx, '].IndexType')))), ''), 'BTREE') AS IndexType,
                     SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Indexes[', v_IxInnerIdx, '].IndexColumns'))) AS IndexColumns,
                     COALESCE(SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Indexes[', v_IxInnerIdx, '].WithoutOverlaps'))), 0) AS WithoutOverlaps,

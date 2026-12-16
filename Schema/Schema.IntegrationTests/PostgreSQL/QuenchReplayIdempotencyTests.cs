@@ -73,7 +73,7 @@ public class QuenchReplayIdempotencyTests
 
     private void Parse(string json) => Exec($"CALL \"SchemaSmith\".\"ParseTableJson\"('{json.Replace("'", "''")}')");
 
-    private void Quench() => Exec("CALL \"SchemaSmith\".\"MissingTableAndColumnQuench\"(FALSE)");
+    private void Quench() => Exec("CALL \"SchemaSmith\".\"MissingTableAndColumnQuench\"(FALSE, 'OFF')");
 
     private void Exec(string sql)
     {

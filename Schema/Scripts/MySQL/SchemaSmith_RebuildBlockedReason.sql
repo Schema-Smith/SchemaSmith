@@ -11,6 +11,7 @@ CREATE FUNCTION SchemaSmith_RebuildBlockedReason(
     p_Table VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 ) RETURNS VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
     -- Name keys: the catalog may spell the schema and table differently from the caller (lower_case_table_names).
     DECLARE v_DbCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_Schema;
@@ -41,8 +42,8 @@ BEGIN
     -- floor on both engines (verified on MySQL 5.7 and MariaDB 10.2), so it is read statically.
     SELECT COUNT(*) INTO v_Count
     FROM INFORMATION_SCHEMA.PARTITIONS pt
-    WHERE pt.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pt.TABLE_SCHEMA) = v_DbKey
-      AND SchemaSmith_IdentifierKey(pt.TABLE_NAME) = v_TableKey
+    WHERE pt.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR pt.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(pt.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(pt.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR pt.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+      AND SchemaSmith_IdentifierKey(pt.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR pt.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
       AND pt.PARTITION_NAME IS NOT NULL;
 
     IF v_Count > 0 THEN

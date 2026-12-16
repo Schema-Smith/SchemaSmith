@@ -21,6 +21,7 @@ CREATE FUNCTION `SchemaSmith_JsonScalarStr`(p_val LONGTEXT CHARACTER SET utf8mb4
 RETURNS LONGTEXT CHARACTER SET utf8mb4
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- Convert a JSON scalar (as returned by JSON_EXTRACT) into a SQL string for a text field, mapping an
   -- explicit JSON null to SQL NULL. A bare JSON_UNQUOTE of a JSON null yields the literal string 'null'

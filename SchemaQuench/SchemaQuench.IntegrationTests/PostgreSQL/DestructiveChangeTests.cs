@@ -39,7 +39,7 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
     public void AColumnDropOnASubPartitionedTable_CountsTheRowsInEveryLeaf()
     {
         const string part = "dc_part";
-        string Json(string extra) => $$"""
+        static string Json(string extra) => $$"""
             { "Schema": "public", "Name": "{{part}}",
               "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false }, { "Name": "k", "DataType": "integer", "Nullable": false }{{extra}} ],
               "Indexes": [ { "Name": "pk_{{part}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id,k" } ],

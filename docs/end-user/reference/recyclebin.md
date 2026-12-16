@@ -10,7 +10,7 @@ When `DropTablesRemovedFromProduct` is on, a table that disappears from your pro
 
 Before you wire up the recyclebin, it helps to see where it fits among the options SchemaSmith gives you for protecting tables from unintended removal.
 
-**Posture 1 — never drop.** Set `DropTablesRemovedFromProduct: false` in your production configuration. A table that leaves your product definition is simply left in place; SchemaSmith touches nothing. No data at risk, no cleanup needed. The cost is accumulation — the database collects orphaned tables over time, and you need a manual process to retire them. Full configuration reference: [DropTablesRemovedFromProduct](schemaquench.md#droptablesremovedfromproduct).
+**Posture 1 — never drop.** Set `DropTablesRemovedFromProduct: false` in your production configuration. A table that leaves your product definition is simply left in place; SchemaSmith touches nothing. No data at risk, no cleanup needed. The cost is accumulation — the database collects orphaned tables over time, and you need a manual process to retire them. Full configuration reference: [DropTablesRemovedFromProduct](configuration.md#droptablesremovedfromproduct).
 
 **Posture 2 — drop but recoverable.** Keep auto-drops on and install the recyclebin hooks. A removed table moves to the recyclebin rather than being destroyed; it auto-restores if the table returns to the product; it is purged after the retention window. The database stays clean without permanent data loss risk.
 
@@ -24,7 +24,7 @@ The two postures address different concerns. "Never drop" is protection against 
 
 The recyclebin is built on two optional stored procedures you create in the target database. SchemaSmith probes the target's catalog for each hook by name before every quench; if a hook is present, table removal and pre-creation route through it. If a hook is absent, SchemaSmith emits a plain `DROP TABLE` or `CREATE TABLE` as normal. Installing the hooks in a database opts that database in; removing them opts it back out. No settings file change required.
 
-Reference implementations ship with the Northwind demos at `Demos/<engine>/Northwind/Templates/Northwind/Procedures/`. SchemaTongs does not extract the hooks, since they live in SchemaSmith's own namespace, and it never reports their files as orphans, so re-extracting into the package leaves them where they are.
+Reference implementations ship with the Northwind demos at `Demos/<engine>/Northwind/Templates/Northwind/Procedures/`. On SQL Server the drop hook has two forms, and the template deploys the one that fits the target: `Procedures-Modern/` for SQL Server 2017 and later at compatibility level 130 or higher, `Procedures-Legacy/` for anything older. The restore hook is in `Procedures/`. SchemaTongs does not extract the hooks, since they live in SchemaSmith's own namespace, and it never reports their files as orphans, so re-extracting into the package leaves them where they are.
 
 ### Hook names
 
@@ -150,6 +150,6 @@ MySQL Events require the event scheduler to be enabled (`SET GLOBAL event_schedu
 
 The links below cover the drop-protection setting that gates recyclebin activation, the dry-run mode that previews hook invocations, and the full quench sequence showing where the drop and restore paths sit.
 
-- [DropTablesRemovedFromProduct](schemaquench.md#droptablesremovedfromproduct) — the setting that controls whether auto-drops are on at all; the recyclebin hooks only activate on the drop path.
+- [DropTablesRemovedFromProduct](configuration.md#droptablesremovedfromproduct) — the setting that controls whether auto-drops are on at all; the recyclebin hooks only activate on the drop path.
 - [WhatIf Mode](schemaquench.md#whatif-mode) — full reference for dry-run behavior, including how hook invocations appear in WhatIf output.
 - [Database Quench Sequence](schemaquench.md#database-quench-sequence) — the full ordered sequence showing where `MissingTableAndColumnQuench` (restore path) and `ModifiedTableQuench` (drop path) fit.

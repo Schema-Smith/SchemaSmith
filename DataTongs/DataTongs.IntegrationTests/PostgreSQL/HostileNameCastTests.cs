@@ -6,6 +6,7 @@ using DataTongs.IntegrationTests.Shared;
 using NUnit.Framework;
 using Schema.DataAccess;
 using Schema.Domain;
+using Schema.IntegrationTests.Shared;
 using Schema.Utility;
 
 namespace DataTongs.IntegrationTests.PostgreSQL;
@@ -52,6 +53,7 @@ public class HostileNameCastTests : HostileNameCastSharedTests
         using var connection = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_serverConnection);
         connection.Open();
         using var command = connection.CreateCommand();
+        command.CommandTimeout = DatabaseDdlTimeout.Seconds;
         command.CommandText = sql;
         command.ExecuteNonQuery();
     }

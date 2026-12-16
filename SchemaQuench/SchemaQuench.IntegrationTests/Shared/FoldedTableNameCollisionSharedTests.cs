@@ -90,6 +90,63 @@ public abstract class FoldedTableNameCollisionSharedTests
         }
     }
 
+    // A preview limited by Target:Tables to one of the pair still meets the refusal a deploy would: the scope must not hide
+    // the other table from the collision check.
+    [Test]
+    public void ATableScopedPreviewOfOneOfThePair_IsRefusedWhereTheServerFoldsNames()
+    {
+        var tempDir = Path.Join(Path.GetTempPath(), $"FoldScope_{Guid.NewGuid():N}");
+
+        lock (FactoryContainer.SharedLockObject)
+        {
+            _progressLog.ClearReceivedCalls();
+            _errorLog.ClearReceivedCalls();
+            _environment.ClearReceivedCalls();
+            FactoryContainer.Register(FixtureConfig);
+            FactoryContainer.Register(_environment);
+            LogFactory.Register("ErrorLog", _errorLog);
+            LogFactory.Register("ProgressLog", _progressLog);
+
+            BuildPackage(tempDir);
+
+            using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(BaseConnectionString + "Database=information_schema;");
+            conn.Open();
+            conn.ChangeDatabase(MainDb);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = 300;
+            cmd.CommandText = "SELECT @@lower_case_table_names";
+            var serverFoldsNames = Convert.ToInt32(cmd.ExecuteScalar()) != 0;
+            var config = FactoryContainer.Resolve<Microsoft.Extensions.Configuration.IConfigurationRoot>();
+
+            try
+            {
+                Drop(cmd);
+                config["SchemaPackagePath"] = tempDir;
+                config["WhatIfONLY"] = "true";
+                config["Target:Tables:0"] = Declared;
+                Program.Main(["SkipKindlingForge"]);
+
+                if (serverFoldsNames)
+                {
+                    _environment.Received().Exit(2);
+                    _errorLog.Received().Error(Arg.Is<string>(s => s.Contains("differ only in case")));
+                }
+                else
+                    _environment.DidNotReceive().Exit(2);
+            }
+            finally
+            {
+                config["WhatIfONLY"] = null;
+                config["Target:Tables:0"] = null;
+                Drop(cmd);
+                config["SchemaPackagePath"] = string.Empty;
+                Directory.Delete(tempDir, true);
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+            }
+        }
+    }
+
     // A server that folds names reports the database in lowercase, while Target.Databases holds the configured
     // spelling; the filter must still select it rather than reject the run as naming an unknown database.
     [Test]

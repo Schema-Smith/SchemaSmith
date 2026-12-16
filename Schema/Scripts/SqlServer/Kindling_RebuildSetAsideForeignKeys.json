@@ -28,9 +28,30 @@
       "Nullable": false
     },
     {
-      "Name": "[Definition]",
+      "Name": "[ChildColumnNames]",
       "DataType": "NVARCHAR(MAX)",
       "Nullable": false
+    },
+    {
+      "Name": "[ReferencedColumnNames]",
+      "DataType": "NVARCHAR(MAX)",
+      "Nullable": false
+    },
+    {
+      "Name": "[DeleteAction]",
+      "DataType": "NVARCHAR(60)",
+      "Nullable": false
+    },
+    {
+      "Name": "[UpdateAction]",
+      "DataType": "NVARCHAR(60)",
+      "Nullable": false
+    },
+    {
+      "Name": "[NotForReplication]",
+      "DataType": "BIT",
+      "Nullable": false,
+      "Default": "0"
     },
     {
       "Name": "[WasTrusted]",

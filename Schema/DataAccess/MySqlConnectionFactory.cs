@@ -27,7 +27,7 @@ public class MySqlConnectionFactory : IDbConnectionFactory
 
     public IDbConnection GetDbConnection(string connectionString)
     {
-        var dataSource = DataSources.GetOrAdd(connectionString,
+        var dataSource = DataSources.GetOrAdd(PooledSessionReset.ForMySql(connectionString),
             cs => new Lazy<MySqlDataSource>(() => new MySqlDataSource(cs))).Value;
         return dataSource.CreateConnection();
     }

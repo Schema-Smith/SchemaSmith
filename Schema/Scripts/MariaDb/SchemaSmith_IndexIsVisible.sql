@@ -12,6 +12,7 @@ CREATE FUNCTION SchemaSmith_IndexIsVisible(
     p_Index VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 ) RETURNS TINYINT
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
     -- Name keys: the catalog may spell the schema and table differently from the caller (lower_case_table_names).
     DECLARE v_DbCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_Schema;
@@ -35,8 +36,8 @@ BEGIN
     RETURN (
         SELECT CASE WHEN MAX(s.IGNORED) = 'NO' THEN 1 ELSE 0 END
         FROM INFORMATION_SCHEMA.STATISTICS s
-        WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
-          AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = v_TableKey
+        WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+          AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = v_TableKey AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3))
           AND SchemaSmith_NameKeyCI(s.INDEX_NAME) = v_IndexKey
     );
 END //

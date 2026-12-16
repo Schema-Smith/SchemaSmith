@@ -2,7 +2,8 @@
 -- Licensed for use and modification with SchemaSmith products only.
 -- Redistribution outside of SchemaSmith product usage is prohibited.
 
--- Same template_name scoping as FixupTableOwnership -- see that file for the rationale.
+-- Same template_name scoping as FixupTableOwnership -- see that file for the rationale, including why the insert's
+-- existence check ignores the template (#752).
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."FixupIndexOwnership"
 (p_ProductName VARCHAR(50),
  p_WhatIf BOOLEAN = FALSE,
@@ -17,6 +18,16 @@ AS $$
 BEGIN
   -- WhatIf is read-only: ownership bookkeeping is a real mutation, so skip it entirely (#303).
   IF p_WhatIf THEN RETURN; END IF;
+  -- The indexes of a table that moved to this template follow it (#753), so the prune below sees the ones it dropped.
+  UPDATE "SchemaSmith"."ProductOwnership" po
+     SET template_name = p_TemplateName
+    FROM temp_tables t
+   WHERE po."Schema" = t."Schema"
+     AND po."TableName" = t."Name"
+     AND po."IndexName" IS NOT NULL
+     AND po."ProductName" = p_ProductName
+     AND po.template_name <> p_TemplateName;
+
   RAISE NOTICE 'Add Missing Index Product Ownership';
   INSERT INTO "SchemaSmith"."ProductOwnership"
     ("Schema", "TableName", "IndexName", "ProductName", template_name)
@@ -25,8 +36,7 @@ BEGIN
       WHERE NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ProductOwnership" po
                           WHERE po."Schema" = ti."TableSchema"
                             AND po."TableName" = ti."TableName"
-                            AND po."IndexName" = ti."Name"
-                            AND po.template_name = p_TemplateName);
+                            AND po."IndexName" = ti."Name");
 
   -- Per-iteration scope (see FixupTableOwnership for rationale).
   RAISE NOTICE 'Remove Product Ownership for Obsolete Indexes';

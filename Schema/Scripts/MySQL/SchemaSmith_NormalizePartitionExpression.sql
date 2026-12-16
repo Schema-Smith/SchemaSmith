@@ -11,6 +11,7 @@ CREATE FUNCTION SchemaSmith_NormalizePartitionExpression(
 ) RETURNS TEXT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     -- Canonical form of a partition expression, for comparing the DECLARED one against what the catalog
     -- reports (#partitioning, K3). Backticks removed, all whitespace removed, lower-cased.

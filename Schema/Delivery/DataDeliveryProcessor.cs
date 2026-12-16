@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -94,6 +95,14 @@ public class DataDeliveryProcessor : IDataDelivery
             throw new InvalidOperationException("Data delivery aborted: Invalid MergeType values detected.");
         }
 
+        var encodingErrors = ValidateContentEncodings(tablesToDeliver);
+        if (encodingErrors.Count > 0)
+        {
+            foreach (var error in encodingErrors)
+                logError($"    {error}");
+            throw new InvalidOperationException("Data delivery aborted: Invalid ContentEncoding values detected.");
+        }
+
         // Gate-aware applicable deliveries per table: non-None MergeType AND a passing
         // ShouldApplyExpression (blank expression always applies). Evaluated once per table so
         // sequenced gate mocks/real scalar reads see each delivery's gate exactly once, and so
@@ -136,13 +145,14 @@ public class DataDeliveryProcessor : IDataDelivery
         // false-abort the whole run just because a CASCADE FK exists on it (#278). Unlike
         // ValidateMergeTypes (config-validity, environment-independent, still checks every
         // non-None delivery), this check must reflect what the deliver loop is actually about to do.
-        var cascadeErrors = ValidateDeleteCascade(context.Command, platform, context.DatabaseName,
-            tablesToDeliver.Where(t => appliedByTable[t].Any(x =>
-                    (x.Delivery.MergeType ?? "").IndexOf("Delete", StringComparison.OrdinalIgnoreCase) >= 0))
-                .Select(t => (
-                    Schema: GetSchemaOrDb(t, context.DatabaseName, platform, context.SchemaName),
-                    TableName: DataDeliveryHelper.TrimIdentifierQuotes(t.Name, platform)
-                )).ToList());
+        var deleteTables = tablesToDeliver.Where(t => appliedByTable[t].Any(x =>
+                (x.Delivery.MergeType ?? "").IndexOf("Delete", StringComparison.OrdinalIgnoreCase) >= 0))
+            .Select(t => (
+                Schema: GetSchemaOrDb(t, context.DatabaseName, platform, context.SchemaName),
+                TableName: DataDeliveryHelper.TrimIdentifierQuotes(t.Name, platform)
+            )).ToList();
+        RefuseDeleteMergeWithoutForeignKeyView(context.Command, platform, context.DatabaseName, deleteTables, logError);
+        var cascadeErrors = ValidateDeleteCascade(context.Command, platform, context.DatabaseName, deleteTables);
         if (cascadeErrors.Count > 0)
         {
             foreach (var error in cascadeErrors)
@@ -239,7 +249,7 @@ public class DataDeliveryProcessor : IDataDelivery
         // green deploy. But a single genuine failure can leave the shared connection unusable, making
         // *later* tables report that downstream symptom instead of their own root cause. Capturing the
         // first reason here lets the permanent-failure pass below report the real root, not the cascade.
-        var firstFailureReason = new Dictionary<string, string>(StringComparer.InvariantCultureIgnoreCase);
+        var firstFailureReason = new Dictionary<string, Exception>(StringComparer.InvariantCultureIgnoreCase);
         var lastCount = -1;
 
         while (tablesToDeliver.Count > 0 && tablesToDeliver.Count != lastCount)
@@ -265,7 +275,7 @@ public class DataDeliveryProcessor : IDataDelivery
                 {
                     var failedKey = DataDeliveryHelper.GetTableKey(table, context.Platform);
                     if (!firstFailureReason.ContainsKey(failedKey))
-                        firstFailureReason[failedKey] = ex.Message;
+                        firstFailureReason[failedKey] = ex;
                     remaining.Add(table);
                 }
             }
@@ -280,6 +290,7 @@ public class DataDeliveryProcessor : IDataDelivery
         // aggregate at the very end, after every deliverable table has been attempted ("deliver what
         // you can, then fail").
         var permanentFailures = new List<string>();
+        Exception firstRoot = null;
 
         foreach (var table in tablesToDeliver)
         {
@@ -292,9 +303,10 @@ public class DataDeliveryProcessor : IDataDelivery
                 var failedKey = DataDeliveryHelper.GetTableKey(table, context.Platform);
                 // Prefer the first recorded failure reason: it is the real root, captured before any
                 // connection-poisoning cascade rewrote later attempts into a downstream symptom.
-                var rootReason = firstFailureReason.TryGetValue(failedKey, out var r) ? r : ex.Message;
-                logError($"    Error delivering {failedKey}: {rootReason}");
+                var root = firstFailureReason.TryGetValue(failedKey, out var r) ? r : ex;
+                logError($"    Error delivering {failedKey}: {root.Message}");
                 permanentFailures.Add(failedKey);
+                firstRoot ??= root;
             }
         }
 
@@ -303,7 +315,7 @@ public class DataDeliveryProcessor : IDataDelivery
             try
             {
                 var tableKey = DataDeliveryHelper.GetTableKey(table, platform);
-                var variantLabel = !string.IsNullOrWhiteSpace(delivery.VariantName) ? delivery.VariantName : index.ToString();
+                var variantLabel = !string.IsNullOrWhiteSpace(delivery.VariantName) ? delivery.VariantName : index.ToString(CultureInfo.InvariantCulture);
                 var artifactKey = $"{tableKey}#{variantLabel}";
                 log($"    Delivering {tableKey}{VariantSuffix(delivery)} (pass 2 - updating deferred FK columns)");
 
@@ -334,6 +346,7 @@ public class DataDeliveryProcessor : IDataDelivery
                         pendingArtifacts[artifactKey] = WithDeliveryTimeZone(context, delivery, mergeScript);
                         logError($"    Error in pass 2 for {tableKey}: {ex.Message}");
                         permanentFailures.Add(tableKey);
+                        firstRoot ??= ex;
                     }
                 }
             }
@@ -341,6 +354,7 @@ public class DataDeliveryProcessor : IDataDelivery
             {
                 logError($"    Error in pass 2 for {DataDeliveryHelper.GetTableKey(table, platform)}: {ex.Message}");
                 permanentFailures.Add(DataDeliveryHelper.GetTableKey(table, platform));
+                firstRoot ??= ex;
             }
         }
 
@@ -354,8 +368,8 @@ public class DataDeliveryProcessor : IDataDelivery
         if (permanentFailures.Count > 0)
         {
             var failed = permanentFailures.Distinct().ToList();
-            throw new InvalidOperationException(
-                $"Data delivery failed for {failed.Count} table(s): {string.Join(", ", failed)}");
+            throw new DataDeliveryFailedException(
+                $"Data delivery failed for {failed.Count} table(s): {string.Join(", ", failed)}", firstRoot);
         }
     }
 
@@ -385,7 +399,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
         foreach (var (index, delivery) in appliedDeliveries)
         {
-            var variantLabel = !string.IsNullOrWhiteSpace(delivery.VariantName) ? delivery.VariantName : index.ToString();
+            var variantLabel = !string.IsNullOrWhiteSpace(delivery.VariantName) ? delivery.VariantName : index.ToString(CultureInfo.InvariantCulture);
             var artifactKey = $"{tableKey}#{variantLabel}";
             var deliveryKey = $"{tableKey}#{index}";
 
@@ -399,7 +413,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
             if (deferredColumns.Count > 0 && !isCircularFallback)
             {
-                log($"    Delivering {tableKey}{VariantSuffix(delivery)}{content.Note} (pass 1 - deferred columns as NULL)");
+                log($"    Delivering {tableKey}{VariantSuffix(delivery)}{content.Note} (pass 1 - deferred columns as NULL){Retry(pendingArtifacts, artifactKey)}");
 
                 var mergeScript = BuildDeferredMergeScript(context, schemaOrDb, table, delivery, content, keyColumns, deferredColumns);
 
@@ -419,7 +433,7 @@ public class DataDeliveryProcessor : IDataDelivery
             }
             else
             {
-                log($"    Delivering {tableKey}{VariantSuffix(delivery)}{content.Note}");
+                log($"    Delivering {tableKey}{VariantSuffix(delivery)}{content.Note}{Retry(pendingArtifacts, artifactKey)}");
                 var update = (delivery.MergeType ?? "").IndexOf("Update", StringComparison.OrdinalIgnoreCase) >= 0;
                 var delete = (delivery.MergeType ?? "").IndexOf("Delete", StringComparison.OrdinalIgnoreCase) >= 0;
                 var mergeFilter = ResolveMergeFilter(delivery.MergeFilter, context.SchemaName);
@@ -501,14 +515,27 @@ public class DataDeliveryProcessor : IDataDelivery
         var isMySql = platform.Equals("MySQL", StringComparison.OrdinalIgnoreCase);
         var dbName = (databaseName ?? string.Empty).Trim().Trim('`');
 
+        var innoDbView = isMySql ? ReadableInnoDbForeignKeyView(cmd) : null;
+        var ruleRecorded = innoDbView == null || InnoDbForeignKeyRuleIsRecorded(ServerVersion(cmd));
         foreach (var (schema, tableName) in deleteTables)
         {
             var schemaKey = (schema ?? string.Empty).Trim().Trim('`', '"', '[', ']');
             var tableKey = (tableName ?? string.Empty).Trim().Trim('`', '"', '[', ']');
 
+            if (innoDbView != null)
+            {
+                foreach (var key in InnoDbCascadesInto(cmd, innoDbView, dbName, tableKey, ruleRecorded))
+                    errors.Add(key.RuleUnreadable
+                        ? FormatUnreadableRuleError(tableKey, key.Name, key.Child)
+                        : FormatCascadeError(platform, schemaKey, tableKey, key.Name, key.Child));
+                continue;
+            }
+
             cmd.CommandText = isMySql
                 ? BuildMySqlCascadeQuery(dbName, tableKey)
-                : BuildStandardCascadeQuery(schemaKey, tableKey);
+                : platform.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase)
+                    ? BuildPostgreSqlCascadeQuery(schemaKey, tableKey)
+                    : BuildStandardCascadeQuery(schemaKey, tableKey);
 
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
@@ -522,12 +549,163 @@ public class DataDeliveryProcessor : IDataDelivery
         return errors;
     }
 
+    /// <summary>
+    /// The cascade check reads the foreign keys into a table as the delivery account sees them, and an engine lists a
+    /// foreign key only to an account with a right on the table that holds it. A delete merge run by an account that
+    /// cannot see every table could pass the check and cascade into a table it cannot even see, so it is refused unless
+    /// the account's view is shown to be complete. PostgreSQL needs no proof: its check reads pg_constraint, which lists
+    /// every constraint to every role. Returns null when the view is complete, else what the account must be given.
+    /// </summary>
+    internal static string ForeignKeyViewGap(System.Data.IDbCommand cmd, string platform, string databaseName)
+    {
+        if (platform.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase)) return null;
+        if (platform.Equals("SqlServer", StringComparison.OrdinalIgnoreCase))
+        {
+            cmd.CommandText = Schema.DataAccess.CatalogVisibility.SqlServerSeesEveryObject;
+            return Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) == 1
+                ? null
+                : "GRANT VIEW DEFINITION to this account in the database and remove any DENY of VIEW DEFINITION or CONTROL";
+        }
+        // InnoDB's own catalog of foreign keys is complete to an account that can read it, whatever its rights on the tables.
+        if (ReadableInnoDbForeignKeyView(cmd) != null) return null;
+        // MySQL and MariaDB: a foreign key into this table can live in any database on the server, and is listed only to an
+        // account with a right on its table. A table right held on the whole server makes every one visible; one held on
+        // this database alone misses a child in another (measured). REFERENCES is the least of them: it reads no data.
+        const string grantee = "CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')";
+        // A grant on the database pattern `%` (what a managed service allows where ON *.* is refused) covers every database
+        // the same way (measured); a narrower pattern covers only some, so it does not count.
+        cmd.CommandText = $@"SELECT COUNT(*) FROM (
+            SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = {grantee}
+            UNION ALL
+            SELECT PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = {grantee} AND TABLE_SCHEMA = '%') p
+          WHERE PRIVILEGE_TYPE IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'REFERENCES', 'INDEX', 'ALTER', 'CREATE VIEW', 'SHOW VIEW', 'TRIGGER')";
+        // A right held through a role shows only in SHOW GRANTS.
+        return Convert.ToInt64(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0
+               || Schema.DataAccess.MySqlGrants.Holds(Schema.DataAccess.MySqlGrants.Read(cmd), null, ServerWideTableRights)
+            ? null
+            : "GRANT REFERENCES ON *.* to this account (or ON `%`.* where the service does not allow a server-level grant), or GRANT PROCESS ON *.*";
+    }
+
+    private static readonly string[] ServerWideTableRights =
+        ["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "REFERENCES", "INDEX", "ALTER", "CREATE VIEW", "SHOW VIEW", "TRIGGER"];
+
+    // InnoDB lists every foreign key on the server, with the database and table of both ends and the delete action, to an
+    // account that can read its catalog (PROCESS, held directly or through a role), whatever its rights on the child's table
+    // (measured: MySQL 5.7, 8.0, 8.4; MariaDB 10.2, 10.6, 11.4). Tried rather than checked for PROCESS, so a right held any
+    // way counts. INNODB_FOREIGN on MySQL 8.0 and later, INNODB_SYS_FOREIGN on 5.7 and MariaDB; null when neither reads.
+    internal static string ReadableInnoDbForeignKeyView(System.Data.IDbCommand cmd)
+    {
+        foreach (var view in new[] { "INNODB_FOREIGN", "INNODB_SYS_FOREIGN" })
+        {
+            // A read that fills the view: with LIMIT 0 MariaDB 10.2 answers without filling it, which is where it checks PROCESS.
+            cmd.CommandText = $"SELECT ID FROM information_schema.{view} LIMIT 1";
+            try
+            {
+                using (var reader = cmd.ExecuteReader()) { while (reader.Read()) { /* one row at most */ } }
+                return view;
+            }
+            catch (System.Data.Common.DbException) { /* the other version's view, or no right to read it */ }
+        }
+        return null;
+    }
+
+    // MySQL 8.0.0-8.0.15 give every key TYPE 0 in INNODB_FOREIGN whatever its rules (measured on 8.0.11-8.0.15: CASCADE, SET
+    // NULL, RESTRICT and NO ACTION alike); 8.0.16 and later record them, as 5.7's and MariaDB's INNODB_SYS_FOREIGN do. The rest
+    // of the row (the key, and both tables with their databases) is right on those patches too.
+    internal static bool InnoDbForeignKeyRuleIsRecorded(string serverVersion)
+    {
+        if (serverVersion == null || serverVersion.Contains("MariaDB", StringComparison.OrdinalIgnoreCase)) return true;
+        return VersionHelper.ParsePatchComparable(serverVersion, Platform.MySQL) is not (>= 80000 and < 80016);
+    }
+
+    private static string ServerVersion(System.Data.IDbCommand cmd)
+    {
+        cmd.CommandText = "SELECT VERSION()";
+        return cmd.ExecuteScalar()?.ToString();
+    }
+
+    private readonly record struct InnoDbKey(string Name, string Child, bool RuleUnreadable);
+
+    // The foreign keys into a table that cascade its deletes: TYPE bit 1 is ON DELETE CASCADE. SET NULL (bit 2) changes the
+    // child's rows without deleting them, and RESTRICT or NO ACTION makes the delivery's own delete fail; the check has
+    // always refused only a cascade, for a child it can see as for one it cannot. Where the catalog does not record the rule
+    // it still lists every key into the table, and each key's rule is read from information_schema instead; a key whose
+    // rule the account cannot read there (it lists a key only to an account with a right on the child's table) could
+    // cascade, and is returned as unreadable to be refused by name.
+    private static List<InnoDbKey> InnoDbCascadesInto(System.Data.IDbCommand cmd, string view, string database, string table, bool ruleRecorded)
+    {
+        cmd.CommandText = $"CALL SchemaSmith_InnodbTableName('{database.Replace("'", "''")}', '{table.Replace("'", "''")}', @ss_fk_parent)";
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = $"SELECT ID, FOR_NAME FROM information_schema.{view} WHERE REF_NAME = @ss_fk_parent" + (ruleRecorded ? " AND (TYPE & 1) = 1" : "");
+        var keys = new List<(string Name, string ChildDatabase, string ChildTable)>();
+        using (var reader = cmd.ExecuteReader())
+        {
+            // "db/name" in InnoDB's file-name spelling, which keeps plain names as they are.
+            while (reader.Read())
+            {
+                var id = reader.GetString(0);
+                var child = reader.GetString(1).Split('/', 2);
+                keys.Add((id[(id.IndexOf('/') + 1)..], child.Length == 2 ? child[0] : database, child[^1]));
+            }
+        }
+        var found = new List<InnoDbKey>();
+        foreach (var (name, childDatabase, childTable) in keys)
+        {
+            // A child in another database is named with it, quoted as two names.
+            var child = string.Equals(childDatabase, database, StringComparison.OrdinalIgnoreCase) ? childTable : $"{childDatabase}`.`{childTable}";
+            if (ruleRecorded)
+            {
+                found.Add(new InnoDbKey(name, child, false));
+                continue;
+            }
+            // A key's name is unique in its database whatever its case (measured), so the database and the name find it.
+            cmd.CommandText = $@"SELECT DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS
+WHERE {MySqlNameMatch.Folded("CONSTRAINT_SCHEMA", MySqlNameMatch.Literal(childDatabase))}
+  AND {MySqlNameMatch.Folded("CONSTRAINT_NAME", MySqlNameMatch.Literal(name))}";
+            var rule = cmd.ExecuteScalar();
+            if (rule == null || rule is DBNull) found.Add(new InnoDbKey(name, child, true));
+            else if (string.Equals(rule.ToString(), "CASCADE", StringComparison.OrdinalIgnoreCase)) found.Add(new InnoDbKey(name, child, false));
+        }
+        return found;
+    }
+
+    private static string FormatUnreadableRuleError(string tableName, string fkName, string childTable) =>
+        $"Table `{tableName}` uses MergeType=Insert/Update/Delete and is referenced by FK `{fkName}` on `{childTable}`, whose delete rule this account cannot read: "
+        + $"before 8.0.16 MySQL leaves the rule out of InnoDB's catalog, and information_schema shows it only to an account with a right on `{childTable}`. "
+        + $"Deletes could cascade to `{childTable}`. Grant this account a right on that table (REFERENCES is enough), or change MergeType to Insert/Update.";
+
+    // The one verdict on a delete merge whose cascade check cannot see every table. Refused: the cost of being wrong is
+    // rows deleted from a table the account cannot see.
+    private static void RefuseDeleteMergeWithoutForeignKeyView(System.Data.IDbCommand cmd, string platform, string databaseName,
+        IList<(string Schema, string TableName)> deleteTables, Action<string> logError)
+    {
+        if (deleteTables.Count == 0) return;
+        var gap = ForeignKeyViewGap(cmd, platform, databaseName);
+        if (gap == null) return;
+        foreach (var (_, table) in deleteTables)
+            logError($"    Table {table} uses a MergeType that deletes, and this account cannot see every table that could hold a foreign key into it, "
+                     + $"so it cannot confirm that none would cascade those deletes into a table it cannot see. {gap}, or change MergeType to Insert/Update.");
+        throw new InvalidOperationException("Data delivery aborted: a delete merge whose cascade check cannot see every table.");
+    }
+
     private static string BuildMySqlCascadeQuery(string databaseName, string tableName) => $@"
 SELECT rc.CONSTRAINT_NAME, rc.TABLE_NAME, rc.DELETE_RULE
 FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc
 WHERE {MySqlNameMatch.Folded("rc.UNIQUE_CONSTRAINT_SCHEMA", MySqlNameMatch.Literal(databaseName))}
   AND {MySqlNameMatch.Folded("rc.REFERENCED_TABLE_NAME", MySqlNameMatch.Literal(tableName))}
   AND rc.DELETE_RULE = 'CASCADE';
+";
+
+    // pg_constraint, not information_schema: the latter lists a foreign key only to a role with a right on its table.
+    private static string BuildPostgreSqlCascadeQuery(string schema, string tableName) => $@"
+SELECT c.conname, ch.relname, 'CASCADE'
+FROM pg_catalog.pg_constraint c
+JOIN pg_catalog.pg_class p ON p.oid = c.confrelid
+JOIN pg_catalog.pg_namespace pn ON pn.oid = p.relnamespace
+JOIN pg_catalog.pg_class ch ON ch.oid = c.conrelid
+WHERE c.contype = 'f' AND c.confdeltype = 'c'
+  AND pn.nspname = '{schema.Replace("'", "''")}'
+  AND p.relname = '{tableName.Replace("'", "''")}';
 ";
 
     private static string BuildStandardCascadeQuery(string schema, string tableName) => $@"
@@ -579,6 +757,11 @@ WHERE tc_p.TABLE_SCHEMA = '{schema.Replace("'", "''")}'
             ? raw
             : raw.Replace("{{SchemaName}}", iterationSchemaName);
     }
+
+    // A failed attempt leaves its artifact pending until a later one succeeds, so a pending one marks a retry: the table is
+    // tried again after the tables it may depend on, and the line says so rather than reading as another delivery.
+    private static string Retry(Dictionary<string, string> pendingArtifacts, string artifactKey) =>
+        pendingArtifacts.ContainsKey(artifactKey) ? " (retry)" : "";
 
     internal static string ResolveContentFilePath(string templateRootPath, string contentFile)
     {
@@ -667,4 +850,15 @@ WHERE tc_p.TABLE_SCHEMA = '{schema.Replace("'", "''")}'
         }
         return errors;
     }
+
+    // Blank means Json. Any other value was read as Json, so a typo delivered as if it were the default.
+    private static readonly string[] ValidContentEncodings = ["Json", "Xml"];
+
+    private static List<string> ValidateContentEncodings(IList<IDeliverableTable> tables) =>
+        tables.SelectMany(table => ApplicableDeliveries(table)
+                .Where(x => !string.IsNullOrWhiteSpace(x.Delivery.ContentEncoding) &&
+                            !ValidContentEncodings.Any(v => v.Equals(x.Delivery.ContentEncoding, StringComparison.OrdinalIgnoreCase)))
+                .Select(x => $"Table {table.Name} has invalid ContentEncoding '{x.Delivery.ContentEncoding}'. " +
+                             $"Valid values: {string.Join(", ", ValidContentEncodings)}"))
+            .ToList();
 }

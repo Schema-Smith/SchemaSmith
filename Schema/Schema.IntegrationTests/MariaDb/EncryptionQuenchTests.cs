@@ -23,10 +23,9 @@ namespace Schema.IntegrationTests.MariaDb;
 /// <c>information_schema.PLUGINS</c> for <c>file_key_management</c> and <c>Assert.Ignore</c>s the whole
 /// fixture when it is absent, so this file is also safe to run (as a no-op) against an ordinary MariaDB
 /// container that never opted into the encryption image.</para>
-/// <para><b>MySQL has no counterpart here.</b> MySQL's <c>component_keyring_file</c> will not initialize
-/// inside the stock Oracle <c>mysql:8.0</c> entrypoint (bug #108197 family) -- see
-/// <c>Schema.IntegrationTests.MySQL.EncryptionQuenchTests</c>, a single <c>[Explicit]</c> test documenting
-/// that gap, and <c>scripts/test-infra/encryption/README.md</c>.</para>
+/// <para><b>MySQL's counterpart</b> is <c>Schema.IntegrationTests.MySQL.EncryptionQuenchTests</c>, run by the same
+/// sweep against <c>mysql:8.0</c> with the <c>keyring_file</c> plugin loaded early; it is <c>[Explicit]</c> because no
+/// CI container has a keyring. See <c>scripts/test-infra/encryption/README.md</c>.</para>
 /// </summary>
 [Category("MariaDb")]
 [Category("Encryption")]
@@ -93,19 +92,26 @@ public class EncryptionQuenchTests
     // this file that inspects CREATE_OPTIONS text is backtick-robust -- without this, Does.Contain
     // ("ENCRYPTED=YES") pins MySQL's bare-key shape and fails on MariaDB even when the table genuinely
     // is encrypted, which is exactly the raw-string pinning that passes over a real defect.
+    // Recent MariaDB releases also quote the VALUES (ENCRYPTED='YES' ENCRYPTION_KEY_ID='1'), which SchemaSmith_CreateOption
+    // strips too, so the quotes go here as well.
     private string CreateOptions() => (ScalarStr(
         $"SELECT COALESCE(CREATE_OPTIONS, '') FROM INFORMATION_SCHEMA.TABLES "
-        + $"WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{TableName}'") ?? "").Replace("`", "");
+        + $"WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{TableName}'") ?? "").Replace("`", "").Replace("'", "");
 
     // Mirrors CreateOptionsSharedTests.Deploy: a single primary-keyed table, extraProps spliced into the
     // table object so each test declares only what it is testing.
-    private void Deploy(string extraProps)
+    private void Deploy(string extraProps, bool whatIf = false)
     {
         var json = "[{ \"Name\": \"`" + TableName + "`\", \"Engine\": \"InnoDB\"" + extraProps
                    + ", \"Columns\": [ { \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false } ],"
                    + " \"Indexes\": [ { \"Name\": \"`pk_" + TableName + "`\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" } ] }]";
-        Exec($"CALL SchemaSmith_TableQuench('EncryptionQuenchProduct', '{_testDb}', '{json.Replace("'", "''")}', 0, 0, 0)");
+        Exec($"CALL SchemaSmith_TableQuench('EncryptionQuenchProduct', '{_testDb}', '{json.Replace("'", "''")}', {(whatIf ? 1 : 0)}, 0, 0)");
     }
+
+    // The table rows this session's audit holds, as "action|detail".
+    private string TableAudit() => ScalarStr(
+        $"SELECT GROUP_CONCAT(CONCAT(ActionType, '|', COALESCE(Detail, '')) ORDER BY ActionType SEPARATOR ';') FROM SchemaSmith_ChangeAudit "
+        + $"WHERE SessionId = CONNECTION_ID() AND ObjectType = 'table' AND ObjectName = '{TableName}'");
 
     private string ExtractedJson()
     {
@@ -192,10 +198,21 @@ public class EncryptionQuenchTests
         Assert.That(CreateOptions().ToUpperInvariant(), Does.Not.Contain("ENCRYPTED"),
             "Precondition: table must deploy unencrypted first.");
 
+        Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
+        Deploy(", \"Encrypted\": true", whatIf: true);
+        var preview = TableAudit();
+        Assert.That(CreateOptions().ToUpperInvariant(), Does.Not.Contain("ENCRYPTED"), "the preview leaves the table as it was");
+
+        Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
         Deploy(", \"Encrypted\": true");
 
-        Assert.That(CreateOptions().ToUpperInvariant(), Does.Contain("ENCRYPTED=YES"),
-            "Redeploying an existing table with Encrypted:true must ALTER it to encrypted (STEP 6.5).");
+        Assert.Multiple(() =>
+        {
+            Assert.That(CreateOptions().ToUpperInvariant(), Does.Contain("ENCRYPTED=YES"),
+                "Redeploying an existing table with Encrypted:true must ALTER it to encrypted (STEP 6.5).");
+            Assert.That(preview, Does.StartWith("wouldModify|ENCRYPTED: NO -> YES").And.Not.Contains(";"), "the preview lists the change once");
+            Assert.That(TableAudit(), Does.StartWith("modified|ENCRYPTED: NO -> YES").And.Not.Contains(";"), "the deploy records it once");
+        });
     }
 
     [Test]

@@ -24,6 +24,7 @@ namespace Schema.Domain.PostgreSQL
             {
                 var scriptTokens = tableTokens.Concat(GetCustomTokens(column.Extensions)).ToList();
                 column.GenerationExpression = TableTokenReplace(column.GenerationExpression, scriptTokens);
+                column.CheckExpression = TableTokenReplace(column.CheckExpression, scriptTokens);
             }
             foreach (var index in Indexes.OfType<PostgreSqlIndex>())
             {
@@ -76,6 +77,8 @@ namespace Schema.Domain.PostgreSQL
         [JsonProperty(Order = 107)]
         public string AccessMethod { get; set; }
 
+        // A table in a schema cannot be temporary, and PostgreSQL has no ALTER TABLE ... SET TEMPORARY.
+        [SchemaProperty(Pattern = "Logged|Unlogged", PatternIgnoreCase = true, Description = "Unlogged for a table that skips the write-ahead log, or Logged. Left out, persistence is not managed.")]
         [JsonProperty(Order = 108)]
         public string PersistenceType { get; set; }
 
@@ -106,7 +109,7 @@ namespace Schema.Domain.PostgreSQL
 
         // Unset means "not managed", matching AccessMethod and PersistenceType above. Extraction
         // emits this only for a table that is not at DEFAULT, so adding it churns no existing package.
-        [SchemaProperty(Pattern = "DEFAULT|FULL|NOTHING|INDEX",
+        [SchemaProperty(Pattern = "DEFAULT|FULL|NOTHING|INDEX", PatternIgnoreCase = true,
             Description = "PostgreSQL only. The table's REPLICA IDENTITY, which determines what a logical-replication publication sends for an UPDATE or DELETE — and whether either is permitted at all on a published table. INDEX requires ReplicaIdentityIndex. Omit to leave the server's current setting alone.")]
         [JsonProperty(Order = 111, NullValueHandling = NullValueHandling.Ignore)]
         public string ReplicaIdentity { get; set; }

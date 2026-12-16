@@ -79,7 +79,7 @@ public static class MySqlReservedWords
         var trimmed = identifier.Trim();
 
         // Already quoted
-        if (trimmed.StartsWith("`") && trimmed.EndsWith("`"))
+        if (trimmed.StartsWith("`", StringComparison.Ordinal) && trimmed.EndsWith("`", StringComparison.Ordinal))
             return trimmed;
 
         // Needs quoting if reserved word or contains special chars
@@ -123,7 +123,7 @@ public static class MySqlReservedWords
         // PostgreSQL arms both already guarded on length while this one did not. The deployed
         // SchemaSmith_StripBacktickWrapping guards and returns the input unchanged, so the two halves of the
         // convention disagreed on exactly that input: one returned a value, the other threw.
-        if (trimmed.Length >= 2 && trimmed.StartsWith("`") && trimmed.EndsWith("`"))
+        if (trimmed.Length >= 2 && trimmed.StartsWith("`", StringComparison.Ordinal) && trimmed.EndsWith("`", StringComparison.Ordinal))
         {
             var unquoted = trimmed.Substring(1, trimmed.Length - 2);
             return unquoted.Replace("``", "`");

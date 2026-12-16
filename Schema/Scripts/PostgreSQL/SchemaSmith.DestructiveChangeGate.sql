@@ -8,7 +8,24 @@
 -- change to the table, ';schema.table.column;' one column, lower case and without quotes, as SchemaQuench renders the list.
 -- ModifiedTableQuench is one transaction, so the refusal rolls back the table drops that ran before it -- and the audit rows
 -- with them, which is why the refused changes travel in the exception's HINT as JSON (Npgsql redacts DETAIL unless the connection asks for it) for SchemaQuench to report.
--- Reads the caller's temp_product_ownership, temp_tables, temp_existing_columns and temp_columns.
+-- Reads the caller's temp_product_ownership, temp_tables, temp_existing_columns and temp_columns, and temp_table_drop_rows:
+-- the table drops run before this step, so ModifiedTableQuench records each one's rows there while the table still exists.
+
+-- reltuples is -1 on 14+ for a table never analyzed, and 0 with pages on 12-13: unknown, not zero. A partitioned table
+-- holds no rows of its own, so its leaves' are summed, at every depth; pg_partition_tree lists nothing for a plain
+-- table, which is counted as itself. NULL for a table that does not exist.
+CREATE OR REPLACE FUNCTION "SchemaSmith"."EstimatedTableRows"(p_Schema TEXT, p_Table TEXT)
+RETURNS BIGINT
+LANGUAGE sql STABLE
+AS $$
+  SELECT CASE WHEN COUNT(*) FILTER (WHERE c.reltuples < 0 OR (c.reltuples = 0 AND c.relpages > 0)) > 0 THEN NULL
+              ELSE SUM(c.reltuples)::BIGINT END
+    FROM pg_class c
+   WHERE c.relkind = 'r'
+     AND c.oid IN (SELECT pt.relid FROM pg_partition_tree(to_regclass("SchemaSmith"."QuoteName"(p_Schema) || '.' || "SchemaSmith"."QuoteName"(p_Table))) pt
+                   UNION SELECT to_regclass("SchemaSmith"."QuoteName"(p_Schema) || '.' || "SchemaSmith"."QuoteName"(p_Table)));
+$$;
+
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."DestructiveChangeGate"(
   p_Policy TEXT,
   p_Accept TEXT,
@@ -20,7 +37,7 @@ LANGUAGE plpgsql
   SET jit = 'off'
 AS $$
 DECLARE
-  v_accept TEXT := LOWER(COALESCE(p_Accept, ''));
+  v_accept TEXT := LOWER(COALESCE(p_Accept, '') COLLATE "C");
   v_list TEXT;
   v_detail TEXT;
 BEGIN
@@ -68,20 +85,15 @@ BEGIN
     RETURN;
   END IF;
 
-  -- reltuples is -1 on 14+ for a table never analyzed, and 0 with pages on 12-13: unknown, not zero. A partitioned table
-  -- holds no rows of its own, so its leaves' are summed, at every depth; pg_partition_tree lists nothing for a plain
-  -- table, which is counted as itself.
+  CREATE TEMP TABLE IF NOT EXISTS temp_table_drop_rows ("TableName" TEXT, "EstimatedRows" BIGINT);
   UPDATE temp_destructive d
-     SET "EstimatedRows" = (
-       SELECT CASE WHEN COUNT(*) FILTER (WHERE c.reltuples < 0 OR (c.reltuples = 0 AND c.relpages > 0)) > 0 THEN NULL
-                   ELSE SUM(c.reltuples)::BIGINT END
-         FROM pg_class c
-        WHERE c.relkind = 'r'
-          AND c.oid IN (SELECT pt.relid FROM pg_partition_tree(to_regclass("SchemaSmith"."QuoteName"(split_part(d."TableName", '.', 1)) || '.' || "SchemaSmith"."QuoteName"(split_part(d."TableName", '.', 2)))) pt
-                        UNION SELECT to_regclass("SchemaSmith"."QuoteName"(split_part(d."TableName", '.', 1)) || '.' || "SchemaSmith"."QuoteName"(split_part(d."TableName", '.', 2)))));
+     SET "EstimatedRows" = CASE WHEN d."Kind" = 'table drop'
+                                     AND EXISTS (SELECT 1 FROM temp_table_drop_rows r WHERE r."TableName" = d."TableName")
+                                THEN (SELECT r."EstimatedRows" FROM temp_table_drop_rows r WHERE r."TableName" = d."TableName" LIMIT 1)
+                                ELSE "SchemaSmith"."EstimatedTableRows"(split_part(d."TableName", '.', 1), split_part(d."TableName", '.', 2)) END;
 
   UPDATE temp_destructive
-     SET "Accepted" = POSITION(';' || LOWER("ObjectName") || ';' IN v_accept) > 0 OR POSITION(';' || LOWER("TableName") || ';' IN v_accept) > 0;
+     SET "Accepted" = POSITION(';' || LOWER("ObjectName" COLLATE "C") || ';' IN v_accept) > 0 OR POSITION(';' || LOWER("TableName" COLLATE "C") || ';' IN v_accept) > 0;
   UPDATE temp_destructive
      SET "Disposition" = CASE WHEN "Accepted" THEN 'accepted'
                               WHEN p_Policy = 'fail' THEN CASE WHEN p_WhatIf THEN 'wouldRefuse' ELSE 'refused' END
@@ -91,7 +103,9 @@ BEGIN
   IF EXISTS (SELECT 1 FROM temp_destructive WHERE "Disposition" = 'refused') THEN
     SELECT STRING_AGG(CASE "Kind" WHEN 'table drop' THEN 'table ' || "ObjectName" || ' dropped' WHEN 'column drop' THEN 'column ' || "ObjectName" || ' dropped'
                                   ELSE "Kind" || ' ' || "ObjectName" || ' ' || COALESCE("Detail", '') END
-                      || COALESCE(' (about ' || "EstimatedRows" || ' rows)', ''), '; ' ORDER BY "ObjectName") FILTER (WHERE "Disposition" = 'refused'),
+                      -- Grouped by thousands (1,200), as the summary writes it.
+                      || COALESCE(' (about ' || to_char("EstimatedRows", 'FM999,999,999,999,999,990')
+                                  || CASE WHEN "EstimatedRows" = 1 THEN ' row)' ELSE ' rows)' END, ''), '; ' ORDER BY "ObjectName") FILTER (WHERE "Disposition" = 'refused'),
            'SchemaSmith.Destructive:' || json_agg(json_build_object('kind', "Kind", 'name', "ObjectName", 'detail', "Detail", 'rows', "EstimatedRows", 'mode', "Disposition"))::TEXT
       INTO v_list, v_detail
       FROM temp_destructive;

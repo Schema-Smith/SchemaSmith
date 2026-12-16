@@ -238,7 +238,7 @@ Why JSON instead of SQL DDL? Three reasons:
 2. **Mergeable.** Two developers adding different columns to the same table produce a clean git merge in JSON. In SQL, they usually produce a conflict.
 3. **Machine-readable.** SchemaQuench parses the JSON to compute precise deltas across every supported platform. Parsing arbitrary DDL reliably is much harder.
 
-For the complete field reference covering every column, index, and constraint property -- including the per-platform extensions for materialized views, exclude constraints, full-text indexes, and more -- see [Schema Packages -- Table JSON Format](../reference/schema-packages.md#table-json-format----shared-properties).
+For the complete field reference covering every column, index, and constraint property -- including the per-platform extensions for materialized views, exclude constraints, full-text indexes, and more -- see [Schema Packages -- Table JSON Format](../reference/table-json.md#table-json-format----shared-properties).
 
 ---
 

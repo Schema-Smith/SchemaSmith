@@ -30,6 +30,10 @@ namespace SchemaQuench.UnitTests;
 [NonParallelizable]
 public class QuenchStepOrderTests
 {
+    // The helper check reads the target; these tests mock the target and are about other steps.
+    [SetUp]
+    public void NoHelperCheck() => FactoryContainer.Register<IHelperVerifier>(NSubstitute.Substitute.For<IHelperVerifier>());
+
     [TearDown]
     public void TearDown() => FactoryContainer.Clear();
 
@@ -60,12 +64,12 @@ public class QuenchStepOrderTests
         return names;
     }
 
-    internal static Recording Run(Platform platform, Template template, bool whatIf, bool updateTables = true, bool deliverData = false)
-        => RunWith(platform, template, whatIf, updateTables, deliverData, checkpointing: null);
+    internal static Recording Run(Platform platform, Template template, bool whatIf, bool updateTables = true, bool deliverData = false, string serverVersion = null)
+        => RunWith(platform, template, whatIf, updateTables, deliverData, checkpointing: null, serverVersion: serverVersion);
 
     internal static Recording RunWith(Platform platform, Template template, bool whatIf, bool updateTables = true, bool deliverData = false, ICheckpointing checkpointing = null,
         Action<IConfigurationRoot> configure = null, Action<IDbCommand> onExecute = null, bool expectSuccess = true, Action<DatabaseQuench> capture = null,
-        Action<IDbConnectionFactory, IDbConnection> configureFactory = null)
+        Action<IDbConnectionFactory, IDbConnection> configureFactory = null, ChangeAuditCapture changeAudit = null, Func<string, IDataReader> readerFor = null, string serverVersion = null)
     {
         var recording = new Recording();
         FactoryContainer.Register<IFile>(Substitute.For<IFile>());
@@ -90,7 +94,7 @@ public class QuenchStepOrderTests
             recording.Statements.Add(text);
             onExecute?.Invoke(command);
             if (text == TargetVersionDetector.GetVersionQuery(platform))
-                return platform switch
+                return serverVersion ?? platform switch
                 {
                     Platform.SqlServer => "16.0.4135.4",
                     Platform.PostgreSQL => "160004",
@@ -100,10 +104,14 @@ public class QuenchStepOrderTests
             if (text.Contains("compatibility_level")) return 160;
             if (text.Contains("HAS_PERMS_BY_NAME")) return 1;
             if (text.Contains("/*baseline*/")) return true;
+            // The deploy lock, free: sp_getapplock's 0, pg_try_advisory_lock's true, GET_LOCK's 1.
+            if (text.Contains("sp_getapplock")) return 0;
+            if (text.Contains("pg_try_advisory_lock")) return true;
+            if (text.Contains("GET_LOCK(")) return 1L;
             return null;
         });
-        command.ExecuteReader().Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return new DataTable().CreateDataReader(); });
-        command.ExecuteReader(Arg.Any<CommandBehavior>()).Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return new DataTable().CreateDataReader(); });
+        command.ExecuteReader().Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return readerFor?.Invoke(command.CommandText ?? "") ?? new DataTable().CreateDataReader(); });
+        command.ExecuteReader(Arg.Any<CommandBehavior>()).Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return readerFor?.Invoke(command.CommandText ?? "") ?? new DataTable().CreateDataReader(); });
 
         var factory = Substitute.For<IDbConnectionFactory>();
         factory.GetDbConnection(Arg.Any<string>()).Returns(connection);
@@ -117,7 +125,10 @@ public class QuenchStepOrderTests
         checkpointing ??= recorder;
 
         var product = new Product { Name = "P", Platform = platform };
-        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", SuppressKindling = true, WhatIf = whatIf, UpdateTables = updateTables, DeliverData = deliverData }, checkpointing);
+        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", SuppressKindling = true, WhatIf = whatIf, UpdateTables = updateTables, DeliverData = deliverData }, checkpointing)
+        {
+            ChangeAudit = changeAudit,
+        };
         capture?.Invoke(quench);
         quench.Execute();
         if (expectSuccess)
@@ -144,6 +155,25 @@ public class QuenchStepOrderTests
             });
 
         second.Received().Dispose();
+    }
+
+    // Reading the change audit at the end of a work unit can fail with an error that is not the database's (here a row whose
+    // first column is not text). The deploy lock, the work lock and the connections are still released.
+    [Test]
+    public void AChangeAuditReadThatFailsOutsideTheDatabase_StillReleasesTheDeployLock()
+    {
+        var bad = new DataTable();
+        bad.Columns.Add("ObjectType", typeof(int));
+        bad.Rows.Add(1);
+        var recording = RunWith(Platform.SqlServer, TemplateWithATable(), whatIf: false, expectSuccess: false, changeAudit: new ChangeAuditCapture(),
+            readerFor: text => text.Contains("FROM SchemaSmith.ChangeAudit WHERE SessionId", StringComparison.Ordinal) ? bad.CreateDataReader() : null);
+
+        var read = recording.Statements.FindLastIndex(t => t.Contains("FROM SchemaSmith.ChangeAudit WHERE SessionId", StringComparison.Ordinal));
+        Assert.Multiple(() =>
+        {
+            Assert.That(read, Is.GreaterThanOrEqualTo(0), "setup: the audit was read");
+            Assert.That(recording.Statements.Skip(read + 1), Has.Some.Contains("sp_releaseapplock"), "the deploy lock was released after the failed read");
+        });
     }
 
     private static IDbConnection SharingCommand(IDbConnection connection, IDbConnection from)
@@ -260,53 +290,53 @@ public class QuenchStepOrderTests
             "ValidateBaseline,ModifiedTables,IndexesAndConstraints,TableFeatures,TableDataDelivery,ForeignKeys,IndexedViewQuench,VersionStamp"),
         ["SqlServer|WhatIf|deliver"] = ("baseline,StageGraphKeyParts,LiftPeriodColumns,LiftLedgerColumns,ValidateTableOwnership,DegradeUnsupportedFeatures,CdcPreflight,ExpressionMapAdopt,MissingTableAndColumnQuench,DegradeDatabaseToggles,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,IndexStateQuench,FileStreamColumnQuench,CdcQuench,ChangeTrackingQuench,ExpressionMapRecord,ForeignKeyQuench,EdgeConstraintQuench,ConstraintStateQuench,ExtendedPropertyQuench,IndexedViewQuench",
             ""),
-        ["PostgreSQL|Quench|rich"] = ("baseline,script:Setup,script:Objects,DomainTypeQuench,EnumTypeQuench,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,PartitionVerify,MissingTableAndColumnQuench,script:Before,ModifiedTableQuench,script:AfterTablesObjects,script:BetweenTablesAndKeys,MissingIndexesAndConstraintsQuench,DescriptionQuench,ReplicaIdentityQuench,FixupTableOwnership,FixupIndexOwnership,ExpressionMapRecord,script:AfterTablesScripts,ForeignKeyQuench,ConstraintStateQuench,ConstraintDescriptionQuench,MaterializedViewQuench,script:After,stamp",
-            "ValidateBaseline,DomainTypeQuench,EnumTypeQuench,SequenceQuench,ModifiedTables,IndexesAndConstraints,ForeignKeys,MaterializedViewQuench,VersionStamp"),
-        ["PostgreSQL|WhatIf|rich"] = ("baseline,DomainTypeQuench,EnumTypeQuench,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,PartitionVerify,MissingTableAndColumnQuench,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,DescriptionQuench,ReplicaIdentityQuench,FixupTableOwnership,FixupIndexOwnership,ExpressionMapRecord,ForeignKeyQuench,ConstraintStateQuench,ConstraintDescriptionQuench,MaterializedViewQuench",
+        ["PostgreSQL|Quench|rich"] = ("baseline,script:Setup,script:Objects,EnumTypeQuench,DomainTypeQuench,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,PartitionVerify,MissingTableAndColumnQuench,script:Before,ModifiedTableQuench,script:AfterTablesObjects,script:BetweenTablesAndKeys,MissingIndexesAndConstraintsQuench,DescriptionQuench,ReplicaIdentityQuench,FixupTableOwnership,FixupIndexOwnership,ExpressionMapRecord,script:AfterTablesScripts,ForeignKeyQuench,ConstraintStateQuench,ConstraintDescriptionQuench,MaterializedViewQuench,script:After,stamp",
+            "ValidateBaseline,EnumTypeQuench,DomainTypeQuench,SequenceQuench,ModifiedTables,IndexesAndConstraints,ForeignKeys,MaterializedViewQuench,VersionStamp"),
+        ["PostgreSQL|WhatIf|rich"] = ("baseline,EnumTypeQuench,DomainTypeQuench,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,PartitionVerify,MissingTableAndColumnQuench,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,DescriptionQuench,ReplicaIdentityQuench,FixupTableOwnership,FixupIndexOwnership,ExpressionMapRecord,ForeignKeyQuench,ConstraintStateQuench,ConstraintDescriptionQuench,MaterializedViewQuench",
             ""),
-        ["PostgreSQL|Quench|indexOnly"] = ("baseline,script:Setup,script:Objects,DomainTypeQuench,EnumTypeQuench,SequenceQuench,script:Before,script:AfterTablesObjects,script:BetweenTablesAndKeys,IndexOnlyQuench,ReplicaIdentityQuench,FixupIndexOwnership,ExpressionMapRecord,script:AfterTablesScripts,MaterializedViewQuench,script:After,stamp",
-            "ValidateBaseline,DomainTypeQuench,EnumTypeQuench,SequenceQuench,IndexesAndConstraints,MaterializedViewQuench,VersionStamp"),
-        ["PostgreSQL|WhatIf|indexOnly"] = ("baseline,DomainTypeQuench,EnumTypeQuench,SequenceQuench,IndexOnlyQuench,ReplicaIdentityQuench,FixupIndexOwnership,ExpressionMapRecord,MaterializedViewQuench",
+        ["PostgreSQL|Quench|indexOnly"] = ("baseline,script:Setup,script:Objects,EnumTypeQuench,DomainTypeQuench,SequenceQuench,script:Before,script:AfterTablesObjects,script:BetweenTablesAndKeys,IndexOnlyQuench,ReplicaIdentityQuench,FixupIndexOwnership,ExpressionMapRecord,script:AfterTablesScripts,MaterializedViewQuench,script:After,stamp",
+            "ValidateBaseline,EnumTypeQuench,DomainTypeQuench,SequenceQuench,IndexesAndConstraints,MaterializedViewQuench,VersionStamp"),
+        ["PostgreSQL|WhatIf|indexOnly"] = ("baseline,EnumTypeQuench,DomainTypeQuench,SequenceQuench,IndexOnlyQuench,ReplicaIdentityQuench,FixupIndexOwnership,ExpressionMapRecord,MaterializedViewQuench",
             ""),
-        ["PostgreSQL|Quench|noTables"] = ("baseline,script:Setup,script:Objects,DomainTypeQuench,EnumTypeQuench,SequenceQuench,script:Before,script:AfterTablesObjects,script:BetweenTablesAndKeys,script:AfterTablesScripts,MaterializedViewQuench,script:After,stamp",
-            "ValidateBaseline,DomainTypeQuench,EnumTypeQuench,SequenceQuench,MaterializedViewQuench,VersionStamp"),
-        ["PostgreSQL|WhatIf|noTables"] = ("baseline,DomainTypeQuench,EnumTypeQuench,SequenceQuench,MaterializedViewQuench",
+        ["PostgreSQL|Quench|noTables"] = ("baseline,script:Setup,script:Objects,EnumTypeQuench,DomainTypeQuench,SequenceQuench,script:Before,script:AfterTablesObjects,script:BetweenTablesAndKeys,script:AfterTablesScripts,MaterializedViewQuench,script:After,stamp",
+            "ValidateBaseline,EnumTypeQuench,DomainTypeQuench,SequenceQuench,MaterializedViewQuench,VersionStamp"),
+        ["PostgreSQL|WhatIf|noTables"] = ("baseline,EnumTypeQuench,DomainTypeQuench,SequenceQuench,MaterializedViewQuench",
             ""),
-        ["PostgreSQL|Quench|deliver"] = ("baseline,script:Setup,script:Objects,DomainTypeQuench,EnumTypeQuench,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,PartitionVerify,MissingTableAndColumnQuench,script:Before,ModifiedTableQuench,script:AfterTablesObjects,script:BetweenTablesAndKeys,MissingIndexesAndConstraintsQuench,DescriptionQuench,ReplicaIdentityQuench,FixupTableOwnership,FixupIndexOwnership,ExpressionMapRecord,script:AfterTablesScripts,script:TableData,ForeignKeyQuench,ConstraintStateQuench,ConstraintDescriptionQuench,MaterializedViewQuench,script:After,stamp",
-            "ValidateBaseline,DomainTypeQuench,EnumTypeQuench,SequenceQuench,ModifiedTables,IndexesAndConstraints,TableDataDelivery,ForeignKeys,MaterializedViewQuench,VersionStamp"),
-        ["PostgreSQL|WhatIf|deliver"] = ("baseline,DomainTypeQuench,EnumTypeQuench,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,PartitionVerify,MissingTableAndColumnQuench,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,DescriptionQuench,ReplicaIdentityQuench,FixupTableOwnership,FixupIndexOwnership,ExpressionMapRecord,ForeignKeyQuench,ConstraintStateQuench,ConstraintDescriptionQuench,MaterializedViewQuench",
+        ["PostgreSQL|Quench|deliver"] = ("baseline,script:Setup,script:Objects,EnumTypeQuench,DomainTypeQuench,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,PartitionVerify,MissingTableAndColumnQuench,script:Before,ModifiedTableQuench,script:AfterTablesObjects,script:BetweenTablesAndKeys,MissingIndexesAndConstraintsQuench,DescriptionQuench,ReplicaIdentityQuench,FixupTableOwnership,FixupIndexOwnership,ExpressionMapRecord,script:AfterTablesScripts,script:TableData,ForeignKeyQuench,ConstraintStateQuench,ConstraintDescriptionQuench,MaterializedViewQuench,script:After,stamp",
+            "ValidateBaseline,EnumTypeQuench,DomainTypeQuench,SequenceQuench,ModifiedTables,IndexesAndConstraints,TableDataDelivery,ForeignKeys,MaterializedViewQuench,VersionStamp"),
+        ["PostgreSQL|WhatIf|deliver"] = ("baseline,EnumTypeQuench,DomainTypeQuench,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,PartitionVerify,MissingTableAndColumnQuench,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,DescriptionQuench,ReplicaIdentityQuench,FixupTableOwnership,FixupIndexOwnership,ExpressionMapRecord,ForeignKeyQuench,ConstraintStateQuench,ConstraintDescriptionQuench,MaterializedViewQuench",
             ""),
-        ["MySQL|Quench|rich"] = ("baseline,script:Setup,script:Objects,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,script:Before,ModifiedTableQuench,script:AfterTablesObjects,script:BetweenTablesAndKeys,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,script:AfterTablesScripts,ForeignKeyQuench,EventQuench,script:After,stamp",
+        ["MySQL|Quench|rich"] = ("baseline,script:Setup,script:Objects,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,script:Before,ModifiedTableQuench,script:AfterTablesObjects,script:BetweenTablesAndKeys,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,script:AfterTablesScripts,ForeignKeyQuench,EventQuench,script:After,stamp,ClearSkipScope",
             "ValidateBaseline,ModifiedTables,IndexesAndConstraints,ForeignKeys,EventQuench,VersionStamp"),
-        ["MySQL|WhatIf|rich"] = ("baseline,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,ForeignKeyQuench,EventQuench",
+        ["MySQL|WhatIf|rich"] = ("baseline,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,ForeignKeyQuench,EventQuench,ClearSkipScope",
             ""),
-        ["MySQL|Quench|indexOnly"] = ("baseline,script:Setup,script:Objects,script:Before,script:AfterTablesObjects,script:BetweenTablesAndKeys,IndexOnlyQuench,ExpressionMapRecord,script:AfterTablesScripts,EventQuench,script:After,stamp",
+        ["MySQL|Quench|indexOnly"] = ("baseline,script:Setup,script:Objects,script:Before,script:AfterTablesObjects,script:BetweenTablesAndKeys,IndexOnlyQuench,ExpressionMapRecord,script:AfterTablesScripts,EventQuench,script:After,stamp,ClearSkipScope",
             "ValidateBaseline,IndexesAndConstraints,EventQuench,VersionStamp"),
-        ["MySQL|WhatIf|indexOnly"] = ("baseline,IndexOnlyQuench,ExpressionMapRecord,EventQuench",
+        ["MySQL|WhatIf|indexOnly"] = ("baseline,IndexOnlyQuench,ExpressionMapRecord,EventQuench,ClearSkipScope",
             ""),
-        ["MySQL|Quench|noTables"] = ("baseline,script:Setup,script:Objects,script:Before,script:AfterTablesObjects,script:BetweenTablesAndKeys,script:AfterTablesScripts,EventQuench,script:After,stamp",
+        ["MySQL|Quench|noTables"] = ("baseline,script:Setup,script:Objects,script:Before,script:AfterTablesObjects,script:BetweenTablesAndKeys,script:AfterTablesScripts,EventQuench,script:After,stamp,ClearSkipScope",
             "ValidateBaseline,EventQuench,VersionStamp"),
-        ["MySQL|WhatIf|noTables"] = ("baseline,EventQuench",
+        ["MySQL|WhatIf|noTables"] = ("baseline,EventQuench,ClearSkipScope",
             ""),
-        ["MySQL|Quench|deliver"] = ("baseline,script:Setup,script:Objects,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,script:Before,ModifiedTableQuench,script:AfterTablesObjects,script:BetweenTablesAndKeys,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,script:AfterTablesScripts,script:TableData,ForeignKeyQuench,EventQuench,script:After,stamp",
+        ["MySQL|Quench|deliver"] = ("baseline,script:Setup,script:Objects,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,script:Before,ModifiedTableQuench,script:AfterTablesObjects,script:BetweenTablesAndKeys,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,script:AfterTablesScripts,script:TableData,ForeignKeyQuench,EventQuench,script:After,stamp,ClearSkipScope",
             "ValidateBaseline,ModifiedTables,IndexesAndConstraints,TableDataDelivery,ForeignKeys,EventQuench,VersionStamp"),
-        ["MySQL|WhatIf|deliver"] = ("baseline,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,ForeignKeyQuench,EventQuench",
+        ["MySQL|WhatIf|deliver"] = ("baseline,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,ForeignKeyQuench,EventQuench,ClearSkipScope",
             ""),
-        ["MariaDb|Quench|rich"] = ("baseline,script:Setup,script:Objects,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,script:Before,ModifiedTableQuench,script:AfterTablesObjects,script:BetweenTablesAndKeys,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,script:AfterTablesScripts,ForeignKeyQuench,EventQuench,script:After,stamp",
+        ["MariaDb|Quench|rich"] = ("baseline,script:Setup,script:Objects,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,script:Before,ModifiedTableQuench,script:AfterTablesObjects,script:BetweenTablesAndKeys,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,script:AfterTablesScripts,ForeignKeyQuench,EventQuench,script:After,stamp,ClearSkipScope",
             "ValidateBaseline,SequenceQuench,ModifiedTables,IndexesAndConstraints,ForeignKeys,EventQuench,VersionStamp"),
-        ["MariaDb|WhatIf|rich"] = ("baseline,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,ForeignKeyQuench,EventQuench",
+        ["MariaDb|WhatIf|rich"] = ("baseline,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,ForeignKeyQuench,EventQuench,ClearSkipScope",
             ""),
-        ["MariaDb|Quench|indexOnly"] = ("baseline,script:Setup,script:Objects,SequenceQuench,script:Before,script:AfterTablesObjects,script:BetweenTablesAndKeys,IndexOnlyQuench,ExpressionMapRecord,script:AfterTablesScripts,EventQuench,script:After,stamp",
+        ["MariaDb|Quench|indexOnly"] = ("baseline,script:Setup,script:Objects,SequenceQuench,script:Before,script:AfterTablesObjects,script:BetweenTablesAndKeys,IndexOnlyQuench,ExpressionMapRecord,script:AfterTablesScripts,EventQuench,script:After,stamp,ClearSkipScope",
             "ValidateBaseline,SequenceQuench,IndexesAndConstraints,EventQuench,VersionStamp"),
-        ["MariaDb|WhatIf|indexOnly"] = ("baseline,SequenceQuench,IndexOnlyQuench,ExpressionMapRecord,EventQuench",
+        ["MariaDb|WhatIf|indexOnly"] = ("baseline,SequenceQuench,IndexOnlyQuench,ExpressionMapRecord,EventQuench,ClearSkipScope",
             ""),
-        ["MariaDb|Quench|noTables"] = ("baseline,script:Setup,script:Objects,SequenceQuench,script:Before,script:AfterTablesObjects,script:BetweenTablesAndKeys,script:AfterTablesScripts,EventQuench,script:After,stamp",
+        ["MariaDb|Quench|noTables"] = ("baseline,script:Setup,script:Objects,SequenceQuench,script:Before,script:AfterTablesObjects,script:BetweenTablesAndKeys,script:AfterTablesScripts,EventQuench,script:After,stamp,ClearSkipScope",
             "ValidateBaseline,SequenceQuench,EventQuench,VersionStamp"),
-        ["MariaDb|WhatIf|noTables"] = ("baseline,SequenceQuench,EventQuench",
+        ["MariaDb|WhatIf|noTables"] = ("baseline,SequenceQuench,EventQuench,ClearSkipScope",
             ""),
-        ["MariaDb|Quench|deliver"] = ("baseline,script:Setup,script:Objects,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,script:Before,ModifiedTableQuench,script:AfterTablesObjects,script:BetweenTablesAndKeys,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,script:AfterTablesScripts,script:TableData,ForeignKeyQuench,EventQuench,script:After,stamp",
+        ["MariaDb|Quench|deliver"] = ("baseline,script:Setup,script:Objects,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,script:Before,ModifiedTableQuench,script:AfterTablesObjects,script:BetweenTablesAndKeys,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,script:AfterTablesScripts,script:TableData,ForeignKeyQuench,EventQuench,script:After,stamp,ClearSkipScope",
             "ValidateBaseline,SequenceQuench,ModifiedTables,IndexesAndConstraints,TableDataDelivery,ForeignKeys,EventQuench,VersionStamp"),
-        ["MariaDb|WhatIf|deliver"] = ("baseline,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,ForeignKeyQuench,EventQuench",
+        ["MariaDb|WhatIf|deliver"] = ("baseline,SequenceQuench,ParseTableJson,ValidateTableOwnership,ExpressionMapAdopt,MissingTableAndColumnQuench,ModifiedTableQuench,MissingIndexesAndConstraintsQuench,ExpressionMapRecord,ForeignKeyQuench,EventQuench,ClearSkipScope",
             ""),
     };
 
@@ -326,7 +356,7 @@ public class QuenchStepOrderTests
     // dropped or given to another step.
     private static readonly string[] FrozenCheckpointNames =
     [
-        "ValidateBaseline", "DomainTypeQuench", "EnumTypeQuench", "SequenceQuench", "ModifiedTables", "IndexesAndConstraints",
+        "ValidateBaseline", "EnumTypeQuench", "DomainTypeQuench", "SequenceQuench", "ModifiedTables", "IndexesAndConstraints",
         "TableFeatures", "TableDataDelivery", "ForeignKeys", "MaterializedViewQuench", "EventQuench", "IndexedViewQuench", "VersionStamp",
     ];
 
@@ -336,6 +366,73 @@ public class QuenchStepOrderTests
         var quench = new DatabaseQuench(product, TemplateWithATable(platform), new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", SuppressKindling = true }, null);
         var cmd = Substitute.For<IDbCommand>();
         return quench.QuenchSteps(new QuenchLanes(cmd, cmd, cmd, cmd));
+    }
+
+    private static QuenchStep RecordExpressionMapStep(Platform platform, bool drift, bool whatIf)
+    {
+        var product = new Product { Name = "P", Platform = platform };
+        var quench = new DatabaseQuench(product, TemplateWithATable(platform),
+            new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", SuppressKindling = true, Drift = drift, WhatIf = whatIf }, null);
+        var cmd = Substitute.For<IDbCommand>();
+        return quench.QuenchSteps(new QuenchLanes(cmd, cmd, cmd, cmd)).Single(s => s.Name == "RecordExpressionMap");
+    }
+
+    // A drift check in a transaction has its expression map's preview writes rolled back with it, so it skips this step;
+    // one on the helpers already there (no transaction, as here) left the adopt step's preview writes in the map, so it
+    // runs the step's preview branch to put them back, as a --WhatIf does (#508). The in-transaction skip is the drift
+    // integration tests' to show: these steps are built without one.
+    [TestCase(Platform.SqlServer)]
+    [TestCase(Platform.PostgreSQL)]
+    [TestCase(Platform.MySQL)]
+    public void TheExpressionMapRecord_PutsBackADriftChecksPreviewWrites_AndRunsForAWhatIf(Platform platform)
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(RecordExpressionMapStep(platform, drift: true, whatIf: false).Applies(), Is.True, "a drift check outside a transaction left the adopt step's preview writes in the map");
+            Assert.That(RecordExpressionMapStep(platform, drift: false, whatIf: true).Applies(), Is.True, "a --WhatIf no longer undoes the adopt step's preview writes");
+            Assert.That(RecordExpressionMapStep(platform, drift: false, whatIf: false).Applies(), Is.True, "a deploy no longer records the expression map");
+        });
+    }
+
+    // The modified-table step drops changed indexes that only the indexes step puts back, so a vector index the server will
+    // not build has to stop the deploy before either. Below MariaDB 11.7, and on MySQL, there is nothing to ask.
+    [Test]
+    public void TheVectorIndexLimit_IsAskedBeforeAnyTableStep()
+    {
+        var names = Steps(Platform.MariaDb).Select(s => s.Name).ToList();
+        Assert.That(names.IndexOf("VectorIndexLimits"), Is.GreaterThan(-1).And.LessThan(names.IndexOf("MissingTablesAndColumns")));
+    }
+
+    [TestCase(Platform.MySQL, "8.4.3", false)]
+    [TestCase(Platform.MariaDb, "10.2.44-MariaDB", false)]
+    [TestCase(Platform.MariaDb, "11.7.2-MariaDB", true)]
+    public void TheVectorIndexLimit_IsAskedOnlyWhereThereAreVectorIndexes(Platform platform, string version, bool asked)
+    {
+        var template = new Template { Name = "T" };
+        if (platform == Platform.MariaDb)
+            template.Tables.Add(new MariaDbTable { Name = "`t`", Indexes = { new MariaDbIndex { Name = "`vx`", IndexType = "VECTOR", IndexColumns = "`v`", M = 200 } } });
+        else
+            template.Tables.Add(new MySqlTable { Name = "`t`", Indexes = { new MySqlIndex { Name = "`vx`", IndexType = "VECTOR", IndexColumns = "`v`" } } });
+        var sent = Run(platform, template, whatIf: false, serverVersion: version).Statements;
+        Assert.That(sent.Any(s => s.Contains("MHNSW_DEFAULT_M")), Is.EqualTo(asked));
+    }
+
+    // Target:Tables runs only the steps it names, so a misspelt or renamed step would drop its check from a scoped preview
+    // without a word: every name is a real step on some engine, and every step that compares a table is named.
+    [Test]
+    public void ATableScopedPreview_NamesOnlyRealSteps_AndEveryTableComparingStep()
+    {
+        var names = new[] { Platform.SqlServer, Platform.PostgreSQL, Platform.MySQL, Platform.MariaDb }
+            .SelectMany(p => Steps(p)).Select(s => s.Name).ToHashSet();
+        Assert.Multiple(() =>
+        {
+            Assert.That(DatabaseQuench.TableScopeSteps.Where(n => !names.Contains(n)), Is.Empty, "names no step");
+            Assert.That(DatabaseQuench.TableScopeSteps, Is.SupersetOf(new[]
+            {
+                "MissingTablesAndColumns", CheckpointNames.ModifiedTables, CheckpointNames.IndexesAndConstraints,
+                CheckpointNames.TableFeatures, CheckpointNames.ForeignKeys, "VectorIndexLimits", "RebuildChangedVectorIndexes", "RecordExpressionMap",
+            }));
+        });
     }
 
     [Test]

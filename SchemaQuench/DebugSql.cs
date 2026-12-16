@@ -27,6 +27,8 @@ internal static class DebugSql
         }
     }
 
+    internal const string HowToGetItLead = "Rerun with --WriteDebugSql";
+
     internal static string HowToGetIt(string directory) =>
-        $"Rerun with --WriteDebugSql to write the resolved SQL of this step to {directory}.";
+        $"{HowToGetItLead} to write the resolved SQL of this step to {directory}.";
 }

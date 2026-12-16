@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_ServerVersionPatchNum`()
 RETURNS INT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- major*10000+minor*100+patch, for the few gates that turn on a patch (MariaDB's RENAME COLUMN at 10.5.2).
   -- SchemaSmith_ServerVersionNum stays major*100+minor for everything else. A test that pins a version band with

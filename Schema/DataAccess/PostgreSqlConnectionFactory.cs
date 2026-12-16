@@ -21,7 +21,7 @@ public class PostgreSqlConnectionFactory : IDbConnectionFactory
 
     public IDbConnection GetDbConnection(string connectionString)
     {
-        var dataSource = DataSources.GetOrAdd(connectionString,
+        var dataSource = DataSources.GetOrAdd(PooledSessionReset.ForPostgreSql(RemovedPostgreSqlKeywords.Strip(connectionString)),
             cs => new Lazy<NpgsqlDataSource>(() => NpgsqlDataSource.Create(cs))).Value;
         return dataSource.CreateConnection();
     }

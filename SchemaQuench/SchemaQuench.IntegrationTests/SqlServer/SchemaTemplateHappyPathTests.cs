@@ -602,10 +602,12 @@ WHERE fs.name = '{tenant}' AND ft.name = 'Orders' AND fk.name = 'FK_Orders_Looku
                 var wouldApply = (JArray)json.SelectToken("whatIf.wouldApply");
                 Assert.That(wouldApply, Is.Not.Null);
 
+                // A script is named by its path in the package, with forward slashes on every OS.
                 var tenantLabelEntries = wouldApply
-                    .Where(e => (e["script"]?.Value<string>() ?? "").EndsWith(
-                        $"Procedures{Path.DirectorySeparatorChar}GetTenantLabel.sql"))
+                    .Where(e => (e["script"]?.Value<string>() ?? "").EndsWith("/Procedures/GetTenantLabel.sql"))
                     .ToList();
+                Assert.That(tenantLabelEntries.Select(e => e["script"]!.Value<string>()), Has.All.StartWith("Templates/"),
+                    "named from the package root, not by where the run found the package");
 
                 // One entry per tenant scope — not one collapsed entry (cross-scope HasBeenQuenched
                 // suppression) and not more than one per tenant (same-scope duplicate logging).

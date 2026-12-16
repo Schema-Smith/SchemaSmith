@@ -22,4 +22,5 @@ public sealed class ScriptQuenchException : Exception
         => Failures = failures;
 }
 
-public sealed record ScriptFailure(string LogPath, string Error, string ArtifactPath);
+// Exception is the engine's own, kept so a timeout inside a script is classified as a step's would be.
+public sealed record ScriptFailure(string LogPath, string Error, string ArtifactPath, Exception Exception = null);

@@ -11,18 +11,22 @@ DROP PROCEDURE IF EXISTS SchemaSmith_CapturePermissions//
 -- SchemaSmith_ReapplyPermissions with the result once the routine exists again. A table's grants need none of this:
 -- MySQL keys them by name, so they survive a rename swap on their own.
 --
--- Routine grants live only in mysql.procs_priv (INFORMATION_SCHEMA has no view of them). When the deploy user may
--- not read that table the result is NULL and the run says why, rather than failing a deploy over something it
--- cannot see. A MariaDB role is a grantee with no host, named on its own: 'role'@'' is a user that does not exist.
+-- Routine grants live only in mysql.procs_priv (INFORMATION_SCHEMA has no view of them). This routine runs with its
+-- definer's rights (the installing account); when that account may not read the table the result is NULL and the run
+-- says why, rather than failing a deploy over something it cannot see. A MariaDB role is a grantee with no host, named on its own: 'role'@'' is a user that does not exist.
 CREATE PROCEDURE SchemaSmith_CapturePermissions(
     IN p_Db VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_Name VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_Kind VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 )
 READS SQL DATA
+SQL SECURITY DEFINER
 BEGIN
     DECLARE v_Script TEXT DEFAULT NULL;
     DECLARE v_Unreadable TINYINT DEFAULT 0;
+    -- Before the handler below, which would otherwise swallow the refusal and read anyway.
+    CALL SchemaSmith_RequireOwnDatabase(p_Db);
+    BEGIN
     DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
     BEGIN
         SET v_Unreadable = 1;
@@ -52,6 +56,7 @@ BEGIN
     END IF;
 
     SELECT v_Script AS Script;
+    END;
 END//
 
 DELIMITER ;

@@ -70,6 +70,11 @@ public sealed class JsonSchemaCheck : ISchemaCheck
     private const string JsonCode = "SS-JSON-001";
     private const string JsonCategory = "JsonSchema";
 
+    private readonly LogHygieneOptions _hygiene;
+
+    // A finding withholds a value under the names the tool's logs mask, the LogHygiene settings included.
+    public JsonSchemaCheck(LogHygieneOptions hygiene = null) => _hygiene = hygiene ?? LogHygieneOptions.Default;
+
     public IEnumerable<Finding> Run(ValidationContext ctx)
     {
         // The schemas are per platform, so without one there is nothing to compare against.
@@ -148,9 +153,8 @@ public sealed class JsonSchemaCheck : ISchemaCheck
             var text = SafeReadText(file, jsonFile);
             if (text == null) continue;
 
-            foreach (var error in FlattenErrors(SafeValidate(schema, text)))
-                findings.Add(new Finding(Severity.Error, JsonCode, JsonCategory, jsonFile,
-                    $"{RenderMessage(error)}"));
+            foreach (var message in Messages(SafeValidate(schema, text)))
+                findings.Add(new Finding(Severity.Error, JsonCode, JsonCategory, jsonFile, message));
         }
 
         return findings;
@@ -246,44 +250,313 @@ public sealed class JsonSchemaCheck : ISchemaCheck
 
     // NJsonSchema wraps every nested object/array violation in a ChildSchemaValidationError whose
     // Errors dictionary holds the real per-property leaf errors — Kind/Property/Path only carry
-    // useful information at the leaf, so descend until one is reached.
-    private static IEnumerable<ValidationError> FlattenErrors(IEnumerable<ValidationError> errors)
+    // useful information at the leaf, so descend until one is reached. An anyOf/oneOf is the exception: its dictionary
+    // holds each alternative's errors, and reporting them all reads as if every alternative's rules applied at once.
+    private IEnumerable<string> Messages(IEnumerable<ValidationError> errors)
     {
         foreach (var error in errors)
         {
             if (error.Kind == ValidationErrorKind.NotAnyOf && RequiredUnless(error) != null)
-            {
-                yield return error;
-            }
+                yield return RenderMessage(error);
+            else if (error is ChildSchemaValidationError { Kind: ValidationErrorKind.NotAnyOf or ValidationErrorKind.NotOneOf } choice)
+                foreach (var message in ChoiceMessages(choice))
+                    yield return message;
             else if (error is ChildSchemaValidationError child)
-            {
-                foreach (var leaf in FlattenErrors(child.Errors.Values.SelectMany(v => v)))
-                    yield return leaf;
-            }
+                foreach (var message in Messages(child.Errors.Values.SelectMany(v => v)))
+                    yield return message;
             else
-            {
-                yield return error;
-            }
+                yield return RenderMessage(error);
         }
     }
+
+    // The alternative whose type fits the value is the one the author meant (an object DataDelivery is the object form,
+    // not a failed list), so its errors are the ones to report. When no alternative or several fit, no single
+    // alternative's rules can be named as the ones broken, so the value is reported against the set. An alternative
+    // that declares no type (an enum, a const, bounds alone) is not one the value's type can pick.
+    private IEnumerable<string> ChoiceMessages(ChildSchemaValidationError choice)
+    {
+        var alternatives = choice.Errors.ToList();
+        var subject = Subject(choice);
+        if (choice.Kind == ValidationErrorKind.NotOneOf && alternatives.Count(a => a.Value.Count == 0) > 1)
+            return [$"{subject} matches more than one of the {Count(alternatives.Count)} forms allowed there; it must match exactly one"];
+
+        var fitting = alternatives.Where(a => a.Value.Count > 0 && Fits(a.Key.ActualSchema.Type, choice.Token)).ToList();
+        if (fitting.Count == 1) return Messages(fitting[0].Value);
+
+        var found = Found(choice.Token, SecretName(choice));
+        if (fitting.Count == 0 && alternatives.All(a => a.Key.ActualSchema.Type != JsonObjectType.None))
+            return [$"{subject} is {found}; it must be {TypeList(alternatives.SelectMany(a => TypeFlags(a.Key.ActualSchema.Type)))}"];
+        return [$"{subject} is {found}, which matches none of the {Count(alternatives.Count)} forms allowed there"];
+    }
+
+    private static bool Fits(JsonObjectType type, JToken token) => type != JsonObjectType.None && token?.Type switch
+    {
+        JTokenType.String => type.HasFlag(JsonObjectType.String),
+        JTokenType.Integer => type.HasFlag(JsonObjectType.Integer) || type.HasFlag(JsonObjectType.Number),
+        JTokenType.Float => type.HasFlag(JsonObjectType.Number),
+        JTokenType.Boolean => type.HasFlag(JsonObjectType.Boolean),
+        JTokenType.Null => type.HasFlag(JsonObjectType.Null),
+        JTokenType.Object => type.HasFlag(JsonObjectType.Object),
+        JTokenType.Array => type.HasFlag(JsonObjectType.Array),
+        _ => false
+    };
+
+    // The keys an authored Extensions fragment requires, read from the object schema that reported Extensions missing.
+    private static string[] KeysRequiredInExtensions(ValidationError error) =>
+        error.Schema?.ActualSchema?.Properties is { } properties && properties.TryGetValue("Extensions", out var extensions)
+            ? extensions.ActualSchema.RequiredProperties.ToArray()
+            : null;
 
     private static string[] RequiredUnless(ValidationError error) =>
         error.Schema?.ExtensionData != null && error.Schema.ExtensionData.TryGetValue(RequiredUnlessMarker, out var names)
             ? (names as IEnumerable<object>)?.Select(n => n?.ToString()).ToArray()
             : null;
 
-    private static string RenderMessage(ValidationError error)
+    private string RenderMessage(ValidationError error)
     {
         if (RequiredUnless(error) is [var property, var unless])
             return $"missing required property '{property}' at {error.Path} (required unless {unless} is true)";
 
+        if (error.Kind == ValidationErrorKind.PropertyRequired && error.Property == "Extensions" && KeysRequiredInExtensions(error) is { Length: > 0 } keys)
+            return $"missing required property 'Extensions' at {error.Path}: the package's schema requires {string.Join(", ", keys)} in it";
+
+        var token = error.Token;
+        var secret = SecretName(error);
+        var subject = Subject(error);
+        var found = Found(token, secret);
+        if (error.Schema?.ActualSchema is { } schema && AgainstSchema(error.Kind, schema, token, secret, subject, found) is { } message) return message;
         return error.Kind switch
         {
             ValidationErrorKind.NoAdditionalPropertiesAllowed => $"unexpected property '{error.Property}' at {error.Path}",
             ValidationErrorKind.PropertyRequired => $"missing required property '{error.Property}' at {error.Path}",
             ValidationErrorKind.NotInEnumeration => $"value for '{error.Property}' not in allowed enumeration at {error.Path}",
-            _ => $"{error.Kind} on property '{error.Property}' at {error.Path}"
+
+            ValidationErrorKind.StringExpected => $"{subject} is {found}; it must be {TypeWords(JsonObjectType.String)}",
+            ValidationErrorKind.NumberExpected => $"{subject} is {found}; it must be {TypeWords(JsonObjectType.Number)}",
+            ValidationErrorKind.IntegerExpected => $"{subject} is {found}; it must be {TypeWords(JsonObjectType.Integer)}",
+            ValidationErrorKind.BooleanExpected => $"{subject} is {found}; it must be {TypeWords(JsonObjectType.Boolean)}",
+            ValidationErrorKind.ObjectExpected => $"{subject} is {found}; it must be {TypeWords(JsonObjectType.Object)}",
+            ValidationErrorKind.ArrayExpected => $"{subject} is {found}; it must be {TypeWords(JsonObjectType.Array)}",
+            ValidationErrorKind.NullExpected => $"{subject} is {found}; it must be {TypeWords(JsonObjectType.Null)}",
+
+            ValidationErrorKind.DateTimeExpected => $"{subject} is {found}; it must be a date and time, such as 2026-12-31T23:59:00Z",
+            ValidationErrorKind.DateExpected => $"{subject} is {found}; it must be a date, such as 2026-12-31",
+            ValidationErrorKind.TimeExpected => $"{subject} is {found}; it must be a time of day, such as 23:59:00",
+            ValidationErrorKind.TimeSpanExpected => $"{subject} is {found}; it must be a duration, such as 01:30:00",
+            ValidationErrorKind.UriExpected => $"{subject} is {found}; it must be a URI",
+            ValidationErrorKind.IpV4Expected => $"{subject} is {found}; it must be an IPv4 address",
+            ValidationErrorKind.IpV6Expected => $"{subject} is {found}; it must be an IPv6 address",
+            ValidationErrorKind.GuidExpected or ValidationErrorKind.UuidExpected =>
+                $"{subject} is {found}; it must be a GUID, such as 0f8fad5b-d9cb-469f-a165-70867728950e",
+            ValidationErrorKind.EmailExpected => $"{subject} is {found}; it must be an email address",
+            ValidationErrorKind.HostnameExpected => $"{subject} is {found}; it must be a host name",
+            ValidationErrorKind.Base64Expected => $"{subject} is {found}; it must be base64-encoded text",
+
+            ValidationErrorKind.IntegerTooBig => $"{subject} is {found}, a number too large to check against the schema's limits",
+            ValidationErrorKind.ItemsNotUnique => $"{subject} is {found} with an item repeated; every item must be different",
+            ValidationErrorKind.ExcludedSchemaValidates => $"{subject} is {found}, which the package's schema rules out there",
+            _ => $"{subject} is {found}, which the package's schema does not allow there"
         };
+    }
+
+    // The kinds whose requirement is read from the schema that refused the value: its types, pattern, bounds or sizes.
+    private static string AgainstSchema(ValidationErrorKind kind, JsonSchema schema, JToken token, string secret, string subject, string found) => kind switch
+    {
+        ValidationErrorKind.NoTypeValidates => $"{subject} is {found}; it must be {TypeList(TypeFlags(schema.Type))}",
+        ValidationErrorKind.PatternMismatch when schema.Pattern is { } pattern => $"{subject} is {found}; {PatternRequirement(pattern)}",
+        ValidationErrorKind.NumberTooSmall => $"{subject} is {found}; it must be {LowerBound(schema, token)}",
+        ValidationErrorKind.NumberTooBig => $"{subject} is {found}; it must be {UpperBound(schema, token)}",
+        ValidationErrorKind.NumberNotMultipleOf or ValidationErrorKind.IntegerNotMultipleOf when schema.MultipleOf is { } multiple =>
+            $"{subject} is {found}; it must be a multiple of {Number(multiple)}",
+        ValidationErrorKind.StringTooShort when schema.MinLength is { } minimum =>
+            $"{subject} is {Found(token, secret, withLength: true)}; it must be at least {Count(minimum, "character")}",
+        ValidationErrorKind.StringTooLong when schema.MaxLength is { } maximum =>
+            $"{subject} is {Found(token, secret, withLength: true)}; it can be at most {Count(maximum, "character")}",
+        ValidationErrorKind.TooFewItems => $"{subject} is {found}; it must hold at least {Count(schema.MinItems, "item")}",
+        ValidationErrorKind.TooManyItems => $"{subject} is {found}; it can hold at most {Count(schema.MaxItems, "item")}",
+        ValidationErrorKind.TooManyItemsInTuple => $"{subject} is {found}; it can hold at most {Count(schema.Items.Count, "item")}",
+        ValidationErrorKind.TooFewProperties => $"{subject} is {Properties(token)}; it must have at least {Count(schema.MinProperties, "property", "properties")}",
+        ValidationErrorKind.TooManyProperties => $"{subject} is {Properties(token)}; it can have at most {Count(schema.MaxProperties, "property", "properties")}",
+        _ => null
+    };
+
+    private const int ShownCharacters = 60;
+
+    private static string Subject(ValidationError error) =>
+        Name(error) is { Length: > 0 } name ? $"'{name}' at {error.Path}" : $"the value at {error.Path}";
+
+    private static string Name(ValidationError error) =>
+        !string.IsNullOrEmpty(error.Property) ? error.Property : PathNames(error.Path).LastOrDefault();
+
+    // "#/Columns[0].Extensions.ApiToken" -> Columns, Extensions, ApiToken.
+    private static IEnumerable<string> PathNames(string path) =>
+        (path ?? "").TrimStart('#').TrimStart('/').Split('.', '/')
+            .Select(WithoutIndexes)
+            .Where(segment => segment.Length > 0);
+
+    private static string WithoutIndexes(string segment)
+    {
+        var end = segment.Length;
+        while (end > 0 && segment[end - 1] == ']')
+        {
+            var open = segment.LastIndexOf('[', end - 1);
+            if (open < 0 || open + 1 == end - 1 || !segment[(open + 1)..(end - 1)].All(char.IsAsciiDigit)) break;
+            end = open;
+        }
+        return segment[..end];
+    }
+
+    // The value is withheld when its own name, or the name of anything that holds it, is one the log masking treats as a
+    // secret: everything under a "Credentials" object is as secret as the object.
+    private string SecretName(ValidationError error)
+    {
+        var names = PathNames(error.Path).ToList();
+        if (!string.IsNullOrEmpty(error.Property) && (names.Count == 0 || names[^1] != error.Property)) names.Add(error.Property);
+        return names.LastOrDefault(name => LogScrubber.ShouldScrubName(name, _hygiene));
+    }
+
+    private static string Found(JToken token, string secret, bool withLength = false)
+    {
+        if (token is JProperty property) token = property.Value;
+        if (token is null) return "a value";
+        if (token is JObject) return "an object";
+        if (token is JArray array) return $"a list of {Count(array.Count, "item")}";
+        if (secret != null)
+        {
+            var length = withLength && token.Type == JTokenType.String ? $" {Count(Characters((string)token), "character")} long" : "";
+            return $"a value{length} that is not shown, since '{secret}' can name a secret";
+        }
+        return token.Type switch
+        {
+            JTokenType.String => Quoted(LogScrubber.ScrubConnectionStringSubfields((string)token), Characters((string)token), withLength),
+            JTokenType.Integer or JTokenType.Float => $"the number {token.ToString(Newtonsoft.Json.Formatting.None)}",
+            JTokenType.Boolean => (bool)token ? "true" : "false",
+            JTokenType.Null => "null",
+            _ => "a value"
+        };
+    }
+
+    // Quoted as JSON, so a line break or a control character cannot break the line the message is written on. The
+    // length is the value's own, counted as the validator counts it.
+    private static string Quoted(string text, int length, bool withLength)
+    {
+        var shown = text.Length <= ShownCharacters ? text : text[..(char.IsHighSurrogate(text[ShownCharacters - 1]) ? ShownCharacters - 1 : ShownCharacters)];
+        var quoted = $"the text {Newtonsoft.Json.JsonConvert.ToString(shown)}{(shown.Length < text.Length ? "..." : "")}";
+        return withLength || shown.Length < text.Length ? $"{quoted} ({Count(length, "character")})" : quoted;
+    }
+
+    // NJsonSchema measures minLength/maxLength in UTF-16 units (an emoji is two), so the message counts the same way.
+    private static int Characters(string text) => text.Length;
+
+    private static string Properties(JToken token) =>
+        token is JObject o ? $"an object with {Count(o.Count, "property", "properties")}" : Found(token, null);
+
+    private static IEnumerable<JsonObjectType> TypeFlags(JsonObjectType type) =>
+        new[] { JsonObjectType.String, JsonObjectType.Integer, JsonObjectType.Number, JsonObjectType.Boolean, JsonObjectType.Object, JsonObjectType.Array, JsonObjectType.Null }
+            .Where(flag => type.HasFlag(flag));
+
+    private static string TypeList(IEnumerable<JsonObjectType> types)
+    {
+        var distinct = types.Distinct().ToList();
+        if (distinct.Contains(JsonObjectType.Number)) distinct.Remove(JsonObjectType.Integer);
+        return Either(distinct.Select(TypeWords).ToList());
+    }
+
+    private static string TypeWords(JsonObjectType type) => type switch
+    {
+        JsonObjectType.String => "text",
+        JsonObjectType.Integer => "a whole number",
+        JsonObjectType.Number => "a number",
+        JsonObjectType.Boolean => "true or false",
+        JsonObjectType.Object => "an object",
+        JsonObjectType.Array => "a list",
+        JsonObjectType.Null => "null",
+        _ => "a value of another kind"
+    };
+
+    private static string Either(IReadOnlyList<string> choices) => choices.Count switch
+    {
+        0 => "a value of another kind",
+        1 => choices[0],
+        _ => $"{string.Join(", ", choices.Take(choices.Count - 1))} or {choices[^1]}"
+    };
+
+    private static string LowerBound(JsonSchema schema, JToken token)
+    {
+        var inclusive = schema.IsExclusiveMinimum ? null : schema.Minimum;
+        var exclusive = schema.ExclusiveMinimum ?? (schema.IsExclusiveMinimum ? schema.Minimum : null);
+        var value = NumberIn(token);
+        if (inclusive is { } atLeast && (exclusive == null || value == null || value < (double)atLeast)) return $"at least {Number(atLeast)}";
+        return exclusive is { } above ? $"greater than {Number(above)}" : "larger";
+    }
+
+    private static string UpperBound(JsonSchema schema, JToken token)
+    {
+        var inclusive = schema.IsExclusiveMaximum ? null : schema.Maximum;
+        var exclusive = schema.ExclusiveMaximum ?? (schema.IsExclusiveMaximum ? schema.Maximum : null);
+        var value = NumberIn(token);
+        if (inclusive is { } atMost && (exclusive == null || value == null || value > (double)atMost)) return $"at most {Number(atMost)}";
+        return exclusive is { } below ? $"less than {Number(below)}" : "smaller";
+    }
+
+    private static double? NumberIn(JToken token) =>
+        token is JValue { Type: JTokenType.Integer or JTokenType.Float } number ? number.Value<double>() : null;
+
+    // G29 drops the trailing zeros a decimal keeps from the schema: a generated "maximum": 100.0 reads as 100.
+    private static string Number(decimal value) => value.ToString("G29", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string Count(int count, string one, string many = null) =>
+        $"{count.ToString(System.Globalization.CultureInfo.InvariantCulture)} {(count == 1 ? one : many ?? one + "s")}";
+
+    private static string Count(int count) => count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private const int ListedValues = 25;
+
+    // A generated value list (^(?:A|B|C)$, with [Aa] for a letter accepted in any case) names its values; any other
+    // pattern can only be quoted.
+    private static string PatternRequirement(string pattern)
+    {
+        if (ValueList(pattern) is not { } list) return $"it must match the pattern {LogScrubber.ScrubConnectionStringSubfields(pattern)}";
+        var values = list.Values.Where(v => v.Length > 0).ToList();
+        var shown = string.Join(", ", values.Take(ListedValues)) + (values.Count > ListedValues ? $", and {Count(values.Count - ListedValues)} more" : "");
+        var empty = list.Values.Contains("") ? ", or empty" : "";
+        return $"it must be {(values.Count == 1 ? shown : $"one of {shown}")}{(list.AnyCase ? " (any letter case)" : "")}{empty}";
+    }
+
+    private static (List<string> Values, bool AnyCase)? ValueList(string pattern)
+    {
+        if (SplitAlternatives(pattern) is not { } raw) return null;
+        var values = new List<string>();
+        bool anyCase = false, exactCase = false;
+        foreach (var alternative in raw)
+        {
+            if (Value(alternative) is not { } value || Display(alternative) is not { } shown) return null;
+            anyCase |= value.AnyCase;
+            exactCase |= !value.AnyCase && value.Text.Any(char.IsLetter);
+            values.Add(shown);
+        }
+        return anyCase && exactCase ? null : (values, anyCase);
+    }
+
+    // The value as written in the documentation: a [Aa] class shows its first letter, an escape the character escaped.
+    // Anything else a regular expression can say (a class, a quantifier, a wildcard) means this is not a value list.
+    private static string Display(string alternative)
+    {
+        var text = new System.Text.StringBuilder();
+        for (var k = 0; k < alternative.Length; k++)
+        {
+            var c = alternative[k];
+            if (c == '[' && k + 3 < alternative.Length && alternative[k + 3] == ']' && char.IsLetter(alternative[k + 1])
+                && alternative[k + 1] != alternative[k + 2] && char.ToLowerInvariant(alternative[k + 1]) == char.ToLowerInvariant(alternative[k + 2]))
+            {
+                text.Append(alternative[k + 1]);
+                k += 3;
+            }
+            else if (c == '\\' && k + 1 < alternative.Length && !char.IsLetterOrDigit(alternative[k + 1])) text.Append(alternative[++k]);
+            else if (".*+?()[]{}^$|\\".Contains(c)) return null;
+            else text.Append(c);
+        }
+        return text.ToString();
     }
 
     // Whether `committed` holds everything `current` does, collecting what it holds beyond that (#560): a newer
@@ -329,39 +602,100 @@ public sealed class JsonSchemaCheck : ISchemaCheck
     }
 
     // An enum-like value list is generated as ^(?:A|B|C)$, case-insensitive ones with [Aa] classes. The committed pattern
-    // covers this version's when it accepts every alternative this one does.
+    // covers this version's when it accepts every alternative this one does; a value it accepts in any case covers the
+    // same value accepted only as spelled, since a later release may make an existing value case-insensitive.
     private static bool PatternCovers(string committed, string current, string path, List<string> unknown)
     {
         if (committed == current) return true;
         var committedAlternatives = Alternatives(committed);
         var currentAlternatives = Alternatives(current);
-        if (committedAlternatives == null || currentAlternatives == null || !currentAlternatives.IsSubsetOf(committedAlternatives)) return false;
-        unknown.AddRange(committedAlternatives.Except(currentAlternatives).Select(a => $"{path} '{a}'"));
+        if (committedAlternatives == null || currentAlternatives == null) return false;
+        var used = new HashSet<Alternative>();
+        foreach (var alternative in currentAlternatives)
+        {
+            var anyCase = alternative with { Text = alternative.Text.ToLowerInvariant(), AnyCase = true };
+            if (committedAlternatives.Contains(alternative)) used.Add(alternative);
+            else if (committedAlternatives.Contains(anyCase))
+            {
+                used.Add(anyCase);
+                if (!currentAlternatives.Contains(anyCase)) unknown.Add($"{path} '{alternative.Text}' in any case");
+            }
+            else return false;
+        }
+        unknown.AddRange(committedAlternatives.Where(a => !used.Contains(a)).Select(a => $"{path} '{a.Text}'"));
         return true;
     }
 
-    private static HashSet<string> Alternatives(string pattern)
+    /// <summary>Test seam: whether a schema an older release generated (<paramref name="older"/>) is held by one a
+    /// newer release wrote, and what the newer one adds, without a binary of either release.</summary>
+    internal static bool DescribesForTest(JToken newer, JToken older, List<string> unknown) => Describes(newer, older, "", unknown);
+
+    private readonly record struct Alternative(string Text, bool AnyCase);
+
+    // Each alternative as the value it matches: a letter written [Aa] is that letter in any case, and an escaped
+    // character is the character itself (a space reads the same plain or as "\ "). An alternative that folds some letters
+    // and not others is no generated shape, so the pattern is not read as a value list at all.
+    // Before 2026.12 the foreign-key actions were written ^(A|B)?$: the same list, plus the empty string.
+    private static HashSet<Alternative> Alternatives(string pattern)
     {
-        if (!pattern.StartsWith("^(?:") || !pattern.EndsWith(")$")) return null;
-        var body = pattern[4..^2];
-        var alternatives = new HashSet<string>(StringComparer.Ordinal);
+        if (SplitAlternatives(pattern) is not { } raw) return null;
+        var alternatives = new HashSet<Alternative>();
+        foreach (var text in raw)
+        {
+            if (Value(text) is not { } alternative) return null;
+            alternatives.Add(alternative);
+        }
+        return alternatives;
+    }
+
+    // The alternatives of ^(?:A|B)$ or ^(A|B)?$ as written, the second form's empty string included.
+    private static List<string> SplitAlternatives(string pattern)
+    {
+        var opening = pattern.StartsWith("^(?:", StringComparison.Ordinal) ? 4 : pattern.StartsWith("^(", StringComparison.Ordinal) ? 2 : -1;
+        var optional = pattern.EndsWith(")?$", StringComparison.Ordinal);
+        if (opening < 0 || (!optional && !pattern.EndsWith(")$", StringComparison.Ordinal))) return null;
+        var body = pattern[opening..^(optional ? 3 : 2)];
+        var alternatives = new List<string>();
+        if (optional) alternatives.Add("");
         var depth = 0;
         var start = 0;
         for (var k = 0; k <= body.Length; k++)
         {
-            if (k < body.Length && body[k] == '(') depth++;
+            if (k < body.Length && body[k] == '\\') k++;
+            else if (k < body.Length && body[k] == '(') depth++;
             else if (k < body.Length && body[k] == ')') depth--;
             else if (k == body.Length || (body[k] == '|' && depth == 0))
             {
-                alternatives.Add(CaseFoldedAlternative.Replace(body[start..k], m =>
-                    char.ToLowerInvariant(m.Groups[1].Value[0]) == char.ToLowerInvariant(m.Groups[2].Value[0]) ? m.Groups[1].Value : m.Value).ToLowerInvariant());
+                alternatives.Add(body[start..k]);
                 start = k + 1;
             }
         }
         return alternatives;
     }
 
-    private static readonly System.Text.RegularExpressions.Regex CaseFoldedAlternative = new(@"\[([A-Za-z])([A-Za-z])\]");
+    private static Alternative? Value(string alternative)
+    {
+        var text = new System.Text.StringBuilder();
+        bool folded = false, spelled = false;
+        for (var k = 0; k < alternative.Length; k++)
+        {
+            var c = alternative[k];
+            if (c == '[' && k + 3 < alternative.Length && alternative[k + 3] == ']' && char.IsLetter(alternative[k + 1])
+                && alternative[k + 1] != alternative[k + 2] && char.ToLowerInvariant(alternative[k + 1]) == char.ToLowerInvariant(alternative[k + 2]))
+            {
+                text.Append(char.ToLowerInvariant(alternative[k + 1]));
+                folded = true;
+                k += 3;
+            }
+            else if (c == '\\' && k + 1 < alternative.Length) text.Append(alternative[++k]);
+            else
+            {
+                if (char.IsLetter(c)) spelled = true;
+                text.Append(c);
+            }
+        }
+        return folded && spelled ? null : new Alternative(text.ToString(), folded);
+    }
 
     // The schema keywords between property names carry no meaning for a reader: Columns.items.AnsiPadding, not
     // properties.Columns.items.properties.AnsiPadding.

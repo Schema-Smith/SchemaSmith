@@ -123,9 +123,12 @@ public partial class DatabaseQuench
     /// </summary>
     public bool CaptureWouldDrop { get; init; }
 
+    // #753: tables the product's other templates declare in this database. Drop-by-absence leaves them alone.
+    public IReadOnlyList<(string Schema, string Name)> TablesDeclaredElsewhere { get; init; } = [];
+
     /// <summary>
     /// The upper-tier <see cref="RebuildPolicy"/> for this work unit — environment, product and template
-    /// already collapsed to ONE whole policy by <c>ProductQuench.ResolveCascadedPolicy</c>. Forwarded to
+    /// already collapsed to ONE whole policy by <c>PolicyCascade.ResolveCascadedPolicy</c>. Forwarded to
     /// each engine's <c>ModifiedTableQuench</c>, which applies it only to tables that declared no policy
     /// of their own (a table that declared one takes ITS policy entire — the resolution is
     /// most-specific-wins on the whole object, never a per-field blend).
@@ -156,16 +159,6 @@ public partial class DatabaseQuench
     /// turning this on by default would start deleting events on the first deploy after upgrading.
     /// </summary>
     public bool DropRemovedEvents { get; init; }
-
-    /// <summary>
-    /// MariaDB only. <c>KEEP</c> opts into altering a system-versioned table; the engine then applies the
-    /// DDL to the stored history as well, rewriting it to a shape it never had. Anything else (including
-    /// unset) leaves the engine default, which refuses such a change -- so the conservative answer needs
-    /// no configuration and the destructive one has to be asked for.
-    /// </summary>
-    private string SystemVersioningAlterHistory =>
-        EscapeSqlLiteral((FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.SystemVersioningAlterHistory]
-                          ?? "").Trim().ToUpperInvariant());
 
     // #417. NULL is the unmanaged contract, so an unset default is the SQL literal, never '' -- an empty string
     // names a filegroup that does not exist and would fail every CDC table in the template.
@@ -241,6 +234,7 @@ public partial class DatabaseQuench
     private readonly bool _drift;
     private readonly bool _driftInTransaction;
     private DriftTransaction _driftTransaction;
+    private readonly bool _tableScoped;
     private readonly string _driftHelperDatabase;
     // Tier 2: the connection to the helper database, which kindling runs on.
     private IDbConnection _driftHelperConnection;
@@ -248,7 +242,9 @@ public partial class DatabaseQuench
     // Kindling's messages are not the deploy's; a tier-1 drift check kindles on the shared connection with them muted.
     private bool _muteServerMessages;
     // A drift check whose change audit could not be read cannot say "no drift" (H1).
-    private bool _driftAuditUnread;
+    private bool _auditUnread;
+    // The audit's highest Id when the work unit started: this run's rows are the ones above it in its own session.
+    private long? _auditWatermark;
     private readonly bool _runScriptsTwice;
     private readonly bool _dropRemovedTables;
     private readonly bool _dropRemovedColumns;
@@ -258,6 +254,7 @@ public partial class DatabaseQuench
     private readonly bool _dropRemovedStatistics;
     private readonly bool _dropRemovedIndexes;
     private readonly bool _updateTables;
+    private readonly bool _dataFix;
 
     /// <summary>
     /// Whether this unit reads back and records what the database reported changing. Set from the UpdateTables setting
@@ -277,7 +274,7 @@ public partial class DatabaseQuench
     private string _debugFileLocation = "";
     private Exception _infoMessageException;
     private StatusMessageMonitor _statusMonitor;
-    private readonly object _lockObject = new();
+    private readonly Lock _lockObject = new();
 
     // Per-tenant failure-capture buffer (lazily built on the first logged line so it binds the
     // stable LogPrefix/template scope). Every tenant log line funnels through the Safe* wrappers,
@@ -288,10 +285,11 @@ public partial class DatabaseQuench
         FailureContext.ResolveCapacity(FactoryContainer.Resolve<IConfigurationRoot>()));
     private int _postgreSqlServerVersionNum; // 0 until detected; only meaningful when Platform == PostgreSQL
     private int _mySqlServerVersionNum; // 0 until detected (major*100+minor); only meaningful for MySQL/MariaDb
+    private string _mySqlServerVersion; // the server's own version text, for the patch-level checks; MySQL only
     private int _sqlServerCompatibilityLevel; // 0 until detected; SQL-Server-only; gates JSON data delivery below 130 (B1 slice 2)
     private bool _skipUnchangedObjects = true; // Target:SkipUnchangedObjects (default true)
     private readonly HashSet<string> _tablesChangedThisRun = new(StringComparer.OrdinalIgnoreCase);
-    private readonly object _tablesChangedGate = new();
+    private readonly Lock _tablesChangedGate = new();
     private bool _stampWriteFailureLogged;
     private string _unsupportedFeaturePolicy; // Target:UnsupportedFeaturePolicy (warn | fail, default warn); general all-engine policy, not just the MySQL data-delivery gate
 
@@ -452,8 +450,10 @@ public partial class DatabaseQuench
         _databaseName = options.DatabaseName;
         _schemaName = options.SchemaName ?? "";
         _suppressKindling = options.SuppressKindling;
+        _dataFix = options.DataFix;
         _whatIfOnly = options.WhatIf || options.Drift;
         _drift = options.Drift;
+        _tableScoped = _whatIfOnly && options.TableScoped;
         _driftInTransaction = options.Drift && options.DriftInTransaction;
         _driftHelperDatabase = options.Drift && !string.IsNullOrWhiteSpace(options.DriftHelperDatabase) ? options.DriftHelperDatabase.Trim() : null;
         _runScriptsTwice = options.RunScriptsTwice;
@@ -507,6 +507,23 @@ public partial class DatabaseQuench
     /// <summary>The login the engine reported for this target's session; null when it could not be read.</summary>
     public string ConnectedAs { get; private set; }
 
+    /// <summary>The engine as the target reported it, for the summary and the deployment record; null until detection.</summary>
+    public Reporting.TargetEngine Engine { get; private set; }
+
+    /// <summary>The server's edition and version text, read once per server by the caller; read here when it gives none.</summary>
+    internal Func<IDbCommand, ServerEngineFacts> ServerFacts { get; set; }
+
+    // A report detail, so facts the engine will not give are left out rather than failing the deploy.
+    private ServerEngineFacts ReadServerFacts(IDbCommand command)
+    {
+        try
+        {
+            return ServerFacts?.Invoke(command) ?? TargetVersionDetector.DetectServerFacts(command, _product.Platform);
+        }
+        catch (DbException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
     /// <summary>The run's fields for this target's deployment record; null when no record is written (off, or a read-only mode).</summary>
     internal DeploymentRecordRun DeploymentRecord { get; set; }
 
@@ -535,7 +552,7 @@ public partial class DatabaseQuench
         try
         {
             _deploymentRecordId = DeploymentHistory.Start(command, _product.Platform, DeploymentRecord, _template?.Name, _schemaName, ConnectedAs,
-                ResumedRunIdForThisTarget(), DateTime.UtcNow);
+                ResumedRunIdForThisTarget(), DateTime.UtcNow, Engine);
         }
         catch (DbException e) { RecordWarning("started", e); }
         catch (RunFailedException e) { RecordWarning("started", e); }
@@ -550,21 +567,37 @@ public partial class DatabaseQuench
 
     // A connect failure reaches the record wrapped as RunFailedException; a pool that cannot hand out a connection throws
     // InvalidOperationException. None of them is a reason to fail the deploy.
-    private void RecordWarning(string what, Exception e) =>
-        SafeProgressLogWarn(what == "started"
-            ? $"The deployment record could not be started ({e.Message}); the deploy goes on without it."
-            : $"The deployment record could not be finished ({e.Message}); its row stays Started.");
+    private void RecordWarning(string what, Exception e)
+    {
+        var line = what switch
+        {
+            "started" => $"The deployment record could not be started ({e.Message}); the deploy goes on without it.",
+            "pruned" => $"The deployment record's rows older than the retention could not be removed ({e.Message}); this deployment's row is kept.",
+            _ => $"The deployment record could not be finished ({e.Message}); its row stays Started."
+        };
+        // A data fix (kindling and table updates off) runs on the helpers and grants the last full release left: an earlier
+        // release's have no record table, and the least-privilege account may have no rights on it. Not worth a warning
+        // that --ExitNonZeroOnWarning would turn into a failed fix; any other run still warns.
+        if (IsDataFix) SafeProgressLog(line);
+        else SafeProgressLogWarn(line);
+    }
+
+    private bool IsDataFix => _dataFix;
 
     // Only a target that took up its own checkpoint continues the earlier run; one that started fresh in a resumed run does not.
     private Guid? ResumedRunIdForThisTarget() => _resumedFromCheckpoint ? DeploymentRecord.ResumedFromRunId?.Invoke() : null;
 
     // A fresh connection, so a target whose working connection broke still records how it ended; if even that fails, the
     // row stays Started, which is still true. The record is evidence, never a reason to fail the deploy.
+    // A feature downgraded on this target, or something its run needed that could not be checked: the run's exit is 1, so
+    // the target's outcome, in the summary and in its deployment record, says the same.
+    internal bool EndedIncomplete => ChangeAudit?.Snapshot().Any(r => r.Target == AuditTarget && r.Action is "downgraded" or "notChecked") == true;
+
     private void FinishDeploymentRecord()
     {
         if (_deploymentRecordId is not { } id) return;
         var audit = ChangeAudit?.Snapshot().Where(r => r.Target == AuditTarget).ToList();
-        var outcome = !QuenchSuccessful ? "Failed" : audit?.Any(r => r.Action == "downgraded") == true ? "Incomplete" : "Success";
+        var outcome = !QuenchSuccessful ? "Failed" : EndedIncomplete ? "Incomplete" : "Success";
         try
         {
             using var connection = OpenRecordConnection();
@@ -572,12 +605,126 @@ public partial class DatabaseQuench
             var now = DateTime.UtcNow;
             DeploymentHistory.Finish(command, _product.Platform, id, outcome, audit?.Count(r => DeploymentHistory.ExecutedActions.Contains(r.Action)),
                 now, DeploymentRecord.PackageHash?.Invoke(true), ResumedRunIdForThisTarget());
-            DeploymentHistory.Prune(command, _product.Platform, DeploymentRecord.Product, DeploymentRecord.RetentionDays, now);
+            // The row is finished by now: a prune that fails (no DELETE on the table) says that, not that the row stays Started.
+            try { DeploymentHistory.Prune(command, _product.Platform, DeploymentRecord.Product, DeploymentRecord.RetentionDays, now); }
+            catch (DbException e) { RecordWarning("pruned", e); }
+            catch (InvalidOperationException e) { RecordWarning("pruned", e); }
+            catch (TimeoutException e) { RecordWarning("pruned", e); }
         }
         catch (DbException e) { RecordWarning("finished", e); }
         catch (RunFailedException e) { RecordWarning("finished", e); }
         catch (InvalidOperationException e) { RecordWarning("finished", e); }
         catch (TimeoutException e) { RecordWarning("finished", e); }
+    }
+
+    private string DeployLockKey => DeployLock.Key(_product.Name, _template.Name, _schemaName);
+
+    // Names the run that holds the lock from the deployment record, where there is one; a record that cannot be read leaves it unnamed.
+    private string DeployLockHolder(IDbCommand command)
+    {
+        try
+        {
+            return DeploymentHistory.RunningHolder(command, _product.Platform, _product.Name, _template.Name, _schemaName);
+        }
+        catch (DbException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    // Which session holds the lock, so a user whose earlier deploy was stopped mid-wait can end the session it left behind.
+    private string DeployLockHolderSession(IDbCommand command, IReadOnlyCollection<long> notThese = null)
+    {
+        try
+        {
+            return DeployLock.HolderSession(command, _product.Platform, DeployLockKey, notThese);
+        }
+        catch (DbException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private readonly List<(IDbCommand Command, IDisposable Tracked)> _workSessions = [];
+
+    // PostgreSQL: a working session of this deploy holds the work lock while it works, so one left running after the
+    // deploy is killed keeps the next deploy out until its statement ends (DeployLock.JoinWork); and it is ended if the
+    // deploy is stopped.
+    private void JoinDeployWork(IDbCommand command)
+    {
+        if (command == null || _whatIfOnly || _product.Platform.GetBasePlatform() is not (Platform.PostgreSQL or Platform.SqlServer)) return;
+        DeployLock.JoinWork(command, _product.Platform, DeployLockKey);
+        _workSessions.Add((command, LiveDeploySessions.Track(command.Connection)));
+        RecordOwnSession(command);
+    }
+
+    // The server session of each of this deploy's working sessions, by connection: a main session that takes the deploy lock
+    // back tells these from another deploy's. A working session that reopens records its new session in place of the old.
+    private readonly Dictionary<IDbConnection, long> _ownSessionIds = new(ReferenceEqualityComparer.Instance);
+
+    private void RecordOwnSession(IDbCommand command)
+    {
+        var id = DeployLock.SessionId(command, _product.Platform);
+        lock (_ownSessionIds) _ownSessionIds[command.Connection] = id;
+    }
+
+    internal IReadOnlyCollection<long> OwnSessionIds()
+    {
+        lock (_ownSessionIds) return _ownSessionIds.Values.ToList();
+    }
+
+    // Before the sessions go back to the pool, where a lock held on one would outlive this deploy. One that cannot be released
+    // is not returned to the pool at all.
+    private void LeaveDeployWork()
+    {
+        foreach (var (command, tracked) in _workSessions)
+        {
+            tracked?.Dispose();
+            try
+            {
+                DeployLock.LeaveWork(command, _product.Platform, DeployLockKey);
+            }
+            catch (DbException) { DropFromPool(command.Connection); }
+            catch (InvalidOperationException) { DropFromPool(command.Connection); }
+        }
+        _workSessions.Clear();
+        lock (_ownSessionIds) _ownSessionIds.Clear();
+    }
+
+    // A session whose work lock could not be released is not handed back to the pool, where it would keep the lock.
+    private static void DropFromPool(IDbConnection connection)
+    {
+        if (connection is Npgsql.NpgsqlConnection npgsql) Npgsql.NpgsqlConnection.ClearPool(npgsql);
+        else if (connection is Microsoft.Data.SqlClient.SqlConnection sql) Microsoft.Data.SqlClient.SqlConnection.ClearPool(sql);
+    }
+
+    // A session that could not release it is not handed back to the pool, where it would keep every other deploy from putting
+    // back what a stopped run set aside. A connection already gone took the lock with it.
+    private void ReleaseRebuildSetAsideLock(IDbCommand tableCommand)
+    {
+        if (tableCommand is not { Connection: { State: ConnectionState.Open } connection }) return;
+        try
+        {
+            RebuildSetAsideLock.Release(tableCommand, _product.Platform);
+        }
+        catch (DbException) { DropFromPool(connection); }
+        catch (InvalidOperationException) { DropFromPool(connection); }
+    }
+
+    // Released before the connection is pooled, so the next unit that borrows it does not inherit it. A connection already gone
+    // took the lock with it.
+    private void ReleaseDeployLock(IDbCommand command)
+    {
+        try
+        {
+            DeployLock.Release(command, _product.Platform, DeployLockKey);
+        }
+        // A failed release must not replace the error that ended the unit (an aborted PostgreSQL transaction refuses every
+        // statement); the lock ends with the session in any case, so it is reported and left.
+        catch (DbException e) { WarnLockNotReleased(command, e); }
+        catch (InvalidOperationException e) { WarnLockNotReleased(command, e); }
+    }
+
+    private void WarnLockNotReleased(IDbCommand command, Exception e)
+    {
+        if (command.Connection?.State != ConnectionState.Open) return; // the session, and its lock, are gone
+        lock (_lockObject) _progressLog.Warn($"{LogPrefix} The deploy lock could not be released explicitly ({e.Message}); it is released when this connection's session ends, at the latest when SchemaQuench exits.");
     }
 
     private void ExecuteUnit()
@@ -587,11 +734,6 @@ public partial class DatabaseQuench
         ResolvedSqlArtifactWriter.DeleteOwned(ResolveArtifactDirectory(), o =>
             o.Product == _product.Name && o.Server == _server && o.Database == _databaseName
             && o.Schema == (_schemaName ?? "") && o.Run != ResolvedSqlArtifactWriter.RunId);
-
-        var checkpointSummary = _checkpointing.GetDatabaseCheckpointSummary(DbScope) ?? DatabaseCheckpointSummary.Empty;
-        _resumedFromCheckpoint = checkpointSummary.HasAnyCompleted;
-        if (checkpointSummary.HasAnyCompleted)
-            SafeProgressLog($"  [{_databaseName}] Resuming from checkpoint (Completed Steps: {checkpointSummary.CompletedSteps}, Completed Scripts: {checkpointSummary.TotalCompletedScripts})");
 
         // Schema templates clone their script collections per iteration so {{SchemaName}}-substituted
         // batches don't pollute sibling iterations of the same template that share the in-memory
@@ -603,6 +745,8 @@ public partial class DatabaseQuench
         {
             using var connection = GetConnection();
             using var mainCommand = CheckServerErrors(Timeouts.NewCommand(connection));
+            // Ended if the deploy is stopped, so its session does not go on holding the deploy lock (Program's cancel handler).
+            using var tracked = LiveDeploySessions.Track(connection);
             var command = _driftHelperDatabase == null ? mainCommand : new HelperQualifyingCommand(mainCommand, _driftHelperDatabase);
             ConnectedAs = SessionLogin.Read(mainCommand, _product.Platform, _server, m => _progressLog.Warn(m));
 
@@ -630,9 +774,27 @@ public partial class DatabaseQuench
             IDbConnection silentConnection = null;
             IDbCommand silentCommand = null;
             QuenchLanes lanes = null;
+            var deployLockHeld = false;
 
             try
             {
+                // One deploy of this product, template and schema per database at a time; a preview changes nothing and takes none.
+                if (!_whatIfOnly)
+                {
+                    if (!DeployLock.TryAcquire(mainCommand, _product.Platform, DeployLockKey))
+                        throw new DeployLockedException(DeployLock.RefusalMessage(_databaseName, _product.Name, _template.Name, _schemaName, DeployLockHolder(mainCommand), DeployLockHolderSession(mainCommand)));
+                    deployLockHeld = true;
+                    _deployLockCommand = mainCommand;
+                    MainSessionId = DeployLock.SessionId(mainCommand, _product.Platform);
+                }
+
+                // Read once the lock is held: a run that is not resuming starts its checkpoint fresh by deleting the file, and
+                // a deploy the lock refuses must not delete the checkpoint of the one that holds it.
+                var checkpointSummary = _checkpointing.GetDatabaseCheckpointSummary(DbScope) ?? DatabaseCheckpointSummary.Empty;
+                _resumedFromCheckpoint = checkpointSummary.HasAnyCompleted;
+                if (checkpointSummary.HasAnyCompleted)
+                    SafeProgressLog($"  [{_databaseName}] Resuming from checkpoint (Completed Steps: {checkpointSummary.CompletedSteps}, Completed Scripts: {checkpointSummary.TotalCompletedScripts})");
+
                 // Opened inside the try, so the finally closes whatever opened before one that failed.
                 if (_driftHelperDatabase != null)
                 {
@@ -668,6 +830,12 @@ public partial class DatabaseQuench
                     objectsCommand = Timeouts.NewCommand(objectsConnection);
                     silentConnection = GetConnection(ignoreInfoMessages: true);
                     silentCommand = Timeouts.NewCommand(silentConnection);
+                    if (deployLockHeld)
+                    {
+                        JoinDeployWork(tableCommand);
+                        JoinDeployWork(objectsCommand);
+                        JoinDeployWork(silentCommand);
+                    }
                 }
 
                 // Schema-template existence check: run before slot 1 (kindling) so a missing
@@ -691,7 +859,13 @@ public partial class DatabaseQuench
                 var effectiveSilentCmd = silentCommand ?? command;
                 // The table work is what writes the audit; a run that updates no tables (the datafix profile) need not have
                 // rights on SchemaSmith's own tables, so it neither reads them nor records the expression map.
-                if (ChangeAudit != null && AuditIsRead) ChangeAuditReader.DiscardStale(_product.Platform, effectiveTableCmd);
+                // A drift check deletes nothing (its transaction is rolled back): rows an earlier session left under this
+                // session's id are passed over by the watermark instead.
+                if (ChangeAudit != null && AuditIsRead)
+                {
+                    _auditWatermark = ChangeAuditReader.Watermark(_product.Platform, effectiveTableCmd);
+                    if (!IsDrift) ChangeAuditReader.DiscardStale(_product.Platform, effectiveTableCmd);
+                }
 
                 // Detect the target version ONCE, up front (the connection is open) and BEFORE folder gates,
                 // since a folder ShouldApplyExpression may reference the version tokens (A1). One unified
@@ -708,7 +882,8 @@ public partial class DatabaseQuench
                     // MySQL < 8.0 data-delivery gate. Resolved up front so both the deliver and WhatIf contexts
                     // below see them regardless of the per-engine switch.
                     _sqlServerCompatibilityLevel = versionInfo.CompatibilityLevel ?? 0;
-                    _unsupportedFeaturePolicy = FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.UnsupportedFeaturePolicy];
+                    Engine = Reporting.TargetEngine.From(versionInfo, ReadServerFacts(versionCmd));
+                    _unsupportedFeaturePolicy = ProductQuench.ResolveUnsupportedFeaturePolicy(FactoryContainer.ResolveOrCreate<IConfigurationRoot>());
                     _skipUnchangedObjects = !string.Equals(FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.SkipUnchangedObjects], "false", StringComparison.OrdinalIgnoreCase);
                     switch (_product.Platform.GetBasePlatform())
                     {
@@ -720,9 +895,11 @@ public partial class DatabaseQuench
                         // manual scripts below MySQL 8.0); the policy governs the below-floor gate.
                         case Platform.MySQL:
                             _mySqlServerVersionNum = versionInfo.ServerComparable;
+                            _mySqlServerVersion = versionInfo.RawVersion;
                             break;
-                        // A drift check without kindling still needs the version and encoding: they decide which helpers it expects.
-                        case Platform.SqlServer when !_suppressKindling || IsDrift:
+                        // A run without kindling that checks the helpers still needs the version and encoding: they decide which
+                        // helpers it expects, and which payload the table helpers it calls are given.
+                        case Platform.SqlServer when !_suppressKindling || VerifiesHelpersWithoutKindling:
                             SafeProgressLog($"  [{_databaseName}] detected SQL Server version {VersionHelper.DisplayVersion(versionInfo)}" +
                                             (versionInfo.CompatibilityLevel is { } lvl ? $" (compatibility level {lvl})" : ""));
                             PreFlightVersionGuard.CheckOrThrow(versionInfo, _server, _databaseName);
@@ -750,6 +927,7 @@ public partial class DatabaseQuench
                 // this iteration before any slot runs. Evaluated per target; read-only under WhatIf.
                 ApplyFolderGates(command);
                 ApplyVersionScriptTokens();
+                if (_product.Platform.GetBasePlatform() == Platform.SqlServer) WarnOfNamesTheCodePageChanges(command);
 
                 lanes = new QuenchLanes(command, effectiveTableCmd, effectiveObjectsCmd, effectiveSilentCmd);
                 RunQuenchSteps(lanes);
@@ -758,29 +936,51 @@ public partial class DatabaseQuench
             {
                 _statusMonitor?.Dispose();
                 _statusMonitor = null;
-                if (AuditIsRead) DrainChangeAudit(tableCommand ?? command);
-                // After the audit is read: its rows are in the transaction too.
-                if (_driftTransaction != null) RollBackDrift();
-                // MySQL parses the table JSON into session-scoped temp tables that every table step
-                // consumes, so the drop belongs AFTER the last consumer -- foreign keys -- not between
-                // two of them. It used to run right after the index quench, which meant ForeignKeys
-                // found the tables gone and re-parsed the whole payload: measured as a second
-                // `CALL SchemaSmith_ParseTableJson` costing ~2.4s on an 11-table demo package, to feed a
-                // ForeignKeyQuench that then took 3ms. Cleaning up here instead is also the stronger
-                // guarantee -- it runs exactly once per work unit, on the exception path too, so a
-                // pooled connection can never carry one unit's model into the next.
-                if (_product.Platform.GetBasePlatform() == Platform.MySQL)
-                    CleanupMySqlTempTables(command);
-                connection.Close();
-                _driftHelperConnection?.Dispose();
-                tableConnection?.Dispose();
-                objectsConnection?.Dispose();
-                silentConnection?.Dispose();
-                lanes?.DeliveryConnection?.Dispose();
+                // The drain reads rows and logs them; whatever fails there, the locks below are released and the
+                // connections closed.
+                try
+                {
+                    if (AuditIsRead && !_helpersRefused) DrainChangeAudit(tableCommand ?? command);
+                }
+                finally
+                {
+                    // After the audit is read: its rows are in the transaction too.
+                    if (_driftTransaction != null) RollBackDrift();
+                    // MySQL parses the table JSON into session-scoped temp tables that every table step
+                    // consumes, so the drop belongs AFTER the last consumer -- foreign keys -- not between
+                    // two of them. It used to run right after the index quench, which meant ForeignKeys
+                    // found the tables gone and re-parsed the whole payload: measured as a second
+                    // `CALL SchemaSmith_ParseTableJson` costing ~2.4s on an 11-table demo package, to feed a
+                    // ForeignKeyQuench that then took 3ms. Cleaning up here instead is also the stronger
+                    // guarantee -- it runs exactly once per work unit, on the exception path too, so a
+                    // pooled connection can never carry one unit's model into the next.
+                    if (_product.Platform.GetBasePlatform() == Platform.MySQL)
+                        CleanupMySqlTempTables(command);
+                    // The foreign-key pass releases it; a unit that ended before that pass must not leave it on a pooled session.
+                    if (tableConnection != null && !_whatIfOnly) ReleaseRebuildSetAsideLock(tableCommand);
+                    LeaveDeployWork();
+                    if (deployLockHeld) ReleaseDeployLock(mainCommand);
+                    connection.Close();
+                    _driftHelperConnection?.Dispose();
+                    tableConnection?.Dispose();
+                    objectsConnection?.Dispose();
+                    silentConnection?.Dispose();
+                    lanes?.DeliveryConnection?.Dispose();
+                }
             }
 
-            if (IsDrift && _driftAuditUnread)
+            if (IsDrift && _auditUnread)
                 throw new RunFailedException("The change audit could not be read, so whether this target drifted is unknown.");
+            // What a preview would change, refuse or downgrade is read from the audit, so one that cannot read it says nothing.
+            if (IsWhatIf && _auditUnread)
+                throw new RunFailedException("The change audit could not be read, so this preview cannot say what the deploy would change, refuse or "
+                                             + "downgrade. Grant this account SELECT on SchemaSmith's ChangeAudit table.");
+            // A deploy's downgrades are read from the audit, so one that cannot read it is not known to be complete.
+            if (_auditUnread)
+            {
+                lock (_lockObject) _progressLog.Warn($"{LogPrefix} The change audit could not be read, so whether a feature this target lacks was downgraded is unknown. Grant this account SELECT on SchemaSmith's ChangeAudit table.");
+                ChangeAudit?.Record("change audit", _databaseName, "notChecked", target: AuditTarget);
+            }
 
             // A preview under DestructiveChangePolicy fail lists every change it would refuse and then fails the target, so a
             // WhatIf run is a CI gate that changes nothing. A drift check counts the change instead.
@@ -809,10 +1009,37 @@ public partial class DatabaseQuench
                 _errorLog.Error(refusal, e);
                 SafeProgressLogError(refusal);
                 LastFailure = FailureCtx.ToRecord(refusal, null, "destructive");
-                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                LogTargetFailed();
                 return;
             }
-            var timeoutKind = DeadlockClassifier.IsLockTimeout(e) ? "lockTimeout" : DeadlockClassifier.IsCommandTimeout(e) ? "commandTimeout" : null;
+            // A user script's error arrives wrapped, one per script; the first failure is the one the run reports.
+            if (e is ScriptQuenchException { Failures.Count: > 0 } wrapped && TimeoutKind(wrapped.Failures[0].Exception) is { } scriptTimeoutKind)
+            {
+                var script = wrapped.Failures[0];
+                var extra = wrapped.Failures.Count > 1 ? $" (+{wrapped.Failures.Count - 1} more)" : "";
+                var reason = $"Unable to quench '{script.LogPath}': {UnretriedTimeoutMessage(scriptTimeoutKind, "the script")}{extra}";
+                _errorLog.Error($"{LogPrefix} {reason}", script.Exception);
+                // The one line the user reads for it; the engine's own text is in the error log.
+                SafeProgressLogError(reason);
+                // The record names the script by its path in the package, as the summary's other records do.
+                LastFailure = FailureCtx.ToRecord($"Unable to quench '{GetPackageScriptPath(script.LogPath)}': {UnretriedTimeoutMessage(scriptTimeoutKind, "the script")}{extra}",
+                    string.IsNullOrWhiteSpace(script.ArtifactPath) ? null : script.ArtifactPath, scriptTimeoutKind);
+                LogTargetFailed();
+                return;
+            }
+            // Data delivery is not retried either; its aggregate carries the first failed table's own error.
+            if (FindInChain<Schema.Delivery.DataDeliveryFailedException>(e) is { InnerException: { } deliveryRoot } delivery
+                && TimeoutKind(deliveryRoot) is { } deliveryTimeoutKind)
+            {
+                var reason = $"{delivery.Message}: {UnretriedTimeoutMessage(deliveryTimeoutKind, "data delivery")}";
+                _errorLog.Error($"{LogPrefix} {reason}", deliveryRoot);
+                // The engine's own text is already on the "Error delivering" line above it.
+                SafeProgressLogError(reason);
+                LastFailure = FailureCtx.ToRecord(reason, _dataDeliveryArtifact, deliveryTimeoutKind);
+                LogTargetFailed();
+                return;
+            }
+            var timeoutKind = TimeoutKind(e);
             if (timeoutKind != null)
             {
                 var reason = TimeoutFailureMessage(timeoutKind);
@@ -821,7 +1048,18 @@ public partial class DatabaseQuench
                 SafeProgressLogError(reason);
                 SafeProgressLogError($"  {e.Message}");
                 LastFailure = FailureCtx.ToRecord(stopped, string.IsNullOrWhiteSpace(_debugFileLocation) ? null : _debugFileLocation, timeoutKind);
-                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                LogTargetFailed();
+                return;
+            }
+
+            // Ahead of the lost-connection check, which reads the message: a lock message quotes the failed script's error, and
+            // a session ended under the deploy reads as a lost connection.
+            if (e is DeployLockedException locked)
+            {
+                _errorLog.Error($"{LogPrefix} {locked.Message}");
+                SafeProgressLogError(locked.Message);
+                LastFailure = FailureCtx.ToRecord(locked.Message, null, "deployLocked");
+                LogTargetFailed();
                 return;
             }
 
@@ -832,7 +1070,19 @@ public partial class DatabaseQuench
                 _errorLog.Error($"Lost connection during {phase ?? "deployment"}", e);
                 SafeProgressLogError(lost);
                 LastFailure = FailureCtx.ToRecord(lost, null);
-                SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+                LogTargetFailed();
+                return;
+            }
+
+            // With kindling off the helpers must already be there; the engine's own "invalid object" says nothing about why.
+            if (_suppressKindling && !IsDrift && MissingHelper(e) is { } missing)
+            {
+                var reason = $"KindleTheForge is false, but {_databaseName} has never been kindled ({missing.Message.Trim()}). A deploy runs on "
+                             + "SchemaSmith's helpers, and kindling is what installs them: deploy to this database once with KindleTheForge on.";
+                _errorLog.Error($"{LogPrefix} {reason}", e);
+                SafeProgressLogError(reason);
+                LastFailure = FailureCtx.ToRecord(reason, null);
+                LogTargetFailed();
                 return;
             }
 
@@ -849,7 +1099,7 @@ public partial class DatabaseQuench
             {
                 var first = scriptFailure.Failures[0];
                 var extra = scriptFailure.Failures.Count > 1 ? $" (+{scriptFailure.Failures.Count - 1} more)" : "";
-                LastFailure = FailureCtx.ToRecord($"Unable to quench '{first.LogPath}': {first.Error}{extra}",
+                LastFailure = FailureCtx.ToRecord($"Unable to quench '{GetPackageScriptPath(first.LogPath)}': {first.Error}{extra}",
                     string.IsNullOrWhiteSpace(first.ArtifactPath) ? null : first.ArtifactPath);
             }
             else
@@ -860,8 +1110,15 @@ public partial class DatabaseQuench
             // Terse greppable scope marker; the error text is on the inline "FAILED to quench" line
             // above and in the end-of-run roll-up, so it is not restated here (avoids duplicating
             // error content into the progress stream, which exact-count log assertions rely on).
-            SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
+            LogTargetFailed();
         }
+    }
+
+    // After the line that says why the target failed, so the first ERROR is still its cause.
+    private void LogTargetFailed()
+    {
+        ReportOutstandingRefusals();
+        SafeProgressLogError($"*** FAILED [Template:{_template?.Name}] ***");
     }
 
     // H3: PostgreSQL's ModifiedTableQuench is one transaction, so a destructive-change refusal rolls back the audit rows it
@@ -882,15 +1139,40 @@ public partial class DatabaseQuench
     }
 
     // H2: a timeout that ends a unit names the setting that set it, the step it stopped, and what to do.
+    private static string TimeoutKind(Exception e) =>
+        e == null ? null : DeadlockClassifier.IsLockTimeout(e) ? "lockTimeout" : DeadlockClassifier.IsCommandTimeout(e) ? "commandTimeout" : null;
+
+    private static T FindInChain<T>(Exception e) where T : Exception
+    {
+        for (var current = e; current != null; current = current.InnerException)
+            if (current is T found) return found;
+        return null;
+    }
+
+    // A user script and data delivery are not retried, so they report no attempt count, and each is its own step.
+    // A drift check changes nothing of the user's and has nothing to resume, so it is simply run again.
+    private string RunAgain => IsDrift ? "re-run the drift check" : "re-run with --ResumeQuench";
+
+    private string UnretriedTimeoutMessage(string kind, string what)
+    {
+        if (kind == "commandTimeout")
+            return $"stopped a command that ran longer than {Timeouts.CommandTimeoutSeconds} s (Target:CommandTimeoutSeconds). "
+                   + $"Raise the setting (0 = no limit) and {RunAgain}.";
+        var after = Timeouts.LockTimeoutSeconds is { } seconds ? $" after {seconds} s (Target:LockTimeoutSeconds)" : "";
+        return $"gave up waiting for a lock{after}. Another session holds a lock on what {what} changes, and {what} is "
+               + $"not retried; {RunAgain} when it is free.";
+    }
+
     private string TimeoutFailureMessage(string kind)
     {
         var step = string.IsNullOrEmpty(_currentStep) ? "" : $" in step {_currentStep}";
         if (kind == "commandTimeout")
             return $"stopped a command that ran longer than {Timeouts.CommandTimeoutSeconds} s (Target:CommandTimeoutSeconds){step}. "
-                   + "Raise the setting (0 = no limit) and re-run with --ResumeQuench.";
+                   + $"Raise the setting (0 = no limit) and {RunAgain}.";
         var after = Timeouts.LockTimeoutSeconds is { } seconds ? $" after {seconds} s (Target:LockTimeoutSeconds)" : "";
+        var held = IsDrift ? "a SchemaSmith object this check reads or kindles" : "the object being changed";
         return $"gave up waiting for a lock{after}{step}, after {_lastAttempts} {(_lastAttempts == 1 ? "attempt" : "attempts")}. "
-               + "Another session holds a lock on the object being changed; re-run with --ResumeQuench when it is free.";
+               + $"Another session holds a lock on {held}; {RunAgain} when it is free.";
     }
 
     #region Per-Iteration Content (Schema Templates)
@@ -1171,7 +1453,7 @@ public partial class DatabaseQuench
         param.Value = _schemaName;
         param.DbType = DbType.String;
         command.Parameters.Add(param);
-        var result = Convert.ToInt32(command.ExecuteScalar());
+        var result = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
         command.Parameters.Clear();
         return result > 0;
     }
@@ -1374,8 +1656,8 @@ public partial class DatabaseQuench
     /// Gets the delete SQL for CompletedMigrationScripts per platform. Strict equality on
     /// BOTH template_name and schema_name so a prune in one (template, schema) iteration
     /// can never delete rows owned by a different iteration — including legacy blank-template
-    /// rows that may be shared across multiple templates in the same product. (Reads are
-    /// permissive on template_name to pick up those legacy rows; writes/deletes are strict.)
+    /// rows that may be shared across multiple templates in the same product. (Reads also accept
+    /// those legacy rows, see <see cref="GetSelectCompletedScriptsSql"/>; writes/deletes are strict.)
     /// </summary>
     internal string GetDeleteCompletedScriptSql(string productName, string slot, string obsoleteScript, string templateName, string schemaName) => _product.Platform.GetBasePlatform() switch
     {
@@ -1386,15 +1668,17 @@ public partial class DatabaseQuench
     };
 
     /// <summary>
-    /// Gets the SELECT SQL for completed migration scripts per platform. Scoped strictly to the
-    /// active (template, schema) — per-template ownership is the design intent, and a run-once
-    /// script is complete for the template that ran it, not for every template sharing its name.
+    /// Gets the SELECT SQL for completed migration scripts per platform. Scoped to the active (template, schema) — a run-once
+    /// script is complete for the template that ran it, not for every template sharing its name — plus the rows written
+    /// before template_name and schema_name existed (v1.x and v2.0.0), which the kindle that added the columns left blank.
+    /// Those ran once for the product, so they count for every template; without them, upgrading straight from those
+    /// releases ran every recorded migration again. Nothing writes a blank name now, so this matches only those rows.
     /// </summary>
     internal string GetSelectCompletedScriptsSql(string productName, string slot, string templateName, string schemaName) => _product.Platform.GetBasePlatform() switch
     {
-        Platform.SqlServer => $"SELECT [ScriptPath] FROM SchemaSmith.CompletedMigrationScripts WITH (NOLOCK) WHERE [ProductName] = {Literal(productName)} AND [QuenchSlot] = {Literal(slot)} AND [template_name] = {Literal(templateName)} AND [schema_name] = {Literal(schemaName)}",
-        Platform.PostgreSQL => $"SELECT \"ScriptPath\" FROM \"SchemaSmith\".\"CompletedMigrationScripts\" WHERE \"ProductName\" = {Literal(productName)} AND \"QuenchSlot\" = {Literal(slot)} AND template_name = {Literal(templateName)} AND schema_name = {Literal(schemaName)}",
-        Platform.MySQL => $"SELECT `ScriptPath` FROM `SchemaSmith_CompletedMigrationScripts` WHERE `ProductName` = {Literal(productName)} AND `QuenchSlot` = {Literal(slot)} AND `template_name` = {Literal(templateName)} AND `schema_name` = {Literal(schemaName)}",
+        Platform.SqlServer => $"SELECT [ScriptPath] FROM SchemaSmith.CompletedMigrationScripts WITH (NOLOCK) WHERE [ProductName] = {Literal(productName)} AND [QuenchSlot] = {Literal(slot)} AND [template_name] IN (N'', {Literal(templateName)}) AND [schema_name] IN (N'', {Literal(schemaName)})",
+        Platform.PostgreSQL => $"SELECT \"ScriptPath\" FROM \"SchemaSmith\".\"CompletedMigrationScripts\" WHERE \"ProductName\" = {Literal(productName)} AND \"QuenchSlot\" = {Literal(slot)} AND template_name IN ('', {Literal(templateName)}) AND schema_name IN ('', {Literal(schemaName)})",
+        Platform.MySQL => $"SELECT `ScriptPath` FROM `SchemaSmith_CompletedMigrationScripts` WHERE `ProductName` = {Literal(productName)} AND `QuenchSlot` = {Literal(slot)} AND `template_name` IN ('', {Literal(templateName)}) AND `schema_name` IN ('', {Literal(schemaName)})",
         _ => throw new ArgumentOutOfRangeException()
     };
 
@@ -1462,7 +1746,7 @@ DECLARE @TableDefinitions XML = '{EscapeSqlLiteral(IterationTableXml)}',
                 // tens of megabytes of JSON for PostgreSQL to parse as SQL on every work unit. The temp
                 // tables it builds are session-scoped either way, so every later step still reads them.
                 PrepareParameterizedTableJson(tableCommand,
-                    $@"CALL ""SchemaSmith"".""ParseTableJson""(@tableJson, {_template.UpdateFillFactor.ToString().ToLower()});",
+                    $@"CALL ""SchemaSmith"".""ParseTableJson""(@tableJson, {_template.UpdateFillFactor.ToString().ToLowerInvariant()});",
                     IterationTableSchema, "Parse Table Json");
 
                 // Ownership first, so a refusal leaves another product's table as it was. #508: adoption before any table
@@ -1478,7 +1762,7 @@ CALL ""SchemaSmith"".""ExpressionMapAdopt""(p_WhatIf := {SqlFlag(_whatIfOnly)});
                 var whatIf = _whatIfOnly ? 1 : 0;
                 // Ownership first, so a refusal leaves another product's table as it was. #508: adoption before any table or
                 // column is created (skipped under WhatIf inside the procedure: its copy is a real table).
-                tableCommand.CommandText = $"CALL SchemaSmith_ValidateTableOwnership('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}'); CALL SchemaSmith_ExpressionMapAdopt('{EscapeSqlLiteral(_databaseName)}', {whatIf}); CALL SchemaSmith_MissingTableAndColumnQuench('{EscapeSqlLiteral(_databaseName)}', {whatIf})";
+                tableCommand.CommandText = $"CALL SchemaSmith_ValidateTableOwnership('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}'); CALL SchemaSmith_ExpressionMapAdopt('{EscapeMySqlLiteral(_databaseName)}', {whatIf}); CALL SchemaSmith_MissingTableAndColumnQuench('{EscapeMySqlLiteral(_databaseName)}', {whatIf})";
                 break;
             }
         }
@@ -1509,16 +1793,18 @@ CALL ""SchemaSmith"".""ExpressionMapAdopt""(p_WhatIf := {SqlFlag(_whatIfOnly)});
         switch (_product.Platform.GetBasePlatform())
         {
             case Platform.SqlServer:
-                tableCommand.CommandText = $"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].SchemaSmith.ModifiedTableQuench @ProductName = '{EscapeSqlLiteral(_product.Name)}', @DropUnknownIndexes = {SqlFlag(_dropUnknownIndexes)}, @WhatIf = {SqlFlag(_whatIfOnly)}, @DropTablesRemovedFromProduct = {SqlFlag(_dropRemovedTables)}, @DropColumnsRemovedFromProduct = {SqlFlag(_dropRemovedColumns)}, @DropForeignKeysRemovedFromProduct = {SqlFlag(_dropRemovedForeignKeys)}, @DropCheckConstraintsRemovedFromProduct = {SqlFlag(_dropRemovedCheckConstraints)}, @DropExcludeConstraintsRemovedFromProduct = {SqlFlag(_dropRemovedExcludeConstraints)}, @DropStatisticsRemovedFromProduct = {SqlFlag(_dropRemovedStatistics)}, @DropIndexesRemovedFromProduct = {SqlFlag(_dropRemovedIndexes)}, @CaptureWouldDrop = {SqlFlag(CaptureWouldDrop)}, @RebuildPolicyMode = '{RebuildPolicyMode}', @RebuildPolicyThreshold = {RebuildPolicyThreshold}, @RebuildPolicyOnOrderMismatch = {RebuildPolicyOnOrderMismatch}, @DropSchemaBoundDependents = {(DropSchemaBoundDependents ? 1 : 0)}, @OnlineApply = '{OnlineApply}', @OnlineApplyMaxDuration = {OnlineApplyMaxDuration}, @DestructiveChangePolicy = '{_destructive.Policy}', @AcceptDestructive = N'{EscapeSqlLiteral(_destructive.AcceptedForSql)}'";
+                tableCommand.CommandText = $"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].SchemaSmith.ModifiedTableQuench @ProductName = '{EscapeSqlLiteral(_product.Name)}', @DropUnknownIndexes = {SqlFlag(_dropUnknownIndexes)}, @WhatIf = {SqlFlag(_whatIfOnly)}, @DropTablesRemovedFromProduct = {SqlFlag(_dropRemovedTables)}, @DropColumnsRemovedFromProduct = {SqlFlag(_dropRemovedColumns)}, @DropForeignKeysRemovedFromProduct = {SqlFlag(_dropRemovedForeignKeys)}, @DropCheckConstraintsRemovedFromProduct = {SqlFlag(_dropRemovedCheckConstraints)}, @DropExcludeConstraintsRemovedFromProduct = {SqlFlag(_dropRemovedExcludeConstraints)}, @DropStatisticsRemovedFromProduct = {SqlFlag(_dropRemovedStatistics)}, @DropIndexesRemovedFromProduct = {SqlFlag(_dropRemovedIndexes)}, @CaptureWouldDrop = {SqlFlag(CaptureWouldDrop)}, @RebuildPolicyMode = '{RebuildPolicyMode}', @RebuildPolicyThreshold = {RebuildPolicyThreshold}, @RebuildPolicyOnOrderMismatch = {RebuildPolicyOnOrderMismatch}, @DropSchemaBoundDependents = {(DropSchemaBoundDependents ? 1 : 0)}, @OnlineApply = '{OnlineApply}', @OnlineApplyMaxDuration = {OnlineApplyMaxDuration}, @DestructiveChangePolicy = '{_destructive.Policy}', @AcceptDestructive = N'{EscapeSqlLiteral(_destructive.AcceptedForSql)}'{TablesDeclaredElsewhereArgument()}";
                 break;
             case Platform.PostgreSQL:
                 tableCommand.CommandText = $@"
-CALL ""SchemaSmith"".""ModifiedTableQuench""(p_DropUnknownIndexes := {SqlFlag(_dropUnknownIndexes)}, p_WhatIf := {SqlFlag(_whatIfOnly)}, p_DropTablesRemovedFromProduct := {SqlFlag(_dropRemovedTables)}, p_DropColumnsRemovedFromProduct := {SqlFlag(_dropRemovedColumns)}, p_DropForeignKeysRemovedFromProduct := {SqlFlag(_dropRemovedForeignKeys)}, p_DropCheckConstraintsRemovedFromProduct := {SqlFlag(_dropRemovedCheckConstraints)}, p_DropExcludeConstraintsRemovedFromProduct := {SqlFlag(_dropRemovedExcludeConstraints)}, p_DropStatisticsRemovedFromProduct := {SqlFlag(_dropRemovedStatistics)}, p_DropIndexesRemovedFromProduct := {SqlFlag(_dropRemovedIndexes)}, p_CaptureWouldDrop := {SqlFlag(CaptureWouldDrop)}, p_RebuildPolicyMode := '{RebuildPolicyMode}', p_RebuildPolicyThreshold := {RebuildPolicyThreshold}, p_RebuildPolicyOnOrderMismatch := {RebuildPolicyOnOrderMismatch}, p_OnlineApply := '{OnlineApply}', p_DestructiveChangePolicy := '{_destructive.Policy}', p_AcceptDestructive := '{EscapeSqlLiteral(_destructive.AcceptedForSql)}');";
+CALL ""SchemaSmith"".""ModifiedTableQuench""(p_DropUnknownIndexes := {SqlFlag(_dropUnknownIndexes)}, p_WhatIf := {SqlFlag(_whatIfOnly)}, p_DropTablesRemovedFromProduct := {SqlFlag(_dropRemovedTables)}, p_DropColumnsRemovedFromProduct := {SqlFlag(_dropRemovedColumns)}, p_DropForeignKeysRemovedFromProduct := {SqlFlag(_dropRemovedForeignKeys)}, p_DropCheckConstraintsRemovedFromProduct := {SqlFlag(_dropRemovedCheckConstraints)}, p_DropExcludeConstraintsRemovedFromProduct := {SqlFlag(_dropRemovedExcludeConstraints)}, p_DropStatisticsRemovedFromProduct := {SqlFlag(_dropRemovedStatistics)}, p_DropIndexesRemovedFromProduct := {SqlFlag(_dropRemovedIndexes)}, p_CaptureWouldDrop := {SqlFlag(CaptureWouldDrop)}, p_RebuildPolicyMode := '{RebuildPolicyMode}', p_RebuildPolicyThreshold := {RebuildPolicyThreshold}, p_RebuildPolicyOnOrderMismatch := {RebuildPolicyOnOrderMismatch}, p_OnlineApply := '{OnlineApply}', p_DestructiveChangePolicy := '{_destructive.Policy}', p_AcceptDestructive := '{EscapeSqlLiteral(_destructive.AcceptedForSql)}'{TablesDeclaredElsewhereArgument()});";
                 break;
             case Platform.MySQL:
             {
                 if (!MySqlTempTablesExist(tableCommand))
                     ParseMySqlTableJson(tableCommand);
+                SetMySqlTablesDeclaredElsewhere(tableCommand);
+                CaptureLivePlacement(tableCommand);
                 // The #270 index no-drop-protection capture moved into ModifiedTableQuench with STEP 8,
                 // and it gates on the @ss_capture_would_drop SESSION variable rather than a parameter
                 // (it was written for a proc that had none). This branch never set it, so after the move
@@ -1537,11 +1823,9 @@ CALL ""SchemaSmith"".""ModifiedTableQuench""(p_DropUnknownIndexes := {SqlFlag(_d
                 var captureWouldDrop = CaptureWouldDrop ? 1 : 0;
                 var dropUnknown = _dropUnknownIndexes ? 1 : 0;
                 var dropRemovedIndexes = _dropRemovedIndexes ? 1 : 0;
+                // H3's destructive policy rides with the rebuild policy: every session variable the procedure reads, set at once.
                 SetMySqlRebuildPolicy(tableCommand);
-                // H3: in session variables, as the rebuild policy is -- a new parameter would break every direct caller.
-                tableCommand.CommandText = $"SET @schemasmith_destructive_policy = '{_destructive.Policy}', @schemasmith_accept_destructive = '{EscapeMySqlLiteral(_destructive.AcceptedForSql)}'";
-                tableCommand.ExecuteNonQuery();
-                tableCommand.CommandText = $"CALL SchemaSmith_ModifiedTableQuench('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}', {whatIf}, {dropRemoved}, {dropRemovedCols}, {dropRemovedChecks}, {dropRemovedExcludes}, {dropRemovedStats}, {captureWouldDrop}, {dropUnknown}, {dropRemovedIndexes})";
+                tableCommand.CommandText = $"CALL SchemaSmith_ModifiedTableQuench('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}', {whatIf}, {dropRemoved}, {dropRemovedCols}, {dropRemovedChecks}, {dropRemovedExcludes}, {dropRemovedStats}, {captureWouldDrop}, {dropUnknown}, {dropRemovedIndexes})";
                 break;
             }
         }
@@ -1655,21 +1939,151 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
         _debugFileLocation = "";
     }
 
+    private void CheckWorkingTables(IDbCommand tableCommand)
+    {
+        var mySql = _product.Platform.GetBasePlatform() == Platform.MySQL;
+        try
+        {
+            tableCommand.CommandText = mySql
+                ? "CREATE TEMPORARY TABLE _SchemaSmith_WorkingTableCheck (x INT); DROP TEMPORARY TABLE _SchemaSmith_WorkingTableCheck"
+                : "CREATE TEMPORARY TABLE schemasmith_working_table_check (x int); DROP TABLE schemasmith_working_table_check";
+            tableCommand.ExecuteNonQuery();
+        }
+        catch (DbException e) when (mySql ? e is MySqlConnector.MySqlException { Number: 1044 } : e is PostgresException { SqlState: "42501" })
+        {
+            var right = mySql ? $"CREATE TEMPORARY TABLES on {_databaseName}" : $"TEMPORARY on database {_databaseName}";
+            throw new RunFailedException($"SchemaSmith works in temporary tables while it compares and changes tables, and this account may not create them: "
+                                         + $"{e.Message.Trim().TrimEnd('.')}. Grant this account {right}.", e);
+        }
+        if (mySql && !_whatIfOnly) CheckSchemaSmithTableWrites(tableCommand);
+    }
+
+    // The table procedures run with the caller's rights on MySQL and MariaDB, so an account that may not write these tables
+    // would otherwise be refused after a table has changed. A statement that touches no row still checks the right, and each
+    // checks only the right it names: the column values come from no table, so reading the table is not checked by a write.
+    // The procedures read the ownership table and the change audit during the work, and delete audit rows, so those rights
+    // are checked too, each by a statement of its own. MariaDB refuses an insert that leaves out a column
+    // that must have a value even when no row is inserted (1364), so each insert names those columns.
+    private void CheckSchemaSmithTableWrites(IDbCommand tableCommand)
+    {
+        (string Table, string Purpose, string Rights, string Sql)[] checks =
+        [
+            ("SchemaSmith_ProductOwnership", "records which tables this product owns in", "SELECT, INSERT, UPDATE and DELETE",
+                "SELECT 1 FROM SchemaSmith_ProductOwnership WHERE 1 = 0; "
+                + "INSERT INTO SchemaSmith_ProductOwnership (ObjectType, ObjectSchema, ObjectName, ProductName, TemplateName) SELECT '', '', '', '', '' FROM DUAL WHERE 1 = 0; "
+                + "UPDATE SchemaSmith_ProductOwnership SET ProductName = NULL WHERE 1 = 0; "
+                + "DELETE FROM SchemaSmith_ProductOwnership WHERE 1 = 0"),
+            ("SchemaSmith_ChangeAudit", "records each change it makes in", "SELECT, INSERT and DELETE",
+                "SELECT 1 FROM SchemaSmith_ChangeAudit WHERE 1 = 0; "
+                + "INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) SELECT 0, '', '', '' FROM DUAL WHERE 1 = 0; "
+                + "DELETE FROM SchemaSmith_ChangeAudit WHERE 1 = 0"),
+            ("SchemaSmith_StatusMessages", "reports its progress through", "INSERT",
+                "INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) SELECT 0, '' FROM DUAL WHERE 1 = 0")
+        ];
+        foreach (var (table, purpose, rights, sql) in checks)
+        {
+            try
+            {
+                tableCommand.CommandText = sql;
+                tableCommand.ExecuteNonQuery();
+            }
+            // 1142 a right denied on the table, 1143 on a column of it.
+            catch (MySqlConnector.MySqlException e) when (e.Number is 1142 or 1143)
+            {
+                throw new RunFailedException($"SchemaSmith {purpose} {table}, and this account may not {(rights.StartsWith("SELECT", StringComparison.Ordinal) ? "read and write" : "write")} it: "
+                                             + $"{e.Message.Trim().TrimEnd('.')}. Grant this account {rights} on {_databaseName}.{table}.", e);
+            }
+        }
+    }
+
     private void RecordExpressionMap(IDbCommand tableCommand)
     {
         try
         {
             tableCommand.CommandText = _product.Platform.GetBasePlatform() == Platform.MySQL
-                ? $"CALL SchemaSmith_ExpressionMapRecord('{EscapeSqlLiteral(_databaseName)}', {SqlFlag(_whatIfOnly)})"
+                ? $"CALL SchemaSmith_ExpressionMapRecord('{EscapeMySqlLiteral(_databaseName)}', {SqlFlag(_whatIfOnly)})"
                 : _product.Platform == Platform.PostgreSQL
                 ? $"CALL \"SchemaSmith\".\"ExpressionMapRecord\"(p_WhatIf := {SqlFlag(_whatIfOnly)})"
                 : $"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].SchemaSmith.ExpressionMapRecord @WhatIf = {SqlFlag(_whatIfOnly)}";
-            tableCommand.ExecuteNonQuery();
+            Quietly(() => tableCommand.ExecuteNonQuery());
         }
         catch (DbException e)
         {
             SafeProgressLog($"  Could not record the expression map ({e.Message}). Expression comparison falls back to text on the next run.");
         }
+    }
+
+    // The most M takes fell from 200 to 127 within a release line (11.8.10, 12.3.4), so the server is asked: an index's M and
+    // mhnsw_default_m share one limit. An index already built with a larger M keeps working, so only one to be built counts.
+    private void RefuseVectorIndexesPastTheServersLimit(IDbCommand cmd)
+    {
+        var declared = _template.Tables
+            .SelectMany(t => t.Indexes.OfType<Schema.Domain.MariaDb.MariaDbIndex>()
+                .Where(i => i.M != null && string.Equals(i.IndexType, "VECTOR", StringComparison.OrdinalIgnoreCase))
+                .Select(i => (Table: t, Index: i)))
+            .ToList();
+        if (declared.Count == 0) return;
+
+        cmd.CommandText = "SELECT NUMERIC_MAX_VALUE FROM INFORMATION_SCHEMA.SYSTEM_VARIABLES WHERE VARIABLE_NAME = 'MHNSW_DEFAULT_M'";
+        if (!int.TryParse(Convert.ToString(cmd.ExecuteScalar(), CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out var limit)) return;
+        declared = declared.Where(d => d.Index.M > limit).ToList();
+        if (declared.Count == 0) return;
+
+        var (defaultM, defaultDistance) = VectorIndexDefaults(cmd);
+        var refused = declared.Where(d => Applies(d.Table.ShouldApplyExpression) && Applies(d.Index.ShouldApplyExpression) && HasToBeBuilt(d.Table, d.Index))
+            .Select(d => $"`{Unquote(d.Table.Name)}`.`{Unquote(d.Index.Name)}` declares M {d.Index.M}")
+            .ToList();
+        if (refused.Count > 0)
+            throw new RunFailedException($"This server builds a VECTOR index with M up to {limit}: {string.Join("; ", refused)}. "
+                                         + $"Declare {limit} or less. The deploy stopped before its table steps.");
+        return;
+
+        bool Applies(string gate) => string.IsNullOrEmpty(gate) || GateAllows(cmd, gate);
+
+        bool HasToBeBuilt(Table table, Schema.Domain.MariaDb.MariaDbIndex index)
+        {
+            var columnOldName = table.Columns
+                .FirstOrDefault(c => string.Equals(Unquote(c.Name), Unquote(index.IndexColumns), StringComparison.OrdinalIgnoreCase))?.OldName;
+            var (live, createTable) = LiveVectorIndex(table);
+            return MariaDbVectorIndexOptions.NeedsAnMPastTheLimit(index, live, createTable, limit, defaultM, defaultDistance, columnOldName);
+        }
+
+        // A table takes one vector index. A table this deploy renames is still under its old name here.
+        (MariaDbVectorIndexOptions.LiveIndex Index, string CreateTable) LiveVectorIndex(Table table)
+        {
+            foreach (var name in new[] { Unquote(table.Name), Unquote(table.OldName) }.Where(n => n.Length > 0))
+            {
+                MariaDbVectorIndexOptions.LiveIndex live = null;
+                cmd.CommandText = "SELECT s.INDEX_NAME, s.COLUMN_NAME, s.INDEX_COMMENT, s.IGNORED, EXISTS (SELECT 1 FROM SchemaSmith_ProductOwnership po "
+                                  + $"WHERE po.ProductName = '{EscapeMySqlLiteral(_product.Name)}' AND po.ObjectSchema = DATABASE() AND po.ObjectType = 'INDEX' "
+                                  + "AND po.ObjectName = CONCAT(s.TABLE_NAME, '.', s.INDEX_NAME)) FROM INFORMATION_SCHEMA.STATISTICS s "
+                                  + $"WHERE s.TABLE_SCHEMA = DATABASE() AND s.TABLE_NAME = '{EscapeMySqlLiteral(name)}' AND s.INDEX_TYPE = 'VECTOR'";
+                using (var reader = cmd.ExecuteReader())
+                    if (reader.Read())
+                        live = new MariaDbVectorIndexOptions.LiveIndex(reader.GetString(0), reader.GetString(1), reader.GetValue(2)?.ToString(),
+                            !string.Equals(reader.GetValue(3)?.ToString(), "YES", StringComparison.OrdinalIgnoreCase),
+                            Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture) == 1);
+                if (live == null) continue;
+                cmd.CommandText = $"SHOW CREATE TABLE `{name.Replace("`", "``")}`";
+                using var definition = cmd.ExecuteReader();
+                return (live, definition.Read() ? definition.GetString(1) : "");
+            }
+            return (null, "");
+        }
+
+        static string Unquote(string name)
+        {
+            name = name?.Trim() ?? "";
+            return name.Length > 1 && name[0] == '`' && name[^1] == '`' ? name[1..^1].Replace("``", "`") : name;
+        }
+    }
+
+    private static (int M, string Distance) VectorIndexDefaults(IDbCommand cmd)
+    {
+        cmd.CommandText = "SELECT @@mhnsw_default_m, @@mhnsw_default_distance";
+        using var reader = cmd.ExecuteReader();
+        reader.Read();
+        return (Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), reader.GetValue(1)?.ToString());
     }
 
     private void RebuildChangedVectorIndexes(IDbCommand cmd)
@@ -1698,15 +2112,7 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
             while (reader.Read()) live.Add($"{reader.GetString(0)}.{reader.GetString(1)}");
         if (live.Count == 0) return;
 
-        cmd.CommandText = "SELECT @@mhnsw_default_m, @@mhnsw_default_distance";
-        int defaultM;
-        string defaultDistance;
-        using (var reader = cmd.ExecuteReader())
-        {
-            reader.Read();
-            defaultM = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
-            defaultDistance = reader.GetValue(1)?.ToString();
-        }
+        var (defaultM, defaultDistance) = VectorIndexDefaults(cmd);
 
         foreach (var table in declared.GroupBy(d => d.Table, StringComparer.OrdinalIgnoreCase))
         {
@@ -1761,7 +2167,7 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
             case Platform.PostgreSQL:
                 tableCommand.CommandText = _template.IndexOnlyTableQuenches
                     ? $@"
-CALL ""SchemaSmith"".""IndexOnlyQuench""(p_ProductName := '{EscapeSqlLiteral(_product.Name)}', p_TableDefinitions := '{EscapeSqlLiteral(IterationTableSchema)}', p_DropUnknownIndexes := {SqlFlag(_dropUnknownIndexes)}, p_DropIndexesRemovedFromProduct := {SqlFlag(_dropRemovedIndexes)}, p_WhatIf := {SqlFlag(_whatIfOnly)}, p_UpdateFillFactor := {_template.UpdateFillFactor.ToString().ToLower()}, p_CaptureWouldDrop := {SqlFlag(CaptureWouldDrop)}, p_OnlineApply := '{OnlineApply}');
+CALL ""SchemaSmith"".""IndexOnlyQuench""(p_ProductName := '{EscapeSqlLiteral(_product.Name)}', p_TableDefinitions := '{EscapeSqlLiteral(IterationTableSchema)}', p_DropUnknownIndexes := {SqlFlag(_dropUnknownIndexes)}, p_DropIndexesRemovedFromProduct := {SqlFlag(_dropRemovedIndexes)}, p_WhatIf := {SqlFlag(_whatIfOnly)}, p_UpdateFillFactor := {_template.UpdateFillFactor.ToString().ToLowerInvariant()}, p_CaptureWouldDrop := {SqlFlag(CaptureWouldDrop)}, p_OnlineApply := '{OnlineApply}');
 CALL ""SchemaSmith"".""ReplicaIdentityQuench""(p_WhatIf := {SqlFlag(_whatIfOnly)});
 CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral(_product.Name)}', p_WhatIf := {SqlFlag(_whatIfOnly)}, p_TemplateName := '{EscapeSqlLiteral(_template.Name)}', p_SchemaName := '{EscapeSqlLiteral(_schemaName)}');
 "
@@ -1788,8 +2194,8 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
                 // do not infer from a signature that an engine cannot do the thing.
                 var dropRemovedIndexes = _dropRemovedIndexes ? 1 : 0;
                 tableCommand.CommandText = _template.IndexOnlyTableQuenches
-                    ? $"CALL SchemaSmith_IndexOnlyQuench('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}', {whatIf}, {dropUnknown}, {dropRemovedIndexes})"
-                    : $"CALL SchemaSmith_MissingIndexesAndConstraintsQuench('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}', {whatIf}, {dropRemovedChecks})";
+                    ? $"CALL SchemaSmith_IndexOnlyQuench('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}', {whatIf}, {dropUnknown}, {dropRemovedIndexes})"
+                    : $"CALL SchemaSmith_MissingIndexesAndConstraintsQuench('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}', {whatIf}, {dropRemovedChecks})";
                 break;
             }
         }
@@ -1804,6 +2210,62 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
     // than a proc parameter — its FK / index / check quench procs have too many direct call sites to
     // add a parameter cleanly. Set it explicitly (0/1) before each such proc so a pooled connection
     // never carries a stale value; the procs read `COALESCE(@ss_capture_would_drop, 0)`.
+    // #753: the tables the product's other templates declare in this database, as each engine's ModifiedTableQuench reads
+    // them. Empty adds nothing, so the call is unchanged for a single-template product.
+    internal string TablesDeclaredElsewhereArgument()
+    {
+        if (TablesDeclaredElsewhere.Count == 0) return "";
+        return _product.Platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => ", @TablesDeclaredElsewhere = N'" + EscapeSqlLiteral(string.Concat(TablesDeclaredElsewhere.Select(t =>
+                $"<t s=\"{System.Security.SecurityElement.Escape(t.Schema)}\" n=\"{System.Security.SecurityElement.Escape(t.Name)}\"/>"))) + "'",
+            Platform.PostgreSQL => ", p_TablesDeclaredElsewhere := '" + EscapeSqlLiteral(Newtonsoft.Json.JsonConvert.SerializeObject(
+                TablesDeclaredElsewhere.Select(t => new { s = t.Schema, n = t.Name }))) + "'",
+            _ => ""
+        };
+    }
+
+    // The MySQL family cannot default a procedure parameter, so the list arrives in a session temp table, refilled before
+    // every pass so a pooled connection never carries another template's list.
+    private void SetMySqlTablesDeclaredElsewhere(IDbCommand tableCommand)
+    {
+        tableCommand.CommandText = "DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TablesDeclaredElsewhere; " +
+                                   "CREATE TEMPORARY TABLE _SchemaSmith_TablesDeclaredElsewhere (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(256) NOT NULL) " +
+                                   "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
+        tableCommand.ExecuteNonQuery();
+        if (TablesDeclaredElsewhere.Count == 0) return;
+        tableCommand.CommandText = "INSERT INTO _SchemaSmith_TablesDeclaredElsewhere (TableName) VALUES " +
+                                   string.Join(", ", TablesDeclaredElsewhere.Select(t => $"('{EscapeMySqlLiteral(t.Name)}')"));
+        tableCommand.ExecuteNonQuery();
+    }
+
+    // MySQL: where each existing declared table lives, for the placement helpers to answer from (see MySqlLivePlacement).
+    internal void CaptureLivePlacement(IDbCommand tableCommand)
+    {
+        if (_product.Platform != Platform.MySQL) return;
+        // A table to be renamed is read under its current name and recorded under the declared one too: the rebuild after
+        // the rename asks for it by the new name.
+        var declared = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in _template.Tables)
+        {
+            var name = t.Name.Trim('`');
+            foreach (var live in new[] { name, t.OldName?.Trim('`') }.Where(n => !string.IsNullOrEmpty(n)))
+            {
+                if (!declared.TryGetValue(live, out var recordAs)) declared[live] = recordAs = [];
+                if (!recordAs.Contains(name, StringComparer.OrdinalIgnoreCase)) recordAs.Add(name);
+                if (!recordAs.Contains(live, StringComparer.OrdinalIgnoreCase)) recordAs.Add(live);
+            }
+        }
+        var existing = new List<string>();
+        tableCommand.CommandText = "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' "
+                                   + "AND (@ss_exempt_held IS NULL OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0)";
+        using (var reader = tableCommand.ExecuteReader())
+            while (reader.Read())
+                if (declared.ContainsKey(reader.GetString(0))) existing.Add(reader.GetString(0));
+        if (existing.Count == 0) return;
+        MySqlLivePlacement.Record(tableCommand, existing.Select(t => (t, (IReadOnlyCollection<string>)declared[t])));
+    }
+
     private void SetMySqlCaptureFlag(IDbCommand tableCommand)
     {
         tableCommand.CommandText = $"SET @ss_capture_would_drop = {(CaptureWouldDrop ? 1 : 0)}";
@@ -1824,15 +2286,18 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
     // each call so a pooled connection never carries a previous template's policy into this one — a stale
     // ALWAYS would rebuild tables that never asked for it. The proc reads them through COALESCE, so an
     // unset variable means NEVER.
-    private void SetMySqlRebuildPolicy(IDbCommand tableCommand)
-    {
-        tableCommand.CommandText = $"SET @ss_rebuild_policy_mode = '{RebuildPolicyMode}', "
-                                   + $"@ss_rebuild_policy_threshold = {RebuildPolicyThreshold}, "
-                                   + $"@ss_rebuild_policy_on_order_mismatch = {RebuildPolicyOnOrderMismatch}, "
-                                   + $"@ss_system_versioning_alter_history = '{SystemVersioningAlterHistory}', "
-                                   + $"@ss_drop_periods_removed = {(DropPeriodsRemovedFromProduct ? 1 : 0)}";
-        tableCommand.ExecuteNonQuery();
-    }
+    // Built by MySqlQuenchSession, which an in-process caller uses too, so both set every variable the same way.
+    private void SetMySqlRebuildPolicy(IDbCommand tableCommand) =>
+        new MySqlQuenchSession
+        {
+            RebuildPolicy = CascadedRebuildPolicy,
+            OnlineApply = OnlineApply,
+            Destructive = _destructive,
+            CaptureWouldDrop = CaptureWouldDrop,
+            DropPeriodsRemovedFromProduct = DropPeriodsRemovedFromProduct,
+            SystemVersioningAlterHistory = FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.SystemVersioningAlterHistory] ?? "",
+            UnsupportedFeaturePolicy = _unsupportedFeaturePolicy ?? "warn",
+        }.Apply(tableCommand);
 
     internal void QuenchForeignKeys(IDbCommand tableCommand)
     {
@@ -1860,7 +2325,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
                 var whatIf = _whatIfOnly ? 1 : 0;
                 var dropUnknown = _dropUnknownIndexes ? 1 : 0;
                 var dropRemovedFks = _dropRemovedForeignKeys ? 1 : 0;
-                tableCommand.CommandText = $"CALL SchemaSmith_ForeignKeyQuench('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}', {whatIf}, {dropUnknown}, {dropRemovedFks})";
+                tableCommand.CommandText = $"CALL SchemaSmith_ForeignKeyQuench('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}', {whatIf}, {dropUnknown}, {dropRemovedFks})";
                 break;
             }
         }
@@ -1903,7 +2368,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
     {
         SafeProgressLog("  Quenching materialized views");
 
-        var updateFillFactor = _template.UpdateFillFactor.ToString().ToLower();
+        var updateFillFactor = _template.UpdateFillFactor.ToString().ToLowerInvariant();
         tableCommand.CommandText = $@"CALL ""SchemaSmith"".""MaterializedViewQuench""('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(IterationMaterializedViewSchema)}', {SqlFlag(_whatIfOnly)}, {updateFillFactor}, '{EscapeSqlLiteral(_template.Name)}', '{EscapeSqlLiteral(_schemaName)}');";
 
         lock (MaterializedViewPhaseLock())
@@ -1961,8 +2426,8 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         var whatIf = _whatIfOnly ? 1 : 0;
         var dropRemoved = DropRemovedEvents ? 1 : 0;
         tableCommand.CommandText =
-            $"CALL SchemaSmith_EventQuench('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_databaseName)}', "
-            + $"'{EscapeSqlLiteral(events)}', {whatIf}, {dropRemoved}, '{EscapeSqlLiteral(_template.Name)}')";
+            $"CALL SchemaSmith_EventQuench('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}', "
+            + $"'{EscapeMySqlLiteral(events)}', {whatIf}, {dropRemoved}, '{EscapeMySqlLiteral(_template.Name)}')";
         _debugFileLocation = LogSqlScript(GetDebugFileName("Quench Events"), tableCommand.CommandText);
 
         // Read the whole list BEFORE executing any of it: the reader holds the connection, and the
@@ -2080,7 +2545,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         // Route through the iteration-aware schema string so {{SchemaName}} substitution
         // (schema templates) is already applied; for regular templates it's the full set verbatim.
         var viewSchema = _ingestEncoding == IngestEncoding.Xml ? IterationIndexedViewXml : IterationIndexedViewSchema;
-        var updateFillFactor = _template.UpdateFillFactor.ToString().ToLower();
+        var updateFillFactor = _template.UpdateFillFactor.ToString().ToLowerInvariant();
         // B5 fix: thread @TemplateName + @SchemaName so the existing-views lookup in the proc
         // is scoped to the iteration's schema. Regular templates pass @SchemaName = '' and the
         // proc falls through to today's all-schemas behavior.
@@ -2168,8 +2633,11 @@ SET NOCOUNT ON
         var tableJson = !string.IsNullOrEmpty(IterationTableSchema)
             ? IterationTableSchema
             : JsonHelper.SerializeAll(_template.Tables);
+        // The scope tells the catalog reads what this deploy declares, so a table another session's DDL holds that the
+        // deploy cannot act on is left out instead of waited for (SchemaSmith_FirstRelevantSkip). Only this caller sets it.
         PrepareParameterizedTableJson(command,
-            $"CALL SchemaSmith_ParseTableJson('{EscapeSqlLiteral(_databaseName)}', @tableJson)",
+            $"SET @ss_skip_scope_product = '{EscapeMySqlLiteral(_product.Name)}', @ss_skip_scope_db = '{EscapeMySqlLiteral(_databaseName)}'; "
+            + $"CALL SchemaSmith_ParseTableJson('{EscapeMySqlLiteral(_databaseName)}', @tableJson)",
             tableJson, "Parse Table Json");
     }
 
@@ -2215,7 +2683,7 @@ SET NOCOUNT ON
         }
     }
 
-    private static void CleanupMySqlTempTables(IDbCommand command)
+    internal static void CleanupMySqlTempTables(IDbCommand command)
     {
         try
         {
@@ -2224,7 +2692,14 @@ SET NOCOUNT ON
                 DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Columns;
                 DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Indexes;
                 DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ForeignKeys;
-                DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CheckConstraints;";
+                DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CheckConstraints;
+                DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DeferredSkips;
+                DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KnownRelevantSkips;
+                DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LivePlacement;
+                SET @ss_skip_scope_product = NULL, @ss_skip_scope_db = NULL, @ss_exempt_held = NULL;";
+            command.ExecuteNonQuery();
+            // The same end the combined SchemaSmith_TableQuench gives its scope, so the two paths cannot drift apart.
+            command.CommandText = "CALL SchemaSmith_ClearSkipScope()";
             command.ExecuteNonQuery();
         }
         catch
@@ -2370,6 +2845,15 @@ SET NOCOUNT ON
             throw ConnectFailed(connection, e, config);
         }
 
+        PrepareSession(connection, connectionString, config, startStatusMonitor);
+        return connection;
+    }
+
+    // What a session holds and a new one lacks: the lock timeout, the unsupported-feature policy, and the step-message
+    // monitor that reads by session id. Run when a connection opens, and again when a MySQL-family script leaves the deploy
+    // on a new session (stopped at the limit, or reconnected after 4031).
+    private void PrepareSession(IDbConnection connection, string connectionString, IConfigurationRoot config, bool startStatusMonitor)
+    {
         // Before anything else runs on the connection, so it bounds the procedures as well as the scripts (H2).
         Timeouts.ApplyLockTimeout(connection, _product.Platform);
 
@@ -2383,14 +2867,14 @@ SET NOCOUNT ON
         // The SQL helper defaults to 'warn', so only an explicit 'fail' matters.
         if (_product.Platform.GetBasePlatform() == Platform.PostgreSQL)
         {
-            var policy = string.Equals(config[SettingsKeys.UnsupportedFeaturePolicy], "fail", StringComparison.OrdinalIgnoreCase) ? "fail" : "warn";
+            var policy = ProductQuench.ResolveUnsupportedFeaturePolicy(config);
             using var policyCmd = Timeouts.NewCommand(connection);
             policyCmd.CommandText = $"SET schemasmith.unsupported_policy = '{policy}'";
             policyCmd.ExecuteNonQuery();
         }
         else if (_product.Platform.GetBasePlatform() == Platform.MySQL)
         {
-            var policy = string.Equals(config[SettingsKeys.UnsupportedFeaturePolicy], "fail", StringComparison.OrdinalIgnoreCase) ? "fail" : "warn";
+            var policy = ProductQuench.ResolveUnsupportedFeaturePolicy(config);
             using var policyCmd = Timeouts.NewCommand(connection);
             policyCmd.CommandText = $"SET @schemasmith_unsupported_policy = '{policy}'";
             policyCmd.ExecuteNonQuery();
@@ -2403,7 +2887,8 @@ SET NOCOUNT ON
             {
                 using var sessionCmd = Timeouts.NewCommand(connection);
                 sessionCmd.CommandText = "SELECT CONNECTION_ID()";
-                var sessionId = Convert.ToInt64(sessionCmd.ExecuteScalar());
+                var sessionId = Convert.ToInt64(sessionCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+                _statusMonitorConnectionString = connectionString;
                 _statusMonitor = new StatusMessageMonitor(connectionString, sessionId, msg => LogServerMessage($"    {msg}"),
                     sessionConnection: connection, warn: msg => _progressLog.Warn(msg),
                     table: _driftHelperDatabase == null ? "SchemaSmith_StatusMessages" : DriftHelperDatabase.Qualify("SchemaSmith_StatusMessages", _driftHelperDatabase),
@@ -2415,7 +2900,22 @@ SET NOCOUNT ON
             }
         }
 
-        return connection;
+    }
+
+    private string _statusMonitorConnectionString;
+
+    private void RenewSession(IDbCommand command)
+    {
+        if (command.Connection is not { State: ConnectionState.Open } connection) return;
+        var hadMonitor = _statusMonitor != null;
+        if (hadMonitor)
+        {
+            _statusMonitor.Flush();
+            _statusMonitor.Dispose();
+            _statusMonitor = null;
+        }
+        PrepareSession(connection, _statusMonitorConnectionString, FactoryContainer.ResolveOrCreate<IConfigurationRoot>(), hadMonitor);
+        LiveDeploySessions.Refresh(connection);
     }
 
     // Bounded retry policy for deadlock victims — defense-in-depth. Internal (not const) so tests
@@ -2440,7 +2940,7 @@ SET NOCOUNT ON
     /// </param>
     internal void ExecuteNonQueryHandlingMessages(IDbCommand command, bool retryOnDeadlock = false)
     {
-        if (retryOnDeadlock) RetryOnContention(() => ExecuteNonQueryOnce(command));
+        if (retryOnDeadlock) RetryOnContention(() => ExecuteNonQueryOnce(command), command.Connection);
         else
         {
             _lastAttempts = 1;
@@ -2451,20 +2951,23 @@ SET NOCOUNT ON
     /// <summary>
     /// Runs idempotent work again when it lost a deadlock or timed out waiting for another session's lock, up to
     /// <see cref="ContentionRetryAttempts"/> times with backoff. A statement that had to wait is recorded for the summary.
+    /// On MySQL and MariaDB a catalog read that skipped a table another session's DDL holds (1684) is answered by waiting
+    /// on that table's lock on <paramref name="connection"/>, as long as a lock wait lasts, and does not use up an attempt.
     /// </summary>
-    internal void RetryOnContention(Action work)
+    internal void RetryOnContention(Action work, IDbConnection connection = null)
     {
         var outer = _retryingContention;
         _retryingContention = true;
-        try { RetryOnContentionCore(work); }
+        try { RetryOnContentionCore(work, connection); }
         finally { _retryingContention = outer; }
     }
 
     private bool _retryingContention;
 
-    private void RetryOnContentionCore(Action work)
+    private void RetryOnContentionCore(Action work, IDbConnection connection)
     {
         var attempt = 0;
+        var skippedTableWaits = 0;
         var waited = Stopwatch.StartNew();
         while (true)
         {
@@ -2473,19 +2976,110 @@ SET NOCOUNT ON
             try
             {
                 work();
-                if (attempt > 1) RecordLockWait(attempt, waited.ElapsedMilliseconds, "succeeded");
+                if (attempt > 1 || skippedTableWaits > 0) RecordLockWait(attempt + skippedTableWaits, waited.ElapsedMilliseconds, "succeeded");
                 return;
             }
             // Contention arrives as the provider's error, or on SQL Server as an error message on the connection.
             catch (DbException ex) when (DeadlockClassifier.IsRetryableContention(ex))
             {
-                if (!WaitBeforeRetry(attempt, waited)) throw;
-            }
-            catch (SqlServerErrorException ex) when (DeadlockClassifier.IsRetryableContention(ex))
-            {
+                if (WaitOutSkippedTable(ex, connection, ref skippedTableWaits, attempt, waited))
+                {
+                    attempt--;
+                    continue;
+                }
                 if (!WaitBeforeRetry(attempt, waited)) throw;
             }
         }
+    }
+
+    // True when the error was a skipped table that is now free to read again. A skip that cannot be traced to a table, or
+    // whose wait lost a deadlock, falls back to the ordinary bounded retry. The attempt limit still caps how many skips
+    // in a row are waited out, so a stream of DDL on one table after another cannot keep the step going for ever.
+    private bool WaitOutSkippedTable(DbException ex, IDbConnection connection, ref int skippedTableWaits, int attempt, Stopwatch waited)
+    {
+        if (connection == null || _product.Platform.GetBasePlatform() != Platform.MySQL || !SkippedTableWait.IsSkippedTable(ex)) return false;
+        var table = SkippedTableWait.Identify(connection, ex, _databaseName);
+        if (table == null) return false;
+        if (skippedTableWaits >= ContentionRetryAttempts)
+        {
+            RecordLockWait(attempt + skippedTableWaits, waited.ElapsedMilliseconds, "failed");
+            throw new SkippedTableKeptChangingException(table, skippedTableWaits, ex);
+        }
+        // A table that cannot be opened reads like a skipped one: it is looked at before any wait is announced.
+        var probe = SkippedTableWait.Probe(connection, table);
+        switch (probe.Outcome)
+        {
+            case SkippedTableProbeOutcome.Unopenable:
+                SetAsideUnopenable(connection, table, probe.Error);
+                return true;
+            case SkippedTableProbeOutcome.Deadlock:
+                return false;
+            case SkippedTableProbeOutcome.Free:
+            case SkippedTableProbeOutcome.Gone:
+                skippedTableWaits++;
+                return true;
+        }
+        skippedTableWaits++;
+        SafeProgressLog($"    {table.Database}.{table.Table} is being changed by another session; waiting for it before reading the catalog again " +
+                        $"(for up to {SkippedTableWait.SessionLockWaitSeconds(connection).ToString(CultureInfo.InvariantCulture)} seconds, this session's lock wait" +
+                        $"{(Timeouts.CommandTimeoutSeconds > 0 ? $", or the {Timeouts.CommandTimeoutSeconds.ToString(CultureInfo.InvariantCulture)}-second command timeout if that ends first" : "")})");
+        try
+        {
+            if (SkippedTableWait.WaitForTable(connection, table, Timeouts.CommandTimeoutSeconds) == SkippedTableWaitOutcome.Deadlock) return false;
+        }
+        catch (SkippedTableWaitTimeoutException)
+        {
+            RecordLockWait(attempt, waited.ElapsedMilliseconds, "failed");
+            throw;
+        }
+        return true;
+    }
+
+    private readonly HashSet<string> _unopenableSetAside = new(StringComparer.OrdinalIgnoreCase);
+
+    // A table that cannot be opened is never answered as absent. The deploy stops when it would act on it; otherwise the
+    // kindled catalog reads leave it out for the rest of the session, as released versions read past it, and one warning
+    // names it. A step that raises for it again is reading it, so that stops the deploy too.
+    private void SetAsideUnopenable(IDbConnection connection, SkippedTable table, DbException error)
+    {
+        var engine = error?.Message.TrimEnd('.') ?? "the engine gave no reason";
+        var needs = WhyThisDeployNeeds(connection, table.Table);
+        if (needs != null || !_unopenableSetAside.Add(table.Table))
+            throw new RunFailedException($"{table.Database}.{table.Table} cannot be opened: {engine}. {needs ?? "A step of this deploy reads it"}, so the "
+                                         + "deploy cannot go on without it. Repair or drop the table, then deploy again.");
+        SkippedTableWait.RecordUnopenable(connection, table);
+        lock (_lockObject) _progressLog.Warn($"{LogPrefix} {table.Database}.{table.Table} cannot be opened ({engine}). This deploy does not act on it, so it goes on without reading it.");
+    }
+
+    private string WhyThisDeployNeeds(IDbConnection connection, string table)
+    {
+        bool Names(string declared) => !string.IsNullOrEmpty(declared) && string.Equals(TableVisibilityCheck.Unquote(declared), table, StringComparison.OrdinalIgnoreCase);
+        if (_template.Tables.Any(t => Names(t.Name))) return "The package declares it";
+        if (_template.Tables.Any(t => Names(t.OldName))) return "The package renames a table from it";
+        if (_template.Tables.Any(t => t.DataDeliveries.Any(d => (d.MergeType ?? "").Contains("Delete", StringComparison.OrdinalIgnoreCase))))
+            return "The package delivers data with a MergeType that deletes, and it could hold a foreign key into a delivered table";
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM SchemaSmith_ProductOwnership WHERE ObjectType = 'TABLE' AND ProductName = @product "
+                              + "AND SchemaSmith_IdentifierKey(ObjectName) = SchemaSmith_IdentifierKey(@table) AND SchemaSmith_IdentifierKey(ObjectSchema) = SchemaSmith_IdentifierKey(@database)";
+        AddParameter(command, "@product", _product.Name);
+        AddParameter(command, "@table", table);
+        AddParameter(command, "@database", _databaseName);
+        try
+        {
+            return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0 ? "This product deployed it, so a release that removes it acts on it" : null;
+        }
+        catch (DbException)
+        {
+            return "Whether this product owns it could not be read";
+        }
+    }
+
+    private static void AddParameter(IDbCommand command, string name, object value)
+    {
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.Value = value;
+        command.Parameters.Add(parameter);
     }
 
     // False when the attempts are spent: the wait is recorded as failed and the caller rethrows.
@@ -2574,7 +3168,7 @@ SET NOCOUNT ON
 
     #region Script Quenching
 
-    private void QuenchDatabaseObjectsWithCheckpoint(IDbCommand destCmd, List<SqlScript> templateObjects, bool showErrors, DatabaseScriptSlot slot)
+    internal void QuenchDatabaseObjectsWithCheckpoint(IDbCommand destCmd, List<SqlScript> templateObjects, bool showErrors, DatabaseScriptSlot slot)
     {
         var lastQuenchCount = 0;
         while (lastQuenchCount != templateObjects.Count(s => !s.HasBeenQuenched) && templateObjects.Any(s => !s.HasBeenQuenched))
@@ -2597,12 +3191,16 @@ SET NOCOUNT ON
                     script.Outcome = ScriptOutcome.Unchanged;
                     SafeProgressLog($"    Unchanged, not re-run: {script.LogPath}");
                     _checkpointing.MarkScriptCompleted(DbScope, slot.ToString(), script.LogPath);
-                    ChangeAudit?.Record(ObjectScriptClassifier.Classify(script.LogPath), script.LogPath, "unchanged", target: AuditTarget);
+                    ChangeAudit?.Record(ObjectScriptClassifier.Classify(script.LogPath), GetPackageScriptPath(script.LogPath), "unchanged", target: AuditTarget);
                     continue;
                 }
 
+                // A refusal from an earlier pass is read again: a read that failed for a passing reason may work now.
+                if (script.Error is CaptureUnreadableException) script.Error = null;
                 var captured = CaptureModulePermissions(destCmd, script);
                 var signatures = CaptureModuleSignatures(destCmd, script);
+                // A capture that could not read what the script would take away keeps the script from running at all.
+                if (script.Error is CaptureUnreadableException) continue;
                 QuenchOneScript(destCmd, script, _runScriptsTwice, showErrors);
                 if (script.Error != null && TryClearSchemaBoundDependents(destCmd, script, out var droppedModuleScripts, out var policyGuard))
                 {
@@ -2612,13 +3210,14 @@ SET NOCOUNT ON
                 }
                 if (captured != null && script.HasBeenQuenched && script.Error == null && script.Outcome == ScriptOutcome.Applied)
                     ReapplyModulePermissions(destCmd, script, captured);
-                if (signatures != null && script.HasBeenQuenched && script.Error == null && script.Outcome == ScriptOutcome.Applied)
+                if (signatures != null && script.HasBeenQuenched && script.Error is null or ReapplyFailedException && script.Outcome == ScriptOutcome.Applied)
                     ReapplyModuleSignatures(destCmd, script, signatures);
-                if (script.HasBeenQuenched)
+                // Not recorded as done (checkpoint, stamp) when what it took away could not be put back: a resume or the next run runs it again.
+                if (script.HasBeenQuenched && script.Error is not ReapplyFailedException)
                 {
                     _checkpointing.MarkScriptCompleted(DbScope, slot.ToString(), script.LogPath);
                     if (slot is DatabaseScriptSlot.Object or DatabaseScriptSlot.AfterTablesObject)
-                        ChangeAudit?.RecordRan(ObjectScriptClassifier.Classify(script.LogPath), script.LogPath, AuditTarget);
+                        ChangeAudit?.RecordRan(ObjectScriptClassifier.Classify(script.LogPath), GetPackageScriptPath(script.LogPath), AuditTarget, RunReason(script, slot, stamp));
                     if (stamp != null && script.Outcome == ScriptOutcome.Applied) RecordScriptStamp(destCmd, stamp);
                 }
             }
@@ -2640,13 +3239,18 @@ SET NOCOUNT ON
         if (ChangeAudit == null || auditCmd == null) return;
         // Best-effort: ChangeAuditReader swallows DB errors (absent audit table, unreadable) and
         // returns null, leaving the run honestly not-instrumented; the record/mark steps can't throw.
-        var rows = ChangeAuditReader.ReadAndDrain(_product.Platform, auditCmd);
-        if (rows == null)
+        var read = ChangeAuditReader.ReadAndDrain(_product.Platform, auditCmd, _auditWatermark, drain: !IsDrift);
+        if (read == null)
         {
-            _driftAuditUnread = IsDrift;
+            // A run that does not read the audit after its table work (a data fix) reads it here only for a re-apply's
+            // record, which downgrades nothing: failing to read it leaves that object out of the summary, nothing more.
+            if (AuditIsRead) _auditUnread = true;
             return;
         }
-        foreach (var r in rows) ChangeAudit.Record(r.ObjectType, r.ObjectName, r.Action, r.Mode, AuditTarget, r.Detail, r.EstimatedRows);
+        // One spelling of objectName in every section, the package's, whichever procedure wrote the row.
+        var rows = ObjectNameSpelling.WithPreviewRenames(_product.Platform,
+            read.Select(r => ObjectNameSpelling.ForPackage(_product.Platform, r, _databaseName)).ToList());
+        foreach (var r in rows) ChangeAudit.Record(r, AuditTarget);
         foreach (var line in DowngradeLog.Lines(_product.Platform, rows)) SafeProgressLog(line);
         foreach (var (warn, line) in DestructiveLog.Lines(LogPrefix, rows))
         {
@@ -2656,34 +3260,6 @@ SET NOCOUNT ON
         ChangeAudit.MarkInstrumented();
     }
 
-    internal void QuenchDatabaseObjects(IDbCommand destCmd, List<SqlScript> templateObjects, bool showErrors = true)
-    {
-        var lastQuenchCount = 0;
-        while (lastQuenchCount != templateObjects.Count(s => !s.HasBeenQuenched) && templateObjects.Any(s => !s.HasBeenQuenched))
-        {
-            lastQuenchCount = templateObjects.Count(s => !s.HasBeenQuenched);
-            foreach (var script in templateObjects.Where(s => !s.HasBeenQuenched))
-            {
-                var captured = CaptureModulePermissions(destCmd, script);
-                var signatures = CaptureModuleSignatures(destCmd, script);
-                QuenchOneScript(destCmd, script, _runScriptsTwice, showErrors);
-                if (script.Error != null && TryClearSchemaBoundDependents(destCmd, script, out var droppedModuleScripts, out var policyGuard))
-                {
-                    QuenchOneScript(destCmd, script, _runScriptsTwice, showErrors);
-                    if (script.Error == null) RecreateDroppedModules(destCmd, droppedModuleScripts, showErrors);
-                    if (policyGuard != null) EndPolicyGuard(destCmd, script, droppedModuleScripts, policyGuard);
-                }
-                if (captured != null && script.HasBeenQuenched && script.Error == null && script.Outcome == ScriptOutcome.Applied)
-                    ReapplyModulePermissions(destCmd, script, captured);
-                if (signatures != null && script.HasBeenQuenched && script.Error == null && script.Outcome == ScriptOutcome.Applied)
-                    ReapplyModuleSignatures(destCmd, script, signatures);
-            }
-        }
-
-        _debugFileLocation = "";
-        if (showErrors) LogScriptErrors(templateObjects);
-    }
-
     internal void QuenchOneScript(IDbCommand destCmd, SqlScript script, bool runTwice, bool showErrors = true)
     {
         // The script's own file is not resolved SQL: its artifact, when one is written, is reported with the failure.
@@ -2691,27 +3267,42 @@ SET NOCOUNT ON
 
         if (showErrors) SafeProgressLog($"    Quenching {script.LogPath}");
         var needDBReset = false;
+        var newSession = false;
+        var lockLost = false;
         try
         {
             script.CheckForUnresolvedTokens(_databaseName, "", _progressLog.Warn);
+            // Object definitions only create a routine or view; a script that runs (Table Data, Before, After, ...) is checked.
+            if (_mySqlServerVersionNum == 800 && script.ObjectType == ScriptObjectType.None
+                && MergeScriptHelper.UnmarkedJsonTableRefusalMySql(_mySqlServerVersion, Path.GetFileName(script.LogPath), script.Batches) is { } refusal)
+                throw new InvalidOperationException(refusal);
             script.FailedBatchIndex = null;
-            for (var i = 1; i <= (runTwice ? 2 : 1); i++)
-                for (var batchIndex = 0; batchIndex < script.Batches.Count; batchIndex++)
+            for (var i = 1; i <= (runTwice ? 2 : 1) && !lockLost; i++)
+                for (var batchIndex = 0; batchIndex < script.Batches.Count && !lockLost; batchIndex++)
                 {
                     var batch = script.Batches[batchIndex];
                     // A data script generated on a newer MySQL reads its rows through typed JSON_TABLE columns, which 8.0.11-8.0.20 misread.
                     if (_mySqlServerVersionNum == 800) batch = MergeScriptHelper.RewriteTypedRowSourcesForTargetMySql(destCmd, batch);
                     script.FailedBatchIndex = batchIndex;
-                    needDBReset = needDBReset || batch.ContainsIgnoringCase("USE ");
+                    needDBReset = needDBReset || ScriptDatabaseSwitch.MayChangeDatabase(batch, _product.Platform);
                     _infoMessageException = null;
-                    ScriptStatement.Execute(destCmd, batch);
+                    if (ScriptStatement.Execute(destCmd, batch, w => { lock (_lockObject) _progressLog.Warn($"{LogPrefix}     {script.LogPath}: {w}"); }))
+                    {
+                        newSession = true;
+                        RenewSession(destCmd);
+                        ResetDb(destCmd);
+                        lockLost = !RetookDeployLock(destCmd);
+                    }
                     if (_infoMessageException != null) throw _infoMessageException;
                 }
-            script.FailedBatchIndex = null;
 
-            script.HasBeenQuenched = true;
-            script.Error = null;
-            if (!showErrors) SafeProgressLog($"    Quenched {script.LogPath}");
+            if (!lockLost)
+            {
+                script.FailedBatchIndex = null;
+                script.HasBeenQuenched = true;
+                script.Error = null;
+                if (!showErrors) SafeProgressLog($"    Quenched {script.LogPath}");
+            }
         }
         catch (Exception ex) when (SentinelClassifier.IsShouldNotApply(ex))
         {
@@ -2726,16 +3317,188 @@ SET NOCOUNT ON
             // A failed script can leave the driver's session marked broken although the server kept it: MariaDB reports
             // "referenced trigger does not exist" (a FOLLOWS whose predecessor is a later file) as error 4031, the
             // number MySqlConnector reserves for "disconnected by the server". The retry pass needs a live connection.
-            if (destCmd.Connection is { State: not ConnectionState.Open } connection) needDBReset = Reopen(connection);
+            if (destCmd.Connection is { State: not ConnectionState.Open } connection) newSession = Reopen(connection);
+            // Stopping a MySQL script at the limit opens the connection afresh, in the connection string's database.
+            else if (ex is ScriptTimeoutException) newSession = true;
         }
         finally
         {
-            if (needDBReset) ResetDb(destCmd);
+            if (newSession && script.Error != null) RenewSession(destCmd);
+            if (needDBReset || newSession) ResetDb(destCmd);
         }
+        // Outside the try, so a lock another deploy took in the gap stops the target rather than becoming this script's error.
+        if (lockLost || (newSession && script.Error != null && !RetookDeployLock(destCmd)))
+            throw new DeployLockedException(script.Error is ScriptTimeoutException { StoppedAtTheClientOnly: true }
+                // The server may still be running the session the client gave up on, and it holds the lock.
+                ? $"This deploy's own earlier session still holds the deploy lock on {_databaseName}: the server is still running the script "
+                  + $"'{script.LogPath}', which the client stopped waiting for at the limit (Target:CommandTimeoutSeconds). Wait for that session to end, then re-run with --ResumeQuench."
+                : LockLostMidRunMessage(destCmd, script));
+    }
+
+    // On MySQL and MariaDB the deploy lock belongs to the one session the deploy runs on, so a new session has none: the
+    // target goes on only once it holds the lock again, and stops if another deploy took it in the gap.
+    private IDbCommand _deployLockCommand;
+
+    /// <summary>The server session that holds this deploy's deploy lock.</summary>
+    internal long MainSessionId { get; set; }
+
+    // A reopened session takes back what it held before it sends anything. The main session retakes the deploy lock. A
+    // working session (SQL Server, PostgreSQL) joins the work lock again only while its own deploy's main session still holds
+    // the deploy lock: with the main gone, another deploy may hold it, and joining would work beside that one.
+    private bool RetookDeployLock(IDbCommand command)
+    {
+        if (_whatIfOnly) return true;
+        if (LiveDeploySessions.CancelRequested) return false;
+        if (_product.Platform.GetBasePlatform() == Platform.MySQL) return RetookMySqlFamilyDeployLock(command);
+        if (_deployLockCommand == null) return true;
+        if (ReferenceEquals(command.Connection, _deployLockCommand.Connection))
+        {
+            _lastRetake = DeployLock.Retake(_deployLockCommand, _product.Platform, DeployLockKey, OwnSessionIds());
+            if (_lastRetake.Outcome != RetakeOutcome.Retaken) return false;
+            MainSessionId = DeployLock.SessionId(_deployLockCommand, _product.Platform);
+            return true;
+        }
+        long? holder;
+        try
+        {
+            holder = DeployLock.LockHolder(command, _product.Platform, DeployLockKey);
+        }
+        catch (DbException)
+        {
+            return NotChecked();
+        }
+        catch (LockListNotReadableException)
+        {
+            return NotChecked();
+        }
+        if (holder != MainSessionId)
+        {
+            _lastRetake = new RetakeResult(RetakeOutcome.HeldByAnother, holder);
+            return false;
+        }
+        DeployLock.JoinWork(command, _product.Platform, DeployLockKey);
+        RecordOwnSession(command);
+        return true;
+    }
+
+    // What the last failed retake found, for the message: another deploy's session, or that the holders could not be read.
+    private RetakeResult _lastRetake;
+
+    // MySQL and MariaDB: the session that still held the deploy lock when a retake gave up, whether the server still listed it,
+    // whether it was this deploy's own main session that the failed script ended, and how long the retake waited for it.
+    private (long Id, bool Listed, bool Own, long WaitedMs)? _mySqlRetakeHolder;
+
+    /// <summary>How long a retake waits for a holder that is no longer in the session list, or that is this deploy's own ended main session, to let the lock go.</summary>
+    internal TimeSpan EndingSessionWait { get; set; } = TimeSpan.FromSeconds(2);
+
+    // MySQL and MariaDB. The session a failed statement broke can still hold the lock for a moment while the server ends it, so
+    // a holder no longer in the session list is waited out, briefly, and so is this deploy's own old main session, which the
+    // server can still list while it ends it. Any other holder still listed is another deploy, and the target stops at once.
+    // When the holder or the list cannot be read, it stops at once, as before.
+    private bool RetookMySqlFamilyDeployLock(IDbCommand command)
+    {
+        _mySqlRetakeHolder = null;
+        var ended = MainSessionId;
+        if (DeployLock.TryAcquire(command, _product.Platform, DeployLockKey)) return TookTheLockBack(command);
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            long? holder;
+            bool listed;
+            try
+            {
+                holder = DeployLock.LockHolder(command, _product.Platform, DeployLockKey);
+                listed = holder is { } id && DeployLock.InSessionList(command, id);
+            }
+            catch (DbException)
+            {
+                return false;
+            }
+            var own = ended != 0 && holder == ended;
+            if (holder is { } h && ((listed && !own) || waited.Elapsed >= EndingSessionWait))
+            {
+                _mySqlRetakeHolder = (h, listed, own, waited.ElapsedMilliseconds);
+                return false;
+            }
+            if (holder != null) Thread.Sleep(100);
+            if (DeployLock.TryAcquire(command, _product.Platform, DeployLockKey))
+            {
+                SafeProgressLog($"  Took the deploy lock back after {waited.ElapsedMilliseconds} ms: the session that held it had ended");
+                return TookTheLockBack(command);
+            }
+            if (waited.Elapsed < EndingSessionWait) continue;
+            if (holder is { } last) _mySqlRetakeHolder = (last, listed, own, waited.ElapsedMilliseconds);
+            return false;
+        }
+    }
+
+    // The session that took the lock back is the deploy's main session from now on, so a later failure that ends it is
+    // recognised as this deploy's own.
+    private bool TookTheLockBack(IDbCommand command)
+    {
+        try
+        {
+            MainSessionId = DeployLock.SessionId(command, _product.Platform);
+        }
+        catch (DbException)
+        {
+            MainSessionId = 0;
+        }
+        return true;
+    }
+
+    private string MySqlRetakeHolderText() => _mySqlRetakeHolder switch
+    {
+        { Own: true, Listed: true } held => $"The lock is still held by session {held.Id}, the session the failed script ended, which the server still listed after {held.WaitedMs} ms.",
+        { Listed: true } held => $"The lock is held by session {held.Id}, which is still connected.",
+        { } held => $"The lock was held by session {held.Id}, which is not in the session list this account can see, and it still held it after {held.WaitedMs} ms.",
+        _ => null
+    };
+
+    private bool NotChecked()
+    {
+        _lastRetake = new RetakeResult(RetakeOutcome.NotChecked, null);
+        return false;
+    }
+
+    // At each step and once the steps are done: a main session that was replaced or ended mid-run has lost the deploy lock
+    // while the other sessions went on. It takes the lock back, or the target stops; it is never reported successful unchecked.
+    private void ConfirmDeployLock()
+    {
+        if (LiveDeploySessions.CancelRequested) throw new RunFailedException("The deploy was stopped (Ctrl-C); nothing more was sent.");
+        if (_deployLockCommand == null || _whatIfOnly) return;
+        if (DeployLock.StillHeld(_deployLockCommand, _product.Platform, DeployLockKey)) return;
+        if (RetookDeployLock(_deployLockCommand))
+        {
+            SafeProgressLog("  Took the deploy lock back: this deploy's main session had lost it");
+            return;
+        }
+        throw new DeployLockedException(LockLostMidRunMessage(_deployLockCommand));
+    }
+
+    // The failed script's own error comes first when there is one: it is what went wrong, and the lock is what stopped the
+    // target after it. A session of this deploy is never named as the holder, and none is named when the holders could not
+    // be read.
+    private string LockLostMidRunMessage(IDbCommand command, SqlScript failedScript = null)
+    {
+        var first = failedScript is { Error: { } error }
+            ? $"Unable to quench '{failedScript.LogPath}': {error.Message.TrimEnd()} Its session ended with it, and the deploy lock went with that session. "
+            : "";
+        var lost = first.Length == 0
+            ? $"This deploy lost its deploy lock on {_databaseName} part-way through (its main session was replaced or ended) and could not take it back, so it stopped. "
+            : $"This deploy could not take its deploy lock on {_databaseName} back, so it stopped. ";
+        var notChecked = _lastRetake is { Outcome: RetakeOutcome.NotChecked };
+        var why = notChecked ? "Whether another deploy holds it could not be checked: this account cannot read the server's list of locks. " : "";
+        var holder = notChecked ? null : MySqlRetakeHolderText() ?? DeployLockHolderSession(command, OwnSessionIds());
+        return first + lost + why
+               + "What it had already applied stays applied; the deployment summary lists it. Re-run with --ResumeQuench once no other deploy is running."
+               + (holder == null ? "" : " " + holder);
     }
 
     private bool Reopen(IDbConnection connection)
     {
+        // Stopped with Ctrl-C: nothing more is sent on a session of its own.
+        if (LiveDeploySessions.CancelRequested) return false;
         try
         {
             connection.Close();
@@ -2842,7 +3605,7 @@ SET NOCOUNT ON
     {
         var failure = script.Error ?? recreated.Select(r => r.Error).FirstOrDefault(e => e != null);
         destCmd.CommandText = "SELECT @@TRANCOUNT";
-        var open = Convert.ToInt32(destCmd.ExecuteScalar()) > 0;
+        var open = Convert.ToInt32(destCmd.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
         if (failure == null && open)
         {
             destCmd.CommandText = "COMMIT TRANSACTION";
@@ -2853,7 +3616,7 @@ SET NOCOUNT ON
         if (open) RollBackOpenTransaction(destCmd);
         SafeProgressLog($"    Rolled back {script.LogPath} and the objects dropped for it: {policy} could not be put back, so it stays as it was");
         script.HasBeenQuenched = false;
-        script.Error = new Exception($"{script.LogPath} was rolled back so that {policy} keeps protecting its table: {failure.Message}", failure);
+        script.Error = new Exception($"{GetPackageScriptPath(script.LogPath)} was rolled back so that {policy} keeps protecting its table: {failure.Message}", failure);
     }
 
     private static void RollBackOpenTransaction(IDbCommand destCmd)
@@ -2878,8 +3641,8 @@ SET NOCOUNT ON
             if (skippedAsUnchanged)
             {
                 var objectType = ObjectScriptClassifier.Classify(dependent.LogPath);
-                ChangeAudit?.Retract(objectType, dependent.LogPath, "unchanged", AuditTarget);
-                ChangeAudit?.RecordRan(objectType, dependent.LogPath, AuditTarget);
+                ChangeAudit?.Retract(objectType, GetPackageScriptPath(dependent.LogPath), "unchanged", AuditTarget);
+                ChangeAudit?.RecordRan(objectType, GetPackageScriptPath(dependent.LogPath), AuditTarget, ModuleRunReason.DependencyDropped);
             }
             if (ProbeScriptStamp(destCmd, dependent, DatabaseScriptSlot.AfterTablesObject) is { } stamp) RecordScriptStamp(destCmd, stamp);
         }
@@ -2962,7 +3725,7 @@ SET NOCOUNT ON
             command.CommandText = sqlServer
                 ? $"SELECT CASE WHEN OBJECT_ID(N'{EscapeSqlLiteral(objectName)}') IS NULL THEN 0 ELSE 1 END"
                 : $"SELECT CASE WHEN to_regclass('{EscapeSqlLiteral(objectName)}') IS NOT NULL OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '{EscapeSqlLiteral(item.Schema)}' AND p.proname = '{EscapeSqlLiteral(item.Name)}') THEN 1 ELSE 0 END";
-            if (Convert.ToInt32(command.ExecuteScalar()) == 0)
+            if (Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
             {
                 _progressLog.Warn($"{objectName} was dropped for a column change and this run did not re-create it, so its grants were not put back.");
                 continue;
@@ -2980,7 +3743,7 @@ SET NOCOUNT ON
     // the after-tables pass.
     private void RequeueModulesTheTableQuenchDropped(IDbCommand tableCommand)
     {
-        var rows = ChangeAuditReader.Peek(_product.Platform, tableCommand);
+        var rows = ChangeAuditReader.Peek(_product.Platform, tableCommand, _auditWatermark);
         if (rows == null) return;
         foreach (var row in rows.Where(r => r.Action == "dropped" && r.ObjectType is "view" or "function" or "procedure"))
         {
@@ -3021,7 +3784,7 @@ SET NOCOUNT ON
                 {
                     view.Script.HasBeenQuenched = false;
                     view.Script.Outcome = ScriptOutcome.Applied;
-                    ChangeAudit?.Retract(ObjectScriptClassifier.Classify(view.Script.LogPath), view.Script.LogPath, "unchanged", AuditTarget);
+                    ChangeAudit?.Retract(ObjectScriptClassifier.Classify(view.Script.LogPath), GetPackageScriptPath(view.Script.LogPath), "unchanged", AuditTarget);
                     _tablesChangedThisRun.Add(view.Identity.Name);
                     requeued.Add(view);
                 }
@@ -3048,7 +3811,7 @@ SET NOCOUNT ON
     }
 
     private static bool Mentions(string text, string name) =>
-        Regex.IsMatch(text, $@"(?<![\w$#@]){Regex.Escape(name)}(?![\w$#@])", RegexOptions.IgnoreCase);
+        Regex.IsMatch(text, $@"(?<![\w$#@]){Regex.Escape(name)}(?![\w$#@])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Regex AuditNamePart = new(@"\[([^\]]+)\]|""([^""]+)""|`([^`]+)`|([^.\s\[\]""`]+)", RegexOptions.Compiled);
 
@@ -3155,18 +3918,59 @@ SET NOCOUNT ON
         if (identity == null) return null;
         try
         {
-            destCmd.CommandText = $"DECLARE @s NVARCHAR(MAX), @u NVARCHAR(MAX); EXEC SchemaSmith.CaptureSignatures @Schema = N'{EscapeSqlLiteral(identity.Schema)}', @Name = N'{EscapeSqlLiteral(identity.Name)}', @Script = @s OUTPUT, @Unsignable = @u OUTPUT; SELECT @s, @u;";
-            using var reader = destCmd.ExecuteReader();
-            if (!reader.Read()) return null;
-            var captured = reader.IsDBNull(0) ? null : reader.GetString(0);
-            var unsignable = reader.IsDBNull(1) ? null : reader.GetString(1);
-            return captured == null && unsignable == null ? null : new ModuleSignatures(captured, unsignable);
+            ModuleSignatures result = null;
+            Quietly(() =>
+            {
+                destCmd.CommandText = $"DECLARE @s NVARCHAR(MAX), @u NVARCHAR(MAX); EXEC SchemaSmith.CaptureSignatures @Schema = N'{EscapeSqlLiteral(identity.Schema)}', @Name = N'{EscapeSqlLiteral(identity.Name)}', @Script = @s OUTPUT, @Unsignable = @u OUTPUT; SELECT @s, @u;";
+                using var reader = destCmd.ExecuteReader();
+                if (!reader.Read()) return;
+                var captured = reader.IsDBNull(0) ? null : reader.GetString(0);
+                var unsignable = reader.IsDBNull(1) ? null : reader.GetString(1);
+                result = captured == null && unsignable == null ? null : new ModuleSignatures(captured, unsignable);
+            });
+            return result;
         }
-        catch (System.Data.Common.DbException)
+        catch (System.Data.Common.DbException ex)
         {
-            // No capture procedure (kindling suppressed on a database that never had one): the script runs as before.
+            CaptureFailed(script, ModuleAuditName(identity), "signatures", "before its script changed it", "would come back unsigned", ex, inPlaceAvoidsIt: false);
             return null;
         }
+    }
+
+    private sealed class CaptureUnreadableException(string message, Exception inner, string reason, string remedy) : Exception(message, inner)
+    {
+        public string Reason => reason;
+        public string Remedy => remedy;
+    }
+
+    private sealed class ReapplyFailedException(string message, Exception inner) : Exception(message, inner);
+
+    private void CaptureFailed(SqlScript script, string objectName, string what, string when, string consequence, Exception ex, bool inPlaceAvoidsIt)
+    {
+        var remedy = MissingHelper(ex) != null
+            ? $"SchemaSmith's helpers are not in {_databaseName}: deploy once with KindleTheForge on."
+            : _product.Platform.GetBasePlatform() switch
+            {
+                Platform.SqlServer => $"Grant the deploy login EXECUTE on SchemaSmith's routines and VIEW DEFINITION on {objectName}.",
+                Platform.PostgreSQL => "Grant the deploy login USAGE on the \"SchemaSmith\" schema.",
+                _ => $"Grant the deploy login EXECUTE on the procedures SchemaSmith_CapturePermissions and SchemaSmith_ReapplyPermissions in {_databaseName}."
+            };
+        var reason = $"Could not read the {what} on {objectName} {when} ({ex.Message.Trim()}), so the script was not run: {objectName} {consequence}.";
+        // Only the grants are taken by a DROP; an in-place change still strips a SQL Server module's signatures.
+        var message = $"{reason} {remedy}" + (inPlaceAvoidsIt ? $" Or change the script so it alters {objectName} in place instead of dropping it." : "");
+        // Running the script would take away what could not be read, so it is refused.
+        script.HasBeenQuenched = false;
+        // On SQL Server both reads run. When both fail, both reasons are said, a remedy they share once, and not the
+        // in-place way round, which does not avoid the signatures read.
+        if (script.Error is CaptureUnreadableException grants)
+        {
+            var reasons = $"{grants.Reason} {reason}";
+            var remedies = grants.Remedy == remedy ? remedy : $"{grants.Remedy} {remedy}";
+            script.Error = new CaptureUnreadableException($"{reasons} {remedies}", new AggregateException(grants.InnerException, ex), reasons, remedies);
+        }
+        else
+            script.Error = new CaptureUnreadableException(message, ex, reason, remedy);
+        _refused.Add(script);
     }
 
     private void ReapplyModuleSignatures(IDbCommand destCmd, SqlScript script, ModuleSignatures signatures)
@@ -3183,7 +3987,10 @@ SET NOCOUNT ON
         }
         catch (System.Data.Common.DbException ex)
         {
-            script.Error = new Exception($"The script applied, but {objectName} could not be signed again: {ex.Message}", ex);
+            // Left done, so no later pass runs it again (and reads the module it already recreated); reported by its error type.
+            // After a failed grants put-back too, so both are said; the signatures are listed, since nothing else records them.
+            var earlier = script.Error is ReapplyFailedException grants ? grants.Message + " " : "";
+            script.Error = new ReapplyFailedException($"{earlier}The script applied, but {objectName} could not be signed again: {ex.Message.Trim().TrimEnd('.')}. Sign it by hand:{Environment.NewLine}{signatures.Script}", ex);
         }
     }
 
@@ -3210,20 +4017,24 @@ SET NOCOUNT ON
         if (basePlatform == Platform.MySQL && identity.Kind == ModuleKind.View) return null;
         try
         {
-            destCmd.CommandText = basePlatform switch
+            object value = null;
+            Quietly(() =>
             {
-                Platform.SqlServer => $"DECLARE @s NVARCHAR(MAX); EXEC SchemaSmith.CapturePermissions @Schema = N'{EscapeSqlLiteral(identity.Schema)}', @Name = N'{EscapeSqlLiteral(identity.Name)}', @Script = @s OUTPUT; SELECT @s;",
-                Platform.PostgreSQL => $"SELECT \"SchemaSmith\".\"CapturePermissions\"('{EscapeSqlLiteral(identity.Schema)}', '{EscapeSqlLiteral(identity.Name)}', '{ModuleKindWord(identity.Kind)}')",
-                _ => $"CALL SchemaSmith_CapturePermissions('{EscapeMySqlLiteral(_databaseName)}', '{EscapeMySqlLiteral(identity.Name)}', '{ModuleKindWord(identity.Kind)}')"
-            };
-            var value = destCmd.ExecuteScalar();
+                destCmd.CommandText = basePlatform switch
+                {
+                    Platform.SqlServer => $"DECLARE @s NVARCHAR(MAX); EXEC SchemaSmith.CapturePermissions @Schema = N'{EscapeSqlLiteral(identity.Schema)}', @Name = N'{EscapeSqlLiteral(identity.Name)}', @Script = @s OUTPUT; SELECT @s;",
+                    Platform.PostgreSQL => $"SELECT \"SchemaSmith\".\"CapturePermissions\"('{EscapeSqlLiteral(identity.Schema)}', '{EscapeSqlLiteral(identity.Name)}', '{ModuleKindWord(identity.Kind)}')",
+                    _ => $"CALL SchemaSmith_CapturePermissions('{EscapeMySqlLiteral(_databaseName)}', '{EscapeMySqlLiteral(identity.Name)}', '{ModuleKindWord(identity.Kind)}')"
+                };
+                value = destCmd.ExecuteScalar();
+            });
             var captured = value == null || value is DBNull ? null : value.ToString();
             if (captured != null) _capturedModulePermissions[script] = captured;
             return captured;
         }
-        catch (System.Data.Common.DbException)
+        catch (System.Data.Common.DbException ex)
         {
-            // No capture procedure (kindling suppressed on a database that never had one): the script runs as before.
+            CaptureFailed(script, ModuleAuditName(identity), "grants", "before its script dropped it", "would come back without them", ex, inPlaceAvoidsIt: true);
             return null;
         }
     }
@@ -3248,7 +4059,9 @@ SET NOCOUNT ON
         }
         catch (System.Data.Common.DbException ex)
         {
-            script.Error = new Exception($"The script applied, but the grants its DROP took off {objectName} could not be put back: {ex.Message}", ex);
+            // Left done, so no later pass runs it again (and drops the module a second time); reported by its error type.
+            // The grants are listed: they were read only into this run's memory, and the next run finds the module without them.
+            script.Error = new ReapplyFailedException($"The script applied, but the grants its DROP took off {objectName} could not be put back: {ex.Message.Trim().TrimEnd('.')}. Put them back by hand:{Environment.NewLine}{captured}", ex);
         }
     }
 
@@ -3283,9 +4096,9 @@ SET NOCOUNT ON
     // CREATE, a script from a folder declared without an ObjectType, an [ALWAYS] script, a '-- SchemaSmith: AlwaysRun'
     // sentinel, a RunScriptsTwice run, or the setting turned off never stamps. A WhatIf run reads stamps and writes none.
     private sealed record ScriptStampProbe(string PathHash, string ScriptPath, string TextHash, ModuleScriptIdentity Identity, bool Unchanged,
-        bool Stamped = true);
+        bool Stamped = true, string Reason = null);
 
-    private static readonly Regex AlwaysRunSentinel = new(@"--\s*SchemaSmith:\s*AlwaysRun\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex AlwaysRunSentinel = new(@"--\s*SchemaSmith:\s*AlwaysRun\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // A script no deploy can stamp, because it runs every time or creates no single module the stamp can name.
     private bool NeverStamped(SqlScript script, DatabaseScriptSlot slot) =>
@@ -3313,18 +4126,48 @@ SET NOCOUNT ON
             {
                 if (reader.Read()) { storedText = reader.GetString(0); storedDefinition = reader.GetString(1); stamped = true; }
             }
-            if (storedText == textHash && !(identity.Kind == ModuleKind.View && NamesAChangedTable(script)))
+            string reason;
+            if (!stamped)
+                reason = ModuleDefinitionReader.Read(destCmd, _product.Platform, identity) == null ? ModuleRunReason.Missing : ModuleRunReason.NotStamped;
+            else if (storedText != textHash)
+                reason = script.Batches.Any(b => TokenHelper.GetTokensFromString(b).Count > 0) ? ModuleRunReason.UnresolvedToken : ModuleRunReason.ScriptChanged;
+            else if (identity.Kind == ModuleKind.View && NamesAChangedTable(script))
+                reason = ModuleRunReason.TableChanged;
+            else
             {
                 var rendering = ModuleDefinitionReader.Read(destCmd, _product.Platform, identity);
                 unchanged = rendering != null && Sha256(rendering) == storedDefinition;
+                reason = unchanged ? null : rendering == null ? ModuleRunReason.Missing : ModuleRunReason.ServerChanged;
             }
+            return new ScriptStampProbe(pathHash, scriptPath, textHash, identity, unchanged, stamped, reason);
         }
-        catch (System.Data.Common.DbException)
+        catch (System.Data.Common.DbException e)
         {
-            // No stamp table (kindling suppressed on a database that never had one): the script runs as before.
+            // The script runs as if never stamped; said once, so an unreadable stamp is not read as one never written.
+            if (Interlocked.CompareExchange(ref _stampReadError, e.Message, null) == null)
+            {
+                var line = $"The script stamps could not be read ({e.Message.TrimEnd('.')}), so whether an object script changed cannot be said: each runs as if never stamped. Grant this account SELECT on SchemaSmith's ScriptStamp table.";
+                // A data fix loses nothing but the skip, so --ExitNonZeroOnWarning does not fail it; a preview or drift check
+                // reports every script as changed, which is worth the warning.
+                if (IsDataFix && !IsWhatIf && !IsDrift) SafeProgressLog(line);
+                else SafeProgressLogWarn(line);
+            }
             return null;
         }
-        return new ScriptStampProbe(pathHash, scriptPath, textHash, identity, unchanged, stamped);
+    }
+
+    private string _stampReadError;
+
+    /// <summary>Why an object script runs: its probe's answer, or, with no probe, why it has none.</summary>
+    private string RunReason(SqlScript script, DatabaseScriptSlot slot, ScriptStampProbe probe)
+    {
+        if (probe != null) return probe.Reason;
+        if (ShouldAlwaysRun(script.Name)) return ModuleRunReason.AlwaysName;
+        if (HasAlwaysRunSentinel(script)) return ModuleRunReason.AlwaysRunComment;
+        if (NeverStamped(script, slot)) return ModuleRunReason.NotAModule;
+        if (!_skipUnchangedObjects) return ModuleRunReason.SkipUnchangedOff;
+        if (_runScriptsTwice) return ModuleRunReason.RunScriptsTwice;
+        return _stampReadError != null ? ModuleRunReason.StampUnreadable : ModuleRunReason.NotStamped;
     }
 
     private void RecordScriptStamp(IDbCommand destCmd, ScriptStampProbe stamp)
@@ -3376,15 +4219,11 @@ SET NOCOUNT ON
     {
         try
         {
-            if (_product.Platform == Platform.PostgreSQL)
-            {
-                destCmd.Connection?.ChangeDatabase(_databaseName);
-            }
-            else
-            {
-                destCmd.CommandText = QuoteUseDatabase(_databaseName);
-                destCmd.ExecuteNonQuery();
-            }
+            // A PostgreSQL connection stays in its database, and Npgsql's ChangeDatabase reopens it on another session, which
+            // loses the deploy lock and the session settings the connection was opened with.
+            if (_product.Platform.GetBasePlatform() == Platform.PostgreSQL) return;
+            destCmd.CommandText = QuoteUseDatabase(_databaseName);
+            destCmd.ExecuteNonQuery();
         }
         catch
         {
@@ -3440,9 +4279,21 @@ SET NOCOUNT ON
         {
             destCmd.CommandText = GetDeleteCompletedScriptSql(
                 _product.Name, slot, obsoleteScript, _template.Name, DbScope.SchemaName ?? "");
-            destCmd.ExecuteNonQuery();
+            try
+            {
+                destCmd.ExecuteNonQuery();
+            }
+            catch (DbException ex) when (!IsMissingTable(ex))
+            {
+                throw new RunFailedException(RunOncePruneFailure(slot, TrackingTableName(), TrackingTableGrants(), ex.Message));
+            }
         }
     }
+
+    internal static string RunOncePruneFailure(string slot, string trackingTable, string grantsNeeded, string engineError) =>
+        $"The {slot} scripts ran and were recorded, but the run-once records of scripts no longer in the package could not be "
+        + $"removed from {trackingTable}. Grant the deploy login SELECT, INSERT and DELETE on {grantsNeeded}.{Environment.NewLine}"
+        + $"  {engineError.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0)}";
 
     // D13: always run, so no run-once tracking; a resumed run skips the scripts that succeeded in it. Stops at the first
     // failure and reports that script alone -- the scripts after it did not run, and did not fail.
@@ -3476,13 +4327,13 @@ SET NOCOUNT ON
         foreach (var script in scripts)
         {
             entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
-            WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, script.LogPath);
+            WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, GetPackageScriptPath(script.LogPath));
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))
             SafeProgressLog(line);
     }
 
-    internal static bool ShouldAlwaysRun(string scriptName) => Path.GetFileNameWithoutExtension(scriptName).EndsWith("[ALWAYS]", StringComparison.Ordinal);
+    internal static bool ShouldAlwaysRun(string scriptName) => AlwaysMarker.RunsEveryTime(scriptName);
 
     // Only an absent tracking table reads as "nothing has run yet". Any other failure -- the deploy login cannot read the
     // table -- would make every run-once script run again, so the run stops before running one.
@@ -3493,12 +4344,16 @@ SET NOCOUNT ON
         // the login has no rights on, so it is asked directly.
         if (_product.Platform.GetBasePlatform() == Platform.SqlServer)
         {
-            destCmd.CommandText = "SELECT ISNULL(HAS_PERMS_BY_NAME(N'SchemaSmith.CompletedMigrationScripts', N'OBJECT', N'SELECT'), 0) "
-                                  + "& ISNULL(HAS_PERMS_BY_NAME(N'SchemaSmith.CompletedMigrationScripts', N'OBJECT', N'INSERT'), 0)";
-            if (Convert.ToInt32(destCmd.ExecuteScalar()) == 0)
-                throw new RunFailedException($"Cannot read or record which {slot} scripts have already run: the deploy login has no SELECT and INSERT on "
-                                             + $"{TrackingTableName()}. Nothing in the slot was run, because a run-once script would run again. "
-                                             + $"Grant the deploy login SELECT, INSERT and DELETE on {TrackingTableName()}.");
+            // A preview (--WhatIf, --Drift) runs no script, so it records nothing and needs only to read the table.
+            destCmd.CommandText = "SELECT ISNULL(HAS_PERMS_BY_NAME(N'SchemaSmith.CompletedMigrationScripts', N'OBJECT', N'SELECT'), 0)"
+                                  + (_whatIfOnly ? "" : " & ISNULL(HAS_PERMS_BY_NAME(N'SchemaSmith.CompletedMigrationScripts', N'OBJECT', N'INSERT'), 0)");
+            if (Convert.ToInt32(destCmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
+                throw new RunFailedException(_whatIfOnly
+                    ? $"Cannot read which {slot} scripts have already run: the login has no SELECT on {TrackingTableName()}, so the preview "
+                      + $"cannot say which would run. Grant the login SELECT on {TrackingTableName()}."
+                    : $"Cannot read or record which {slot} scripts have already run: the deploy login has no SELECT and INSERT on "
+                      + $"{TrackingTableName()}. Nothing in the slot was run, because a run-once script would run again. "
+                      + $"Grant the deploy login SELECT, INSERT and DELETE on {TrackingTableName()}.");
         }
         try
         {
@@ -3514,7 +4369,7 @@ SET NOCOUNT ON
         }
         catch (DbException ex)
         {
-            throw new RunFailedException(RunOnceReadFailure(slot, TrackingTableName(), ex.Message));
+            throw new RunFailedException(RunOnceReadFailure(slot, TrackingTableName(), TrackingTableGrants(), ex.Message));
         }
 
         return entries;
@@ -3522,9 +4377,9 @@ SET NOCOUNT ON
 
     // The engine's own text follows the sentence rather than sitting inside it: PostgreSQL's carries a blank line and a
     // POSITION detail, which split the instruction across three log lines.
-    internal static string RunOnceReadFailure(string slot, string trackingTable, string engineError) =>
+    internal static string RunOnceReadFailure(string slot, string trackingTable, string grantsNeeded, string engineError) =>
         $"Cannot read which {slot} scripts have already run from {trackingTable}. Nothing in the slot was run, because a run-once "
-        + $"script would run again. Grant the deploy login SELECT, INSERT and DELETE on {trackingTable}.{Environment.NewLine}"
+        + $"script would run again. Grant the deploy login SELECT, INSERT and DELETE on {grantsNeeded}.{Environment.NewLine}"
         + $"  {engineError.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0)}";
 
     private void MarkScriptCompleted(IDbCommand destCmd, SqlScript script, string slot)
@@ -3544,32 +4399,56 @@ SET NOCOUNT ON
         {
             script.HasBeenQuenched = false;
             script.Error = new Exception($"The script applied, but could not be recorded as run, so the next deploy would run it again: {ex.Message}. "
-                                         + $"Grant the deploy login SELECT, INSERT and DELETE on {TrackingTableName()}.", ex);
+                                         + $"Grant the deploy login SELECT, INSERT and DELETE on {TrackingTableGrants()}.", ex);
         }
     }
 
     private string TrackingTableName() => _product.Platform.GetBasePlatform() switch
     {
         Platform.SqlServer => "SchemaSmith.CompletedMigrationScripts",
-        Platform.PostgreSQL => "\"SchemaSmith\".\"CompletedMigrationScripts\" (and USAGE on the schema)",
+        Platform.PostgreSQL => "\"SchemaSmith\".\"CompletedMigrationScripts\"",
         _ => "SchemaSmith_CompletedMigrationScripts"
     };
 
+    private string TrackingTableGrants() => _product.Platform.GetBasePlatform() == Platform.PostgreSQL
+        ? $"{TrackingTableName()} (and USAGE on the schema)"
+        : TrackingTableName();
+
     private static bool IsMissingTable(DbException ex) => ex switch
     {
-        SqlException { Number: 208 } => true,
+        SqlException { Number: 208 } or SqlServerErrorException { Number: 208 } => true,
         Npgsql.PostgresException { SqlState: "42P01" or "3F000" } => true,
         MySqlConnector.MySqlException { Number: 1146 } => true,
         _ => false
     };
 
+    // A SchemaSmith helper the run needed is not in the database: a table, a procedure or function, or (PostgreSQL) the schema.
+    // The table-quench connection on SQL Server reports errors as SqlServerErrorException, keeping the number.
+    internal static Exception MissingHelper(Exception e)
+    {
+        for (var ex = e; ex != null; ex = ex.InnerException)
+        {
+            if (!ex.Message.Contains("SchemaSmith", StringComparison.OrdinalIgnoreCase)) continue;
+            if (ex is SqlServerErrorException { Number: 208 or 2812 }) return ex;
+            if (ex is DbException db && (IsMissingTable(db) || db is SqlException { Number: 2812 }
+                    or Npgsql.PostgresException { SqlState: "42883" } or MySqlConnector.MySqlException { Number: 1305 }))
+                return db;
+        }
+        return null;
+    }
+
     private static bool IsDuplicateKey(DbException ex) => ex switch
     {
-        SqlException { Number: 2627 or 2601 } => true,
+        SqlException { Number: 2627 or 2601 } or SqlServerErrorException { Number: 2627 or 2601 } => true,
         Npgsql.PostgresException { SqlState: "23505" } => true,
         MySqlConnector.MySqlException { Number: 1062 } => true,
         _ => false
     };
+
+    // The summary, drift report and preview list are shared and compared between runs, so a script is named by its path in
+    // the package, not by where this machine keeps the package (which can carry a user name).
+    internal string GetPackageScriptPath(string filePath) =>
+        ProductQuench.MakeScriptPathRelative(filePath, Path.GetDirectoryName(LongPathSupport.StripLongPathPrefix(_product.FilePath ?? "")) ?? "");
 
     // Both sides in one separator before the template folder comes off: a zipped package's entries use '/' on every OS,
     // and on Windows Path.GetDirectoryName turns the template's into '', so the folder was never stripped and a zip
@@ -3584,8 +4463,8 @@ SET NOCOUNT ON
         return stripped.TrimStart(Path.AltDirectorySeparatorChar);
     }
 
-    // TRANSITIONAL (2.9 zip run-once keys; roadmap "Transitional code"): the key a zipped package recorded on Windows
-    // before 2.9, or null where it is the same as today's. A script recorded under it has run; the next run re-keys it.
+    // TRANSITIONAL (2026.12.0 zip run-once keys; roadmap "Transitional code"): the key a zipped package recorded on Windows
+    // before 2026.12.0, or null where it is the same as today's. A script recorded under it has run; the next run re-keys it.
     internal string GetPreZipFixScriptPath(string filePath)
     {
         if (string.IsNullOrEmpty(_template.FilePath)) return null;
@@ -3602,11 +4481,12 @@ SET NOCOUNT ON
 
     private void LogScriptErrors(List<SqlScript> scripts)
     {
-        if (scripts.All(x => x.HasBeenQuenched)) return;
+        // A script that applied but whose grants or signatures could not be put back is done, yet failed.
+        if (scripts.All(x => x.HasBeenQuenched && x.Error is not ReapplyFailedException)) return;
 
         var directory = ResolveArtifactDirectory();
         var failures = new List<ScriptFailure>();
-        foreach (var sqlScript in scripts.Where(s => !s.HasBeenQuenched))
+        foreach (var sqlScript in scripts.Where(s => !s.HasBeenQuenched || s.Error is ReapplyFailedException))
         {
             sqlScript.Outcome = ScriptOutcome.Failed;
 
@@ -3632,8 +4512,14 @@ SET NOCOUNT ON
                 SafeProgressLog($"    Could not write resolved-SQL artifact for '{sqlScript.LogPath}': {artifactEx.Message}");
             }
 
-            SafeProgressLogError($"Unable to quench '{sqlScript.LogPath}': {sqlScript.Error?.Message}");
-            failures.Add(new ScriptFailure(sqlScript.LogPath, sqlScript.Error?.Message, artifactPath));
+            // A command stopped by a timeout setting is reported once, by the line that names the setting; the driver's own
+            // text for it ("Execution Timeout Expired", "Exception while reading from stream") goes to the error log alone.
+            if (TimeoutKind(sqlScript.Error) == null)
+                SafeProgressLogError($"Unable to quench '{sqlScript.LogPath}': {sqlScript.Error?.Message}");
+            else
+                SafeErrorLogError($"Unable to quench '{sqlScript.LogPath}': {sqlScript.Error?.Message}");
+            _reportedFailed.Add(sqlScript);
+            failures.Add(new ScriptFailure(sqlScript.LogPath, sqlScript.Error?.Message, artifactPath, sqlScript.Error));
         }
 
         // #338 refinement: carry the per-script specifics so the failure roll-up surfaces the
@@ -3661,6 +4547,7 @@ SET NOCOUNT ON
             if (!DebugSql.Enabled)
             {
                 SafeProgressLogError($"    {DebugSql.HowToGetIt(ResolveArtifactDirectory())}");
+                _debugSqlHintLogged = true;
                 return;
             }
             var fileName = GetDebugFileName($"Failed {label}");
@@ -3736,6 +4623,37 @@ SET NOCOUNT ON
         }
     }
 
+    // SQL Server stores a name in the code page of the database's collation unless the collation is UTF-8, so a declared name
+    // with a letter the page cannot hold is stored changed. The deploy says so, one line per stored form, and deploys exactly as
+    // it would have. Names of ASCII letters alone are not sent, so most deploys make no query; a check the account cannot run
+    // is skipped with a line saying so.
+    /// <summary>The query that reads how this database stores the declared names; a test points it elsewhere to make it fail.</summary>
+    internal Func<string, IReadOnlyList<string>, string> CodePageQuery { get; set; } = CodePageNames.Query;
+
+    private void WarnOfNamesTheCodePageChanges(IDbCommand command)
+    {
+        var names = CodePageNames.NeedingCheck(CodePageNames.DeclaredNames(_product.Name, IterationTableSchema));
+        if (names.Count == 0) return;
+        var folded = new List<(string Declared, string Stored)>();
+        try
+        {
+            // On this connection SQL Server reports an error as a message, which the deploy would log as an error of its own.
+            Quietly(() =>
+            {
+                command.Parameters.Clear();
+                command.CommandText = CodePageQuery(_databaseName, names);
+                using var reader = command.ExecuteReader();
+                while (reader.Read()) folded.Add((reader.GetString(0), reader.GetString(1)));
+            });
+        }
+        catch (DbException e)
+        {
+            SafeProgressLog($"  Whether this database's code page keeps every declared name could not be checked: {e.Message}");
+            return;
+        }
+        foreach (var line in CodePageNames.Warnings(folded)) SafeProgressLogWarn(line);
+    }
+
     private void SafeProgressLogWarn(string msg)
     {
         lock (_lockObject)
@@ -3786,6 +4704,9 @@ SET NOCOUNT ON
                 // Likewise a lock timeout while a contention retry is running: the retry loop logs the wait, and the
                 // timeout that ends the step is logged by the failure handling.
                 if (_retryingContention && DeadlockClassifier.IsLockTimeout(_infoMessageException)) continue;
+                // A best-effort step reports its own failure, once, at the level the run treats it; the error is still
+                // captured above, so the command still throws it to that step.
+                if (_quietServerErrors) continue;
 
                 SafeProgressLogError(err.Message);
                 if (!string.IsNullOrWhiteSpace(_debugFileLocation))
@@ -3807,6 +4728,18 @@ SET NOCOUNT ON
         }
     }
 
+    private bool _quietServerErrors;
+
+    // Runs a best-effort step with SQL Server's error lines left to the step: unlike muting, the error is still captured,
+    // so the step's own handler sees it and says what it means for the run.
+    private void Quietly(Action step)
+    {
+        var was = _quietServerErrors;
+        _quietServerErrors = true;
+        try { step(); }
+        finally { _quietServerErrors = was; }
+    }
+
     private void OnPostgreSqlNotice(object sender, NpgsqlNoticeEventArgs e)
     {
         if (_muteServerMessages) return;
@@ -3817,7 +4750,7 @@ SET NOCOUNT ON
     // Read once per deploy, on the first server message, not once per message.
     private bool? _verboseLogging;
     private bool VerboseLogging => _verboseLogging ??=
-        FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.VerboseLogging]?.ToLower() == "true";
+        FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.VerboseLogging]?.ToLowerInvariant() == "true";
 
     // SchemaSmith's own routines report progress through RAISE NOTICE, so those always log, as SQL Server's state-100
     // messages do. Most are raised from a block the routine builds and EXECUTEs, and the context names the innermost
@@ -3864,32 +4797,40 @@ SET NOCOUNT ON
     // scope (mirroring the real path's two QuenchDatabaseObjectsWithCheckpoint passes), so this
     // gates on HasBeenQuenched exactly as the real path does — a script already logged here in an
     // earlier call is skipped, and each script is flagged once it's logged.
-    internal void WhatIfLogScripts(List<SqlScript> scripts, DatabaseScriptSlot slot, IDbCommand destCmd = null)
+    internal void WhatIfLogScripts(List<SqlScript> scripts, DatabaseScriptSlot slot, IDbCommand destCmd = null, bool finalPass = false)
     {
         var entries = new List<WhatIfConsoleEntry>();
+        var refused = new List<SqlScript>();
         foreach (var script in scripts.Where(s => !s.HasBeenQuenched))
         {
             script.HasBeenQuenched = true;
             var probe = ProbeScriptStamp(destCmd, script, slot);
-            if (IsDrift) RecordDriftModule(destCmd, script, slot, probe);
+            // Once per script: a refused script stays not done and comes through each later preview step again.
+            if (IsDrift && _driftRecorded.Add(script)) RecordDriftModule(destCmd, script, slot, probe);
             if (probe is { Unchanged: true })
             {
                 script.Outcome = ScriptOutcome.Unchanged;
                 entries.Add(new WhatIfConsoleEntry("skip (unchanged)", "SKIP (unchanged)", script.LogPath));
-                WhatIf?.Record(WhatIfCategory.Skip, LogPrefix, script.LogPath);
-                ChangeAudit?.Record(ObjectScriptClassifier.Classify(script.LogPath), script.LogPath, "unchanged", target: AuditTarget);
+                WhatIf?.Record(WhatIfCategory.Skip, LogPrefix, GetPackageScriptPath(script.LogPath));
+                ChangeAudit?.Record(ObjectScriptClassifier.Classify(script.LogPath), GetPackageScriptPath(script.LogPath), "unchanged", target: AuditTarget);
                 continue;
             }
+            if (script.Error is CaptureUnreadableException) script.Error = null;
+            var capturedGrants = CaptureModulePermissions(destCmd, script);
+            var capturedSignatures = CaptureModuleSignatures(destCmd, script);
+            // The deploy would refuse this script, so it is not shown as applied; left not done, it is read again by each later
+            // preview step and, as in the deploy, fails the target at the final pass, after the table changes are shown.
+            if (script.Error is CaptureUnreadableException) { refused.Add(script); continue; }
             entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
-            WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, script.LogPath);
-            if (CaptureModulePermissions(destCmd, script) != null)
+            WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, GetPackageScriptPath(script.LogPath), RunReason(script, slot, probe));
+            if (capturedGrants != null)
             {
                 var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
                 var name = ModuleAuditName(identity);
                 SafeProgressLog($"    Would re-apply the grants on {name} after {script.LogPath}");
                 ChangeAudit?.Record(identity.Kind.ToString().ToLowerInvariant(), name, "wouldReapply", target: AuditTarget);
             }
-            if (CaptureModuleSignatures(destCmd, script) is { } signatures)
+            if (capturedSignatures is { } signatures)
             {
                 var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
                 var name = ModuleAuditName(identity);
@@ -3914,6 +4855,7 @@ SET NOCOUNT ON
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))
             SafeProgressLog(line);
+        if (finalPass && refused.Count > 0) LogScriptErrors(refused);
     }
 
     private void RecordDataDelivery(string label)
@@ -3933,10 +4875,22 @@ SET NOCOUNT ON
         foreach (var script in scripts)
         {
             entries.Add(new WhatIfConsoleEntry("deliver", "DELIVER", Path.GetFileNameWithoutExtension(script.LogPath)));
-            WhatIf?.Record(WhatIfCategory.Deliver, LogPrefix, script.LogPath);
+            WhatIf?.Record(WhatIfCategory.Deliver, LogPrefix, GetPackageScriptPath(script.LogPath));
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))
             SafeProgressLog(line);
+    }
+
+    private readonly HashSet<SqlScript> _driftRecorded = [];
+    private readonly HashSet<SqlScript> _refused = [];
+    private readonly HashSet<SqlScript> _reportedFailed = [];
+
+    // A refused script is reported with the final object pass's failures, which a target that fails at an earlier step never
+    // reaches; a refusal still standing then is said here. One that a later read cleared leaves nothing behind.
+    internal void ReportOutstandingRefusals()
+    {
+        foreach (var script in _refused.Where(s => !s.HasBeenQuenched && s.Error is CaptureUnreadableException && !_reportedFailed.Contains(s)))
+            SafeProgressLogError($"Unable to quench '{script.LogPath}': {script.Error.Message}");
     }
 
     /// <summary>
@@ -3952,7 +4906,7 @@ SET NOCOUNT ON
             : probe.Stamped ? DriftModuleState.WouldApply
             : ModuleDefinitionReader.Read(destCmd, _product.Platform, probe.Identity) == null ? DriftModuleState.Missing
             : DriftModuleState.Unverifiable;
-        DriftCapture.RecordModule(AuditTarget, script.LogPath, state);
+        DriftCapture.RecordModule(AuditTarget, GetPackageScriptPath(script.LogPath), state, RunReason(script, slot, probe));
     }
 
     private void WhatIfLogTemplateScripts(IDbCommand destCmd, string slot, List<SqlScript> scripts, DatabaseScriptSlot checkpointSlot)
@@ -3964,15 +4918,15 @@ SET NOCOUNT ON
             if (!ShouldAlwaysRun(script.Name) && alreadyRan.Contains(GetRelativeScriptPath(script.LogPath)))
             {
                 entries.Add(new WhatIfConsoleEntry("skip", "SKIP (previously quenched)", script.LogPath));
-                WhatIf?.Record(WhatIfCategory.Skip, LogPrefix, script.LogPath);
+                WhatIf?.Record(WhatIfCategory.Skip, LogPrefix, GetPackageScriptPath(script.LogPath));
             }
             else
             {
                 entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
-                WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, script.LogPath);
+                WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, GetPackageScriptPath(script.LogPath));
                 // A script that runs every deploy says nothing about whether this one is deployed.
                 if (IsDrift && _trackRunOnceMigrations && !ShouldAlwaysRun(script.Name))
-                    DriftCapture?.RecordMigration(AuditTarget, script.LogPath, slot);
+                    DriftCapture?.RecordMigration(AuditTarget, GetPackageScriptPath(script.LogPath), slot);
             }
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))

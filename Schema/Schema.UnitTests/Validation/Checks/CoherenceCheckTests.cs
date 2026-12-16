@@ -21,9 +21,19 @@ namespace Schema.UnitTests.Validation.Checks;
 /// ResolveRelatedTableSchema runs inside Template.Load), so an unqualified reference is never
 /// actually ambiguous — it either resolves-and-exists (fine) or resolves-and-missing (SS-FK-002).
 /// </summary>
-[TestFixture]
-public class CoherenceCheckTests
+// Once on the machine's culture and once under Turkish, where i and I are different letters (HostCulture).
+[TestFixture("")]
+[TestFixture("tr-TR")]
+public class CoherenceCheckTests(string culture)
 {
+    private System.Globalization.CultureInfo _savedCulture;
+
+    [SetUp]
+    public void UseTheCulture() => _savedCulture = HostCulture.Use(culture);
+
+    [TearDown]
+    public void RestoreTheCulture() => System.Globalization.CultureInfo.CurrentCulture = _savedCulture;
+
     private static Product Product() => new()
     {
         Name = "Acme",
@@ -224,6 +234,49 @@ public class CoherenceCheckTests
         table.ExcludeConstraints.Add(new ExcludeConstraint { Name = "ex" });
         var findings = RunOnPgTable(table).Where(f => f.Code == "SS-PART-022").ToArray();
         Assert.That(findings.Select(f => f.Severity), Is.EquivalentTo(new[] { Severity.Error, Severity.Warning }));
+    }
+
+    // No engine takes two primary keys on a table; the deploy failed partway. Keys behind a ShouldApplyExpression may be
+    // alternatives, so only unconditional ones count.
+    [Test]
+    public void TwoPrimaryKeys_IsSS_IDX_007_OnEveryEngine()
+    {
+        static Schema.Domain.PostgreSQL.PostgreSqlIndex PgKey(string name, string expr = null) =>
+            new() { Name = name, PrimaryKey = true, Unique = true, IndexColumns = "id", ShouldApplyExpression = expr };
+        var pg = new Schema.Domain.PostgreSQL.PostgreSqlTable { Name = "widget", Schema = "public", Columns = { new Schema.Domain.PostgreSQL.PostgreSqlColumn { Name = "id", DataType = "integer" } } };
+        pg.Indexes.Add(PgKey("pk_one"));
+        pg.Indexes.Add(PgKey("pk_two"));
+        var findings = RunOnPgTable(pg).Where(f => f.Code == "SS-IDX-007").ToArray();
+        Assert.That(findings, Has.Length.EqualTo(1), "one finding for the table");
+        Assert.That(findings[0].Severity, Is.EqualTo(Severity.Error));
+        Assert.That(findings[0].Message, Does.Contain("pk_one").And.Contain("pk_two"));
+
+        var ss = new SqlServerTable { Name = "[Widget]", Schema = "[dbo]", Columns = { new SqlServerColumn { Name = "[id]", DataType = "INT" } } };
+        ss.Indexes.Add(new SqlServerIndex { Name = "[PK_A]", PrimaryKey = true, IndexColumns = "[id]" });
+        ss.Indexes.Add(new SqlServerIndex { Name = "[PK_B]", PrimaryKey = true, IndexColumns = "[id]" });
+        Assert.That(RunOn(ss).Select(f => f.Code), Does.Contain("SS-IDX-007"), "SQL Server");
+
+        var my = new Schema.Domain.MySQL.MySqlTable { Name = "widget", Columns = { new Schema.Domain.MySQL.MySqlColumn { Name = "id", DataType = "INT" } } };
+        my.Indexes.Add(new Schema.Domain.MySQL.MySqlIndex { Name = "PRIMARY", PrimaryKey = true, IndexColumns = "id" });
+        my.Indexes.Add(new Schema.Domain.MySQL.MySqlIndex { Name = "pk2", PrimaryKey = true, IndexColumns = "id" });
+        Assert.That(RunOnMy(my).Select(f => f.Code), Does.Contain("SS-IDX-007"), "MySQL");
+
+        pg.Indexes[1].ShouldApplyExpression = "SELECT 1";
+        Assert.That(RunOnPgTable(pg).Where(f => f.Code == "SS-IDX-007"), Is.Empty, "a conditional key may be the alternative");
+    }
+
+    [Test]
+    public void PgPartitioning_AClusteredIndexIsAnError_SS_PART_022_ButLegalOnAnUnpartitionedTable()
+    {
+        var table = PgPartitioned("RANGE", "id", ("p", "FOR VALUES FROM (1) TO (10)"));
+        table.Indexes.Add(new Schema.Domain.PostgreSQL.PostgreSqlIndex { Name = "ix_by_id", IndexColumns = "id", Clustered = true });
+        var findings = RunOnPgTable(table).Where(f => f.Code == "SS-PART-022").ToArray();
+        Assert.That(findings, Has.Length.EqualTo(1), "one finding for the clustered index");
+        Assert.That(findings[0].Severity, Is.EqualTo(Severity.Error));
+        Assert.That(findings[0].Message, Does.Contain("ix_by_id").And.Contain("Clustered"));
+
+        table.Partitioning = null;
+        Assert.That(RunOnPgTable(table).Where(f => f.Code == "SS-PART-022"), Is.Empty, "CLUSTER ON an unpartitioned table is legal");
     }
 
     [Test]
@@ -617,6 +670,21 @@ public class CoherenceCheckTests
     public void ASecondVectorIndexOnATable_IsAnError()
     {
         Assert.That(VectorCodes(Embeddings(Vector("`vx`", "`v`"), Vector("`wx`", "`w`"))), Is.EqualTo(new[] { "SS-IDX-006" }));
+    }
+
+    [TestCase(127, false)]
+    [TestCase(128, true)]
+    [TestCase(200, true)]
+    [TestCase(null, false)]
+    public void AVectorIndexWithAnMTheCurrentReleasesRefuse_IsAWarning(int? m, bool warned)
+    {
+        var index = Vector("`vx`", "`v`");
+        index.M = m;
+        var findings = RunOnMaria(Embeddings(index)).Where(f => f.Code == "SS-IDX-008").ToList();
+        Assert.That(findings, Has.Count.EqualTo(warned ? 1 : 0));
+        if (!warned) return;
+        Assert.That(findings[0].Severity, Is.EqualTo(Severity.Warning));
+        Assert.That(findings[0].Message, Does.Contain($"M {m}").And.Contain("11.8.10, 12.3.4 and 13.1").And.Contain("127"));
     }
 
     // ---- JSON indexes (SS-JSX-001 .. SS-JSX-004) ----
@@ -1044,6 +1112,21 @@ public class CoherenceCheckTests
         });
     }
 
+    // The deploy strips the brackets ("[order_no]" deploys dbo.order_no), and bracketed is how SQL Server packages usually
+    // spell a name, so a bracketed declaration beside order_no.sql or dbo.order_no.sql is the same object declared twice.
+    [TestCase("order_no")]
+    [TestCase("dbo.order_no")]
+    public void ABracketedSqlServerSequenceDeclaredAndScripted_IsReported(string scriptName)
+    {
+        var template = PgTemplateWithFolder("Sequences", scriptName);
+        template.SqlServerSequences.Add(new SqlServerSequence { Schema = "[dbo]", Name = "[order_no]" });
+        var product = new Product { Name = "Acme", Platform = Platform.SqlServer, TemplateOrder = new System.Collections.Generic.List<string>() };
+
+        var findings = new CoherenceCheck().Run(new ValidationContext(product, new[] { template }, "pkg")).ToArray();
+
+        Assert.That(findings.Select(f => f.Code), Has.Member("SS-SEQ-001"));
+    }
+
     [Test]
     public void SequenceDeclaredAsJsonAndScripted_IsReported()
     {
@@ -1320,6 +1403,19 @@ public class CoherenceCheckTests
         Assert.That(RunOnMy(table).Single(f => f.Code == "SS-PART-004").Severity, Is.EqualTo(Severity.Error));
     }
 
+    // SS-COL-009: SQL Server refuses a column with two IDENTITY clauses (8148) at CREATE TABLE, after --Validate passed it.
+    [TestCase("INT IDENTITY(1, 1) IDENTITY(1,1)", true, TestName = "IdentityTwice")]
+    [TestCase("int identity identity(5, 2)", true, TestName = "IdentityTwiceBareAndArgued")]
+    [TestCase("INT IDENTITY(1,1)", false, TestName = "IdentityOnce")]
+    [TestCase("INT", false, TestName = "NoIdentity")]
+    public void ASqlServerColumnDeclaringIdentityTwice_IsError(string dataType, bool expected)
+    {
+        var table = new SqlServerTable { Name = "AuditLog", Schema = "dbo", Columns = { new SqlServerColumn { Name = "AuditLogId", DataType = dataType } } };
+        var findings = RunOn(table).Where(f => f.Code == "SS-COL-009").ToList();
+        Assert.That(findings, expected ? Has.Count.EqualTo(1) : Is.Empty, string.Join("; ", findings.Select(f => f.Message)));
+        if (expected) Assert.That(findings[0].Severity, Is.EqualTo(Severity.Error));
+    }
+
     // SS-PART-005: every primary and unique key holds each partitioning column whole, or the engine refuses the table
     // with 1503 (MySQL 8.0.46 and 8.4.11, MariaDB 11.8.9: the same four shapes).
     [TestCase("KEY", "", "`a`(10)", true, TestName = "KeyOverAPrefixedPrimaryKey")]
@@ -1327,6 +1423,14 @@ public class CoherenceCheckTests
     [TestCase("KEY", "`a`", "`a`(10),`b`", true, TestName = "KeyOnAColumnTheKeyHoldsAsAPrefix")]
     [TestCase("RANGE COLUMNS", "`b`", "`a`", true, TestName = "RangeColumnsOnAColumnOutsideTheKey")]
     [TestCase("LINEAR KEY", "a, b", "a,b", false, TestName = "LinearKeyOnTheWholeKey")]
+    // An expression method names its columns inside the expression; the function names around them are not columns.
+    [TestCase("RANGE", "YEAR(`b`)", "`a`", true, TestName = "RangeOnAFunctionOfAColumnOutsideTheKey")]
+    [TestCase("RANGE", "YEAR(b)", "a,b", false, TestName = "RangeOnAFunctionOfAKeyColumn")]
+    [TestCase("HASH", "b", "a", true, TestName = "HashOnAColumnOutsideTheKey")]
+    [TestCase("LIST", "b DIV 10", "a,b", false, TestName = "ListOnAnExpressionOfAKeyColumn_KeywordsAreNotColumns")]
+    // A column's name inside a string literal is text, not a partitioning column.
+    [TestCase("LIST", "CASE b WHEN 1 THEN 'a' ELSE 'it''s a' END", "b", false, TestName = "ListOnAKeyColumn_AColumnNameInASingleQuotedStringIsNotAColumn")]
+    [TestCase("HASH", "IF(b > 0, \"a\", \"x\\\" a\") IS NULL", "b", false, TestName = "HashOnAKeyColumn_AColumnNameInADoubleQuotedStringIsNotAColumn")]
     public void PartitioningAColumnAKeyDoesNotHoldWhole_IsError(string method, string expression, string keyColumns, bool expected)
     {
         var table = new Schema.Domain.MySQL.MySqlTable
@@ -1346,6 +1450,26 @@ public class CoherenceCheckTests
         };
         var findings = RunOnMy(table).Where(f => f.Code == "SS-PART-005").ToList();
         Assert.That(findings, expected ? Has.Count.GreaterThan(0) : Is.Empty, string.Join("; ", findings.Select(f => f.Message)));
+    }
+
+    // Extracted MySQL packages quote their names with backticks; the message names the table and key as the engine does.
+    [Test]
+    public void PartitioningAColumnAKeyDoesNotHoldWhole_NamesTheTableAndKeyWithoutTheirQuotes()
+    {
+        var table = new Schema.Domain.MySQL.MySqlTable
+        {
+            Name = "`Parts`",
+            Partitioning = new Schema.Domain.MySQL.MySqlPartitioning { Method = "KEY", Expression = "`b`", PartitionCount = 2, Partitions = [] },
+            Columns =
+            {
+                new Schema.Domain.MySQL.MySqlColumn { Name = "`a`", DataType = "int" },
+                new Schema.Domain.MySQL.MySqlColumn { Name = "`b`", DataType = "int" }
+            },
+            Indexes = { new Schema.Domain.MySQL.MySqlIndex { Name = "`ux_a`", Unique = true, IndexColumns = "`a`" } }
+        };
+        var finding = RunOnMy(table).SingleOrDefault(f => f.Code == "SS-PART-005");
+        Assert.That(finding, Is.Not.Null, "a unique key without the partitioning column is SS-PART-005");
+        Assert.That(finding!.Message, Does.StartWith("Table 'Parts' partitions by KEY on 'b', which key 'ux_a' does not hold whole"));
     }
 
     // SS-PART-006 / SS-PART-007: SYSTEM_TIME partitions a versioned MariaDB table's history and takes no Expression;
@@ -1673,7 +1797,7 @@ public class CoherenceCheckTests
     // ---- the same rule at the PRODUCT and TEMPLATE tiers ----
     //
     // A policy is resolved as a WHOLE object from the nearest level that declares one
-    // (ProductQuench.ResolveCascadedPolicy), and ModifiedTableQuench rebuilds only when Mode = THRESHOLD AND a
+    // (PolicyCascade.ResolveCascadedPolicy), and ModifiedTableQuench rebuilds only when Mode = THRESHOLD AND a
     // Threshold is present. So a threshold-less THRESHOLD at the product or template tier REPLACES an inherited
     // ALWAYS and then never fires itself -- yet only the table tier was checked.
 
@@ -2183,14 +2307,16 @@ public class CoherenceCheckTests
         Assert.That(findings[0].Message, Does.Contain("'Country'").And.Contain("dbo.Country"));
     }
 
-    [Test]
-    public void GraphPseudoColumns_AreKeyParts_OnTheTableKindThatHasThem()
+    // The deploy reads GraphType in any case, so "edge" is an edge table here too.
+    [TestCase("Edge")]
+    [TestCase("edge")]
+    public void GraphPseudoColumns_AreKeyParts_OnTheTableKindThatHasThem(string edgeType)
     {
         var edge = new SqlServerTable
         {
             Name = "Knows",
             Schema = "dbo",
-            GraphType = "Edge",
+            GraphType = edgeType,
             Columns = { new SqlServerColumn { Name = "Since", DataType = "date" } },
             Indexes = { new SqlServerIndex { Name = "IX_Knows_From", IndexColumns = "$from_id,$to_id" } }
         };
@@ -3223,7 +3349,7 @@ public class CoherenceCheckTests
         var sql = new string('s', 129);
         var my = new string('m', 65);
 
-        SqlServerTable Ss(System.Action<SqlServerTable> mutate)
+        static SqlServerTable Ss(System.Action<SqlServerTable> mutate)
         {
             var t = new SqlServerTable { Name = "Invoice", Columns = { new SqlServerColumn { Name = "Id", DataType = "INT" } } };
             mutate(t);
@@ -3267,7 +3393,7 @@ public class CoherenceCheckTests
         var sql = new string('s', 129);
         var my = new string('m', 65);
 
-        Template With(System.Action<Template> mutate)
+        static Template With(System.Action<Template> mutate)
         {
             var t = new Template { Name = "Main" };
             mutate(t);
@@ -3313,14 +3439,14 @@ public class CoherenceCheckTests
 
     private static System.Collections.Generic.IEnumerable<TestCaseData> OverlongTableNameKinds()
     {
-        PostgreSqlTable Base() => new()
+        static PostgreSqlTable Base() => new()
         {
             Name = "invoice",
             Schema = "public",
             Columns = { new PostgreSqlColumn { Name = "id", DataType = "integer" } }
         };
 
-        PostgreSqlTable With(System.Action<PostgreSqlTable> mutate)
+        static PostgreSqlTable With(System.Action<PostgreSqlTable> mutate)
         {
             var t = Base();
             mutate(t);
@@ -3389,7 +3515,7 @@ public class CoherenceCheckTests
 
     private static System.Collections.Generic.IEnumerable<TestCaseData> OverlongModeledObjectKinds()
     {
-        Template With(System.Action<Template> mutate)
+        static Template With(System.Action<Template> mutate)
         {
             var t = new Template { Name = "Main" };
             mutate(t);

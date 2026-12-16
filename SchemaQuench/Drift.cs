@@ -7,6 +7,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using Schema.Domain;
+using Newtonsoft.Json;
 using Schema.Utility;
 
 namespace SchemaQuench;
@@ -30,7 +31,7 @@ public static class DriftTiers
 
     public static string Explain(int tier) => tier switch
     {
-        0 => "Drift check, tier 0: KindleTheForge is false, so the helpers already on each target answer, after a check that they are this build's.",
+        0 => "Drift check, tier 0: KindleTheForge is false, so the helpers already on each target answer once their stamp shows they are this build's; missing, out of date or unreadable fails the target.",
         1 => "Drift check, tier 1: the helpers are kindled inside a transaction on one connection per target, and everything is rolled back.",
         _ => "Drift check, tier 2: the helpers are kindled into Target:DriftHelperDatabase and read each target from there.",
     };
@@ -105,7 +106,7 @@ public enum DriftModuleState
     Unverifiable,
 }
 
-public sealed record DriftModule(ChangeTarget Target, string Script, DriftModuleState State);
+public sealed record DriftModule(ChangeTarget Target, string Script, DriftModuleState State, string Reason = null);
 
 public sealed record DriftMigration(ChangeTarget Target, string Script, string Slot);
 
@@ -115,7 +116,8 @@ public sealed class DriftCapture
     private readonly ConcurrentQueue<DriftModule> _modules = new();
     private readonly ConcurrentQueue<DriftMigration> _migrations = new();
 
-    public void RecordModule(ChangeTarget target, string script, DriftModuleState state) => _modules.Enqueue(new DriftModule(target, script, state));
+    public void RecordModule(ChangeTarget target, string script, DriftModuleState state, string reason = null) =>
+        _modules.Enqueue(new DriftModule(target, script, state, reason));
 
     public void RecordMigration(ChangeTarget target, string script, string slot) => _migrations.Enqueue(new DriftMigration(target, script, slot));
 
@@ -132,7 +134,8 @@ public sealed record DriftUnit(string Server, string Database, string Schema, st
 }
 
 /// <summary>
-/// Status: drifted, clean, unverifiable (nothing counted, something could not be compared) or failed. Changes are the
+/// Status: drifted, clean, unverifiable (nothing counted, but a module could not be compared or a check could not be made)
+/// or failed. Changes are the
 /// counted ones, each with its action class (create, modify, drop).
 /// </summary>
 public sealed record DriftTargetReport(string Server, string Database, string Schema, string Template, string Status, int Counted, string Plan,
@@ -140,7 +143,9 @@ public sealed record DriftTargetReport(string Server, string Database, string Sc
 
 public sealed record DriftPlanGroup(string Template, string Plan, int Targets, string Sample);
 
-public sealed record DriftItem(string Server, string Database, string Schema, string ObjectType, string ObjectName, string Action);
+// Reason: why a module would run again (see ModuleRunReason); left out for anything else.
+public sealed record DriftItem(string Server, string Database, string Schema, string ObjectType, string ObjectName, string Action,
+    [property: JsonProperty(NullValueHandling = NullValueHandling.Ignore)] string Reason = null);
 
 public sealed record DriftReport(
     bool Drifted,
@@ -167,7 +172,7 @@ public static class DriftVerdict
     internal static string ActionClass(string action) => action switch
     {
         "wouldCreate" => "create",
-        "wouldModify" or "wouldRebuild" or "wouldChange" => "modify",
+        "wouldModify" or "wouldRename" or "wouldRebuild" or "wouldChange" => "modify",
         "wouldDrop" => "drop",
         _ => null,
     };
@@ -185,6 +190,8 @@ public static class DriftVerdict
         {
             var target = unit.Target;
             var counted = new List<(string Type, string Name, string Class)>();
+            // Kept apart from the counted rows: the plan two targets share does not depend on why each module differs.
+            var reasons = new Dictionary<string, string>(StringComparer.Ordinal);
             // A server setting is recorded for the server alone: every target on it is one the deploy would change.
             foreach (var row in audit.Where(r => r.Target == target || OnServerOf(r.Target, target)))
             {
@@ -193,17 +200,22 @@ public static class DriftVerdict
                 else if (ActionClass(row.Action) is { } cls && failOn.Counts(cls, row.ObjectType))
                     counted.Add((row.ObjectType, row.ObjectName, cls));
             }
-            var unitUnverifiable = 0;
+            // A check the preview could not make (notChecked): nothing counted there is not the same as nothing to change.
+            var unitUnverifiable = audit.Count(r => r.Target == target && r.Action == "notChecked");
             foreach (var module in capture.Modules.Where(m => m.Target == target))
             {
                 if (module.State == DriftModuleState.Unverifiable)
                 {
-                    unverifiable.Add(Item(unit, DriftFailOn.Modules, module.Script, "unverifiable"));
+                    unverifiable.Add(Item(unit, DriftFailOn.Modules, module.Script, "unverifiable", module.Reason));
                     unitUnverifiable++;
                     continue;
                 }
                 var cls = module.State == DriftModuleState.Missing ? "create" : "modify";
-                if (failOn.Counts(cls, DriftFailOn.Modules)) counted.Add((DriftFailOn.Modules, module.Script, cls));
+                if (failOn.Counts(cls, DriftFailOn.Modules))
+                {
+                    counted.Add((DriftFailOn.Modules, module.Script, cls));
+                    if (module.Reason != null) reasons[module.Script] = module.Reason;
+                }
             }
             foreach (var migration in capture.Migrations.Where(m => m.Target == target))
             {
@@ -216,7 +228,8 @@ public static class DriftVerdict
                 : unitUnverifiable > 0 || unit.Skipped ? "unverifiable"
                 : "clean";
             targets.Add(new DriftTargetReport(unit.Server, unit.Database, unit.Schema ?? "", unit.Template, status, counted.Count,
-                Fingerprint(counted, unit.Schema), counted.Select(c => Item(unit, c.Type, c.Name, c.Class)).ToList()));
+                Fingerprint(counted, unit.Schema), counted.Select(c => Item(unit, c.Type, c.Name, c.Class,
+                    c.Type == DriftFailOn.Modules ? reasons.GetValueOrDefault(c.Name) : null)).ToList()));
         }
 
         var groups = targets.Where(t => t.Status is "drifted" or "clean")
@@ -257,7 +270,7 @@ public static class DriftVerdict
             {
                 var these = template.Where(t => t.Status == status).Select(Display).ToList();
                 if (these.Count == 0) continue;
-                var word = status == "failed" ? "could not be checked" : "nothing counted, but some modules cannot be compared";
+                var word = status == "failed" ? "could not be checked" : "nothing counted, but something could not be compared or checked";
                 yield return (status == "unverifiable" ? UnverifiableMark : "")
                              + $"  {template.Key}: {word} on {these.Count} of {total} target(s): {string.Join(", ", these.Take(5))}{(these.Count > 5 ? ", ..." : "")}";
             }
@@ -266,20 +279,22 @@ public static class DriftVerdict
             yield return $"  {report.PendingMigrations.Count} run-once migration script(s) not yet run"
                          + (report.FailOn.Contains(DriftFailOn.Migrations) ? "" : " (not counted; --DriftFailOn:migrations counts them)");
         if (report.Unverifiable.Count > 0)
-            yield return UnverifiableMark + $"  {report.Unverifiable.Count} module script(s) were never stamped, so whether they changed cannot be said; the summary lists them";
+            yield return UnverifiableMark + $"  {report.Unverifiable.Count} module script(s) cannot be compared (never stamped, or their stamp could not be read); the summary lists each with its reason";
         var driftedTargets = report.Targets.Count(t => t.Status == "drifted");
         yield return driftedTargets > 0
             ? $"Drift found on {driftedTargets} of {report.Targets.Count} target(s)"
             : report.Targets.Any(t => t.Status == "failed")
                 ? $"No drift found on the targets that could be checked; {report.Targets.Count(t => t.Status == "failed")} could not be"
-                : $"No drift on {report.Targets.Count} target(s)";
+                : report.Targets.Any(t => t.Status == "unverifiable")
+                    ? $"No drift counted on {report.Targets.Count} target(s), but {report.Targets.Count(t => t.Status == "unverifiable")} could not be checked in full"
+                    : $"No drift on {report.Targets.Count} target(s)";
     }
 
     private static string Display(DriftTargetReport t) =>
         string.IsNullOrEmpty(t.Schema) ? $"{t.Server}.{t.Database}" : $"{t.Server}.{t.Database}.{t.Schema}";
 
-    private static DriftItem Item(DriftUnit unit, string type, string name, string action) =>
-        new(unit.Server, unit.Database, unit.Schema ?? "", type, name, action);
+    private static DriftItem Item(DriftUnit unit, string type, string name, string action, string reason = null) =>
+        new(unit.Server, unit.Database, unit.Schema ?? "", type, name, action, reason);
 
     /// <summary>
     /// A hash of the counted changes with the iteration schema written as {{SchemaName}}, so tenants of one template that
@@ -296,5 +311,5 @@ public static class DriftVerdict
     private static string WithoutSchema(string name, string schema) =>
         string.IsNullOrEmpty(schema) || name == null
             ? name
-            : string.Join(".", name.Split('.').Select(part => string.Equals(part, schema, StringComparison.OrdinalIgnoreCase) ? "{{SchemaName}}" : part));
+            : string.Join(".", name.Split('.').Select(part => string.Equals(part.Trim('[', ']', '"', '`'), schema.Trim('[', ']', '"', '`'), StringComparison.OrdinalIgnoreCase) ? "{{SchemaName}}" : part));
 }

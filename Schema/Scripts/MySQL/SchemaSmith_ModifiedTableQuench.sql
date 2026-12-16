@@ -25,7 +25,7 @@ CREATE PROCEDURE SchemaSmith_ModifiedTableQuench(
     IN p_DropUnknownIndexes TINYINT,
     IN p_DropIndexesRemovedFromProduct TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- This procedure modifies existing tables to match the JSON definitions.
     -- It reads from the _SchemaSmith_Tables and _SchemaSmith_Columns temp tables.
@@ -51,12 +51,30 @@ BEGIN
     -- and drop-by-absence silently dropped nothing.
     DECLARE v_DbCi VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_DatabaseName;
     DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_DatabaseName);
+    -- Set by a step that acted without first reading the keys of a table another session's DDL held (no PROCESS).
+    DECLARE v_DeferredAction VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+    -- With foreign_key_checks on, the engine refuses a column change, column drop or table drop over a key from another
+    -- table, and changes nothing (measured on MySQL 5.7 and MariaDB 10.2, 10.6 and 11.4). So those steps act without
+    -- waiting for a held table's keys, and only a refusal reads them: a key into a declared table raises the skip, and the
+    -- step runs again on a full read.
+    DECLARE EXIT HANDLER FOR 1217, 1451, 1553, 1829, 1833
+    BEGIN
+        IF v_DeferredAction IS NOT NULL THEN
+            CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, v_DeferredAction);
+        END IF;
+        RESIGNAL;
+    END;
 
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'BEGIN ModifiedTableQuench');
 
     -- Folded multi-clause ALTER/RENAME statements below can GROUP_CONCAT many clauses for a
     -- wide table; raise the session limit so long clause lists aren't silently truncated.
     SET SESSION group_concat_max_len = 1000000;
+
+    -- The tables the product's other templates declare in this database (#753), filled by the caller for each template.
+    -- Left empty by any other caller, so it changes nothing for them.
+    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_TablesDeclaredElsewhere (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(256) NOT NULL)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- =========================================================================
     -- Degrade column DEFAULT expressions below MySQL 8.0.13 for EXISTING columns (new columns are
@@ -236,7 +254,7 @@ BEGIN
           FROM _SchemaSmith_Tables t
           LEFT JOIN (SELECT p.TABLE_NAME, p.PARTITION_METHOD, p.PARTITION_EXPRESSION, p.SUBPARTITION_METHOD, p.SUBPARTITION_EXPRESSION
                        FROM INFORMATION_SCHEMA.PARTITIONS p
-                      WHERE p.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey
+                      WHERE p.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR p.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(p.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(p.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR p.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                         AND p.PARTITION_NAME IS NOT NULL
                         AND p.PARTITION_ORDINAL_POSITION = 1
                         AND COALESCE(p.SUBPARTITION_ORDINAL_POSITION, 1) = 1) lp
@@ -257,7 +275,7 @@ BEGIN
                     AND SchemaSmith_NormalizePartitionExpression(lp.SUBPARTITION_EXPRESSION) <> SchemaSmith_NormalizePartitionExpression(t.SubpartitionExpression))
                 OR (t.SubpartitionCount IS NOT NULL
                     AND (SELECT COUNT(*) FROM INFORMATION_SCHEMA.PARTITIONS sc
-                          WHERE sc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(sc.TABLE_SCHEMA) = v_DbKey
+                          WHERE sc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR sc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(sc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(sc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR sc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                             AND SchemaSmith_IdentifierKey(sc.TABLE_NAME) = t.TableKey
                             AND sc.PARTITION_ORDINAL_POSITION = 1 AND sc.SUBPARTITION_NAME IS NOT NULL) <> t.SubpartitionCount)
                 -- Partition COUNT change (HASH/KEY declare a count, not named partitions): re-partitioning
@@ -266,7 +284,7 @@ BEGIN
                 -- Not SYSTEM_TIME: history partitions are added as the history grows, by the engine or by hand.
                 OR (t.PartitionCount IS NOT NULL AND t.PartitionCount > 0 AND t.PartitionMethod <> 'SYSTEM_TIME'
                     AND (SELECT COUNT(DISTINCT pc.PARTITION_NAME) FROM INFORMATION_SCHEMA.PARTITIONS pc
-                          WHERE pc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pc.TABLE_SCHEMA) = v_DbKey
+                          WHERE pc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR pc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(pc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(pc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR pc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                             AND SchemaSmith_IdentifierKey(pc.TABLE_NAME) = t.TableKey
                             AND pc.PARTITION_NAME IS NOT NULL) <> t.PartitionCount));
 
@@ -327,12 +345,12 @@ BEGIN
                (SELECT COUNT(*) FROM _SchemaSmith_Partitions dp
                  WHERE SchemaSmith_IdentifierKey(dp.TableName) = SchemaSmith_IdentifierKey(t.TableName)),
                (SELECT COUNT(DISTINCT pc.PARTITION_NAME) FROM INFORMATION_SCHEMA.PARTITIONS pc
-                 WHERE pc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pc.TABLE_SCHEMA) = v_DbKey
+                 WHERE pc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR pc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(pc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(pc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR pc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                    AND SchemaSmith_IdentifierKey(pc.TABLE_NAME) = t.TableKey
                    AND pc.PARTITION_NAME IS NOT NULL),
                COALESCE((SELECT MAX(UPPER(TRIM(COALESCE(pm.PARTITION_DESCRIPTION, ''))) = 'MAXVALUE')
                            FROM INFORMATION_SCHEMA.PARTITIONS pm
-                          WHERE pm.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pm.TABLE_SCHEMA) = v_DbKey
+                          WHERE pm.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR pm.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(pm.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(pm.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR pm.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                             AND SchemaSmith_IdentifierKey(pm.TABLE_NAME) = t.TableKey
                             AND pm.PARTITION_NAME IS NOT NULL), 0),
                t.PartitionMethod IN ('HASH', 'KEY', 'LINEAR HASH', 'LINEAR KEY'),
@@ -351,7 +369,7 @@ BEGIN
                SELECT dp.PartitionName
                  FROM _SchemaSmith_Partitions dp
                  JOIN INFORMATION_SCHEMA.PARTITIONS lp
-                   ON lp.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(lp.TABLE_SCHEMA) = v_DbKey
+                   ON lp.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR lp.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(lp.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(lp.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR lp.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                   AND SchemaSmith_IdentifierKey(lp.TABLE_NAME) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(dp.TableName))
                   AND lp.PARTITION_NAME IS NOT NULL
                   AND lp.PARTITION_ORDINAL_POSITION = dp.Ordinal + 1
@@ -372,7 +390,7 @@ BEGIN
            SET v.RemovedName = (
                SELECT lp.PARTITION_NAME
                  FROM INFORMATION_SCHEMA.PARTITIONS lp
-                WHERE lp.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(lp.TABLE_SCHEMA) = v_DbKey
+                WHERE lp.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR lp.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(lp.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(lp.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR lp.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                   AND SchemaSmith_IdentifierKey(lp.TABLE_NAME) = v.TableKey
                   AND lp.PARTITION_NAME IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Partitions dp
@@ -426,7 +444,7 @@ BEGIN
           FROM _SchemaSmith_Partitions dp
           JOIN _SchemaSmith_Tables t ON t.TableName = dp.TableName AND t.NewTable = 0
           JOIN INFORMATION_SCHEMA.PARTITIONS lp
-            ON lp.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(lp.TABLE_SCHEMA) = v_DbKey
+            ON lp.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR lp.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(lp.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(lp.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR lp.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(lp.TABLE_NAME) = t.TableKey
            AND SchemaSmith_NameKeyCI(lp.PARTITION_NAME) = SchemaSmith_NameKeyCI(dp.PartitionName)
            AND COALESCE(lp.SUBPARTITION_ORDINAL_POSITION, 1) = 1
@@ -559,7 +577,20 @@ BEGIN
                 END IF;
 
                 SET v_TtsDeployed = NULL;
-                CALL SchemaSmith_TableTablespace(p_DatabaseName, SchemaSmith_StripBacktickWrapping(v_TtsTableName), v_TtsDeployed);
+                -- A drift helper database's routines read with the caller's rights, and the InnoDB catalog this read uses needs
+                -- PROCESS: an attribute that could not be read is never compared, and the target is not reported as matching.
+                BEGIN
+                    DECLARE EXIT HANDLER FOR 1227
+                    BEGIN
+                        SET @ss_msg = LEFT(CONCAT('Could not check the tablespace of ', SchemaSmith_StripBacktickWrapping(v_TtsTableName),
+                                                  ': neither the InnoDB catalog nor SHOW CREATE TABLE showed it'), 128);
+                        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(),
+                            CONCAT('  The tablespace of ', SchemaSmith_StripBacktickWrapping(v_TtsTableName), ' could not be read, so it was not compared: ',
+                                   'neither InnoDB''s catalog (PROCESS on the account that installed the helpers; for a drift check in a helper database, on the account running it) nor SHOW CREATE TABLE showed it.'));
+                        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+                    END;
+                    CALL SchemaSmith_TableTablespace(p_DatabaseName, SchemaSmith_StripBacktickWrapping(v_TtsTableName), v_TtsDeployed);
+                END;
 
                 -- Tablespace names are case-sensitive, so one spelled differently in case is a different tablespace.
                 IF CAST(COALESCE(v_TtsDeployed, '') AS BINARY) <> CAST(v_TtsDeclared AS BINARY) THEN
@@ -645,7 +676,20 @@ BEGIN
                 END IF;
 
                 SET v_TddDeployed = NULL;
-                CALL SchemaSmith_TableDataDirectory(p_DatabaseName, SchemaSmith_StripBacktickWrapping(v_TddTableName), v_TddDeployed);
+                -- A drift helper database's routines read with the caller's rights, and the InnoDB catalog this read uses needs
+                -- PROCESS: an attribute that could not be read is never compared, and the target is not reported as matching.
+                BEGIN
+                    DECLARE EXIT HANDLER FOR 1227
+                    BEGIN
+                        SET @ss_msg = LEFT(CONCAT('Could not check the data directory of ', SchemaSmith_StripBacktickWrapping(v_TddTableName),
+                                                  ': neither the InnoDB catalog nor SHOW CREATE TABLE showed it'), 128);
+                        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(),
+                            CONCAT('  The data directory of ', SchemaSmith_StripBacktickWrapping(v_TddTableName), ' could not be read, so it was not compared: ',
+                                   'neither InnoDB''s catalog (PROCESS on the account that installed the helpers; for a drift check in a helper database, on the account running it) nor SHOW CREATE TABLE showed it.'));
+                        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+                    END;
+                    CALL SchemaSmith_TableDataDirectory(p_DatabaseName, SchemaSmith_StripBacktickWrapping(v_TddTableName), v_TddDeployed);
+                END;
 
                 IF COALESCE(v_TddDeployed, '') <> v_TddDeclared THEN
                     -- Log every offending table (not just the one named in the SIGNAL below), same shape
@@ -1161,8 +1205,8 @@ BEGIN
           FROM information_schema.statistics s
           LEFT JOIN _SchemaSmith_Tables t
             ON SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(s.TABLE_NAME)
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
-           AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(@v_rebuild_table)
+         WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+           AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(@v_rebuild_table) /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, @v_rebuild_table, LOWER(@v_rebuild_table)) USING utf8mb3)) */
            AND s.INDEX_NAME <> 'PRIMARY'
            AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i
                             WHERE i.TableKey = SchemaSmith_IdentifierKey(@v_rebuild_table) AND i.IndexKey = SchemaSmith_NameKeyCI(s.INDEX_NAME))
@@ -1286,6 +1330,11 @@ BEGIN
                      WHERE i.TableName = v_SpTable AND (i.IsPrimaryKey = 1 OR i.IsUnique = 1) AND i.WithoutOverlaps = 0
                        AND SchemaSmith_NameKeyCI(SchemaSmith_StripBacktickWrapping(TRIM(SUBSTRING_INDEX(i.CompareColumns, ',', -1))))
                            <> SchemaSmith_NameKeyCI(SchemaSmith_StripBacktickWrapping(v_SpEnd));
+                ELSE
+                    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                    VALUES (CONNECTION_ID(), CONCAT('  Would add explicit system-time columns to ', SchemaSmith_StripBacktickWrapping(v_SpTable)));
+                    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+                    VALUES (CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(v_SpTable), 'wouldModify');
                 END IF;
             END LOOP;
             CLOSE cur_Sp;
@@ -1334,7 +1383,7 @@ BEGIN
                   ON isc.TableKey = c.TableKey
                   AND isc.ColumnKey = c.ColumnKey
               INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-                  ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey
+                  ON kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                   AND SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = c.TableKey
                   AND SchemaSmith_NameKeyCI(kcu.COLUMN_NAME) = c.ColumnKey
                   AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
@@ -1349,6 +1398,28 @@ BEGIN
                     OR (SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
                         AND SchemaSmith_TypeChangeKeepsForeignKey(isc.COLUMN_TYPE, c.CompareDataType, isc.CHARACTER_SET_NAME, c.CharacterSet) = 0));
 
+            -- A table another session's DDL held, and whose keys were not read (no PROCESS), may have one into a column
+            -- changed here: settle it first.
+            CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
+            IF EXISTS (SELECT 1 FROM _SchemaSmith_Columns c
+                         INNER JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey
+                 WHERE c.NewColumn = 0
+                   AND ((c.Collation IS NOT NULL AND isc.COLLATION_NAME != c.Collation)
+                        -- A character set declared without a collation is the same change, as STEP 3 compares it.
+                        OR (c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != '' AND isc.CHARACTER_SET_NAME IS NOT NULL
+                            AND CAST(IF(LOWER(TRIM(isc.CHARACTER_SET_NAME)) = 'utf8', 'utf8mb3', LOWER(TRIM(isc.CHARACTER_SET_NAME))) AS BINARY)
+                                != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
+                        -- A type change is refused the same way (MA-054), and a widened key pair changes both sides --
+                        -- unless the engine makes it under the key and keeps it.
+                        OR (SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
+                            AND SchemaSmith_TypeChangeKeepsForeignKey(isc.COLUMN_TYPE, c.CompareDataType, isc.CHARACTER_SET_NAME, c.CharacterSet) = 0))) THEN
+                -- With checks off the engine makes the change over a key it was not shown, so the keys are read first.
+                IF @@SESSION.foreign_key_checks = 0 THEN
+                    CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'a column type or collation change');
+                ELSE
+                    SET v_DeferredAction = 'a column type or collation change';
+                END IF;
+            END IF;
             -- And FKs POINTING AT one. Separate INSERT for the same optimizer reason as the table-level twin.
             CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
             INSERT IGNORE INTO _SchemaSmith_ColumnCollationFKsToDrop (TableName, ConstraintName)
@@ -1359,7 +1430,7 @@ BEGIN
                   ON isc.TableKey = c.TableKey
                   AND isc.ColumnKey = c.ColumnKey
               INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-                  ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey
+                  ON kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                   AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = c.TableKey
                   AND SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME) = c.ColumnKey
              WHERE c.NewColumn = 0
@@ -1391,12 +1462,12 @@ BEGIN
                       ON isc.TableKey = c.TableKey
                       AND isc.ColumnKey = c.ColumnKey
                   INNER JOIN INFORMATION_SCHEMA.COLUMNS gen
-                      ON gen.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(gen.TABLE_SCHEMA) = v_DbKey
+                      ON gen.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR gen.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(gen.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(gen.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR gen.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(gen.TABLE_NAME) = c.TableKey
                       AND gen.ORDINAL_POSITION < isc.ORDINAL_POSITION
                       AND gen.EXTRA LIKE '%STORED GENERATED%'
                   INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-                      ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey
+                      ON kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = c.TableKey
                       AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
                  WHERE c.NewColumn = 0
@@ -1422,7 +1493,7 @@ BEGIN
                             AND NOT (SUBSTRING_INDEX(LOWER(isc.COLUMN_TYPE), '(', 1) IN ('varchar', 'varbinary')
                                      AND SUBSTRING_INDEX(LOWER(isc.COLUMN_TYPE), '(', 1) = SUBSTRING_INDEX(LOWER(TRIM(c.CompareDataType)), '(', 1))))
                    AND EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-                                WHERE kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey
+                                WHERE kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                                   AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
                                   AND ((SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(kcu.COLUMN_NAME) = c.ColumnKey)
                                        OR (SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME) = c.ColumnKey)))
@@ -1473,6 +1544,25 @@ BEGIN
             END LOOP;
             CLOSE cur_ColCollFks;
         END;
+    ELSE
+        -- A preview runs no statement for the engine to refuse, so it says what it did not check: a key from a held table
+        -- it could not read, into a column whose type or collation changes here.
+        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
+        IF EXISTS (SELECT 1 FROM _SchemaSmith_Columns c
+                     INNER JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey
+             WHERE c.NewColumn = 0
+               AND ((c.Collation IS NOT NULL AND isc.COLLATION_NAME != c.Collation)
+                    OR (c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != '' AND isc.CHARACTER_SET_NAME IS NOT NULL
+                        AND CAST(IF(LOWER(TRIM(isc.CHARACTER_SET_NAME)) = 'utf8', 'utf8mb3', LOWER(TRIM(isc.CHARACTER_SET_NAME))) AS BINARY)
+                            != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
+                    OR (SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
+                        AND SchemaSmith_TypeChangeKeepsForeignKey(isc.COLUMN_TYPE, c.CompareDataType, isc.CHARACTER_SET_NAME, c.CharacterSet) = 0))) THEN
+            IF @@SESSION.foreign_key_checks = 0 THEN
+                CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'a column type or collation change');
+            ELSE
+                CALL SchemaSmith_NoteDeferredSkips('a column type or collation change');
+            END IF;
+        END IF;
     END IF;
 
     -- =======================
@@ -1965,10 +2055,35 @@ BEGIN
     -- =======================
     -- MySQL doesn't support changing a column's generated status via ALTER MODIFY
     -- So we must DROP the column and ADD it with the new definition
+    -- The column pass above leaves these out, so this is where both modes record them: a drop and a create, as each is.
+    CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+    SELECT CONNECTION_ID(), 'column', CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)),
+           a.ActionType
+    FROM _SchemaSmith_Columns c
+    INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
+    INNER JOIN _SchemaSmith_CatColumns isc
+        ON isc.TableKey = c.TableKey
+        AND isc.ColumnKey = c.ColumnKey
+    CROSS JOIN (SELECT 1 AS Seq, IF(p_WhatIf = 1, 'wouldDrop', 'dropped') AS ActionType
+                UNION ALL SELECT 2, IF(p_WhatIf = 1, 'wouldCreate', 'created')) a
+    WHERE t.NewTable = 0
+      AND c.NewColumn = 0
+      AND (
+          ((isc.GENERATION_EXPRESSION IS NOT NULL AND isc.GENERATION_EXPRESSION != '')
+           AND (c.GeneratedExpression IS NULL OR TRIM(c.GeneratedExpression) = ''))
+          OR
+          ((isc.GENERATION_EXPRESSION IS NULL OR isc.GENERATION_EXPRESSION = '')
+           AND (c.GeneratedExpression IS NOT NULL AND TRIM(c.GeneratedExpression) != ''))
+          OR
+          (IFNULL(isc.GENERATION_EXPRESSION, '') != '' AND IFNULL(TRIM(c.GeneratedExpression), '') != ''
+           AND SchemaSmith_GeneratedKindChanged(isc.EXTRA, c.GeneratedType) = 1)
+      )
+    ORDER BY c.TableName, c.ColumnName, a.Seq;
+
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Recreate columns (generated status changes)');
         -- Show DROP COLUMN statements
-        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`',
                       SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.TableName)), '` DROP COLUMN `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '`')
@@ -2017,7 +2132,6 @@ BEGIN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Recreate columns (generated status changes)');
 
         -- Per-column progress messages, set-based (preserves the per-column log line).
-        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  Recreate column: ', SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName))
         FROM _SchemaSmith_Columns c
@@ -2223,6 +2337,15 @@ BEGIN
     -- that go with each column, and records them for the later steps that would otherwise find them again.
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Drop unused columns');
     IF EXISTS (SELECT 1 FROM _SchemaSmith_ColumnsToDrop) THEN
+        -- With checks off the engine makes the change over a key it was not shown, so the keys are read first. A preview
+        -- runs no statement for the engine to refuse, and says what it did not check.
+        IF @@SESSION.foreign_key_checks = 0 THEN
+            CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'a column drop');
+        ELSEIF p_WhatIf = 1 THEN
+            CALL SchemaSmith_NoteDeferredSkips('a column drop');
+        ELSE
+            SET v_DeferredAction = 'a column drop';
+        END IF;
         -- First, drop foreign keys that reference columns we're about to drop
         -- Note: Uses a helper table keyed on (TableName, ConstraintName), same shape as
         -- SchemaSmith_ForeignKeyQuench's _SchemaSmith_ModifiedFKs, with two separate INSERTs to
@@ -2245,7 +2368,7 @@ BEGIN
             CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
         FROM _SchemaSmith_ColumnsToDrop ctd
         INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-            ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey
+            ON kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
             AND SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = ctd.TableKey
             AND SchemaSmith_NameKeyCI(kcu.COLUMN_NAME) = ctd.ColumnKey
         INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
@@ -2261,7 +2384,7 @@ BEGIN
             CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
         FROM _SchemaSmith_ColumnsToDrop ctd
         INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-            ON kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+            ON kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
             AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = ctd.TableKey
             AND SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME) = ctd.ColumnKey
         INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
@@ -2379,7 +2502,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             CONVERT(s.INDEX_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
         FROM _SchemaSmith_ColumnsToDrop ctd
         INNER JOIN INFORMATION_SCHEMA.STATISTICS s
-            ON s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+            ON s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
             AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = ctd.TableKey
             AND SchemaSmith_NameKeyCI(s.COLUMN_NAME) = ctd.ColumnKey
         WHERE UPPER(s.INDEX_NAME) != 'PRIMARY';
@@ -2623,9 +2746,18 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     -- STEP 5: ALTER TABLE ENGINE
     -- =======================
     -- Alter table engine if different
+    CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(t.TableName), CASE WHEN p_WhatIf = 1 THEN 'wouldModify' ELSE 'modified' END,
+           LEFT(CONCAT(CONVERT('ENGINE: ' USING utf8mb4) COLLATE utf8mb4_unicode_ci, COALESCE(ist.ENGINE, ''), ' -> ', t.Engine), 400)
+    FROM _SchemaSmith_Tables t
+    INNER JOIN _SchemaSmith_CatTables ist
+        ON ist.TableKey = t.TableKey
+    WHERE t.NewTable = 0
+      AND t.Engine IS NOT NULL
+      AND UPPER(ist.ENGINE) != UPPER(t.Engine);
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Change table engine');
-        CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', t.TableName, ' ENGINE = ', t.Engine)
         FROM _SchemaSmith_Tables t
@@ -2651,7 +2783,6 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
 
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Change table engine');
             SET v_EngineDone = FALSE;
-            CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
             OPEN cur_EngineChanges;
 
             engine_changes_loop: LOOP
@@ -2672,9 +2803,22 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     END IF;
 
     -- Alter table collation if different
+    CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(t.TableName), CASE WHEN p_WhatIf = 1 THEN 'wouldModify' ELSE 'modified' END,
+           LEFT(IF(t.Collation IS NULL,
+                   CONCAT(CONVERT('CHARACTER SET: ' USING utf8mb4) COLLATE utf8mb4_unicode_ci, SUBSTRING_INDEX(ist.TABLE_COLLATION, '_', 1), ' -> ', t.CharacterSet),
+                   CONCAT(CONVERT('COLLATE: ' USING utf8mb4) COLLATE utf8mb4_unicode_ci, COALESCE(ist.TABLE_COLLATION, ''), ' -> ', t.Collation)), 400)
+    FROM _SchemaSmith_Tables t
+    INNER JOIN _SchemaSmith_CatTables ist
+        ON ist.TableKey = t.TableKey
+    WHERE t.NewTable = 0
+      AND ((t.Collation IS NOT NULL AND ist.TABLE_COLLATION != t.Collation)
+           OR (t.Collation IS NULL AND t.CharacterSet IS NOT NULL
+               AND CAST(IF(LOWER(TRIM(SUBSTRING_INDEX(ist.TABLE_COLLATION, '_', 1))) = 'utf8', 'utf8mb3', LOWER(TRIM(SUBSTRING_INDEX(ist.TABLE_COLLATION, '_', 1)))) AS BINARY)
+                != CAST(IF(LOWER(TRIM(t.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(t.CharacterSet))) AS BINARY)));
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Change table collation');
-        CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', t.TableName,
                       ' DEFAULT CHARACTER SET ',
@@ -2724,7 +2868,6 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             -- only where the package declares a collation for it -- which is what the comparison already does.
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Change table collation');
             SET v_CollationDone = FALSE;
-            CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
             OPEN cur_CollationChanges;
 
             collation_changes_loop: LOOP
@@ -2752,9 +2895,18 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     -- same as a value change, so removing a Comment from the JSON clears it in the database too --
     -- matching the symmetric column-comment predicate in STEP 3 above. Escaping matches the
     -- established _SchemaSmith_FullTextIndexes.Comment form (double the embedded single quotes).
+    CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(t.TableName), CASE WHEN p_WhatIf = 1 THEN 'wouldModify' ELSE 'modified' END,
+           LEFT(CONCAT(CONVERT('COMMENT: ' USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                       QUOTE(LEFT(COALESCE(ist.TABLE_COMMENT, ''), 180)), ' -> ', QUOTE(LEFT(COALESCE(t.Comment, ''), 180))), 400)
+    FROM _SchemaSmith_Tables t
+    INNER JOIN _SchemaSmith_CatTables ist
+        ON ist.TableKey = t.TableKey
+    WHERE t.NewTable = 0
+      AND CAST(COALESCE(ist.TABLE_COMMENT, '') AS BINARY) != CAST(COALESCE(t.Comment, '') AS BINARY);
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Change table comment');
-        CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', t.TableName,
                       ' COMMENT=', QUOTE(COALESCE(t.Comment, '')), '')
@@ -2780,7 +2932,6 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
 
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Change table comment');
             SET v_CommentDone = FALSE;
-            CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
             OPEN cur_CommentChanges;
 
             comment_changes_loop: LOOP
@@ -2804,9 +2955,19 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     -- STEP 6: ALTER TABLE ROW_FORMAT
     -- =======================
     -- Alter table row format if different
+    CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(t.TableName), CASE WHEN p_WhatIf = 1 THEN 'wouldModify' ELSE 'modified' END,
+           LEFT(CONCAT(CONVERT('ROW_FORMAT: ' USING utf8mb4) COLLATE utf8mb4_unicode_ci, COALESCE(ist.ROW_FORMAT, ''), ' -> ', t.RowFormat), 400)
+    FROM _SchemaSmith_Tables t
+    INNER JOIN _SchemaSmith_CatTables ist
+        ON ist.TableKey = t.TableKey
+    WHERE t.NewTable = 0
+      AND t.RowFormat IS NOT NULL
+      AND t.RowFormat != ''
+      AND UPPER(ist.ROW_FORMAT) != UPPER(t.RowFormat);
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Change table row format');
-        CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', t.TableName, ' ROW_FORMAT=', t.RowFormat)
         FROM _SchemaSmith_Tables t
@@ -2834,7 +2995,6 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
 
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Change table row format');
             SET v_RowFormatDone = FALSE;
-            CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
             OPEN cur_RowFormatChanges;
 
             rowformat_changes_loop: LOOP
@@ -2871,9 +3031,38 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     -- A server without an encryption keyring rejects the ALTER with its own error -- that is server
     -- configuration, not a version floor SchemaSmith can degrade around (like a missing filegroup), so no
     -- SchemaSmith_Supports... gate exists for this step.
+    CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(t.TableName), CASE WHEN p_WhatIf = 1 THEN 'wouldModify' ELSE 'modified' END,
+           LEFT(CASE WHEN VERSION() NOT LIKE '%MariaDB%'
+                     THEN CONCAT(CONVERT('ENCRYPTION: ' USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                                 UPPER(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'ENCRYPTION'), 'N')), ' -> ', UPPER(t.Encryption))
+                     ELSE CONCAT(CONVERT('ENCRYPTED: ' USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                                 UPPER(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'ENCRYPTED'), 'NO')), ' -> ',
+                                 CASE WHEN t.Encrypted = 1 THEN 'YES' ELSE 'NO' END,
+                                 CASE WHEN t.Encrypted = 1 AND t.EncryptionKeyId IS NOT NULL
+                                      THEN CONCAT(', ENCRYPTION_KEY_ID: ', COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'ENCRYPTION_KEY_ID'), ''), ' -> ', t.EncryptionKeyId)
+                                      ELSE '' END)
+                END, 400)
+    FROM _SchemaSmith_Tables t
+    INNER JOIN _SchemaSmith_CatTables ist
+        ON ist.TableKey = t.TableKey
+    WHERE t.NewTable = 0
+      -- BINARY on both sides, for the reason given in the p_WhatIf branch below.
+      AND (
+          (VERSION() NOT LIKE '%MariaDB%'
+           AND t.Encryption IS NOT NULL AND t.Encryption != ''
+           AND CAST(UPPER(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'ENCRYPTION'), 'N')) AS BINARY) != CAST(UPPER(t.Encryption) AS BINARY))
+          OR
+          (VERSION() LIKE '%MariaDB%'
+           AND (
+               (CASE WHEN CAST(UPPER(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'ENCRYPTED'), 'NO')) AS BINARY) = CAST('YES' AS BINARY) THEN 1 ELSE 0 END) != t.Encrypted
+               OR (t.Encrypted = 1 AND t.EncryptionKeyId IS NOT NULL
+                   AND CAST(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'ENCRYPTION_KEY_ID'), '') AS BINARY) != CAST(CAST(t.EncryptionKeyId AS CHAR) AS BINARY))
+           ))
+      );
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Change table encryption');
-        CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', t.TableName,
                       CASE WHEN VERSION() NOT LIKE '%MariaDB%'
@@ -2947,7 +3136,6 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
 
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Change table encryption');
             SET v_EncryptionDone = FALSE;
-            CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
             OPEN cur_EncryptionChanges;
 
             encryption_changes_loop: LOOP
@@ -2978,30 +3166,62 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     -- BINARY on both sides of every option comparison, for the reason STEP 6.5 gives.
     CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CompressionStmts;
-    CREATE TEMPORARY TABLE _SchemaSmith_CompressionStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
+    -- One detail column per option, so each option changed gets its own audit row.
+    CREATE TEMPORARY TABLE _SchemaSmith_CompressionStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(128), Stmt TEXT,
+        CompressionDetail VARCHAR(400), KeyBlockSizeDetail VARCHAR(400), PageCompressedDetail VARCHAR(400), PageCompressionLevelDetail VARCHAR(400))
         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-    INSERT INTO _SchemaSmith_CompressionStmts (Stmt)
-    SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName, c.Options)
+    INSERT INTO _SchemaSmith_CompressionStmts (TableName, Stmt, CompressionDetail, KeyBlockSizeDetail, PageCompressedDetail, PageCompressionLevelDetail)
+    SELECT SchemaSmith_StripBacktickWrapping(c.TableName),
+           CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
+                  IF(c.ChgCompression = 1, CONCAT(' COMPRESSION=''', c.Compression, ''''), ''),
+                  IF(c.ChgKeyBlockSize = 1, CONCAT(' KEY_BLOCK_SIZE=', c.KeyBlockSize), ''),
+                  IF(c.ChgPageCompressed = 1, ' PAGE_COMPRESSED=1', ''),
+                  IF(c.ChgPageCompressionLevel = 1, CONCAT(' PAGE_COMPRESSION_LEVEL=', c.PageCompressionLevel), '')),
+           IF(c.ChgCompression = 1,
+              LEFT(CONCAT(CONVERT('COMPRESSION: ' USING utf8mb4) COLLATE utf8mb4_unicode_ci, COALESCE(c.OldCompression, 'NONE'), ' -> ', c.Compression), 400), NULL),
+           IF(c.ChgKeyBlockSize = 1,
+              LEFT(CONCAT(CONVERT('KEY_BLOCK_SIZE: ' USING utf8mb4) COLLATE utf8mb4_unicode_ci, COALESCE(c.OldKeyBlockSize, '0'), ' -> ', c.KeyBlockSize), 400), NULL),
+           IF(c.ChgPageCompressed = 1,
+              LEFT(CONCAT(CONVERT('PAGE_COMPRESSED: ' USING utf8mb4) COLLATE utf8mb4_unicode_ci, COALESCE(c.OldPageCompressed, '0'), ' -> 1'), 400), NULL),
+           IF(c.ChgPageCompressionLevel = 1,
+              LEFT(CONCAT(CONVERT('PAGE_COMPRESSION_LEVEL: ' USING utf8mb4) COLLATE utf8mb4_unicode_ci, COALESCE(c.OldPageCompressionLevel, ''), ' -> ', c.PageCompressionLevel), 400), NULL)
     FROM (
-        SELECT t.TableName,
-               CONCAT(
-                   IF(VERSION() NOT LIKE '%MariaDB%' AND t.Compression IS NOT NULL AND t.Compression != ''
-                      AND CAST(UPPER(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'COMPRESSION'), 'NONE')) AS BINARY) != CAST(UPPER(t.Compression) AS BINARY),
-                      CONCAT(' COMPRESSION=''', t.Compression, ''''), ''),
-                   IF(t.KeyBlockSize IS NOT NULL
-                      AND CAST(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'KEY_BLOCK_SIZE'), '0') AS BINARY) != CAST(CAST(t.KeyBlockSize AS CHAR) AS BINARY),
-                      CONCAT(' KEY_BLOCK_SIZE=', t.KeyBlockSize), ''),
-                   IF(VERSION() LIKE '%MariaDB%' AND t.PageCompressed = 1
-                      AND CAST(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'PAGE_COMPRESSED'), '0') AS BINARY) != CAST('1' AS BINARY),
-                      ' PAGE_COMPRESSED=1', ''),
-                   IF(VERSION() LIKE '%MariaDB%' AND t.PageCompressed = 1 AND t.PageCompressionLevel IS NOT NULL
-                      AND CAST(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'PAGE_COMPRESSION_LEVEL'), '') AS BINARY) != CAST(CAST(t.PageCompressionLevel AS CHAR) AS BINARY),
-                      CONCAT(' PAGE_COMPRESSION_LEVEL=', t.PageCompressionLevel), '')) AS Options
+        SELECT t.TableName, t.Compression, t.KeyBlockSize, t.PageCompressionLevel,
+               SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'COMPRESSION') AS OldCompression,
+               SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'KEY_BLOCK_SIZE') AS OldKeyBlockSize,
+               SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'PAGE_COMPRESSED') AS OldPageCompressed,
+               SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'PAGE_COMPRESSION_LEVEL') AS OldPageCompressionLevel,
+               IF(VERSION() NOT LIKE '%MariaDB%' AND t.Compression IS NOT NULL AND t.Compression != ''
+                  AND CAST(UPPER(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'COMPRESSION'), 'NONE')) AS BINARY) != CAST(UPPER(t.Compression) AS BINARY),
+                  1, 0) AS ChgCompression,
+               IF(t.KeyBlockSize IS NOT NULL
+                  AND CAST(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'KEY_BLOCK_SIZE'), '0') AS BINARY) != CAST(CAST(t.KeyBlockSize AS CHAR) AS BINARY),
+                  1, 0) AS ChgKeyBlockSize,
+               IF(VERSION() LIKE '%MariaDB%' AND t.PageCompressed = 1
+                  AND CAST(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'PAGE_COMPRESSED'), '0') AS BINARY) != CAST('1' AS BINARY),
+                  1, 0) AS ChgPageCompressed,
+               IF(VERSION() LIKE '%MariaDB%' AND t.PageCompressed = 1 AND t.PageCompressionLevel IS NOT NULL
+                  AND CAST(COALESCE(SchemaSmith_CreateOption(ist.CREATE_OPTIONS, 'PAGE_COMPRESSION_LEVEL'), '') AS BINARY) != CAST(CAST(t.PageCompressionLevel AS CHAR) AS BINARY),
+                  1, 0) AS ChgPageCompressionLevel
         FROM _SchemaSmith_Tables t
         INNER JOIN _SchemaSmith_CatTables ist ON ist.TableKey = t.TableKey
         WHERE t.NewTable = 0
     ) c
-    WHERE c.Options != '';
+    WHERE c.ChgCompression = 1 OR c.ChgKeyBlockSize = 1 OR c.ChgPageCompressed = 1 OR c.ChgPageCompressionLevel = 1;
+
+    -- A temporary table cannot be read twice in one statement, so one INSERT per option.
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'table', TableName, CASE WHEN p_WhatIf = 1 THEN 'wouldModify' ELSE 'modified' END, CompressionDetail
+    FROM _SchemaSmith_CompressionStmts WHERE CompressionDetail IS NOT NULL;
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'table', TableName, CASE WHEN p_WhatIf = 1 THEN 'wouldModify' ELSE 'modified' END, KeyBlockSizeDetail
+    FROM _SchemaSmith_CompressionStmts WHERE KeyBlockSizeDetail IS NOT NULL;
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'table', TableName, CASE WHEN p_WhatIf = 1 THEN 'wouldModify' ELSE 'modified' END, PageCompressedDetail
+    FROM _SchemaSmith_CompressionStmts WHERE PageCompressedDetail IS NOT NULL;
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'table', TableName, CASE WHEN p_WhatIf = 1 THEN 'wouldModify' ELSE 'modified' END, PageCompressionLevelDetail
+    FROM _SchemaSmith_CompressionStmts WHERE PageCompressionLevelDetail IS NOT NULL;
 
     IF EXISTS (SELECT 1 FROM _SchemaSmith_CompressionStmts) THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Change table compression');
@@ -3034,22 +3254,28 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Set auto-increment seed');
     CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AutoIncStmts;
-    CREATE TEMPORARY TABLE _SchemaSmith_AutoIncStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
+    CREATE TEMPORARY TABLE _SchemaSmith_AutoIncStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(128), Stmt TEXT, Detail VARCHAR(400))
         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     CALL SchemaSmith_BypassStatisticsCache();
-    INSERT INTO _SchemaSmith_AutoIncStmts (Stmt)
-    SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', t.TableName, ' AUTO_INCREMENT=', t.AutoIncrementValue)
+    INSERT INTO _SchemaSmith_AutoIncStmts (TableName, Stmt, Detail)
+    SELECT SchemaSmith_StripBacktickWrapping(t.TableName),
+           CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', t.TableName, ' AUTO_INCREMENT=', t.AutoIncrementValue),
+           CONCAT('AUTO_INCREMENT: ', COALESCE(ist.AUTO_INCREMENT, 0), ' -> ', t.AutoIncrementValue)
     FROM _SchemaSmith_Tables t
     INNER JOIN _SchemaSmith_CatTables k
         ON k.TableKey = t.TableKey
     INNER JOIN INFORMATION_SCHEMA.TABLES ist
-        ON ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey
+        ON ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR ist.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(ist.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
         AND ist.TABLE_NAME = k.TABLE_NAME
     WHERE t.NewTable = 0
       AND t.AutoIncrementValue IS NOT NULL
       AND t.AutoIncrementValue > COALESCE(ist.AUTO_INCREMENT, 0)
     ORDER BY t.TableName;
     CALL SchemaSmith_RestoreStatisticsCache();
+
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'table', TableName, CASE WHEN p_WhatIf = 1 THEN 'wouldModify' ELSE 'modified' END, Detail
+    FROM _SchemaSmith_AutoIncStmts;
 
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -3191,12 +3417,21 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         END IF;
     END IF;
 
-    -- Converge direction: declared 1 / deployed 0. Same WhatIf-preview / live-cursor shape as the
-    -- Engine/Collation/Comment/RowFormat/AutoIncrement steps above; no ChangeAudit row, matching those
-    -- (only the column-level and table-drop passes elsewhere in this file audit their WhatIf twin).
+    -- Converge direction: declared 1 / deployed 0.
+    -- Table option changes are changes quench makes, so this step and the option steps above audit them in both modes.
+    CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(t.TableName), CASE WHEN p_WhatIf = 1 THEN 'wouldModify' ELSE 'modified' END,
+           'SYSTEM VERSIONING: off -> on'
+    FROM _SchemaSmith_Tables t
+    INNER JOIN _SchemaSmith_CatTables ist
+        ON ist.TableKey = t.TableKey
+    WHERE t.NewTable = 0
+      AND t.IsSystemVersioned = 1
+      AND ist.TABLE_TYPE != 'SYSTEM VERSIONED'
+      AND SchemaSmith_SupportsSystemVersioning() = 1;
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Add system versioning to existing tables');
-        CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', t.TableName, ' ADD SYSTEM VERSIONING')
         FROM _SchemaSmith_Tables t
@@ -3224,7 +3459,6 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
 
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Add system versioning to existing tables');
             SET v_AddVersioningDone = FALSE;
-            CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
             OPEN cur_AddVersioning;
 
             add_versioning_loop: LOOP
@@ -3261,6 +3495,28 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     -- unreachable branch; see STEP 2.96's note), which would break kindle on MySQL. When the opt-in is off
     -- this is skipped and the exclusion converges on a later deploy, like any exclusion change on a versioned
     -- table. SchemaSmith_SupportsSystemVersioning() is already 0 on MySQL, so this whole block is MariaDB-only.
+    -- The preview of the change below: a column of a table STEP 7.5 versions in this run. A column already on a versioned
+    -- table is previewed by STEP 3's column pass, and one this run adds by its create row.
+    IF SchemaSmith_SupportsSystemVersioning() = 1 AND UPPER(COALESCE(@ss_system_versioning_alter_history, '')) = 'KEEP' AND p_WhatIf = 1 THEN
+        CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
+        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'column', CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)),
+               'wouldModify', 'WITHOUT SYSTEM VERSIONING'
+        FROM _SchemaSmith_Columns c
+        INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
+        INNER JOIN _SchemaSmith_CatTables ist
+            ON ist.TableKey = c.TableKey
+        INNER JOIN _SchemaSmith_CatColumns isc
+            ON isc.TableKey = c.TableKey
+            AND isc.ColumnKey = c.ColumnKey
+        WHERE t.NewTable = 0
+          AND t.IsSystemVersioned = 1
+          AND c.IsWithoutSystemVersioning = 1
+          AND ist.TABLE_TYPE != 'SYSTEM VERSIONED'
+          AND isc.EXTRA NOT LIKE '%WITHOUT SYSTEM VERSIONING%';
+    END IF;
+
     IF SchemaSmith_SupportsSystemVersioning() = 1 AND UPPER(COALESCE(@ss_system_versioning_alter_history, '')) = 'KEEP' AND p_WhatIf = 0 THEN
         BEGIN
             DECLARE v_ExclDone INT DEFAULT FALSE;
@@ -3285,6 +3541,25 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             SET v_ExclDone = FALSE;
             CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
             CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
+            -- A column this run added is recorded as created; giving it its declared clause is part of that.
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            SELECT CONNECTION_ID(), 'column', CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)),
+                   'modified', 'WITHOUT SYSTEM VERSIONING'
+            FROM _SchemaSmith_Columns c
+            INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
+            INNER JOIN _SchemaSmith_CatTables ist
+                ON ist.TableKey = c.TableKey
+            INNER JOIN _SchemaSmith_CatColumns isc
+                ON isc.TableKey = c.TableKey
+                AND isc.ColumnKey = c.ColumnKey
+            WHERE t.NewTable = 0
+              AND c.IsWithoutSystemVersioning = 1
+              AND ist.TABLE_TYPE = 'SYSTEM VERSIONED'
+              AND isc.EXTRA NOT LIKE '%WITHOUT SYSTEM VERSIONING%'
+              AND NOT EXISTS (SELECT 1 FROM SchemaSmith_ChangeAudit a
+                               WHERE a.SessionId = CONNECTION_ID() AND a.ObjectType = 'column' AND a.ActionType = 'created'
+                                 AND CONVERT(a.ObjectName USING utf8mb4) COLLATE utf8mb4_bin
+                                     = CONVERT(CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)) USING utf8mb4) COLLATE utf8mb4_bin);
             OPEN cur_Excl;
             excl_loop: LOOP
                 FETCH cur_Excl INTO v_ExclSql;
@@ -3355,7 +3630,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
           AND NOT EXISTS (
               SELECT 1 FROM _SchemaSmith_Tables t
               WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName)
-          );
+          )
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TablesDeclaredElsewhere e WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
 
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
         SELECT CONNECTION_ID(), 'table', CONCAT(p_DatabaseName, '.', TableName), 'dropSuppressed'
@@ -3378,13 +3654,30 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         -- UnsupportedFeaturePolicy=fail SIGNAL pattern used elsewhere in this proc. Table names are
         -- logged individually first (the SIGNAL MESSAGE_TEXT below stays well under MySQL's 128-char
         -- limit -- see STEP 4's comment on that limit).
+        -- Each candidate is waited for before it is read (SchemaSmith_PartitionedAfterWait): a skipped read once let a
+        -- partitioned table through as an ordinary one, and the DROP below then waited out the other session's DDL.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LockTables;
+        CREATE TEMPORARY TABLE _SchemaSmith_LockTables (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        -- The same candidates the drop below takes; a table's key names it (the name itself under lower_case_table_names 0).
+        INSERT INTO _SchemaSmith_LockTables (TABLE_NAME)
+        SELECT DISTINCT ist.TableKey
+          FROM SchemaSmith_ProductOwnership po
+          JOIN _SchemaSmith_ExistingBaseTables ist
+            ON ist.TableKey = CONVERT(IF(@@lower_case_table_names = 0, po.ObjectName, LOWER(po.ObjectName)) USING utf8mb4) COLLATE utf8mb4_bin
+         WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+           AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+           AND po.ObjectType = 'TABLE'
+           AND COALESCE(po.PreventDrop, 0) = 0
+           AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Tables t
+                            WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName))
+           AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TablesDeclaredElsewhere e WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
+        CALL SchemaSmith_PartitionedAfterWait(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT DISTINCT CONNECTION_ID(), CONCAT('  Partitioned table removed from product, not dropped (data-loss guard): ', po.ObjectName)
         FROM SchemaSmith_ProductOwnership po
-        INNER JOIN INFORMATION_SCHEMA.PARTITIONS ip
-            ON ip.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ip.TABLE_SCHEMA) = v_DbKey
-           AND SchemaSmith_IdentifierKey(ip.TABLE_NAME) = SchemaSmith_IdentifierKey(po.ObjectName)
-           AND ip.PARTITION_NAME IS NOT NULL
+        INNER JOIN _SchemaSmith_CatPartitioned ip
+            ON ip.TableKey = SchemaSmith_IdentifierKey(po.ObjectName) AND ip.Partitioned = 1
         WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
           AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
           AND po.ObjectType = 'TABLE'
@@ -3396,13 +3689,23 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
           AND NOT EXISTS (
               SELECT 1 FROM _SchemaSmith_Tables t
               WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName)
-          );
+          )
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TablesDeclaredElsewhere e WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
 
         IF ROW_COUNT() > 0 THEN
             SET @ss_msg = 'Partitioned table(s) skipped by drop-by-absence guard; drop manually or mark PreventDrop.';
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
         END IF;
 
+        IF EXISTS (SELECT 1 FROM _SchemaSmith_LockTables) THEN
+            IF @@SESSION.foreign_key_checks = 0 THEN
+                CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'a table drop');
+            ELSEIF p_WhatIf = 1 THEN
+                CALL SchemaSmith_NoteDeferredSkips('a table drop');
+            ELSE
+                SET v_DeferredAction = 'a table drop';
+            END IF;
+        END IF;
         -- #289: drop any foreign key that REFERENCES a table about to be removed BEFORE the table
         -- drop below, otherwise the DROP TABLE fails on a still-present inbound dependency.
         -- Helper temp table mirrors the column-drop FK pattern above (avoids the MySQL
@@ -3421,7 +3724,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
         FROM SchemaSmith_ProductOwnership po
         INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-            ON kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+            ON kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
            AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = SchemaSmith_IdentifierKey(po.ObjectName)
         INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             ON tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA)
@@ -3439,7 +3742,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
           AND NOT EXISTS (
               SELECT 1 FROM _SchemaSmith_Tables t
               WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName)
-          );
+          )
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TablesDeclaredElsewhere e WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
 
         -- WhatIf drops nothing, so a key the column drops would take is still in the catalog here; preview it once.
         IF p_WhatIf = 1 THEN
@@ -3495,7 +3799,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             SELECT CONNECTION_ID(),
                    CASE WHEN @has_custom_drop = 1
-                        THEN CONCAT('CALL SchemaSmith_CustomTableDrop(''', CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_unicode_ci, ''', ''', po.ObjectName, ''')')
+                        THEN CONCAT('CALL SchemaSmith_CustomTableDrop(', QUOTE(CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_unicode_ci), ', ', QUOTE(po.ObjectName), ')')
                         ELSE CONCAT('DROP TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(po.ObjectName), '`')
                         END
             FROM SchemaSmith_ProductOwnership po
@@ -3512,7 +3816,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
               AND NOT EXISTS (
                   SELECT 1 FROM _SchemaSmith_Tables t
                   WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName)
-              );
+              )
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TablesDeclaredElsewhere e WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
 
             -- #363: WhatIf twin of the ELSE-branch 'table'/'dropped' audit; same predicate, ObjectName
             -- is po.ObjectName (= _SchemaSmith_TablesToDrop.TableName in the real branch).
@@ -3530,7 +3835,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
               AND NOT EXISTS (
                   SELECT 1 FROM _SchemaSmith_Tables t
                   WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName)
-              );
+              )
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TablesDeclaredElsewhere e WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
         ELSE
             -- Materialize tables to drop: table name + the exact per-table drop statement
             -- (CALL SchemaSmith_CustomTableDrop(...) when the hook is installed, else DROP TABLE).
@@ -3545,7 +3851,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             SELECT
                 po.ObjectName,
                 CASE WHEN @has_custom_drop = 1
-                     THEN CONCAT('CALL SchemaSmith_CustomTableDrop(''', CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_unicode_ci, ''', ''', po.ObjectName, ''')')
+                     THEN CONCAT('CALL SchemaSmith_CustomTableDrop(', QUOTE(CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_unicode_ci), ', ', QUOTE(po.ObjectName), ')')
                      ELSE CONCAT('DROP TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(po.ObjectName), '`')
                      END
             FROM SchemaSmith_ProductOwnership po
@@ -3562,7 +3868,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
               AND NOT EXISTS (
                   SELECT 1 FROM _SchemaSmith_Tables t
                   WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName)
-              );
+              )
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TablesDeclaredElsewhere e WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
 
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Drop tables removed from product');
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -3642,7 +3949,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
           AND EXISTS (SELECT 1 FROM _SchemaSmith_ExistingBaseTables ist
                        WHERE ist.TableKey = CONVERT(IF(@@lower_case_table_names = 0, po.ObjectName, LOWER(po.ObjectName)) USING utf8mb4) COLLATE utf8mb4_bin)
           AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Tables t
-                            WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
+                            WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName))
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TablesDeclaredElsewhere e WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
     END IF;
 
     -- =======================
@@ -3677,6 +3985,13 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             AND po.ObjectType = 'TABLE'
             AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_ExistingTables ist
                              WHERE ist.TableKey = CONVERT(IF(@@lower_case_table_names = 0, po.ObjectName, LOWER(po.ObjectName)) USING utf8mb4) COLLATE utf8mb4_bin);
+        -- Gone by a catalog read, which can miss a table another session is altering: each is confirmed before its row goes.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AbsentNames;
+        CREATE TEMPORARY TABLE _SchemaSmith_AbsentNames (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        INSERT INTO _SchemaSmith_AbsentNames (TABLE_NAME)
+        SELECT po.ObjectName FROM SchemaSmith_ProductOwnership po JOIN _SchemaSmith_OrphanedOwnership o ON o.Id = po.Id;
+        CALL SchemaSmith_ConfirmAbsent(p_DatabaseName);
         DELETE po FROM SchemaSmith_ProductOwnership po
           JOIN _SchemaSmith_OrphanedOwnership o ON o.Id = po.Id;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_OrphanedOwnership;
@@ -3837,7 +4152,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                ),
                CONVERT(MAX(s.INDEX_COMMENT) USING utf8mb4)
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+         WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
          GROUP BY CAST(s.TABLE_NAME AS BINARY), CAST(s.INDEX_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
     ELSE
         INSERT INTO _SchemaSmith_IdxDetectSnap (TableName, IndexName, NonUnique, IndexType, NormColumns, IndexComment)
@@ -3854,7 +4169,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                ),
                CONVERT(MAX(s.INDEX_COMMENT) USING utf8mb4)
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+         WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
          GROUP BY CAST(s.TABLE_NAME AS BINARY), CAST(s.INDEX_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
     END IF;
 
@@ -3937,8 +4252,12 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
       AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 AND SchemaSmith_SupportsWithoutOverlaps() = 1 AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1))
       AND i.IsUnique = (snap.NonUnique = 0);
 
-    -- Handle renames
+    -- Handle renames. Recorded under the new name with the old one in Detail, as table and column renames are; each is
+    -- recorded once its ALTER has run, so one that failed is not reported as made (a preview records them all up front).
     IF p_WhatIf = 1 THEN
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'index', CONCAT(TableName, '.', NewIndexName), 'wouldRename', CONCAT(TableName, '.', OldIndexName)
+        FROM _SchemaSmith_IndexRenames;
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Handle index renames');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ',
@@ -3948,10 +4267,11 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Handle index renames');
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RenameStmts;
-        CREATE TEMPORARY TABLE _SchemaSmith_RenameStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT)
+        CREATE TEMPORARY TABLE _SchemaSmith_RenameStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT, AuditName TEXT, AuditDetail TEXT)
             ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        INSERT INTO _SchemaSmith_RenameStmts (LogMsg, Stmt)
+        INSERT INTO _SchemaSmith_RenameStmts (AuditName, AuditDetail, LogMsg, Stmt)
         SELECT
+            CONCAT(TableName, '.', NewIndexName), CONCAT(TableName, '.', OldIndexName),
             CONCAT('  Rename index: ', TableName, '.', OldIndexName, ' -> ', NewIndexName),
             CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ',
                    SchemaSmith_BuildIndexRenameClause(p_DatabaseName, TableName, OldIndexName, NewIndexName))
@@ -3964,6 +4284,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             PREPARE stmt FROM @exec_sql;
             EXECUTE stmt;
             DEALLOCATE PREPARE stmt;
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            SELECT CONNECTION_ID(), 'index', AuditName, 'renamed', AuditDetail FROM _SchemaSmith_RenameStmts WHERE RowId = @ss_id;
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_RenameStmts WHERE RowId > @ss_id) INTO @ss_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RenameStmts;
@@ -4004,11 +4326,14 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     -- affects (10.6.0-.25, 10.11.0-.16, 11.4.0-.10), and drop/re-create also keeps its full declared definition.
     -- =========================================================================
     IF VERSION() NOT LIKE '%MariaDB%' THEN
+        -- Each is recorded once its rename has run (a preview records them all up front).
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_IndexCaseRenames;
-        CREATE TEMPORARY TABLE _SchemaSmith_IndexCaseRenames (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT)
+        CREATE TEMPORARY TABLE _SchemaSmith_IndexCaseRenames (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT, AuditName TEXT, AuditDetail TEXT)
             ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        INSERT INTO _SchemaSmith_IndexCaseRenames (LogMsg, Stmt)
-        SELECT CONCAT('  Rename index (spelling): ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName,
+        INSERT INTO _SchemaSmith_IndexCaseRenames (AuditName, AuditDetail, LogMsg, Stmt)
+        SELECT CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName)),
+               CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName),
+               CONCAT('  Rename index (spelling): ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName,
                       ' -> ', SchemaSmith_StripBacktickWrapping(i.IndexName)),
                CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`',
                       SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(i.TableName)), '` RENAME INDEX `', SchemaSmith_EscapeBackticks(snap.IndexName), '` TO `',
@@ -4021,6 +4346,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
            AND CAST(snap.IndexName AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(i.IndexName) AS BINARY);
 
         IF p_WhatIf = 1 THEN
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            SELECT CONNECTION_ID(), 'index', AuditName, 'wouldRename', AuditDetail FROM _SchemaSmith_IndexCaseRenames ORDER BY RowId;
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             SELECT CONNECTION_ID(), Stmt FROM _SchemaSmith_IndexCaseRenames ORDER BY RowId;
         ELSE
@@ -4031,6 +4358,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                 PREPARE stmt FROM @exec_sql;
                 EXECUTE stmt;
                 DEALLOCATE PREPARE stmt;
+                INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+                SELECT CONNECTION_ID(), 'index', AuditName, 'renamed', AuditDetail FROM _SchemaSmith_IndexCaseRenames WHERE RowId = @ss_id;
                 SELECT (SELECT MIN(RowId) FROM _SchemaSmith_IndexCaseRenames WHERE RowId > @ss_id) INTO @ss_id;
             END WHILE;
         END IF;
@@ -4046,14 +4375,18 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                                                        ColumnKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
                                                        PRIMARY KEY (TableKey, ColumnKey)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     IF SchemaSmith_CaseRespellKeepsOldSpelling() = 1 THEN
+        IF EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i JOIN _SchemaSmith_IdxDetectSnap snap ON snap.TableKey = i.TableKey AND snap.IndexKey = i.IndexKey
+                    WHERE i.IsPrimaryKey = 0 AND CAST(snap.IndexName AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(i.IndexName) AS BINARY)) THEN
+            CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'an index respelling');
+        END IF;
         INSERT IGNORE INTO _SchemaSmith_FkKeyedColumns (TableKey, ColumnKey)
         SELECT SchemaSmith_IdentifierKey(TABLE_NAME), SchemaSmith_NameKeyCI(COLUMN_NAME)
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
-         WHERE TABLE_SCHEMA = v_DbCi AND REFERENCED_TABLE_NAME IS NOT NULL;
+         WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND REFERENCED_TABLE_NAME IS NOT NULL;
         INSERT IGNORE INTO _SchemaSmith_FkKeyedColumns (TableKey, ColumnKey)
         SELECT SchemaSmith_IdentifierKey(REFERENCED_TABLE_NAME), SchemaSmith_NameKeyCI(REFERENCED_COLUMN_NAME)
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
-         WHERE REFERENCED_TABLE_SCHEMA = v_DbCi;
+         WHERE REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  WARNING: index ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName,
                       ' keeps its spelling, not ', SchemaSmith_StripBacktickWrapping(i.IndexName),
@@ -4224,7 +4557,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         INSERT INTO _SchemaSmith_WouldDropStep8IdxCat (TableName, IndexName)
         SELECT CONVERT(s.TABLE_NAME USING utf8mb4), CONVERT(s.INDEX_NAME USING utf8mb4)
         FROM INFORMATION_SCHEMA.STATISTICS s
-        WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+        WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND s.SEQ_IN_INDEX = 1;
 
         -- Defined-index snapshot (table.index pairs from the current definition). This is the
@@ -4350,7 +4683,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         INSERT INTO _SchemaSmith_Step8Idx (TableName, IndexName, NonUnique)
         SELECT CONVERT(s.TABLE_NAME USING utf8mb4), CONVERT(s.INDEX_NAME USING utf8mb4), s.NON_UNIQUE
         FROM INFORMATION_SCHEMA.STATISTICS s
-        WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+        WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
           AND s.SEQ_IN_INDEX = 1;
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_IndexesToDrop;
@@ -4479,7 +4812,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             WHILE @ss_id IS NOT NULL DO
                 SELECT LogMsg, Stmt, AuditName, TableName, AlterStmt, OnlineMode INTO @ss_log, @exec_sql, @ss_auditname, @ss_tbl, @ss_online_sql_alter, @ss_online_mode
                   FROM _SchemaSmith_DropIdxStmts WHERE RowId = @ss_id;
-                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @ss_log);
+                -- Said once the drop happened: an index the engine keeps for a foreign key gets only its Kept line.
                 PREPARE stmt FROM @exec_sql;
                 -- An index a foreign key on the table still needs cannot be dropped (1553): MySQL creates one for any
                 -- key with no declared index. It is kept, with its ownership; once the key goes, a later deploy drops it.
@@ -4496,13 +4829,21 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                     END IF;
                 END;
                 IF @ss_fk_needs_index > 0 THEN
+                    -- A kept index the product owns is a declared removal the deploy did not apply: a warning, as on the other
+                    -- engines. One it does not own (the index the engine made for a foreign key) is information.
+                    SELECT (SELECT COUNT(*) FROM SchemaSmith_ProductOwnership po
+                                            WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                                              AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+                                              AND po.ObjectType COLLATE utf8mb4_unicode_ci = 'INDEX' COLLATE utf8mb4_unicode_ci
+                                              AND po.ObjectName COLLATE utf8mb4_unicode_ci = CONVERT(@ss_auditname USING utf8mb4) COLLATE utf8mb4_unicode_ci) INTO @ss_kept_owned;
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-                    VALUES (CONNECTION_ID(), CONCAT('  Kept index ', @ss_auditname,
+                    VALUES (CONNECTION_ID(), CONCAT(IF(@ss_kept_owned > 0, '  WARNING: Kept index ', '  Kept index '), @ss_auditname,
                                                     IF(@ss_fk_needs_index = 2, ': the AUTO_INCREMENT column needs it', ': a foreign key needs it')));
                     DELETE FROM _SchemaSmith_IndexesToDrop
                      WHERE CONCAT(TableName, '.', IndexName) = CONVERT(@ss_auditname USING utf8mb4) COLLATE utf8mb4_bin;
                 ELSE
                     -- Object-change audit (#243 E5): after EXECUTE, before DEALLOCATE (crash-safe #337 point).
+                    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @ss_log);
                     INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (CONNECTION_ID(), 'index', @ss_auditname, 'dropped', @ss_online_form);
                 END IF;
                 DEALLOCATE PREPARE stmt;

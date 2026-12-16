@@ -231,6 +231,8 @@ The same mechanism works for procedures. `RecordActivity.sql` references `[dbo].
 
 > **Note:** Cross-schema FKs from a schema template to a Shared template's tables work correctly, but the Shared template must come before the schema template in `TemplateOrder`. Tables in `Shared` must exist before `TenantWorkspace` tries to create FKs that reference them. In `TenantCRM/Product.json`, `TemplateOrder` is `["Initialize", "Shared", "TenantWorkspace"]` -- this ordering is the guarantee. Never deploy the schema template before the template it references.
 
+The schema a foreign key names in `RelatedTableSchema` is the same for every tenant -- right for `dbo`, wrong for a tenant. When a foreign key, or a schema-qualified `DataType` such as `[tenant_acme].[Phone]`, names one of the template's own tenants, SchemaQuench still deploys and writes a warning for each one, naming the file and the fix. It warns, too, when the schema named is the only tenant so far, which stops being right when the second tenant arrives. Keep shared tables in a schema the discovery query does not return, deployed by a regular template. A schema template's table pinned to a schema, a hub such as `main` included, is refused when the template loads. The rules are in [Schema Templates -- Cross-tenant references](../reference/schema-packages.md#cross-tenant-references).
+
 ### Onboarding a new tenant
 
 There are three ways to bring a new tenant into the system. Choose the one that fits your operational style.
@@ -381,7 +383,7 @@ Point SchemaTongs at one of your existing tenant schemas using `Source.Schema`:
 }
 ```
 
-SchemaTongs extracts the schema's tables and procedures, then replaces qualified references to `tenant_acme.` in SQL bodies with `{{SchemaName}}.`, and sets `RelatedTableSchema` on any FK that points to a shared schema like `dbo`. The resulting package is a schema template -- ready to deploy and govern every tenant's schema from one source.
+SchemaTongs extracts the schema's tables and procedures, then replaces qualified references to `tenant_acme.` in SQL bodies with `[{{SchemaName}}].` (`"{{SchemaName}}".` on PostgreSQL, quoted so a tenant named `TenantB` is found), and sets `RelatedTableSchema` on any FK that points to a shared schema like `dbo`. The resulting package is a schema template -- ready to deploy and govern every tenant's schema from one source.
 
 The full mechanics live in the SchemaTongs reference's new extraction section: [SchemaTongs -- Schema-Template Extraction](../reference/schematongs.md#schema-template-extraction).
 

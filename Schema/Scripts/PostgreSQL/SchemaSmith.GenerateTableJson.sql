@@ -28,7 +28,7 @@ BEGIN
 FOR invalid_not_null IN SELECT con.conname, a.attname
                           FROM pg_catalog.pg_constraint con
                           JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
-                         WHERE con.conrelid = ("SchemaSmith"."QuoteName"(p_Schema) || '.' || "SchemaSmith"."QuoteName"(p_Table))::regclass
+                         WHERE con.conrelid = to_regclass("SchemaSmith"."QuoteName"(p_Schema) || '.' || "SchemaSmith"."QuoteName"(p_Table))
                            AND con.contype = 'n'
                            AND NOT con.convalidated
                          ORDER BY con.conname LOOP
@@ -40,7 +40,7 @@ END LOOP;
 -- The warning reaches the SchemaTongs log through the connection's notice channel.
 FOR skipped_fk IN SELECT con.conname
                     FROM pg_catalog.pg_constraint con
-                   WHERE con.conrelid = ("SchemaSmith"."QuoteName"(p_Schema) || '.' || "SchemaSmith"."QuoteName"(p_Table))::regclass
+                   WHERE con.conrelid = to_regclass("SchemaSmith"."QuoteName"(p_Schema) || '.' || "SchemaSmith"."QuoteName"(p_Table))
                      AND con.contype = 'f' AND con.conparentid = 0
                      AND "SchemaSmith"."ConstraintWithoutOverlaps"(con.oid)
                    ORDER BY con.conname LOOP
@@ -126,8 +126,8 @@ SELECT "SchemaSmith"."FormatJson"(ROW_TO_JSON(tbl))
                           -- Column sequence is a caller choice: 'Name' (default, and what the tool
                           -- writes) or 'Physical', the table's own order. Only the column list honours it --
                           -- indexes and constraints have no ordinal anyone authors toward.
-                          ORDER BY CASE WHEN LOWER(p_ObjectOrder) = 'physical' THEN c.ordinal_position END,
-                                   CASE WHEN LOWER(p_ObjectOrder) = 'physical' THEN NULL ELSE c.column_name END
+                          ORDER BY CASE WHEN LOWER(p_ObjectOrder COLLATE "C") = 'physical' THEN c.ordinal_position END,
+                                   CASE WHEN LOWER(p_ObjectOrder COLLATE "C") = 'physical' THEN NULL ELSE c.column_name END
                          ) sub) AS "Columns",
                (SELECT JSON_AGG(ROW_TO_JSON(sub))
                   FROM (SELECT i.relname AS "Name",

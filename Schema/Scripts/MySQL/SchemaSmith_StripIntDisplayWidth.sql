@@ -11,6 +11,7 @@ CREATE FUNCTION SchemaSmith_StripIntDisplayWidth(
 ) RETURNS TEXT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     -- Removes the deprecated integer/YEAR display width — INT(10) -> INT, BIGINT(20) UNSIGNED ->
     -- BIGINT UNSIGNED, YEAR(4) -> YEAR — so a column's type is not falsely reported as "modified".

@@ -29,6 +29,11 @@ scripts/run-sqlserver-shards.sh
 scripts/suite-overhead.py
 scripts/ci_path_filter.py
 scripts/ci_matrix.py
+# run-sqlserver-shards.sh sources gate-ledger.sh, which sources find-python.sh; GateInputsTests reads the ledger script and its map.
+scripts/gate-ledger.sh
+scripts/find-python.sh
+scripts/gate_ledger.py
+scripts/gate-inputs.json
 scripts/ci-mysql-family-setup.sh
 scripts/ci-sqlserver-setup.sh
 scripts/ci-postgres-setup.sh
@@ -45,14 +50,17 @@ coverage.runsettings
 .editorconfig
 .gitattributes
 
-# Files only unit tests read. CapabilityDocumentationTests parses the reference page's Engine Version Compatibility
-# section; DeploymentSummarySchemaTests and DeploymentSummaryDocumentationTests hold the published summary schema and
-# its reference page to the model; PluginContractTests holds the Claude Code plugin's skills to the tools. An edit there
+# Files only unit tests read. CapabilityDocumentationTests parses the Engine Version Compatibility page
+# (engine-compatibility.md); DeploymentSummarySchemaTests and DeploymentSummaryDocumentationTests hold the published summary schema and
+# its reference page to the model; PluginContractTests holds the Claude Code plugin's skills to the tools;
+# BreakingChangesDataTests holds Schema/PackageFormat/breaking-changes.json to the CHANGELOG's Breaking entries. An edit there
 # runs those tests alone. A change that also touches [tested] runs them inside the matrix.
 [unit-tested]
+CHANGELOG.md
 docs/end-user/reference/*.md
 docs/end-user/reference/schemas/**
 plugin/**
+.claude-plugin/**
 .github/workflows/ci-doc-contract.yml
 
 # Top-level paths CI does not test, each a decision rather than a default: CiTestedPathsTests fails for a tracked
@@ -63,8 +71,9 @@ plugin/**
 # and the end-to-end tests deploy copies under TestProducts/.
 Demos
 docs
-# The Claude Code plugin: prose skills, held to the tools by PluginContractTests (above).
+# The Claude Code plugin: prose skills, and the marketplace manifest at the root, held to the tools by PluginContractTests (above).
 plugin
+.claude-plugin
 packaging
 action
 action.yml

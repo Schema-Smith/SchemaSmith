@@ -13,6 +13,7 @@
         // "CompatEncoding": "", // Override the payload encoding chosen for the source server
                                  // auto | legacy (XML) | modern (JSON). Blank = auto.
         // "CommandTimeoutSeconds": 0, // How long one extraction command may run. 0 (default) = no limit.
+        // "LockTimeoutSeconds": 30, // How long to wait for a table another session holds, 1-86400 (default 30).
         "ConnectionProperties": {
             // Extra connection-string properties, and they are PER ENGINE -- a key one engine does not know
             // is rejected outright, so this ships empty rather than pre-filled. SQL Server against a
@@ -23,18 +24,18 @@
         }
     },
     "ScriptPath": "", // Output path for generated merge scripts
-    "ContentPath": "", // Output path for raw data content files
-    "TemplatePath": "", // Template directory the generated scripts belong to. Blank = alongside ScriptPath.
+    "ContentPath": "", // Output path for raw data content files. Blank = the folder DataTongs runs in; point it inside a template folder so the scripts can deploy.
+    "TemplatePath": "", // Template directory the generated scripts belong to. Blank = the nearest folder above ContentPath holding a Template.json.
     "Tables": [
         // { "Name": "", "KeyColumns": "", "SelectColumns": "", "Filter": "", "MergeType": "" }
     ],
     "ShouldCast": {
-        "OutputContentFiles": false, // Write raw data to content files (omitted = true)
+        "OutputContentFiles": true, // Write raw data to .tabledata content files
         "OutputScripts": true, // Generate merge scripts
         // "DeliveryEncoding": "Json", // Json (default) | Xml — how the content payload is encoded.
                                        // Xml is what makes data delivery work on the legacy SQL Server
                                        // tier, where the JSON functions do not exist.
-        "TokenizeScripts": false, // Replace the database name with a script token in output, every engine (omitted = true)
+        "TokenizeScripts": true, // Embed each table's data in its merge script as a {{<table>.tabledata}} content token, not inline text. The token is declared in the template ContentPath is in; outside one the run warns and exits 1.
         "DisableTriggers": false, // Wrap data delivery in trigger disable/enable
         "MergeUpdate": true, // Include UPDATE clause in merge scripts
         "MergeDelete": false, // Include DELETE clause in merge scripts

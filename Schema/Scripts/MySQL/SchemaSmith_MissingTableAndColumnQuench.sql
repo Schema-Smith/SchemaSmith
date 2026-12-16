@@ -10,7 +10,7 @@ CREATE PROCEDURE SchemaSmith_MissingTableAndColumnQuench(
     IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_WhatIf TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- This procedure creates missing tables and adds missing columns.
     -- It reads from the _SchemaSmith_Tables and _SchemaSmith_Columns temp tables
@@ -171,7 +171,7 @@ BEGIN
                                  -- SYSTEM_TIME has no expression: it partitions the history by INTERVAL or LIMIT, AUTO from 10.9.1.
                                  IF(t.PartitionMethod = 'SYSTEM_TIME',
                                     CONCAT(COALESCE(CONCAT(' INTERVAL ', t.SystemTimeInterval,
-                                                           COALESCE(CONCAT(' STARTS ', QUOTE(t.SystemTimeStarts)), '')), ''),
+                                                           IF(t.SystemTimeStarts IS NULL, '', CONCAT(' STARTS ', QUOTE(t.SystemTimeStarts)))), ''),
                                            COALESCE(CONCAT(' LIMIT ', t.SystemTimeLimit), ''),
                                            IF(t.SystemTimeAuto = 1 AND SchemaSmith_SupportsSystemTimeAutoPartitions() = 1, ' AUTO', '')),
                                     CONCAT(CASE WHEN t.PartitionMethod IN ('KEY', 'LINEAR KEY') AND t.PartitionKeyAlgorithm IS NOT NULL
@@ -597,7 +597,6 @@ BEGIN
     IF p_WhatIf = 1 THEN
         -- WhatIf mode: output the actual SQL that would be executed
         CALL SchemaSmith_MarkTableRenames(p_DatabaseName);
-        CALL SchemaSmith_MarkColumnRenames(p_DatabaseName);
 
         -- Declarative renames would run here (before add-columns). Log the statements only.
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -607,6 +606,15 @@ BEGIN
         FROM _SchemaSmith_Tables t
         WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
 
+        -- #781: the renames this run would make, recorded as a deploy records the ones it makes; then the working set
+        -- names each renamed table as the server still does, so the column renames below are found in it.
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(t.TableName), 'wouldRename', SchemaSmith_StripBacktickWrapping(t.OldName)
+        FROM _SchemaSmith_Tables t
+        WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
+        CALL SchemaSmith_PreviewTableRenames();
+        CALL SchemaSmith_MarkColumnRenames(p_DatabaseName);
+
         -- Descriptive (version-agnostic) preview: the executed DDL is RENAME COLUMN or, below MySQL 8.0 /
         -- MariaDB 10.5.2, CHANGE COLUMN preserving the current definition (see the real-path block below).
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -614,6 +622,13 @@ BEGIN
                       '` to `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '` on `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.TableName)), '`')
         FROM _SchemaSmith_Columns c
         JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
+
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'column', CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)), 'wouldRename',
+               CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', r.LiveName)
+        FROM _SchemaSmith_Columns c
+        JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
+        CALL SchemaSmith_PreviewColumnRenames(p_DatabaseName);
 
         IF @has_custom_restore = 1 THEN
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Attempt custom table restore for tables being added');
@@ -711,7 +726,7 @@ BEGIN
                                        -- SYSTEM_TIME has no expression: it partitions the history by INTERVAL or LIMIT, AUTO from 10.9.1.
                                        IF(t.PartitionMethod = 'SYSTEM_TIME',
                                           CONCAT(COALESCE(CONCAT(' INTERVAL ', t.SystemTimeInterval,
-                                                                 COALESCE(CONCAT(' STARTS ', QUOTE(t.SystemTimeStarts)), '')), ''),
+                                                                 IF(t.SystemTimeStarts IS NULL, '', CONCAT(' STARTS ', QUOTE(t.SystemTimeStarts)))), ''),
                                                  COALESCE(CONCAT(' LIMIT ', t.SystemTimeLimit), ''),
                                                  IF(t.SystemTimeAuto = 1 AND SchemaSmith_SupportsSystemTimeAutoPartitions() = 1, ' AUTO', '')),
                                           CONCAT(CASE WHEN t.PartitionMethod IN ('KEY', 'LINEAR KEY') AND t.PartitionKeyAlgorithm IS NOT NULL
@@ -808,6 +823,27 @@ BEGIN
         -- old->new later by ModifiedTableQuench (which has the product name). Names compare through their keys
         -- (see SchemaSmith_CatalogSnapshot).
         CALL SchemaSmith_MarkTableRenames(p_DatabaseName);
+        -- Ready means the new name is absent from a catalog read, which can miss a table another session is altering.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AbsentNames;
+        CREATE TEMPORARY TABLE _SchemaSmith_AbsentNames (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        INSERT INTO _SchemaSmith_AbsentNames (TABLE_NAME)
+        SELECT SchemaSmith_StripBacktickWrapping(t.TableName) FROM _SchemaSmith_Tables t WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
+        CALL SchemaSmith_ConfirmAbsent(p_DatabaseName);
+
+        -- A rename is ready only where no table has the new name, so any ownership row under that name, whichever
+        -- product wrote it, describes a table that is gone (one dropped by hand). Cleared before the rename, it can
+        -- neither collide with the renamed table's rows when they move nor claim objects on the renamed table.
+        DELETE po FROM SchemaSmith_ProductOwnership po
+        INNER JOIN _SchemaSmith_Tables t
+            ON t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady)
+           AND ((po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'TABLE' COLLATE utf8mb4_unicode_ci
+                 AND SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)))
+                OR (po.ObjectType COLLATE utf8mb4_unicode_ci IN ('INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT')
+                    AND SUBSTRING(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName)) + 1, 1) = '.'
+                    AND SchemaSmith_IdentifierKey(LEFT(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName))))
+                        = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName))))
+        WHERE SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName);
 
         -- Table renames: fold all old->new pairs into one multi-target RENAME TABLE, then drain.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TableRenameStmts;
@@ -837,6 +873,11 @@ BEGIN
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_TableRenameStmts WHERE RowId > @v_tablerename_id) INTO @v_tablerename_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TableRenameStmts;
+        -- #781: each rename made, recorded.
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(t.TableName), 'renamed', SchemaSmith_StripBacktickWrapping(t.OldName)
+        FROM _SchemaSmith_Tables t
+        WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
 
         -- Column renames: fold each table's column renames into one multi-clause ALTER, then drain.
         -- Catalog-based predicate (old column present, new column absent) so a column rename that
@@ -1013,6 +1054,11 @@ BEGIN
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_ColRenameStmts WHERE RowId > @v_colrename_id) INTO @v_colrename_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ColRenameStmts;
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'column', CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)), 'renamed',
+               CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', r.LiveName)
+        FROM _SchemaSmith_Columns c
+        JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
 
         -- After renames, clear NewColumn for any column now present under its (possibly renamed)
         -- table: parse flagged carried/renamed columns as new because it checked under the
@@ -1074,6 +1120,27 @@ BEGIN
               AND EXISTS (SELECT 1 FROM _SchemaSmith_CatColumns ic
                           WHERE ic.TableKey = c.TableKey AND ic.ColumnKey = c.ColumnKey);
         END IF;
+
+        -- A table about to be created does not exist, so any ownership row under its name, whichever product wrote it,
+        -- describes a table that is gone (one dropped by hand). Cleared before the create, it cannot claim an object a
+        -- later hand change adds under the same name. After the restore hook, so a table it brought back keeps its rows.
+        -- "Does not exist" came from a catalog read, which can miss a table another session is altering; confirmed first.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AbsentNames;
+        CREATE TEMPORARY TABLE _SchemaSmith_AbsentNames (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        INSERT INTO _SchemaSmith_AbsentNames (TABLE_NAME)
+        SELECT SchemaSmith_StripBacktickWrapping(t.TableName) FROM _SchemaSmith_Tables t WHERE t.NewTable = 1;
+        CALL SchemaSmith_ConfirmAbsent(p_DatabaseName);
+        DELETE po FROM SchemaSmith_ProductOwnership po
+        INNER JOIN _SchemaSmith_Tables t
+            ON t.NewTable = 1
+           AND ((po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'TABLE' COLLATE utf8mb4_unicode_ci
+                 AND SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)))
+                OR (po.ObjectType COLLATE utf8mb4_unicode_ci IN ('INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT')
+                    AND SUBSTRING(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName)) + 1, 1) = '.'
+                    AND SchemaSmith_IdentifierKey(LEFT(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName))))
+                        = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName))))
+        WHERE SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName);
 
         -- Step 1: Create new tables (with non-generated columns only)
         -- INTRINSIC — left as a cursor. Each new table is a distinct standalone CREATE TABLE

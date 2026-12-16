@@ -11,7 +11,7 @@
     },
     "DataType": {
       "type": "string",
-      "pattern": "^(?:(tinyint|smallint|mediumint|int|integer|bigint)( unsigned)?)$",
+      "pattern": "^(?:[Tt][Ii][Nn][Yy][Ii][Nn][Tt]|[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt]|[Mm][Ee][Dd][Ii][Uu][Mm][Ii][Nn][Tt]|[Ii][Nn][Tt]|[Ii][Nn][Tt][Ee][Gg][Ee][Rr]|[Bb][Ii][Gg][Ii][Nn][Tt]|[Tt][Ii][Nn][Yy][Ii][Nn][Tt] [Uu][Nn][Ss][Ii][Gg][Nn][Ee][Dd]|[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt] [Uu][Nn][Ss][Ii][Gg][Nn][Ee][Dd]|[Mm][Ee][Dd][Ii][Uu][Mm][Ii][Nn][Tt] [Uu][Nn][Ss][Ii][Gg][Nn][Ee][Dd]|[Ii][Nn][Tt] [Uu][Nn][Ss][Ii][Gg][Nn][Ee][Dd]|[Ii][Nn][Tt][Ee][Gg][Ee][Rr] [Uu][Nn][Ss][Ii][Gg][Nn][Ee][Dd]|[Bb][Ii][Gg][Ii][Nn][Tt] [Uu][Nn][Ss][Ii][Gg][Nn][Ee][Dd])$",
       "description": "The sequence's integer type (MariaDB 11.5+): tinyint, smallint, mediumint, int or bigint, optionally unsigned. Defaults to bigint. Below 11.5 every sequence is a signed bigint and another type is a downgrade."
     },
     "Start": {

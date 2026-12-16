@@ -42,7 +42,9 @@ public class LedgerTableDeployTests
         _connection.Open();
 
         _connection.ChangeDatabase("master");
-        Exec($"CREATE DATABASE [{_db}]");
+        // Case-sensitive, as the suite's shared databases are, so a value compared in only one spelling shows here.
+        using (var collationCmd = _connection.CreateCommand())
+            Exec($"CREATE DATABASE [{_db}] COLLATE {ForeignCollation.For(collationCmd)}");
         _connection.ChangeDatabase(_db);
 
         using var cmd = _connection.CreateCommand();
@@ -164,6 +166,17 @@ public class LedgerTableDeployTests
         Deploy(Package("LTwice", "AppendOnly"));
 
         Assert.That(LedgerKind("LTwice"), Is.EqualTo("APPEND_ONLY_LEDGER_TABLE"));
+    }
+
+    // Ledger is read in any case: in a case-sensitive database "appendonly" was an ordinary table and "off" a ledger one.
+    [TestCase("LLowAppend", "appendonly", "APPEND_ONLY_LEDGER_TABLE")]
+    [TestCase("LLowOff", "off", "NON_LEDGER_TABLE")]
+    public void ALowercaseLedger_DeploysAsDeclared_AndRedeploysCleanly(string table, string ledger, string expected)
+    {
+        Deploy(Package(table, ledger));
+        Assert.DoesNotThrow(() => Deploy(Package(table, ledger)));
+
+        Assert.That(LedgerKind(table), Is.EqualTo(expected));
     }
 
     // A ledger table pads every char column whatever ANSI_PADDING says (measured on 2022: created and added under

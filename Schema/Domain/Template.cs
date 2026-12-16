@@ -101,6 +101,10 @@ namespace Schema.Domain
         [JsonProperty(Order = 8)]
         public string BaselineValidationScript { get; set; }
 
+        /// <summary>The baseline script before token values are put in, for the message that quotes it.</summary>
+        [JsonIgnore]
+        public string BaselineValidationScriptAsWritten { get; set; }
+
         /// <summary>
         /// When true (default), the template fails the run if discovery returns zero targets —
         /// zero matching databases for a regular template, or zero matching <c>(database, schema)</c>
@@ -212,7 +216,7 @@ namespace Schema.Domain
         /// Template tier of the rebuild-policy cascade. Null inherits from the product (or the
         /// environment). Unlike the <c>Drop*RemovedFromProduct</c> flags either side of it, the
         /// levels do not combine — the nearest declared policy wins whole
-        /// (<c>ProductQuench.ResolveCascadedPolicy</c>).
+        /// (<c>PolicyCascade.ResolveCascadedPolicy</c>).
         /// </summary>
         [JsonProperty(Order = 24)]
         public RebuildPolicy RebuildPolicy { get; set; }
@@ -224,6 +228,13 @@ namespace Schema.Domain
         public List<Table> Tables { get; } = [];
 
         private readonly List<(Table Table, string File)> _tableFiles = [];
+
+        /// <summary>The file <paramref name="table"/> was loaded from, relative to the package; null for a table not loaded from disk.</summary>
+        internal string TableFileRelativeToPackage(Table table)
+        {
+            var file = _tableFiles.FirstOrDefault(t => ReferenceEquals(t.Table, table)).File;
+            return file == null ? null : CrossTenantReferences.RelativeToPackage(this, file);
+        }
 
         /// <summary>
         /// Component files (tables / materialized views / indexed views) that
@@ -673,28 +684,8 @@ namespace Schema.Domain
             UnwrapQuotedPostgreSqlNames();
             MakePrimaryKeyColumnsNotNull();
 
-            MaterializedViews.ForEach(mv =>
-            {
-                var viewTokens = tokens.Concat(Table.GetCustomTokens(mv.Extensions, "MaterializedView.")).ToList();
-                mv.ShouldApplyExpression = Table.TableTokenReplace(mv.ShouldApplyExpression, viewTokens);
-                foreach (var index in mv.Indexes)
-                {
-                    var indexTokens = viewTokens.Concat(Table.GetCustomTokens(index.Extensions)).ToList();
-                    index.ShouldApplyExpression = Table.TableTokenReplace(index.ShouldApplyExpression, indexTokens);
-                    index.FilterExpression = Table.TableTokenReplace(index.FilterExpression, indexTokens);
-                }
-            });
-
-            IndexedViews.ForEach(iv =>
-            {
-                var viewTokens = tokens.Concat(Table.GetCustomTokens(iv.Extensions, "IndexedView.")).ToList();
-                iv.ShouldApplyExpression = Table.TableTokenReplace(iv.ShouldApplyExpression, viewTokens);
-                foreach (var index in iv.Indexes)
-                {
-                    var indexTokens = viewTokens.Concat(Table.GetCustomTokens(index.Extensions)).ToList();
-                    index.ShouldApplyExpression = Table.TableTokenReplace(index.ShouldApplyExpression, indexTokens);
-                }
-            });
+            MaterializedViews.ForEach(mv => ResolveViewTokens(mv, tokens));
+            IndexedViews.ForEach(iv => ResolveViewTokens(iv, tokens));
 
             // The schema tokens are stored RAW, like the template-named {{TableSchema_<Template>}} tokens (#301):
             // every consumer -- the script folders and the identification scripts -- goes through SqlScript.TokenReplace,
@@ -737,6 +728,7 @@ namespace Schema.Domain
 
             DatabaseIdentificationScript = SqlScript.TokenReplace(DatabaseIdentificationScript ?? "", tokens);
             VersionStampScript = SqlScript.TokenReplace(VersionStampScript ?? "", tokens);
+            BaselineValidationScriptAsWritten = BaselineValidationScript;
             BaselineValidationScript = SqlScript.TokenReplace(BaselineValidationScript ?? "", tokens);
             // The fourth identification script gets the same treatment as the other three; the reference docs
             // say all of them can interpolate tokens, and this one ran verbatim. Null stays null -- it is what
@@ -918,7 +910,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(path)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(path, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -954,7 +946,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(path)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(path, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -987,7 +979,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(path)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(path, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -1022,7 +1014,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(eventsPath)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(eventsPath, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -1051,7 +1043,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(matViewsPath)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(matViewsPath, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -1083,7 +1075,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(indexedViewsPath)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(indexedViewsPath, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -1114,7 +1106,7 @@ namespace Schema.Domain
             if (!ProductDirectoryWrapper.GetFromFactory().Exists(tablesPath)) return;
             var files = ProductDirectoryWrapper.GetFromFactory()
                 .GetFiles(tablesPath, "*.json", SearchOption.AllDirectories)
-                .OrderBy(x => x);
+                .OrderBy(x => x, StringComparer.InvariantCulture);
             foreach (var f in files)
             {
                 try
@@ -1335,6 +1327,31 @@ namespace Schema.Domain
                 LoadNotices.Add(new LoadNotice("SS-COL-008", $"Template '{Name}' / Table '{table.Name}' / Column '{column.Name}'",
                     $"Column '{column.Name}' of table '{table.Name}' is declared Nullable but is in primary key '{key.Name}', so it is deployed NOT NULL. " +
                     "If the column already exists and holds NULLs, that change fails; remove \"Nullable\": true so the declaration says what deploys."));
+            }
+        }
+
+        // A view's own custom properties are read only with its prefix; an index inside reads them so, and its own bare.
+        internal static void ResolveViewTokens(Domain.PostgreSQL.PostgreSqlMaterializedView mv, List<KeyValuePair<string, string>> tokens)
+        {
+            var viewTokens = tokens.Concat(Table.GetCustomTokens(mv.Extensions, "MaterializedView.")).ToList();
+            mv.ShouldApplyExpression = Table.TableTokenReplace(mv.ShouldApplyExpression, viewTokens);
+            foreach (var index in mv.Indexes)
+            {
+                var indexTokens = viewTokens.Concat(Table.GetCustomTokens(index.Extensions)).ToList();
+                index.ShouldApplyExpression = Table.TableTokenReplace(index.ShouldApplyExpression, indexTokens);
+                index.FilterExpression = Table.TableTokenReplace(index.FilterExpression, indexTokens);
+            }
+        }
+
+        // SQL Server allows no filtered index on a view, so an indexed view's index has only its gate to resolve.
+        internal static void ResolveViewTokens(Domain.SqlServer.SqlServerIndexedView iv, List<KeyValuePair<string, string>> tokens)
+        {
+            var viewTokens = tokens.Concat(Table.GetCustomTokens(iv.Extensions, "IndexedView.")).ToList();
+            iv.ShouldApplyExpression = Table.TableTokenReplace(iv.ShouldApplyExpression, viewTokens);
+            foreach (var index in iv.Indexes)
+            {
+                var indexTokens = viewTokens.Concat(Table.GetCustomTokens(index.Extensions)).ToList();
+                index.ShouldApplyExpression = Table.TableTokenReplace(index.ShouldApplyExpression, indexTokens);
             }
         }
 

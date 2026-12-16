@@ -12,6 +12,7 @@ CREATE FUNCTION SchemaSmith_ColumnSrid(
     p_Column VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 ) RETURNS INT
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
     -- MariaDb variant override of the shared MySQL function. MariaDB has no column-level SRID
     -- attribute and no INFORMATION_SCHEMA.COLUMNS.SRS_ID column at any version -- verified live

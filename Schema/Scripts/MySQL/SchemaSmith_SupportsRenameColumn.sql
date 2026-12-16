@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_SupportsRenameColumn`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when the target supports the `ALTER TABLE ... RENAME COLUMN old TO new` syntax:
   --   * MySQL: since 8.0.0 -> major >= 8.

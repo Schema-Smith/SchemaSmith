@@ -120,7 +120,7 @@ BEGIN
      WHERE NOT (e.enumlabel = ANY(t."Values"))
      ORDER BY t."Schema", t."Name", e.enumsortorder
   LOOP
-    RAISE WARNING 'Enum type %.% has value ''%'' which the package no longer declares. PostgreSQL cannot remove an enum value without recreating the type (and dropping every column that uses it), so it is left in place — remove it by hand, or restore it to the package.',
+    RAISE WARNING 'Enum type %.% has value ''%'' which the package no longer declares. PostgreSQL cannot remove an enum value without recreating the type (and dropping every column that uses it), so it is left in place - remove it by hand, or restore it to the package.',
       bad."Schema", bad."Name", bad.val;
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
       VALUES (pg_backend_pid(), 'enum value', bad."Schema" || '.' || bad."Name" || '.' || bad.val, 'wouldDrop');
@@ -146,7 +146,7 @@ BEGIN
              WHERE e.enumtypid = ty.oid AND e.enumlabel = ANY(t."Values"))
      ORDER BY t."Schema", t."Name"
   LOOP
-    RAISE WARNING 'Enum type %.% declares its values in a different order than the server has. PostgreSQL sorts and compares enum values by declared position, so the order is behavioural — but it cannot be changed without recreating the type (and dropping every column that uses it), so it is left as-is. Recreate the type by hand to reorder.',
+    RAISE WARNING 'Enum type %.% declares its values in a different order than the server has. PostgreSQL sorts and compares enum values by declared position, so the order is behavioural - but it cannot be changed without recreating the type (and dropping every column that uses it), so it is left as-is. Recreate the type by hand to reorder.',
       bad."Schema", bad."Name";
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
       VALUES (pg_backend_pid(), 'enum type', bad."Schema" || '.' || bad."Name", 'wouldModify');

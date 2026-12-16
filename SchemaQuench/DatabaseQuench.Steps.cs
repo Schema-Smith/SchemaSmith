@@ -1,5 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using Schema.DataAccess;
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -39,7 +41,7 @@ internal static class CheckpointNames
 
     public static readonly IReadOnlyList<string> All =
     [
-        ValidateBaseline, DomainTypeQuench, EnumTypeQuench, SequenceQuench, ModifiedTables, IndexesAndConstraints, TableFeatures,
+        ValidateBaseline, EnumTypeQuench, DomainTypeQuench, SequenceQuench, ModifiedTables, IndexesAndConstraints, TableFeatures,
         TableDataDelivery, ForeignKeys, MaterializedViewQuench, EventQuench, IndexedViewQuench, VersionStamp,
     ];
 }
@@ -85,7 +87,7 @@ public partial class DatabaseQuench
         var objectsCmd = lanes.Objects;
         var silentCmd = lanes.Silent;
         bool TablesUpdated() => !_template.IndexOnlyTableQuenches && _updateTables;
-        bool NoTokens(SqlScript s) => s.Batches.All(b => !b.Contains("{{") && !b.Contains("}}"));
+        static bool NoTokens(SqlScript s) => s.Batches.All(b => !b.Contains("{{") && !b.Contains("}}"));
 
         return
         [
@@ -97,13 +99,37 @@ public partial class DatabaseQuench
                 SafeProgressLog("  Kindling the forge");
                 // SQL Server bakes the detected server version and the resolved unsupported-feature policy into the helper
                 // functions at kindle time. Both are no-ops for PostgreSQL and MySQL (PostgreSQL reads a runtime setting).
-                var kindlePolicy = string.Equals(FactoryContainer.ResolveOrCreate<Microsoft.Extensions.Configuration.IConfigurationRoot>()[Schema.Configuration.SettingsKeys.UnsupportedFeaturePolicy],
-                    "fail", StringComparison.OrdinalIgnoreCase) ? "fail" : "warn";
+                var kindlePolicy = ProductQuench.ResolveUnsupportedFeaturePolicy(FactoryContainer.ResolveOrCreate<Microsoft.Extensions.Configuration.IConfigurationRoot>());
                 // Retried on contention: the stamp compare makes a second kindle a no-op for what the first one finished.
                 // A tier-2 drift check kindles into its helper database, not the target (H1).
                 var kindleCmd = _driftKindleCommand ?? silentCmd;
-                RetryOnContention(() => ForgeKindler.KindleTheForge(kindleCmd, _product.Platform, _forceReKindle, _ingestEncoding, _sqlServerMajorVersion, kindlePolicy));
+                RetryOnContention(() => ForgeKindler.KindleTheForge(kindleCmd, _product.Platform, _forceReKindle, _ingestEncoding, _sqlServerMajorVersion, kindlePolicy,
+                    inTransaction: _driftInTransaction && _driftHelperDatabase == null, lockWaitSeconds: Timeouts.LockTimeoutSeconds,
+                    callerRights: _driftKindleCommand != null), kindleCmd.Connection);
             }, StepPreview.SameCall),
+
+            // Without kindling the run uses the helpers already there, so they must be this build's: checked before anything is
+            // written, the deployment record's Started row included. Drift (H1, tier 0) words it as a check, a deploy as a refusal.
+            new("VerifyForge", null, () => VerifiesHelpersWithoutKindling, () =>
+            {
+                var policy = ProductQuench.ResolveUnsupportedFeaturePolicy(FactoryContainer.ResolveOrCreate<Microsoft.Extensions.Configuration.IConfigurationRoot>());
+                var run = IsDrift ? ForgeKindler.NoKindleRun.Drift : IsWhatIf ? ForgeKindler.NoKindleRun.WhatIf : ForgeKindler.NoKindleRun.Deploy;
+                try
+                {
+                    FactoryContainer.ResolveOrCreate<IHelperVerifier, HelperVerifier>()
+                        .Verify(silentCmd, _product.Platform, run, _databaseName, _ingestEncoding, _sqlServerMajorVersion, policy);
+                }
+                catch (RunFailedException)
+                {
+                    _helpersRefused = true;
+                    throw;
+                }
+            }, StepPreview.SameCall),
+
+            // The table work runs in temporary tables on MySQL, MariaDB and PostgreSQL: an account that may not create them is
+            // told so before anything changes, instead of the engine's bare refusal part-way through the tables.
+            new("CheckWorkingTables", null, () => _updateTables && _product.Platform.GetBasePlatform() != Platform.SqlServer,
+                () => CheckWorkingTables(tableCmd), StepPreview.SameCall),
 
             // The deployment record's Started row: after the helpers (its table is one of them), before the first change. ProductQuench
             // gives a unit no record in a read-only mode.
@@ -114,14 +140,6 @@ public partial class DatabaseQuench
             {
                 SafeProgressLog($"  Drift: reading this database's SchemaSmith state into {_driftHelperDatabase}");
                 DriftHelperDatabase.CopyState(_driftKindleCommand, _databaseName, _driftHelperDatabase);
-            }, StepPreview.SameCall),
-
-            // H1, tier 0: a drift check without kindling reads the helpers already there, so they must be this build's.
-            new("VerifyForge", null, () => _suppressKindling && IsDrift, () =>
-            {
-                var policy = string.Equals(FactoryContainer.ResolveOrCreate<Microsoft.Extensions.Configuration.IConfigurationRoot>()[Schema.Configuration.SettingsKeys.UnsupportedFeaturePolicy],
-                    "fail", StringComparison.OrdinalIgnoreCase) ? "fail" : "warn";
-                ForgeKindler.VerifyForDrift(silentCmd, _product.Platform, _ingestEncoding, _sqlServerMajorVersion, policy);
             }, StepPreview.SameCall),
 
             // Resolved against per-iteration tokens: the script may reference {{SchemaName}} on a schema template.
@@ -154,12 +172,13 @@ public partial class DatabaseQuench
                 WhatIfLogScripts(_iteration.ObjectScripts.Where(NoTokens).ToList(), DatabaseScriptSlot.Object, objectsCmd);
             }),
 
-            // PostgreSQL domains, enums and sequences come before tables: a column can be OF a domain or enum, a default or
-            // check can name an enum value the package adds, and a default can call nextval() on a sequence.
-            new(CheckpointNames.DomainTypeQuench, CheckpointNames.DomainTypeQuench,
-                () => _product.Platform == Platform.PostgreSQL && _template.DomainTypes.Count > 0, () => QuenchDomainTypes(tableCmd), StepPreview.SameCall),
+            // PostgreSQL enums, domains and sequences come before tables: a column can be OF a domain or enum, a default or
+            // check can name an enum value the package adds, and a default can call nextval() on a sequence. Enums go first,
+            // since a domain can be over an enum, and its check can name one of the enum's values.
             new(CheckpointNames.EnumTypeQuench, CheckpointNames.EnumTypeQuench,
                 () => _product.Platform == Platform.PostgreSQL && _template.EnumTypes.Count > 0, () => QuenchEnumTypes(tableCmd), StepPreview.SameCall),
+            new(CheckpointNames.DomainTypeQuench, CheckpointNames.DomainTypeQuench,
+                () => _product.Platform == Platform.PostgreSQL && _template.DomainTypes.Count > 0, () => QuenchDomainTypes(tableCmd), StepPreview.SameCall),
             new(CheckpointNames.SequenceQuench, CheckpointNames.SequenceQuench,
                 () => (_product.Platform == Platform.PostgreSQL && _template.Sequences.Count > 0) || (_product.Platform == Platform.MariaDb && _template.MariaDbSequences.Count > 0)
                       || (_product.Platform == Platform.SqlServer && _template.SqlServerSequences.Count > 0),
@@ -168,6 +187,27 @@ public partial class DatabaseQuench
             // Not checkpointed: it parses the table JSON into the session's temp tables (#Tables, temp_tables,
             // _SchemaSmith_Tables) that the next table steps read, and those do not survive into a resumed run's session.
             // The procedure adds only what is missing, so running it again on resume is safe and cheap.
+            // Before anything is compared: a declared table this account cannot fully see would read as missing or empty.
+            // A catalog read like any other: a declared table another session's DDL holds is waited for, not failed on.
+            new("DeclaredTablesVisible", null, TablesUpdated, () => RetryOnContention(() =>
+            {
+                // Tier 2: the helper database's routines run with the drift account's rights, so they cannot count what it does not see.
+                if (_driftHelperDatabase != null)
+                {
+                    var unproven = TableVisibilityCheck.IncompleteFromHelperDatabase(tableCmd, _databaseName, TablesThisTargetTakes(tableCmd), out var counted);
+                    if (unproven.Count > 0)
+                        throw new RunFailedException(counted ? TableVisibilityCheck.Refusal(_product.Platform, unproven) : TableVisibilityCheck.DriftRefusal(_databaseName, unproven));
+                    return;
+                }
+                var incomplete = TableVisibilityCheck.Incomplete(tableCmd, _product.Platform, TablesThisTargetTakes(tableCmd));
+                if (incomplete.Count > 0) throw new RunFailedException(TableVisibilityCheck.Refusal(_product.Platform, incomplete));
+            }, tableCmd.Connection), StepPreview.SameCall),
+
+            // Before any table step: the modified-table step drops other changed indexes, which only the indexes step puts
+            // back, so a limit met there would leave those dropped too. A drift check builds nothing, so it is not asked.
+            new("VectorIndexLimits", null, () => _product.Platform == Platform.MariaDb && _updateTables && !IsDrift && _mySqlServerVersionNum >= 1107,
+                () => RetryOnContention(() => RefuseVectorIndexesPastTheServersLimit(tableCmd), tableCmd.Connection), StepPreview.SameCall),
+
             new("MissingTablesAndColumns", null, TablesUpdated, () =>
             {
                 // Said before the change, so a column whose existing NULLs refuse it fails with its reason in view.
@@ -243,7 +283,11 @@ public partial class DatabaseQuench
 
             // #242: after the create passes, so an object created on this run is recorded on this run. A preview records
             // nothing and puts back what the #508 scratch-copy check verified.
-            new("RecordExpressionMap", null, () => _updateTables, () => RecordExpressionMap(tableCmd), StepPreview.SameCall),
+            // A drift check's transaction is rolled back, taking the map's preview writes with it, so it has nothing to
+            // record or undo; a --WhatIf, and a drift check on the helpers already there (no transaction), still call it, to
+            // undo what the adopt step wrote for the preview (#508).
+            new("RecordExpressionMap", null, () => _updateTables && (!IsDrift || (_driftTransaction == null && _driftHelperConnection == null)),
+                () => RecordExpressionMap(tableCmd), StepPreview.SameCall),
 
             new("AfterTableScripts", null, () => true, () =>
             {
@@ -255,15 +299,16 @@ public partial class DatabaseQuench
                 WhatIfLogTemplateScripts(command, "After Table", _iteration.AfterTableScripts, DatabaseScriptSlot.AfterTable);
             }),
 
-            // The final pass picks up an object script that failed earlier on a dependency created since. A preview lists them all.
-            new("ObjectScriptsFinalPass", null, () => IsWhatIf || _iteration.ObjectScripts.Union(_iteration.AfterTablesObjectScripts).Any(s => !s.HasBeenQuenched), () =>
+            // The final pass picks up an object script that failed earlier on a dependency created since, and reports one that
+            // ran but could not have its grants or signatures put back. A preview lists them all.
+            new("ObjectScriptsFinalPass", null, () => IsWhatIf || _iteration.ObjectScripts.Union(_iteration.AfterTablesObjectScripts).Any(s => !s.HasBeenQuenched || s.Error is ReapplyFailedException), () =>
             {
                 SafeProgressLog("  Quenching object scripts");
                 QuenchDatabaseObjectsWithCheckpoint(objectsCmd, _iteration.AfterTablesObjectScripts.ToList(), true, DatabaseScriptSlot.AfterTablesObject);
             }, StepPreview.Log, () =>
             {
                 SafeProgressLog("  [WhatIf] Object scripts (final pass):");
-                WhatIfLogScripts(_iteration.AfterTablesObjectScripts.ToList(), DatabaseScriptSlot.AfterTablesObject, objectsCmd);
+                WhatIfLogScripts(_iteration.AfterTablesObjectScripts.ToList(), DatabaseScriptSlot.AfterTablesObject, objectsCmd, finalPass: true);
             }),
 
             new(CheckpointNames.TableDataDelivery, CheckpointNames.TableDataDelivery, () => _deliverData, () => DeliverTableData(lanes), StepPreview.Log, () =>
@@ -321,11 +366,56 @@ public partial class DatabaseQuench
         "SetupScripts", CheckpointNames.TableDataDelivery, "TableDataScripts", CheckpointNames.VersionStamp,
     };
 
+    /// <summary>
+    /// The only steps a preview limited to some tables runs: reading the target, and the table passes over the tables in
+    /// scope. Named here rather than excluded, so a step added later stays out of a scoped preview until someone decides
+    /// it says something about a table.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> TableScopeSteps = new HashSet<string>
+    {
+        "KindleForge", "DeploymentRecord", "DriftCopyState", "VerifyForge", "CheckWorkingTables", CheckpointNames.ValidateBaseline, "ResolveQueryTokens",
+        "VectorIndexLimits", "MissingTablesAndColumns", "StageDeclaredModules", CheckpointNames.ModifiedTables, "RequeueDroppedModules",
+        "RebuildChangedVectorIndexes", CheckpointNames.IndexesAndConstraints, CheckpointNames.TableFeatures, "RecordExpressionMap",
+        CheckpointNames.ForeignKeys,
+    };
+
+    // Which runs without kindling check the helpers first: the ones that use them. A drift check reads through them, and a run
+    // that updates tables calls the table helpers, which on another version's can fail partway after earlier steps committed,
+    // or preview wrongly. A datafix (UpdateTables off) calls almost none of them, and its least-privilege account cannot read
+    // the stamp, so it is left as it was.
+    // The declared tables this target takes, as the table steps see them: a schema template's {{SchemaName}} is this
+    // iteration's schema, and a table whose ShouldApplyExpression is false here is left out. A gate that cannot be
+    // evaluated keeps its table in, as the deploy would try it.
+    private IEnumerable<(string Schema, string Name)> TablesThisTargetTakes(IDbCommand command) =>
+        _template.Tables.OfType<IDeliverableTable>()
+            .Where(t => t is not Table { ShouldApplyExpression: { Length: > 0 } gate } || GateAllows(command, gate))
+            .Select(t => (TableVisibilityCheck.Unquote((t.Schema ?? "").Replace("{{SchemaName}}", _schemaName ?? "")), TableVisibilityCheck.Unquote(t.Name)))
+            .ToList();
+
+    private bool GateAllows(IDbCommand command, string gate)
+    {
+        try
+        {
+            return FolderGate.ShouldApply(command, ResolveFolderGateExpression(gate));
+        }
+        catch (System.Data.Common.DbException)
+        {
+            return true;
+        }
+    }
+
+    internal bool VerifiesHelpersWithoutKindling =>_suppressKindling && (IsDrift || _updateTables);
+
+    // Set when the helper check refused the target: nothing ran that writes audit rows, and the tables there are another
+    // release's, so the end-of-unit drain is skipped and the refusal stays the target's error.
+    private bool _helpersRefused;
+
     private void RunQuenchSteps(QuenchLanes lanes)
     {
         foreach (var step in QuenchSteps(lanes))
         {
-            if (!step.Applies() || (IsDrift && DriftExcludedSteps.Contains(step.Name))) continue;
+            if (!step.Applies() || (IsDrift && DriftExcludedSteps.Contains(step.Name)) || (_tableScoped && !TableScopeSteps.Contains(step.Name))) continue;
+            ConfirmDeployLock();
             _currentStep = step.Name;
             var sw = Stopwatch.StartNew();
             if (IsWhatIf)
@@ -345,14 +435,17 @@ public partial class DatabaseQuench
             if (step.CheckpointName != null && (!IsWhatIf || step.Preview == StepPreview.SameCall))
                 RunTiming?.Record(LogPrefix, _databaseName, step.Name, sw.ElapsedMilliseconds, 0);
         }
+        ConfirmDeployLock();
     }
 
     private void QuenchDatabaseSettings(IDbCommand command)
     {
         SafeProgressLog(_whatIfOnly ? "  [WhatIf] Database settings" : "  Database settings");
         // Detected here: the version fields above are only filled on some paths (SQL Server's when kindling runs).
-        var major = SettingDescriptors.MajorVersion(_product.Platform, TargetVersionDetector.Detect(command, _product.Platform).ServerComparable);
-        var step = new SettingsStep(kind => SettingDescriptors.For(_product.Platform, SettingScope.Database, kind, major));
+        var comparable = TargetVersionDetector.Detect(command, _product.Platform).ServerComparable;
+        var major = SettingDescriptors.MajorVersion(_product.Platform, comparable);
+        var step = new SettingsStep(kind => SettingDescriptors.For(_product.Platform, SettingScope.Database, kind, major), null,
+            SettingsStep.CatalogRefusal(_product.Platform, SettingScope.Database, comparable));
         var result = step.Run(command, _template.DatabaseSettings, _databaseName, _whatIfOnly, e => FolderGate.ShouldApply(command, e),
             ChangeAudit, AuditTarget, LogSetting);
         if (result.Stopped)
@@ -377,10 +470,10 @@ public partial class DatabaseQuench
         {
             // On SQL Server the script's own error arrives as a message, leaving a null that read as "no".
             _infoMessageException = null;
-            var isValid = Convert.ToBoolean(command.ExecuteScalar());
+            var isValid = Convert.ToBoolean(command.ExecuteScalar(), CultureInfo.InvariantCulture);
             if (_infoMessageException != null) throw _infoMessageException;
             if (!isValid)
-                throw new InvalidOperationException("Invalid baseline for this release");
+                throw new InvalidOperationException(BaselineRefusal.Message("template", _template.Name, _template.BaselineValidationScriptAsWritten ?? _template.BaselineValidationScript));
         });
     }
 
@@ -401,7 +494,6 @@ public partial class DatabaseQuench
             work();
         }
         catch (System.Data.Common.DbException ex) { WriteValidationFailureArtifact(command, label, ex); throw; }
-        catch (SqlServerErrorException ex) { WriteValidationFailureArtifact(command, label, ex); throw; }
         catch (InvalidOperationException ex) { WriteValidationFailureArtifact(command, label, ex); throw; }
         catch (InvalidCastException ex) { WriteValidationFailureArtifact(command, label, ex); throw; }
         catch (FormatException ex) { WriteValidationFailureArtifact(command, label, ex); throw; }
@@ -422,6 +514,7 @@ public partial class DatabaseQuench
         {
             lanes.DeliveryConnection = GetConnection(fireInfoMessageEventOnUserErrors: false);
             deliveryCmd = Timeouts.NewCommand(lanes.DeliveryConnection);
+            JoinDeployWork(deliveryCmd);
         }
         RegisterMergeScriptHelper();
 

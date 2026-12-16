@@ -49,15 +49,15 @@ public static class ResourceLoader
         var basePlatform = platform.GetBasePlatform();
         if (basePlatform != platform)
         {
-            var variantSuffix = $".Scripts.{platform}.{scriptName}".ToUpper();
-            var variantMatch = resourceNames.FirstOrDefault(r => r.ToUpper().EndsWith(variantSuffix));
+            var variantSuffix = $".Scripts.{platform}.{scriptName}".ToUpperInvariant();
+            var variantMatch = resourceNames.FirstOrDefault(r => r.ToUpperInvariant().EndsWith(variantSuffix, StringComparison.Ordinal));
             if (variantMatch != null)
                 return assembly.GetManifestResourceStream(variantMatch);
         }
 
         // Try base platform folder (e.g., Scripts/SqlServer/scriptName)
-        var baseSuffix = $".Scripts.{basePlatform}.{scriptName}".ToUpper();
-        var baseMatch = resourceNames.FirstOrDefault(r => r.ToUpper().EndsWith(baseSuffix));
+        var baseSuffix = $".Scripts.{basePlatform}.{scriptName}".ToUpperInvariant();
+        var baseMatch = resourceNames.FirstOrDefault(r => r.ToUpperInvariant().EndsWith(baseSuffix, StringComparison.Ordinal));
         if (baseMatch != null)
             return assembly.GetManifestResourceStream(baseMatch);
 
@@ -72,7 +72,7 @@ public static class ResourceLoader
         var resourceNames = fromAssembly.GetManifestResourceNames();
 
         var fullyQualifiedFileName = (from a in resourceNames
-                                      where a.Trim().ToUpper().EndsWith("." + fileName.Trim().ToUpper())
+                                      where a.Trim().ToUpperInvariant().EndsWith("." + fileName.Trim().ToUpperInvariant(), StringComparison.Ordinal)
                                       select a).FirstOrDefault();
         if (!string.IsNullOrEmpty(fullyQualifiedFileName)) return fromAssembly.GetManifestResourceStream(fullyQualifiedFileName)!;
 
@@ -80,7 +80,7 @@ public static class ResourceLoader
         foreach (var assembly in assemblies)
         {
             resourceNames = assembly.GetManifestResourceNames();
-            fullyQualifiedFileName = (from a in resourceNames where a.Trim().ToUpper().EndsWith("." + fileName.Trim().ToUpper()) select a).FirstOrDefault();
+            fullyQualifiedFileName = (from a in resourceNames where a.Trim().ToUpperInvariant().EndsWith("." + fileName.Trim().ToUpperInvariant(), StringComparison.Ordinal) select a).FirstOrDefault();
             if (!string.IsNullOrEmpty(fullyQualifiedFileName)) return assembly.GetManifestResourceStream(fullyQualifiedFileName)!;
         }
 

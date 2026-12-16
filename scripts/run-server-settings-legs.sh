@@ -12,6 +12,8 @@
 #        FLOOR=1 ...                                          the floor images instead of the modern ones
 #        MYSQL_IMAGE=mysql:8.0 ...                            any one image (SQLSERVER_, POSTGRES_, MARIADB_IMAGE too)
 set -u
+. scripts/gate-ledger.sh
+gate_require_pretest || exit 1
 
 PASSWORD='Settings!Leg2026x'
 ENGINES=${ENGINES:-"SqlServer PostgreSQL MySQL MariaDb"}
@@ -73,8 +75,11 @@ for engine in $ENGINES; do
       probe="/opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P '$PASSWORD' -Q \"$agent\" || /opt/mssql-tools/bin/sqlcmd -b -S localhost -U sa -P '$PASSWORD' -Q \"$agent\"" ;;
     PostgreSQL)
       port=14451; prefix=PostgreSQL; user=postgres; image=$POSTGRES_IMAGE
+      # The server reads the locale list at start, so the Turkish libc locale is generated first
+      # (TurkishLibcEnumeratedValueConvergenceTests).
       docker run -d --rm --name "$name" --memory 1g --memory-swap 1g -p "$port:5432" \
-        -e POSTGRES_PASSWORD="$PASSWORD" "$image" >/dev/null
+        -e POSTGRES_PASSWORD="$PASSWORD" --entrypoint bash "$image" \
+        -c 'localedef -i tr_TR -f UTF-8 tr_TR.UTF-8 && exec docker-entrypoint.sh postgres' >/dev/null
       probe="pg_isready -U postgres" ;;
     MySQL)
       port=14452; prefix=MySQL; user=root; image=$MYSQL_IMAGE
@@ -126,4 +131,8 @@ for engine in $ENGINES; do
 done
 
 [ "$FAILED" = "0" ] && echo "PASS: server settings on every engine." || echo "FAIL: at least one engine is red."
+# Every engine, or it is not the gate.
+if [ "$FAILED" = "0" ] && [ "$ENGINES" = "SqlServer PostgreSQL MySQL MariaDb" ]; then
+  [ "${FLOOR:-0}" = "1" ] && gate_record settings-floor || gate_record settings
+fi
 exit $FAILED

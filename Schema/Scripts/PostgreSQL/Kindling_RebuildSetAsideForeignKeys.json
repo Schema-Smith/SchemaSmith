@@ -28,8 +28,48 @@
       "Nullable": false
     },
     {
-      "Name": "Definition",
+      "Name": "ChildColumnNames",
       "DataType": "TEXT",
+      "Nullable": false
+    },
+    {
+      "Name": "ReferencedColumnNames",
+      "DataType": "TEXT",
+      "Nullable": false
+    },
+    {
+      "Name": "DeleteAction",
+      "DataType": "TEXT",
+      "Nullable": false
+    },
+    {
+      "Name": "UpdateAction",
+      "DataType": "TEXT",
+      "Nullable": false
+    },
+    {
+      "Name": "DeleteSetColumnNames",
+      "DataType": "TEXT",
+      "Nullable": true
+    },
+    {
+      "Name": "IsPeriod",
+      "DataType": "BOOLEAN",
+      "Nullable": true
+    },
+    {
+      "Name": "MatchType",
+      "DataType": "TEXT",
+      "Nullable": false
+    },
+    {
+      "Name": "IsDeferrable",
+      "DataType": "BOOLEAN",
+      "Nullable": false
+    },
+    {
+      "Name": "InitiallyDeferred",
+      "DataType": "BOOLEAN",
       "Nullable": false
     },
     {

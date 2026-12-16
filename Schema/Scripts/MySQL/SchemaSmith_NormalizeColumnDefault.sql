@@ -11,6 +11,7 @@ CREATE FUNCTION SchemaSmith_NormalizeColumnDefault(
 ) RETURNS TEXT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     -- Canonicalizes INFORMATION_SCHEMA.COLUMN_DEFAULT for desired-vs-live column comparison.
     -- MySQL already reports COLUMN_DEFAULT in the form SchemaSmith's comparison expects (SQL NULL

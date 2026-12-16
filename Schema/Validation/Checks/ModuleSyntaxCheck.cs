@@ -23,7 +23,7 @@ public sealed class ModuleSyntaxCheck : ISchemaCheck
     private const string Category = "Script";
     // 2017 is the first major whose every build accepts CREATE OR ALTER; "2016" admits the RTM build, which does not.
     private const int FirstMajorAcceptingCreateOrAlter = 14;
-    private static readonly Regex CreateOrAlter = new(@"\bCREATE\s+OR\s+ALTER\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex CreateOrAlter = new(@"\bCREATE\s+OR\s+ALTER\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public IEnumerable<Finding> Run(ValidationContext ctx)
     {

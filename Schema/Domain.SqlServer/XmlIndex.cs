@@ -20,7 +20,7 @@ namespace Schema.Domain.SqlServer
         [JsonProperty(Order = 4)]
         public string PrimaryIndex { get; set; }
 
-        [SchemaProperty(Pattern = "VALUE|PATH|PROPERTY")]
+        [SchemaProperty(Pattern = "VALUE|PATH|PROPERTY", PatternIgnoreCase = true)]
         [JsonProperty(Order = 5)]
         public string SecondaryIndexType { get; set; }
 

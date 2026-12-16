@@ -115,7 +115,7 @@ BEGIN
       FROM temp_domain_types t
       JOIN pg_type ty ON ty.typname = t."Name" AND ty.typtype = 'd'
       JOIN pg_namespace n ON n.oid = ty.typnamespace AND n.nspname = t."Schema"
-     WHERE LOWER(TRIM(t."DataType")) <> LOWER(FORMAT_TYPE(ty.typbasetype, ty.typtypmod))
+     WHERE LOWER(TRIM(t."DataType") COLLATE "C") <> LOWER(FORMAT_TYPE(ty.typbasetype, ty.typtypmod) COLLATE "C")
   LOOP
     -- to_regtype FIRST, and it is doing two jobs. It reports whether this server knows the declared type
     -- at all -- returning NULL for a well-formed but unknown name, so an unrecognised type is refused by

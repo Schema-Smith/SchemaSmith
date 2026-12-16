@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_SupportsDescendingIndex`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when the target actually stores DESC index key parts (rather than parsing-and-ignoring them):
   --   * MySQL: since 8.0.0 -> major >= 8.

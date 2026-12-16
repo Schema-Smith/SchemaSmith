@@ -4,6 +4,7 @@ using System.Data;
 using NUnit.Framework;
 using Schema.Domain;
 using SchemaTongs.IntegrationTests.Shared;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaTongs.IntegrationTests.PostgreSQL;
 
@@ -21,6 +22,7 @@ public class SettingsExtractionTests : SettingsExtractionSharedTests
 
     protected override void CreateSourceDatabase(IDbCommand cmd, string name)
     {
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = $"CREATE DATABASE \"{name}\"";
         cmd.ExecuteNonQuery();
         cmd.CommandText = $"ALTER DATABASE \"{name}\" SET work_mem = '12MB'";
@@ -32,6 +34,7 @@ public class SettingsExtractionTests : SettingsExtractionSharedTests
         // WITH (FORCE) is PostgreSQL 13; ending the sessions first works on every supported version.
         cmd.CommandText = $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{name}' AND pid <> pg_backend_pid()";
         cmd.ExecuteNonQuery();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = $"DROP DATABASE IF EXISTS \"{name}\"";
         cmd.ExecuteNonQuery();
     }

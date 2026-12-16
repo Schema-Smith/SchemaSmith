@@ -12,6 +12,7 @@ using Schema.Domain;
 using Schema.Domain.SqlServer;
 using Schema.Isolators;
 using Schema.Utility;
+using Schema.DataAccess;
 
 namespace SchemaQuench.UnitTests;
 
@@ -33,6 +34,13 @@ public class ProductQuenchTests
     {
         Assert.That(DatabaseQuench.ConnectFailure(Platform.PostgreSQL, "localhost", "Shop_Tenant1", "deployer", "The operation has timed out"),
             Is.EqualTo("Unable to connect to PostgreSQL at localhost [Database: Shop_Tenant1] with user deployer: The operation has timed out"));
+    }
+
+    [Test]
+    public void AnUnknownTargetTemplate_ListsTheLoadedTemplatesInOrdinalOrder_WhateverTheLoadOrder()
+    {
+        Assert.That(ProductQuench.UnknownTargetTemplates(["Nope"], ["Zeta", "alpha", "Beta"]),
+            Is.EqualTo("Target.Templates value(s) not present in the loaded template list: [Nope]. Available: [Beta,Zeta,alpha]."));
     }
 
     #region Platform Dispatch - Init Database
@@ -1394,6 +1402,84 @@ public class ProductQuenchTests
 
     #endregion
 
+    #region References into another tenant
+
+    // A schema template whose foreign key names a tenant outright: the deploy warns once per database, from the tenant
+    // list the enumeration already holds, without running anything to find it.
+    private static Template TenantTemplateWithForeignKeyInto(Product product, string relatedSchema)
+    {
+        var template = new Template
+        {
+            Name = "TenantBody",
+            Product = product,
+            DatabaseIdentificationScript = "SELECT name FROM sys.databases",
+            SchemaIdentificationScript = "SELECT schema_name FROM sys.schemas"
+        };
+        template.Tables.Add(new Schema.Domain.SqlServer.SqlServerTable
+        {
+            Name = "Orders",
+            Schema = "{{SchemaName}}",
+            ForeignKeys = { new Schema.Domain.SqlServer.SqlServerForeignKey { Name = "FK_Orders_Customers", Columns = "CustomerId", RelatedTable = "Customers", RelatedColumns = "Id", RelatedTableSchema = relatedSchema } }
+        });
+        return template;
+    }
+
+    [Test]
+    public void QuenchTemplate_ForeignKeyIntoAnotherTenant_WarnsPerDatabase_WithoutAnotherQuery()
+    {
+        WithMinimalSqlServerProductQuench(quench =>
+        {
+            quench.IdentifiedDatabases["primary"] = new[] { "AppA", "AppB" };
+            quench.SchemaDiscoveryResults[("primary", "AppA")] = new List<string> { "acme", "beta" };
+            quench.SchemaDiscoveryResults[("primary", "AppB")] = new List<string> { "globex", "initech" };
+
+            quench.InvokeQuenchTemplate(TenantTemplateWithForeignKeyInto(quench.LoadedProduct, "acme"));
+
+            var warnings = quench.ProgressLogLines.Where(l => l.StartsWith("WARN:")).ToList();
+            Assert.Multiple(() =>
+            {
+                Assert.That(warnings, Has.Count.EqualTo(1), string.Join("\n", quench.ProgressLogLines));
+                Assert.That(warnings[0], Does.Contain("[primary].[AppA]").And.Contain("FK_Orders_Customers").And.Contain("'acme'"));
+                Assert.That(quench.UpdateFailed, Is.False, "a warning does not fail the template");
+                Assert.That(quench.DispatchedWorkUnits, Has.Count.EqualTo(4), "every tenant still deploys");
+                Assert.That(quench.DiscoverSchemasCallCount, Is.EqualTo(2), "one discovery per database, as before");
+                Assert.That(quench.GetCommandCallCount, Is.EqualTo(1), "one database identification, as before");
+            });
+        });
+    }
+
+    [Test]
+    public void QuenchTemplate_TemplateTargetsNarrowedToTheOneTenantNamed_WarnsAsTheOnlyTenant()
+    {
+        WithMinimalSqlServerProductQuench(quench =>
+        {
+            quench.IdentifiedDatabases["primary"] = new[] { "AppA" };
+
+            quench.InvokeQuenchTemplate(TenantTemplateWithForeignKeyInto(quench.LoadedProduct, "acme"));
+
+            var warnings = quench.ProgressLogLines.Where(l => l.StartsWith("WARN:")).ToList();
+            Assert.That(warnings, Has.Count.EqualTo(1), string.Join("\n", quench.ProgressLogLines));
+            Assert.That(warnings[0], Does.Contain("the only tenant this template deploys to"));
+            Assert.That(quench.UpdateFailed, Is.False);
+        }, extraConfig: new Dictionary<string, string> { ["Target:TemplateTargets:TenantBody:Schemas:0"] = "acme" });
+    }
+
+    [Test]
+    public void QuenchTemplate_ForeignKeyIntoASharedSchema_IsQuiet()
+    {
+        WithMinimalSqlServerProductQuench(quench =>
+        {
+            quench.IdentifiedDatabases["primary"] = new[] { "AppA" };
+            quench.SchemaDiscoveryResults[("primary", "AppA")] = new List<string> { "acme", "beta" };
+
+            quench.InvokeQuenchTemplate(TenantTemplateWithForeignKeyInto(quench.LoadedProduct, "dbo"));
+
+            Assert.That(quench.ProgressLogLines.Where(l => l.StartsWith("WARN:")), Is.Empty);
+        });
+    }
+
+    #endregion
+
     #region TemplateTargets Enumeration Override (Slice 2 — Issue #257)
 
     [Test]
@@ -2379,6 +2465,41 @@ public class ProductQuenchTests
         });
     }
 
+    // A refused product baseline names the product, the setting and the script as the author wrote it, tokens and all:
+    // the author recognises their own expression, and a token's value stays out of the log.
+    [Test]
+    public void ARefusedProductBaseline_NamesTheProductTheSettingAndTheScriptAsWritten()
+    {
+        WithMinimalSqlServerProductQuench(quench =>
+        {
+            var command = Substitute.For<IDbCommand>();
+            command.ExecuteScalar().Returns(0);
+
+            var ex = Assert.Throws<RunFailedException>(() => quench.ValidateProductBaseline(command));
+            Assert.Multiple(() =>
+            {
+                Assert.That(command.CommandText, Is.EqualTo("SELECT 0"), "the engine runs the script with its token resolved");
+                Assert.That(ex!.Message, Is.EqualTo("Invalid baseline for this release: product TestProduct's BaselineValidationScript did not return true: SELECT {{Ready}}"));
+            });
+        }, productScriptTokensJson: "{ \"Ready\": \"0\" }, \"BaselineValidationScript\": \"SELECT {{Ready}}\"");
+    }
+
+    [Test]
+    public void ARefusedBaselinesScript_IsQuotedOnOneLine_AndALongOneIsCut()
+    {
+        var oneLine = BaselineRefusal.Message("template", "Main", "SELECT CASE\r\n    WHEN 1 = 0\n\tTHEN 1 ELSE 0 END  ");
+        var longScript = "SELECT " + new string('x', 400);
+        var cut = BaselineRefusal.Message("template", "Main", longScript);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(oneLine, Is.EqualTo("Invalid baseline for this release: template Main's BaselineValidationScript did not return true: SELECT CASE WHEN 1 = 0 THEN 1 ELSE 0 END"));
+            Assert.That(cut, Does.EndWith("…").And.Contains(": SELECT xxx"));
+            Assert.That(cut.Length, Is.LessThan(longScript.Length), "a long script is cut rather than filling the log line");
+            Assert.That(BaselineRefusal.Message("product", "P", null), Is.EqualTo("Invalid baseline for this release: product P's BaselineValidationScript did not return true"));
+        });
+    }
+
     [Test]
     public void GateProductFolders_ExpressionThrows_PropagatesFailClosed()
     {
@@ -2919,103 +3040,8 @@ public class ProductQuenchTests
 
     #endregion
 
-    #region DropTablesRemovedFromProduct cascade (env + product + template, defaultValue: true)
+    #region ConfigBool
 
-    [Test]
-    public void DropTablesRemoved_AllAbsent_DefaultTrue()
-    {
-        // Env unset, product null, template null -> default true.
-        Assert.That(ProductQuench.ResolveCascadedFlag(null, null, null, defaultValue: true), Is.True);
-    }
-
-    [Test]
-    public void DropTablesRemoved_ProductFalse_EnvAbsent_False()
-    {
-        // The SchemaShears patch case: product vetoes the default-true ambient.
-        Assert.That(ProductQuench.ResolveCascadedFlag(null, false, null, defaultValue: true), Is.False);
-    }
-
-    [Test]
-    public void DropTablesRemoved_EnvFalse_ProductTrue_False()
-    {
-        // Env false wins regardless of product (false dominates).
-        Assert.That(ProductQuench.ResolveCascadedFlag(false, true, null, defaultValue: true), Is.False);
-    }
-
-    [Test]
-    public void DropTablesRemoved_BothFalse_False()
-    {
-        Assert.That(ProductQuench.ResolveCascadedFlag(false, false, null, defaultValue: true), Is.False);
-    }
-
-    [Test]
-    public void DropTablesRemoved_TemplateFalse_OverridesProductTrue_False()
-    {
-        // Template-level false suppresses even when env+product say true.
-        Assert.That(ProductQuench.ResolveCascadedFlag(null, true, false, defaultValue: true), Is.False);
-    }
-
-    #endregion
-
-    #region DropColumnsRemovedFromProduct cascade (env + product + template, defaultValue: true)
-
-    [Test]
-    public void DropColumnsRemoved_AllAbsent_DefaultTrue()
-    {
-        // Env unset, product null, template null -> default true (drop).
-        Assert.That(ProductQuench.ResolveCascadedFlag(null, null, null, defaultValue: true), Is.True);
-    }
-
-    [Test]
-    public void DropColumnsRemoved_TemplateFalse_ResolvesToFalse()
-    {
-        // Template flag false -> resolved false.
-        Assert.That(ProductQuench.ResolveCascadedFlag(null, null, false, defaultValue: true), Is.False);
-    }
-
-    [Test]
-    public void DropColumnsRemoved_EnvFalse_ResolvesToFalse()
-    {
-        // Env false + product/template null -> false.
-        Assert.That(ProductQuench.ResolveCascadedFlag(false, null, null, defaultValue: true), Is.False);
-    }
-
-    #endregion
-
-    #region DropForeignKeysRemovedFromProduct cascade (env + product + template, defaultValue: true)
-
-    [Test]
-    public void DropForeignKeysRemoved_TemplateFalse_ResolvesToFalse()
-    {
-        // Template false suppresses the default-true ambient — the SchemaShears patch case.
-        Assert.That(ProductQuench.ResolveCascadedFlag(null, null, false, defaultValue: true), Is.False);
-    }
-
-    [Test]
-    public void DropForeignKeysRemoved_EnvFalse_ResolvesToFalse()
-    {
-        // Env false with product/template absent -> false (env dominates).
-        Assert.That(ProductQuench.ResolveCascadedFlag(false, null, null, defaultValue: true), Is.False);
-    }
-
-    [Test]
-    public void DropForeignKeysRemoved_AllAbsent_DefaultTrue()
-    {
-        // No env, no product flag, no template flag -> default true (drop by default).
-        Assert.That(ProductQuench.ResolveCascadedFlag(null, null, null, defaultValue: true), Is.True);
-    }
-
-    #endregion
-
-    #region ResolveCascadedFlag + ConfigBool
-
-    [Test] public void Cascade_AllAbsent_ReturnsDefault_True()  => Assert.That(ProductQuench.ResolveCascadedFlag(null,null,null,true), Is.True);
-    [Test] public void Cascade_AllAbsent_ReturnsDefault_False() => Assert.That(ProductQuench.ResolveCascadedFlag(null,null,null,false), Is.False);
-    [Test] public void Cascade_EnvFalse_ProductTrue_StaysFalse() => Assert.That(ProductQuench.ResolveCascadedFlag(false,true,null,true), Is.False);
-    [Test] public void Cascade_EnvTrue_ProductFalse_False()      => Assert.That(ProductQuench.ResolveCascadedFlag(true,false,null,false), Is.False);
-    [Test] public void Cascade_DefaultFalse_EnvTrue_Enables()    => Assert.That(ProductQuench.ResolveCascadedFlag(true,null,null,false), Is.True);
-    [Test] public void Cascade_TemplateFalse_Tightens()          => Assert.That(ProductQuench.ResolveCascadedFlag(null,null,false,true), Is.False);
-    [Test] public void Cascade_TemplateTrue_CannotBeatAncestorFalse() => Assert.That(ProductQuench.ResolveCascadedFlag(false,null,true,false), Is.False);
     [Test] public void ConfigBool_Absent_Null()  { var c = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string>()).Build(); Assert.That(ProductQuench.ConfigBool(c,"X"), Is.Null); }
     [Test] public void ConfigBool_False_False()   { var c = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string>{["X"]="false"}).Build(); Assert.That(ProductQuench.ConfigBool(c,"X"), Is.False); }
     [Test] public void ConfigBool_True_True()     { var c = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string>{["X"]="true"}).Build(); Assert.That(ProductQuench.ConfigBool(c,"X"), Is.True); }
@@ -3031,83 +3057,7 @@ public class ProductQuenchTests
 
     #endregion
 
-    #region ResolveCascadedPolicy (most-specific-wins, WHOLE object) + env-tier composition
-
-    // Deliberately NOT the semantics of ResolveCascadedFlag above: no veto, no combining. The nearest
-    // non-null level is returned entire and the levels below it are never consulted.
-    private static RebuildPolicy Rebuild(string mode, int? threshold = null, bool onOrderMismatch = false) =>
-        new() { Mode = mode, Threshold = threshold, OnOrderMismatch = onOrderMismatch };
-
-    [Test]
-    public void RebuildPolicy_TableWinsOverEveryHigherLevel()
-    {
-        var table = Rebuild("ALWAYS");
-        Assert.That(ProductQuench.ResolveCascadedPolicy(Rebuild("NEVER"), Rebuild("THRESHOLD", 5), Rebuild("NEVER"), table),
-            Is.SameAs(table));
-    }
-
-    [Test]
-    public void RebuildPolicy_TemplateWinsWhenTableIsNull()
-    {
-        var template = Rebuild("THRESHOLD", 2);
-        Assert.That(ProductQuench.ResolveCascadedPolicy(Rebuild("NEVER"), Rebuild("ALWAYS"), template, null),
-            Is.SameAs(template));
-    }
-
-    [Test]
-    public void RebuildPolicy_ProductWinsWhenTableAndTemplateAreNull()
-    {
-        var product = Rebuild("ALWAYS");
-        Assert.That(ProductQuench.ResolveCascadedPolicy(Rebuild("NEVER"), product, null, null), Is.SameAs(product));
-    }
-
-    [Test]
-    public void RebuildPolicy_EnvIsTheLastResortBeforeTheDefault()
-    {
-        var env = Rebuild("THRESHOLD", 9);
-        Assert.That(ProductQuench.ResolveCascadedPolicy(env, null, null, null), Is.SameAs(env));
-    }
-
-    [Test]
-    public void RebuildPolicy_AllLevelsNull_YieldsNever()
-    {
-        var resolved = ProductQuench.ResolveCascadedPolicy(null, null, null, null);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(resolved, Is.Not.Null, "callers must never have to null-check the resolved policy");
-            Assert.That(resolved.Mode, Is.EqualTo("NEVER"));
-            Assert.That(resolved.Threshold, Is.Null);
-            Assert.That(resolved.OnOrderMismatch, Is.False);
-        });
-    }
-
-    [Test]
-    public void RebuildPolicy_TableDoesNotInheritAHigherLevelsThreshold()
-    {
-        // THE case this resolver exists to get right. The product asks for THRESHOLD 5; the table
-        // overrides with ALWAYS and nothing else. If the levels blended field-by-field the table would
-        // silently acquire Threshold 5 -- a trigger its author never wrote. It takes its policy WHOLE.
-        var resolved = ProductQuench.ResolveCascadedPolicy(
-            env: null, product: Rebuild("THRESHOLD", 5), template: null, table: Rebuild("ALWAYS"));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(resolved.Mode, Is.EqualTo("ALWAYS"));
-            Assert.That(resolved.Threshold, Is.Null,
-                "the product's Threshold must NOT leak into a table that declared its own policy");
-        });
-    }
-
-    [Test]
-    public void RebuildPolicy_TableDoesNotInheritAHigherLevelsOnOrderMismatch()
-    {
-        var resolved = ProductQuench.ResolveCascadedPolicy(
-            env: null, product: Rebuild("NEVER", onOrderMismatch: true), template: null, table: Rebuild("ALWAYS"));
-
-        Assert.That(resolved.OnOrderMismatch, Is.False,
-            "composition is WITHIN a level -- an order-mismatch trigger does not cross the cascade");
-    }
+    #region Drop and policy settings
 
     // Most drop settings default to true, so a value that is not true or false -- "flase" meant as false -- used to read as
     // unset and fall through to dropping. It stops the run instead, naming the setting.
@@ -3122,6 +3072,72 @@ public class ProductQuenchTests
     {
         Assert.That(() => ProductQuench.RefuseNonBooleanDropSettings(Cfg((key, value))), Throws.InstanceOf<RunFailedException>()
             .With.Message.Contains(key).And.Message.Contains($"'{value}'").And.Message.Contains("true or false"));
+    }
+
+    // The switch was read by its presence alone, so --ExitZeroOnDowngrade:false turned it on.
+    [TestCase("schemaquench.exe --ExitZeroOnDowngrade:false", null, false)]
+    [TestCase("schemaquench.exe --ExitZeroOnDowngrade:false", "true", false)]
+    [TestCase("schemaquench.exe --ExitZeroOnDowngrade", null, true)]
+    [TestCase("schemaquench.exe --ExitZeroOnDowngrade:true", null, true)]
+    [TestCase("schemaquench.exe", "true", true)]
+    [TestCase("schemaquench.exe", null, false)]
+    public void ExitZeroOnDowngrade_SetToFalseOnTheCommandLine_IsOff(string commandLine, string setting, bool expected)
+    {
+        var env = Substitute.For<IEnvironment>();
+        env.CommandLine.Returns(commandLine);
+        lock (FactoryContainer.SharedLockObject)
+        {
+            FactoryContainer.Register(env);
+            try
+            {
+                Assert.That(ProductQuench.ExitZeroOnDowngradeOn(Cfg(("ExitZeroOnDowngrade", setting))), Is.EqualTo(expected));
+            }
+            finally
+            {
+                FactoryContainer.Unregister<IEnvironment>();
+            }
+        }
+    }
+
+    // A typo in the safety switch only warned, and the run went on with drop protection off.
+    [TestCase("yes")]
+    [TestCase("flase")]
+    [TestCase("1")]
+    public void PreventDropThatIsNotTrueOrFalse_StopsTheRun_RatherThanRunningUnprotected(string value)
+    {
+        Assert.That(() => ProductQuench.RefuseNonBooleanDropSettings(Cfg(("PreventDrop", value))), Throws.InstanceOf<RunFailedException>()
+            .With.Message.Contains("PreventDrop").And.Message.Contains($"'{value}'").And.Message.Contains("true or false")
+            .And.Message.Not.Contains("package's setting"));
+    }
+
+    // Any value but "fail" was read as "warn", so "Fail " or "abort" meant as fail let unsupported features degrade.
+    [TestCase("abort")]
+    [TestCase("error")]
+    [TestCase("stop")]
+    public void AnUnsupportedFeaturePolicyThatIsNotWarnOrFail_StopsTheRun_NamingIt(string value)
+    {
+        Assert.That(() => ProductQuench.RefuseUnknownUnsupportedFeaturePolicy(Cfg(("Target:UnsupportedFeaturePolicy", value))),
+            Throws.InstanceOf<RunFailedException>().With.Message.Contains("Target:UnsupportedFeaturePolicy")
+                .And.Message.Contains($"'{value}'").And.Message.Contains("warn or fail"));
+    }
+
+    [TestCase("warn")]
+    [TestCase("FAIL")]
+    [TestCase(" fail ")]
+    [TestCase(null)]
+    public void UnsupportedFeaturePolicyWarnFailOrUnset_IsAccepted(string value)
+    {
+        Assert.That(() => ProductQuench.RefuseUnknownUnsupportedFeaturePolicy(Cfg(("Target:UnsupportedFeaturePolicy", value))), Throws.Nothing);
+    }
+
+    // An accepted value means the same thing at every reader: " FAIL " was accepted and then read as warn.
+    [TestCase(" FAIL ", "fail")]
+    [TestCase("fail", "fail")]
+    [TestCase("Warn", "warn")]
+    [TestCase(null, "warn")]
+    public void UnsupportedFeaturePolicy_ResolvesTrimmedAndCaseInsensitive(string value, string expected)
+    {
+        Assert.That(ProductQuench.ResolveUnsupportedFeaturePolicy(Cfg(("Target:UnsupportedFeaturePolicy", value))), Is.EqualTo(expected));
     }
 
     [Test]
@@ -3148,63 +3164,5 @@ public class ProductQuenchTests
         Assert.That(() => ProductQuench.RefuseNonBooleanDropSettings(Cfg(("DropTablesRemovedFromProduct", "False"), ("DropColumnsRemovedFromProduct", "true"),
             ("DropIndexesRemovedFromProduct", " "))), Throws.Nothing);
     }
-
-    [Test]
-    public void EnvRebuildPolicy_AbsentWhenNoKeyIsSet()
-    {
-        // An all-defaults object here would shadow a product or template policy that the operator never
-        // meant to override, so "nothing configured" has to stay null rather than become NEVER.
-        Assert.That(ProductQuench.ReadEnvRebuildPolicy(Cfg()), Is.Null);
-    }
-
-    [Test]
-    public void EnvRebuildPolicy_ComposesTheThreeKeysIntoOnePolicy()
-    {
-        var policy = ProductQuench.ReadEnvRebuildPolicy(Cfg(
-            ("RebuildPolicyMode", "threshold"),
-            ("RebuildPolicyThreshold", "4"),
-            ("RebuildPolicyOnOrderMismatch", "true")));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(policy.Mode, Is.EqualTo("THRESHOLD"), "the mode is upper-cased to the authored form");
-            Assert.That(policy.Threshold, Is.EqualTo(4));
-            Assert.That(policy.OnOrderMismatch, Is.True);
-        });
-    }
-
-    // A threshold that is not a whole number read as unset, so the policy ran with its default and nothing said so -- the
-    // same trap a mistyped drop setting was.
-    [Test]
-    public void EnvRebuildPolicy_AThresholdThatIsNotANumber_StopsTheRunNamingTheSetting()
-    {
-        var e = Assert.Throws<RunFailedException>(() => ProductQuench.ReadEnvRebuildPolicy(Cfg(("RebuildPolicyThreshold", "1O"))));
-        Assert.That(e.Message, Does.Contain("RebuildPolicyThreshold").And.Contain("'1O'"));
-    }
-
-    [Test]
-    public void EnvRebuildPolicy_OnOrderMismatchAloneStillProducesAPolicy()
-    {
-        var policy = ProductQuench.ReadEnvRebuildPolicy(Cfg(("RebuildPolicyOnOrderMismatch", "true")));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(policy, Is.Not.Null);
-            Assert.That(policy.Mode, Is.EqualTo("NEVER"), "an unset mode stays at the default");
-            Assert.That(policy.OnOrderMismatch, Is.True);
-        });
-    }
-
-    // SS-TBL-001 checks the package's policies, never the environment's, so a THRESHOLD whose threshold does not parse used
-    // to deploy with no threshold and nothing said. The run stops instead, naming the setting.
-    [Test]
-    public void EnvRebuildPolicy_ThresholdModeWithAThresholdThatDoesNotParse_StopsTheRun()
-    {
-        var e = Assert.Throws<RunFailedException>(() => ProductQuench.ReadEnvRebuildPolicy(Cfg(
-            ("RebuildPolicyMode", "THRESHOLD"), ("RebuildPolicyThreshold", "banana"))));
-
-        Assert.That(e.Message, Does.Contain("RebuildPolicyThreshold").And.Contain("'banana'"));
-    }
-
     #endregion
 }

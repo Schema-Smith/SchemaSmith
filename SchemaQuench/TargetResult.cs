@@ -20,7 +20,10 @@ public sealed record TargetResult(
     long DurationMs,
     string DatabaseSource = "",
     string SchemaSource = "",
-    string ConnectedAs = null)
+    string ConnectedAs = null,
+    string Port = null,
+    // Null when the unit ended before the version was detected.
+    Reporting.TargetEngine Engine = null)
 {
     /// <summary>
     /// Derives a work unit's <see cref="TargetOutcome"/> from <c>DatabaseQuench.QuenchSuccessful</c>
@@ -29,8 +32,9 @@ public sealed record TargetResult(
     /// method on the record itself (not a separate helper class) — deliberately named to avoid
     /// colliding with <c>ProductQuench.TargetResults</c>, the plural collection-accessor property.
     /// </summary>
-    public static TargetOutcome DeriveOutcome(bool quenchSuccessful, bool wasSkipped) =>
+    public static TargetOutcome DeriveOutcome(bool quenchSuccessful, bool wasSkipped, bool incomplete = false) =>
         !quenchSuccessful ? TargetOutcome.Failed
         : wasSkipped      ? TargetOutcome.Skipped
+        : incomplete      ? TargetOutcome.Incomplete
         :                   TargetOutcome.Success;
 }

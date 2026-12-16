@@ -16,6 +16,7 @@ public class ExtractionFileIndex
     private readonly Dictionary<string, List<string>> _fileIndex = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _writtenFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _excludedFromOrphans = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _attempted = new(StringComparer.OrdinalIgnoreCase);
 
     public void BuildIndex(string baseFolderPath)
     {
@@ -71,12 +72,24 @@ public class ExtractionFileIndex
         _excludedFromOrphans.Add(fileName);
     }
 
+    // An object this run set out to extract is in the database whatever became of its extraction (refused, failed, or
+    // its file could not be written). Its file is not an orphan: only an object the run never found was removed.
+    public void RetainAttempted(string fileStem)
+    {
+        if (!string.IsNullOrEmpty(fileStem)) _attempted.Add(fileStem);
+    }
+
+    /// <summary>Files of objects this run attempted but did not write, kept out of the orphans by the last <see cref="GetOrphans"/>.</summary>
+    public List<string> RetainedAttempted { get; private set; } = [];
+
     public List<string> GetOrphans()
     {
-        return _fileIndex.Values
+        var notWritten = _fileIndex.Values
             .SelectMany(paths => paths)
             .Where(path => !_writtenFiles.Contains(path)
                         && !_excludedFromOrphans.Contains(Path.GetFileName(path)))
             .ToList();
+        RetainedAttempted = notWritten.Where(path => _attempted.Contains(Path.GetFileNameWithoutExtension(path))).ToList();
+        return notWritten.Except(RetainedAttempted).ToList();
     }
 }

@@ -26,7 +26,7 @@ public abstract class TableQuench_IndexVisibilitySharedTests : BaseTableQuenchTe
         // Read via the engine's SchemaSmith_IndexIsVisible helper (returns 1/0) rather than
         // INFORMATION_SCHEMA.STATISTICS.IS_VISIBLE — MariaDB has no IS_VISIBLE column (it exposes the
         // inverted IGNORED); the helper normalizes both engines.
-        cmd.CommandText = $"SELECT `{_mainDb}`.SchemaSmith_IndexIsVisible('{TestSchema}', 'ModifyVisibilityIO', 'IDX_VisibilityIO')";
+        cmd.CommandText = $"SELECT `{TestSchema}`.SchemaSmith_IndexIsVisible('{TestSchema}', 'ModifyVisibilityIO', 'IDX_VisibilityIO')";
         var isVisible = Convert.ToInt32(cmd.ExecuteScalar());
         if (TargetSupportsInvisibleIndexes())
             Assert.That(isVisible, Is.EqualTo(0), "Index should be invisible after IndexOnly quench (at/above the floor)");
@@ -46,7 +46,7 @@ public abstract class TableQuench_IndexVisibilitySharedTests : BaseTableQuenchTe
         using var cmd = conn.CreateCommand();
 
         // Engine-neutral read; see the IndexOnly test above.
-        cmd.CommandText = $"SELECT `{_mainDb}`.SchemaSmith_IndexIsVisible('{TestSchema}', 'ModifyVisibilityTQ', 'IDX_VisibilityTQ')";
+        cmd.CommandText = $"SELECT `{TestSchema}`.SchemaSmith_IndexIsVisible('{TestSchema}', 'ModifyVisibilityTQ', 'IDX_VisibilityTQ')";
         var isVisible = Convert.ToInt32(cmd.ExecuteScalar());
         if (TargetSupportsInvisibleIndexes())
         {
@@ -56,7 +56,7 @@ public abstract class TableQuench_IndexVisibilitySharedTests : BaseTableQuenchTe
         {
             Assert.That(isVisible, Is.EqualTo(1), "Invisible index degrades to visible below the floor (MySQL 8.0 / MariaDB 10.6)");
             // The degrade is surfaced as a 'downgraded' manifest row (MissingIndexesAndConstraintsQuench STEP 0.6).
-            cmd.CommandText = $"SELECT COUNT(*) FROM `{_mainDb}`.SchemaSmith_ChangeAudit WHERE ActionType = 'downgraded' AND ObjectName LIKE '%IDX_VisibilityTQ%'";
+            cmd.CommandText = $"SELECT COUNT(*) FROM `{TestSchema}`.SchemaSmith_ChangeAudit WHERE ActionType = 'downgraded' AND ObjectName LIKE '%IDX_VisibilityTQ%'";
             Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.GreaterThanOrEqualTo(1), "A 'downgraded' manifest row should record the invisible-index degrade below the floor");
         }
 
@@ -80,22 +80,23 @@ public abstract class TableQuench_IndexVisibilitySharedTests : BaseTableQuenchTe
 
         cmd.CommandText = $"CREATE DATABASE `{TestSchema}`";
         cmd.ExecuteNonQuery();
+        ScratchDatabaseHelpers.KindleInto(cmd, Platform, TestSchema);
 
         cmd.CommandTimeout = 300;
         cmd.CommandText = $@"
 -- ShouldModifyIndexVisibilityViaIndexOnly
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyVisibilityIO` (`Column1` INT NOT NULL, `Column2` INT NOT NULL);
 CREATE INDEX `IDX_VisibilityIO` ON `{TestSchema}`.`ModifyVisibilityIO` (`Column1`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyVisibilityIO');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'ModifyVisibilityIO.IDX_VisibilityIO');
 -- ShouldModifyIndexVisibilityViaTableQuench
 CREATE TABLE IF NOT EXISTS `{TestSchema}`.`ModifyVisibilityTQ` (`Column1` INT NOT NULL, `Column2` INT NOT NULL);
 CREATE INDEX `IDX_VisibilityTQ` ON `{TestSchema}`.`ModifyVisibilityTQ` (`Column1`);
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'TABLE', 'ModifyVisibilityTQ');
-INSERT INTO `{_mainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+INSERT INTO `{TestSchema}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
 VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'ModifyVisibilityTQ.IDX_VisibilityTQ');
 ";
         cmd.ExecuteNonQuery();
@@ -118,16 +119,16 @@ VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'ModifyVisibilityTQ.IDX_V
         ]
         """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{jsonTQ.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{jsonTQ.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingTableAndColumnQuench('{TestSchema}', 0)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ModifiedTableQuench('{_productName}', '{TestSchema}', 0, 0, 1, 1, 1, 1, 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_MissingIndexesAndConstraintsQuench('{_productName}', '{TestSchema}', 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         // Index Only path: make IDX_VisibilityIO invisible via IndexOnlyQuench
@@ -142,10 +143,10 @@ VALUES ('{_productName}', '', '{TestSchema}', 'INDEX', 'ModifyVisibilityTQ.IDX_V
         ]
         """;
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_ParseTableJson('{TestSchema}', '{jsonIO.Replace("'", "''")}')";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_ParseTableJson('{TestSchema}', '{jsonIO.Replace("'", "''")}')";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
-        cmd.CommandText = $"CALL `{_mainDb}`.SchemaSmith_IndexOnlyQuench('{_productName}', '{TestSchema}', 0, 0, 1)";
+        cmd.CommandText = $"CALL `{TestSchema}`.SchemaSmith_IndexOnlyQuench('{_productName}', '{TestSchema}', 0, 0, 1)";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
 
         conn.Close();

@@ -59,6 +59,10 @@ services:
     # large single-table data deliveries (delivered as one JSON payload) aren't rejected. See the
     # MariaDB delivery note in the end-user docs.
     command: --log-bin-trust-function-creators=1 --max-connections=2000 --max-allowed-packet=64M
+    # Without a limit the server can grow into most of the Docker VM under a long test run and starve everything
+    # else; this is well above what the demo databases need.
+    mem_limit: 3g
+    memswap_limit: 3g
     ports:
       - "${MARIADB_PORT:-3317}:3306"
     environment:
@@ -66,6 +70,9 @@ services:
       MARIADB_USER: ${MARIADB_USER}
       MARIADB_PASSWORD: ${MARIADB_PASSWORD}
       MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      # glibc keeps memory a thread has freed in that thread's arena, so a long run of create-and-drop work grows the
+      # server far past what it holds; two arenas hand it back.
+      MALLOC_ARENA_MAX: "2"
     healthcheck:
       # MariaDB renamed its client to 'mariadb' in later releases; 10.2-10.4 ship only 'mysql', so
       # naming one outright leaves the server permanently unhealthy on a supported floor version.

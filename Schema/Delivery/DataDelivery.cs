@@ -24,8 +24,9 @@ public class DataDelivery
     // B1: the encoding of ContentFile — JSON (default, shredded with OPENJSON, requires SQL Server
     // compatibility level 130+) or XML (shredded with .nodes()/.value(), applies at every compat level).
     // The payload is user data in a shape SchemaSmith does not own, so this is an explicit author choice,
-    // never inferred. Blank/absent = Json.
-    [SchemaProperty(Pattern = "Json|Xml")]
+    // never inferred. Blank/absent = Json. The delivery compares it OrdinalIgnoreCase, so "xml" deploys and the
+    // pattern must accept it.
+    [SchemaProperty(Pattern = "Json|Xml", PatternIgnoreCase = true)]
     [JsonProperty(Order = 10)]
     public string ContentEncoding { get; set; }
 

@@ -14,6 +14,7 @@ CREATE PROCEDURE SchemaSmith_ConvergePrimaryKeys(
     IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_WhatIf TINYINT
 )
+SQL SECURITY INVOKER
 BEGIN
     DECLARE v_DbCi VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_DatabaseName;
     DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_DatabaseName);
@@ -31,7 +32,7 @@ BEGIN
                                CASE WHEN CAST(s.COLLATION AS BINARY) = CAST('D' AS BINARY) THEN ' DESC' ELSE '' END)
                         ORDER BY s.SEQ_IN_INDEX SEPARATOR ',')
       FROM INFORMATION_SCHEMA.STATISTICS s
-     WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+     WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND s.INDEX_NAME = 'PRIMARY'
      GROUP BY CAST(s.TABLE_NAME AS BINARY), s.TABLE_NAME;
 
@@ -40,11 +41,14 @@ BEGIN
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    -- Read after the key snapshot, through a listing that raises for a table another session's DDL holds: such a table
+    -- may have been skipped by the read above as well. MariaDB's system-versioned tables are base tables too.
+    CALL SchemaSmith_ListTablesOrRaise(p_DatabaseName);
     INSERT IGNORE INTO _SchemaSmith_LiveTables (TableKey, TableName)
-    SELECT SchemaSmith_IdentifierKey(t.TABLE_NAME), CONVERT(t.TABLE_NAME USING utf8mb4)
-      FROM INFORMATION_SCHEMA.TABLES t
-     WHERE t.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = v_DbKey
-       AND t.TABLE_TYPE = 'BASE TABLE';
+    SELECT TableKey, CONVERT(TABLE_NAME USING utf8mb4)
+      FROM _SchemaSmith_SkipNames
+     WHERE TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED');
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipNames;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_PrimaryKeyStmts;
     CREATE TEMPORARY TABLE _SchemaSmith_PrimaryKeyStmts (
@@ -86,7 +90,7 @@ BEGIN
         INSERT INTO _SchemaSmith_LeadingIndexColumns (TableKey, ColumnKey)
         SELECT SchemaSmith_IdentifierKey(s.TABLE_NAME), SchemaSmith_NameKeyCI(s.COLUMN_NAME)
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+         WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND s.INDEX_NAME <> 'PRIMARY' AND s.SEQ_IN_INDEX = 1 AND s.COLUMN_NAME IS NOT NULL;
         UPDATE _SchemaSmith_PrimaryKeyStmts p
           JOIN _SchemaSmith_LeadingIndexColumns l ON l.TableKey = p.TableKey AND l.ColumnKey = SchemaSmith_NameKeyCI(p.AutoIncrementColumn)
@@ -112,24 +116,33 @@ BEGIN
         KEY ix_idxcols (TableKey)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     IF EXISTS (SELECT 1 FROM _SchemaSmith_PrimaryKeyStmts WHERE HasKey = 1) THEN
+        -- MySQL refuses the replacement over a key it was not shown (1553, even with foreign_key_checks off; measured on
+        -- 5.7), and the handler below then keeps the key, as it does for one this read finds; so MySQL does not wait for a
+        -- held table's keys. MariaDB 10.6 and later make it (measured), and 10.2 does with checks off, so there they are
+        -- read first; with checks off on MySQL too, as every guard does.
+        IF VERSION() LIKE '%MariaDB%' OR @@SESSION.foreign_key_checks = 0 THEN
+            CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'a primary key change');
+        ELSEIF p_WhatIf = 1 THEN
+            CALL SchemaSmith_NoteDeferredSkips('a primary key change');
+        END IF;
         INSERT INTO _SchemaSmith_PkForeignKeyColumns (TableKey, Cols)
         SELECT SchemaSmith_IdentifierKey(k.REFERENCED_TABLE_NAME),
                LOWER(GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(k.REFERENCED_COLUMN_NAME), '`') ORDER BY k.POSITION_IN_UNIQUE_CONSTRAINT SEPARATOR ','))
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
-         WHERE k.REFERENCED_TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(k.REFERENCED_TABLE_SCHEMA) = v_DbKey
+         WHERE k.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR k.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(k.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(k.REFERENCED_TABLE_SCHEMA) = v_DbKey
          GROUP BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.REFERENCED_TABLE_NAME;
         INSERT INTO _SchemaSmith_PkForeignKeyColumns (TableKey, Cols)
         SELECT SchemaSmith_IdentifierKey(k.TABLE_NAME),
                LOWER(GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(k.COLUMN_NAME), '`') ORDER BY k.ORDINAL_POSITION SEPARATOR ','))
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
-         WHERE k.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(k.TABLE_SCHEMA) = v_DbKey
+         WHERE k.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR k.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(k.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(k.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR k.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND k.REFERENCED_TABLE_NAME IS NOT NULL
          GROUP BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME;
         INSERT INTO _SchemaSmith_PkOtherIndexColumns (TableKey, Cols)
         SELECT SchemaSmith_IdentifierKey(s.TABLE_NAME),
                LOWER(GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(s.COLUMN_NAME), '`') ORDER BY s.SEQ_IN_INDEX SEPARATOR ','))
           FROM INFORMATION_SCHEMA.STATISTICS s
-         WHERE s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+         WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND s.INDEX_NAME <> 'PRIMARY'
          GROUP BY CAST(s.TABLE_NAME AS BINARY), s.TABLE_NAME, s.INDEX_NAME;
         UPDATE _SchemaSmith_PrimaryKeyStmts p

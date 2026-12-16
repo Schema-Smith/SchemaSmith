@@ -12,6 +12,7 @@ using log4net;
 using NSubstitute;
 using System.IO;
 using System.Collections.Generic;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaTongs.IntegrationTests.PostgreSQL;
 
@@ -60,7 +61,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.PostgreSQL);
             tongs.CastTemplate();
 
-            file.Received(10).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(11).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(7).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -104,7 +106,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.PostgreSQL);
             tongs.CastTemplate();
 
-            file.Received(10).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(11).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(7).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -138,7 +141,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.PostgreSQL);
             tongs.CastTemplate();
 
-            file.Received(10).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(11).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(7).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -173,7 +177,8 @@ public class SchemaTongsTests
 
             // 11, not 10: this is the one test that casts TWO object files (TestFunction + Test_Trigger),
             // so the 6 -> 7 schema-count bump from adding domaintypes lands on top of a base of 10, not 9.
-            file.Received(11).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(12).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(7).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -207,7 +212,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.PostgreSQL);
             tongs.CastTemplate();
 
-            file.Received(10).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(11).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(7).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -241,7 +247,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.PostgreSQL);
             tongs.CastTemplate();
 
-            file.Received(10).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(11).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(7).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -274,7 +281,8 @@ public class SchemaTongsTests
             var tongs = new SchemaTongs(Platform.PostgreSQL);
             tongs.CastTemplate();
 
-            file.Received(10).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(11).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(RepositoryHelper.ReleaseStampFileName)), Arg.Any<string>());
             file.Received(7).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase(".schema")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("product.json")), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("template.json")), Arg.Any<string>());
@@ -364,18 +372,12 @@ ALTER TABLE ""Test"".""TestTable"" DROP CONSTRAINT IF EXISTS ""chk_column2_not_b
     }
 
     // The aggregate query joins pg_proc to itself eight times; with JIT on, PostgreSQL spent ~2.3 s compiling it on every
-    // extraction and once ran past the command timeout.
+    // extraction and once ran past the command timeout. Each session starts with JIT on, whatever the server's default
+    // (PostgreSQL 19's is off).
     [TestCase(false)]
     [TestCase(true)]
     public void EveryExtractionSession_RunsWithJitOff(bool connectionStringSwitch)
     {
-        using (var plain = new PostgreSqlConnectionFactory().GetDbConnection(_connectionString))
-        {
-            plain.Open();
-            using var show = plain.CreateCommand();
-            show.CommandText = "SHOW jit";
-            if (show.ExecuteScalar()?.ToString() == "off") Assert.Ignore("the server's default is already jit = off, so this test cannot tell");
-        }
         var errorLog = Substitute.For<ILog>();
         var progressLog = Substitute.For<ILog>();
         var file = Substitute.For<IFile>();
@@ -476,7 +478,14 @@ ALTER TABLE ""Test"".""TestTable"" DROP CONSTRAINT IF EXISTS ""chk_column2_not_b
         public IDbTransaction BeginTransaction(IsolationLevel il) => inner.BeginTransaction(il);
         public void ChangeDatabase(string databaseName) => inner.ChangeDatabase(databaseName);
         public IDbCommand CreateCommand() => inner.CreateCommand();
-        public void Open() => inner.Open();
+
+        public void Open()
+        {
+            inner.Open();
+            using var cmd = inner.CreateCommand();
+            cmd.CommandText = "SET jit = on";
+            cmd.ExecuteNonQuery();
+        }
 
         public void Close()
         {
@@ -537,6 +546,7 @@ ALTER TABLE ""Test"".""TestTable"" DROP CONSTRAINT IF EXISTS ""chk_column2_not_b
         using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = @$"
 CREATE DATABASE ""{_integrationDb}"";
 ";
@@ -615,6 +625,7 @@ $$ LANGUAGE plpgsql;
     {
         cmd.CommandText = @$"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{dbName}' AND pid <> pg_backend_pid();";
         cmd.ExecuteNonQuery();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = @$"DROP DATABASE IF EXISTS ""{dbName}"";";
         cmd.ExecuteNonQuery();
     }

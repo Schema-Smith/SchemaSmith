@@ -132,5 +132,116 @@ public class DatafixLeastPrivilegeTests : ObjectScriptDeployFixture
         });
     }
 
+    // A preview runs no script and records nothing, so reading the run-once record is enough: it was refused for want of
+    // INSERT, as a deploy is.
+    [Test]
+    public void APreview_ThatMayOnlyReadTheRunOnceRecord_RunsAndAppliesNothing()
+    {
+        ArrangeTheDatafix(withTrackingGrants: false);
+        Exec($"GRANT SELECT ON SchemaSmith.CompletedMigrationScripts TO [{Login}]");
+
+        var preview = Deploy(whatIf: true, updateTables: false, login: (Login, _password), expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Failure?.Error, Is.Null, "the preview was refused although it may read the record: "
+                + string.Join(" | ", preview.Log.Where(l => l != null && l.StartsWith("ERROR"))));
+            Assert.That(Count("SELECT price FROM dbo.df_price WHERE id = 1"), Is.EqualTo(10), "a preview applied the fix");
+        });
+    }
+
+    // A table preview by the documented preview account (db_datareader, VIEW DEFINITION, EXECUTE) reads the change audit
+    // and may not delete from it. SQL Server reports a refused DELETE as an error message, which the run logged as an
+    // ERROR although nothing failed.
+    [Test]
+    public void ATablePreview_ByTheDocumentedPreviewAccount_LogsNoRefusedCleanup()
+    {
+        ArrangeTheDatafix(withTrackingGrants: false);
+        Exec($"ALTER ROLE db_datareader ADD MEMBER [{Login}]; GRANT VIEW DEFINITION TO [{Login}]; GRANT EXECUTE TO [{Login}];");
+
+        var preview = Deploy(whatIf: true, updateTables: true, login: (Login, _password), expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Log.Where(l => l != null && l.Contains("DELETE permission was denied", StringComparison.Ordinal)), Is.Empty,
+                "a DELETE the login may not run was sent, and logged as an error");
+            Assert.That(preview.Log.Any(l => l != null && l.Contains("Quenching modified tables")), Is.True,
+                "setup: the preview reached the table work; log: " + string.Join(" | ", preview.Log.Where(l => l != null && l.StartsWith("ERROR"))));
+        });
+    }
+
+    [Test]
+    public void APreview_ThatCannotReadTheRunOnceRecord_SaysItCannotTellWhichWouldRun()
+    {
+        ArrangeTheDatafix(withTrackingGrants: false);
+
+        var preview = Deploy(whatIf: true, updateTables: false, login: (Login, _password), expectSuccess: false);
+
+        Assert.That(preview.Log.Any(l => l != null && l.Contains("so the preview cannot say which would run") && l.Contains("Grant the login SELECT on SchemaSmith.CompletedMigrationScripts")),
+            Is.True, "the preview's refusal does not say what it needs; log: " + string.Join(" | ", preview.Log.Where(l => l != null && l.StartsWith("ERROR"))));
+    }
+
+    // Through the product, as SchemaQuench runs it, so the deployment record is written: Deploy() above writes none, which
+    // hid that the documented account could not write it.
+    private DriftRun RunTheDatafix() => RunDrift("--ExitNonZeroOnWarning", new System.Collections.Generic.Dictionary<string, string>
+    {
+        ["KindleTheForge"] = "false", ["UpdateTables"] = "false", ["TrackRunOnceMigrations"] = "true",
+        ["Target:User"] = Login, ["Target:Password"] = _password
+    });
+
+    [Test]
+    public void ADatafixRun_AsTheDocumentedAccount_KeepsADeploymentRecord()
+    {
+        ArrangeTheDatafix(withTrackingGrants: true);
+        Exec($"GRANT SELECT, INSERT, UPDATE, DELETE ON SchemaSmith.DeploymentHistory TO [{Login}]");
+        Exec("DELETE FROM SchemaSmith.DeploymentHistory WHERE Product = 'DatafixLeastPrivilege'");
+
+        var run = RunTheDatafix();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
+            Assert.That(run.Log, Has.None.Contains("deployment record could not be").And.None.Contains("could not be removed"), run.Describe());
+            Assert.That(Count("SELECT COUNT(*) FROM SchemaSmith.DeploymentHistory WHERE Product = 'DatafixLeastPrivilege' AND Outcome = 'Success'"), Is.EqualTo(1), "the record was kept");
+        });
+    }
+
+    // Without DELETE the retention prune fails after the row is finished: the row is kept, and the line says so rather than
+    // that the row stays Started.
+    [Test]
+    public void ADatafixRun_ThatCannotPrune_KeepsItsFinishedRow_AndSaysSo()
+    {
+        ArrangeTheDatafix(withTrackingGrants: true);
+        Exec($"GRANT SELECT, INSERT, UPDATE ON SchemaSmith.DeploymentHistory TO [{Login}]");
+        Exec("DELETE FROM SchemaSmith.DeploymentHistory WHERE Product = 'DatafixLeastPrivilege'");
+
+        var run = RunTheDatafix();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
+            Assert.That(run.Log, Has.Some.Contains("older than the retention could not be removed").And.None.Contains("stays Started"), run.Describe());
+            Assert.That(Count("SELECT COUNT(*) FROM SchemaSmith.DeploymentHistory WHERE Product = 'DatafixLeastPrivilege' AND Outcome = 'Success'"), Is.EqualTo(1), "the row was finished");
+        });
+    }
+
+    // Without the record's grant the fix still runs; the record it could not write is said at Info, so warnings failing the
+    // run do not fail a data fix for bookkeeping.
+    [Test]
+    public void ADatafixRun_WithoutTheRecordGrant_SaysSoAtInfo_AndExitsZero()
+    {
+        ArrangeTheDatafix(withTrackingGrants: true);
+
+        var run = RunTheDatafix();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(0), "--ExitNonZeroOnWarning: " + run.Describe());
+            Assert.That(run.Log, Has.Some.Contains("The deployment record could not be started"), run.Describe());
+            Assert.That(run.Log.Where(l => l != null && (l.StartsWith("WARN") || l.StartsWith("ERROR"))), Is.Empty, run.Describe());
+            Assert.That(Count("SELECT price FROM dbo.df_price WHERE id = 1"), Is.EqualTo(11), "the fix applied");
+        });
+    }
+
     private static bool IsBookkeepingError(string l) => l != null && (l.Contains("Could not record") || l.Contains("permission was denied") || l.Contains("denied on"));
 }

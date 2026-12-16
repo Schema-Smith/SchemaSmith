@@ -14,6 +14,9 @@
 -- @SchemaName = '' and the lookup covers all schemas. Without this scoping, parallel
 -- schema-template iterations treat sibling iterations' indexed views as "removed from
 -- product" and race to drop each other's objects.
+--
+-- Two templates can declare views in one database, so a view also carries the template that declares it
+-- (the SchemaSmith_Template extended property), and a template removes only its own.
 IF OBJECT_ID('[SchemaSmith].[IndexedViewQuench]', 'P') IS NOT NULL DROP PROCEDURE [SchemaSmith].[IndexedViewQuench]
 GO
 CREATE PROCEDURE [SchemaSmith].[IndexedViewQuench]
@@ -117,7 +120,8 @@ BEGIN
         SchemaName NVARCHAR(200),
         ViewName NVARCHAR(200),
         ObjectId INT,
-        CurrentDefinition NVARCHAR(MAX)
+        CurrentDefinition NVARCHAR(MAX),
+        TemplateName NVARCHAR(256) -- NULL on a view from before views carried their template
     );
 
     -- @SchemaName = '': regular template, scan-all-schemas (drop-candidate set spans the DB).
@@ -130,7 +134,9 @@ BEGIN
     BEGIN
         DECLARE @schemaId INT = SCHEMA_ID(@SchemaName);
         INSERT INTO @ExistingViews
-        SELECT @SchemaName, v.name, v.object_id, m.definition
+        SELECT @SchemaName, v.name, v.object_id, m.definition,
+               (SELECT CAST(t.value AS NVARCHAR(256)) FROM sys.extended_properties t
+                 WHERE t.class = 1 AND t.major_id = v.object_id AND t.minor_id = 0 AND t.name = 'SchemaSmith_Template')
         FROM sys.views v
         INNER JOIN sys.sql_modules m ON v.object_id = m.object_id
         WHERE v.schema_id = @schemaId
@@ -144,7 +150,9 @@ BEGIN
     ELSE
     BEGIN
         INSERT INTO @ExistingViews
-        SELECT s.name, v.name, v.object_id, m.definition
+        SELECT s.name, v.name, v.object_id, m.definition,
+               (SELECT CAST(t.value AS NVARCHAR(256)) FROM sys.extended_properties t
+                 WHERE t.class = 1 AND t.major_id = v.object_id AND t.minor_id = 0 AND t.name = 'SchemaSmith_Template')
         FROM sys.views v
         INNER JOIN sys.schemas s ON v.schema_id = s.schema_id
         INNER JOIN sys.sql_modules m ON v.object_id = m.object_id
@@ -156,7 +164,7 @@ BEGIN
         );
     END;
 
-    -- Process removals: views owned by product but not in new schema
+    -- Process removals: views this template declared and no longer does
     -- (Local cursor variables prefixed with @iv* to avoid colliding with the @SchemaName
     -- proc parameter — SQL Server identifiers are case-insensitive.)
     DECLARE @objectId INT, @ivSchema NVARCHAR(200), @ivName NVARCHAR(200);
@@ -165,7 +173,8 @@ BEGIN
     DECLARE remove_cursor CURSOR LOCAL FAST_FORWARD FOR
         SELECT e.ObjectId, e.SchemaName, e.ViewName
         FROM @ExistingViews e
-        WHERE NOT EXISTS (SELECT 1 FROM @Views v WHERE v.ViewSchema = e.SchemaName AND v.ViewName = e.ViewName);
+        WHERE e.TemplateName = @TemplateName
+        AND NOT EXISTS (SELECT 1 FROM @Views v WHERE v.ViewSchema = e.SchemaName AND v.ViewName = e.ViewName);
 
     OPEN remove_cursor;
     FETCH NEXT FROM remove_cursor INTO @objectId, @ivSchema, @ivName;
@@ -196,6 +205,28 @@ BEGIN
     CLOSE remove_cursor;
     DEALLOCATE remove_cursor;
 
+    -- A view with no template recorded may be another template's, which records itself when it deploys, so it is kept
+    -- and named. Only the template that declares it can settle whose it is.
+    DECLARE unrecorded_cursor CURSOR LOCAL FAST_FORWARD FOR
+        SELECT e.SchemaName, e.ViewName
+        FROM @ExistingViews e
+        WHERE e.TemplateName IS NULL
+        AND NOT EXISTS (SELECT 1 FROM @Views v WHERE v.ViewSchema = e.SchemaName AND v.ViewName = e.ViewName)
+        ORDER BY e.SchemaName, e.ViewName;
+
+    OPEN unrecorded_cursor;
+    FETCH NEXT FROM unrecorded_cursor INTO @ivSchema, @ivName;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        SET @msg = N'WARNING: Indexed view ' + @ivSchema + N'.' + @ivName + N' is not removed: an earlier release created it without recording its template, and template '
+                 + @TemplateName + N' does not declare it. A template that does declare it takes it over when it deploys. If none does, remove it yourself: DROP VIEW '
+                 + QUOTENAME(@ivSchema) + N'.' + QUOTENAME(@ivName) + N';';
+        EXEC [SchemaSmith].[PrintWithNoWait] @msg;
+        FETCH NEXT FROM unrecorded_cursor INTO @ivSchema, @ivName;
+    END;
+    CLOSE unrecorded_cursor;
+    DEALLOCATE unrecorded_cursor;
+
     -- Process new and changed views
     DECLARE @defn NVARCHAR(MAX), @indexXml XML, @variantName NVARCHAR(128), @description NVARCHAR(MAX);
     DECLARE @existingDef NVARCHAR(MAX), @existingObjectId INT;
@@ -203,6 +234,7 @@ BEGIN
     -- What DROP VIEW takes with it and the package does not carry: permissions and extended properties, put back
     -- once the view is created again.
     DECLARE @preserveSql NVARCHAR(MAX), @ivQualified NVARCHAR(300);
+    DECLARE @recordedTemplate NVARCHAR(256);
 
     DECLARE view_cursor CURSOR LOCAL FAST_FORWARD FOR
         SELECT v.ViewSchema, v.ViewName, v.Definition, v.IndexXml, v.VariantName, v.Description FROM @Views v;
@@ -226,10 +258,10 @@ BEGIN
         IF @existingObjectId IS NOT NULL
         BEGIN
             -- Compare definitions (normalize whitespace, case-insensitive)
-            DECLARE @normNew NVARCHAR(MAX) = REPLACE(REPLACE(REPLACE(LOWER(LTRIM(RTRIM(@defn))), CHAR(13), ''), CHAR(10), ' '), '  ', ' ');
+            DECLARE @normNew NVARCHAR(MAX) = REPLACE(REPLACE(REPLACE(LOWER(LTRIM(RTRIM(@defn)) COLLATE Latin1_General_BIN2), CHAR(13), ''), CHAR(10), ' '), '  ', ' ');
             -- Extract SELECT from existing full definition
             DECLARE @existingSelect NVARCHAR(MAX);
-            DECLARE @bindPos INT = CHARINDEX('SCHEMABINDING', UPPER(@existingDef));
+            DECLARE @bindPos INT = CHARINDEX('SCHEMABINDING', UPPER(@existingDef COLLATE Latin1_General_BIN2));
             IF @bindPos > 0
             BEGIN
                 DECLARE @afterBind NVARCHAR(MAX) = SUBSTRING(@existingDef, @bindPos + 13, LEN(@existingDef));
@@ -242,7 +274,7 @@ BEGIN
             ELSE
                 SET @existingSelect = @existingDef;
 
-            DECLARE @normExisting NVARCHAR(MAX) = REPLACE(REPLACE(REPLACE(LOWER(LTRIM(RTRIM(@existingSelect))), CHAR(13), ''), CHAR(10), ' '), '  ', ' ');
+            DECLARE @normExisting NVARCHAR(MAX) = REPLACE(REPLACE(REPLACE(LOWER(LTRIM(RTRIM(@existingSelect)) COLLATE Latin1_General_BIN2), CHAR(13), ''), CHAR(10), ' '), '  ', ' ');
 
             IF @normNew != @normExisting
             BEGIN
@@ -313,6 +345,18 @@ BEGIN
                     EXEC sp_addextendedproperty 'SchemaSmith_Product', @ProductName, 'SCHEMA', @ivSchema, 'VIEW', @ivName;
             END;
             EXEC SchemaSmith.ReapplyPermissions @Script = @preserveSql, @ObjectType = 'view', @ObjectName = @ivQualified, @WhatIf = @WhatIf;
+        END;
+
+        -- Record the declaring template, also on a view kept as it is: one from before views carried it, or one that
+        -- moved here from another template, which would otherwise drop it.
+        IF @WhatIf = 0
+        BEGIN
+            SET @recordedTemplate = (SELECT CAST(ep.value AS NVARCHAR(256)) FROM sys.extended_properties ep
+                                      WHERE ep.class = 1 AND ep.major_id = OBJECT_ID(@ivQualified) AND ep.minor_id = 0 AND ep.name = 'SchemaSmith_Template');
+            IF @recordedTemplate IS NULL
+                EXEC sp_addextendedproperty 'SchemaSmith_Template', @TemplateName, 'SCHEMA', @ivSchema, 'VIEW', @ivName;
+            ELSE IF @recordedTemplate <> @TemplateName
+                EXEC sp_updateextendedproperty 'SchemaSmith_Template', @TemplateName, 'SCHEMA', @ivSchema, 'VIEW', @ivName;
         END;
 
         -- Create/update indexes

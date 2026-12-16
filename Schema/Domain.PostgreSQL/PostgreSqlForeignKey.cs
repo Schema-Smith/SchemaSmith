@@ -20,7 +20,7 @@ namespace Schema.Domain.PostgreSQL
         [JsonProperty(Order = 102)]
         public bool InitiallyDeferred { get; set; }
 
-        [SchemaProperty(Pattern = "FULL|PARTIAL|SIMPLE", Description = "How a multi-column key with some NULL columns is matched. Omitted means SIMPLE, the engine's own default: a row with any NULL key column is not checked. FULL rejects a row whose key is only partly NULL.")]
+        [SchemaProperty(Pattern = "FULL|PARTIAL|SIMPLE", PatternIgnoreCase = true, Description = "How a multi-column key with some NULL columns is matched. Omitted means SIMPLE, the engine's own default: a row with any NULL key column is not checked. FULL rejects a row whose key is only partly NULL.")]
         [JsonProperty(Order = 103)]
         [DefaultValue("SIMPLE")]
         public string MatchType { get; set; } = "SIMPLE";

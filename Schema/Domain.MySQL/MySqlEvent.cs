@@ -43,7 +43,7 @@ namespace Schema.Domain.MySQL
         /// <c>EVERY</c> (recurring) or <c>AT</c> (one-shot). Mirrors <c>EVENT_TYPE</c>, which reports
         /// RECURRING / ONE TIME.
         /// </summary>
-        [SchemaProperty(Pattern = "EVERY|AT", Required = true)]
+        [SchemaProperty(Pattern = "EVERY|AT", PatternIgnoreCase = true, Required = true)]
         [JsonProperty(Order = 3)]
         [DefaultValue("EVERY")]
         public string ScheduleType { get; set; } = "EVERY";
@@ -72,7 +72,7 @@ namespace Schema.Domain.MySQL
         /// ENABLE, DISABLE, or DISABLE ON SLAVE. The catalog spells these ENABLED / DISABLED /
         /// SLAVESIDE_DISABLED; the package uses the DDL spelling, because that is what an author writes.
         /// </summary>
-        [SchemaProperty(Pattern = "ENABLE|DISABLE|DISABLE ON SLAVE")]
+        [SchemaProperty(Pattern = "ENABLE|DISABLE|DISABLE ON SLAVE", PatternIgnoreCase = true)]
         [JsonProperty(Order = 8)]
         [DefaultValue("ENABLE")]
         public string Status { get; set; } = "ENABLE";

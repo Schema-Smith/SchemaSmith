@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System.Collections.Generic;
+using Schema.Utility;
 using Schema.Validation.Checks;
 
 namespace Schema.Validation;
@@ -12,20 +13,24 @@ namespace Schema.Validation;
 /// </summary>
 public static class ValidationCheckRegistry
 {
-    public static IReadOnlyList<ISchemaCheck> Default() => new List<ISchemaCheck>
+    public static IReadOnlyList<ISchemaCheck> Default(LogHygieneOptions hygiene = null) => new List<ISchemaCheck>
     {
         new DuplicationCheck(),
         new CoherenceCheck(),
         new TokenCheck(),
+        new CustomPropertyTokenCheck(),
         new TableFileNameCheck(),
         new DeprecationCheck(),
         new SequenceScriptCheck(),
         new SequenceRangeCheck(),
         new GeneratedScriptCheck(),
+        new AlwaysMarkerCheck(),
         new ModuleSyntaxCheck(),
         new DescriptionCheck(),
         new ConstraintAttributeCheck(),
         new SettingsCheck(),
-        new JsonSchemaCheck()
+        new DataDeliveryContentCheck(),
+        new CrossTenantSchemaCheck(),
+        new JsonSchemaCheck(hygiene)
     };
 }

@@ -378,7 +378,7 @@ public class XmlCompressionTests
             using var cmd = conn.CreateCommand();
             cmd.CommandTimeout = 0;
             ForgeKindler.KindleTheForge(cmd, Platform.SqlServer, forceReKindle: true, IngestEncoding.Xml);
-            string ToXml(string json) => ModelXmlSerializer.ToIngestXml(json, "Tables", "Table");
+            static string ToXml(string json) => ModelXmlSerializer.ToIngestXml(json, "Tables", "Table");
 
             cmd.CommandText = "EXEC SchemaSmith.TableQuench @ProductName = 'XmlCompProduct', @TableDefinitions = @t";
             var t = cmd.CreateParameter();

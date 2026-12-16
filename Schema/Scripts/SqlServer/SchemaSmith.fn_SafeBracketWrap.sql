@@ -35,7 +35,7 @@ CREATE FUNCTION [SchemaSmith].[fn_SafeBracketWrap](@p_Input NVARCHAR(MAX))
 AS
 BEGIN
   DECLARE @v_Bare NVARCHAR(MAX) = SchemaSmith.fn_StripBracketWrapping(LTRIM(RTRIM(@p_Input)))
-  IF LOWER(@v_Bare) IN ('$node_id', '$edge_id', '$from_id', '$to_id')
+  IF LOWER(@v_Bare COLLATE Latin1_General_BIN2) IN ('$node_id', '$edge_id', '$from_id', '$to_id')
     RETURN @v_Bare
   RETURN '[' + REPLACE(@v_Bare, ']', ']]') + ']'
 END

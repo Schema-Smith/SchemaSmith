@@ -242,7 +242,7 @@ Conditional variants remove the dilemma. Declare both shapes, and let each datab
 ]
 ```
 
-The old shape applies only where the old shape is already deployed; the new shape applies everywhere else. Write the gates that way round. When no variant matches, the table gets no full-text index at all (see [Full-Text Index](../reference/schema-packages.md#full-text-index-sql-server)), so the two gates must cover every state a database can be in -- including a brand-new database with no index yet. The rollout then runs in four steps:
+The old shape applies only where the old shape is already deployed; the new shape applies everywhere else. Write the gates that way round. When no variant matches, the table gets no full-text index at all (see [Full-Text Index](../reference/table-json.md#full-text-index-sql-server)), so the two gates must cover every state a database can be in -- including a brand-new database with no index yet. The rollout then runs in four steps:
 
 1. **Ship both variants.** Every deploy leaves each database in the shape it already has. A database still on `FT_Docs` matches the first variant, a converted one matches the second, and on both the deploy does no full-text work: nothing dropped, nothing repopulated. The rest of the release deploys as usual.
 2. **Convert out of band.** DBAs run the conversion in their own maintenance windows, at their own pace -- here, drop the full-text index and create it again on `FT_Docs_v2`. No deploy has to wait for them, and none undoes their work.
@@ -326,6 +326,8 @@ Some applications span more than one database -- a main transactional database p
 ```
 
 Each template has its own complete folder structure -- `Tables/`, `Procedures/`, `Before Scripts/`, and so on. SchemaQuench quenches them in the order specified by `TemplateOrder`. One run, both databases updated, all in a single atomic operation from the pipeline's perspective.
+
+**Sharing a database.** Two templates can point at the same database too -- a core template and a reporting template, say, or tables you are moving from one template to another. A table belongs to the product while any of its templates declares it there, so moving its file from one template's `Tables/` folder to another's keeps its rows, and neither template drops the other's tables or indexed views. Moving an indexed view can rebuild it. See [Table ownership](../reference/schemaquench.md#table-ownership).
 
 **Multi-tenant in one template.** The `DatabaseIdentificationScript` can return multiple rows. One template, one declaration, every tenant database gets the same schema. Combine with `MaxThreads` in the SchemaQuench settings file and the tenants deploy in parallel up to the configured limit.
 
@@ -498,7 +500,7 @@ The `DataDelivery` block on a table doesn't have to be a single object. Make it 
 ]
 ```
 
-Both deliveries share a gate, so on `AppMain` both apply -- but each is scoped to its own `Category` slice by `MergeFilter`, so neither delivery's delete pass touches the other's rows. Skip that discipline and you've got a foot-gun: two `Insert/Update/Delete` deliveries without disjoint filters will delete each other's data on every quench. See [Schema Packages -- Multiple Deliveries](../reference/schema-packages.md#multiple-deliveries) for the full pattern, the delete-overlap warning, and gate examples across all four engines.
+Both deliveries share a gate, so on `AppMain` both apply -- but each is scoped to its own `Category` slice by `MergeFilter`, so neither delivery's delete pass touches the other's rows. Skip that discipline and you've got a foot-gun: two `Insert/Update/Delete` deliveries without disjoint filters will delete each other's data on every quench. See [Schema Packages -- Multiple Deliveries](../reference/table-json.md#multiple-deliveries) for the full pattern, the delete-overlap warning, and gate examples across all four engines.
 
 ### Hand-written scripts still welcome
 
@@ -506,7 +508,7 @@ Sometimes you need procedural control: conditional seeds, one-off data rebuilds,
 
 **The golden source pattern:** Extract from production (the source of truth), commit the generated artifacts to your repository, and quench to every other environment via SchemaQuench. Reference data changes travel through the same review flow as structural changes. No more "staging has stale lookup data" surprises.
 
-For the full DataTongs configuration reference -- key column detection, filter semantics, per-platform type handling, `--ConfigureDataDelivery` mechanics -- see [DataTongs Reference](../reference/datatongs.md). For the `DataDelivery` JSON schema, see [Schema Packages -- DataDelivery](../reference/schema-packages.md#datadelivery).
+For the full DataTongs configuration reference -- key column detection, filter semantics, per-platform type handling, `--ConfigureDataDelivery` mechanics -- see [DataTongs Reference](../reference/datatongs.md). For the `DataDelivery` JSON schema, see [Schema Packages -- DataDelivery](../reference/table-json.md#datadelivery).
 
 ## Emergency patch with SchemaShears
 
@@ -546,7 +548,7 @@ Once verified against a non-production target, deploy to production:
 SchemaQuench --SchemaPackagePath=./MyProduct-patch
 ```
 
-The patch updates only the objects it includes. Every other object in the target database -- tables, procedures, indexes, anything not in the patch -- is left untouched. Drop suppression is baked into the emitted `Product.json` by SchemaShears: absent objects are preserved, not reconciled away.
+The patch updates only the objects it includes. Every other object in the target database -- tables, procedures, indexes, anything not in the patch -- is left untouched, except that a template's indexed or materialized views must all be in the patch or none of them ([why](../reference/schemashears.md#default-behavior)). Drop suppression is baked into the emitted `Product.json` by SchemaShears: absent objects are preserved, not reconciled away.
 
 For the full SchemaShears reference -- manifest format, always-include file, `--AllowDrops`, drop suppression details -- see [SchemaShears Reference](../reference/schemashears.md).
 
@@ -648,9 +650,85 @@ This is the one copy of the slot order in the guide; [Core Concepts](03-core-con
 
 **Why AfterTablesScripts exists:** Sometimes you need to run scripts after indexes and constraints are in place. Data backfills that must satisfy a new constraint go here. Triggers are already deployed by this point (step 7), so a backfill that must not fire them disables them itself for the duration, or runs in `BetweenTablesAndKeys` before the constraints exist.
 
+## Logins and grants
+
+SchemaSmith declares the schema. It does not declare who may use it: logins, users, roles and grants carry credentials and differ from one environment to the next, so no JSON file models them and SchemaTongs does not extract them. That does not mean they live outside the package. Three script slots that run on every deploy keep them in source control beside the tables they protect, on SQL Server, PostgreSQL, MySQL and MariaDB alike.
+
+| What | Scope | Where it goes |
+|---|---|---|
+| Logins, server roles, role membership | The server | A product folder in the `Before` slot |
+| Database users, database roles, grants on a schema or a database | Each database | A template folder in the `Setup` slot |
+| A grant on one procedure or function | Each database | Template `After Scripts`, in a file whose name ends in `[ALWAYS]` |
+
+**Server principals.** Product `Before` scripts run on the server, before any template, on every deploy. Declare a folder for them in `Product.json`:
+
+```json
+"ScriptFolders": [
+  { "FolderPath": "Server Principals", "QuenchSlot": "Before" }
+]
+```
+
+**Database principals.** Template `Setup` scripts run in each database on every deploy, after SchemaSmith's helpers are in place and before the first object. A grant on a whole schema or database works here because it does not need the tables to exist yet. Declare the folder in `Template.json`:
+
+```json
+{ "FolderPath": "Database Principals", "QuenchSlot": "Setup" }
+```
+
+**Routine grants.** A grant on one procedure needs the procedure, so it goes in `After Scripts`, which run once the objects exist. `After` scripts are run-once migrations, so end the file name with `[ALWAYS]` to run it on every deploy: `01 Grants on routines [ALWAYS].sql`. The marker counts only as the last thing before `.sql`; a file named `[ALWAYS] 01 Grants.sql` runs once and is skipped after that, and `--Validate` warns about it (`SS-ALW-001`).
+
+Every script checks before it creates, because it runs every time. On SQL Server the database script looks like this:
+
+```sql
+IF NOT EXISTS (SELECT * FROM sys.database_principals WHERE [name] = N'shop_app')
+    CREATE USER [shop_app] FOR LOGIN [shop_app];
+
+IF NOT EXISTS (SELECT * FROM sys.database_principals WHERE [name] = N'shop_reader' AND [type] = 'R')
+    CREATE ROLE [shop_reader];
+
+-- A schema-scope grant covers tables that do not exist yet, so it can run before the objects.
+GRANT SELECT ON SCHEMA::[dbo] TO [shop_reader];
+```
+
+A deploy that finds everything in place changes nothing. A deploy that finds a grant missing -- someone revoked it by hand -- puts it back.
+
+The same three slots work on every engine; what goes in the scripts differs:
+
+| | SQL Server | PostgreSQL | MySQL | MariaDB |
+|---|---|---|---|---|
+| The login | `CREATE LOGIN` | `CREATE ROLE ... LOGIN` | `CREATE USER IF NOT EXISTS` | `CREATE USER IF NOT EXISTS` |
+| A reader role | A database role, created in the `Setup` script | A server-wide role, created in the `Before` script | A server-wide role, created in the `Before` script | A server-wide role, created in the `Before` script |
+| Turning the role on at login | Always on | Always on | `SET DEFAULT ROLE ... TO` | `SET DEFAULT ROLE ... FOR` |
+| Read access before the tables exist | `GRANT SELECT ON SCHEMA::` | `ALTER DEFAULT PRIVILEGES ... GRANT SELECT ON TABLES` | `GRANT SELECT ON <database>.*` | `GRANT SELECT ON <database>.*` |
+
+> **PostgreSQL:** a new function is executable by everyone. Where a function is for one role only, the `[ALWAYS]` script revokes `EXECUTE` from `PUBLIC` before it grants.
+
+> **MySQL and MariaDB:** `GRANT` takes no expression, so a script that must name the current database builds the statement from `DATABASE()` and runs it as a prepared statement. Roles need MySQL 8.0 or later; on MySQL 5.7 grant to the user directly.
+
+**The password.** Keep it out of the package. Declare a token with an empty value in `Product.json` (`"ScriptTokens": { "AppLoginPassword": "" }`), use `{{AppLoginPassword}}` in the script that creates the login, and supply the value from the environment on the run that needs it:
+
+```bash
+SmithySettings_ScriptTokens__AppLoginPassword='<a strong password>' SchemaQuench
+```
+
+A token whose name contains `Password` is masked in the logs. Once the login exists the scripts no longer read the token, so later deploys run without it. To stop a first deploy that forgot it, make the product's `BaselineValidationScript` ask "does the login exist, or is the password set?" -- the run then stops before any script, with `Invalid baseline for this release` and the name of the product whose check refused it.
+
+> **Warning:** `--WriteDebugSql` writes each script as it was run, with the password in it. Leave it off on a run that sets the password, or delete the files it writes.
+
+What the pattern does not do:
+
+- **It only adds.** Delete a `GRANT` line and the grant stays on every server it reached. To take a right away, add the `REVOKE` (or `DROP USER`, `DROP ROLE`) to the script, guarded so it can run again.
+- **No password changes.** The script creates the login once and never touches it again. Rotate passwords with your secret store's own process.
+- **Drift does not see it.** `--Drift` compares what the package declares, and principals are not declared, so a revoked grant is not drift. The next deploy is what puts it back.
+
+**Rebuilds keep grants.** One part SchemaSmith does handle for you: when a deploy has to replace an object -- a rebuilt table, a re-created view or routine -- it captures the permissions on it first and puts them back afterwards. See [Preserved Permissions](../reference/schemaquench.md#preserved-permissions).
+
+The repository has this pattern as a runnable package for each engine, with the revoke-and-redeploy walk-through, under `Demos/Principals`. The slots themselves are in [Script folder execution order](#script-folder-execution-order) and [The Setup slot](../reference/schemaquench.md#the-setup-slot).
+
 ## Large tables and online changes
 
 An index rebuilt or a column changed on a large table can hold a lock for the whole operation. `OnlineApply` (an environment setting, with a per-table override in the table's JSON) asks SchemaQuench to use the engine's online form where one exists, so readers and writers keep going while the change lands. What each engine can do online, what falls back to an offline change, and the `OnlineApplyMaxDuration` companion are in [OnlineApply](../reference/configuration.md#onlineapply).
+
+**Alongside online tools.** Some changes the engine cannot make without blocking, and many MySQL teams already hand those to `pt-online-schema-change`. The two work together because SchemaSmith compares state, not history: it does not care which tool made a change, only whether the table matches the package. Declare the change in the table's JSON, run SchemaQuench under `--WhatIf` to see the `ALTER TABLE` it would run, give that clause to the online tool, and deploy again -- SchemaQuench finds the table already matching and has nothing to alter. The package stays the record of what the table should be; the online tool is how one heavy change got there. `Demos/MySQL-PtOsc-Coexistence` walks it through on a table of 2.5 million rows.
 
 ## Multiple products in one database
 

@@ -32,7 +32,7 @@ namespace Schema.Domain.SqlServer
         [JsonProperty(Order = 105)]
         public string DataMaskFunction { get; set; }
 
-        [SchemaProperty(Pattern = "DETERMINISTIC|RANDOMIZED|NONE")]
+        [SchemaProperty(Pattern = "DETERMINISTIC|RANDOMIZED|NONE", PatternIgnoreCase = true)]
         [JsonProperty(Order = 106)]
         [DefaultValue("NONE")]
         public string EncryptionType { get; set; } = "NONE";
@@ -87,7 +87,7 @@ namespace Schema.Domain.SqlServer
         /// engine's name.
         /// </summary>
         [JsonProperty(Order = 113, NullValueHandling = NullValueHandling.Ignore)]
-        [SchemaProperty(Pattern = "RowStart|RowEnd|TransactionIdStart|TransactionIdEnd|SequenceNumberStart|SequenceNumberEnd",
+        [SchemaProperty(Pattern = "RowStart|RowEnd|TransactionIdStart|TransactionIdEnd|SequenceNumberStart|SequenceNumberEnd", PatternIgnoreCase = true,
             Description = "A column the engine fills. RowStart or RowEnd (SQL Server 2016+): a temporal table's period column; declare both, as DATETIME2(n), on a table with IsTemporal, and the pair becomes PERIOD FOR SYSTEM_TIME. A rename or a change to Hidden is applied in place; a precision change is reported, because SQL Server cannot alter a period column. Omitted on a new temporal table, the columns are ValidFrom and ValidTo DATETIME2(7). TransactionIdStart, TransactionIdEnd, SequenceNumberStart or SequenceNumberEnd (SQL Server 2022): a ledger table's generated column, BIGINT; an append-only table has only the two Start columns. One left out takes the engine's name (ledger_start_transaction_id and so on), hidden. A rename or a change to Hidden is applied in place.")]
         public string GeneratedAlways { get; set; }
 

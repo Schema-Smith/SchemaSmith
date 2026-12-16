@@ -13,7 +13,7 @@ CREATE PROCEDURE SchemaSmith_ForeignKeyQuench(
     IN p_DropUnknownIndexes TINYINT,
     IN p_DropForeignKeysRemovedFromProduct TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- This procedure creates, modifies, and drops foreign keys.
     -- It reads from the _SchemaSmith_ForeignKeys temp table populated by ParseTableJson.
@@ -38,14 +38,24 @@ BEGIN
     DECLARE v_SaChildCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
     DECLARE v_SaParentCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
     DECLARE v_SaRefColumns TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-    DECLARE v_SaDefinition TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaChildColumns TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaChildNames TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    DECLARE v_SaRefNames TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    DECLARE v_SaDeleteRule VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaUpdateRule VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaStatement TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaProblem VARCHAR(300) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaThisRun INT DEFAULT 0;
+    DECLARE v_SaUnreadable VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_SaLabel VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_SaError VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_SaFailed TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
     DECLARE v_SaChildExists INT DEFAULT 0;
+    DECLARE v_SaParentExists INT DEFAULT 0;
     DECLARE v_SaKeyExists INT DEFAULT 0;
     DECLARE v_SaParentReady INT DEFAULT 0;
     DECLARE v_SaRemoved TINYINT DEFAULT 0;
+    DECLARE v_SaRecorded INT DEFAULT 0;
     DECLARE v_SaThisFailed TINYINT DEFAULT 0;
     DECLARE v_SavedChecks INT DEFAULT 1;
     DECLARE v_SaLock VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -63,6 +73,8 @@ BEGIN
     CREATE TEMPORARY TABLE _SchemaSmith_ModifiedFKs (
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        -- The package's table.key spelling, the name the create row below records.
+        AuditName VARCHAR(300) COLLATE utf8mb4_bin NOT NULL,
         PRIMARY KEY (TableName, ConstraintName)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -96,7 +108,7 @@ BEGIN
            GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(kcu.COLUMN_NAME), '`') ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','),
            GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(kcu.REFERENCED_COLUMN_NAME), '`') ORDER BY kcu.ORDINAL_POSITION SEPARATOR ',')
       FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-     WHERE kcu.CONSTRAINT_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.CONSTRAINT_SCHEMA) = v_DbKey
+     WHERE kcu.CONSTRAINT_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.CONSTRAINT_SCHEMA) = v_DbKey
        AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
      GROUP BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME;
 
@@ -124,20 +136,21 @@ BEGIN
            SchemaSmith_IdentifierKey(rc.UNIQUE_CONSTRAINT_SCHEMA)
       FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
       JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc
-        ON rc.CONSTRAINT_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(rc.CONSTRAINT_SCHEMA) = v_DbKey
+        ON rc.CONSTRAINT_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR rc.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(rc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(rc.CONSTRAINT_SCHEMA) = v_DbKey
        AND CAST(rc.CONSTRAINT_NAME AS BINARY) = CAST(tc.CONSTRAINT_NAME AS BINARY)
        AND CAST(rc.TABLE_NAME AS BINARY) = CAST(tc.TABLE_NAME AS BINARY)
-     WHERE tc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey
+     WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY';
 
     -- Find FKs that exist but have different definition. Same predicates as before, now against the
     -- snapshots. The column join stays a LEFT JOIN so a constraint with no KEY_COLUMN_USAGE rows
     -- yields NULL and the comparison stays NULL (not flagged) -- the correlated-subquery behaviour.
     -- ConstraintName is the server's spelling: it is what the drop names, and it can differ from the package's.
-    INSERT INTO _SchemaSmith_ModifiedFKs (TableName, ConstraintName)
+    INSERT INTO _SchemaSmith_ModifiedFKs (TableName, ConstraintName, AuditName)
     SELECT
         SchemaSmith_StripBacktickWrapping(f.TableName) AS TableName,
-        e.ConstraintName AS ConstraintName
+        e.ConstraintName AS ConstraintName,
+        CONCAT(SchemaSmith_StripBacktickWrapping(f.TableName), '.', SchemaSmith_StripBacktickWrapping(f.KeyName)) AS AuditName
     FROM _SchemaSmith_ForeignKeys f
     JOIN _SchemaSmith_ExistingFKs e
         ON e.TableKey = f.TableKey
@@ -166,7 +179,16 @@ BEGIN
         OR CAST(LOWER(c.RefColumns) AS BINARY) != CAST(LOWER(SchemaSmith_NormalizeIndexColumns(f.RelatedColumns)) AS BINARY)
     );
 
-    -- Drop modified FKs
+    -- Drop modified FKs. A key ModifiedTableQuench already previewed as dropped is not counted twice.
+    -- A table step names the key by the catalog's spellings, its table in lowercase on a server that folds names, and the
+    -- package may spell the key in another case. A foreign key's name is held once per database whatever its case, so the
+    -- names compare in lowercase on every server; inline, as an audit name can be longer than SchemaSmith_IdentifierKey takes.
+    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+    SELECT CONNECTION_ID(), 'foreignKey', m.AuditName, IF(p_WhatIf = 1, 'wouldDrop', 'dropped')
+    FROM _SchemaSmith_ModifiedFKs m
+    WHERE NOT EXISTS (SELECT 1 FROM SchemaSmith_ChangeAudit a
+                       WHERE a.SessionId = CONNECTION_ID() AND a.ObjectType = 'foreignKey' AND a.ActionType = 'wouldDrop'
+                         AND CONVERT(LOWER(a.ObjectName) USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(LOWER(m.AuditName) USING utf8mb4) COLLATE utf8mb4_bin);
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Drop and recreate modified foreign keys');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -195,6 +217,30 @@ BEGIN
                       GROUP_CONCAT(CONCAT('DROP FOREIGN KEY `', SchemaSmith_EscapeBackticks(ConstraintName), '`') ORDER BY ConstraintName SEPARATOR ', '))
         FROM _SchemaSmith_ModifiedFKs
         GROUP BY TableName;
+        -- The columns of each index a key on those tables can use, to tell whether the changed key still has one.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKModIndexes;
+        CREATE TEMPORARY TABLE _SchemaSmith_FKModIndexes (RowId INT AUTO_INCREMENT PRIMARY KEY, TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL, IndexKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL, IndexColumns TEXT, KEY ix_table (TableKey))
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        INSERT INTO _SchemaSmith_FKModIndexes (TableKey, IndexKey, IndexColumns)
+        SELECT SchemaSmith_IdentifierKey(s.TABLE_NAME), SchemaSmith_NameKeyCI(s.INDEX_NAME),
+               GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(s.COLUMN_NAME), '`') ORDER BY s.SEQ_IN_INDEX SEPARATOR ',')
+          FROM INFORMATION_SCHEMA.STATISTICS s
+         WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+           AND SchemaSmith_IdentifierKey(s.TABLE_NAME) IN (SELECT SchemaSmith_IdentifierKey(m.TableName) FROM _SchemaSmith_ModifiedFKs m)
+         GROUP BY s.TABLE_NAME, s.INDEX_NAME
+        -- A prefix, an expression, a descending part or another kind of index serves no key.
+        HAVING COUNT(*) = SUM(s.INDEX_TYPE = 'BTREE' AND s.SUB_PART IS NULL AND s.COLUMN_NAME IS NOT NULL AND IFNULL(s.COLLATION, '') = 'A');
+        -- An index named after a changed key can be dropped below, and then it serves no other key either. It counts only
+        -- when it is sure to stay: the package declares it and it serves its own key as declared now.
+        DELETE x FROM _SchemaSmith_FKModIndexes x
+          JOIN _SchemaSmith_ModifiedFKs m
+            ON SchemaSmith_IdentifierKey(m.TableName) = x.TableKey AND SchemaSmith_NameKeyCI(m.ConstraintName) = x.IndexKey
+         WHERE NOT EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i WHERE i.TableKey = x.TableKey AND i.IndexKey = x.IndexKey)
+            OR NOT EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
+                            WHERE f.TableKey = x.TableKey AND f.KeyNameKey = x.IndexKey
+                              AND CAST(LEFT(CONCAT(LOWER(x.IndexColumns), ','), CHAR_LENGTH(SchemaSmith_NormalizeIndexColumns(f.Columns)) + 1) AS BINARY)
+                                  = CAST(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(f.Columns)), ',') AS BINARY));
+
         -- One index to a statement: another key can need the index, and the rest of the table's drops still run.
         INSERT INTO _SchemaSmith_FKModStmts (Stmt, IndexName)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(m.TableName), '` ',
@@ -202,15 +248,23 @@ BEGIN
                CONCAT(m.TableName, '.', m.ConstraintName)
         FROM _SchemaSmith_ModifiedFKs m
         JOIN INFORMATION_SCHEMA.STATISTICS s
-            ON s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+            ON s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
             AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(m.TableName)
             AND SchemaSmith_NameKeyCI(s.INDEX_NAME) = SchemaSmith_NameKeyCI(m.ConstraintName)
             AND s.SEQ_IN_INDEX = 1
         -- An index of the key's name that the package declares is the package's: dropped here, after the index pass,
-        -- it was gone until the next deploy put it back.
+        -- it was gone until the next deploy put it back. It stays only while the key as declared now has an index to use:
+        -- without one the server makes its own, under this same name, and the key could not be added (1061).
         WHERE NOT EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i
                            WHERE i.TableKey = SchemaSmith_IdentifierKey(m.TableName)
-                             AND i.IndexKey = SchemaSmith_NameKeyCI(m.ConstraintName));
+                             AND i.IndexKey = SchemaSmith_NameKeyCI(m.ConstraintName))
+           OR NOT EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
+                            JOIN _SchemaSmith_FKModIndexes x ON x.TableKey = f.TableKey
+                           WHERE f.TableKey = SchemaSmith_IdentifierKey(m.TableName)
+                             AND f.KeyNameKey = SchemaSmith_NameKeyCI(m.ConstraintName)
+                             AND CAST(LEFT(CONCAT(LOWER(x.IndexColumns), ','), CHAR_LENGTH(SchemaSmith_NormalizeIndexColumns(f.Columns)) + 1) AS BINARY)
+                                 = CAST(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(f.Columns)), ',') AS BINARY));
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKModIndexes;
 
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKModStmts) INTO @v_fkmod_id;
         WHILE @v_fkmod_id IS NOT NULL DO
@@ -248,8 +302,19 @@ BEGIN
     SELECT SchemaSmith_IdentifierKey(tc.TABLE_NAME), SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME),
            CONVERT(tc.TABLE_NAME USING utf8mb4), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4)
       FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-     WHERE tc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey
+     WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY';
+
+    -- Under WhatIf a key previewed as dropped was not really dropped, but the real run re-creates it, so it counts as missing.
+    -- The preview names the key by the catalog's spellings; compared in lowercase, as above.
+    IF p_WhatIf = 1 THEN
+        DELETE fe FROM _SchemaSmith_FkExist fe
+          JOIN _SchemaSmith_ForeignKeys f ON f.TableKey = fe.TableKey AND f.KeyNameKey = fe.ConstraintKey
+          JOIN SchemaSmith_ChangeAudit a
+            ON a.SessionId = CONNECTION_ID() AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'foreignKey'
+           AND CONVERT(LOWER(a.ObjectName) USING utf8mb4) COLLATE utf8mb4_bin
+               = CONVERT(LOWER(CONCAT(SchemaSmith_StripBacktickWrapping(f.TableName), '.', SchemaSmith_StripBacktickWrapping(f.KeyName))) USING utf8mb4) COLLATE utf8mb4_bin;
+    END IF;
 
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Create missing foreign keys');
@@ -400,8 +465,8 @@ BEGIN
                 END;
                 IF v_OneErrno <> 0 THEN
                     IF EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-                                WHERE tc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey
-                                  AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = @v_fkone_table
+                                WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                                  AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = @v_fkone_table /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(@v_fkone_table USING utf8mb3)) */
                                   AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY' AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = @v_fkone_key) THEN
                         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                         VALUES (CONNECTION_ID(), CONCAT('  ', @v_fkone_audit, ': already in place, another deploy restored it first'));
@@ -433,12 +498,39 @@ BEGIN
     -- which may not be this one. Any run restores any of them, and one that fails stays recorded, named in the error.
     IF EXISTS (SELECT 1 FROM SchemaSmith_RebuildSetAsideForeignKeys) THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Restore foreign keys set aside by a table rebuild');
+        -- Same definition as in SchemaSmith_RebuildTable, which fills it; empty when no rebuild ran in this session.
+        CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_SetAsideThisRun (
+            ChildSchema VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ChildTable VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            KeyName VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ParentSchema VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ParentTable VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ChildColumnNames TEXT COLLATE utf8mb4_bin NOT NULL,
+            ReferencedColumnNames TEXT COLLATE utf8mb4_bin NOT NULL,
+            DeleteRule VARCHAR(64) NOT NULL,
+            UpdateRule VARCHAR(64) NOT NULL,
+            PRIMARY KEY (ChildSchema, ChildTable, KeyName)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         SET v_SavedChecks = @@SESSION.foreign_key_checks;
         SET v_SaId = (SELECT MIN(Id) FROM SchemaSmith_RebuildSetAsideForeignKeys);
         WHILE v_SaId IS NOT NULL DO
-            SELECT ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ReferencedColumns, Definition
-              INTO v_SaChildSchema, v_SaChildTable, v_SaKeyName, v_SaParentSchema, v_SaParentTable, v_SaRefColumns, v_SaDefinition
+            SELECT ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule
+              INTO v_SaChildSchema, v_SaChildTable, v_SaKeyName, v_SaParentSchema, v_SaParentTable, v_SaChildNames, v_SaRefNames,
+                   v_SaDeleteRule, v_SaUpdateRule
               FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
+            -- A key this run set aside is restored from this session's own copy, read from the catalog. Any other row -- left
+            -- by a run that stopped, or written by someone else -- is only ever rebuilt from checked parts, below.
+            SELECT COUNT(*) INTO v_SaThisRun FROM _SchemaSmith_SetAsideThisRun m
+             WHERE CAST(m.ChildSchema AS BINARY) = CAST(v_SaChildSchema AS BINARY) AND CAST(m.ChildTable AS BINARY) = CAST(v_SaChildTable AS BINARY)
+               AND CAST(m.KeyName AS BINARY) = CAST(v_SaKeyName AS BINARY) AND CAST(m.ParentSchema AS BINARY) = CAST(v_SaParentSchema AS BINARY)
+               AND CAST(m.ParentTable AS BINARY) = CAST(v_SaParentTable AS BINARY);
+            IF v_SaThisRun > 0 THEN
+                SELECT m.ChildColumnNames, m.ReferencedColumnNames, m.DeleteRule, m.UpdateRule
+                  INTO v_SaChildNames, v_SaRefNames, v_SaDeleteRule, v_SaUpdateRule
+                  FROM _SchemaSmith_SetAsideThisRun m
+                 WHERE CAST(m.ChildSchema AS BINARY) = CAST(v_SaChildSchema AS BINARY) AND CAST(m.ChildTable AS BINARY) = CAST(v_SaChildTable AS BINARY)
+                   AND CAST(m.KeyName AS BINARY) = CAST(v_SaKeyName AS BINARY);
+            END IF;
             SET v_SaChildCi = v_SaChildSchema;
             SET v_SaParentCi = v_SaParentSchema;
             SET v_SaLabel = CONCAT(v_SaChildSchema, '.', v_SaChildTable, '.', v_SaKeyName);
@@ -457,13 +549,52 @@ BEGIN
                 DO RELEASE_LOCK(v_SaLock);
                 RESIGNAL;
             END;
-            SELECT COUNT(*) INTO v_SaChildExists FROM INFORMATION_SCHEMA.TABLES t
-             WHERE t.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema)
-               AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable) AND t.TABLE_TYPE = 'BASE TABLE';
+            -- Read before the lock, so the deploy that held it may have cleared it since, a key its product removed among them.
+            SELECT COUNT(*) INTO v_SaRecorded FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
+            -- A row can name a table in a database that is gone, or one this account may not read: the first is a table that
+            -- no longer exists; the second is named and left, and neither stops the restore of the others.
+            SET v_SaUnreadable = NULL;
+            BEGIN
+                DECLARE EXIT HANDLER FOR 1049 SET v_SaChildExists = 0;
+                DECLARE EXIT HANDLER FOR 1044, 1142, 1143
+                BEGIN
+                    GET DIAGNOSTICS CONDITION 1 v_SaUnreadable = MESSAGE_TEXT;
+                    SET v_SaChildExists = 1;
+                END;
+                CALL SchemaSmith_BaseTableExists(v_SaChildSchema, v_SaChildTable, v_SaChildExists);
+            END;
             SELECT COUNT(*) INTO v_SaKeyExists FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-             WHERE tc.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema)
-               AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable)
+             WHERE tc.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildSchema, LOWER(v_SaChildSchema)) USING utf8mb3)) */
+               AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildTable, LOWER(v_SaChildTable)) USING utf8mb3)) */
                AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY' AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(v_SaKeyName);
+            -- The referenced table too, when it is in this database: one another session's DDL holds reads as having no
+            -- columns, so its existence check raises the skip (the deploy waits and runs the step again) before its columns
+            -- are read, rather than the key being reported as naming columns its table does not have.
+            IF SchemaSmith_IdentifierKey(v_SaParentSchema) = v_DbKey THEN
+                BEGIN
+                    DECLARE EXIT HANDLER FOR 1049, 1044, 1142, 1143 SET v_SaParentExists = 0;
+                    CALL SchemaSmith_BaseTableExists(v_SaParentSchema, v_SaParentTable, v_SaParentExists);
+                END;
+            END IF;
+            -- Checked once the child is known to be there and readable: a catalog read of a table another session's DDL holds
+            -- is raised by the existence check above, not read here as a list of columns that do not exist.
+            SET v_SaChildColumns = SchemaSmith_SetAsideColumns(v_SaChildNames, v_SaChildSchema, v_SaChildTable);
+            SET v_SaRefColumns = SchemaSmith_SetAsideColumns(v_SaRefNames, v_SaParentSchema, v_SaParentTable);
+            SET v_SaProblem = CASE
+                WHEN SchemaSmith_IdentifierKey(v_SaParentSchema) <> v_DbKey THEN 'it names a referenced table outside this database'
+                WHEN v_SaParentExists = 0 THEN CONCAT('its referenced table ', v_SaParentSchema, '.', v_SaParentTable, ' no longer exists')
+                WHEN UPPER(v_SaDeleteRule) NOT IN ('RESTRICT', 'CASCADE', 'SET NULL', 'NO ACTION', 'SET DEFAULT')
+                  OR UPPER(v_SaUpdateRule) NOT IN ('RESTRICT', 'CASCADE', 'SET NULL', 'NO ACTION', 'SET DEFAULT')
+                    THEN 'its ON DELETE or ON UPDATE action is not one a foreign key can have'
+                WHEN v_SaRefColumns IS NULL THEN CONCAT('its referenced columns are not columns of ', v_SaParentSchema, '.', v_SaParentTable)
+                WHEN v_SaChildColumns IS NULL THEN CONCAT('its columns are not columns of ', v_SaChildSchema, '.', v_SaChildTable)
+                WHEN JSON_LENGTH(v_SaChildNames) <> JSON_LENGTH(v_SaRefNames) THEN 'it has a different number of columns and referenced columns'
+                ELSE NULL END;
+            SET v_SaStatement = IF(v_SaChildColumns IS NULL OR v_SaRefColumns IS NULL OR v_SaProblem LIKE 'its ON DELETE%', NULL,
+                CONCAT('ALTER TABLE ', SchemaSmith_SafeBacktickWrap(v_SaChildSchema), '.', SchemaSmith_SafeBacktickWrap(v_SaChildTable),
+                       ' ADD CONSTRAINT ', SchemaSmith_SafeBacktickWrap(v_SaKeyName), ' FOREIGN KEY (', v_SaChildColumns, ') REFERENCES ',
+                       SchemaSmith_SafeBacktickWrap(v_SaParentSchema), '.', SchemaSmith_SafeBacktickWrap(v_SaParentTable), ' (', v_SaRefColumns,
+                       ') ON DELETE ', UPPER(v_SaDeleteRule), ' ON UPDATE ', UPPER(v_SaUpdateRule)));
             SET v_SaRemoved = 0;
             IF p_DropForeignKeysRemovedFromProduct = 1 AND SchemaSmith_IdentifierKey(v_SaChildSchema) = v_DbKey
                AND EXISTS (SELECT 1 FROM SchemaSmith_ProductOwnership po
@@ -482,15 +613,15 @@ BEGIN
             SELECT COUNT(*) INTO v_SaParentReady
               FROM (SELECT GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(s.COLUMN_NAME), '`') ORDER BY s.SEQ_IN_INDEX SEPARATOR ',') AS Cols
                       FROM INFORMATION_SCHEMA.STATISTICS s
-                     WHERE s.TABLE_SCHEMA = v_SaParentCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaParentSchema)
-                       AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaParentTable)
+                     WHERE s.TABLE_SCHEMA = v_SaParentCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaParentSchema) /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, v_SaParentSchema, LOWER(v_SaParentSchema)) USING utf8mb3)) */
+                       AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaParentTable) /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, v_SaParentTable, LOWER(v_SaParentTable)) USING utf8mb3)) */
                        AND s.INDEX_TYPE NOT IN ('FULLTEXT', 'SPATIAL')
                      GROUP BY s.INDEX_NAME) x
              WHERE CAST(LOWER(LEFT(x.Cols, CHAR_LENGTH(v_SaRefColumns))) AS BINARY) = CAST(LOWER(v_SaRefColumns) AS BINARY)
                AND (CHAR_LENGTH(x.Cols) = CHAR_LENGTH(v_SaRefColumns)
                     OR CAST(SUBSTRING(x.Cols, CHAR_LENGTH(v_SaRefColumns) + 1, 1) AS BINARY) = CAST(',' AS BINARY));
 
-            IF v_SaChildExists = 0 OR v_SaKeyExists > 0 OR v_SaRemoved = 1 THEN
+            IF v_SaRecorded = 0 OR v_SaChildExists = 0 OR v_SaKeyExists > 0 OR v_SaRemoved = 1 THEN
                 IF v_SaChildExists = 0 THEN
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                     VALUES (CONNECTION_ID(), CONCAT('  Not restoring foreign key ', v_SaLabel, ': the table no longer exists'));
@@ -498,14 +629,27 @@ BEGIN
                 IF p_WhatIf = 0 THEN
                     DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
                 END IF;
+            ELSEIF v_SaUnreadable IS NOT NULL THEN
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('WARNING: Not restoring foreign key ', v_SaLabel, ' recorded in SchemaSmith_RebuildSetAsideForeignKeys: ',
+                        'this account cannot read its table (', v_SaUnreadable, '). Its row is left in place.'));
+            ELSEIF v_SaProblem IS NOT NULL THEN
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('WARNING: Not restoring foreign key ', v_SaLabel, ' recorded in SchemaSmith_RebuildSetAsideForeignKeys: ',
+                        v_SaProblem, '. Its row is left in place; delete it once reviewed.'));
+            ELSEIF v_SaThisRun = 0 AND SchemaSmith_IdentifierKey(v_SaChildSchema) <> v_DbKey THEN
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('WARNING: Not restoring foreign key ', v_SaLabel, ' recorded in SchemaSmith_RebuildSetAsideForeignKeys by an earlier run: ',
+                        'its table is in another database, so a person should review it. To restore it, run: ', v_SaStatement,
+                        ' -- then delete its row. Its row is left in place.'));
             ELSEIF v_SaParentReady = 0 THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                 VALUES (CONNECTION_ID(), CONCAT('  Foreign key ', v_SaLabel, ' waits: ', v_SaParentSchema, '.', v_SaParentTable,
                         ' has no index for it to reference yet'));
             ELSE
-                SET @exec_sql = CONCAT('ALTER TABLE ', SchemaSmith_SafeBacktickWrap(v_SaChildSchema), '.', SchemaSmith_SafeBacktickWrap(v_SaChildTable),
-                                       ' ADD CONSTRAINT ', SchemaSmith_SafeBacktickWrap(v_SaKeyName), ' ', v_SaDefinition);
-                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), CONCAT('  Restoring foreign key ', v_SaLabel));
+                SET @exec_sql = v_SaStatement;
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('  Restoring foreign key ', v_SaLabel, IF(v_SaThisRun > 0, '', ' (recorded by an earlier run)')));
                 IF p_WhatIf = 1 THEN
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @exec_sql);
                     INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
@@ -527,16 +671,17 @@ BEGIN
                         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
                         VALUES (CONNECTION_ID(), 'foreignKey', CONCAT(v_SaChildTable, '.', v_SaKeyName), 'created');
                         DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
+                        DELETE FROM _SchemaSmith_SetAsideThisRun
+                         WHERE CAST(ChildSchema AS BINARY) = CAST(v_SaChildSchema AS BINARY) AND CAST(ChildTable AS BINARY) = CAST(v_SaChildTable AS BINARY)
+                           AND CAST(KeyName AS BINARY) = CAST(v_SaKeyName AS BINARY);
                     END;
                     -- Another deploy in this database can restore the same key, or drop its table, between the look above
                     -- and the ADD. Either way there is nothing left to restore, and this deploy does not fail for it.
                     IF v_SaThisFailed = 1 THEN
-                        SELECT COUNT(*) INTO v_SaChildExists FROM INFORMATION_SCHEMA.TABLES t
-                         WHERE t.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema)
-                           AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable) AND t.TABLE_TYPE = 'BASE TABLE';
+                        CALL SchemaSmith_BaseTableExists(v_SaChildSchema, v_SaChildTable, v_SaChildExists);
                         SELECT COUNT(*) INTO v_SaKeyExists FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-                         WHERE tc.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema)
-                           AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable)
+                         WHERE tc.TABLE_SCHEMA = v_SaChildCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(v_SaChildSchema) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildSchema, LOWER(v_SaChildSchema)) USING utf8mb3)) */
+                           AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(v_SaChildTable) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, v_SaChildTable, LOWER(v_SaChildTable)) USING utf8mb3)) */
                            AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY' AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(v_SaKeyName);
                         IF v_SaChildExists = 0 OR v_SaKeyExists > 0 THEN
                             DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
@@ -576,7 +721,7 @@ BEGIN
     SELECT SchemaSmith_IdentifierKey(tc.TABLE_NAME), SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME),
            CONVERT(tc.TABLE_NAME USING utf8mb4), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4)
       FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-     WHERE tc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey
+     WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY';
 
     IF p_WhatIf = 0 THEN
@@ -612,21 +757,15 @@ BEGIN
         INSERT IGNORE INTO _SchemaSmith_WouldDropFKs (TableName, ConstraintName)
         SELECT fe.TableName, fe.ConstraintName
         FROM _SchemaSmith_FkExist fe
-        JOIN SchemaSmith_ProductOwnership po
-          ON SchemaSmith_OwnedNameMatches(po.ObjectName, fe.TableName, fe.ConstraintName) = 1
-        WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
-          AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
-          AND po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'FOREIGN KEY' COLLATE utf8mb4_unicode_ci
+        -- Any key on a table the package declares, whoever made it, as on SQL Server and PostgreSQL; a table it does not
+        -- declare is not its to change.
+        WHERE EXISTS (SELECT 1 FROM _SchemaSmith_Tables t
+                       WHERE t.TableKey = fe.TableKey AND COALESCE(t.DropForeignKeysRemovedFromProduct, 1) = 1)
           -- Not in current definition
           AND NOT EXISTS (
               SELECT 1 FROM _SchemaSmith_ForeignKeys f
               WHERE f.TableKey = fe.TableKey AND f.KeyNameKey = fe.ConstraintKey
-          )
-          -- Per-table tightening: a table may set DropForeignKeysRemovedFromProduct:false to protect its own FKs.
-          AND COALESCE((SELECT t.DropForeignKeysRemovedFromProduct
-                          FROM _SchemaSmith_Tables t
-                          WHERE t.TableKey = fe.TableKey
-                          LIMIT 1), 1) = 1;
+          );
 
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
         SELECT CONNECTION_ID(), 'foreignKey', CONCAT(TableName, '.', ConstraintName), 'dropSuppressed'
@@ -636,7 +775,7 @@ BEGIN
     END IF;
 
     -- =========================================================================
-    -- STEP 4: Drop FKs owned by product but not in definition
+    -- STEP 4: Drop FKs on the package's tables that it does not declare
     -- Gated by DropForeignKeysRemovedFromProduct (decoupled from DropUnknownIndexes):
     -- MySQL FK cleanup no longer requires enabling index drops.
     -- =========================================================================
@@ -648,25 +787,18 @@ BEGIN
             PRIMARY KEY (TableName, ConstraintName)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-        -- Find FKs owned by product but not in current definition
         INSERT IGNORE INTO _SchemaSmith_FKsToDrop (TableName, ConstraintName)
         SELECT fe.TableName, fe.ConstraintName
         FROM _SchemaSmith_FkExist fe
-        JOIN SchemaSmith_ProductOwnership po
-          ON SchemaSmith_OwnedNameMatches(po.ObjectName, fe.TableName, fe.ConstraintName) = 1
-        WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
-          AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
-          AND po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'FOREIGN KEY' COLLATE utf8mb4_unicode_ci
+        -- Any key on a table the package declares, whoever made it, as on SQL Server and PostgreSQL; a table it does not
+        -- declare is not its to change.
+        WHERE EXISTS (SELECT 1 FROM _SchemaSmith_Tables t
+                       WHERE t.TableKey = fe.TableKey AND COALESCE(t.DropForeignKeysRemovedFromProduct, 1) = 1)
           -- Not in current definition
           AND NOT EXISTS (
               SELECT 1 FROM _SchemaSmith_ForeignKeys f
               WHERE f.TableKey = fe.TableKey AND f.KeyNameKey = fe.ConstraintKey
-          )
-          -- Per-table tightening: a table may set DropForeignKeysRemovedFromProduct:false to protect its own FKs.
-          AND COALESCE((SELECT t.DropForeignKeysRemovedFromProduct
-                          FROM _SchemaSmith_Tables t
-                          WHERE t.TableKey = fe.TableKey
-                          LIMIT 1), 1) = 1;
+          );
 
         IF p_WhatIf = 1 THEN
             -- WhatIf drops nothing, so a key the table step would drop is still in the catalog here; preview it once.
@@ -708,7 +840,7 @@ BEGIN
                    CONCAT(d.TableName, '.', d.ConstraintName)
             FROM _SchemaSmith_FKsToDrop d
             JOIN INFORMATION_SCHEMA.STATISTICS s
-                ON s.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey
+                ON s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                 AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(d.TableName)
                 AND SchemaSmith_NameKeyCI(s.INDEX_NAME) = SchemaSmith_NameKeyCI(d.ConstraintName)
                 AND s.SEQ_IN_INDEX = 1

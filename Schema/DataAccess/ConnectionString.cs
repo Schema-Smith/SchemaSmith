@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -31,13 +32,17 @@ public static class ConnectionString
     /// for no limit. Unset, every command took the client library's 30 seconds, so extracting a large table's data failed.
     /// A command timeout already in the connection properties or a --ConnectionString wins.
     /// </summary>
+    public const int MaxCommandTimeoutSeconds = 2_000_000;
+
     public static string WithSourceCommandTimeout(string connectionString, Platform platform, IConfigurationRoot config)
     {
         var raw = config?[Configuration.SettingsKeys.SourceCommandTimeoutSeconds];
         var seconds = 0;
+        // The clients take the limit in milliseconds as a 32-bit number; a larger one failed with the client's own error.
         if (!string.IsNullOrWhiteSpace(raw) && (!int.TryParse(raw.Trim(), System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out seconds)))
-            throw new Utility.RunFailedException($"{Configuration.SettingsKeys.SourceCommandTimeoutSeconds} is '{raw}'; it must be a whole number of seconds, 0 for no limit.");
+                System.Globalization.CultureInfo.InvariantCulture, out seconds) || seconds > MaxCommandTimeoutSeconds))
+            throw new Utility.RunFailedException($"{Configuration.SettingsKeys.SourceCommandTimeoutSeconds} is '{raw}'; it must be a whole number of seconds "
+                                                 + $"from 0 to {MaxCommandTimeoutSeconds}, 0 for no limit.");
         return WithCommandTimeout(connectionString, platform, seconds);
     }
 
@@ -51,7 +56,7 @@ public static class ConnectionString
                 if (!sql.ShouldSerialize("Command Timeout")) sql.CommandTimeout = seconds;
                 return sql.ToString();
             case Platform.PostgreSQL:
-                var pg = new NpgsqlConnectionStringBuilder(connectionString);
+                var pg = new NpgsqlConnectionStringBuilder(RemovedPostgreSqlKeywords.Strip(connectionString));
                 if (!pg.ShouldSerialize("Command Timeout")) pg.CommandTimeout = seconds;
                 return pg.ToString();
             case Platform.MySQL:
@@ -61,6 +66,20 @@ public static class ConnectionString
             default:
                 return connectionString;
         }
+    }
+
+    /// <summary>The database <paramref name="connectionString"/> names, or null when it names none.</summary>
+    public static string DatabaseNamedIn(string connectionString, Platform platform)
+    {
+        if (string.IsNullOrWhiteSpace(connectionString)) return null;
+        var named = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => new SqlConnectionStringBuilder(connectionString).InitialCatalog,
+            Platform.PostgreSQL => new NpgsqlConnectionStringBuilder(RemovedPostgreSqlKeywords.Strip(connectionString)).Database,
+            Platform.MySQL => new MySqlConnectionStringBuilder(connectionString).Database,
+            _ => null
+        };
+        return string.IsNullOrWhiteSpace(named) ? null : named;
     }
 
     /// <summary>
@@ -76,7 +95,7 @@ public static class ConnectionString
         return platform.GetBasePlatform() switch
         {
             Platform.SqlServer => new SqlConnectionStringBuilder(connectionString) { InitialCatalog = databaseName }.ToString(),
-            Platform.PostgreSQL => new NpgsqlConnectionStringBuilder(connectionString) { Database = databaseName }.ToString(),
+            Platform.PostgreSQL => new NpgsqlConnectionStringBuilder(RemovedPostgreSqlKeywords.Strip(connectionString)) { Database = databaseName }.ToString(),
             Platform.MySQL => new MySqlConnectionStringBuilder(connectionString) { Database = databaseName }.ToString(),
             _ => throw new ArgumentOutOfRangeException(nameof(platform), platform, $"Unsupported platform: {platform}")
         };
@@ -100,7 +119,7 @@ public static class ConnectionString
                 builder.DataSource = server.Contains(',') ? server : server + port;
                 return builder.ToString();
             case Platform.PostgreSQL:
-                return new NpgsqlConnectionStringBuilder(connectionString) { Host = server }.ToString();
+                return new NpgsqlConnectionStringBuilder(RemovedPostgreSqlKeywords.Strip(connectionString)) { Host = server }.ToString();
             case Platform.MySQL:
                 return new MySqlConnectionStringBuilder(connectionString) { Server = server }.ToString();
             default:
@@ -180,7 +199,7 @@ public static class ConnectionString
             if (structuralKeys != null && structuralKeys.Contains(kvp.Key))
                 continue;
 
-            sb.Append($"{kvp.Key}={kvp.Value};");
+            sb.Append(CultureInfo.InvariantCulture, $"{kvp.Key}={kvp.Value};");
         }
     }
 }

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Globalization;
+using Schema.Domain;
 
 namespace SchemaQuench.Reporting;
 
@@ -46,6 +47,7 @@ public static class DeploymentSummaryText
         RenderAppliedBeforeTheFailure(summary, lines);
         RenderWhatIf(summary, lines);
         RenderObjectChanges(summary, lines);
+        RenderChanges(summary, lines);
         RenderPreventDrop(summary, lines);
         RenderUnsupportedDowngrade(summary, lines);
         RenderDestructive(summary, lines);
@@ -63,6 +65,8 @@ public static class DeploymentSummaryText
         lines.Add($"- Product: {run.Product}");
         lines.Add($"- Platform: {run.Platform}");
         lines.Add($"- Mode: {run.Mode}");
+        if (run.TableScope is { Count: > 0 } scope)
+            lines.Add($"- Scoped to {scope.Count} table(s): {string.Join(", ", scope)} (no other table, script, view, type or data was checked)");
         lines.Add($"- Outcome: {run.Outcome}");
         lines.Add($"- Exit code: {run.ExitCode}");
         lines.Add($"- Duration: {run.DurationMs}ms");
@@ -96,11 +100,27 @@ public static class DeploymentSummaryText
         }
         else
         {
+            foreach (var engine in EngineLines(summary.Run.Platform, targets))
+                lines.Add($"- Engine: {engine}");
             foreach (var target in targets)
                 lines.Add($"- {FormatScope(target.Server, target.Database, target.Schema)} — {target.Template} — {target.Outcome} — {target.DurationMs}ms");
         }
         lines.Add("");
     }
+
+    // A fleet of hundreds runs on a handful of engines, so it is one line per distinct engine, not one per target.
+    private static IEnumerable<string> EngineLines(string platform, IReadOnlyList<TargetSummary> targets)
+    {
+        var name = Enum.TryParse<Platform>(platform, out var known) ? known.ToDisplayName() : platform;
+        return targets.Where(t => t.Engine != null)
+            .GroupBy(t => DescribeEngine(name, t.Engine))
+            .OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal)
+            .Select(g => $"{g.Key}: {g.Count()} target{(g.Count() == 1 ? "" : "s")}");
+    }
+
+    private static string DescribeEngine(string name, TargetEngine engine) =>
+        $"{name} {engine.Version}{(engine.Edition == null ? "" : $" {engine.Edition}")}"
+        + (engine.CompatibilityLevel == null ? "" : $", compatibility {engine.CompatibilityLevel}");
 
     private static void RenderMigrationScripts(DeploymentSummary summary, List<string> lines)
     {
@@ -140,22 +160,17 @@ public static class DeploymentSummaryText
 
     // Nothing is rolled back when a run fails, so a failed run says what it had already applied: the scripts that
     // ran, the schema changes made and the data delivered. Resume continues from there.
-    private static readonly HashSet<string> NotAChange = new(StringComparer.Ordinal) { "unchanged", "skipped", "downgraded", "dropSuppressed" };
+    private static readonly HashSet<string> NotAChange = new(StringComparer.Ordinal) { "unchanged", "skipped", "downgraded", "dropSuppressed", "waiting" };
 
     private static void RenderAppliedBeforeTheFailure(DeploymentSummary summary, List<string> lines)
     {
         if (summary.Run.Outcome is not (RunOutcome.PartialFailure or RunOutcome.Aborted)) return;
         var migrations = summary.MigrationScripts.Where(m => m.Outcome == "Ran")
-            .Select(m => (Target: FormatScope(m.Server, m.Database, m.Schema) ?? "", Item: $"migration script {m.Path}"));
+            .Select(m => (Target: FormatScope(m.Server, m.Database, m.Schema) ?? "", Item: $"migration script {CodeSpan(m.Path)} ran"));
         var details = summary.ObjectChanges?.Details ?? [];
         var changes = details
             .Where(d => !d.Action.StartsWith("would", StringComparison.Ordinal) && !NotAChange.Contains(d.Action))
-            .Select(d => (Target: FormatScope(d.Server, d.Database, d.Schema) ?? "", Item: d.Action switch
-            {
-                "ran" => $"{d.ObjectType} {d.ObjectName}",
-                "delivered" when d.ObjectType == "dataDelivery" => $"data {d.ObjectName}",
-                _ => $"{d.ObjectType} {d.ObjectName} {d.Action}"
-            }));
+            .Select(d => (Target: FormatScope(d.Server, d.Database, d.Schema) ?? "", Item: DescribeChange(d)));
         var applied = migrations.Concat(changes).ToList();
         lines.Add($"## Applied Before The Failure ({applied.Count})");
         lines.Add("Nothing here was rolled back. `--ResumeQuench` continues from where the run stopped.");
@@ -202,7 +217,9 @@ public static class DeploymentSummaryText
 
         if (!objectChanges.Instrumented)
         {
-            lines.Add("- (not instrumented)");
+            var provisioned = objectChanges.Details.Where(d => d.ObjectType is "database" or "schema").ToList();
+            if (provisioned.Count == 0) lines.Add("- (not instrumented)");
+            foreach (var d in provisioned) lines.Add($"- {DescribeProvisioned(d)}");
             return;
         }
 
@@ -214,6 +231,127 @@ public static class DeploymentSummaryText
         lines.Add($"- Dropped: tables={dropped.Tables}, columns={dropped.Columns}, indexes={dropped.Indexes}, constraints={dropped.Constraints}, foreignKeys={dropped.ForeignKeys}");
         lines.Add($"- Ran (object scripts): {objectChanges.ScriptsRan}");
         lines.Add($"- Unchanged (object scripts): {objectChanges.ScriptsUnchanged}");
+    }
+
+    private static string DescribeProvisioned(ObjectChangeDetail d)
+    {
+        var what = d.ObjectType == "schema" ? $"Schema `{d.ObjectName}` in `{d.Database}`" : $"Database `{d.ObjectName}`";
+        var where = string.IsNullOrEmpty(d.Server) ? "" : $" on `{d.Server}`";
+        return d.Action == "wouldCreate"
+            ? $"{what}{where} does not exist yet: it would be created, and every object the package declares would be created in it."
+            : $"{what}{where} was created.";
+    }
+
+    // A pull-request comment is this file, and a reviewer approves objects, not counts. Capped so a large first deploy
+    // stays inside GitHub's comment limit; the JSON report keeps every row.
+    private const int ChangeListCap = 200;
+
+    private static void RenderChanges(DeploymentSummary summary, List<string> lines)
+    {
+        var objectChanges = summary.ObjectChanges;
+        if (objectChanges is not { Instrumented: true } || summary.Run.Outcome is RunOutcome.PartialFailure or RunOutcome.Aborted) return;
+        var changes = objectChanges.Details.Where(d => !NotAChange.Contains(d.Action)).ToList();
+        if (changes.Count == 0) return;
+
+        lines.Add("");
+        lines.Add($"## Changes ({changes.Count})");
+        // A fleet run makes the same changes on many targets: targets whose lists match share one heading. Targets finish in
+        // any order, so they are sorted, and the summary reads the same from one run to the next.
+        var groups = GroupByTarget(changes, d => new Target(d.Server ?? "", d.Database ?? "", d.Schema ?? ""),
+            items => items.OrderBy(d => ChangeRank(d.Action)).Select(DescribeChange));
+        var listed = 0;
+        var shown = 0;
+        foreach (var (targets, items) in groups.TakeWhile(_ => listed < ChangeListCap))
+        {
+            if (!targets[0].IsNone) lines.Add($"### {TargetList(targets)}");
+            var take = Math.Min(items.Count, ChangeListCap - listed);
+            foreach (var item in items.Take(take))
+                lines.Add($"- {item}");
+            listed += take;
+            // A line under several targets is a change on each, so what is left is counted as the heading counts it.
+            shown += take * targets.Count;
+        }
+        var rest = changes.Count - shown;
+        if (rest > 0) lines.Add($"- … and {rest} more: `SchemaQuench - Summary.json` lists every one under `objectChanges.details`.");
+    }
+
+    private sealed record Target(string Server, string Database, string Schema)
+    {
+        public bool IsNone => Server.Length == 0 && Database.Length == 0 && Schema.Length == 0;
+    }
+
+    // Targets whose lists match share one heading, and the headings are sorted, so a summary reads the same from one run
+    // to the next though targets finish in any order. Items with no target come first, under no heading.
+    private static List<(List<Target> Targets, List<string> Items)> GroupByTarget<T>(IEnumerable<T> rows, Func<T, Target> targetOf,
+        Func<IEnumerable<T>, IEnumerable<string>> describe) =>
+        rows.GroupBy(targetOf)
+            .Select(g => (Target: g.Key, Items: describe(g).ToList()))
+            .GroupBy(g => (g.Target.IsNone, string.Join("\n", g.Items)))
+            .Select(same => (Targets: same.Select(g => g.Target).OrderBy(t => t.Server, StringComparer.Ordinal)
+                .ThenBy(t => t.Database, StringComparer.Ordinal).ThenBy(t => t.Schema, StringComparer.Ordinal).ToList(), same.First().Items))
+            .OrderBy(g => g.Targets[0].IsNone ? 0 : 1)
+            .ThenBy(g => FormatScope(g.Targets[0].Server, g.Targets[0].Database, g.Targets[0].Schema), StringComparer.Ordinal)
+            .ToList();
+
+    // A server every target shares is named once, before the first.
+    private static string TargetList(List<Target> targets)
+    {
+        var sharedServer = targets.All(t => t.Server == targets[0].Server && t.Database.Length > 0);
+        var names = targets.Take(3).Select((t, i) => sharedServer && i > 0
+            ? t.Schema.Length == 0 ? t.Database : $"{t.Database} [{t.Schema}]"
+            : FormatScope(t.Server, t.Database, t.Schema));
+        return string.Join(", ", names) + (targets.Count > 3 ? $" and {targets.Count - 3} more" : "");
+    }
+
+    private static int ChangeRank(string action) => Verb(action) switch
+    {
+        "dropped" or "drop" => 0,
+        "rebuilt" or "rebuild" => 1,
+        "modified" or "modify" or "renamed" or "changed" or "change" => 2,
+        "created" or "create" => 3,
+        _ => 4
+    };
+
+    private static string Verb(string action) =>
+        action.StartsWith("would", StringComparison.Ordinal) && action.Length > 5 ? char.ToLowerInvariant(action[5]) + action[6..] : action;
+
+    private static string DescribeChange(ObjectChangeDetail change)
+    {
+        // In a code span, so a name cannot be read as Markdown or as an @mention where the summary is posted.
+        var name = CodeSpan(change.ObjectName);
+        var what = change.ObjectType == "dataDelivery" ? $"data {name}" : $"{change.ObjectType} {name}";
+        var verb = Verb(change.Action);
+        var from = verb == "rename" || change.Action == "renamed" ? (string.IsNullOrEmpty(change.From) ? "" : $" from {CodeSpan(change.From)}") : "";
+        if (verb == change.Action) return $"{what} {verb}{from}";
+        var participle = verb switch
+        {
+            "drop" => "dropped",
+            "rebuild" => "rebuilt",
+            "modify" => "modified",
+            "reapply" => "reapplied",
+            _ when verb.EndsWith('e') => verb + "d",
+            _ => verb + "ed"
+        };
+        return $"{what} would be {participle}{from}";
+    }
+
+    private static string CodeSpan(string text)
+    {
+        text = (text ?? "").Replace('\r', ' ').Replace('\n', ' ');
+        var fence = new string('`', LongestBacktickRun(text) + 1);
+        var pad = text.StartsWith('`') || text.EndsWith('`') ? " " : "";
+        return $"{fence}{pad}{text}{pad}{fence}";
+    }
+
+    private static int LongestBacktickRun(string text)
+    {
+        int longest = 0, run = 0;
+        foreach (var c in text)
+        {
+            run = c == '`' ? run + 1 : 0;
+            longest = Math.Max(longest, run);
+        }
+        return longest;
     }
 
     private static void RenderPreventDrop(DeploymentSummary summary, List<string> lines)
@@ -242,9 +380,15 @@ public static class DeploymentSummaryText
 
         lines.Add("");
         lines.Add("## Unsupported Feature Downgrades");
-        lines.Add($"- {downgrade.Downgrades.Count} feature(s) declared but unsupported at the target version — emitted without the unsupported aspect:");
-        foreach (var entry in downgrade.Downgrades)
-            lines.Add($"  - {entry.Feature}: {entry.ObjectName}");
+        lines.Add($"{downgrade.Downgrades.Count} feature(s) declared but unsupported at the target version — emitted without the unsupported aspect:");
+        var groups = GroupByTarget(downgrade.Downgrades, e => new Target(e.Server ?? "", e.Database ?? "", e.Schema ?? ""),
+            entries => entries.Select(e => $"{e.Feature}: {e.ObjectName}").OrderBy(s => s, StringComparer.Ordinal));
+        foreach (var (targets, items) in groups)
+        {
+            if (!targets[0].IsNone) lines.Add($"### {TargetList(targets)}");
+            foreach (var item in items)
+                lines.Add($"- {item}");
+        }
     }
 
     private static void RenderDestructive(DeploymentSummary summary, List<string> lines)

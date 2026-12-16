@@ -14,7 +14,7 @@ That single command does everything: pulls the published SchemaQuench image, sta
 
 Here's how the compose pattern is structured:
 
-**db server** starts a database container with a health check that polls readiness. Nothing else starts until the server reports healthy. Environment variables configure the credentials, and the port maps to a non-default value on the host so it doesn't collide with any existing local database.
+**db server** starts a database container with a health check that polls readiness. Nothing else starts until the server reports healthy. Environment variables configure the credentials and the host port. SQL Server maps to `1440` and MariaDB to `3317`, so neither collides with a local instance on the standard port; PostgreSQL and MySQL map to their standard ports, `5432` and `3306`, so change the port in that folder's `.env` if you already run one locally.
 
 **quench** runs the published SchemaQuench image, mounts the schema package as a volume at `/metadata`, and deploys it to the database server. All configuration flows through environment variables -- target server, credentials, package path, and any tokens the package expects. It depends on the database container with a `service_healthy` condition, so it waits for the server to be ready before attempting deployment.
 
@@ -98,6 +98,45 @@ Each validation layer catches problems the others can't:
 | **Validation scripts** | Wrong server, wrong state, wrong version | Deploy time | Yes (target) |
 
 `--Validate` is fast and cheap -- run it on every PR. WhatIf is thorough but needs a database -- run it on PRs that touch schema files. Validation scripts are your last line of defense -- they run on every deployment, every time, automatically. Three layers. Three stages. Problems caught early, kept far from production.
+
+## Checking for drift
+
+The three layers above run before a change lands. Drift is what happens afterwards: someone drops an index in production during an incident, a hotfix alters a procedure by hand, a column is widened "just for now". The package still says one thing and the database now says another, and nobody finds out until the next release trips on it.
+
+`--Drift` asks one question of each target -- does it still match its package? -- and changes nothing while it asks:
+
+```bash
+SchemaQuench --Drift
+```
+
+It runs the deploy's own decisions as a preview and reports whether the plan is empty. That gives the word a precise meaning: **drift is a change a deploy would make with these settings**, not every way the database differs from the package. A table the package dropped, in an environment where `DropTablesRemovedFromProduct` is `false`, is not drift, because a deploy would leave it alone. Nor is an index someone added by hand, unless `DropUnknownIndexes` is on: by default a deploy leaves an index it never declared in place.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | No drift: a deploy would change nothing on any target. |
+| `5` | Drift: a deploy would change something on at least one target. |
+| `2` | A target failed or could not be checked. This wins over `5`. |
+
+A dedicated code is what makes it schedulable. A nightly job that exits `5` is drift; one that exits `2` is a job that could not look.
+
+**When to run it.** On a schedule against production, to hear about a manual change the day it is made. Before a release, to know the starting point is the one the package was tested against. After an incident, to see exactly what was changed while the fire was being put out.
+
+**Reading the result.** The console gives each template one line per distinct plan, so fifty tenants that all need the same change say so once, and the targets that differ are named:
+
+```
+  Tenant: drift, plan d56a75683798 on 48 of 50 target(s), e.g. ...
+Drift found on 48 of 50 target(s)
+```
+
+The deployment summary has the verdict for each target and every change that counted. From there you have two honest answers, and the check does not choose between them: deploy, and the database goes back to what the package says; or decide the manual change was right, and bring it into the package with SchemaTongs.
+
+**Narrowing the gate.** `--DriftFailOn` limits what counts. `--DriftFailOn:drop` fails only on removals; `--DriftFailOn:migrations` also fails a target whose run-once migrations have not run yet, which is a way to ask "is this release deployed everywhere?"
+
+**Asking about a few tables.** `--Tables:dbo.Orders,dbo.OrderLines` checks those tables and nothing else -- no scripts, views, types, data or other tables -- and works the same way with `--WhatIf`. The summary records which tables were checked, so a clean scoped run is never mistaken for the whole template matching. See [Checking some tables](../reference/schemaquench.md#checking-some-tables).
+
+> **MySQL and MariaDB:** these engines commit DDL as it runs, so the check cannot install SchemaSmith's helpers into the target and roll them back. Either run it with `KindleTheForge: false` against targets a deploy with this version has already reached, or name a separate database for the helpers with `Target:DriftHelperDatabase`. Without one of the two, `--Drift` is refused and says so.
+
+`--Drift` cannot be combined with `--WhatIf`: they ask different questions. What counts and what is only reported, how each engine is read without being touched, the rights the check needs and its limits are in [Drift Checks](../reference/schemaquench.md#drift-checks). The pipeline shape is in [CI/CD Integration -- Drift check](07-cicd-integration.md#drift-check).
 
 ---
 

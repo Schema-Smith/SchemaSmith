@@ -22,3 +22,4 @@ using NUnit.Framework;
 //   RemovedFromProduct_DropsByDefault_WithUnknownIndexesOff                  MySQL 1684
 //   IndexOnly_CreatingIndex_EchoesVariantNameInOperationMessage              SQL Server 1205
 [assembly: LevelOfParallelism(2)]
+[assembly: Schema.IntegrationTests.Shared.CommandTimeoutCapture]

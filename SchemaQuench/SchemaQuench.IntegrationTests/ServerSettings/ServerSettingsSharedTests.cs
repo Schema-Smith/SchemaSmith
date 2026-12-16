@@ -33,6 +33,8 @@ public abstract class ServerSettingsSharedTests
     // A dynamic setting and a value that differs from its default.
     protected abstract string DynamicName { get; }
     protected abstract string DynamicValue { get; }
+    // A value of DynamicName outside what the server's version takes.
+    protected abstract string OutOfRangeValue { get; }
     protected abstract string ReadValue(string name);
     protected abstract void ResetSetting(string name);
 
@@ -244,6 +246,29 @@ public abstract class ServerSettingsSharedTests
             Assert.That(second, Is.Empty, "a setting that matches is silent");
             if (!FixPersists) Assert.That(_log, Has.Some.StartsWith("WARN").And.Contains("reverts at the next restart"), Lines);
         });
+    }
+
+    // MySQL took max_connections = 0 as 1, and the deploy's next connection was refused ("Too many connections"). A value
+    // the server's version does not take is not sent: the server keeps what it had, and the run says why.
+    [Test]
+    public void AValueTheServerDoesNotTake_IsNotSent_AndTheServerKeepsItsValue()
+    {
+        var before = ReadValue(DynamicName);
+        try
+        {
+            var rows = Run(Declare(DynamicName, OutOfRangeValue, fix: true, "Warn"));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(rows, Is.EqualTo(new[] { $"{Kind} {DynamicName} unfixable" }), Lines);
+                Assert.That(_log, Has.Some.Contains($"{DynamicName} = {OutOfRangeValue}: ").And.EndsWith("on this server's version, so it is not sent"), Lines);
+                Assert.That(ReadValue(DynamicName), Is.EqualTo(before), "the server keeps its value");
+            });
+        }
+        finally
+        {
+            ResetSetting(DynamicName);
+        }
     }
 
     [Test]

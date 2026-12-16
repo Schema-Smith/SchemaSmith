@@ -24,6 +24,10 @@ on:
       - 'scripts/suite-overhead.py'
       - 'scripts/ci_path_filter.py'
       - 'scripts/ci_matrix.py'
+      - 'scripts/gate-ledger.sh'
+      - 'scripts/find-python.sh'
+      - 'scripts/gate_ledger.py'
+      - 'scripts/gate-inputs.json'
       - 'scripts/ci-mysql-family-setup.sh'
       - 'scripts/ci-sqlserver-setup.sh'
       - 'scripts/ci-postgres-setup.sh'
@@ -59,6 +63,10 @@ on:
       - 'scripts/suite-overhead.py'
       - 'scripts/ci_path_filter.py'
       - 'scripts/ci_matrix.py'
+      - 'scripts/gate-ledger.sh'
+      - 'scripts/find-python.sh'
+      - 'scripts/gate_ledger.py'
+      - 'scripts/gate-inputs.json'
       - 'scripts/ci-mysql-family-setup.sh'
       - 'scripts/ci-sqlserver-setup.sh'
       - 'scripts/ci-postgres-setup.sh'
@@ -367,10 +375,11 @@ jobs:
     # version is caught at merge rather than on the PR, and the mitigation is process, not CI: the full
     # gate and floor sweep are run locally before a PR is opened -- including, for an external
     # contribution, by a maintainer on the contributor's behalf.
+    # A pull request runs 18 as well as 19: 18 is the check the branch ruleset requires by name.
     strategy:
       fail-fast: false
       matrix:
-        pg: ${{ github.event_name == 'pull_request' && fromJSON('["18","12"]') || fromJSON('["18","17","16","15","14","13","12"]') }}
+        pg: ${{ github.event_name == 'pull_request' && fromJSON('["19","18","12"]') || fromJSON('["19","18","17","16","15","14","13","12"]') }}
     permissions:
       contents: read
       checks: write
@@ -868,11 +877,9 @@ jobs:
   # ~10s check overlap, so the happy path costs no extra wall clock at all while the sad path skips
   # everything expensive. coverage-gate needs the matrices, so it is gated transitively.
   #
-  # Safe to gate on because 'Genuine Sweep Record' is NOT one of the twelve required status checks on
-  # main -- verified against the ruleset. That matters: this workflow runs only for a change to a
-  # path it tests, so if it ever becomes required, ci-docs-only-companion.yml must report it too or a
-  # docs-only PR waits forever on a context nothing emits -- the exact deadlock that companion exists
-  # to fix.
+  # 'Genuine Sweep Record' is a required status check on main. This workflow runs only for a change to
+  # a path it tests, so ci-docs-only-companion.yml reports it as well; without that a docs-only PR
+  # would wait forever on a context nothing emits.
   sweep-record:
     name: Genuine Sweep Record
     runs-on: ubuntu-latest

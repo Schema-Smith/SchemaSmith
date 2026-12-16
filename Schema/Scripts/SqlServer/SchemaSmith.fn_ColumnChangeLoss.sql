@@ -13,8 +13,8 @@ BEGIN
   -- '?', an integer into a VARCHAR too short for it becomes '*', and a date-time into a DATE drops the time -- all silently;
   -- a length cut, an integer narrowing and a text-to-number conversion of bad data raise an error. A pair this does not
   -- know is 'loses': a change missed is worse than one listed, and naming it in AcceptDestructive makes a false one cheap.
-  DECLARE @f NVARCHAR(400) = UPPER(LTRIM(RTRIM(ISNULL(@From, '')))),
-          @t NVARCHAR(400) = UPPER(LTRIM(RTRIM(ISNULL(@To, ''))))
+  DECLARE @f NVARCHAR(400) = UPPER(LTRIM(RTRIM(ISNULL(@From, ''))) COLLATE Latin1_General_BIN2),
+          @t NVARCHAR(400) = UPPER(LTRIM(RTRIM(ISNULL(@To, ''))) COLLATE Latin1_General_BIN2)
   DECLARE @fb NVARCHAR(128) = LEFT(@f, PATINDEX('%[( ]%', @f + ' ') - 1),
           @tb NVARCHAR(128) = LEFT(@t, PATINDEX('%[( ]%', @t + ' ') - 1)
   DECLARE @fa NVARCHAR(100) = CASE WHEN SUBSTRING(@f, LEN(@fb) + 1, 1) = '(' THEN SUBSTRING(@f, LEN(@fb) + 2, CHARINDEX(')', @f) - LEN(@fb) - 2) ELSE '' END,

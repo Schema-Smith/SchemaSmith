@@ -94,7 +94,7 @@ The progress log records your full configuration -- and SchemaQuench's script to
 
 ## Exit codes
 
-Each tool exits with a code that indicates the outcome, and automation scripts should check it: `0` is success, `1` is finished-but-incomplete (something was skipped or downgraded, named in the progress log), `2` is a failure you can fix (the progress log starts the reason with `FAILED`), and higher codes are crashes and log-backup problems. The one table of codes, with what each tool means by them, is [Configuration Reference -- Exit Codes](../reference/configuration.md#exit-codes).
+Each tool exits with a code that indicates the outcome, and automation scripts should check it: `0` is success, `1` is finished-but-incomplete (something was skipped or downgraded, named in the progress log), `2` is a failure you can fix (the progress log starts the reason with `FAILED`), `3` is an unexpected error in the tool, `4` means the run's work finished but its logs could not be backed up, and `5` is SchemaQuench `--Drift` reporting that a target has drifted from its package. The one table of codes, with what each tool means by them, is [Configuration Reference -- Exit Codes](../reference/configuration.md#exit-codes).
 
 ---
 
@@ -113,6 +113,12 @@ Each tool exits with a code that indicates the outcome, and automation scripts s
 ```
 
 If `KindleTheForge` is already `true` but the helper objects look wrong (someone manually edited one of the `SchemaSmith.*` procedures, for example), set `ForceReKindle: true` once or pass `--ForceReKindle` to re-install the helpers unconditionally on the next run. Once everything is back to a clean state, return the setting to its default.
+
+### Mixed tool builds
+
+**Symptom:** `SchemaSmith installs its helper routines in <database> before it uses them, and the ones there were installed by another SchemaSmith version, or with other settings, and must be replaced; this account could not do that`, exit `3`.
+
+**Fix:** SchemaQuench and SchemaTongs from different releases replace each other's helpers in a database, so an account that may not replace them needs every tool it runs against that database to come from the same release.
 
 ### Dependency failures that don't resolve
 
@@ -169,6 +175,8 @@ If `KindleTheForge` is already `true` but the helper objects look wrong (someone
 
 If using SQL Server Windows authentication, omit `User` and `Password` entirely. For PostgreSQL, MySQL, and MariaDB, always provide explicit credentials.
 
+On SQL Server, a network error that ends in `The wait operation timed out` can also be a timeout, not a network fault. The wait for a free pooled connection counts toward `Connect Timeout`, so a run that waits on a full pool (a low `Max Pool Size` in `ConnectionProperties`) and then connects slowly fails with that message. Raise `Max Pool Size` or `Connect Timeout` before chasing the network.
+
 ### WhatIf shows unexpected changes
 
 **Symptom:** Running with `WhatIfONLY: true` shows changes you didn't expect -- tables being modified, columns being added or dropped.
@@ -213,7 +221,7 @@ Remember that a component left out of a deploy is not declared there: one that a
 
 **Cause:** The `ServerToQuench` setting on your product-level folders isn't set correctly, or you're using a template-level folder (which always runs against the identified database, not across replicas).
 
-**Fix:** Only `Product`-level folders (declared via `Product.Folders`) participate in secondary-server routing. On each folder, set `ServerToQuench` to `Primary`, `Secondary`, or `Both` explicitly. See [Schema Packages -- Secondary Servers](../reference/schema-packages.md#secondary-servers) for the full pattern.
+**Fix:** Only `Product`-level folders (declared via `ScriptFolders` in `Product.json`) participate in secondary-server routing. On each folder, set `ServerToQuench` to `Primary`, `Secondary`, or `Both` explicitly. See [Schema Packages -- Secondary Servers](../reference/schema-packages.md#secondary-servers) for the full pattern.
 
 ---
 
@@ -365,9 +373,9 @@ See [SchemaTongs Reference](../reference/schematongs.md) for the full per-platfo
 
 ## Common DataTongs issues
 
-### "Could not determine key columns"
+### "No match columns found"
 
-**Symptom:** The progress log shows a message like "Table [name] has no primary key or unique index and no KeyColumns configured. Skipping table."
+**Symptom:** The progress log shows `No match columns found for [name]. Skipping table.`
 
 **Cause:** DataTongs generates sync scripts that need a key to match source and target rows. It looks for a primary key first, then, on SQL Server and PostgreSQL, a unique index that covers the whole table. A filtered or partial unique index doesn't qualify, because it's unique only within its filter, and neither does one on an expression. On MySQL and MariaDB only the primary key is detected. If no key qualifies, it can't proceed.
 
@@ -393,7 +401,7 @@ If a key column is nullable, prefix it with `*` to generate NULL-safe comparison
 
 ### Empty output (no script generated)
 
-**Symptom:** DataTongs runs without errors but says "No data found -- skipping script generation" for a table.
+**Symptom:** DataTongs runs without errors but says `No rows found for [name]. Skipping merge script.` for a table.
 
 **Cause:** The table is empty in the source database, or your `Filter` expression excludes all rows.
 

@@ -105,7 +105,7 @@ public abstract class TableQuench_RenameDependentsSharedTests : BaseTableQuenchT
     {
         WithTable((cmd, t) =>
         {
-            string Gen(string col) => $$""", { "Name": "Len", "DataType": "INT", "Nullable": true, "GenerationExpression": "char_length(`{{col}}`)", "Generated": "VIRTUAL" }""";
+            static string Gen(string col) => $$""", { "Name": "Len", "DataType": "INT", "Nullable": true, "GenerationExpression": "char_length(`{{col}}`)", "Generated": "VIRTUAL" }""";
             RunTableQuenchProc(cmd, Json(t, "Email", "", Gen("Email"), ""));
             cmd.CommandText = $"INSERT INTO `{t}` (Id, Email) VALUES (1, 'abc')";
             cmd.ExecuteNonQuery();

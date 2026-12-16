@@ -71,7 +71,16 @@ public static class SchemaGenerator
         {
             // Preserve the authored fragment at this level (only where the current model still has the slot).
             if (genProps["Extensions"] != null && exProps["Extensions"] is { } exExtensions)
+            {
                 genProps["Extensions"] = exExtensions.DeepClone();
+                // A fragment that requires keys requires the bag that holds them: JSON Schema reads properties.Extensions only
+                // when an object has Extensions, so without this an object with none passed every required key.
+                if (exExtensions is JObject { } fragment && fragment["required"] is JArray { Count: > 0 })
+                {
+                    if (genObj["required"] is not JArray required) genObj["required"] = required = new JArray();
+                    if (!required.Any(r => (string)r == "Extensions")) required.Add("Extensions");
+                }
+            }
 
             // Recurse into every sibling property the two trees share.
             foreach (var genProp in genProps.Properties())
@@ -202,11 +211,16 @@ public static class SchemaGenerator
         "^(?:" + string.Join("|", Enum.GetNames(type).Select(CaseInsensitiveLiteral)) + ")$";
 
     /// <summary>Spells a literal as per-character classes, the only way to express case-insensitivity in
-    /// ECMA-262 without an inline flag. Non-letters pass through escaped.</summary>
+    /// ECMA-262 without an inline flag. A non-letter is escaped only when it is an ECMA-262 syntax character, an
+    /// escape ECMA-262 unicode mode accepts; anything else, a space included, passes through as it is. (.NET's Regex.Escape writes a space as "\ ", which unicode mode refuses, and a validator
+    /// that refuses one pattern refuses the whole schema.)</summary>
     private static string CaseInsensitiveLiteral(string name) =>
         string.Concat(name.Select(c =>
             char.IsLetter(c) ? $"[{char.ToUpperInvariant(c)}{char.ToLowerInvariant(c)}]"
-                             : System.Text.RegularExpressions.Regex.Escape(c.ToString())));
+            : EcmaSyntaxCharacters.Contains(c) ? "\\" + c
+            : c.ToString()));
+
+    private const string EcmaSyntaxCharacters = @"^$\.*+?()[]{}|";
 
     private static JObject MapType(Type type, Func<Type, Type> elementTypeResolver, Platform? platform, Type propertyConverter = null)
     {
@@ -330,7 +344,7 @@ public static class SchemaGenerator
         return type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.GetCustomAttribute<JsonIgnoreAttribute>() == null)
             .OrderBy(p => p.GetCustomAttribute<JsonPropertyAttribute>()?.Order ?? int.MaxValue)
-            .ThenBy(p => p.Name);
+            .ThenBy(p => p.Name, StringComparer.InvariantCulture);
     }
 
     private static string GetPropertyName(PropertyInfo prop)

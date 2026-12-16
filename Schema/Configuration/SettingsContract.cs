@@ -53,8 +53,10 @@ public static class SettingsContract
         SettingsKeys.Target.Templates,
         SettingsKeys.Target.Databases,
         SettingsKeys.Target.Schemas,
+        SettingsKeys.Target.Tables,
         SettingsKeys.Target.SecondaryServers,
-        SettingsKeys.TablesToExtract
+        SettingsKeys.TablesToExtract,
+        SettingsKeys.AcceptDestructive
     ];
 
     private static readonly Dictionary<SettingsTool, HashSet<string>> ToolKeys = new()
@@ -73,7 +75,7 @@ public static class SettingsContract
             SettingsKeys.OnlineApply, SettingsKeys.OnlineApplyMaxDuration,
             SettingsKeys.PreventDrop, SettingsKeys.UpdateTables, SettingsKeys.SkipUnchangedObjects,
             SettingsKeys.CommandTimeoutSeconds, SettingsKeys.LockTimeoutSeconds, SettingsKeys.ContentionRetryAttempts,
-            SettingsKeys.DestructiveChangePolicy, SettingsKeys.AcceptDestructive, SettingsKeys.DriftHelperDatabase,
+            SettingsKeys.DestructiveChangePolicy, SettingsKeys.AcceptDestructive, SettingsKeys.DriftHelperDatabase, SettingsKeys.Target.Tables,
             SettingsKeys.KindleTheForge, SettingsKeys.ForceReKindle, SettingsKeys.CheckpointDirectory,
             SettingsKeys.DeliverData, SettingsKeys.VerboseLogging, SettingsKeys.FailureContextLines,
             SettingsKeys.BottleneckThresholdMs, SettingsKeys.TrackRunOnceMigrations,
@@ -124,6 +126,7 @@ public static class SettingsContract
         SettingsKeys.Source.Port, SettingsKeys.Source.Platform, SettingsKeys.Source.Database,
         SettingsKeys.Source.Schema, SettingsKeys.Source.IntegratedSecurity,
         SettingsKeys.Source.ConnectionProperties, SettingsKeys.SourceCompatEncoding, SettingsKeys.SourceCommandTimeoutSeconds,
+        SettingsKeys.SourceLockTimeoutSeconds,
         SettingsKeys.Target.Platform,
         // Each Source:* connection key falls back to its Target:* twin when absent.
         SettingsKeys.Target.Server, SettingsKeys.Target.User, SettingsKeys.Target.Password, SettingsKeys.Target.Port,

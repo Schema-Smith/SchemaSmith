@@ -17,7 +17,11 @@ CREATE OR REPLACE PROCEDURE "SchemaSmith"."TableQuench"
    p_RebuildPolicyOnOrderMismatch BOOLEAN = FALSE,
    -- Forwarded to every pass that builds an index or constraint. The CONCURRENTLY statements those passes queue run
    -- outside any transaction, so a caller of this procedure runs the queue (temp_deferred_online_work) itself.
-   p_OnlineApply TEXT = 'OFF')
+   p_OnlineApply TEXT = 'OFF',
+   -- The destructive-change policy (allow or fail) and the changes it accepts, forwarded to ModifiedTableQuench, which
+   -- owns the gate. Last, so a caller passing arguments by position is unaffected; 'allow' is what it got before.
+   p_DestructiveChangePolicy TEXT = 'allow',
+   p_AcceptDestructive TEXT = NULL)
   LANGUAGE plpgsql
   -- LLVM compilation is never worth it for this work, and the planner has no way to know that.
   --
@@ -52,7 +56,8 @@ BEGIN
   CALL "SchemaSmith"."MissingTableAndColumnQuench"(p_WhatIf, p_OnlineApply);
   CALL "SchemaSmith"."ModifiedTableQuench"(p_WhatIf := p_WhatIf, p_DropUnknownIndexes := p_DropUnknownIndexes, p_DropTablesRemovedFromProduct := p_DropTablesRemovedFromProduct,
                                            p_RebuildPolicyMode := p_RebuildPolicyMode, p_RebuildPolicyThreshold := p_RebuildPolicyThreshold, p_RebuildPolicyOnOrderMismatch := p_RebuildPolicyOnOrderMismatch,
-                                           p_OnlineApply := p_OnlineApply);
+                                           p_OnlineApply := p_OnlineApply,
+                                           p_DestructiveChangePolicy := p_DestructiveChangePolicy, p_AcceptDestructive := p_AcceptDestructive);
   CALL "SchemaSmith"."MissingIndexesAndConstraintsQuench"(p_WhatIf, p_OnlineApply);
   -- After the passes above: a description is a property of an object that must already exist.
   CALL "SchemaSmith"."DescriptionQuench"(p_WhatIf);

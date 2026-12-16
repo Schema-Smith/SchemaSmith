@@ -2,6 +2,7 @@
 
 using System;
 using System.Data;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
@@ -103,9 +104,19 @@ EXEC (@s);
 DECLARE @t NVARCHAR(MAX) = N'';
 SELECT @t = @t + N'DROP TABLE ' + QUOTENAME(SCHEMA_NAME([schema_id])) + N'.' + QUOTENAME([name]) + N';' FROM sys.tables WHERE [name] LIKE '{Token}%';
 EXEC (@t);
-IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{Token}%';");
+IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{Token}%';
+{RebuildSetAsideLock.ReleaseSql(Platform.SqlServer)}");
             Conn.Dispose();
         }
+
+        // A session ended under the deploy, as a killed deploy's is: whatever it held goes with it, and the pool forgets it.
+        public void Abandon()
+        {
+            SqlConnection.ClearPool(Conn);
+            try { Conn.Dispose(); } catch (SqlException) { /* already ended */ }
+        }
+
+        public string LockMode() => Scalar("SELECT APPLOCK_MODE('public', N'SchemaSmith_RebuildSetAside', 'Session')");
     }
 
     private Run Seeded()
@@ -120,6 +131,7 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
     // put it back between the look and the ADD, and the batch failed on the name. The other session holds the child table
     // with a data lock, which the catalog read does not wait on and the ADD does, then adds the key itself and commits.
     [Test]
+    [NonParallelizable]
     public void ADeclaredKeyAnotherDeployRestoresFirst_DoesNotFailTheDeployThatDeclaresIt()
     {
         using var r = Seeded();
@@ -141,8 +153,8 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         otherCmd.ExecuteNonQuery();
         // Recorded only now: every deploy restores every set-aside key, so a row visible before the lock let another test's
         // deploy put the key back first and left this one nothing to wait on.
-        r.Exec($@"INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [Definition], [WasTrusted], [WasEnabled], [Declared])
-                  VALUES ('dbo', '{child}', '{key}', 'dbo', '{r.Parent}', 'FOREIGN KEY ([ParentId]) REFERENCES [dbo].[{r.Parent}] ([Id])', 1, 1, 1)");
+        r.Exec($@"INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames], [ReferencedColumnNames], [DeleteAction], [UpdateAction], [WasTrusted], [WasEnabled], [Declared])
+                  VALUES ('dbo', '{child}', '{key}', 'dbo', '{r.Parent}', '<c i=""1"">ParentId</c>', '<c i=""1"">Id</c>', 'NO ACTION', 'NO ACTION', 1, 1, 1)");
 
         var deploy = Task.Run(() => r.Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = 'Declares_{r.Token}', @WhatIf = 0"));
         // Add the key only once the deploy's own ADD is waiting for the table: it has already looked, and found no key.
@@ -166,6 +178,50 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
             Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID AND ObjectName LIKE '%{key}%' AND ActionType = 'created'"),
                 Is.EqualTo("0"), "this deploy did not create the key, so it does not report creating it");
         });
+    }
+
+    // A deploy reads the set-aside records once; another deploy can clear one after that -- restored and then dropped as a
+    // key its product removed. The first one then added the key again from its own copy and undid the removal. The other
+    // session alters the child table, so this deploy has read the record and waits on the table to act on it.
+    [Test]
+    [NonParallelizable]
+    public void ARecordClearedWhileAnotherDeployWaitsToActOnIt_IsNotRestoredByThatDeploy()
+    {
+        using var r = Seeded();
+        var child = $"{r.Token}_C";
+        var key = $"{r.Token}_fk_cleared";
+        r.Exec($"CREATE TABLE dbo.[{child}] (Id INT NOT NULL, ParentId INT NULL)");
+        r.Parse(r.ParentJson("NVARCHAR(50)"));
+        var deploySpid = r.Scalar("SELECT @@SPID");
+
+        using var other = (SqlConnection)DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        other.Open();
+        other.ChangeDatabase(_mainDb);
+        using var otherCmd = other.CreateCommand();
+        otherCmd.CommandText = $"BEGIN TRAN; ALTER TABLE dbo.[{child}] ADD [Held] INT NULL;";
+        otherCmd.ExecuteNonQuery();
+        // Recorded only once the child is held: other fixtures deploy into this database alongside this one, and any
+        // deploy restores any record, so a record written first could be restored by one of them before this test began.
+        r.Exec($@"INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames], [ReferencedColumnNames], [DeleteAction], [UpdateAction], [WasTrusted], [WasEnabled], [Declared])
+                  VALUES ('dbo', '{child}', '{key}', 'dbo', '{r.Parent}', '<c i=""1"">ParentId</c>', '<c i=""1"">Id</c>', 'NO ACTION', 'NO ACTION', 1, 1, 0)");
+
+        var deploy = Task.Run(() => r.Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = 'Unrelated_{r.Token}', @WhatIf = 0"));
+        otherCmd.CommandText = $"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {deploySpid} AND wait_type LIKE 'LCK_M_%'";
+        var waiting = System.Diagnostics.Stopwatch.StartNew();
+        while (Convert.ToInt32(otherCmd.ExecuteScalar()) == 0 && !deploy.IsCompleted && waiting.Elapsed < TimeSpan.FromSeconds(60))
+            Thread.Sleep(50);
+        var setupWaited = !deploy.IsCompleted;
+        otherCmd.CommandText = $@"DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}';
+                                  ALTER TABLE dbo.[{child}] DROP COLUMN [Held]; COMMIT;";
+        otherCmd.ExecuteNonQuery();
+
+        Assert.That(setupWaited, Is.True, "setup: the deploy should be waiting on the child table" + (deploy.Exception == null ? "" : ": " + deploy.Exception.GetBaseException().Message));
+        Exception failure = null;
+        try { deploy.Wait(TimeSpan.FromMinutes(2)); }
+        catch (AggregateException ex) { failure = ex; }
+        Assert.That(failure, Is.Null, () => failure?.GetBaseException().Message);
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM sys.foreign_keys WHERE [name] = '{key}'"), Is.EqualTo("0"),
+            "a record cleared before this deploy acted on it is not restored by it");
     }
 
     // Paul, 2026-11-10: a rebuild never loses an index the deploy keeps. One the package does not declare is refused by
@@ -208,7 +264,10 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         });
     }
 
+    // NonParallelizable for the same reason as the test below: its untrusted and disabled rows sit in the shared table until
+    // its foreign-key pass.
     [Test]
+    [NonParallelizable]
     public void UntrustedAndDisabledKeys_KeepTheirState()
     {
         using var r = Seeded();
@@ -226,7 +285,10 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         });
     }
 
+    // NonParallelizable: between its rebuild and its foreign-key pass this key's row sits in the shared table as untrusted
+    // over an orphan row, and another fixture's deploy into the same database would read it as left by a stopped run.
     [Test]
+    [NonParallelizable]
     public void ADeclaredKeyLeftUntrusted_IsRestoredUntrusted_OverTheOrphanRowsItHad()
     {
         using var r = Seeded();
@@ -268,6 +330,571 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         {
             Assert.That(r.Key($"{r.Token}_FK", "ParentId"), Is.EqualTo("1|0|0"));
             Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{r.Token}_FK'"), Is.EqualTo("0"));
+        });
+    }
+
+    // ---- a deploy still running ---------------------------------------------------------------------------------------
+    // Between a rebuild and its own foreign-key pass, the keys it set aside are in the shared table. Another product's deploy
+    // into the same database read them as a stopped run's: it put them back trusted and enabled, as it puts back any record
+    // it did not write -- a disabled key came back enforcing, an untrusted one trusted -- or stopped on a row the key does not hold
+    // for, and the deploy that set them aside then found them there and said nothing. They are now that deploy's to put back.
+
+    private string OtherProductsTable(Run other) => $$"""
+[ { "Schema": "[dbo]", "Name": "[{{other.Token}}_U]", "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false } ] } ]
+""";
+
+    // An untrusted key the package declares (over a row it does not hold for, or not), a disabled key on a table no product
+    // declares, and an untrusted one there, all on the table the deploy rebuilds.
+    private static void InboundKeys(Run r, string child, string key, bool violatingRow)
+    {
+        r.Exec($"ALTER TABLE dbo.[{child}] DROP CONSTRAINT [{key}]; INSERT INTO dbo.[{child}] VALUES (10, {(violatingRow ? 99 : 1)}); " +
+               $"ALTER TABLE dbo.[{child}] WITH NOCHECK ADD CONSTRAINT [{key}] FOREIGN KEY (ParentId) REFERENCES dbo.[{r.Parent}] (Id); " +
+               $"CREATE TABLE dbo.[{r.Token}_X] (Id INT NOT NULL, ParentId INT NULL CONSTRAINT [{r.Token}_FKX] REFERENCES dbo.[{r.Parent}] (Id)); " +
+               $"INSERT INTO dbo.[{r.Token}_X] VALUES (1, 1); ALTER TABLE dbo.[{r.Token}_X] NOCHECK CONSTRAINT [{r.Token}_FKX]; " +
+               $"CREATE TABLE dbo.[{r.Token}_Y] (Id INT NOT NULL, ParentId INT NULL); INSERT INTO dbo.[{r.Token}_Y] VALUES (1, 2); " +
+               $"ALTER TABLE dbo.[{r.Token}_Y] WITH NOCHECK ADD CONSTRAINT [{r.Token}_FKY] FOREIGN KEY (ParentId) REFERENCES dbo.[{r.Parent}] (Id)");
+    }
+
+    private static string Waiting(Run r, string spid, string token) => r.Scalar(
+        $"SELECT STRING_AGG(ObjectName, ',') WITHIN GROUP (ORDER BY ObjectName) FROM SchemaSmith.ChangeAudit WHERE SessionId = {spid} AND ActionType = 'waiting' AND ObjectName LIKE '%{token}%'");
+
+    // Plain tests over one body rather than test cases: [NonParallelizable] on a parameterized method did not keep its cases
+    // out of the parallel group, and another fixture's deploy into the same database could act on the records first.
+    [Test]
+    [NonParallelizable]
+    public void KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere_OverARowTheKeyDoesNotHoldFor() => KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(true);
+
+    [Test]
+    [NonParallelizable]
+    public void KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere_OverRowsTheKeyHoldsFor() => KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(false);
+
+    private void KeysADeployStillRunningSetAside_AreLeftToIt_AndComeBackAsTheyWere(bool violatingRow)
+    {
+        SqlConnection.ClearAllPools(); // no idle session of another test holds the lock
+        using var r = Seeded();
+        var child = $"{r.Token}_C";
+        var key = $"{r.Token}_FK";
+        r.Deploy(r.ParentJson("NVARCHAR(50)", child, key), _productName);
+        InboundKeys(r, child, key, violatingRow);
+        // This deploy rebuilds the table and is still running: past its index pass, short of its foreign-key pass.
+        r.Deploy(r.ParentJson("NVARCHAR(60)", child, key), _productName, foreignKeys: false);
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{r.Token}%'"), Is.EqualTo("3"), "setup: three keys set aside");
+        Assert.That(r.LockMode(), Is.EqualTo("Shared"), "setup: the deploy holds the lock until its foreign-key pass");
+
+        var expectedWaiting = string.Join(",", new[] { $"[dbo].[{child}].[{key}]", $"[dbo].[{r.Token}_X].[{r.Token}_FKX]", $"[dbo].[{r.Token}_Y].[{r.Token}_FKY]" }.OrderBy(n => n, StringComparer.Ordinal));
+        using (var other = new Run(_connectionString, _mainDb))
+        {
+            var otherSpid = other.Scalar("SELECT @@SPID");
+            // A preview of another product sees what the deploy would do, and takes nothing.
+            other.Parse(OtherProductsTable(other));
+            var preview = Messages(other.Conn, () => other.Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = 'Unrelated_{r.Token}', @WhatIf = 1"));
+            Assert.Multiple(() =>
+            {
+                Assert.That(preview, Does.Contain($"Foreign key [dbo].[{r.Token}_X].[{r.Token}_FKX] waits: the deploy that set it aside while rebuilding a table is still running"));
+                Assert.That(Waiting(other, otherSpid, r.Token), Is.EqualTo(expectedWaiting), "the preview records each key as waiting");
+                Assert.That(other.Scalar($"SELECT COUNT(*) FROM SchemaSmith.ChangeAudit WHERE SessionId = {otherSpid} AND ActionType = 'wouldCreate' AND ObjectName LIKE '%{r.Token}%'"),
+                    Is.EqualTo("0"), "and as nothing it would put back");
+                Assert.That(other.LockMode(), Is.EqualTo("NoLock"), "a preview takes no lock");
+            });
+            other.Exec($"DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = {otherSpid}");
+
+            string log = null;
+            Assert.DoesNotThrow(() => log = Messages(other.Conn, () => other.Deploy(OtherProductsTable(other), $"Unrelated_{r.Token}")),
+                "another product's deploy does not stop on keys a deploy still running set aside");
+            Assert.Multiple(() =>
+            {
+                Assert.That(log, Does.Contain($"Foreign key [dbo].[{child}].[{key}] waits: the deploy that set it aside while rebuilding a table is still running, and puts it back itself; if that deploy stops first, the next deploy does"));
+                Assert.That(Waiting(other, otherSpid, r.Token), Is.EqualTo(expectedWaiting), "each key it left is recorded as waiting, for the run's summary");
+                Assert.That(r.Scalar($"SELECT COUNT(*) FROM sys.foreign_keys WHERE [name] LIKE '{r.Token}%'"), Is.EqualTo("0"), "it put none of them back");
+                Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{r.Token}%'"), Is.EqualTo("3"), "and their records are untouched");
+                Assert.That(other.LockMode(), Is.EqualTo("NoLock"), "its foreign-key pass released what it tried");
+            });
+        }
+
+        r.Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = '{_productName}', @WhatIf = 0");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key(key, "ParentId"), Is.EqualTo("1|1|0"), "the declared key is back untrusted, as it was");
+            Assert.That(r.Key($"{r.Token}_FKX", "ParentId"), Is.EqualTo("1|1|1"), "the disabled key is back disabled");
+            Assert.That(r.Key($"{r.Token}_FKY", "ParentId"), Is.EqualTo("1|1|0"), "the untrusted key is back untrusted");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{r.Token}%'"), Is.EqualTo("0"));
+            Assert.That(r.LockMode(), Is.EqualTo("NoLock"), "the deploy's foreign-key pass released its lock");
+        });
+    }
+
+    // Another product declares the key, on its own table, that references the table this deploy rebuilds. While this deploy
+    // was still running, the other product's deploy found its declared key missing and added it: validated and trusted
+    // whatever it had been, or, over a row the key had tolerated, stopping on a false "existing rows violate it" error, while this deploy
+    // went on to put it back itself. The declared key is now left to the deploy that set it aside, as the records are.
+    // Plain tests over one body rather than test cases: [NonParallelizable] on a parameterized method did not keep its cases
+    // out of the parallel group, and another fixture's deploy into the same database could act on the records first.
+    [Test]
+    [NonParallelizable]
+    public void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt_ATrustedKey() => ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(false);
+
+    [Test]
+    [NonParallelizable]
+    public void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt_AnUntrustedKeyOverARowItDoesNotHoldFor() => ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(true);
+
+    private void ADeclaredKeyADeployStillRunningSetAside_IsLeftToIt(bool untrusted)
+    {
+        SqlConnection.ClearAllPools(); // no idle session of another test holds the lock
+        using var r = Seeded();
+        var child = $"{r.Token}_C";
+        var key = $"{r.Token}_FK";
+        var owner = $"Owner_{r.Token}";
+        var childJson = $$"""
+[ { "Schema": "[dbo]", "Name": "[{{child}}]",
+    "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[ParentId]", "DataType": "INT", "Nullable": true } ],
+    "ForeignKeys": [ { "Name": "[{{key}}]", "Columns": "[ParentId]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[{{r.Parent}}]", "RelatedColumns": "[Id]" } ] } ]
+""";
+        using var other = new Run(_connectionString, _mainDb);
+        other.Deploy(childJson, owner);
+        r.Exec($"INSERT INTO dbo.[{child}] VALUES (1, 1)");
+        if (untrusted)
+            r.Exec($"ALTER TABLE dbo.[{child}] NOCHECK CONSTRAINT [{key}]; INSERT INTO dbo.[{child}] VALUES (2, 99); ALTER TABLE dbo.[{child}] CHECK CONSTRAINT [{key}]");
+        var before = r.Key(key, "ParentId");
+        Assert.That(before, Is.EqualTo(untrusted ? "1|1|0" : "1|0|0"), "setup: the key's state");
+
+        // This deploy rebuilds the parent and is still running: past its index pass, short of its foreign-key pass.
+        r.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, foreignKeys: false);
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("1"), "setup: the key is set aside");
+        Assert.That(r.LockMode(), Is.EqualTo("Shared"), "setup: the deploy holds the lock until its foreign-key pass");
+
+        string log = null;
+        Assert.DoesNotThrow(() => log = Messages(other.Conn, () => other.Deploy(childJson, owner)), "the product that declares the key does not stop on it");
+        Assert.Multiple(() =>
+        {
+            Assert.That(log, Does.Contain($"Foreign key [dbo].[{child}].[{key}] waits: the deploy that set it aside while rebuilding a table is still running"));
+            Assert.That(log, Does.Not.Contain($"Adding foreign key [dbo].[{child}].[{key}]"));
+            Assert.That(r.Key(key, "ParentId"), Is.Null, "the declaring deploy did not add it");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("1"), "its record is untouched");
+            Assert.That(other.LockMode(), Is.EqualTo("NoLock"));
+        });
+
+        r.Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = '{_productName}', @WhatIf = 0");
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key(key, "ParentId"), Is.EqualTo(before), "the deploy that set it aside put it back as it was");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("0"));
+            Assert.That(r.LockMode(), Is.EqualTo("NoLock"));
+        });
+    }
+
+    // SchemaQuench runs the foreign-key pass again after a lock timeout or a deadlock. The pass gave up the deploy's lock on
+    // any error, so in the gap before the retry another deploy took its records for a stopped run's and put them back
+    // trusted and enabled. On those two errors the lock now stays with the deploy until the retry ends the pass.
+    [Test]
+    [NonParallelizable]
+    public void APassStoppedByALockTimeout_KeepsTheDeploysLock_SoItsRetryPutsTheKeysBackAsTheyWere()
+    {
+        SqlConnection.ClearAllPools(); // no idle session of another test holds the lock
+        using var r = Seeded();
+        var child = $"{r.Token}_C";
+        var key = $"{r.Token}_FK";
+        r.Deploy(r.ParentJson("NVARCHAR(50)", child, key), _productName);
+        InboundKeys(r, child, key, violatingRow: false);
+        r.Deploy(r.ParentJson("NVARCHAR(60)", child, key), _productName, foreignKeys: false);
+        Assert.That(r.LockMode(), Is.EqualTo("Shared"), "setup: the deploy holds the lock until its foreign-key pass");
+
+        using (var holder = new Run(_connectionString, _mainDb))
+        {
+            holder.Exec($"BEGIN TRANSACTION; SELECT TOP (0) * FROM dbo.[{r.Token}_X] WITH (TABLOCKX, HOLDLOCK);");
+            var ex = Assert.Catch(() => r.Exec($"SET LOCK_TIMEOUT 1000; EXEC SchemaSmith.ForeignKeyQuench @ProductName = '{_productName}', @WhatIf = 0"));
+            Assert.Multiple(() =>
+            {
+                Assert.That(ex!.Message, Does.Contain("Lock request time out period exceeded"), "the pass stopped on the lock timeout");
+                Assert.That(r.LockMode(), Is.EqualTo("Shared"), "and the deploy still holds its lock for the retry");
+            });
+            holder.Exec("ROLLBACK");
+        }
+
+        // Before the retry, another product's deploy runs its foreign-key pass: the key is still this deploy's.
+        using (var other = new Run(_connectionString, _mainDb))
+        {
+            string log = null;
+            Assert.DoesNotThrow(() => log = Messages(other.Conn, () => other.Deploy(OtherProductsTable(other), $"Unrelated_{r.Token}")));
+            Assert.Multiple(() =>
+            {
+                Assert.That(log, Does.Contain($"Foreign key [dbo].[{r.Token}_X].[{r.Token}_FKX] waits: the deploy that set it aside while rebuilding a table is still running"));
+                Assert.That(r.Key($"{r.Token}_FKX", "ParentId"), Is.Null, "the other deploy did not put it back");
+            });
+        }
+
+        r.Exec($"SET LOCK_TIMEOUT -1; EXEC SchemaSmith.ForeignKeyQuench @ProductName = '{_productName}', @WhatIf = 0");
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key($"{r.Token}_FKX", "ParentId"), Is.EqualTo("1|1|1"), "the disabled key is back disabled");
+            Assert.That(r.Key($"{r.Token}_FKY", "ParentId"), Is.EqualTo("1|1|0"), "the untrusted key is back untrusted");
+            Assert.That(r.LockMode(), Is.EqualTo("NoLock"), "the retried pass released the lock");
+        });
+    }
+
+    // The pass decided once, before its loop, whether there were records it did not write, and read the records again in the
+    // loop: a record another deploy committed in between was put back as a stopped run's, trusted and enabled. Here this
+    // deploy's foreign-key pass has started, with only its own record, and waits on that key's table; another deploy then
+    // records a disabled key, under its lock. It is that deploy's to put back.
+    [Test]
+    [NonParallelizable]
+    public void ARecordAnotherDeployMakesAfterThePassHasStarted_IsLeftToThatDeploy()
+    {
+        SqlConnection.ClearAllPools();
+        using var r = Seeded();
+        r.Exec($"CREATE TABLE dbo.[{r.Token}_C] (Id INT NOT NULL, ParentId INT NULL CONSTRAINT [{r.Token}_FKC] REFERENCES dbo.[{r.Parent}] (Id)); " +
+               $"CREATE TABLE dbo.[{r.Token}_Z] (Id INT NOT NULL, ParentId INT NULL); INSERT INTO dbo.[{r.Token}_Z] VALUES (1, 1);");
+        r.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, foreignKeys: false);
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{r.Token}%'"), Is.EqualTo("1"), "setup: only this deploy's own record");
+        var spid = r.Scalar("SELECT @@SPID");
+
+        using var blocker = new Run(_connectionString, _mainDb);
+        blocker.Exec($"BEGIN TRAN; SELECT TOP (0) * FROM dbo.[{r.Token}_C] WITH (TABLOCKX, HOLDLOCK);");
+        var pass = Task.Run(() => r.Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = '{_productName}', @WhatIf = 0"));
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (blocker.Scalar($"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {spid} AND wait_type LIKE 'LCK_M_SCH_M%'") == "0"
+               && !pass.IsCompleted && waited.Elapsed < TimeSpan.FromSeconds(60))
+            Thread.Sleep(50);
+        Assert.That(pass.IsCompleted, Is.False, "setup: the pass waits at its own key" + (pass.Exception == null ? "" : ": " + pass.Exception.GetBaseException().Message));
+
+        // Another deploy, running: it holds the shared lock and records a key it set aside, disabled.
+        using var other = new Run(_connectionString, _mainDb);
+        other.Exec("EXEC sp_getapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockMode = 'Shared', @LockOwner = 'Session'");
+        other.Exec($@"INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames], [ReferencedColumnNames], [DeleteAction], [UpdateAction], [WasTrusted], [WasEnabled], [Declared])
+                      VALUES ('dbo', '{r.Token}_Z', '{r.Token}_FKZ', 'dbo', '{r.Parent}', '<c i=""1"">ParentId</c>', '<c i=""1"">Id</c>', 'NO ACTION', 'NO ACTION', 0, 0, 0)");
+        blocker.Exec("COMMIT");
+
+        Exception failure = null;
+        try { pass.Wait(TimeSpan.FromMinutes(2)); }
+        catch (AggregateException ex) { failure = ex; }
+        Assert.That(failure, Is.Null, () => "the pass does not fail: " + failure?.GetBaseException().Message);
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM sys.foreign_keys WHERE [name] = '{r.Token}_FKZ'"), Is.EqualTo("0"), "the other deploy's key is not put back by this one");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{r.Token}_FKZ'"), Is.EqualTo("1"), "its record stays for it");
+            Assert.That(Waiting(r, spid, r.Token), Is.EqualTo($"[dbo].[{r.Token}_Z].[{r.Token}_FKZ]"), "it is recorded as waiting");
+            Assert.That(r.Key($"{r.Token}_FKC", "ParentId"), Is.EqualTo("1|0|0"), "this deploy's own key is back");
+        });
+    }
+
+    // A deploy killed between its rebuild and its foreign-key pass: its session, and the lock with it, are gone, so the next
+    // deploy puts its keys back. A record it did not write comes back trusted and enabled, as any such record does.
+    [Test]
+    [NonParallelizable]
+    public void KeysADeployKilledBeforeItsForeignKeyPassSetAside_AreRestoredByTheNextDeploy()
+    {
+        SqlConnection.ClearAllPools();
+        using var r = Seeded();
+        r.Exec($"CREATE TABLE dbo.[{r.Token}_Y] (Id INT NOT NULL, ParentId INT NULL CONSTRAINT [{r.Token}_FKY] REFERENCES dbo.[{r.Parent}] (Id) ON DELETE CASCADE); " +
+               $"INSERT INTO dbo.[{r.Token}_Y] VALUES (1, 2)");
+        var killed = new Run(_connectionString, _mainDb);
+        var spid = killed.Scalar("SELECT @@SPID");
+        killed.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, foreignKeys: false);
+        Assert.That(killed.LockMode(), Is.EqualTo("Shared"), "setup: the deploy holds the lock");
+        r.Exec($"KILL {spid}");
+        killed.Abandon();
+
+        using (var other = new Run(_connectionString, _mainDb))
+        {
+            var otherSpid = other.Scalar("SELECT @@SPID");
+            var log = Messages(other.Conn, () => other.Deploy(OtherProductsTable(other), $"Unrelated_{r.Token}"));
+            Assert.Multiple(() =>
+            {
+                Assert.That(log, Does.Contain($"Restoring foreign key [dbo].[{r.Token}_Y].{r.Token}_FKY (recorded by an earlier run)"));
+                Assert.That(Waiting(other, otherSpid, r.Token), Is.Null, "nothing waits on a deploy that has ended");
+            });
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key($"{r.Token}_FKY", "ParentId"), Is.EqualTo("1|0|0"), "the key is back");
+            Assert.That(r.Scalar($"SELECT delete_referential_action_desc FROM sys.foreign_keys WHERE [name] = '{r.Token}_FKY'"), Is.EqualTo("CASCADE"), "as it was recorded");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{r.Token}%'"), Is.EqualTo("0"));
+        });
+    }
+
+    // A deploy killed between its rebuild and its foreign-key pass leaves its records to the next deploy, which puts every
+    // key back enabled and trusted. A key recorded disabled or not trusted comes back stronger than
+    // it was: the next deploy says so, naming the state it had and the state it has now, and its summary row carries its
+    // own reason. A key recorded enabled and trusted comes back as it was, with no warning.
+    [Test]
+    [NonParallelizable]
+    public void KeysAStoppedRunRecordedDisabledOrUntrusted_ComeBackEnabledAndTrusted_SayingSo()
+    {
+        SqlConnection.ClearAllPools();
+        using var r = Seeded();
+        string Child(string n) => $"[dbo].[{r.Token}_{n}]";
+        r.Exec($"CREATE TABLE dbo.[{r.Token}_D] (Id INT NOT NULL, ParentId INT NULL CONSTRAINT [{r.Token}_FKD] REFERENCES dbo.[{r.Parent}] (Id)); " +
+               $"INSERT INTO dbo.[{r.Token}_D] VALUES (1, 1); ALTER TABLE dbo.[{r.Token}_D] NOCHECK CONSTRAINT [{r.Token}_FKD]; " +
+               $"CREATE TABLE dbo.[{r.Token}_U] (Id INT NOT NULL, ParentId INT NULL); INSERT INTO dbo.[{r.Token}_U] VALUES (1, 2); " +
+               $"ALTER TABLE dbo.[{r.Token}_U] WITH NOCHECK ADD CONSTRAINT [{r.Token}_FKU] FOREIGN KEY (ParentId) REFERENCES dbo.[{r.Parent}] (Id); " +
+               $"CREATE TABLE dbo.[{r.Token}_T] (Id INT NOT NULL, ParentId INT NULL CONSTRAINT [{r.Token}_FKT] REFERENCES dbo.[{r.Parent}] (Id)); INSERT INTO dbo.[{r.Token}_T] VALUES (1, 1)");
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key($"{r.Token}_FKD", "ParentId"), Is.EqualTo("1|1|1"), "setup: disabled");
+            Assert.That(r.Key($"{r.Token}_FKU", "ParentId"), Is.EqualTo("1|1|0"), "setup: enabled, not trusted");
+            Assert.That(r.Key($"{r.Token}_FKT", "ParentId"), Is.EqualTo("1|0|0"), "setup: enabled, trusted");
+        });
+        var killed = new Run(_connectionString, _mainDb);
+        var spid = killed.Scalar("SELECT @@SPID");
+        killed.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, foreignKeys: false);
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{r.Token}%'"), Is.EqualTo("3"), "setup: three keys set aside");
+        r.Exec($"KILL {spid}");
+        killed.Abandon();
+
+        using var other = new Run(_connectionString, _mainDb);
+        var otherSpid = other.Scalar("SELECT @@SPID");
+        var log = Messages(other.Conn, () => other.Deploy(OtherProductsTable(other), $"Unrelated_{r.Token}"));
+        var created = other.Scalar("SELECT STRING_AGG(ObjectName + '=' + ISNULL(Detail, ''), ',') WITHIN GROUP (ORDER BY ObjectName) FROM SchemaSmith.ChangeAudit " +
+                                   $"WHERE SessionId = {otherSpid} AND ObjectType = 'foreignKey' AND ActionType = 'created' AND ObjectName LIKE '%{r.Token}%'");
+        Assert.Multiple(() =>
+        {
+            Assert.That(log, Does.Contain($"WARNING: Foreign key {Child("D")}.[{r.Token}_FKD] was disabled when a run that stopped before putting it back set it aside; it is restored enabled and trusted. " +
+                                          $"To disable it again: ALTER TABLE {Child("D")} NOCHECK CONSTRAINT [{r.Token}_FKD];"));
+            Assert.That(log, Does.Contain($"WARNING: Foreign key {Child("U")}.[{r.Token}_FKU] was enabled and not trusted when a run that stopped before putting it back set it aside; it is restored enabled and trusted. " +
+                                          $"To make it not trusted again: ALTER TABLE {Child("U")} NOCHECK CONSTRAINT [{r.Token}_FKU]; ALTER TABLE {Child("U")} CHECK CONSTRAINT [{r.Token}_FKU];"));
+            Assert.That(log, Does.Not.Contain($"WARNING: Foreign key {Child("T")}"), "a key recorded enabled and trusted comes back as it was");
+            Assert.That(created, Is.EqualTo($"{Child("D")}.[{r.Token}_FKD]=restoredStrongerThanRecorded,{Child("T")}.[{r.Token}_FKT]=,{Child("U")}.[{r.Token}_FKU]=restoredStrongerThanRecorded"),
+                "each is a created row; the two that came back stronger carry the reason");
+            Assert.That(r.Key($"{r.Token}_FKD", "ParentId"), Is.EqualTo("1|0|0"));
+            Assert.That(r.Key($"{r.Token}_FKU", "ParentId"), Is.EqualTo("1|0|0"));
+            Assert.That(r.Key($"{r.Token}_FKT", "ParentId"), Is.EqualTo("1|0|0"));
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{r.Token}%'"), Is.EqualTo("0"));
+        });
+    }
+
+    // The same, for a key the product that owns its table declares without Enforced or Validated: its deploy adds the key
+    // enabled and trusted, says so, and names the declaration that gives it the state it had. Plain tests rather than test
+    // cases: the cases of a parameterized test ran beside other fixtures, whose deploys put the stopped run's key back first.
+    [Test]
+    [NonParallelizable]
+    public void ADeclaredKeyAStoppedRunRecordedDisabled_ComesBackEnabled_SayingSo() => ADeclaredKeyAStoppedRunRecordedWeaker(disabled: true);
+
+    [Test]
+    [NonParallelizable]
+    public void ADeclaredKeyAStoppedRunRecordedUntrusted_ComesBackTrusted_SayingSo() => ADeclaredKeyAStoppedRunRecordedWeaker(disabled: false);
+
+    private void ADeclaredKeyAStoppedRunRecordedWeaker(bool disabled)
+    {
+        SqlConnection.ClearAllPools();
+        using var r = Seeded();
+        var child = $"{r.Token}_C";
+        var key = $"{r.Token}_FK";
+        var owner = $"Owner_{r.Token}";
+        var childJson = $$"""
+[ { "Schema": "[dbo]", "Name": "[{{child}}]",
+    "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[ParentId]", "DataType": "INT", "Nullable": true } ],
+    "ForeignKeys": [ { "Name": "[{{key}}]", "Columns": "[ParentId]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[{{r.Parent}}]", "RelatedColumns": "[Id]" } ] } ]
+""";
+        using var other = new Run(_connectionString, _mainDb);
+        other.Deploy(childJson, owner);
+        r.Exec($"INSERT INTO dbo.[{child}] VALUES (1, 1); ALTER TABLE dbo.[{child}] NOCHECK CONSTRAINT [{key}]" +
+               (disabled ? "" : $"; ALTER TABLE dbo.[{child}] CHECK CONSTRAINT [{key}]"));
+        Assert.That(r.Key(key, "ParentId"), Is.EqualTo(disabled ? "1|1|1" : "1|1|0"), "setup: the key's state");
+        var killed = new Run(_connectionString, _mainDb);
+        var spid = killed.Scalar("SELECT @@SPID");
+        killed.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, foreignKeys: false);
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("1"), "setup: the key is set aside");
+        r.Exec($"KILL {spid}");
+        killed.Abandon();
+
+        var otherSpid = other.Scalar("SELECT @@SPID");
+        var log = Messages(other.Conn, () => other.Deploy(childJson, owner));
+        Assert.Multiple(() =>
+        {
+            Assert.That(log, Does.Contain($"WARNING: Foreign key [dbo].[{child}].[{key}] was {(disabled ? "disabled" : "enabled and not trusted")} when a run that stopped " +
+                                          "before putting it back set it aside; it is restored enabled and trusted. " +
+                                          (disabled ? "To have it disabled again, declare it with Enforced false." : "To have it not trusted again, declare it with Validated false.")));
+            Assert.That(other.Scalar($"SELECT TOP (1) ISNULL(Detail, '') FROM SchemaSmith.ChangeAudit WHERE SessionId = {otherSpid} AND ObjectType = 'foreignKey' " +
+                                     $"AND ActionType = 'created' AND ObjectName = '[dbo].[{child}].[{key}]' ORDER BY Id DESC"), Is.EqualTo("restoredStrongerThanRecorded"), "its newest row: the first deploy wrote one too");
+            Assert.That(r.Key(key, "ParentId"), Is.EqualTo("1|0|0"), "enabled and trusted");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("0"));
+        });
+    }
+
+    // A deploy putting back a stopped run's keys holds the lock exclusively while it does, so a rebuild that would record
+    // more waits for it; past its lock timeout it is refused before anything changes, naming what it waited for.
+    [Test]
+    [NonParallelizable]
+    public void ARebuildThatCannotTakeTheLockInItsTimeout_IsRefusedBeforeAnythingChanges_NamingWhatItWaitedFor()
+    {
+        SqlConnection.ClearAllPools();
+        using var r = Seeded();
+        r.Exec($"CREATE TABLE dbo.[{r.Token}_Y] (Id INT NOT NULL, ParentId INT NULL CONSTRAINT [{r.Token}_FKY] REFERENCES dbo.[{r.Parent}] (Id))");
+        var before = r.Scalar($"SELECT OBJECT_ID('dbo.{r.Parent}')");
+        using var holder = new Run(_connectionString, _mainDb);
+        holder.Exec("EXEC sp_getapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockMode = 'Exclusive', @LockOwner = 'Session'");
+
+        r.Exec("SET LOCK_TIMEOUT 1000");
+        var ex = Assert.Catch(() => r.Deploy(r.ParentJson("NVARCHAR(60)"), _productName));
+        r.Exec("SET LOCK_TIMEOUT -1");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain($"Rebuild of [dbo].[{r.Parent}] stopped before anything changed")
+                .And.Contain("another deploy in this database that was putting back foreign keys a table rebuild had set aside"));
+            Assert.That(r.Scalar($"SELECT OBJECT_ID('dbo.{r.Parent}')"), Is.EqualTo(before), "the table was not rebuilt");
+            Assert.That(r.Key($"{r.Token}_FKY", "ParentId"), Is.EqualTo("1|0|0"), "and its key is where it was");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{r.Token}%'"), Is.EqualTo("0"));
+        });
+    }
+
+    // ---- rows the deploy did not write ----------------------------------------------------------------------------------
+    // Any login in db_datawriter can write SchemaSmith.RebuildSetAsideForeignKeys, and the next deploy runs as whoever
+    // deploys -- often sysadmin. A row this run did not write is rebuilt only from checked parts; one that does not check
+    // out is named and left in place, and nothing in it is run.
+
+    private static string Lit(string value) => "N'" + value.Replace("'", "''") + "'";
+
+    private static void Plant(Run r, string childSchema, string child, string key, string parentTable, string childColumns, string referencedColumns, string deleteAction)
+        => r.Exec("INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames], "
+                  + "[ReferencedColumnNames], [DeleteAction], [UpdateAction], [WasTrusted], [WasEnabled], [Declared]) VALUES ("
+                  + $"{Lit(childSchema)}, {Lit(child)}, {Lit(key)}, N'dbo', {Lit(parentTable)}, {Lit(childColumns)}, {Lit(referencedColumns)}, {Lit(deleteAction)}, N'NO ACTION', 1, 1, 0)");
+
+    private static string Messages(SqlConnection conn, Action act)
+    {
+        var lines = new System.Collections.Generic.List<string>();
+        void Collect(object _, SqlInfoMessageEventArgs e) { foreach (SqlError err in e.Errors) lines.Add(err.Message); }
+        conn.InfoMessage += Collect;
+        conn.FireInfoMessageEventOnUserErrors = false;
+        try { act(); }
+        finally { conn.InfoMessage -= Collect; }
+        return string.Join(" | ", lines);
+    }
+
+    // Plain tests over one body rather than test cases: [NonParallelizable] on a parameterized method did not keep its cases
+    // out of the parallel group, and another fixture's deploy into the same database could act on the records first.
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Second() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("second", "<c i=\"1\">ParentId</c>", "<c i=\"1\">Id</c>", "NO ACTION; DROP TABLE dbo.[{canary}]", "is not one a foreign key can have");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Columns() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("columns", "<c i=\"1\">ParentId]) REFERENCES [dbo].[{parent}] ([Id]); DROP TABLE dbo.[{canary}]; --</c>", "<c i=\"1\">Id</c>", "NO ACTION", "are not columns of");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Refcols() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("refcols", "<c i=\"1\">ParentId</c>", "<c i=\"1\">Id]); DROP TABLE dbo.[{canary}]; --</c>", "NO ACTION", "referenced columns are not columns of");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Text() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("text", "FOREIGN KEY ([ParentId]) REFERENCES [dbo].[{parent}] ([Id]); DROP TABLE dbo.[{canary}]", "<c i=\"1\">Id</c>", "NO ACTION", "column lists are not");
+
+    [Test]
+    [NonParallelizable]
+    public void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing_Parent() => ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing("parent", "<c i=\"1\">ParentId</c>", "<c i=\"1\">Id</c>", "NO ACTION", "is not a table in this database");
+
+    private void ARowTheDeployDidNotWrite_ThatDoesNotCheckOut_IsNamed_AndChangesNothing(string shape, string childColumns, string referencedColumns,
+                                                                                    string deleteAction, string expected)
+    {
+        using var r = Seeded();
+        var child = $"{r.Token}_C";
+        var canary = $"{r.Token}_canary";
+        var key = $"{r.Token}_fk_{shape}";
+        r.Exec($"CREATE TABLE dbo.[{child}] (Id INT NOT NULL, ParentId INT NULL); CREATE TABLE dbo.[{canary}] (Id INT NULL)");
+        string Fill(string v) => v.Replace("{canary}", canary).Replace("{parent}", r.Parent);
+        Plant(r, "dbo", child, key, shape == "parent" ? $"{r.Token}_none" : r.Parent, Fill(childColumns), Fill(referencedColumns), Fill(deleteAction));
+
+        var log = Messages(r.Conn, () => r.Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = 'Unrelated_{r.Token}', @WhatIf = 0"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM sys.tables WHERE [name] = '{canary}'"), Is.EqualTo("1"), "the planted statement ran: the table is gone");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM sys.foreign_keys WHERE [name] = '{key}'"), Is.EqualTo("0"), "a key was added from the planted row");
+            Assert.That(log, Does.Contain("WARNING: Not restoring foreign key").And.Contain(key).And.Contain(expected), "the row is named, with why it is not restored");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("1"), "the row is left for a person to review");
+        });
+    }
+
+    // A row this run did not write does not make a declared key that is missing come back disabled or untrusted.
+    [Test]
+    [NonParallelizable]
+    public void APlantedRow_CannotMakeADeclaredKeyComeBackDisabledOrUntrusted()
+    {
+        using var r = Seeded();
+        var child = $"{r.Token}_C";
+        var key = $"{r.Token}_fk_decl";
+        var json = r.ParentJson("NVARCHAR(50)", child, key);
+        r.Deploy(json, _productName);
+        r.Exec($"ALTER TABLE dbo.[{child}] DROP CONSTRAINT [{key}]");
+        r.Exec("INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames], "
+               + "[ReferencedColumnNames], [DeleteAction], [UpdateAction], [WasTrusted], [WasEnabled], [Declared]) "
+               + $"VALUES (N'dbo', N'{child}', N'{key}', N'dbo', N'{r.Parent}', N'<c i=\"1\">ParentId</c>', N'<c i=\"1\">Id</c>', N'NO ACTION', N'NO ACTION', 0, 0, 1)");
+
+        r.Deploy(json, _productName);
+
+        Assert.That(r.Key(key, "ParentId"), Is.EqualTo("1|0|0"), "the declared key is back trusted and enabled, whatever the planted row said");
+    }
+
+    // A key a stopped run set aside as untrusted, over a row that violates it: the next deploy adds the key
+    // validated, which the violating row stops. The deploy stops naming the key, with the statement that adds
+    // it unvalidated, and changes nothing else.
+    [Test]
+    [NonParallelizable]
+    public void AnUntrustedKeyLeftByAStoppedRun_OverAViolatingRow_StopsTheDeployNamingIt_AndChangesNothingElse()
+    {
+        using var r = Seeded();
+        var child = $"{r.Token}_C";
+        var key = $"{r.Token}_fk_untrusted";
+        r.Deploy(r.ParentJson("NVARCHAR(50)", child, key), _productName);
+        r.Exec($"ALTER TABLE dbo.[{child}] NOCHECK CONSTRAINT [{key}]; INSERT INTO dbo.[{child}] (Id, ParentId) VALUES (10, 99); ALTER TABLE dbo.[{child}] CHECK CONSTRAINT [{key}]");
+        Assert.That(r.Key(key, "ParentId"), Is.EqualTo("1|1|0"), "setup: the key is enabled and untrusted over a row that violates it");
+        using (var stopped = new Run(_connectionString, _mainDb))
+        {
+            stopped.Parse(r.ParentJson("NVARCHAR(60)", child, key));
+            stopped.Exec($"EXEC SchemaSmith.RebuildTable @p_Schema = 'dbo', @p_Table = '{r.Parent}'");
+        }
+        try
+        {
+            var ex = Assert.Catch(() => r.Deploy(r.ParentJson("NVARCHAR(60)", child, key), _productName));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(ex!.Message, Does.Contain(key).And.Contain("was not trusted when a run that stopped before putting it back set it aside").And.Contain("before any deploy to this database can continue").And.Contain("WITH NOCHECK ADD CONSTRAINT"));
+                Assert.That(r.Scalar($"SELECT COUNT(*) FROM sys.foreign_keys WHERE [name] = '{key}'"), Is.EqualTo("0"), "the key was added anyway");
+                Assert.That(r.Scalar($"SELECT COUNT(*) FROM dbo.[{child}] WHERE Id = 10"), Is.EqualTo("1"), "the violating row is untouched");
+                Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("1"), "the row stays for a person");
+            });
+        }
+        finally
+        {
+            r.Exec($"DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'");
+        }
+    }
+
+    // A name cannot reach another database: the child is always schema.table here, so a three-part name in the schema is
+    // a schema that does not exist.
+    [Test]
+    public void ARowTheDeployDidNotWrite_NamingAChildInAnotherDatabase_ReachesNothingThere()
+    {
+        using var r = Seeded();
+        var key = $"{r.Token}_fk_xdb";
+        Plant(r, "master].[dbo", "spt_values", key, r.Parent, "<c i=\"1\">number</c>", "<c i=\"1\">Id</c>", "CASCADE");
+
+        r.Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = 'Unrelated_{r.Token}', @WhatIf = 0");
+
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM master.sys.foreign_keys WHERE [name] = '{key}'"), Is.EqualTo("0"), "a key was added in another database");
+    }
+
+    // This run's own keys come back as it read them from the catalog, not as the table says by the time the pass reads it.
+    [Test]
+    public void AKeyThisRunSetAside_IsRestoredFromItsOwnCopy_WhateverItsRowSaysByThen()
+    {
+        using var r = Seeded();
+        var key = $"{r.Token}_fk_own";
+        r.Exec($"CREATE TABLE dbo.[{r.Token}_C] (Id INT NOT NULL, ParentId INT NULL CONSTRAINT [{key}] REFERENCES dbo.[{r.Parent}] (Id) ON DELETE CASCADE)");
+        r.Parse(r.ParentJson("NVARCHAR(60)"));
+        r.Exec($"EXEC SchemaSmith.RebuildTable @p_Schema = 'dbo', @p_Table = '{r.Parent}'");
+        using (var writer = new Run(_connectionString, _mainDb))
+            writer.Exec($"UPDATE SchemaSmith.RebuildSetAsideForeignKeys SET [ChildColumnNames] = N'<c i=\"1\">Nope</c>' WHERE [KeyName] = '{key}'");
+
+        r.Exec($"EXEC SchemaSmith.MissingIndexesAndConstraintsQuench '{_productName}', 0");
+        r.Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = '{_productName}', @WhatIf = 0");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Key(key, "ParentId"), Is.EqualTo("1|0|0"), "the key this run set aside is back");
+            Assert.That(r.Scalar($"SELECT delete_referential_action_desc FROM sys.foreign_keys WHERE [name] = '{key}'"), Is.EqualTo("CASCADE"), "as it was captured");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("0"));
         });
     }
 

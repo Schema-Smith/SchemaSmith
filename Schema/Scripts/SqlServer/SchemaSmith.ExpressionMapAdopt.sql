@@ -31,6 +31,7 @@ AS
 BEGIN TRY
   SET NOCOUNT ON
   DECLARE @v_Nested BIT = CASE WHEN @@TRANCOUNT > 0 THEN 1 ELSE 0 END
+  DECLARE @v_XactAbort BIT
   IF OBJECT_ID('tempdb..#Columns') IS NULL AND OBJECT_ID('tempdb..#CheckConstraints') IS NULL
      AND OBJECT_ID('tempdb..#Indexes') IS NULL AND OBJECT_ID('tempdb..#Statistics') IS NULL RETURN
 
@@ -162,7 +163,11 @@ BEGIN TRY
                             FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') +
                   ' INTO ' + @v_Probe + ' FROM ' + QUOTENAME(@v_Schema) + '.' + QUOTENAME(@v_Table)
     SET @v_Rendered = NULL
-    IF @v_Nested = 1 SAVE TRANSACTION SchemaSmithProbe ELSE BEGIN TRANSACTION
+    -- Its own transaction takes XACT_ABORT, so a probe stopped by the client's timeout is rolled back rather than left open
+    -- holding its locks; inside a caller's transaction it is left as the caller set it, since XACT_ABORT would doom that
+    -- transaction on any failed probe.
+    SET @v_XactAbort = CASE WHEN (@@OPTIONS & 16384) = 16384 THEN 1 ELSE 0 END
+    IF @v_Nested = 1 SAVE TRANSACTION SchemaSmithProbe ELSE BEGIN SET XACT_ABORT ON; BEGIN TRANSACTION END
     BEGIN TRY
       EXEC(@v_Copy)
       SET @v_Render = REPLACE(@v_Render, '{probe}', @v_Probe)
@@ -184,6 +189,7 @@ BEGIN TRY
     IF @v_Nested = 0
     BEGIN
       IF XACT_STATE() <> 0 ROLLBACK TRANSACTION
+      IF @v_XactAbort = 0 SET XACT_ABORT OFF
     END
     ELSE IF XACT_STATE() = 1 ROLLBACK TRANSACTION SchemaSmithProbe
     ELSE

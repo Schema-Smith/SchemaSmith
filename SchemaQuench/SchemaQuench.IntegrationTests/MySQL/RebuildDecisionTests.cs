@@ -8,7 +8,9 @@ using SchemaQuench.IntegrationTests.Shared;
 namespace SchemaQuench.IntegrationTests.MySQL;
 
 [Category("MySQL")]
-[Parallelizable(scope: ParallelScope.Self)]
+// A catalog read across the shared database opens the tables another fixture is changing and fails with error 1684
+// while that DDL runs. Rebuilds hold their shadow and old tables under DDL longest, so they run alone.
+[NonParallelizable]
 public class RebuildDecisionTests : RebuildDecisionSharedTests
 {
     protected override Platform Platform => Platform.MySQL;

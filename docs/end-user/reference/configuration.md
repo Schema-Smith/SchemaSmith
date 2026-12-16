@@ -1,6 +1,6 @@
 # Configuration Reference
 
-Applies to: SchemaQuench, SchemaTongs, DataTongs, SchemaShears — SQL Server, PostgreSQL, MySQL, and MariaDB.
+Applies to: SchemaQuench, SchemaTongs, DataTongs, SchemaShears — SQL Server, PostgreSQL, MySQL, and MariaDB. The sections from [DropSchemaBoundDependents](#dropschemabounddependents) on are SchemaQuench's deployment settings.
 
 ---
 
@@ -46,11 +46,11 @@ Every SchemaSmith CLI tool recognizes these switches. They're processed before a
 |---|---|---|
 | `--version` | `-v`, `--ver` | Print the tool name and version number, then exit. |
 | `--help` | `-h`, `-?` | Print the available command-line switches, then exit. |
-| `--ConfigFile:<path>` | | Path to the settings file. Overrides the default `<ToolName>.settings.json`. |
-| `--LogPath:<path>` | | Directory for log files and backup subdirectories. Defaults to the tool's executable directory. |
+| `--ConfigFile:<path>` | | Path to the settings file. Overrides the default `<ToolName>.settings.json`; its values are still overridden by `SmithySettings_` environment variables and `--Key=value` switches. |
+| `--LogPath:<path>` | | Directory for log files and backup subdirectories. Defaults to the tool's executable directory. SchemaTongs' cleanup scripts (`_OrphanCleanup_<Folder>.sql`, `_InvalidObjectCleanup.sql`) do not move with it: they stay in the template's `Logs` folder in the package. |
 | `--ConnectionString:<connstr>` | | Full ADO.NET / Npgsql / MySqlConnector connection string appropriate to the target platform. When provided, this bypasses all individual connection settings (`Server`, `Port`, `User`, `Password`, `ConnectionProperties`). SchemaQuench, SchemaTongs, and DataTongs. |
 | `--Encrypt` / `--NoEncrypt` | | Force transport encryption on or off using the right property per engine (SQL Server `Encrypt`, PostgreSQL `SSL Mode`, MySQL/MariaDB `SslMode`). Wins over `ConnectionProperties`. Applies to SchemaQuench, SchemaTongs, and DataTongs. |
-| `--ExitNonZeroOnWarning` | | Exit `1` instead of `0` when the run finished but logged a warning, for pipelines that treat warnings as failures. Never lowers or replaces a failure code. Also available as the `ExitNonZeroOnWarning` setting. All four tools. |
+| `--ExitNonZeroOnWarning` | | Exit `1` instead of `0` when the run finished but logged a warning, for pipelines that treat warnings as failures. Never lowers or replaces a failure code. `--ExitNonZeroOnWarning:false` turns it off, and the switch wins over the setting. Also available as the `ExitNonZeroOnWarning` setting. All four tools. |
 | `--<Key>=<value>` | | Override any configuration option -- see [Overriding any setting](#overriding-any-setting). All four tools. |
 
 ### Tool-specific switches
@@ -66,14 +66,19 @@ Each tool adds its own switches on top of the common set. They are listed here s
 | `--PreviewTargets` | Validate, then list the databases and schemas each template would target (read-only), then exit. See [Pre-Flight Diagnostics](schemaquench.md#pre-flight-diagnostics). |
 | `--WhatIf` | Dry run: report what would change and change nothing of yours. The same as `WhatIfONLY: true` in settings (`--WhatIf:false` is the same as not passing the switch). See [WhatIf Mode](schemaquench.md#whatif-mode). |
 | `--WhatIfDetail:<mode>` | WhatIf console verbosity: `concise`, `normal` (default) or `verbose`. Does not affect the WhatIf summary file. |
+
+| `--Drift` | Read-only check: does each target still match its package? Exits `0` for no drift, `5` for drift, `2` when a target failed or could not be checked. Refused together with `--WhatIf`. See [Drift Checks](schemaquench.md#drift-checks). |
+| `--DriftFailOn:<list>` | What `--Drift` counts: a comma list of actions (`create`, `modify`, `drop`) and object types. The default is `create,modify,drop,modules`. An unknown word stops the run, exit `2`. See [What counts as drift](schemaquench.md#what-counts-as-drift). |
 | `--report:<basepath>` | Write the deployment summary to `<basepath>.json` and `<basepath>.md` instead of the log directory. See [Redirecting the report](deployment-summary-report.md#redirecting-the-report). |
+
+| `--WriteSummarySchema:<path>` | Write the JSON Schema of this version's deployment summary (`Summary.json`) to `<path>`, then exit. Needs no settings file and connects to nothing. Exits `0`, or `2` when no path is given or the file cannot be written. See [Deployment Summary Report](deployment-summary-report.md). |
 | `--ResumeQuench` | Resume from an existing checkpoint when one is present. See [Checkpoint and Resume](schemaquench.md#checkpoint-and-resume). |
 | `--CheckpointDirectory:<path>` | Directory for checkpoint files. Also the `CheckpointDirectory` setting. |
 | `--ForceReKindle` | Re-deploy SchemaSmith's helper procedures this run even when the in-database kindle stamp is current. Also the `ForceReKindle` setting. See [ForceReKindle](schemaquench.md#forcerekindle). |
 | `--WriteDebugSql` | Write the resolved SQL of each step to `ArtifactPath`. Also the `WriteDebugSql` setting. See [Debug SQL files](#debug-sql-files). |
-| `--SkipKindlingForge` | Skip kindling for this run: the same as `KindleTheForge: false`. Also accepted as a bare word (`SkipKindlingForge`, no dashes). See [KindleTheForge](schemaquench.md#kindletheforge). |
+| `--SkipKindlingForge` | Skip kindling for this run: the same as `KindleTheForge: false`, so a drift check, or a preview or deploy that updates tables, first checks the helpers already there are this version's and stops the target (exit `2`, no object changed) when they are not. Also accepted as a bare word (`SkipKindlingForge`, no dashes). See [KindleTheForge](schemaquench.md#kindletheforge). |
 | `--verbose` | Log more of what the run does: the same as `VerboseLogging: true`. |
-| `--ExitZeroOnDowngrade` | Exit `0` instead of `1` when the run finished but downgraded a feature the target lacks; the summary still says `Incomplete` and lists each one. Also the `ExitZeroOnDowngrade` setting. See [Exit codes](#exit-codes). |
+| `--ExitZeroOnDowngrade` | Exit `0` instead of `1` when the run finished but downgraded a feature the target lacks; the summary still says `Incomplete` and lists each one. `--ExitZeroOnDowngrade:false` turns it off, and the switch wins over the setting. Also the `ExitZeroOnDowngrade` setting. See [Exit codes](#exit-codes). |
 
 **SchemaTongs** ([reference](schematongs.md))
 
@@ -116,7 +121,7 @@ DataTongs --ConnectionString:"Data Source=myserver;Initial Catalog=mydb;User ID=
 DataTongs --ConnectionString:"Host=myserver;Port=5432;Database=mydb;Username=deploy;Password=secret;"
 
 # Same thing, MySQL
-DataTongs --ConnectionString:"Server=myserver;Port=3306;Database=mydb;User=deploy;Password=secret;"
+DataTongs --ConnectionString:"Server=myserver;Port=3306;Database=mydb;User=deploy;Password=secret;AllowUserVariables=true;"
 
 # Check which version is installed
 SchemaQuench --version
@@ -131,12 +136,12 @@ SchemaTongs --help
 
 SchemaSmith layers configuration so you can set sensible defaults in a file and override just the pieces that change per environment. Later sources override earlier ones. The full chain, from lowest to highest priority:
 
-1. **Settings file** -- `<ToolName>.settings.json`
+1. **Settings file** -- `<ToolName>.settings.json`, or the file `--ConfigFile` names
 2. **User secrets** -- .NET user secrets (debug builds only, not present in release builds)
 3. **Environment variables** -- prefixed with `SmithySettings_`
-4. **CLI switches** -- the named switches (`--ConnectionString`, `--ConfigFile`, `--LogPath`) plus the `--Key=value` override form described below
+4. **CLI switches** -- the named switches (`--ConnectionString`, `--LogPath`) plus the `--Key=value` override form described below
 
-This means a value set in the settings file can be overridden by an environment variable, and a CLI switch always wins.
+This means a value set in the settings file can be overridden by an environment variable, and a CLI switch always wins. `--ConfigFile` only chooses which file is the first layer, so a `SmithySettings_` variable set in the environment still overrides a value in the file it names; a tool that writes a settings file and then runs SchemaQuench with it should clear or set those variables itself.
 
 ### Override example
 
@@ -187,7 +192,7 @@ A `--Key=value` override sits at the top of the [configuration hierarchy](#confi
 
 Three things to keep in mind:
 
-- The `=` is required for an override. Nest with `__` or with `:` -- `--Target__Server=prod-db` and `--Target:Server=prod-db` both set `Target:Server` -- but always end the key with `=`. `--Target:Server:prod-db` sets nothing: everything after the first `:` becomes the value of a top-level `Target` key, which no tool reads and none warns about. The named switches (`--LogPath`, `--ConfigFile`, `--ConnectionString`) accept either separator.
+- A key with no `:` in it takes `=` or `:` before its value: `--MaxThreads=4` and `--MaxThreads:4` are the same, and so are `--Target__Server=prod-db` and `--Target__Server:prod-db`. A key nested with `:` needs `=`: `--Target:Server=prod-db` sets `Target:Server`. Without an `=`, the first `:` ends the key, so `--Target:Server:prod-db` sets nothing: everything after the first `:` becomes the value of a top-level `Target` key, which no tool reads and none warns about. The named switches (`--LogPath`, `--ConfigFile`, `--ConnectionString`) accept either separator.
 - `--ConnectionString` still bypasses the individual connection settings. If you pass both `--ConnectionString` and a `--Source__Server=` / `--Target__Server=` override, the full connection string wins for connecting.
 - Few overrides are range-checked for you. `MaxThreads`, for one, accepts `1` to `20`: a value outside that range, or one that is not a whole number, falls back to the default of `10`, with a warning in the progress log naming the value.
 
@@ -300,14 +305,14 @@ Each tool has one connection section. SchemaQuench uses a `Target` section (it w
 
 | Key | Purpose |
 |---|---|
-| `Server` | Database server hostname or IP address. |
+| `Server` | Database server hostname or IP address. SchemaQuench deploys to `localhost` when `Target:Server` is absent. |
 | `Port` | TCP port. Leave blank for the platform default (SQL Server `1433`, PostgreSQL `5432`, MySQL `3306`). |
 | `User` | Login username. |
 | `Password` | Login password. |
 | `IntegratedSecurity` | SQL Server only. Set to `true` to force Windows Authentication, superseding any configured `User`/`Password`. |
 | `Database` | Database name. Used by SchemaTongs and DataTongs. SchemaQuench reads its target databases from the schema package instead. |
 | `ConnectionProperties` | Dictionary of additional connection string properties. Each key-value pair is appended to the built connection string. |
-| `UnsupportedFeaturePolicy` | What to do when the package declares a feature the detected target version cannot support (e.g. `NULLS NOT DISTINCT` on PostgreSQL &lt; 15, Always Encrypted on SQL Server &lt; 2016, a CHECK constraint on MySQL &lt; 8.0.16). Applies on SQL Server, PostgreSQL, MySQL, and MariaDB. `warn` (default) emits the object without the unsupported aspect and records it under **Unsupported Feature Downgrades** in the deployment summary; `fail` aborts the run with a message naming the feature and the version it requires. See [SchemaQuench — Version-adaptive code generation](schemaquench.md#version-adaptive-code-generation). |
+| `UnsupportedFeaturePolicy` | What to do when the package declares a feature the detected target version cannot support (e.g. `NULLS NOT DISTINCT` on PostgreSQL &lt; 15, Always Encrypted on SQL Server &lt; 2016, a CHECK constraint on MySQL &lt; 8.0.16). Applies on SQL Server, PostgreSQL, MySQL, and MariaDB. `warn` (default) emits the object without the unsupported aspect and records it under **Unsupported Feature Downgrades** in the deployment summary; `fail` aborts the run with a message naming the feature and the version it requires. Any other value stops the run with exit code `2` before any server is contacted. See [SchemaQuench — Version-adaptive code generation](engine-compatibility.md#version-adaptive-code-generation). |
 
 **Windows authentication (SQL Server only):** Leave both `User` and `Password` blank, *or* set `IntegratedSecurity` to `true`. Either way the tool connects using the identity of the process. Prefer `IntegratedSecurity=true` when you are layering environment-variable or command-line overrides over a settings file that already carries a `User`/`Password`: an override can add or change a value but cannot *clear* one -- on Windows, setting an environment variable to empty deletes it, so the file's credential would otherwise remain in force. The key lives in whichever connection section the tool owns, per the section note above: `Target:IntegratedSecurity` for SchemaQuench, `Source:IntegratedSecurity` for SchemaTongs and DataTongs. It is settable from any shell (for example `SmithySettings_Target__IntegratedSecurity=true`, or `SmithySettings_Source__IntegratedSecurity=true` for the Tongs tools). PostgreSQL, MySQL, and MariaDB require explicit credentials.
 
@@ -319,7 +324,15 @@ Each tool has one connection section. SchemaQuench uses a `Target` section (it w
 
 Whatever you put in `ConnectionProperties` is appended to the connection string for that platform's client library. Consult the corresponding driver documentation for the exhaustive list.
 
-**Transport encryption.** SchemaSmith connects to SQL Server with `Encrypt=True` declared explicitly (matching the Microsoft.Data.SqlClient default) — connections are encrypted unless you opt out. PostgreSQL and MySQL/MariaDB follow their own driver defaults. To change the posture for a run:
+**Every pooled connection is reset before it is reused.** A script can change its session (`SET foreign_key_checks = 0`, `SET session_replication_role = replica`, a user variable), and the next step of the deploy must not inherit that. `ConnectionReset=False` (MySQL, MariaDB) and `No Reset On Close=true` (PostgreSQL) would turn the reset off, so they are ignored, whether they come from `ConnectionProperties` or a full connection string, in SchemaQuench, SchemaTongs and DataTongs alike. The first connection of a run that sets one logs, for example:
+
+```text
+MySQL/MariaDB connection property 'ConnectionReset=False' was ignored: every connection is reset before reuse, so a deploy step never runs on the session state an earlier step's scripts left. Remove it from the connection properties or connection string.
+```
+
+(`PostgreSQL connection property 'No Reset On Close=true' was ignored: ...` on PostgreSQL.) SQL Server always resets a pooled session.
+
+**Transport encryption.** SchemaSmith connects to SQL Server with `Encrypt=True` declared explicitly (matching the Microsoft.Data.SqlClient default) — connections are encrypted unless you opt out. PostgreSQL and MySQL/MariaDB follow their own driver defaults. On PostgreSQL the default encrypts when the server offers it, without checking its certificate, and otherwise connects without encryption. It also connects without encryption when the TLS negotiation fails, or when the server or a proxy answers the encryption request with an error, and nothing is logged. A login the server refuses over TLS, such as one with a wrong password, is tried again without TLS; for an account whose `pg_hba.conf` method is `password`, that attempt sends the password as readable text. Use `--Encrypt` to require encryption: it refuses any connection without it. On MySQL and MariaDB the default also encrypts when the server supports it and otherwise connects without encryption; use `--Encrypt` to require it. To change the posture for a run:
 
 - **`--NoEncrypt`** turns encryption off; **`--Encrypt`** forces it on. The switch sets the correct property for the target engine (SQL Server `Encrypt`, PostgreSQL `SSL Mode`, MySQL/MariaDB `SslMode`) and wins over `ConnectionProperties`. Use `--NoEncrypt` for an older or hardened SQL Server instance that classic `sqlcmd` reaches unencrypted but whose TLS handshake the modern driver cannot complete.
 - Or set it explicitly through `ConnectionProperties` (`Encrypt` for SQL Server, `SslMode`/`SSL Mode` for MySQL/PostgreSQL), or with the equivalent `--Target__ConnectionProperties__Encrypt=false` override.
@@ -336,10 +349,12 @@ SchemaQuench --ConnectionString:"Data Source=myserver;Initial Catalog=mydb;User 
 SchemaQuench --ConnectionString:"Host=myserver;Port=5432;Database=mydb;Username=deploy;Password=s3cret;"
 
 # MySQL
-SchemaQuench --ConnectionString:"Server=myserver;Port=3306;Database=mydb;User=deploy;Password=s3cret;"
+SchemaQuench --ConnectionString:"Server=myserver;Port=3306;Database=mydb;User=deploy;Password=s3cret;AllowUserVariables=true;"
 ```
 
 When `--ConnectionString` is provided, all individual connection settings (`Server`, `Port`, `User`, `Password`, `ConnectionProperties`) are bypassed.
+
+On MySQL and MariaDB the string must include `AllowUserVariables=true`. SchemaSmith's procedures run prepared statements that use user variables, and the connection a tool builds from the individual settings always sets it. An override without it logs a warning in SchemaQuench, SchemaTongs and DataTongs.
 
 ---
 
@@ -430,9 +445,11 @@ When a script fails, you see a short error summary on the console and in the pro
 
 > **Tip:** CI agents that capture stdout get the progress stream for free. If your pipeline step only saves stdout, you still have a readable transcript of successes and error summaries; archive the error log separately to keep each failure's full exception and, on SQL Server, the engine's line-numbered errors.
 
+**Output encoding.** In a terminal, the console output uses the terminal's own code page. When a program starts a tool on Windows without a console window and reads its output, as a CI agent, scheduler or service does, the output is UTF-8. The log files are always UTF-8.
+
 ### Structured logs
 
-Set `LogFormat` to `json` and every tool writes one JSON object per line, to the console and to its log files, so a log platform (Datadog, New Relic, Sumo Logic, Splunk) ingests a run with no parse rules. The default, `text`, is the format described above. The setting applies to all four tools, and like any setting it can come from the settings file, `SmithySettings_LogFormat`, or the command line:
+Set `LogFormat` to `json` and every tool writes one JSON object per line, to the console and to its log files, so a log platform (Datadog, New Relic, Sumo Logic, Splunk) ingests a run with no parse rules. The default, `text`, is the format described above. The value is not case-sensitive; anything other than `text` or `json` logs a warning (`LogFormat '<value>' is not recognized (text or json); logging as text.`) and the run logs as text. The setting applies to all four tools, and like any setting it can come from the settings file, `SmithySettings_LogFormat`, or the command line:
 
 ```bash
 SchemaQuench --LogFormat:json
@@ -457,7 +474,7 @@ The files keep their names, so a collector already reading `SchemaQuench - Progr
 
 ### Failure triage roll-up
 
-When a run finishes with one or more failures, SchemaQuench writes a third log alongside the progress and error logs — `SchemaQuench - Failures.log` — a consolidated, phase-grouped summary of *which* targets failed, so a single failure among many parallel targets isn't buried in one interleaved stream. Each failure is recorded with its scope, the engine error, the resolved-SQL artifact path (or, with `WriteDebugSql` off, the hint to rerun with it), and a captured tail of the lines leading up to it; a loud `*** FAILED` banner also marks each failure live on the console. A clean run writes nothing extra. The full behavior is described in [Error Codes & Reporting](error-codes-and-reporting.md#failure-triage-roll-up).
+When a run finishes with one or more failures, SchemaQuench writes a third log alongside the progress and error logs — `SchemaQuench - Failures.log` — a consolidated, phase-grouped summary of *which* targets failed, so a single failure among many parallel targets isn't buried in one interleaved stream. Each failure is recorded with its scope, the engine error, the resolved-SQL artifact path (or, with `WriteDebugSql` off, the hint to rerun with it), and a captured tail of the lines leading up to it; a loud `*** FAILED` banner also marks each failure live on the console. A clean run leaves the file empty: every run truncates it when it starts, so a non-empty `Failures.log` always belongs to the latest run. The full behavior is described in [Error Codes & Reporting](error-codes-and-reporting.md#failure-triage-roll-up).
 
 `FailureContextLines` (a SchemaQuench setting, default `25`) controls how many lines of lead-up context each failure captures. Set it to `0` to disable context capture entirely — the roll-up still lists the failed scopes and their errors. Set it in the settings file (`"FailureContextLines": 25`), as an environment variable (`SmithySettings_FailureContextLines=40`), or on the command line (`--FailureContextLines=40`).
 
@@ -494,7 +511,7 @@ When a tool finishes (whether successfully or after an error), it backs up its l
 
 1. Determines the log directory (`--LogPath` value, or the executable directory if not specified).
 2. Creates a numbered subdirectory: `<ToolName>.0001`. If that directory already exists, it increments: `.0002`, `.0003`, and so on.
-3. Copies all files matching `<ToolName> - *.log` into the new subdirectory.
+3. Copies all files matching `<ToolName> - *.log` into the new subdirectory. SchemaQuench's deployment summary (`SchemaQuench - Summary.json` and `SchemaQuench - Summary.md`) is copied with them when it is in the log directory, which is where it is written unless `--report` sends it elsewhere.
 
 The base log files in the log directory are **not deleted** after backup. Each run overwrites the base files and writes a copy into a new numbered subdirectory. This preserves the history of every run while keeping the base files current with the latest.
 
@@ -597,10 +614,10 @@ On Octopus Deploy, whose variables are not in the environment, pass them in the 
 |---|---|---|
 | `0` | Normal completion. Also: run with no arguments on an install nobody has configured, the tool prints which settings file it read and the settings to fill in, and runs nothing. That run exits `0` on purpose: a package manager checks a new install by launching the tool bare, and a fresh install has a settings file with every setting blank. It also means a pipeline step whose settings never arrived passes without deploying anything -- give a pipeline its settings through `SmithySettings_` environment variables or `--ConfigFile`, either of which skips this screen, so a missing value fails the run instead. | None -- the operation succeeded. |
 | `1` | Finished, but did not produce everything asked: SchemaQuench downgraded a feature the target lacks, under `UnsupportedFeaturePolicy: warn` (listed in the deployment summary); DataTongs skipped a table (it does not exist in the source, has no key columns, or its `KeyColumns` are malformed), left out a column whose type cannot be delivered, did not write a merge script because the MySQL source is older than 8.0, or could not wire a script's data token (see [DataTongs -- Exit code](datatongs.md#exit-code)); SchemaTongs left an object out of the package (invalid or skipped script, encrypted module, empty definition) | The skipped tables or objects and the reason for each are in the progress log (and, for DataTongs, the error log). Fix the cause and re-run. |
-| `2` | Failed, for a reason you can fix: a command-line argument was not recognized, a required setting is missing (such as the platform), the package cannot be loaded, a validation script, product script or version check failed, a target was refused, or a `TemplateTargets` rule was broken. Also: SchemaQuench -- one or more database quenches failed; SchemaTongs -- one or more tables failed to extract; DataTongs -- one or more tables failed to extract; SchemaShears -- the patch request cannot be built (missing source or manifest, output already exists, unknown drop category). And: run with no arguments, no `SmithySettings_` environment variables and no settings file in the current directory or the tool's folder, the tool names both places it looked and runs nothing | Check the progress and error logs for what failed and why. Fix the cause and re-run. |
+| `2` | Failed, for a reason you can fix: a command-line argument was not recognized, a required setting is missing (such as the platform), SchemaTongs or DataTongs cannot connect to the source database, the package cannot be loaded, a validation script, product script or version check failed, a target was refused, or a `TemplateTargets` rule was broken. Also: SchemaQuench -- one or more database quenches failed; SchemaTongs -- one or more tables failed to extract; DataTongs -- one or more tables failed to extract; SchemaShears -- the patch request cannot be built (missing source or manifest, output already exists, unknown drop category). And: run with no arguments, no `SmithySettings_` environment variables and no settings file in the current directory or the tool's folder, the tool names both places it looked and runs nothing | Check the progress and error logs for what failed and why. Fix the cause and re-run. |
 | `5` | SchemaQuench `--Drift`: a deploy would change at least one target -- it has drifted from its package. See [Drift Checks](schemaquench.md#drift-checks). | Read the summary's `drift` section for what differs; deploy, or update the package from the database. |
-| `3` | Unhandled exception -- a defect in the tool | An unexpected error occurred. The exception is logged to both the progress and error logs before exit. Please report it with the log contents. |
-| `4` | Log backup failure | The tool completed its main work but couldn't back up the log files. Check directory permissions and disk space in the log directory. The base log files may still be readable even though the backup failed. |
+| `3` | Unhandled exception -- a defect in the tool | An unexpected error occurred. The exception is logged to both the progress and error logs before exit. Please report it with the log contents. Also used when the account could not install or replace SchemaSmith's helpers; that message names the grant, and it is not a defect. |
+| `4` | Log backup failure | The tool completed its main work successfully but couldn't back up the log files. Check directory permissions and disk space in the log directory. The base log files may still be readable even though the backup failed. A run that did not succeed keeps its own code (`1`, `2` or `3`) when its logs cannot be archived, and a collision with another run's backup is retried, never reported as `4`. |
 
 `--ExitNonZeroOnWarning` (or the `ExitNonZeroOnWarning` setting) turns a `0` into a `1` when the run logged a warning, and the run's last lines list them: the first line of each, up to 50. Every other code is unchanged. When more than one applies, the order is `2`, then `5`, then `1`. SchemaQuench's `--ExitZeroOnDowngrade` (or the `ExitZeroOnDowngrade` setting) goes the other way for a run that finished with a downgrade: it exits `0`, while the deployment summary still says `Incomplete` and lists each one. `ExitNonZeroOnWarning` is applied after it, so with both set a run that logged a warning still exits `1`.
 
@@ -738,7 +755,7 @@ anything, preview it: `--WhatIf` under `fail` lists every change it would refuse
 
 ## DropTablesRemovedFromProduct
 
-Controls whether SchemaQuench drops tables that exist in the database but no longer appear in the schema package. Three tiers compose to produce the effective value, resolved environment → product → template.
+Controls whether SchemaQuench drops tables that exist in the database, no longer appear in any table JSON file in the schema package, and were previously managed by this product, so the database stays clean as tables leave the package over time. Three tiers compose to produce the effective value, resolved environment → product → template. On MySQL and MariaDB a template left with no table JSON at all skips the table steps, so the last table a package removes stays in the database; drop it by hand, or remove it while another table is still declared.
 
 | Scope | Where to set | Default |
 |---|---|---|
@@ -746,7 +763,7 @@ Controls whether SchemaQuench drops tables that exist in the database but no lon
 | Product | `DropTablesRemovedFromProduct` in `Product.json` | `true` |
 | Template | `DropTablesRemovedFromProduct` in `Template.json` | (inherit) |
 
-A `false` at any tier is sticky — it locks the effective value to `false` for all lower tiers and cannot be re-enabled by a more-specific setting. Absent (not set) inherits from the tier above. A `true` at a lower tier overrides an inherited `true` but never an ancestor's `false`.
+A `false` at any tier is sticky — it locks the effective value to `false` for all lower tiers and cannot be re-enabled by a more-specific setting. Absent (not set) inherits from the tier above. A `true` at a lower tier overrides an inherited `true` but never an ancestor's `false`. So a `false` at the environment or product level suppresses the drop pass for every template in that product: a package can declare "never auto-drop my tables" in its own `Product.json` without every operator setting the environment flag, and an environment can suppress all auto-drops without every package opting out.
 
 > **Note:** The environment value must be `true` or `false`. Anything else -- `flase`, `0`, `yes` -- stops the run before any server is contacted, naming the setting, rather than reading as unset and falling through to the default. The same holds for every drop setting: `DropColumnsRemovedFromProduct`, `DropForeignKeysRemovedFromProduct`, `DropCheckConstraintsRemovedFromProduct`, `DropExcludeConstraintsRemovedFromProduct`, `DropStatisticsRemovedFromProduct`, `DropIndexesRemovedFromProduct`, `DropPeriodsRemovedFromProduct`, `DropEventsRemovedFromProduct`, `DropUnknownIndexes` and `DropSchemaBoundDependents`.
 
@@ -767,28 +784,109 @@ A `false` at any tier is sticky — it locks the effective value to `false` for 
 
 > **Note:** All tiers absent preserves existing behavior — if you haven't set any, table-drop-by-absence works exactly as it always has.
 
-For full guidance — environment advice, the rollback-friendly removal pattern, and the recyclebin alternative — see [DropTablesRemovedFromProduct](schemaquench.md#droptablesremovedfromproduct) in the SchemaQuench reference.
+**Environment guidance:**
+
+- **CI and local dev** -- `true`. Catch product areas that reference tables you plan to remove.
+- **Test/staging** -- `true`. Same rationale, but verify the drop is intentional before promoting to production.
+- **Production** -- Often `false`. Dropping a table is a hard drop with no built-in recovery. Teams that need rollback-friendly deployments should leave this off in production. Instead, write specialized migration scripts to rename or archive the table for a retention period before the actual drop.
+
+**The rollback-friendly removal pattern:**
+1. Remove the table from your product definition.
+2. Keep `DropTablesRemovedFromProduct: false` in the production config.
+3. Write a migration script that renames or archives the table (or verifies no dependencies remain).
+4. After the retention period, either enable the setting for one deployment or add an explicit DROP in a migration script.
+
+For an alternative that keeps auto-drops on while still protecting data, see [Recyclebin -- Soft-Drop and Restore Hooks](recyclebin.md) (posture 2: drop-but-recoverable via the `SchemaSmith.CustomTableDrop` / `SchemaSmith.CustomTableRestore` hooks).
+
+**Partitioned tables are never dropped by absence -- the run fails instead.** A partitioned table holds data spread across every partition, and no declaration can tell SchemaSmith that data is disposable. So a guard inspects each table selected for drop-by-absence and, on finding it partitioned, refuses to drop it and **fails the run closed** (exit code `2`) rather than proceeding. This applies however the table came to be partitioned -- one a DBA partitioned by hand and one SchemaSmith itself deployed from a declared `Partitioning` block (MySQL/MariaDB) or `PartitionScheme` / `PartitionColumn` (SQL Server) are equally protected. The failure names the table and tells you to drop it manually or mark it `PreventDrop`:
+
+```
+Partitioned table(s) skipped by drop-by-absence guard; drop manually or mark PreventDrop.
+  Partitioned table removed from product, not dropped (data-loss guard): <table>
+```
+
+Partition detection is per engine: `sys.partitions` on SQL Server (heap or clustered index), a partitioned parent or an `ATTACH`ed child partition on PostgreSQL, and `INFORMATION_SCHEMA.PARTITIONS` on MySQL and MariaDB.
+
+This is a safety net for the case where a partitioned table was never marked, not the primary mechanism. `PreventDrop` takes precedence and remains the intended way to protect a table from drop-by-absence: a table marked `PreventDrop` never reaches the guard at all -- the drop is skipped, the run succeeds, and the skip is recorded as a line that names the table, says it was `removed from product`, and ends `skipping drop (protected)`.
 
 ---
 
 ## PreventDrop
 
-Protects a single table from drop-by-absence, and makes that protection *sticky* — it survives the table leaving the package. Unlike the `Drop…RemovedFromProduct` cascade flags (which only take effect while a table's definition is still present), `PreventDrop` is a per-table boolean set in the table's `.json` and persisted in SchemaSmith's ownership tracking, so a protected table that is later removed from the package is skipped rather than dropped.
+Some tables you never want the deployment tool to drop -- not on a rollback, not when someone trims the package, not by accident. The `Drop…RemovedFromProduct` flags help while a table is still in the package, but they share a blind spot: they gate the by-absence drop pass, so they only "see" a table whose definition is still present. The moment you delete a table's `.json`, there's nothing left to carry a `false` -- and the table becomes a drop candidate. `PreventDrop` closes that gap. Set it on a table and SchemaSmith persists the intent *in the database itself*, so the protection outlives the table's own definition.
+
+`PreventDrop` is a per-table boolean set in the table's `.json`, default `false`. When `true`, the table is never dropped by absence -- even after you remove it from the package entirely.
 
 | Scope | Where to set | Default |
 |---|---|---|
 | Table | `PreventDrop` in a table's `.json` file | `false` |
 
 ```json
-// Tables/dbo.Orders.json — never drop this table by absence, even after it leaves the package
-{ "Name": "[Orders]", "PreventDrop": true }
+{
+  "Name": "[Orders]",
+  "PreventDrop": true,
+  "Columns": [ /* ... */ ]
+}
 ```
 
-The marker is refreshed to match the package value on every run while the table is still declared. To un-protect: set `PreventDrop: false` and re-deploy while the table is still in the package (this clears the sticky marker), then remove it — or drop the table explicitly with a migration script. Ownership is reconciled against the live catalog each run, so a table dropped out-of-band has its marker pruned automatically.
+**Sticky by design.** The protection is persisted in SchemaSmith's ownership tracking, so it survives the table leaving the package. On SQL Server it's a `PreventDrop` extended property stamped on the table; on PostgreSQL, MySQL, and MariaDB it's a `PreventDrop` column on the `ProductOwnership` tracking table. Each run, while the table is still in the package, SchemaSmith refreshes the marker to match the package value -- so the stored protection always tracks what your JSON declares.
 
-> **Note:** `PreventDrop` is persisted per engine — a `PreventDrop` extended property on SQL Server, a `PreventDrop` column on the `ProductOwnership` table for PostgreSQL, MySQL, and MariaDB — but behaves identically on all four.
+**Removed, not dropped.** When a protected table is later removed from the package, SchemaSmith reads the persisted marker, logs that it's retaining the table, and skips the drop. Its inbound foreign keys -- constraints on *other* tables that reference the protected table -- are preserved too, so the table stays fully wired into the schema rather than left as an orphan.
 
-For full guidance — the persistence model, inbound-foreign-key preservation, and the deliberate two-step un-protect — see [PreventDrop](schemaquench.md#preventdrop) in the SchemaQuench reference.
+**Not a cascade flag.** Unlike `DropTablesRemovedFromProduct` (an environment → product → template cascade that *suppresses* the drop pass), `PreventDrop` is a positive, per-table guard that lives with the table and persists in the database. The cascade flag answers "should this deployment run the drop pass at all?"; `PreventDrop` answers "should this specific table ever be a drop candidate?" -- and keeps answering it after the definition is gone.
+
+### Un-protecting a table
+
+Because the marker is sticky, clearing it is a deliberate, reviewed step -- you can't un-protect a table by simply deleting its JSON, since that's exactly the case the stickiness defends against. Two ways to remove protection:
+
+1. **Refresh, then remove.** Set `PreventDrop: false` and re-deploy while the table is *still* in the package. That run refreshes the sticky marker to `false`. Now remove the table from the package on a later deployment and it drops normally.
+2. **Drop via migration script.** Write a migration script that drops the table explicitly. Migration scripts run outside the drop-by-absence pass, so they aren't gated by `PreventDrop` at all.
+
+> **Tip:** Reach for the refresh-then-remove path when you want the removal to flow through the normal declarative pipeline; reach for the migration script when you want the drop recorded as an explicit, reviewable step in the package.
+
+**Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB -- the persistence mechanism differs per engine, but the contract is the same everywhere.
+
+> **Note:** Ownership is reconciled against the live catalog on every run. If a protected table is dropped out-of-band -- by a migration script, a DBA, or a manual change -- SchemaSmith prunes its ownership record (including the sticky marker) because the table no longer exists in the catalog. No stale protection lingers to confuse a future deployment; the marker only ever protects a table that's actually there.
+
+### Environment-level protection — the `PreventDrop` setting
+
+Per-table `PreventDrop` protects tables you name one at a time. Sometimes you want the opposite default: an entire environment where the deployment tool should not remove things by omission -- production, a shared staging fleet, any target where an accidental drop is unacceptable. The **environment-level `PreventDrop`** setting is that blanket guardrail.
+
+Set `PreventDrop: true` in `SchemaQuench.settings.json` (or the `SmithySettings_PreventDrop` environment variable) and, for the whole run, SchemaQuench suppresses the drop-by-absence passes for tables, columns, foreign keys, check and exclude constraints, statistics, product-owned indexes, unknown out-of-band indexes, full-text indexes (SQL Server), application-time periods (MariaDB) and scheduled events -- and none of those passes drops anything for being absent from the product, regardless of what any package, template, or table declares. [A few kinds of object are not covered](#what-preventdrop-does-not-cover). It is off by default.
+
+```json
+{
+  "PreventDrop": true
+}
+```
+
+The value must be `true` or `false`. Anything else (`yes`, `1`, a typo) stops the run with exit code `2` before any server is contacted, naming the setting: a protection switch that cannot be read is not treated as off.
+
+**It doesn't drop -- it doesn't explode.** A protected run still completes normally (exit code `0`). SchemaQuench applies every additive and modifying change as usual, skips the drops, and logs each table, column, foreign-key, constraint, statistic, index, full-text index and period drop it withheld, recording them in the deployment summary under a `preventDrop` manifest -- so you get a precise list of what was *not* removed (`objectType` + `objectName`) without the run failing. The scheduled-event drop pass is simply off under protection, so an event is not listed. Read the manifest to see whether a package genuinely intends those removals; if it does, deploy that package to an unprotected environment, or clear protection deliberately.
+
+**Transient drops are untouched.** Protection suppresses only removal *by absence*. An object that is still declared but has to be dropped and recreated to apply a change -- modifying an index or a constraint, dropping an index to alter the column it covers and putting it back (SQL Server), recreating a computed column whose expression changed (SQL Server) or a generated column whose expression changed (PostgreSQL before 17) -- reconciles exactly as it always does. Those drops are part of applying your declared schema, not removing something you left out, so protected mode never blocks them.
+
+#### What `PreventDrop` does not cover
+
+These are still dropped when the package no longer declares them, and the drop is not in the `preventDrop` manifest, even though a protected run's log opens by saying that no object is dropped for being absent. In a protected environment, keep each one in the package until you mean to remove it:
+
+- **Indexed views (SQL Server) and materialized views (PostgreSQL)** that a template deployed and no longer declares, while it still declares another one; and an index removed from a view that is still declared.
+- **Edge constraints on a graph edge table (SQL Server).** The table's own `DropForeignKeysRemovedFromProduct: false` keeps them.
+- **`CHECK` constraints on a domain type (PostgreSQL).**
+
+A full-text index the package no longer declares is kept, with one limit: if the same deploy changes a column the index covers, or the unique index it is keyed on, SQL Server will not make the change under it, so the full-text index is dropped, and the package has nothing to create it from again. The log and the summary list that drop.
+
+**Row-level security policies (PostgreSQL) are the one deliberate exception.** A policy the package no longer declares is dropped whatever `PreventDrop` says, because a policy left behind goes on deciding who can see which rows. See [Row-Level Security Policies](table-json.md#row-level-security-policies-postgresql).
+
+**How it relates to the other controls.** Three layers, narrowest-winning intent:
+
+- **`Drop…RemovedFromProduct` cascade** — per-object-type, four-tier (environment → product → template → table). Fine-grained: "should *this kind* of by-absence drop run *here*?"
+- **Per-table `PreventDrop`** — a sticky, persisted guard on *one named table*, surviving its removal from the package.
+- **Environment `PreventDrop`** — a whole-run blanket over every kind of object listed above. The simplest answer when the rule is "this environment does not drop."
+
+They compose. The environment switch is the outermost guarantee; the cascade and per-table guards still apply beneath it for environments that aren't fully locked down.
+
+**Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB.
 
 ---
 
@@ -879,7 +977,20 @@ guessing:
   the same deploy's foreign-key step as it was — trusted or untrusted and enabled or disabled on SQL Server,
   `NOT VALID` on PostgreSQL if it was, and over the rows it had on MySQL and MariaDB — including keys your
   package does not declare, such as another product's, or one from another database on MySQL and MariaDB.
-  If a deploy stops before that step, the next one puts them back. A key your package does not declare can
+  On MySQL and MariaDB a key is put back without checking rows (`foreign_key_checks = 0`), so a child row written
+  between the swap and that step with no matching parent row is kept, where on SQL Server and PostgreSQL a key that
+  checked its rows stops the deploy on it.
+  If a deploy stops before that step, the next one puts them back, on SQL Server enabled and trusted and on
+  PostgreSQL validated and enforced, whatever state they had. For each key that comes back stronger than it was it
+  prints a warning naming the state the key had and the state it has now, and its summary row carries the reason
+  `restoredStrongerThanRecorded`. If existing rows violate such a key, that deploy stops and names the key, with the
+  statement that adds it as it was. To make a key disabled or not trusted again afterwards, run what the warning
+  prints: on SQL Server `ALTER TABLE ... NOCHECK CONSTRAINT` disables it, and `NOCHECK CONSTRAINT` followed by
+  `CHECK CONSTRAINT` leaves it enabled and not trusted; on PostgreSQL drop it and add it again `NOT VALID`, or on
+  PostgreSQL 18 `ALTER TABLE ... ALTER CONSTRAINT ... NOT ENFORCED`. A key your package declares follows its
+  declaration instead: declare it with `Validated` or `Enforced` false. While a deploy that set keys aside is still
+  running, on SQL Server and PostgreSQL another deploy into the same database — another product's — leaves them to it,
+  printing a line for each and listing it in its summary as `waiting`. A key your package does not declare can
   only be put back when the rebuilt table still has what it references (the same columns, unchanged, under a
   declared primary key or unique constraint); otherwise the rebuild is refused and names the key.
 - The rebuilt table is created with the table's storage, so it is written once. On SQL Server that is its
@@ -944,9 +1055,9 @@ waiting `ALTER TABLE` is worse than slow -- every new query on that table queues
 
 | Setting | Default | Effect |
 |---|---|---|
-| `Target:LockTimeoutSeconds` | _(engine default)_ | How long one statement waits for a lock another session holds, 1--86400. Set on every connection the deploy opens, so it covers SchemaSmith's procedures, your scripts and data delivery alike. |
-| `Target:ContentionRetryAttempts` | `20` | How many times a statement that timed out waiting for a lock, or lost a deadlock, is run, 1--100 (`1` = no retry). |
-| `Target:CommandTimeoutSeconds` | `0` | How long one command may run, `0` for no limit. The client stops a command that runs longer. |
+| `Target:LockTimeoutSeconds` | _(engine default)_ | How long one statement waits for a lock another session holds, 1--86400. Set on every connection the deploy opens, so it covers SchemaSmith's procedures, your scripts and data delivery alike. On MySQL 5.7 and MariaDB a read of the catalog that meets a table another session's DDL holds waits it twice. |
+| `Target:ContentionRetryAttempts` | `20` | How many times a statement that timed out waiting for a lock, lost a deadlock, or (MySQL and MariaDB) found a table being changed by another session's DDL (error 1684) is run, 1--100 (`1` = no retry). |
+| `Target:CommandTimeoutSeconds` | `0` | How long any one command the deploy sends may run, SchemaSmith's own steps included; `0` for no limit, and at most `2000000` (about 23 days). The client stops a command that runs longer, so leave room for the slowest of them on a busy server (SchemaSmith's own table step has taken 15-29 seconds on MySQL and MariaDB under load). How a script is stopped on MySQL and MariaDB is below. |
 
 What each engine is told:
 
@@ -958,12 +1069,13 @@ What each engine is told:
 
 **What is retried.** Only work that is safe to run again: SchemaSmith's own table, index, constraint, foreign-key and
 view steps, and the kindle. Each retry waits a little longer than the last (full jitter, at most 2 s), so the longest a
-statement can spend waiting is about `ContentionRetryAttempts x (LockTimeoutSeconds + 2)` seconds. Your scripts
+statement can spend waiting is about `ContentionRetryAttempts x (LockTimeoutSeconds + 2)` seconds, and on MySQL 5.7
+and MariaDB, for a step whose catalog read meets a held table, about `ContentionRetryAttempts x (2 x LockTimeoutSeconds + 2)`. Your scripts
 (object, migration, setup, product) and data delivery are never retried: they stop at the first timeout, and
 `--ResumeQuench` continues from there once the other session lets go.
 
 **When it gives up.** A target whose lock wait runs out fails like any other failed target -- exit code `2` -- with a
-first line that says what happened: which setting, which step, how many attempts. The [deployment summary](deployment-summary-report.md)
+first line that says what happened: which setting, which step and how many attempts, or for one of your scripts, which script. The [deployment summary](deployment-summary-report.md)
 records the failure with `kind: lockTimeout` (or `commandTimeout`), lists each statement that had to wait in
 `lockWaits[]`, and echoes the three settings in `run.settings`. A command stopped by `CommandTimeoutSeconds` is not
 retried: it would only run as long again.
@@ -972,6 +1084,25 @@ retried: it would only run as long again.
 a data statement (`UPDATE`, `INSERT`, `DELETE`) on its own and lets the batch go on to the next one. SchemaQuench sees
 the timeout either way and fails the script, so the deploy stops there, but statements of the same batch after the one
 that timed out may already have run. Make a script that must apply all or nothing a transaction with `XACT_ABORT ON`.
+
+**MySQL and MariaDB: a script that runs past `CommandTimeoutSeconds`.** It is stopped with its whole batch:
+SchemaQuench closes the script's session from a second connection. The statement then running may still finish, the
+statements after it do not run, and the script fails and is not recorded as run. Three edges:
+
+- **No second connection.** When the account's connection limit, or the server's, leaves no room for a second
+  connection, the statement cannot be stopped. One that finishes within five seconds of the limit runs to the end, the
+  script carries on, and the run logs a warning after the script's path: `A statement ran <n> s, past the <limit> s
+  limit (Target:CommandTimeoutSeconds), and could not be stopped: no second connection could be opened to stop it (the
+  account's connection limit, or the server's). It ran to the end.` It counts toward
+  [`ExitNonZeroOnWarning`](#exit-codes) like any other warning. One still running five seconds past the limit is cut
+  off at the client and fails the script; the server may go on running it.
+- **Behind a connection proxy.** SchemaQuench stops a session only once it has confirmed the session is the script's
+  own (the same user from the same host, in its database, running a statement of the script; for a script that calls a
+  procedure, whose session shows the procedure's statement instead, the same user, host and database). Behind a proxy,
+  or with a connection string that names several servers, the second connection can reach a different server, where the
+  session cannot be confirmed; the statement is then not stopped, as above, with a warning or failure that says why.
+- **Finished at the limit.** A session already idle when the limit passes has finished its batch, and the script
+  counts as run.
 
 Unset, `LockTimeoutSeconds` changes nothing about how a deploy waits, so a pipeline that ran before runs the same
 after upgrading. For a deploy into a database that is serving traffic, 5--30 seconds is a sensible start.
@@ -992,6 +1123,9 @@ deploy use them, per environment, with a per-table override.
 | `Off` (default) | The plain statements, exactly as a deploy has always run them. |
 | `Prefer` | The online form wherever the engine's version and edition allow it, and the plain form otherwise. |
 | `Require` | The online form for each change the engine's table below lists, or the deploy is refused, naming each statement that could not run online. On SQL Server and PostgreSQL the refusal comes before any existing index, key or column on the table changes (a column the deploy adds is added first); MySQL and MariaDB cannot take DDL back, so there it stops the deploy at that statement. A change the table does not list runs as written, under `Require` too. |
+
+The value is not case-sensitive. Anything other than `Off`, `Prefer` or `Require` stops the run with exit code `2`
+before any server is contacted: `OnlineApply must be Off, Prefer or Require, not '<value>'.`
 
 It is off by default because each online form costs something you did not ask for: an online index build takes about
 twice the space and the time, a resumable one leaves its progress behind if the deploy's session ends, a PostgreSQL
@@ -1015,7 +1149,7 @@ statements, and `Require` is refused at the start of the deploy, naming the tabl
 | Change on an existing table | Under `Prefer` or `Require` |
 |---|---|
 | A new index, primary key or unique constraint, or one built again because it changed | `WITH (ONLINE = ON)` |
-| A compression or fill-factor rebuild | `ALTER INDEX … REBUILD WITH (…, ONLINE = ON)` |
+| A compression or fill-factor rebuild, including an XML compression change | `ALTER INDEX … REBUILD WITH (…, ONLINE = ON)`; for a table's own compression or XML compression (its heap or its clustered index), `ALTER TABLE … REBUILD WITH (…, ONLINE = ON)` |
 | A changed clustered index or primary key, dropped to be built again | dropped `WITH (ONLINE = ON)` |
 | A column whose type, length, nullability or collation changes (SQL Server 2016+) | `ALTER COLUMN … WITH (ONLINE = ON)` |
 | A columnstore, XML, spatial or JSON index | built the plain way: none has an online build here |
@@ -1033,7 +1167,8 @@ scans it to check the rows, and SQL Server has no online form for either: its lo
 From SQL Server 2019, `OnlineApplyMaxDuration` (whole minutes, 1 to 10080) makes each new index a resumable build:
 `CREATE INDEX … WITH (ONLINE = ON, RESUMABLE = ON, MAX_DURATION = n MINUTES)`. A primary key or unique constraint, an
 index over a computed or `timestamp` key column, and an index on a table with a columnstore index are built online
-without it, because SQL Server refuses a resumable build there. Unset, nothing is resumable.
+without it, because SQL Server refuses a resumable build there. Unset, nothing is resumable. A value that is not a
+whole number from 1 to 10080 stops the run with exit code `2` before any server is contacted, on every engine.
 
 When the time runs out SQL Server pauses the build and **ends the deploy's session**, so the deploy fails at that
 statement. A paused build blocks every other change to its table, so the next deploy deals with it first, whatever its
@@ -1069,8 +1204,10 @@ index behind: SchemaQuench drops it and builds once more, and a second failure f
 removed. The drop waits for the same sessions the build did, so when another session still holds the table it cannot
 run either: the deploy says so and leaves the index invalid -- queries do not use it -- and the next deploy finds it
 invalid and builds it. With `OnlineApply` set, set [`Target:LockTimeoutSeconds`](#timeouts-and-contention) too, so a
-build blocked behind a long transaction gives up instead of holding up the deploy. A validation the rows fail fails the deploy as a plain add would, and leaves the constraint `NOT VALID`; the
-next deploy validates it again. A `Require` refusal rolls back the step it stops. `OnlineApplyMaxDuration` does not
+build blocked behind a long transaction gives up instead of holding up the deploy. A validation the rows fail fails the deploy as a plain add would, and leaves the constraint `NOT VALID`: new rows are checked,
+the ones already there are not. That deploy is the only one that reports it. A later one validates the constraint only
+where the package declares `Validated` true for it; otherwise it succeeds and leaves it as it is, even while the rows that
+break it are still there. Correct the rows and run `ALTER TABLE … VALIDATE CONSTRAINT …`. A `Require` refusal rolls back the step it stops. `OnlineApplyMaxDuration` does not
 apply to PostgreSQL.
 
 ### MySQL and MariaDB
@@ -1104,7 +1241,7 @@ that has a full-text index, for example.
 
 **Row versions (MySQL 8.0.29 and later).** Each statement that adds or drops columns instantly spends one of the
 table's row versions: 64 through MySQL 9.0, 255 from 9.1. Within 8 of the limit the progress log warns, naming the
-table and the count. At the limit the next change runs `INPLACE, LOCK=NONE`, which rebuilds the table and resets the
+table and the count; an account without `PROCESS` cannot read the count, so it is not warned. At the limit the next change runs `INPLACE, LOCK=NONE`, which rebuilds the table and resets the
 count; the log says so.
 
 MySQL and MariaDB do not roll DDL back, so a `Require` refusal stops the deploy at that statement, with the changes
@@ -1178,8 +1315,6 @@ requires rewriting history, never on a re-deploy where the table already matches
 you do not want the history rewritten, the alternative is to drop system versioning, make the change,
 and re-enable it — accepting the gap deliberately rather than discovering it later.
 
-
-
 ### Application-time periods
 
 A period names a pair of columns that describe the interval a row is valid **for** — the dates a price
@@ -1208,7 +1343,7 @@ package contradict itself.
 
 A unique key or primary key can be declared over the period: name it last in `IndexColumns` and set
 `WithoutOverlaps: true` on the index (MariaDB 10.5.3+), and rows with the same values in the other key parts
-may not have overlapping periods. See [MySQL index extras](schema-packages.md#mysql-index-extras).
+may not have overlapping periods. See [MySQL index extras](table-json.md#mysql-index-extras).
 
 #### DropPeriodsRemovedFromProduct
 
@@ -1268,7 +1403,21 @@ A `false` at any tier is sticky — it locks the effective value to `false` for 
 
 > **Note:** All tiers absent preserves existing behavior — if you haven't set any, column-drop-by-absence works exactly as it always has (default `true`).
 
-For full guidance — environment advice, the four-tier cascade detail, and the rollback-friendly removal pattern — see [DropColumnsRemovedFromProduct](schemaquench.md#dropcolumnsremovedfromproduct) in the SchemaQuench reference.
+Before this setting existed, the only way to suppress column-drop-by-absence was to disable the entire table-update phase (`UpdateTables: false`), which also prevents column additions, type changes, and everything else the table quench does. `DropColumnsRemovedFromProduct` gives you a narrower knob.
+
+**Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB. The `DropColumnsRemovedFromProduct` column in the parsed-JSON temp tables lets the per-engine `ModifiedTableQuench` procedure apply the table-tier override alongside the resolved env/product/template value — both must permit the drop before SchemaQuench removes a column.
+
+**Environment guidance:**
+
+- **CI and local dev** -- `true`. Detect and exercise column removals alongside the rest of schema reconciliation.
+- **Test/staging** -- `true`. Same rationale — staging should mirror production intent, including column drops.
+- **Production** -- Consider `false` at the environment level for teams that prefer explicit migration scripts to govern column removal. Dropping a column is a hard, data-losing operation and may break dependent queries or code that the deployment tool can't see.
+
+**The rollback-friendly column removal pattern:**
+1. Remove the column from the table JSON.
+2. Keep `DropColumnsRemovedFromProduct: false` in the production config (or on the table).
+3. Write a migration script that archives or clears the column's data, then issues the `ALTER TABLE … DROP COLUMN` explicitly.
+4. Once the script has run in production, remove the table-level or environment-level override.
 
 ---
 
@@ -1283,11 +1432,13 @@ Controls whether SchemaQuench drops foreign keys that exist in the database but 
 | Template | `DropForeignKeysRemovedFromProduct` in `Template.json` | (inherit) |
 | Table | `DropForeignKeysRemovedFromProduct` in a table's `.json` file | (inherit) |
 
-Same explicit-false-sticky semantics as the other drop-control flags: a `false` at any tier locks the effective value for all lower tiers, and a table can tighten to `false` but never re-enable a higher-tier suppression. Only by-absence removal is gated — a foreign key whose definition merely changed is always dropped and recreated. On MySQL and MariaDB this flag also decouples foreign-key cleanup from `DropUnknownIndexes`, matching SQL Server and PostgreSQL.
+Same explicit-false-sticky semantics as the other drop-control flags: a `false` at any tier locks the effective value for all lower tiers, and a table can tighten to `false` but never re-enable a higher-tier suppression.
+
+**Only by-absence removal is gated.** A *modified* foreign key — one whose name still appears in the product but whose definition changed (columns, referenced table/columns, or `ON DELETE` / `ON UPDATE` action) — is always dropped and recreated so the new definition takes effect, regardless of this flag. The flag governs only the case where a foreign key has been removed from the product entirely.
+
+**Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB: a foreign key on a table the package declares is dropped when the package does not declare it, whether a deploy or a person created it, and a table the package does not declare keeps its keys. On MySQL and MariaDB this flag also closes a gap: foreign-key cleanup previously required enabling `DropUnknownIndexes`, but is now governed solely by `DropForeignKeysRemovedFromProduct`, matching the other engines.
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
-
-For full guidance, see [DropForeignKeysRemovedFromProduct](schemaquench.md#dropforeignkeysremovedfromproduct) in the SchemaQuench reference.
 
 ---
 
@@ -1302,11 +1453,13 @@ Controls whether SchemaQuench drops table-level CHECK constraints that exist in 
 | Template | `DropCheckConstraintsRemovedFromProduct` in `Template.json` | (inherit) |
 | Table | `DropCheckConstraintsRemovedFromProduct` in a table's `.json` file | (inherit) |
 
-Same explicit-false-sticky semantics as the other drop-control flags: a `false` at any tier locks the effective value for all lower tiers, and a table can tighten to `false` but never re-enable a higher-tier suppression. Only by-absence removal is gated (a modified check still reconciles), and column-level `CheckExpression` checks are out of scope. With the flag on, SQL Server, MySQL, and MariaDB now drop orphaned table-level checks by absence, matching PostgreSQL.
+Same explicit-false-sticky semantics as the other drop-control flags: a `false` at any tier locks the effective value for all lower tiers, and a table can tighten to `false` but never re-enable a higher-tier suppression.
+
+**Table-level only; modified checks always reconcile.** This flag governs *table-level* checks (the `CheckConstraints` array). A column-level check — one driven by a column's `CheckExpression` — is reconciled by the column passes, not this flag. And only by-absence removal is gated: a check whose expression merely changed is always dropped and recreated so the new expression takes effect.
+
+**Cross-engine — closes a normalization gap.** Previously only PostgreSQL dropped an orphaned table-level check by absence; SQL Server, MySQL, and MariaDB dropped a check only as a side effect of dropping its column, leaving a removed check in place. With this flag (default on), all four engines now reconcile orphaned table-level checks identically.
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
-
-For full guidance, see [DropCheckConstraintsRemovedFromProduct](schemaquench.md#dropcheckconstraintsremovedfromproduct) in the SchemaQuench reference.
 
 ---
 
@@ -1339,8 +1492,6 @@ Same explicit-false-sticky semantics as the other drop-control flags; only by-ab
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
 
-For full guidance, see [DropExcludeConstraintsRemovedFromProduct](schemaquench.md#dropexcludeconstraintsremovedfromproduct) in the SchemaQuench reference.
-
 ---
 
 ## DropStatisticsRemovedFromProduct
@@ -1368,8 +1519,6 @@ Same explicit-false-sticky semantics as the other drop-control flags; only by-ab
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
 
-For full guidance, see [DropStatisticsRemovedFromProduct](schemaquench.md#dropstatisticsremovedfromproduct) in the SchemaQuench reference.
-
 ---
 
 ## DropIndexesRemovedFromProduct
@@ -1387,8 +1536,6 @@ Same explicit-false-sticky semantics as the other drop-control flags; a primary 
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
 
-For full guidance, see [DropIndexesRemovedFromProduct](schemaquench.md#dropindexesremovedfromproduct) in the SchemaQuench reference.
-
 ---
 
 ## DropUnknownIndexes
@@ -1403,9 +1550,9 @@ Controls whether SchemaQuench drops indexes on managed tables that aren't define
 
 A `false` at any tier is sticky — it locks the effective value to `false` for all lower tiers and cannot be re-enabled by a more-specific setting. Absent inherits from the tier above. A `true` at a lower tier overrides an inherited `true` (or default `false`) but never an ancestor's explicit `false`.
 
-On SQL Server, an index of a kind a package cannot declare (vector) is never dropped as unknown: nothing could put it back. A spatial index can be declared, in [`SpatialIndexes`](schema-packages.md#spatial-indexes-sql-server), a selective XML index in [`XmlIndexes`](schema-packages.md#selective-xml-indexes), and a JSON index in [`JsonIndexes`](schema-packages.md#json-indexes-sql-server), so one the package does not declare is unknown like any other index.
+On SQL Server, an index of a kind a package cannot declare (vector) is never dropped as unknown: nothing could put it back. A spatial index can be declared, in [`SpatialIndexes`](table-json.md#spatial-indexes-sql-server), a selective XML index in [`XmlIndexes`](table-json.md#selective-xml-indexes), and a JSON index in [`JsonIndexes`](table-json.md#json-indexes-sql-server), so one the package does not declare is unknown like any other index.
 
-A deploy never drops a foreign key it will not re-create to make way for an index change. An index a foreign key needs is kept as it is when the key is outside the package (a full deploy) or when the template is index-only (which never touches foreign keys). This applies to an unknown index, a removed one and a changed one. The kept index is reported as a warning naming the key that holds it, so a pipeline that treats a declared change the deploy did not apply as a failure can use `--ExitNonZeroOnWarning`. A later deploy drops or changes the index once no key needs it.
+A deploy never drops a foreign key it will not re-create to make way for an index change. An index a foreign key needs is kept as it is when the key is outside the package (a full deploy) or when the template is index-only (which never touches foreign keys). This applies to an unknown index, a removed one and a changed one. The kept index is reported as a warning on every engine (naming the key that holds it on SQL Server and PostgreSQL, and the index on MySQL and MariaDB), so a pipeline that treats a declared change the deploy did not apply as a failure can use `--ExitNonZeroOnWarning`. The one exception is an index MySQL or MariaDB made for a foreign key on its own: the package never declared it, so keeping it is reported as information, not a warning. A later deploy drops or changes the index once no key needs it.
 
 ```json
 // SchemaQuench.settings.json — suppress index drops for all products in this environment
@@ -1431,11 +1578,11 @@ Controls whether SchemaQuench drops a scheduled event that exists on the server 
 |---|---|---|
 | Environment | `DropEventsRemovedFromProduct` in `SchemaQuench.settings.json` (or `SmithySettings_DropEventsRemovedFromProduct` environment variable) | `false` |
 
-It defaults to off for the same reason `DropPeriodsRemovedFromProduct` does: a package with no `Events` entry is not necessarily saying "this database has no events" — it may simply predate declared events. Removal also reaches only events SchemaSmith created; one made by hand, or by a scripted `Events/` file, is never touched. Under the no-drop protection tier ([`PreventDrop`](schemaquench.md#preventdrop) set for the environment) the flag is forced off along with every other drop-by-absence pass.
+It defaults to off for the same reason `DropPeriodsRemovedFromProduct` does: a package with no `Events` entry is not necessarily saying "this database has no events" — it may simply predate declared events. Removal also reaches only events SchemaSmith created; one made by hand, or by a scripted `Events/` file, is never touched. It goes by the product, not by the template: each template's deploy drops the product's events in its database that the template does not declare itself. When two templates of one product deploy to the same database, a template that declares no events drops them all, and events only the last template declares are dropped and created again on every deploy. Leave the setting off for such a product. Under the no-drop protection tier ([`PreventDrop`](#preventdrop) set for the environment) the flag is forced off, as the other covered drop-by-absence passes are.
 
-> **Note:** this is an environment setting only. `DropEventsRemovedFromProduct` is not a package property and appears in no generated `.json-schemas` file, so leaving it in a `Product.json` or `Template.json` does not quietly do nothing: the package still loads and the deploy is unaffected, but `--Validate` reports it as an unexpected property (`SS-JSON-001`, Error) and exits `2`, which fails a CI gate. Set it in `SchemaQuench.settings.json` (or via the environment variable) instead.
+> **Note:** this is an environment setting only. `DropEventsRemovedFromProduct` is not a package property and appears in no generated `.json-schemas` file, so leaving it in a `Product.json` stops the deploy before it connects, and leaving it in a `Template.json` stops the deploy when it reads that template, after it has connected and before it changes the database, in both cases as an unexpected property; `--Validate` reports either as `SS-JSON-001` (Error) and exits `2`. Set it in `SchemaQuench.settings.json` or as `SmithySettings_DropEventsRemovedFromProduct`.
 
-For the package side of declared events, see [Scheduled Event JSON Format](schema-packages.md#scheduled-event-json-format-mysql--mariadb) in the Schema Packages reference.
+For the package side of declared events, see [Scheduled Event JSON Format](declared-objects.md#scheduled-event-json-format-mysql--mariadb) in the Schema Packages reference.
 
 ---
 

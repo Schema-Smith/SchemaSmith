@@ -17,6 +17,7 @@ CREATE FUNCTION SchemaSmith_SystemTimePeriodRole(
     p_Column VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 ) RETURNS TINYINT
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
     DECLARE v_DbCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_Schema;
     DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_Schema);
@@ -25,8 +26,8 @@ BEGIN
     RETURN COALESCE((
         SELECT CASE c.GENERATION_EXPRESSION WHEN 'ROW START' THEN 1 WHEN 'ROW END' THEN 2 ELSE 0 END
         FROM INFORMATION_SCHEMA.COLUMNS c
-        WHERE c.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = v_DbKey
-          AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = v_TableKey
+        WHERE c.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR c.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(c.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+          AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
           AND SchemaSmith_NameKeyCI(c.COLUMN_NAME) = v_ColumnKey
         LIMIT 1), 0);
 END //

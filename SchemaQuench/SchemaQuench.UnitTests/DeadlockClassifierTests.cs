@@ -225,6 +225,21 @@ public class DeadlockClassifierTests
     }
 
     [Test]
+    public void AMySqlScriptStoppedAtTheLimit_IsACommandTimeout_AndNotRetried()
+    {
+        // The stop the tool makes itself, whatever the server answered: nothing, or the lost connection.
+        var quiet = new Schema.DataAccess.ScriptTimeoutException(2, null);
+        var lost = new Schema.DataAccess.ScriptTimeoutException(2, new InvalidOperationException("Connection must be valid and open"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(DeadlockClassifier.IsCommandTimeout(quiet), Is.True);
+            Assert.That(DeadlockClassifier.IsCommandTimeout(new Exception("Unable to quench", lost)), Is.True);
+            Assert.That(DeadlockClassifier.IsRetryableContention(quiet), Is.False, "a stopped script is not retried");
+            Assert.That(quiet.Message, Does.Contain("Target:CommandTimeoutSeconds").And.Contain("did not run"));
+        });
+    }
+
+    [Test]
     public void NonDeadlockChain_IsNotDeadlock()
     {
         var inner = new InvalidOperationException("connection reset");

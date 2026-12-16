@@ -358,7 +358,8 @@ public class ForgeKindlerTests
         // +1 on SQL Server = Kindling_RebuildSetAsideForeignKeys_Table (the inbound keys a rebuild sets aside until the foreign-key pass restores them).
         // +1 = SchemaSmith.SequenceQuench (declared sequences; XML ingest on every tier).
         // +1 on SQL Server = Kindling_DeploymentHistory_Table (the deployment record: one row per deployment of a template).
-        Assert.That(sqlServer.Length, Is.EqualTo(86));
+        // +1 on SQL Server = fn_QuoteNameIfNeeded (an extracted alias type's name parts, bracketed only where DDL needs it).
+        Assert.That(sqlServer.Length, Is.EqualTo(87));
         // PostgreSQL: 34 = 28 prior + Kindling_ChangeAudit_Table (#243 E5) + SchemaSmith.UnsupportedFeaturePolicy (version-adaptive
         // codegen policy helper) + SchemaSmith.IndexNullsNotDistinct (PG15-adaptive extraction read)
         // + SchemaSmith.ColumnCompression (PG14-adaptive attcompression read) + SchemaSmith.StatisticsExpressionColumns
@@ -572,7 +573,11 @@ public class ForgeKindlerTests
         // +1 = SchemaSmith_DecodeStringLiteral (a default's literal compared as the value it stands for).
         // +1 = Kindling_RebuildSetAsideForeignKeys_Table (inbound keys a rebuild sets aside).
         // +1 on MySQL = Kindling_DeploymentHistory_Table (the deployment record: one row per deployment of a template).
-        Assert.That(mysql.Length, Is.EqualTo(120));
+        // +1 = SchemaSmith_TableColumnCount (a declared table's full column count, for the visibility check).
+        // +1 = SchemaSmith_SetAsideColumns (a set-aside key's stored column names, checked and quoted for its restore).
+        // +1 = SchemaSmith_ObjectNames (every table, view, trigger and event by name, so an extraction can name what it cannot see).
+        // +1 = SchemaSmith_RequireOwnDatabase (the routines that read with the installer's rights answer only for their own database).
+        Assert.That(mysql.Length, Is.EqualTo(124));
     }
 
     [Test]
@@ -788,7 +793,7 @@ public class ForgeKindlerTests
     {
         var mockCmd = Substitute.For<IDbCommand>();
         // This will fail because the embedded resource won't be found for a fake file name
-        var ex = Assert.Throws<Exception>(() =>
+        var ex = Assert.Throws<KindleScriptException>(() =>
             ForgeKindler.KindleOneFile(mockCmd, "NonExistentScript.sql", Platform.SqlServer));
         Assert.That(ex.Message, Does.Contain("Error occurred while kindling 'NonExistentScript.sql'"));
     }
@@ -797,7 +802,7 @@ public class ForgeKindlerTests
     public void KindleOneFile_ThrowsWhenScriptNotFound()
     {
         var mockCmd = Substitute.For<IDbCommand>();
-        var ex = Assert.Throws<Exception>(() =>
+        var ex = Assert.Throws<KindleScriptException>(() =>
             ForgeKindler.KindleOneFile(mockCmd, "NotAReal_Script_File.sql", Platform.PostgreSQL));
         Assert.That(ex.Message, Does.Contain("kindling"));
     }
@@ -1113,7 +1118,7 @@ public class ForgeKindlerTests
     }
 
     [Test]
-    public void ReadStamp_UsesPlatformAppropriateGuardQuery()
+    public void ReadStamp_ReadsTheStampTableWhereTheCatalogCouldHideIt()
     {
         var mockCmd = Substitute.For<IDbCommand>();
         mockCmd.ExecuteScalar().Returns(DBNull.Value);
@@ -1124,8 +1129,14 @@ public class ForgeKindlerTests
         ForgeKindler.ReadStamp(mockCmd, Platform.PostgreSQL);
         Assert.That(mockCmd.CommandText, Does.Contain("pg_catalog.pg_class").And.Contain("'KindleStamp'").And.Contain("'SchemaSmith'"));
 
+        // MySQL and SQL Server read the stamp table itself: their catalogs hide a table from an account with no right on it,
+        // and a hidden table read as "no helpers yet". Only "no such table" counts as absent (integration: KindleRefusalTests).
         ForgeKindler.ReadStamp(mockCmd, Platform.MySQL);
-        Assert.That(mockCmd.CommandText, Does.Contain("information_schema.tables").And.Contain("SchemaSmith_KindleStamp"));
+        Assert.That(mockCmd.CommandText, Is.EqualTo("SELECT Stamp FROM SchemaSmith_KindleStamp LIMIT 1"));
+
+        ForgeKindler.ReadStamp(mockCmd, Platform.SqlServer);
+        Assert.That(mockCmd.CommandText, Does.Contain("FROM [SchemaSmith].[KindleStamp]").And.Contain("ERROR_NUMBER() = 208").And.Contain("ELSE EXEC sp_executesql").And.Not.Contain("THROW")
+            .And.Not.Contain("OBJECT_ID"));
     }
 
     [Test]
@@ -1133,7 +1144,7 @@ public class ForgeKindlerTests
     {
         var mockCmd = Substitute.For<IDbCommand>();
         string captured = null;
-        mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => captured = mockCmd.CommandText);
+        mockCmd.ExecuteScalar().Returns(_ => { captured = mockCmd.CommandText; return 0; });
         ForgeKindler.AcquireKindleLock(mockCmd, Platform.SqlServer);
         Assert.That(captured, Does.Contain("sp_getapplock").And.Contains("'Session'").And.Contains("'Exclusive'"));
     }
@@ -1167,42 +1178,49 @@ public class ForgeKindlerTests
             "Key must keep the SchemaSmith_Kindle_ prefix for diagnosability.");
     }
 
+    // A server that folds names (lower_case_table_names 1 or 2) treats ShopDb and shopdb as one database, so two deploys
+    // spelling it differently must contend for one kindle lock rather than kindle it at once.
     [Test]
-    public void DropSupersededPostgreSqlOverloads_DropsTheAuditedSignatures()
+    public void GetMySqlKindleLockName_IsTheSameForOneDatabaseSpelledInDifferentCase()
     {
+        static string NameFor(string db)
+        {
+            var cmd = Substitute.For<IDbCommand>();
+            var conn = Substitute.For<IDbConnection>();
+            conn.Database.Returns(db);
+            cmd.Connection.Returns(conn);
+            return ForgeKindler.GetMySqlKindleLockName(cmd);
+        }
+
+        Assert.That(NameFor("ShopDb"), Is.EqualTo(NameFor("shopdb")), "two spellings of one database got different kindle locks");
+        Assert.That(NameFor("ShopDb"), Is.Not.EqualTo(NameFor("OtherDb")), "two databases share one kindle lock");
+    }
+
+    // Every overload of a routine the kindle creates is dropped first, so a helper that gains a parameter never leaves the
+    // earlier build's signature as an ambiguous second overload. The names come from the scripts, not from a list.
+    [Test]
+    public void DropSupersededPostgreSqlOverloads_DropsEveryOverloadOfEachRoutineTheScriptsCreate()
+    {
+        var names = ForgeKindler.KindledPostgreSqlRoutines(IngestEncoding.Json);
+        Assert.That(names, Is.SupersetOf(new[]
+        {
+            "ModifiedTableQuench", "TableQuench", "IndexOnlyQuench", "MissingIndexesAndConstraintsQuench", "ForeignKeyQuench",
+            "ConstraintStateQuench", "MissingTableAndColumnQuench", "ValidateTableOwnership", "FixupTableOwnership",
+            "ValidateMaterializedViewOwnership", "FixupMaterializedViewOwnership", "FixupIndexOwnership", "IdentityOptionChanges",
+        }), "every routine the hand-kept list used to name is one the scripts create");
+
         var mockCmd = Substitute.For<IDbCommand>();
         var executed = new System.Collections.Generic.List<string>();
         mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => executed.Add(mockCmd.CommandText));
 
-        ForgeKindler.DropSupersededPostgreSqlOverloads(mockCmd);
+        ForgeKindler.DropSupersededPostgreSqlOverloads(mockCmd, IngestEncoding.Json);
 
-        Assert.That(executed, Has.Count.EqualTo(15));
-        Assert.That(executed, Has.All.StartsWith("DROP PROCEDURE IF EXISTS").Or.StartsWith("DROP FUNCTION IF EXISTS"));
-        // The function took the column's schema, table and name in place of its sequence; the old one would sit unused.
-        Assert.That(executed, Has.Some.Contains("\"IdentityOptionChanges\"(text, regclass)"));
-        Assert.That(executed.Any(s => s.Contains("\"ValidateTableOwnership\"(varchar, boolean)")));
-        Assert.That(executed.Any(s => s.Contains("\"FixupTableOwnership\"(varchar)")));
-        Assert.That(executed.Any(s => s.Contains("\"ValidateMaterializedViewOwnership\"(varchar, boolean)")));
-        Assert.That(executed.Any(s => s.Contains("\"FixupMaterializedViewOwnership\"(varchar)")));
-        Assert.That(executed.Any(s => s.Contains("\"FixupIndexOwnership\"(varchar)")));
-        // The pre-RebuildPolicy arities. Without these two an already-kindled database keeps the old
-        // signature as a second overload and every existing named-argument call resolves as ambiguous.
-        Assert.That(executed.Any(s => s.Contains("\"ModifiedTableQuench\"(boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean)")),
-            "The 10-boolean ModifiedTableQuench must be dropped, or the 13-argument replacement is ambiguous with it.");
-        Assert.That(executed.Any(s => s.Contains("\"TableQuench\"(varchar, text, boolean, boolean, boolean, boolean)")),
-            "The 6-argument TableQuench must be dropped, or the 9-argument replacement is ambiguous with it.");
-        // The pre-OnlineApply arities, each of which gained a defaulted p_OnlineApply.
-        foreach (var signature in new[]
-                 {
-                     "\"ModifiedTableQuench\"(boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, boolean, text, integer, boolean)",
-                     "\"TableQuench\"(varchar, text, boolean, boolean, boolean, boolean, text, integer, boolean)",
-                     "\"IndexOnlyQuench\"(varchar, text, boolean, boolean, boolean, boolean, boolean)",
-                     "\"MissingIndexesAndConstraintsQuench\"(boolean)",
-                     "\"ForeignKeyQuench\"(boolean)",
-                     "\"ConstraintStateQuench\"(boolean)",
-                     "\"MissingTableAndColumnQuench\"(boolean)",
-                 })
-            Assert.That(executed.Any(s => s.EndsWith(signature)), $"{signature} must be dropped, or its OnlineApply replacement is ambiguous with it.");
+        Assert.That(executed, Has.Count.EqualTo(1));
+        Assert.Multiple(() =>
+        {
+            Assert.That(executed[0], Does.Contain("'ModifiedTableQuench'").And.Contain("'NormalizeIndexColumnList'"));
+            Assert.That(executed[0], Does.Contain("DROP %s %s").And.Contain("dependent_objects_still_exist"));
+        });
     }
 
     [Test]
@@ -1211,14 +1229,21 @@ public class ForgeKindlerTests
         var mockCmd = Substitute.For<IDbCommand>();
         var executed = new System.Collections.Generic.List<string>();
         mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => executed.Add(mockCmd.CommandText));
-        mockCmd.ExecuteScalar().Returns(ForgeKindler.ComputeKindleStamp(Platform.SqlServer));
+        // A current stamp, and every routine the kindle creates already there.
+        var stamp = ForgeKindler.ComputeKindleStamp(Platform.SqlServer);
+        var routines = ForgeKindler.KindledRoutines(Platform.SqlServer, IngestEncoding.Json).Length;
+        mockCmd.ExecuteScalar().Returns(_ =>
+        {
+            executed.Add(mockCmd.CommandText);
+            return mockCmd.CommandText?.Contains("COUNT(DISTINCT") == true ? routines : stamp;
+        });
 
         ForgeKindler.KindleTheForge(mockCmd, Platform.SqlServer);
 
-        Assert.That(executed.Any(s => s.Contains("sp_getapplock")), "Lock must be acquired.");
+        // Current helpers take no lock, so a run never waits out another run's kindle it has no part in.
+        Assert.That(executed.Any(s => s.Contains("sp_getapplock")), Is.False, "Current helpers must not take the kindle lock.");
         Assert.That(executed.Any(s => s.Contains("CREATE")), Is.False, "Skip path must run no kindling DDL.");
         Assert.That(executed.Any(s => s.Contains("INSERT INTO [SchemaSmith].[KindleStamp]")), Is.False, "Skip path must not re-stamp.");
-        Assert.That(executed.Any(s => s.Contains("sp_releaseapplock")), "Lock must be released.");
     }
 
     [Test]
@@ -1227,7 +1252,8 @@ public class ForgeKindlerTests
         var mockCmd = Substitute.For<IDbCommand>();
         var executed = new System.Collections.Generic.List<string>();
         mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => executed.Add(mockCmd.CommandText));
-        mockCmd.ExecuteScalar().Returns(DBNull.Value); // no stamp -> fresh install
+        // No stamp: a fresh install. The kindle lock answers 0, granted.
+        mockCmd.ExecuteScalar().Returns(_ => mockCmd.CommandText?.Contains("sp_getapplock") == true ? 0 : DBNull.Value);
 
         ForgeKindler.KindleTheForge(mockCmd, Platform.SqlServer);
 
@@ -1242,7 +1268,12 @@ public class ForgeKindlerTests
         var mockCmd = Substitute.For<IDbCommand>();
         var executed = new System.Collections.Generic.List<string>();
         mockCmd.When(c => c.ExecuteNonQuery()).Do(_ => executed.Add(mockCmd.CommandText));
-        mockCmd.ExecuteScalar().Returns(ForgeKindler.ComputeKindleStamp(Platform.SqlServer));
+        var stamp = ForgeKindler.ComputeKindleStamp(Platform.SqlServer);
+        // The lock is granted (0) and the stamp table exists (1), so the kindle marks it in progress before replacing helpers;
+        // the set-aside table is in its current shape (0).
+        mockCmd.ExecuteScalar().Returns(_ => mockCmd.CommandText?.Contains("sp_getapplock") == true ? 0
+            : mockCmd.CommandText?.Contains("CASE WHEN OBJECT_ID('[SchemaSmith].[KindleStamp]'") == true ? 1
+            : mockCmd.CommandText?.Contains("N'Definition'") == true ? 0 : stamp);
 
         ForgeKindler.KindleTheForge(mockCmd, Platform.SqlServer, forceReKindle: true);
 

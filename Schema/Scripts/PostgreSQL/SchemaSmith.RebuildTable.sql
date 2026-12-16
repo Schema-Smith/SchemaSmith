@@ -186,6 +186,25 @@ BEGIN
     SELECT pn.nspname::TEXT AS "ChildSchema", pc.relname::TEXT AS "ChildTable", con.conname::TEXT AS "KeyName",
            REGEXP_REPLACE(pg_get_constraintdef(con.oid), '\s+NOT VALID$', '') AS "Definition",
            con.convalidated AS "WasTrusted",
+           -- The key as its parts, for the record a later run may restore from: names as JSON arrays, actions as words.
+           (SELECT json_agg(a.attname::TEXT ORDER BY k.ord)::TEXT
+              FROM UNNEST(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+              JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum) AS "ChildColumnNames",
+           (SELECT json_agg(a.attname::TEXT ORDER BY k.ord)::TEXT
+              FROM UNNEST(con.confkey) WITH ORDINALITY AS k(attnum, ord)
+              JOIN pg_catalog.pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum) AS "ReferencedColumnNames",
+           CASE con.confdeltype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END AS "DeleteAction",
+           CASE con.confupdtype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END AS "UpdateAction",
+           CASE con.confmatchtype WHEN 'f' THEN 'FULL' ELSE 'SIMPLE' END AS "MatchType",
+           -- The columns an ON DELETE SET NULL or SET DEFAULT sets, where it names them (PostgreSQL 15); read through the
+           -- row as JSON, as earlier versions have no such column. NULL where it sets every key column.
+           (SELECT json_agg(a.attname::TEXT ORDER BY k.ord)::TEXT
+              FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(to_jsonb(con) -> 'confdelsetcols') = 'array' THEN to_jsonb(con) -> 'confdelsetcols' ELSE '[]' END) WITH ORDINALITY AS k(attnum, ord)
+              JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum::SMALLINT) AS "DeleteSetColumnNames",
+           -- A key whose last columns are PERIOD (PostgreSQL 18), read the same way.
+           COALESCE((to_jsonb(con) ->> 'conperiod')::BOOLEAN, FALSE) AS "IsPeriod",
+           con.condeferrable AS "IsDeferrable",
+           con.condeferred AS "InitiallyDeferred",
            FALSE AS "Declared",
            NULL::TEXT AS "Need",
            (SELECT STRING_AGG(quote_ident(a.attname), ', ' ORDER BY k.ord)
@@ -230,8 +249,8 @@ BEGIN
        AND EXISTS (SELECT 1 FROM UNNEST(k."ReferencedNames") AS r(name)
                      JOIN temp_columns c ON c."TableSchema" = v_SchemaRaw AND c."TableName" = v_TableRaw AND c."Name" = r.name
                      JOIN temp_existing_columns ec ON ec."TableSchema" = c."TableSchema" AND ec."TableName" = c."TableName" AND ec."ColumnName" = c."Name"
-                    WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
-                       != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
+                    WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+                       != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
   END IF;
 
   SELECT * INTO v_Unrestorable FROM temp_rebuild_inbound_keys WHERE "Need" IS NOT NULL ORDER BY "ChildSchema", "ChildTable", "KeyName" LIMIT 1;
@@ -295,12 +314,12 @@ BEGIN
   ----------------------------------------------------------------------------------------------------
   SELECT STRING_AGG(quote_ident(c."Name") || ' ' || CASE WHEN c."IsSerial" THEN c."SerialKeyword" ELSE c."DataType" END ||
            "SchemaSmith"."CollateClause"(c."Collation") ||
-           CASE WHEN UPPER(COALESCE(c."Generated", 'NEVER')) LIKE 'GENERATED%IDENTITY%' THEN ' ' || c."Generated" ELSE '' END ||
+           CASE WHEN UPPER(COALESCE(c."Generated", 'NEVER') COLLATE "C") LIKE 'GENERATED%IDENTITY%' THEN ' ' || c."Generated" ELSE '' END ||
            CASE WHEN COALESCE(c."Generated", 'NEVER') = 'ALWAYS' AND COALESCE(c."GenerationExpression", '') <> ''
                 THEN ' GENERATED ALWAYS AS (' || c."GenerationExpression" || ') ' || CASE WHEN c."Virtual" THEN 'VIRTUAL' ELSE 'STORED' END
                 ELSE '' END ||
            CASE WHEN c."Nullable" THEN '' ELSE ' NOT NULL' END ||
-           CASE WHEN UPPER(COALESCE(c."Generated", 'NEVER')) NOT LIKE 'GENERATED%IDENTITY%'
+           CASE WHEN UPPER(COALESCE(c."Generated", 'NEVER') COLLATE "C") NOT LIKE 'GENERATED%IDENTITY%'
                  AND NOT (COALESCE(c."Generated", 'NEVER') = 'ALWAYS' AND COALESCE(c."GenerationExpression", '') <> '')
                  AND NOT c."IsSerial"
                  AND COALESCE(c."Default", '') <> ''
@@ -351,7 +370,7 @@ BEGIN
                    FROM temp_columns c
                    WHERE c."TableSchema" = v_SchemaRaw
                      AND c."TableName" = v_TableRaw
-                     AND UPPER(COALESCE(c."Generated", '')) LIKE 'GENERATED ALWAYS AS IDENTITY%'
+                     AND UPPER(COALESCE(c."Generated", '') COLLATE "C") LIKE 'GENERATED ALWAYS AS IDENTITY%'
                      AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
                                    WHERE a.attrelid = v_Oid AND a.attname = c."Name"
                                      AND a.attnum > 0 AND NOT a.attisdropped))
@@ -398,7 +417,7 @@ BEGIN
         -- Only a column the SHADOW will build with a sequence of its own is interesting here. A live
         -- sequence whose column the package no longer declares as identity/serial simply dies with the old
         -- table, and there is nothing on the new one to restore it to.
-        AND (UPPER(COALESCE(c."Generated", 'NEVER')) LIKE 'GENERATED%IDENTITY%'
+        AND (UPPER(COALESCE(c."Generated", 'NEVER') COLLATE "C") LIKE 'GENERATED%IDENTITY%'
              OR c."IsSerial")
       ORDER BY c."_RowId"
   LOOP
@@ -488,7 +507,7 @@ BEGIN
   -- gone; a DECLARED tablespace then failed the placement check that follows, which refuses to move a table. The
   -- declared fillfactor is written into the shadow rather than set afterwards, which would only apply to new pages;
   -- 100 is the default, so it is written as nothing.
-  SELECT CASE WHEN LOWER(COALESCE(t."PersistenceType", '')) = 'unlogged'
+  SELECT CASE WHEN LOWER(COALESCE(t."PersistenceType", '') COLLATE "C") = 'unlogged'
                 OR (COALESCE(t."PersistenceType", '') = '' AND c.relpersistence = 'u') THEN 'UNLOGGED ' ELSE '' END,
          ' USING ' || quote_ident(COALESCE(NULLIF(t."AccessMethod", ''), am.amname)) ||
          COALESCE(' WITH (' || NULLIF(CONCAT_WS(', ',
@@ -562,6 +581,29 @@ BEGIN
     RETURN;
   END IF;
 
+  -- Taken before this table's own lock and before the keys are recorded, and held until this session's foreign-key pass
+  -- ends (ForeignKeyQuench releases it): while it is held, another deploy's foreign-key pass leaves the records to this one,
+  -- which it could not otherwise tell from records a stopped run left. A deploy putting back a stopped run's records holds
+  -- it exclusively while it does; this waits for that, up to the session's lock_timeout, and is refused past it. The wait
+  -- is inside ModifiedTableQuench's transaction, which may already hold tables its earlier changes touched: if that deploy
+  -- needs one of them, the engine ends one of the two with a deadlock, and SchemaQuench runs that step again.
+  IF EXISTS (SELECT 1 FROM temp_rebuild_inbound_keys)
+     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_locks l
+                      WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.mode = 'ShareLock' AND l.objsubid = 2
+                        AND l.classid::int = hashtext('SchemaSmith:RebuildSetAside') AND l.objid::int = 0) THEN
+    BEGIN
+      PERFORM pg_advisory_lock_shared(hashtext('SchemaSmith:RebuildSetAside'), 0);
+    EXCEPTION
+      WHEN lock_not_available THEN
+        RAISE EXCEPTION 'Rebuild of % stopped before anything changed: it waited for another deploy in this database that was putting back foreign keys a table rebuild had set aside, until its lock timeout ran out. Run again once that deploy has finished.', v_ObjectName;
+      -- That deploy needed a table this deploy's earlier table changes hold, and the engine ended this one: the whole table
+      -- pass rolls back, so running again is safe.
+      WHEN deadlock_detected THEN
+        RAISE EXCEPTION 'Rebuild of % stopped before anything changed: another deploy in this database was putting back foreign keys a table rebuild had set aside, and needed a table this deploy had already changed, so the engine stopped this one. Run again.', v_ObjectName
+          USING ERRCODE = 'deadlock_detected';
+    END;
+  END IF;
+
   ----------------------------------------------------------------------------------------------------
   -- 8. THE DESTRUCTIVE SEQUENCE -- see the ATOMICITY note at the top of this file for what a failure at any
   -- point below leaves behind. Nothing here is wrapped in an EXCEPTION block, on purpose.
@@ -579,8 +621,24 @@ BEGIN
   DELETE FROM "SchemaSmith"."RebuildSetAsideForeignKeys" s
    USING temp_rebuild_inbound_keys k
    WHERE s."ChildSchema" = k."ChildSchema" AND s."ChildTable" = k."ChildTable" AND s."KeyName" = k."KeyName";
-  INSERT INTO "SchemaSmith"."RebuildSetAsideForeignKeys" ("ChildSchema", "ChildTable", "KeyName", "ParentSchema", "ParentTable", "Definition", "WasTrusted", "Declared")
-    SELECT k."ChildSchema", k."ChildTable", k."KeyName", v_SchemaRaw, v_TableRaw, k."Definition", k."WasTrusted", k."Declared"
+  INSERT INTO "SchemaSmith"."RebuildSetAsideForeignKeys" ("ChildSchema", "ChildTable", "KeyName", "ParentSchema", "ParentTable", "ChildColumnNames",
+                                                          "ReferencedColumnNames", "DeleteAction", "UpdateAction", "DeleteSetColumnNames", "IsPeriod", "MatchType", "IsDeferrable",
+                                                          "InitiallyDeferred", "WasTrusted", "Declared")
+    SELECT k."ChildSchema", k."ChildTable", k."KeyName", v_SchemaRaw, v_TableRaw, k."ChildColumnNames",
+           k."ReferencedColumnNames", k."DeleteAction", k."UpdateAction", k."DeleteSetColumnNames", k."IsPeriod", k."MatchType", k."IsDeferrable",
+           k."InitiallyDeferred", k."WasTrusted", k."Declared"
+      FROM temp_rebuild_inbound_keys k;
+  -- This session's own copy, with the definition as the catalog wrote it: the foreign-key pass restores these from here,
+  -- and rebuilds any other row in the table from checked parts. Same definition as in "SchemaSmith"."ForeignKeyQuench".
+  CREATE TEMPORARY TABLE IF NOT EXISTS temp_setaside_this_run (
+    "ChildSchema" TEXT NOT NULL, "ChildTable" TEXT NOT NULL, "KeyName" TEXT NOT NULL,
+    "ParentSchema" TEXT NOT NULL, "ParentTable" TEXT NOT NULL, "Definition" TEXT NOT NULL, "WasTrusted" BOOLEAN NOT NULL,
+    PRIMARY KEY ("ChildSchema", "ChildTable", "KeyName"));
+  DELETE FROM temp_setaside_this_run m
+   USING temp_rebuild_inbound_keys k
+   WHERE m."ChildSchema" = k."ChildSchema" AND m."ChildTable" = k."ChildTable" AND m."KeyName" = k."KeyName";
+  INSERT INTO temp_setaside_this_run ("ChildSchema", "ChildTable", "KeyName", "ParentSchema", "ParentTable", "Definition", "WasTrusted")
+    SELECT k."ChildSchema", k."ChildTable", k."KeyName", v_SchemaRaw, v_TableRaw, k."Definition", k."WasTrusted"
       FROM temp_rebuild_inbound_keys k;
 
   CALL "SchemaSmith"."ExecuteOrDebug"(v_DropInboundFkSql, FALSE);

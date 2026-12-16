@@ -10,6 +10,7 @@ using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.PostgreSQL;
 
@@ -158,6 +159,7 @@ public class FixtureSetup
         using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = @$"
 CREATE DATABASE ""{_integrationSecondaryDb}"";
 
@@ -194,6 +196,8 @@ CREATE DOMAIN ""Flag"" AS BOOLEAN NOT NULL;
 
         DropOneDatabase(cmd, _integrationSecondaryDb);
         DropOneDatabase(cmd, _integrationMainDb);
+        // ValidProduct's "Create TestSecondary" after-script creates this one.
+        DropOneDatabase(cmd, _integrationSecondaryDb + "-after");
 
         conn.Close();
     }
@@ -202,6 +206,7 @@ CREATE DOMAIN ""Flag"" AS BOOLEAN NOT NULL;
     {
         cmd.CommandText = @$"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{dbName}' AND pid <> pg_backend_pid();";
         cmd.ExecuteNonQuery();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
         cmd.CommandText = @$"DROP DATABASE IF EXISTS ""{dbName}"";";
         cmd.ExecuteNonQuery();
     }

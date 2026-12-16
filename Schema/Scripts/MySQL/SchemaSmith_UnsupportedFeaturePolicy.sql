@@ -14,6 +14,7 @@ CREATE FUNCTION `SchemaSmith_UnsupportedFeaturePolicy`()
 RETURNS VARCHAR(4) CHARACTER SET utf8mb4
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- Policy for a model feature the DETECTED target version cannot support: 'warn' (default) emits the
   -- degraded form plus a 'downgraded' manifest row; 'fail' aborts. Set per-connection by DatabaseQuench

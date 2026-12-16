@@ -54,7 +54,8 @@ public sealed class TableFileNameCheck : ISchemaCheck
             if (table == null || string.IsNullOrWhiteSpace(table.Name)) continue;
 
             var schema = (table as IDeliverableTable)?.Schema ?? "";
-            var canonical = TableFileName.Canonical(schema, table.Name, table.VariantName ?? "", schemaLess: string.IsNullOrEmpty(schema), inSchemaTemplate);
+            // A schema template's schema is the iteration's, and the loader refuses a dotted file name there, whatever Schema says.
+            var canonical = TableFileName.Canonical(schema, table.Name, table.VariantName ?? "", schemaLess: inSchemaTemplate || string.IsNullOrEmpty(schema), inSchemaTemplate);
             var actual = Path.GetFileName(path);
             if (!string.Equals(actual, canonical, StringComparison.OrdinalIgnoreCase))
                 findings.Add(new Finding(Severity.Warning, Code, Category, path,
@@ -110,12 +111,20 @@ public sealed class TableFileNameCheck : ISchemaCheck
 
         var schema = content.Value<string>("Schema") ?? "";
         var canonical = TableFileName.Canonical(schema, name, content.Value<string>("VariantName") ?? "",
-            schemaLess: string.IsNullOrEmpty(TableFileName.NormalizeIdentifier(schema)), inSchemaTemplate);
+            schemaLess: string.IsNullOrEmpty(TableFileName.NormalizeIdentifier(schema)) || (inSchemaTemplate && (MustBeUnqualified(path) || IsSchemaNameToken(schema))),
+            inSchemaTemplate);
         var actual = Path.GetFileName(path);
         if (!string.Equals(actual, canonical, StringComparison.OrdinalIgnoreCase))
             yield return new Finding(Severity.Warning, Code, Category, path,
                 $"Object file '{actual}' does not match its canonical name '{canonical}' (from Schema/Name/VariantName). Identity is content, so this is a naming lean, not an error — rename to keep the file a reliable pointer to its object.");
     }
+
+    // The folders whose files Template.ValidateSchemaTemplateFilenames refuses with a schema segment in a schema template.
+    private static bool MustBeUnqualified(string path) => IsUnderFolder(path, "Materialized Views") || IsUnderFolder(path, "Indexed Views");
+
+    // The token stands for the iteration's schema, which a file name in a schema template never carries.
+    private static bool IsSchemaNameToken(string schema) =>
+        string.Equals(TableFileName.NormalizeIdentifier(schema), "{{SchemaName}}", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsUnderModeledFolder(string path, Platform platform) =>
         ModeledFolders.Any(m => m.Platform == platform.GetBasePlatform() && IsUnderFolder(path, m.Folder))

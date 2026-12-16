@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -75,31 +76,31 @@ internal static class DeferredMergeBuilder
             ? $"DECLARE @v_xml XML = N'{MergeScriptHelper.SqlServerDataLiteralBody(tableData, true)}';"
             : $"DECLARE @v_json NVARCHAR(MAX) = N'{MergeScriptHelper.SqlServerDataLiteralBody(tableData, false)}';");
         sb.AppendLine();
-        if (disableTriggers) sb.AppendLine($"ALTER TABLE {target} DISABLE TRIGGER ALL;");
-        if (identityInsert) sb.AppendLine($"SET IDENTITY_INSERT {target} ON;");
-        sb.AppendLine($"INSERT INTO {target} (");
-        sb.AppendLine($" {insertColumns}");
+        if (disableTriggers) sb.AppendLine(CultureInfo.InvariantCulture, $"ALTER TABLE {target} DISABLE TRIGGER ALL;");
+        if (identityInsert) sb.AppendLine(CultureInfo.InvariantCulture, $"SET IDENTITY_INSERT {target} ON;");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT INTO {target} (");
+        sb.AppendLine(CultureInfo.InvariantCulture, $" {insertColumns}");
         sb.AppendLine(")");
         sb.AppendLine("SELECT");
         sb.AppendLine(string.Join(",\r\n", Identifier.SplitDelimitedList(insertColumns, Platform.SqlServer).Select(c => $"        Source.{c}")));
         sb.AppendLine("  FROM (");
         if (isXml)
         {
-            sb.AppendLine($"  SELECT {BuildDeferredXmlSelectColumnsSqlServer(columns, deferredSet)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  SELECT {BuildDeferredXmlSelectColumnsSqlServer(columns, deferredSet)}");
             sb.AppendLine("    FROM @v_xml.nodes('/rows/row') AS Src(n)");
         }
         else
         {
-            sb.AppendLine($"  SELECT {BuildDeferredSelectColumnsSqlServer(columns, deferredSet)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  SELECT {BuildDeferredSelectColumnsSqlServer(columns, deferredSet)}");
             sb.AppendLine("    FROM OPENJSON(@v_json)");
             sb.AppendLine("    WITH (");
-            sb.AppendLine($"{helper.GetJsonColumnDefinitions(cmd, schemaOrDb, tableName)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"{helper.GetJsonColumnDefinitions(cmd, schemaOrDb, tableName)}");
             sb.AppendLine("    )");
         }
         sb.AppendLine(") AS Source");
-        sb.AppendLine($" WHERE NOT EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {matchColumns});");
-        if (identityInsert) sb.AppendLine($"SET IDENTITY_INSERT {target} OFF;");
-        if (disableTriggers) sb.AppendLine($"ALTER TABLE {target} ENABLE TRIGGER ALL;");
+        sb.AppendLine(CultureInfo.InvariantCulture, $" WHERE NOT EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {matchColumns});");
+        if (identityInsert) sb.AppendLine(CultureInfo.InvariantCulture, $"SET IDENTITY_INSERT {target} OFF;");
+        if (disableTriggers) sb.AppendLine(CultureInfo.InvariantCulture, $"ALTER TABLE {target} ENABLE TRIGGER ALL;");
 
         return sb.ToString();
     }
@@ -179,14 +180,14 @@ internal static class DeferredMergeBuilder
 
         if (!string.IsNullOrEmpty(disableRuleStmts)) sb.AppendLine(disableRuleStmts);
         var tag = MergeScriptHelper.PostgreSqlDataBlockTag(tableData);
-        sb.AppendLine($"DO {tag}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"DO {tag}");
         sb.AppendLine("DECLARE");
         // Only the JSON path needs a PL/pgSQL variable — xmltable() takes the payload as a literal argument.
-        if (!isXml) sb.AppendLine($"  v_json JSON = '{tableData?.Replace("'", "''")}';");
+        if (!isXml) sb.AppendLine(CultureInfo.InvariantCulture, $"  v_json JSON = '{tableData?.Replace("'", "''")}';");
         sb.AppendLine("  nextval BIGINT;");
         sb.AppendLine("BEGIN");
         // ONLY belongs BEFORE the table name on ALTER TABLE (matching DELETE FROM ONLY elsewhere).
-        if (disableTriggers) sb.AppendLine($"ALTER TABLE {only}{target} DISABLE TRIGGER ALL;");
+        if (disableTriggers) sb.AppendLine(CultureInfo.InvariantCulture, $"ALTER TABLE {only}{target} DISABLE TRIGGER ALL;");
 
         var xmlRowSource = isXml
             ? $@"SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT '{tableData?.Replace("'", "''")}')
@@ -205,48 +206,48 @@ internal static class DeferredMergeBuilder
             // (handles '*' nullable keys, needs no unique constraint). ONLY is not valid on INSERT so it
             // is omitted on the target; the NOT EXISTS check honors it.
             var selectExprs = string.Join(", ", Identifier.SplitDelimitedList(insertColumns, Platform.PostgreSQL).Select(c => $"\"Source\".{c}"));
-            sb.AppendLine($"INSERT INTO {target} (");
-            sb.AppendLine($" {insertColumns}");
-            sb.AppendLine($"   ){overriding}");
-            sb.AppendLine($"  SELECT {selectExprs}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT INTO {target} (");
+            sb.AppendLine(CultureInfo.InvariantCulture, $" {insertColumns}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"   ){overriding}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  SELECT {selectExprs}");
             if (isXml)
             {
-                sb.AppendLine($"    FROM ({xmlRowSource}) AS \"Source\"");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"    FROM ({xmlRowSource}) AS \"Source\"");
             }
             else
             {
                 sb.AppendLine("    FROM (WITH my_tables(arr) AS (VALUES(v_json::JSON))");
-                sb.AppendLine($"          SELECT {jsonSelectColumns}");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"          SELECT {jsonSelectColumns}");
                 sb.AppendLine("            FROM my_tables, JSON_ARRAY_ELEMENTS(arr) AS elem) AS \"Source\"");
             }
-            sb.AppendLine($"   WHERE NOT EXISTS (SELECT 1 FROM {only}{target} AS \"Target\" WHERE {matchColumns});");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"   WHERE NOT EXISTS (SELECT 1 FROM {only}{target} AS \"Target\" WHERE {matchColumns});");
         }
         else
         {
-            sb.AppendLine($"MERGE INTO {only}{target} AS \"Target\"");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"MERGE INTO {only}{target} AS \"Target\"");
             sb.AppendLine("USING (");
             if (isXml)
             {
-                sb.AppendLine($"    {xmlRowSource}");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"    {xmlRowSource}");
             }
             else
             {
                 sb.AppendLine("    WITH my_tables(arr) AS (VALUES(v_json::JSON))");
-                sb.AppendLine($"    SELECT {jsonSelectColumns}");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"    SELECT {jsonSelectColumns}");
                 sb.AppendLine("      FROM my_tables, JSON_ARRAY_ELEMENTS(arr) AS elem");
             }
             sb.AppendLine(") AS \"Source\"");
-            sb.AppendLine($"ON {matchColumns}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"ON {matchColumns}");
             sb.AppendLine();
             sb.AppendLine(" WHEN NOT MATCHED THEN");
             sb.AppendLine("   INSERT (");
-            sb.AppendLine($" {insertColumns}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $" {insertColumns}");
 
             if (!string.IsNullOrEmpty(identAndSeq))
             {
                 var parts = identAndSeq.Split('=');
                 if (parts.Length >= 3)
-                    sb.AppendLine($"   ) OVERRIDING {parts[2]} VALUE");
+                    sb.AppendLine(CultureInfo.InvariantCulture, $"   ) OVERRIDING {parts[2]} VALUE");
                 else
                     sb.AppendLine("   )");
             }
@@ -265,17 +266,17 @@ internal static class DeferredMergeBuilder
             sb.AppendLine(" ;");
         }
 
-        if (disableTriggers) sb.AppendLine($"ALTER TABLE {only}{target} ENABLE TRIGGER ALL;");
+        if (disableTriggers) sb.AppendLine(CultureInfo.InvariantCulture, $"ALTER TABLE {only}{target} ENABLE TRIGGER ALL;");
 
         if (!string.IsNullOrEmpty(identAndSeq))
         {
             var parts = identAndSeq.Split('=');
             if (parts.Length >= 2)
-                sb.AppendLine($"SELECT SETVAL('{parts[1].Replace("'", "''")}', (SELECT MAX({MergeScriptHelper.PgQuote(parts[0])}) FROM {target})) INTO nextval;");
+                sb.AppendLine(MergeScriptHelper.PostgreSqlAdvanceSequence($"'{parts[1].Replace("'", "''")}'", parts[0], target));
         }
 
         sb.AppendLine();
-        sb.AppendLine($"END {tag} LANGUAGE plpgsql;");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"END {tag} LANGUAGE plpgsql;");
         if (!string.IsNullOrEmpty(enableRuleStmts)) sb.AppendLine(enableRuleStmts);
 
         return sb.ToString();
@@ -358,7 +359,9 @@ internal static class DeferredMergeBuilder
         // is safe here.
         cmd.Parameters.Clear();
         cmd.CommandText = "SELECT SchemaSmith_ServerVersionNum()";
-        var versionNum = MergeScriptHelper.RowSourceVersionNumMySql(cmd, Convert.ToInt32(cmd.ExecuteScalar()));
+        var serverVersionNum = Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+        // The row source and its chunking go by the shred the target can use; the payload's decimals and escapes by the engine.
+        var versionNum = MergeScriptHelper.RowSourceVersionNumMySql(cmd, serverVersionNum);
 
         var columns = MergeScriptHelper.GetColumnInfoMySql(cmd, db, table, excludeAutoIncrement: false);
         if (columns.Count == 0)
@@ -368,13 +371,15 @@ internal static class DeferredMergeBuilder
         var selectExpressions = string.Join(", ", columns.Select(c =>
             deferredSet.Contains(c.Name) ? "NULL" : MergeScriptHelper.BuildSingleSelectExpressionMySql(c)));
         var jsonSource = MergeScriptHelper.BuildJsonRowSourceMySql(columns, versionNum, MergeScriptHelper.JsonTableMisreadsScalarsMySql(cmd, versionNum));
-        tableData = MergeScriptHelper.DecodeSurrogateEscapesMySql(MergeScriptHelper.QuoteDecimalNumbersMySql(
-            MergeScriptHelper.StringifyStructuredTextValuesMySql(tableData, columns), versionNum, columns), versionNum);
+        tableData = MergeScriptHelper.DecodeSurrogateEscapesMySql(MergeScriptHelper.QuoteInexactNumbersMySql(
+            MergeScriptHelper.StringifyStructuredTextValuesMySql(tableData, columns), serverVersionNum, columns), serverVersionNum);
 
         var updateCols = columns.Where(c => !c.IsAutoIncrement).Select(c =>
             deferredSet.Contains(c.Name) ? $"{MergeScriptHelper.MyQuote(c.Name)} = NULL" : $"{MergeScriptHelper.MyQuote(c.Name)} = VALUES({MergeScriptHelper.MyQuote(c.Name)})");
         var onDuplicate = $"ON DUPLICATE KEY UPDATE {string.Join(", ", updateCols)};";
 
+        // A row whose *-key is NULL is not found by ON DUPLICATE KEY UPDATE; it is left for the main merge, which matches it.
+        var nullKeys = MergeScriptHelper.NullKeyMatchMySql.For(cmd, db, table, jsonSource, keyColumns);
         var sb = new StringBuilder();
 
         // The pre-10.6 shred is quadratic in payload size (see MergeScriptHelper.MariaDbShredChunkRows),
@@ -389,12 +394,12 @@ internal static class DeferredMergeBuilder
 
         foreach (var payload in payloads)
         {
-            sb.AppendLine($"SET @json_data = '{MergeScriptHelper.EscapeMySqlPayload(payload)}';");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = '{MergeScriptHelper.EscapeMySqlPayload(payload)}';");
             sb.AppendLine();
-            sb.AppendLine($"INSERT INTO {MergeScriptHelper.MyQuote(db)}.{MergeScriptHelper.MyQuote(table)} ({columnList})");
-            sb.AppendLine($"SELECT {selectExpressions}");
-            sb.AppendLine($"FROM {jsonSource}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT INTO {MergeScriptHelper.MyQuote(db)}.{MergeScriptHelper.MyQuote(table)} ({columnList})");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"SELECT {selectExpressions}");
             var missingRowsFilter = insertMissingOnly ? MergeScriptHelper.BuildMissingRowsFilterMySql(db, table, columns, keyColumns) : null;
+            sb.AppendLine(CultureInfo.InvariantCulture, $"FROM {(missingRowsFilter != null ? jsonSource : nullKeys.WhereNotMatched(jsonSource))}");
             sb.AppendLine(missingRowsFilter != null ? missingRowsFilter + ";" : onDuplicate);
             if (chunked) sb.AppendLine();
         }

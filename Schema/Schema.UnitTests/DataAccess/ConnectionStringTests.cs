@@ -445,12 +445,29 @@ public class ConnectionStringTests
         });
     }
 
+    // The top of the range is a limit on every engine, as 2000001 is not.
+    [Test]
+    public void WithSourceCommandTimeout_AcceptsTheLargestLimit()
+    {
+        var sql = ConnectionString.WithSourceCommandTimeout("Server=s;Database=d", Platform.SqlServer, Config("2000000"));
+        var pg = ConnectionString.WithSourceCommandTimeout("Host=s;Database=d", Platform.PostgreSQL, Config("2000000"));
+        var my = ConnectionString.WithSourceCommandTimeout("Server=s;Database=d", Platform.MySQL, Config("2000000"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(sql).CommandTimeout, Is.EqualTo(2000000));
+            Assert.That(new Npgsql.NpgsqlConnectionStringBuilder(pg).CommandTimeout, Is.EqualTo(2000000));
+            Assert.That(new MySqlConnector.MySqlConnectionStringBuilder(my).DefaultCommandTimeout, Is.EqualTo(2000000u));
+        });
+    }
+
     [TestCase("-1")]
     [TestCase("ten")]
+    [TestCase("2000001")]
+    [TestCase("4294968")]
     public void WithSourceCommandTimeout_RefusesAValueThatIsNotWholeSeconds(string setting)
     {
         var ex = Assert.Throws<Schema.Utility.RunFailedException>(() =>
             ConnectionString.WithSourceCommandTimeout("Server=s", Platform.SqlServer, Config(setting)));
-        Assert.That(ex!.Message, Does.Contain("Source:CommandTimeoutSeconds").And.Contain(setting));
+        Assert.That(ex!.Message, Does.Contain("Source:CommandTimeoutSeconds").And.Contain(setting).And.Contain("0 to 2000000"));
     }
 }

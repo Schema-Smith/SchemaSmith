@@ -36,7 +36,9 @@ CREATE PROCEDURE SchemaSmith.ModifiedTableQuench
   -- H3: allow, warn or fail, and the changes named as intended (see DestructiveChangeGate). The default keeps a direct
   -- caller on what a deploy always did.
   @DestructiveChangePolicy VARCHAR(5) = 'allow',
-  @AcceptDestructive NVARCHAR(MAX) = NULL
+  @AcceptDestructive NVARCHAR(MAX) = NULL,
+  -- The tables the product's other templates declare in this database, as <t s="schema" n="table"/> (#753).
+  @TablesDeclaredElsewhere XML = NULL
 AS
 BEGIN TRY
   DECLARE @v_SQL NVARCHAR(MAX) = '',
@@ -112,6 +114,16 @@ BEGIN TRY
       JOIN #SchemaList sl WITH (NOLOCK) ON sl.[Schema] = po.[Schema] COLLATE DATABASE_DEFAULT
       WHERE po.[IndexName] = ''
 
+  -- A table another template of the product declares here is still in the product (#753): every pass below that drops,
+  -- reports or audits a table for leaving the product reads #TableProperties, so it is left out here.
+  IF @TablesDeclaredElsewhere IS NOT NULL
+    DELETE tp
+      FROM #TableProperties tp
+      WHERE EXISTS (SELECT 1
+                      FROM @TablesDeclaredElsewhere.nodes('/t') d(t)
+                      WHERE SchemaSmith.fn_StripBracketWrapping(d.t.value('@s', 'NVARCHAR(256)')) COLLATE DATABASE_DEFAULT = SchemaSmith.fn_StripBracketWrapping(tp.[Schema])
+                        AND SchemaSmith.fn_StripBracketWrapping(d.t.value('@n', 'NVARCHAR(256)')) COLLATE DATABASE_DEFAULT = tp.TableName)
+
   -- Filegroup placement (#filegroups): an EXISTING table (NewTable = 0) whose declared filegroup differs
   -- from where it is currently deployed is a MOVE -- SQL Server rebuild territory (Table Rebuild Triggers,
   -- deferred to RC2), so this errors naming both rather than silently rebuilding it. Declared NULL means
@@ -149,7 +161,7 @@ BEGIN TRY
                  -- this guard unconditionally 1 and cost the extraction the compile saving it was for.
                  OR RTRIM(ISNULL(t.[GraphType], 'None')) <> 'None'
                  OR RTRIM(ISNULL(t.[Ledger], 'Off')) <> 'Off'
-                 OR UPPER(RTRIM(ISNULL(t.[Durability], 'SCHEMA_AND_DATA'))) <> 'SCHEMA_AND_DATA'
+                 OR UPPER(RTRIM(ISNULL(t.[Durability], 'SCHEMA_AND_DATA')) COLLATE Latin1_General_BIN2) <> 'SCHEMA_AND_DATA'
                  OR ISNULL(t.[MemoryOptimized], 0) = 1
                  OR t.[CdcFilegroup] IS NOT NULL
                  OR (t.[EnableCDC] = 1 AND t.[CdcSupportsNetChanges] = 1)
@@ -251,6 +263,22 @@ BEGIN TRY
                         WHERE t.[Schema] = tp.[Schema]
                           AND t.[Name] = QUOTENAME(tp.TableName))
       AND tp.TableName NOT LIKE 'MSSQL[_]DroppedLedger%'
+      -- The package's names reach this procedure through the database's code page, so a stored name with a letter that page
+      -- cannot hold matches no declaration: absent from the package proves nothing about such a table. It is kept, below.
+      AND CAST(CAST(CAST(tp.TableName COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) = CAST(CAST(tp.TableName AS NVARCHAR(MAX)) AS VARBINARY(MAX))
+
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  WARNING: Kept table ' + REPLACE(REPLACE((tp.[Schema] + '.' + QUOTENAME(tp.TableName)) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') +
+                                  ': its stored name has a letter this database''''s code page cannot hold, so no declared table can name it. Rename it, or drop it by hand if it is meant to go.'', 10, 100) WITH NOWAIT;'
+                           FROM #TableProperties tp WITH (NOLOCK)
+                           WHERE @DropTablesRemovedFromProduct = 1
+                             AND tp.PropertyName = 'ProductName'
+                             AND tp.[value] = @ProductName
+                             AND NOT EXISTS (SELECT 1 FROM #TableProperties px WITH (NOLOCK)
+                                              WHERE px.[Schema] = tp.[Schema] AND px.TableName = tp.TableName AND px.PropertyName = 'PreventDrop' AND px.[value] = 'true')
+                             AND tp.TableName NOT LIKE 'MSSQL[_]DroppedLedger%'
+                             AND CAST(CAST(CAST(tp.TableName COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(CAST(tp.TableName AS NVARCHAR(MAX)) AS VARBINARY(MAX))
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_SQL IS NOT NULL EXEC(@v_SQL)
 
   -- Filegroup placement (#filegroups): a NEW index/constraint declaring a filegroup name that does not
   -- exist on this target must fail loudly BEFORE any DDL runs, naming both the index and the filegroup --
@@ -415,8 +443,8 @@ BEGIN TRY
                    -- database default for an empty declaration, or the live one under IGNORE.
                    CASE WHEN [Collation] NOT IN ('IGNORE', '') THEN ' COLLATE ' + [Collation]
                         WHEN NOT EXISTS (SELECT 1 FROM sys.types ty
-                                          WHERE ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(') - 1))), TYPE_ID(LOWER(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(') - 1)))))
-                                            AND ty.collation_name IS NOT NULL) THEN ''
+                                          WHERE ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1))), TYPE_ID(LOWER(RTRIM(LEFT([DataType], CHARINDEX('(', [DataType] + '(', CASE WHEN CHARINDEX(']', [DataType]) = 0 THEN 1 ELSE LEN([DataType]) - CHARINDEX(']', REVERSE([DataType])) + 1 END) - 1)) COLLATE Latin1_General_BIN2)))
+                                            AND ty.collation_name IS NOT NULL AND ty.is_user_defined = 0) THEN ''
                         WHEN [Collation] = 'IGNORE' THEN ' COLLATE ' + ISNULL(ic.COLLATION_NAME, @v_DatabaseCollation)
                         ELSE ' COLLATE ' + @v_DatabaseCollation END +
                    -- After COLLATE and before NULL / NOT NULL, the one place ALTER COLUMN and ADD both take it.
@@ -481,19 +509,55 @@ BEGIN TRY
                  -- comparison folds it: a declared SYSNAME is still created as one. hierarchyid, geometry and geography are
                  -- aliases of a system type with no name, so they keep their own.
                  + ISNULL(CASE WHEN st.is_user_defined = 0 AND st.user_type_id <> st.system_type_id THEN TYPE_NAME(st.system_type_id) END, st.[name])
-                 COLLATE DATABASE_DEFAULT AS USER_TYPE, st.user_type_id
+                 -- No COLLATE here: the readers below name the binary one, and SQL Server before 2016 refuses a second,
+                 -- different COLLATE over the first, through a derived table too (Msg 445).
+                 AS USER_TYPE, st.user_type_id, st.is_user_defined
             FROM sys.types st) st ON st.user_type_id = sc.user_type_id
     LEFT JOIN sys.identity_columns ident ON ident.[Name] = COLUMN_NAME
                                                       AND ident.[object_id] = OBJECT_ID(QUOTENAME(TABLE_SCHEMA) + '.' + QUOTENAME(TABLE_NAME))
     LEFT JOIN sys.computed_columns cc ON c.ColumnName COLLATE DATABASE_DEFAULT = QUOTENAME(cc.[name])
                                                    AND cc.[object_id] = OBJECT_ID(c.[Schema] + '.' + c.[TableName])
     LEFT JOIN #ColMeta cm ON cm.[object_id] = sc.[object_id] AND cm.column_id = sc.column_id
+    -- A user-defined type is compared by what it is, not how it is spelled: a declared name that resolves to the live
+    -- column's type reads as the catalog's spelling ([sales-eu].[Code] and dbo.Code alike), and the options after it are
+    -- compared as written. Comparing the text with its brackets stripped made [a].[b.c] and [a.b].[c] the same type.
+    -- Every option is looked for after the name's last ], so a bracketed name holding one ([Row Identity]) is not cut short.
+    CROSS APPLY (SELECT [AfterName] = CASE WHEN CHARINDEX(']', c.DataType) = 0 THEN 1 ELSE LEN(c.DataType) - CHARINDEX(']', REVERSE(c.DataType)) + 1 END) an
+    CROSS APPLY (SELECT MIN(v.p) AS [NameEnd]
+                   FROM (VALUES (NULLIF(CHARINDEX(' IDENTITY', UPPER(c.DataType COLLATE Latin1_General_BIN2), an.[AfterName]), 0)),
+                                (NULLIF(CHARINDEX(' ROWGUIDCOL', UPPER(c.DataType COLLATE Latin1_General_BIN2), an.[AfterName]), 0)),
+                                (NULLIF(CHARINDEX(' NOT FOR REPLICATION', UPPER(c.DataType COLLATE Latin1_General_BIN2), an.[AfterName]), 0)),
+                                (NULLIF(CHARINDEX('(', c.DataType, an.[AfterName]), 0)),
+                                (LEN(c.DataType) + 1)) v(p)) dn
+    -- A typed XML column is compared by the collection it names, written the way the catalog side reads it, so
+    -- XML(dbo.Notes) and XML([dbo].[Notes]) are one declaration. A name with no schema is the deploying user's default
+    -- schema's, as the engine resolves it, and a schema that does not exist matches nothing.
+    CROSS APPLY (SELECT [XmlType] = RTRIM(c.DataType)) xt
+    CROSS APPLY (SELECT [XmlInner] = CASE WHEN sc.xml_collection_id <> 0 AND UPPER(LTRIM(xt.[XmlType]) COLLATE Latin1_General_BIN2) LIKE 'XML%(%)%'
+                                          THEN LTRIM(RTRIM(SUBSTRING(xt.[XmlType], CHARINDEX('(', xt.[XmlType]) + 1,
+                                                                     LEN(xt.[XmlType]) - CHARINDEX(')', REVERSE(xt.[XmlType])) - CHARINDEX('(', xt.[XmlType])))) END) xi
+    CROSS APPLY (SELECT [XmlDocument] = CASE WHEN UPPER(xi.[XmlInner] COLLATE Latin1_General_BIN2) LIKE 'DOCUMENT %' THEN 1 ELSE 0 END,
+                        [XmlName] = LTRIM(CASE WHEN UPPER(xi.[XmlInner] COLLATE Latin1_General_BIN2) LIKE 'DOCUMENT %' THEN SUBSTRING(xi.[XmlInner], 10, 4000)
+                                               WHEN UPPER(xi.[XmlInner] COLLATE Latin1_General_BIN2) LIKE 'CONTENT %' THEN SUBSTRING(xi.[XmlInner], 9, 4000)
+                                               ELSE xi.[XmlInner] END)) xn
+    CROSS APPLY (SELECT [DeclaredType] = CASE WHEN st.is_user_defined = 1 AND TYPE_ID(RTRIM(LEFT(c.DataType, dn.[NameEnd] - 1))) = sc.user_type_id
+                                              THEN st.USER_TYPE COLLATE Latin1_General_BIN2 + SUBSTRING(c.DataType, dn.[NameEnd], LEN(c.DataType))
+                                              WHEN xn.[XmlName] IS NOT NULL AND xn.[XmlDocument] = sc.is_xml_document
+                                                   AND EXISTS (SELECT 1 FROM sys.xml_schema_collections xc
+                                                                WHERE xc.xml_collection_id = sc.xml_collection_id
+                                                                  AND xc.[name] = PARSENAME(xn.[XmlName], 1)
+                                                                  AND xc.[schema_id] = CASE WHEN PARSENAME(xn.[XmlName], 2) IS NULL THEN SCHEMA_ID()
+                                                                                            ELSE SCHEMA_ID(PARSENAME(xn.[XmlName], 2)) END)
+                                              THEN (SELECT 'XML(' + CASE WHEN sc.is_xml_document = 1 THEN 'DOCUMENT ' ELSE '' END
+                                                           + QUOTENAME(SCHEMA_NAME(xc.[schema_id])) + '.' + QUOTENAME(xc.[name]) + ')'
+                                                      FROM sys.xml_schema_collections xc WHERE xc.xml_collection_id = sc.xml_collection_id)
+                                              ELSE c.DataType END) dt
     -- The definition test first, then the column options around it, so the WHERE can ask for either (#510): a row
     -- exists when the definition differs or an option does (ROWGUIDCOL, NOT FOR REPLICATION, a mask), and
     -- [DefinitionChanged] says which, and [TypeChanged] whether the type itself differs (the CDC change-table check asks).
     -- An option-only change then neither re-states the definition nor counts as a change the CDC capture instance can
     -- see (#509): the option is compared on its own, and the type comparison ignores the two tokens that spell one.
-    CROSS APPLY (SELECT [TypeChanged] = CAST(CASE WHEN RTRIM(ISNULL(c.[ComputedExpression], '')) = '' AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(UPPER(USER_TYPE) + SchemaSmith.fn_ColumnTypeArguments(USER_TYPE, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, ISNULL(NUMERIC_SCALE, sc.scale), DATETIME_PRECISION,
+    CROSS APPLY (SELECT [TypeChanged] = CAST(CASE WHEN RTRIM(ISNULL(c.[ComputedExpression], '')) = '' AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER((UPPER(USER_TYPE COLLATE Latin1_General_BIN2) + SchemaSmith.fn_ColumnTypeArguments(USER_TYPE, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, ISNULL(NUMERIC_SCALE, sc.scale), DATETIME_PRECISION,
                                                      CASE WHEN sc.xml_collection_id <> 0
                                                           THEN (SELECT CASE WHEN sc.is_xml_document = 1 THEN 'DOCUMENT ' ELSE '' END + QUOTENAME(SCHEMA_NAME(xc.[schema_id])) + '.' + QUOTENAME(xc.[name]) + '' FROM sys.xml_schema_collections xc WHERE xc.xml_collection_id = sc.xml_collection_id)
                                                           END,
@@ -501,7 +565,7 @@ BEGIN TRY
                                                 CASE WHEN ident.column_id IS NOT NULL
                                                      THEN ' IDENTITY(' + CONVERT(NVARCHAR(20), ident.seed_value) + ', ' + CONVERT(NVARCHAR(20), ident.increment_value) + ')' +
                                                           CASE WHEN ident.is_not_for_replication = 1 THEN ' NOT FOR REPLICATION' ELSE '' END
-                                                     ELSE '' END), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '')  <> REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(CASE WHEN UPPER(LTRIM(RTRIM(c.DataType))) = 'SYSNAME' THEN 'NVARCHAR(128)' ELSE UPPER(c.DataType) END, '(CONTENT ', '('), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '') THEN 1 ELSE 0 END AS BIT)) d0
+                                                     ELSE '' END) COLLATE Latin1_General_BIN2), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '')  <> REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(CASE WHEN UPPER(LTRIM(RTRIM(c.DataType)) COLLATE Latin1_General_BIN2) = 'SYSNAME' THEN 'NVARCHAR(128)' ELSE UPPER(dt.[DeclaredType] COLLATE Latin1_General_BIN2) END, '(CONTENT ', '('), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '') THEN 1 ELSE 0 END AS BIT)) d0
     CROSS APPLY (SELECT [DefinitionChanged] = CAST(CASE WHEN (d0.[TypeChanged] = 1
                   -- A computed column's nullability belongs to the engine unless the package states one: it is derivable from
                   -- the expression, and only a PERSISTED column can be declared NOT NULL at all. Comparing an OMITTED value
@@ -912,7 +976,7 @@ BEGIN TRY
     IF @v_FitError IS NOT NULL
     BEGIN
       DECLARE @v_FitSchemaBare NVARCHAR(256) = SchemaSmith.fn_StripBracketWrapping(@v_FitSchema), @v_FitTableBare NVARCHAR(256) = SchemaSmith.fn_StripBracketWrapping(@v_FitTable)
-      RAISERROR('CDC capture would stop on %s.%s: the change to column %s (%s) cannot be applied to change table %s of capture instance %s, which holds values the new type does not take (%s). SQL Server applies a column type change to every change table that captures the column, and the capture job for the whole database fails until it can. Nothing has been changed. Drain that instance and drop it (EXEC sys.sp_cdc_disable_table @source_schema = N''%s'', @source_name = N''%s'', @capture_instance = N''%s''), then re-run.', 16, 1,
+      RAISERROR('CDC capture would stop on %s.%s: the change to column %s (%s) cannot be applied to change table %s of capture instance %s, which holds values the new type does not take (%s). SQL Server applies a column type change to every change table that captures the column, and the capture job for the whole database fails until it can. No existing column has been altered; earlier steps of the deploy (new tables and columns, renames, Before scripts) may have run. Drain that instance and drop it (EXEC sys.sp_cdc_disable_table @source_schema = N''%s'', @source_name = N''%s'', @capture_instance = N''%s''), then re-run.', 16, 1,
                 @v_FitSchema, @v_FitTable, @v_FitColumn, @v_FitType, @v_FitChangeTable, @v_FitInstance, @v_FitError, @v_FitSchemaBare, @v_FitTableBare, @v_FitInstance)
     END
   END
@@ -1240,7 +1304,7 @@ BEGIN TRY
     INTO #RebuildElection
     FROM (SELECT t.[Schema], [TableName] = t.[Name],
                  -- The winning policy, taken WHOLE from one level.
-                 [Mode] = UPPER(LTRIM(RTRIM(ISNULL(CASE WHEN ISNULL(t.[RebuildPolicySpecified], 0) = 1 THEN t.[RebuildPolicyMode] ELSE @RebuildPolicyMode END, 'NEVER')))),
+                 [Mode] = UPPER(LTRIM(RTRIM(ISNULL(CASE WHEN ISNULL(t.[RebuildPolicySpecified], 0) = 1 THEN t.[RebuildPolicyMode] ELSE @RebuildPolicyMode END, 'NEVER'))) COLLATE Latin1_General_BIN2),
                  [Threshold] = CASE WHEN ISNULL(t.[RebuildPolicySpecified], 0) = 1 THEN t.[RebuildPolicyThreshold] ELSE @RebuildPolicyThreshold END,
                  -- OnOrderMismatch COMPOSES with Mode rather than replacing it -- it is one more OR arm on
                  -- the WHERE below, not a fourth Mode value. { "Mode": "THRESHOLD", "Threshold": 3,
@@ -1426,11 +1490,12 @@ BEGIN TRY
 
   RAISERROR('Drop FullText Indexes Referencing Modified Columns', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping fulltext index on ' + REPLACE(REPLACE(di.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(di.[TableName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'DROP FULLTEXT INDEX ON ' + di.[Schema] + '.' + di.[TableName] + ';' AS NVARCHAR(MAX))
+                                  'DROP FULLTEXT INDEX ON ' + di.[Schema] + '.' + di.[TableName] + ';' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''fullTextIndex'', N''' + REPLACE((di.[Schema] + '.' + di.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX))
                            FROM #FTIndexesToDropForChanges di WITH (NOLOCK)
                            JOIN sys.fulltext_indexes fi ON fi.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName])
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   
   -- sys.fulltext_index_columns.statistical_semantics is a 2012 column. This proc is NOT swapped on the
   -- legacy tier (see ForgeKindler's SqlServerXmlSwaps) so it is kindled on the 2008 floor too, where a
@@ -1520,12 +1585,17 @@ BEGIN TRY
   
   -- Handle table compression changes
   RAISERROR('Fixup Table Compression', 10, 100) WITH NOWAIT
-  -- One rebuild per table, of only the partitions that differ, as the index fixup below does.
+  -- One rebuild per table, of only the partitions that differ, as the index fixup below does. Online as the table's own
+  -- OnlineApply says, in every statement (whole below 2014, where an online rebuild cannot name one partition).
   IF OBJECT_ID('tempdb..#TableCompressionFixups') IS NOT NULL DROP TABLE #TableCompressionFixups
-  SELECT t.[Schema], t.[Name], t.[CompressionType], dr.[Total], dr.[List], [Whole] = CASE WHEN dr.[Differing] = dr.[Total] THEN 1 ELSE 0 END
+  SELECT t.[Schema], t.[Name], t.[CompressionType], dr.[Total], dr.[List],
+         [Whole] = CASE WHEN dr.[Differing] = dr.[Total] OR (ol.[Online] = 1 AND SchemaSmith.fn_ServerMajorVersion() < 12) THEN 1 ELSE 0 END,
+         [With] = ' WITH (DATA_COMPRESSION=' + t.[CompressionType] + CASE WHEN ol.[Online] = 1 THEN ', ONLINE = ON' ELSE '' END + ')'
     INTO #TableCompressionFixups
     FROM #Tables t WITH (NOLOCK)
     JOIN sys.indexes hx ON hx.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) AND hx.index_id < 2
+    JOIN #OnlineTables ot WITH (NOLOCK) ON ot.[Schema] = t.[Schema] AND ot.[Name] = t.[Name]
+    CROSS APPLY (SELECT [Online] = CASE WHEN ot.[Mode] <> 'OFF' AND SchemaSmith.fn_OnlineOperationsAvailable() = 1 AND hx.[type] IN (0, 1) THEN 1 ELSE 0 END) ol
     CROSS APPLY SchemaSmith.fn_PartitionCompressionDrift(hx.[object_id], hx.index_id, t.[CompressionType]) dr
     WHERE t.NewTable = 0
       AND t.[CompressionType] IN ('NONE', 'ROW', 'PAGE')
@@ -1535,8 +1605,8 @@ BEGIN TRY
                                   REPLACE(REPLACE(CASE WHEN f.[Whole] = 1 THEN '' ELSE ' (partitions ' + f.[List] + ' of ' + CAST(f.[Total] AS NVARCHAR(10)) + ')' END, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'ALTER TABLE ' + f.[Schema] + '.' + f.[Name] + ' REBUILD PARTITION=' +
                                   CASE WHEN f.[Whole] = 1 THEN 'ALL'
-                                       ELSE REPLACE(f.[List], ', ', ' WITH (DATA_COMPRESSION=' + f.[CompressionType] + ');' + CHAR(13) + CHAR(10) + 'ALTER TABLE ' + f.[Schema] + '.' + f.[Name] + ' REBUILD PARTITION=') END +
-                                  ' WITH (DATA_COMPRESSION=' + f.[CompressionType] + ');' + CHAR(13) + CHAR(10) +
+                                       ELSE REPLACE(f.[List], ', ', f.[With] + ';' + CHAR(13) + CHAR(10) + 'ALTER TABLE ' + f.[Schema] + '.' + f.[Name] + ' REBUILD PARTITION=') END +
+                                  f.[With] + ';' + CHAR(13) + CHAR(10) +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''table'', N''' + REPLACE((f.[Schema] + '.' + f.[Name]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'');' AS NVARCHAR(MAX))
                            FROM #TableCompressionFixups f WITH (NOLOCK)
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
@@ -1602,11 +1672,16 @@ BEGIN TRY
   BEGIN
     RAISERROR('Fixup Table XML Compression', 10, 100) WITH NOWAIT
     SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Altering table XML compression for ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                    'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' REBUILD PARTITION=ALL WITH (XML_COMPRESSION=' + CASE WHEN w.[XmlCompression] = 1 THEN 'ON' ELSE 'OFF' END + ');' + CHAR(13) + CHAR(10) +
+                                    'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' REBUILD PARTITION=ALL WITH (XML_COMPRESSION=' + CASE WHEN w.[XmlCompression] = 1 THEN 'ON' ELSE 'OFF' END + CASE WHEN ot.[Mode] <> 'OFF' AND SchemaSmith.fn_OnlineOperationsAvailable() = 1 THEN ', ONLINE = ON' ELSE '' END + ');' + CHAR(13) + CHAR(10) +
                                     'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''table'', N''' + REPLACE((t.[Schema] + '.' + t.[Name]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'');' AS NVARCHAR(MAX))
                              FROM #Tables t WITH (NOLOCK)
                              CROSS APPLY (SELECT [XmlCompression] = CONVERT(TINYINT, CASE WHEN ISNULL(t.[XmlCompression], 0) = 1 OR EXISTS (SELECT 1 FROM #Indexes ci WITH (NOLOCK) WHERE ci.[Schema] = t.[Schema] AND ci.[TableName] = t.[Name] AND ci.[Clustered] = 1 AND ISNULL(ci.[XmlCompression], 0) = 1) THEN 1 ELSE 0 END)) w
+                             -- The rebuild is the table's own, its heap or its clustered index, so it is built as the table's OnlineApply says.
+                             JOIN #OnlineTables ot WITH (NOLOCK) ON ot.[Schema] = t.[Schema] AND ot.[Name] = t.[Name]
                              WHERE t.NewTable = 0
+                               -- A columnstore table has no XML compression (16210), and a memory-optimized one is never rebuilt.
+                               AND NOT EXISTS (SELECT 1 FROM sys.indexes cx WHERE cx.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) AND cx.[type] = 5)
+                               AND ISNULL(OBJECTPROPERTY(OBJECT_ID(t.[Schema] + '.' + t.[Name]), 'TableIsMemoryOptimized'), 0) = 0
                                -- Once per table, not once per partition.
                                AND EXISTS (SELECT 1 FROM sys.partitions p
                                             WHERE p.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) AND p.index_id < 2
@@ -1620,16 +1695,22 @@ BEGIN TRY
           FROM #Tables t WITH (NOLOCK)
           CROSS APPLY (SELECT [XmlCompression] = CONVERT(TINYINT, CASE WHEN ISNULL(t.[XmlCompression], 0) = 1 OR EXISTS (SELECT 1 FROM #Indexes ci WITH (NOLOCK) WHERE ci.[Schema] = t.[Schema] AND ci.[TableName] = t.[Name] AND ci.[Clustered] = 1 AND ISNULL(ci.[XmlCompression], 0) = 1) THEN 1 ELSE 0 END)) w
           WHERE t.NewTable = 0
+            -- A columnstore table has no XML compression (16210), and a memory-optimized one is never rebuilt.
+            AND NOT EXISTS (SELECT 1 FROM sys.indexes cx WHERE cx.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) AND cx.[type] = 5)
+            AND ISNULL(OBJECTPROPERTY(OBJECT_ID(t.[Schema] + '.' + t.[Name]), 'TableIsMemoryOptimized'), 0) = 0
             AND EXISTS (SELECT 1 FROM sys.partitions p
                          WHERE p.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) AND p.index_id < 2
                            AND COALESCE(CONVERT(TINYINT, {{XmlCompressionRead}}), 0) <> w.[XmlCompression])
 
     RAISERROR('Fixup Index XML Compression', 10, 100) WITH NOWAIT
     SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Altering index XML compression for ' + REPLACE(REPLACE(i.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[IndexName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                    'ALTER INDEX ' + i.[IndexName] + ' ON ' + i.[Schema] + '.' + i.[TableName] + ' REBUILD PARTITION=ALL WITH (XML_COMPRESSION=' + CASE WHEN w.[XmlCompression] = 1 THEN 'ON' ELSE 'OFF' END + ');' AS NVARCHAR(MAX))
+                                    'ALTER INDEX ' + i.[IndexName] + ' ON ' + i.[Schema] + '.' + i.[TableName] + ' REBUILD PARTITION=ALL WITH (XML_COMPRESSION=' + CASE WHEN w.[XmlCompression] = 1 THEN 'ON' ELSE 'OFF' END + CASE WHEN ol.[Form] IN ('online', 'resumable') THEN ', ONLINE = ON' ELSE '' END + ');' + CHAR(13) + CHAR(10) +
+                                    'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''' + REPLACE(CASE WHEN si.is_primary_key = 1 OR si.is_unique_constraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((i.[Schema] + '.' + i.[TableName] + '.' + i.[IndexName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'');' AS NVARCHAR(MAX))
                              FROM #Indexes i WITH (NOLOCK)
                              JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
                                                               AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
+                             LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = i.[Schema] AND ol.[TableName] = i.[TableName]
+                                                                    AND ol.[IndexName] = si.[name] COLLATE DATABASE_DEFAULT
                              -- The clustered index is the table's storage, so the table's setting is its setting too: compared
                              -- alone, an index that declared none rebuilt the table's XML compression off on every deploy.
                              LEFT JOIN #Tables t WITH (NOLOCK) ON t.[Schema] = i.[Schema] AND t.[Name] = i.[TableName]
@@ -1639,8 +1720,13 @@ BEGIN TRY
                              WHERE EXISTS (SELECT 1 FROM sys.partitions p
                                             WHERE p.[object_id] = si.[object_id] AND p.index_id = si.index_id
                                               AND COALESCE(CONVERT(TINYINT, {{XmlCompressionRead}}), 0) <> w.[XmlCompression])
+                               -- A columnstore index has no XML compression (16210), and a memory-optimized table's indexes are never rebuilt.
+                               AND si.[type] NOT IN (5, 6) AND ISNULL(OBJECTPROPERTY(si.[object_id], 'TableIsMemoryOptimized'), 0) = 0
+                               -- The table pass above compares the clustered index's partitions against the same setting and,
+                               -- on a real run, rebuilds them; a preview has not, so it would list the clustered index twice.
+                               AND NOT (@WhatIf = 1 AND si.[index_id] = 1 AND t.NewTable = 0)
                              FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-    IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+    IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   END
 
   RAISERROR('Collect Existing Index Definitions', 10, 100) WITH NOWAIT
@@ -1796,23 +1882,50 @@ BEGIN TRY
   -- Every index rename and drop this run will make is known from here on, and none has run yet.
   IF EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND is_cdc_enabled = 1)
     IF EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) JOIN sys.tables st ON st.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) WHERE st.is_tracked_by_cdc = 1)
-      EXEC SchemaSmith.CdcIndexGuard @DropIndexesRemovedFromProduct = @DropIndexesRemovedFromProduct, @DropUnknownIndexes = @DropUnknownIndexes
+      EXEC SchemaSmith.CdcIndexGuard @DropIndexesRemovedFromProduct = @DropIndexesRemovedFromProduct, @DropUnknownIndexes = @DropUnknownIndexes, @ProductName = @ProductName
   
   RAISERROR('Handle Renamed Indexes And Unique Constraints', 10, 100) WITH NOWAIT
+  -- A rename names the old name in Detail, as table and column renames do, so its row is not embedded; which entries are
+  -- renames rather than drops is read before the renames run.
+  IF OBJECT_ID('tempdb..#IndexRenameAudit') IS NOT NULL DROP TABLE #IndexRenameAudit
+  SELECT [ObjectType] = CAST(CASE WHEN ir.IsConstraint = 1 THEN 'constraint' ELSE 'index' END AS VARCHAR(20)),
+         [ObjectName] = (ir.[Schema] + '.' + ir.[TableName] + '.' + ir.[NewName]) COLLATE DATABASE_DEFAULT,
+         [OldObjectName] = (ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT
+    INTO #IndexRenameAudit
+    FROM #IndexRenames ir WITH (NOLOCK)
+    WHERE CASE WHEN ir.IsConstraint = 1 THEN CASE WHEN OBJECT_ID(ir.[Schema] + '.' + ir.[NewName]) IS NULL THEN 1 ELSE 0 END
+               ELSE CASE WHEN INDEXPROPERTY(OBJECT_ID(ir.[Schema] + '.' + ir.[TableName]), SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), 'IndexID') IS NULL THEN 1 ELSE 0 END END = 1
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Renaming ' + REPLACE(REPLACE([OldName], '''', ''''''), '%', '%%') + ' to ' + REPLACE(REPLACE([NewName], '''', ''''''), '%', '%%') + ' ON ' + REPLACE(REPLACE(ir.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ir.[TableName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   CASE WHEN IsConstraint = 1
                                        THEN CASE WHEN OBJECT_ID(ir.[Schema] + '.' + ir.[NewName]) IS NULL
                                                  THEN 'EXEC sp_rename N''' + REPLACE((ir.[Schema] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), '''', '''''') + ''', N''OBJECT'';'
-                                                 ELSE 'IF OBJECT_ID(N''' + REPLACE((ir.[Schema] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL ALTER TABLE ' + ir.[Schema] + '.' + ir.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(ir.[OldName]) + ';'
+                                                 ELSE 'IF OBJECT_ID(N''' + REPLACE((ir.[Schema] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL ALTER TABLE ' + ir.[Schema] + '.' + ir.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(ir.[OldName]) + ';' + CHAR(13) + CHAR(10) +
+                                                      'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');'
                                                  END
                                        ELSE CASE WHEN INDEXPROPERTY(OBJECT_ID(ir.[Schema] + '.' + ir.[TableName]), SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), 'IndexID') IS NULL
                                                  THEN 'EXEC sp_rename N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), '''', '''''') + ''', N''INDEX'';'
-                                                 ELSE 'IF INDEXPROPERTY(OBJECT_ID(N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + '''), N''' + REPLACE(ir.[OldName], '''', '''''') + ''', ''IndexID'') IS NOT NULL DROP INDEX ' + QUOTENAME(ir.[OldName]) + ' ON ' + ir.[Schema] + '.' + ir.[TableName] + ';'
+                                                 ELSE 'IF INDEXPROPERTY(OBJECT_ID(N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + '''), N''' + REPLACE(ir.[OldName], '''', '''''') + ''', ''IndexID'') IS NOT NULL DROP INDEX ' + QUOTENAME(ir.[OldName]) + ' ON ' + ir.[Schema] + '.' + ir.[TableName] + ';' + CHAR(13) + CHAR(10) +
+                                                      'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''index'', N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');'
                                                  END
                                        END AS NVARCHAR(MAX))
                            FROM #IndexRenames ir WITH (NOLOCK)
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
+  INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT @@SPID, [ObjectType], [ObjectName], CASE WHEN @WhatIf = 1 THEN 'wouldRename' ELSE 'renamed' END, [OldObjectName]
+      FROM #IndexRenameAudit WITH (NOLOCK)
+  -- #781: a preview only prints the renames, so the later passes would find the index under its old name and plan a drop
+  -- and a create. Under WhatIf the declaration takes the name the index has, as it has the declared one after a deploy.
+  -- The removed-from-product set was read before the renames: a deploy no longer finds a renamed index under its old name.
+  IF @WhatIf = 1
+  BEGIN
+    UPDATE i SET [IndexName] = QUOTENAME(ir.[OldName])
+      FROM #Indexes i
+      JOIN #IndexRenames ir WITH (NOLOCK) ON ir.[Schema] = i.[Schema] AND ir.[TableName] = i.[TableName] AND ir.[NewName] = i.[IndexName]
+    DELETE x
+      FROM #IndexesRemovedFromProduct x
+      JOIN #IndexRenames ir WITH (NOLOCK) ON ir.[Schema] = x.[Schema] AND ir.[TableName] = x.[TableName] AND ir.[OldName] = SchemaSmith.fn_StripBracketWrapping(x.[IndexName])
+  END
 
   {{CollectSelectiveXmlIndexes}}
   IF OBJECT_ID('tempdb..#ExistingXmlIndexes') IS NOT NULL DROP TABLE #ExistingXmlIndexes
@@ -1878,15 +1991,53 @@ BEGIN TRY
                                                                   'XML INDEX [IndexName] ON ' COLLATE DATABASE_DEFAULT + i.[Schema] + '.' + i.[TableName] + ' (' + i.[Column] + ')' + 
                                                                   i.[KindSuffix] + CASE WHEN {{XmlCompressionCanRead}} = 1 AND i.[XmlCompression] = 1 THEN ' WITH (XML_COMPRESSION = ON)' ELSE '' END
 
+  -- sp_rename carries a primary's secondaries over, so a secondary whose only difference is the new name of the primary
+  -- it is built on is not a change; dropping it would rebuild it for nothing.
+  DELETE c
+    FROM #XmlIndexChanges c
+    JOIN #XmlIndexes i WITH (NOLOCK) ON i.[Schema] = c.[Schema] AND i.[TableName] = c.[TableName] AND i.[IndexName] = c.[IndexName]
+    JOIN #ExistingXmlIndexes ei WITH (NOLOCK) ON ei.[xSchema] = i.[Schema] AND ei.[xTableName] = i.[TableName]
+                                             AND ei.[xIndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
+    JOIN #XmlIndexRenames ir WITH (NOLOCK) ON ir.[Schema] = i.[Schema] AND ir.[TableName] = i.[TableName]
+                                          AND SchemaSmith.fn_StripBracketWrapping(ir.[NewName]) = SchemaSmith.fn_StripBracketWrapping(i.[PrimaryIndex])
+    WHERE REPLACE(ei.IndexScript, ' USING XML INDEX ' + QUOTENAME(ir.[OldName]) + ' ', ' USING XML INDEX ' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(ir.[NewName])) + ' ') =
+          'CREATE ' + i.[KindPrefix] + 'XML INDEX ' + i.[IndexName] COLLATE DATABASE_DEFAULT + ' ON ' + i.[Schema] + '.' + i.[TableName] + ' (' + i.[Column] + ')' +
+          i.[KindSuffix] + CASE WHEN {{XmlCompressionCanRead}} = 1 AND i.[XmlCompression] = 1 THEN ' WITH (XML_COMPRESSION = ON)' ELSE '' END
+
   RAISERROR('Handle Renamed Xml Indexes', 10, 100) WITH NOWAIT
+  -- Recorded as the index renames are: under the new name, the old in Detail, read before the renames run.
+  IF OBJECT_ID('tempdb..#XmlIndexRenameAudit') IS NOT NULL DROP TABLE #XmlIndexRenameAudit
+  SELECT [ObjectName] = (ir.[Schema] + '.' + ir.[TableName] + '.' + ir.[NewName]) COLLATE DATABASE_DEFAULT,
+         [OldObjectName] = (ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT
+    INTO #XmlIndexRenameAudit
+    FROM #XmlIndexRenames ir WITH (NOLOCK)
+    WHERE INDEXPROPERTY(OBJECT_ID(ir.[Schema] + '.' + ir.[TableName]), SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), 'IndexID') IS NULL
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Renaming ' + REPLACE(REPLACE([OldName], '''', ''''''), '%', '%%') + ' to ' + REPLACE(REPLACE([NewName], '''', ''''''), '%', '%%') + ' ON ' + REPLACE(REPLACE(ir.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ir.[TableName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   CASE WHEN INDEXPROPERTY(OBJECT_ID(ir.[Schema] + '.' + ir.[TableName]), SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), 'IndexID') IS NULL
                                        THEN 'EXEC sp_rename N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), '''', '''''') + ''', N''INDEX'';'
-                                       ELSE 'IF INDEXPROPERTY(OBJECT_ID(N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + '''), N''' + REPLACE(ir.[OldName], '''', '''''') + ''', ''IndexID'') IS NOT NULL DROP INDEX ' + QUOTENAME(ir.[OldName]) + ' ON ' + ir.[Schema] + '.' + ir.[TableName] + ';'
+                                       ELSE 'IF INDEXPROPERTY(OBJECT_ID(N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + '''), N''' + REPLACE(ir.[OldName], '''', '''''') + ''', ''IndexID'') IS NOT NULL DROP INDEX ' + QUOTENAME(ir.[OldName]) + ' ON ' + ir.[Schema] + '.' + ir.[TableName] + ';' + CHAR(13) + CHAR(10) +
+                                            'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''xmlIndex'', N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');'
                                        END AS NVARCHAR(MAX))
                            FROM #XmlIndexRenames ir WITH (NOLOCK)
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
+  INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT @@SPID, 'xmlIndex', [ObjectName], CASE WHEN @WhatIf = 1 THEN 'wouldRename' ELSE 'renamed' END, [OldObjectName]
+      FROM #XmlIndexRenameAudit WITH (NOLOCK)
+  -- #781: as for the indexes, under WhatIf the declaration takes the name the XML index has; a secondary names its primary.
+  IF @WhatIf = 1
+  BEGIN
+    UPDATE i SET [PrimaryIndex] = QUOTENAME(ir.[OldName])
+      FROM #XmlIndexes i
+      JOIN #XmlIndexRenames ir WITH (NOLOCK) ON ir.[Schema] = i.[Schema] AND ir.[TableName] = i.[TableName]
+                                          AND SchemaSmith.fn_StripBracketWrapping(ir.[NewName]) = SchemaSmith.fn_StripBracketWrapping(i.[PrimaryIndex])
+    UPDATE i SET [IndexName] = QUOTENAME(ir.[OldName])
+      FROM #XmlIndexes i
+      JOIN #XmlIndexRenames ir WITH (NOLOCK) ON ir.[Schema] = i.[Schema] AND ir.[TableName] = i.[TableName] AND ir.[NewName] = i.[IndexName]
+    DELETE x
+      FROM #IndexesRemovedFromProduct x
+      JOIN #XmlIndexRenames ir WITH (NOLOCK) ON ir.[Schema] = x.[Schema] AND ir.[TableName] = x.[TableName] AND ir.[OldName] = SchemaSmith.fn_StripBracketWrapping(x.[IndexName])
+  END
 
   -- JSON indexes (2025): the live set, read dynamically because sys.json_indexes exists only there.
   RAISERROR('Collect Existing JSON Index Definitions', 10, 100) WITH NOWAIT
@@ -1984,7 +2135,8 @@ BEGIN TRY
         SELECT [ObjType] = CASE WHEN ei.[IsConstraint] = 1 THEN 'constraint' ELSE 'index' END,
                [ObjName] = ei.[xSchema] + '.' + ei.[xTableName] + '.' + ei.[xIndexName]
           FROM #ExistingIndexes ei WITH (NOLOCK)
-          WHERE NOT EXISTS (SELECT * FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
+          WHERE NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
+            AND NOT EXISTS (SELECT * FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
             -- Not an index that was just RENAMED: it is still in the pre-rename snapshot under its old name,
             -- and without this the deploy logged dropping it (or listed it as a suppressed drop) after renaming it.
             AND NOT EXISTS (SELECT * FROM #IndexRenames rn WITH (NOLOCK) WHERE rn.[Schema] = ei.[xSchema] AND rn.[TableName] = ei.[xTableName] AND rn.[OldName] = ei.[xIndexName])
@@ -1993,7 +2145,8 @@ BEGIN TRY
         SELECT [ObjType] = 'index',
                [ObjName] = ei.[xSchema] + '.' + ei.[xTableName] + '.' + ei.[xIndexName]
           FROM #ExistingXmlIndexes ei WITH (NOLOCK)
-          WHERE NOT EXISTS (SELECT * FROM #XmlIndexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
+          WHERE NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
+            AND NOT EXISTS (SELECT * FROM #XmlIndexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
             -- Not an index that was just RENAMED: it is still in the pre-rename snapshot under its old name,
             -- and without this the deploy logged dropping it (or listed it as a suppressed drop) after renaming it.
             AND NOT EXISTS (SELECT * FROM #XmlIndexRenames rn WITH (NOLOCK) WHERE rn.[Schema] = ei.[xSchema] AND rn.[TableName] = ei.[xTableName] AND rn.[OldName] = ei.[xIndexName])
@@ -2002,13 +2155,15 @@ BEGIN TRY
         SELECT [ObjType] = 'index',
                [ObjName] = ei.[xSchema] + '.' + ei.[xTableName] + '.' + ei.[xIndexName]
           FROM #ExistingSpatialIndexes ei WITH (NOLOCK)
-          WHERE NOT EXISTS (SELECT * FROM #SpatialIndexes s WITH (NOLOCK) WHERE s.[Schema] = ei.[xSchema] AND s.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(s.[IndexName]) = ei.[xIndexName])
+          WHERE NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
+            AND NOT EXISTS (SELECT * FROM #SpatialIndexes s WITH (NOLOCK) WHERE s.[Schema] = ei.[xSchema] AND s.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(s.[IndexName]) = ei.[xIndexName])
         UNION
         -- Arm (e): unknown JSON indexes, the same as (c).
         SELECT [ObjType] = 'index',
                [ObjName] = ei.[xSchema] + '.' + ei.[xTableName] + '.' + ei.[xIndexName]
           FROM #ExistingJsonIndexes ei WITH (NOLOCK)
-          WHERE NOT EXISTS (SELECT * FROM #JsonIndexes j WITH (NOLOCK) WHERE j.[Schema] = ei.[xSchema] AND j.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(j.[IndexName]) = ei.[xIndexName])
+          WHERE NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
+            AND NOT EXISTS (SELECT * FROM #JsonIndexes j WITH (NOLOCK) WHERE j.[Schema] = ei.[xSchema] AND j.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(j.[IndexName]) = ei.[xIndexName])
       ) x
       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
     IF @v_SQL IS NOT NULL EXEC(@v_SQL)
@@ -2033,6 +2188,8 @@ BEGIN TRY
   SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint], [IsUnique], [IsClustered]
     FROM #ExistingIndexes ei WITH (NOLOCK)
     WHERE @DropUnknownIndexes = 1
+      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
       AND NOT EXISTS (SELECT * FROM #Indexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
       -- Not an index that was just RENAMED: it is still in the pre-rename snapshot under its old name,
       -- and without this the deploy logged dropping it (or listed it as a suppressed drop) after renaming it.
@@ -2044,6 +2201,8 @@ BEGIN TRY
   SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
     FROM #ExistingXmlIndexes ei WITH (NOLOCK)
     WHERE @DropUnknownIndexes = 1
+      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
       AND NOT EXISTS (SELECT * FROM #XmlIndexes i WITH (NOLOCK) WHERE i.[Schema] = ei.[xSchema] AND i.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = ei.[xIndexName])
       -- Not an index that was just RENAMED: it is still in the pre-rename snapshot under its old name,
       -- and without this the deploy logged dropping it (or listed it as a suppressed drop) after renaming it.
@@ -2055,6 +2214,8 @@ BEGIN TRY
   SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
     FROM #ExistingSpatialIndexes ei WITH (NOLOCK)
     WHERE @DropUnknownIndexes = 1
+      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
       AND NOT EXISTS (SELECT * FROM #SpatialIndexes s WITH (NOLOCK) WHERE s.[Schema] = ei.[xSchema] AND s.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(s.[IndexName]) = ei.[xIndexName])
   UNION
   SELECT [Schema], [TableName], SchemaSmith.fn_StripBracketWrapping([IndexName]), [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
@@ -2064,6 +2225,8 @@ BEGIN TRY
   SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
     FROM #ExistingJsonIndexes ei WITH (NOLOCK)
     WHERE @DropUnknownIndexes = 1
+      -- An index this product owns is DropIndexesRemovedFromProduct's to drop, under the table's own setting.
+      AND NOT EXISTS (SELECT 1 FROM #IndexProperties xp WITH (NOLOCK) WHERE xp.[Schema] = ei.[xSchema] AND xp.[TableName] = ei.[xTableName] AND xp.[IndexName] = ei.[xIndexName] AND xp.[value] = @ProductName)
       AND NOT EXISTS (SELECT * FROM #JsonIndexes j WITH (NOLOCK) WHERE j.[Schema] = ei.[xSchema] AND j.[TableName] = ei.[xTableName] AND SchemaSmith.fn_StripBracketWrapping(j.[IndexName]) = ei.[xIndexName])
   UNION
   SELECT [Schema], [TableName], SchemaSmith.fn_StripBracketWrapping([IndexName]), [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
@@ -2187,14 +2350,19 @@ BEGIN TRY
   
   RAISERROR('Drop FullText Indexes Referencing Unique Indexes That Will Be Dropped', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping fulltext index on ' + REPLACE(REPLACE(ef.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ef.[TableName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'DROP FULLTEXT INDEX ON ' + ef.[Schema] + '.' + ef.[TableName] + ';' AS NVARCHAR(MAX))
+                                  'DROP FULLTEXT INDEX ON ' + ef.[Schema] + '.' + ef.[TableName] + ';' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''fullTextIndex'', N''' + REPLACE((ef.[Schema] + '.' + ef.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX))
                            FROM #IndexesToDrop id WITH (NOLOCK)
                            JOIN #ExistingFullTextIndexes ef WITH (NOLOCK) ON id.[Schema] = ef.[Schema]
                                                                          AND id.[TableName] = ef.[TableName]
                                                                          AND id.[IndexName] = SchemaSmith.fn_StripBracketWrapping(ef.[KeyIndex])
                            JOIN sys.fulltext_indexes fi ON fi.[object_id] = OBJECT_ID(ef.[Schema] + '.' + ef.[TableName])
+                           -- A preview drops nothing, so one an earlier pass would drop is still here; count it once.
+                           WHERE @WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                             WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'fullTextIndex'
+                                                               AND a.ObjectName = ef.[Schema] + '.' + ef.[TableName])
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   
   RAISERROR('Drop Unknown and Modified Indexes', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  Dropping ' + REPLACE(REPLACE(CASE WHEN IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' ' + REPLACE(REPLACE(di.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(di.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(QUOTENAME(di.[IndexName]), '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
@@ -2202,26 +2370,34 @@ BEGIN TRY
                                        THEN 'IF OBJECT_ID(N''' + REPLACE((di.[Schema] + '.' + QUOTENAME(di.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL ALTER TABLE ' + di.[Schema] + '.' + di.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(di.[IndexName]) + od.[With] + ';'
                                        ELSE 'IF INDEXPROPERTY(OBJECT_ID(N''' + REPLACE((di.[Schema] + '.' + di.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + '''), N''' + REPLACE(di.[IndexName], '''', '''''') + ''', ''IndexID'') IS NOT NULL DROP INDEX ' + QUOTENAME(di.[IndexName]) + ' ON ' + di.[Schema] + '.' + di.[TableName] + od.[With] + ';'
                                        END + CHAR(13) + CHAR(10) +
-                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, N''' + REPLACE(CASE WHEN IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((di.[Schema] + '.' + di.[TableName] + '.' + QUOTENAME(di.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'', ' + CASE WHEN od.[With] <> '' THEN '''online''' ELSE 'NULL' END + ');'
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, N''' + REPLACE(dk.[Kind], '''', '''''') + ''', N''' + REPLACE((di.[Schema] + '.' + di.[TableName] + '.' + QUOTENAME(di.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'', ' + CASE WHEN od.[With] <> '' THEN '''online''' ELSE 'NULL' END + ');'
                                   FROM #IndexesToDrop di WITH (NOLOCK)
                                   -- Only a clustered index can be dropped online (3745); its heap is then built without blocking.
                                   CROSS APPLY (SELECT [With] = CASE WHEN di.[IsClustered] = 1 AND SchemaSmith.fn_OnlineOperationsAvailable() = 1
                                                                          AND EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = di.[Schema] AND ot.[Name] = di.[TableName] AND ot.[Mode] <> 'OFF')
                                                                     THEN ' WITH (ONLINE = ON)' ELSE '' END) od
+                                  -- An XML index is recorded as xmlIndex, as its create is, so a re-created one reads as one object.
+                                  CROSS APPLY (SELECT [Kind] = CASE WHEN di.IsConstraint = 1 THEN 'constraint'
+                                                                    WHEN EXISTS (SELECT 1 FROM sys.xml_indexes x WHERE x.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND x.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT) THEN 'xmlIndex'
+                                                                    ELSE 'index' END) dk
                                   ORDER BY CASE WHEN [IsClustered] = 0 THEN 0 ELSE 1 END
                                   FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 
-  -- #363: WhatIf twin of the embedded 'index'/'constraint' 'dropped' audit above.
+  -- #363: WhatIf twin of the embedded 'index'/'constraint'/'xmlIndex' 'dropped' audit above.
   IF @WhatIf = 1
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-      SELECT @@SPID, CASE WHEN IsConstraint = 1 THEN 'constraint' ELSE 'index' END, di.[Schema] + '.' + di.[TableName] + '.' + QUOTENAME(di.[IndexName]), 'wouldDrop'
+      SELECT @@SPID, dk.[Kind], di.[Schema] + '.' + di.[TableName] + '.' + QUOTENAME(di.[IndexName]), 'wouldDrop'
         FROM #IndexesToDrop di WITH (NOLOCK)
+        CROSS APPLY (SELECT [Kind] = CASE WHEN di.IsConstraint = 1 THEN 'constraint'
+                                          WHEN EXISTS (SELECT 1 FROM sys.xml_indexes x WHERE x.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND x.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT) THEN 'xmlIndex'
+                                          ELSE 'index' END) dk
 
   RAISERROR('Fixup Modified Fillfactors', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Fixup ' + REPLACE(REPLACE(CASE WHEN IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' fillfactor in ' + REPLACE(REPLACE(i.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[IndexName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT; ' +
                                   'ALTER INDEX ' + i.[IndexName] + ' ON ' + i.[Schema] + '.' + i.[TableName] + ' REBUILD WITH (FILLFACTOR = ' + CONVERT(NVARCHAR(5), i.[FillFactor]) + ', SORT_IN_TEMPDB = ON' +
-                                  CASE WHEN ol.[Form] IN ('online', 'resumable') THEN ', ONLINE = ON' ELSE '' END + ');' AS NVARCHAR(MAX))
+                                  CASE WHEN ol.[Form] IN ('online', 'resumable') THEN ', ONLINE = ON' ELSE '' END + ');' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''' + REPLACE(CASE WHEN ei.IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((i.[Schema] + '.' + i.[TableName] + '.' + i.[IndexName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'');' AS NVARCHAR(MAX))
                            FROM #ExistingIndexes ei WITH (NOLOCK)
                            JOIN #Indexes i WITH (NOLOCK) ON ei.[xSchema] = i.[Schema]
                                                         AND ei.[xTableName] = i.[TableName]
@@ -2231,12 +2407,16 @@ BEGIN TRY
                            WHERE i.[UpdateFillFactor] = 1
                              AND ei.[FillFactor] <> i.[FillFactor]
                              AND INDEXPROPERTY(OBJECT_ID(i.[Schema] + '.' + i.[TableName]), ei.[xIndexName], 'IndexID') IS NOT NULL
+                             -- A preview leaves a modified index in place; the deploy has dropped it by now and rebuilds nothing.
+                             AND (@WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                              WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
+                                                                AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(ei.[xIndexName])))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
-  
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
+
   RAISERROR('Identify Statistics To Drop Based On Column Changes', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#StatisticsToDropForChanges') IS NOT NULL DROP TABLE #StatisticsToDropForChanges
-  SELECT DISTINCT cc.[Schema], cc.[TableName], [StatName] = i.[name] COLLATE DATABASE_DEFAULT
+  SELECT DISTINCT cc.[Schema], cc.[TableName], [StatName] = i.[name] COLLATE DATABASE_DEFAULT, [UserCreated] = i.user_created
     INTO #StatisticsToDropForChanges
     FROM sys.stats i 
     JOIN #ColumnChanges cc WITH (NOLOCK) ON i.[object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName])
@@ -2251,10 +2431,14 @@ BEGIN TRY
   
   RAISERROR('Drop Statistics Referencing Modified Columns', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping statistic ' + REPLACE(REPLACE(id.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(id.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(QUOTENAME([StatName]), '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'DROP STATISTICS ' + id.[Schema] + '.' + id.[TableName] + '.' + QUOTENAME([StatName]) + ';' AS NVARCHAR(MAX))
+                                  'DROP STATISTICS ' + id.[Schema] + '.' + id.[TableName] + '.' + QUOTENAME([StatName]) + ';' +
+                                  -- The engine's own statistics are not the package's objects, so only a user statistic is reported.
+                                  CASE WHEN id.[UserCreated] = 1
+                                       THEN CHAR(13) + CHAR(10) + 'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''statistic'', N''' + REPLACE((id.[Schema] + '.' + id.[TableName] + '.' + QUOTENAME([StatName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');'
+                                       ELSE '' END AS NVARCHAR(MAX))
                            FROM #StatisticsToDropForChanges id WITH (NOLOCK)
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
 
   RAISERROR('Identify Foreign Keys To Drop Based On Column Changes', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#FKsToDropForChanges') IS NOT NULL DROP TABLE #FKsToDropForChanges
@@ -2292,7 +2476,7 @@ BEGIN TRY
   
   RAISERROR('Identify Defaults To Drop Based On Column Changes', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#DefaultsToDropForChanges') IS NOT NULL DROP TABLE #DefaultsToDropForChanges
-  SELECT cc.[Schema], cc.[TableName], DefaultName = dc.[name]
+  SELECT cc.[Schema], cc.[TableName], DefaultName = dc.[name], cc.[ColumnName]
     INTO #DefaultsToDropForChanges
     FROM sys.default_constraints dc
     JOIN #ColumnChanges cc WITH (NOLOCK) ON dc.[parent_object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName])
@@ -2303,10 +2487,11 @@ BEGIN TRY
 
   RAISERROR('Drop Defaults Referencing Modified Columns', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping default ' + REPLACE(REPLACE(dd.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(dd.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(dd.[DefaultName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'IF OBJECT_ID(N''' + REPLACE((dd.[Schema] + '.' + QUOTENAME(dd.[DefaultName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL ALTER TABLE ' + dd.[Schema] + '.' + dd.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(dd.[DefaultName]) + ';' AS NVARCHAR(MAX))
+                                  'IF OBJECT_ID(N''' + REPLACE((dd.[Schema] + '.' + QUOTENAME(dd.[DefaultName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL BEGIN ALTER TABLE ' + dd.[Schema] + '.' + dd.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(dd.[DefaultName]) + '; ' +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE((dd.[Schema] + '.' + dd.[TableName] + '.' + dd.[ColumnName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ' (default)'', ''dropped''); END' AS NVARCHAR(MAX))
                            FROM #DefaultsToDropForChanges dd WITH (NOLOCK)
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   
   RAISERROR('Identify Check Constraints To Drop Based On Column Changes', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#ChecksToDropForChanges') IS NOT NULL DROP TABLE #ChecksToDropForChanges
@@ -2385,8 +2570,9 @@ BEGIN TRY
     SET @v_SQL = 'ALTER TABLE ' + @v_SwapSchema + '.' + @v_SwapTable + ' DROP COLUMN ' + QUOTENAME(@v_SwapColumn) + ';'
     IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
     -- Step 5: Rename temp to original
-    SET @v_SQL = 'EXEC sp_rename N''' + REPLACE((@v_SwapSchema + '.' + @v_SwapTable + '.' + QUOTENAME(@v_TempColName)) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(@v_SwapColumn, '''', '''''') + ''', ''COLUMN'';'
-    IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+    SET @v_SQL = 'EXEC sp_rename N''' + REPLACE((@v_SwapSchema + '.' + @v_SwapTable + '.' + QUOTENAME(@v_TempColName)) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(@v_SwapColumn, '''', '''''') + ''', ''COLUMN'';' + CHAR(13) + CHAR(10) +
+                 'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''column'', N''' + REPLACE((@v_SwapSchema + '.' + @v_SwapTable + '.' + QUOTENAME(@v_SwapColumn)) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'');'
+    IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
     -- Step 6: the replacement was built from the type alone, so the declared ROWGUIDCOL and mask go back on.
     SET @v_SQL = ''
     SELECT @v_SQL = CASE WHEN c.[DataType] LIKE '%ROWGUIDCOL%' THEN 'ALTER TABLE ' + @v_SwapSchema + '.' + @v_SwapTable + ' ALTER COLUMN ' + QUOTENAME(@v_SwapColumn) + ' ADD ROWGUIDCOL;' + CHAR(13) + CHAR(10) ELSE '' END +
@@ -2401,15 +2587,18 @@ BEGIN TRY
 
   RAISERROR('Drop Modified Computed Columns', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping columns from ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ' (' + REPLACE(REPLACE(MessageColumns, '''', ''''''), '%', '%%') + ')'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' DROP ' + ScriptColumns + ';' AS NVARCHAR(MAX))
+                                  'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' DROP ' + ScriptColumns + ';' + AuditLines AS NVARCHAR(MAX))
                            FROM (SELECT t.[Schema], t.[Name],
                                         ScriptColumns = STUFF((SELECT ', ' + 'COLUMN ' + [ColumnName] FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0 ORDER BY cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, ''),
+                                        -- One row per column; the column is put back under the same name, so the two read as one change.
+                                        AuditLines = (SELECT CHAR(13) + CHAR(10) + 'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''column'', N''' + REPLACE((cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ColumnName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');'
+                                                        FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0 ORDER BY cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'),
                                         MessageColumns = STUFF((SELECT ', ' + [ColumnName] FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0 ORDER BY cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
                                    FROM #Tables t WITH (NOLOCK)
                                    WHERE NewTable = 0
                                      AND EXISTS (SELECT * FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0)) t
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   
   -- No-drop protection tier (#270): when protected mode is active the caller forces
   -- @DropColumnsRemovedFromProduct to 0 so the drop block below never runs. Record the columns that
@@ -2493,9 +2682,11 @@ BEGIN TRY
   -- Need to do this a second time for the edge case of replacing a computed column with a physical column
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Adding ' + REPLACE(REPLACE(CAST(ColumnCount AS NVARCHAR(100)), '''', ''''''), '%', '%%') + ' new columns to ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') +
                                   REPLACE(REPLACE((CASE WHEN RTRIM(ISNULL(VariantList, '')) <> '' THEN ' (variant: ' + VariantList + ')' ELSE '' END) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' ADD ' + ColumnScripts + ';' AS NVARCHAR(MAX))
+                                  'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' ADD ' + ColumnScripts + ';' + AuditLines AS NVARCHAR(MAX))
                            FROM (SELECT t.[Schema], t.[Name],
                                         ColumnScripts = STUFF((SELECT ', ' + CAST([ColumnScript] AS NVARCHAR(MAX)) FROM #Columns c WITH (NOLOCK) WHERE c.[Schema] = t.[Schema] AND c.[TableName] = t.[Name] AND c.NewColumn = 1 AND RTRIM(ISNULL([ComputedExpression], '')) = '' ORDER BY c.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, ''),
+                                        AuditLines = (SELECT CHAR(13) + CHAR(10) + 'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''column'', N''' + REPLACE((c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'');'
+                                                        FROM #Columns c WITH (NOLOCK) WHERE c.[Schema] = t.[Schema] AND c.[TableName] = t.[Name] AND c.NewColumn = 1 AND RTRIM(ISNULL([ComputedExpression], '')) = '' ORDER BY c.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'),
                                         ColumnCount = (SELECT COUNT(*) FROM #Columns c WITH (NOLOCK) WHERE c.[Schema] = t.[Schema] AND c.[TableName] = t.[Name] AND c.NewColumn = 1 AND RTRIM(ISNULL([ComputedExpression], '')) = ''),
                                         VariantList = STUFF((SELECT ', ' + CAST(REPLACE(RTRIM(c.[VariantName]), '''', '''''') AS NVARCHAR(MAX))
                                                                FROM #Columns c WITH (NOLOCK)
@@ -2505,14 +2696,19 @@ BEGIN TRY
                                    WHERE NewTable = 0
                                      AND EXISTS (SELECT * FROM #Columns c WHERE c.[Schema] = t.[Schema] AND c.[TableName] = t.[Name] AND c.NewColumn = 1 AND RTRIM(ISNULL([ComputedExpression], '')) = '')) t
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
 
   RAISERROR('Drop Modified Defaults', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping default ' + REPLACE(REPLACE(dc.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(dc.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(dc.[DefaultName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'IF OBJECT_ID(N''' + REPLACE((dc.[Schema] + '.' + QUOTENAME(dc.[DefaultName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL ALTER TABLE ' + dc.[Schema] + '.' + dc.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(dc.[DefaultName]) + ';' AS NVARCHAR(MAX))
+                                  'IF OBJECT_ID(N''' + REPLACE((dc.[Schema] + '.' + QUOTENAME(dc.[DefaultName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL BEGIN ALTER TABLE ' + dc.[Schema] + '.' + dc.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(dc.[DefaultName]) + '; ' +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE((dc.[Schema] + '.' + dc.[TableName] + '.' + dc.[ColumnName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ' (default)'', ''dropped''); END' AS NVARCHAR(MAX))
                            FROM #DefaultChanges dc WITH (NOLOCK)
+                           WHERE dc.[DefaultName] IS NOT NULL
+                             -- A preview drops nothing, so a default the column-change pass would drop is still here; count it once.
+                             AND (@WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM #DefaultsToDropForChanges dd WITH (NOLOCK)
+                                                              WHERE dd.[Schema] = dc.[Schema] AND dd.[TableName] = dc.[TableName] AND dd.[DefaultName] = dc.[DefaultName]))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   
   RAISERROR('Collect Existing Foreign Keys', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#ExistingFKs') IS NOT NULL DROP TABLE #ExistingFKs
@@ -2594,10 +2790,15 @@ BEGIN TRY
   
   RAISERROR('Drop Modified Statistics', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping statistics ' + REPLACE(REPLACE(sc.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(sc.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(sc.[StatisticName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'DROP STATISTICS ' + sc.[Schema] + '.' + sc.[TableName] + '.' + sc.[StatisticName] + ';' AS NVARCHAR(MAX))
+                                  'DROP STATISTICS ' + sc.[Schema] + '.' + sc.[TableName] + '.' + sc.[StatisticName] + ';' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''statistic'', N''' + REPLACE((sc.[Schema] + '.' + sc.[TableName] + '.' + sc.[StatisticName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX))
                            FROM #StatsChanges sc WITH (NOLOCK)
+                           -- A preview drops nothing, so a statistic the column-change pass would drop is still here; count it once.
+                           WHERE @WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM #StatisticsToDropForChanges sd WITH (NOLOCK)
+                                                             WHERE sd.[Schema] = sc.[Schema] AND sd.[TableName] = sc.[TableName]
+                                                               AND sd.[StatName] = SchemaSmith.fn_StripBracketWrapping(sc.[StatisticName]))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
 
   -- No-drop protection tier (#270): when protected mode is active the caller forces
   -- @DropStatisticsRemovedFromProduct to 0 so the drop block below never runs. Record the user-created
@@ -2633,7 +2834,8 @@ BEGIN TRY
   -- a double DROP STATISTICS. Auto-created stats are already excluded from #ExistingStats.
   RAISERROR('Drop Statistics No Longer Part of The Product Definition', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping statistics ' + REPLACE(REPLACE(es.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(es.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(QUOTENAME(es.[StatsName]), '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'DROP STATISTICS ' + es.[Schema] + '.' + es.[TableName] + '.' + QUOTENAME(es.[StatsName]) + ';' AS NVARCHAR(MAX))
+                                  'DROP STATISTICS ' + es.[Schema] + '.' + es.[TableName] + '.' + QUOTENAME(es.[StatsName]) + ';' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''statistic'', N''' + REPLACE((es.[Schema] + '.' + es.[TableName] + '.' + QUOTENAME(es.[StatsName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX))
                            FROM #ExistingStats es WITH (NOLOCK)
                            JOIN #Tables t WITH (NOLOCK) ON t.[Schema] = es.[Schema] AND t.[Name] = es.[TableName]
                            WHERE t.NewTable = 0
@@ -2648,7 +2850,7 @@ BEGIN TRY
                                                  AND es.[TableName] = sd.[TableName]
                                                  AND es.[StatsName] = sd.[StatName])
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
 
   RAISERROR('Collect Existing Check Constraints', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#ExistingCheckConstraints') IS NOT NULL DROP TABLE #ExistingCheckConstraints
@@ -2954,31 +3156,63 @@ BEGIN TRY
                                   CASE WHEN si.is_primary_key = 1 OR si.is_unique_constraint = 1
                                        THEN 'IF OBJECT_ID(N''' + REPLACE(mct.[Schema] + '.' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT), '''', '''''') + ''') IS NOT NULL ALTER TABLE ' + mct.[Schema] + '.' + mct.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT) + ';'
                                        ELSE 'IF INDEXPROPERTY(OBJECT_ID(N''' + REPLACE((mct.[Schema] + '.' + mct.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + '''), N''' + REPLACE(si.[Name], '''', '''''') + ''', ''IndexID'') IS NOT NULL DROP INDEX ' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT) + ' ON ' + mct.[Schema] + '.' + mct.[TableName] + ';'
-                                       END AS NVARCHAR(MAX))
+                                       END + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''' + REPLACE(CASE WHEN si.is_primary_key = 1 OR si.is_unique_constraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((mct.[Schema] + '.' + mct.[TableName] + '.' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT)) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX))
                            FROM #MissingClusteredIndexTables mct WITH (NOLOCK)
                            JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(mct.[Schema] + '.' + mct.[TableName])
                                                             AND si.[type] IN (1, 5)
+                           -- A preview drops nothing, so a clustered index an earlier pass would drop is still here; count it once.
+                           WHERE @WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                             WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
+                                                               AND a.ObjectName = mct.[Schema] + '.' + mct.[TableName] + '.' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   
+  -- No-drop protection tier (#270): a full-text index the package no longer declares is kept, and recorded as
+  -- 'dropSuppressed' for the manifest. Taking it off the existing set keeps the pass below from comparing it with a
+  -- declaration that is not there; a declared one that changed is still rebuilt. One an earlier pass had to drop is
+  -- not listed as kept. Audit rows only -- no DDL -- so this runs regardless of @WhatIf.
+  IF @CaptureWouldDrop = 1
+  BEGIN
+    RAISERROR('Capture full-text indexes suppressed by PreventDrop (would drop by absence)', 10, 100) WITH NOWAIT
+    SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST(
+      'RAISERROR(''  Full-text index on ' + REPLACE(REPLACE(ei.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ei.[TableName], '''', ''''''), '%', '%%') + ' removed from product but PreventDrop is active -- skipping drop (protected)'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+      'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''fullTextIndex'', N''' + REPLACE((ei.[Schema] + '.' + ei.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropSuppressed'');' AS NVARCHAR(MAX))
+      FROM #ExistingFullTextIndexes ei WITH (NOLOCK)
+      JOIN sys.fulltext_indexes ft ON ft.[object_id] = OBJECT_ID(ei.[Schema] + '.' + ei.[TableName])
+      WHERE NOT EXISTS (SELECT 1 FROM #FullTextIndexes fi WITH (NOLOCK) WHERE fi.[Schema] = ei.[Schema] AND fi.[TableName] = ei.[TableName])
+        AND NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                         WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'fullTextIndex'
+                           AND a.ObjectName = ei.[Schema] + '.' + ei.[TableName])
+      FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+    IF @v_SQL IS NOT NULL EXEC(@v_SQL)
+    DELETE ei FROM #ExistingFullTextIndexes ei
+      WHERE NOT EXISTS (SELECT 1 FROM #FullTextIndexes fi WITH (NOLOCK) WHERE fi.[Schema] = ei.[Schema] AND fi.[TableName] = ei.[TableName])
+  END
+
   -- A full-text index's columns are a set: the order they are declared in is not a change.
   RAISERROR('Drop Modified or Removed FullText Indexes', 10, 100) WITH NOWAIT
   IF @v_HasFullTextIndexes = 1
   BEGIN
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping fulltext index on ' + REPLACE(REPLACE(ei.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ei.[TableName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'DROP FULLTEXT INDEX ON ' + ei.[Schema] + '.' + ei.[TableName] + ';' AS NVARCHAR(MAX))
+                                  'DROP FULLTEXT INDEX ON ' + ei.[Schema] + '.' + ei.[TableName] + ';' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''fullTextIndex'', N''' + REPLACE((ei.[Schema] + '.' + ei.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX))
                            FROM #ExistingFullTextIndexes ei WITH (NOLOCK)
                            LEFT JOIN #FullTextIndexes fi WITH (NOLOCK) ON fi.[Schema] = ei.[Schema]
                                                                       AND fi.[TableName] = ei.[TableName]
                            JOIN sys.fulltext_indexes ft ON ft.[object_id] = OBJECT_ID(ei.[Schema] + '.' + ei.[TableName])
-                           WHERE (EXISTS (SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(fi.[Columns], ''), ',') EXCEPT SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(ei.[Columns], ''), ',')) OR EXISTS (SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(ei.[Columns], ''), ',') EXCEPT SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(fi.[Columns], ''), ',')))
+                           WHERE ((EXISTS (SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(fi.[Columns], ''), ',') EXCEPT SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(ei.[Columns], ''), ',')) OR EXISTS (SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(ei.[Columns], ''), ',') EXCEPT SELECT LTRIM(RTRIM([value])) COLLATE DATABASE_DEFAULT FROM SchemaSmith.fn_SplitList(ISNULL(fi.[Columns], ''), ',')))
                               OR SchemaSmith.fn_StripBracketWrapping(fi.[FullTextCatalog]) <> SchemaSmith.fn_StripBracketWrapping(ei.[FullTextCatalog])
                               OR SchemaSmith.fn_StripBracketWrapping(fi.[KeyIndex]) <> SchemaSmith.fn_StripBracketWrapping(ei.[KeyIndex])
                               OR fi.[ChangeTracking] <> ei.[ChangeTracking]
                               OR RTRIM(ISNULL(fi.[StopList], '')) <> RTRIM(ISNULL(ei.[StopList], ''))
-                              OR fi.[TableName] IS NULL
+                              OR fi.[TableName] IS NULL)
+                             -- A preview drops nothing, so one an earlier pass would drop is still here; count it once.
+                             AND (@WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                              WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'fullTextIndex'
+                                                                AND a.ObjectName = ei.[Schema] + '.' + ei.[TableName]))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   END
   
   SET NOCOUNT OFF

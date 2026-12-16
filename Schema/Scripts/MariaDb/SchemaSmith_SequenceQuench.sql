@@ -18,6 +18,7 @@ CREATE PROCEDURE SchemaSmith_SequenceQuench(
     IN p_WhatIf TINYINT
 )
 MODIFIES SQL DATA
+SQL SECURITY INVOKER
 BEGIN
     DECLARE v_count INT DEFAULT 0;
     DECLARE v_idx INT DEFAULT 0;
@@ -35,6 +36,8 @@ BEGIN
     DECLARE v_LiveComment TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_CommentSql TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_Exists INT;
+    DECLARE v_Found TINYINT;
+    DECLARE v_TakenBy VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_Qualified VARCHAR(140) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_TypeClause VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_Clauses TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -104,6 +107,33 @@ BEGIN
                  WHERE CONVERT(TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_general_ci
                    AND CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(v_Name USING utf8mb4) COLLATE utf8mb4_general_ci
                    AND TABLE_TYPE = 'SEQUENCE';
+                -- A sequence another session's DDL holds is skipped by that read, so "absent" is opened to be sure: one that is
+                -- there after all is read again, and raises the skip (the deploy waits and runs the step again) if the read still
+                -- misses it, rather than being created a second time.
+                IF v_Exists = 0 THEN
+                    CALL SchemaSmith_WaitForTable(p_DatabaseName, v_Name, v_Found);
+                    IF v_Found <> 0 THEN
+                        SELECT COUNT(*), MAX(TABLE_COMMENT) INTO v_Exists, v_LiveComment
+                          FROM INFORMATION_SCHEMA.TABLES
+                         WHERE CONVERT(TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_general_ci
+                           AND CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(v_Name USING utf8mb4) COLLATE utf8mb4_general_ci
+                           AND TABLE_TYPE = 'SEQUENCE';
+                        IF v_Exists = 0 THEN
+                            -- The name may be a table's or a view's, not a held sequence's: then no wait will make it one.
+                            SET v_TakenBy = NULL;
+                            SELECT MAX(LOWER(REPLACE(TABLE_TYPE, 'BASE ', ''))) INTO v_TakenBy
+                              FROM INFORMATION_SCHEMA.TABLES
+                             WHERE CONVERT(TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_general_ci
+                               AND CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(v_Name USING utf8mb4) COLLATE utf8mb4_general_ci
+                               AND TABLE_TYPE IS NOT NULL AND TABLE_TYPE <> 'SEQUENCE';
+                            IF v_TakenBy IS NOT NULL THEN
+                                SET @ss_msg = LEFT(CONCAT('Sequence ', v_Name, ' cannot be created: ', v_Name, ' is already a ', v_TakenBy, ' in this database.'), 128);
+                                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+                            END IF;
+                            CALL SchemaSmith_RaiseSkippedTable(p_DatabaseName, v_Name);
+                        END IF;
+                    END IF;
+                END IF;
 
                 IF v_Exists = 0 THEN
                     SET v_Sql = CONCAT('CREATE SEQUENCE ', v_Qualified, v_TypeClause,

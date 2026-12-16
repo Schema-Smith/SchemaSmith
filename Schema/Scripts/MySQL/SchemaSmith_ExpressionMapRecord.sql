@@ -8,8 +8,9 @@ DROP PROCEDURE IF EXISTS SchemaSmith_ExpressionMapRecord//
 
 CREATE PROCEDURE SchemaSmith_ExpressionMapRecord(
     IN p_DatabaseName VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
-    IN p_WhatIf TINYINT(1)
+    IN p_WhatIf TINYINT
 )
+SQL SECURITY INVOKER
 proc: BEGIN
     DECLARE v_WorkingSetMissing TINYINT DEFAULT 0;
     DECLARE v_Probe INT;
@@ -94,7 +95,7 @@ proc: BEGIN
         SET @v_emSql = CONCAT('INSERT INTO SchemaSmith_ExpressionMap
             (ObjectSchema, ObjectTable, ObjectKind, ObjectName, Slot, AuthoredText, CanonicalText,
              PlatformName, EngineVersion, CompatLevel, UpdatedUtc)
-        SELECT ''', p_DatabaseName, ''',
+        SELECT ', QUOTE(p_DatabaseName), ',
                SchemaSmith_StripBacktickWrapping(c.TableName),
                ''CHECK'',
                SchemaSmith_StripBacktickWrapping(c.ConstraintName),
@@ -104,7 +105,7 @@ proc: BEGIN
                ''MySQL'', VERSION(), NULL, UTC_TIMESTAMP(3)
           FROM _SchemaSmith_CheckConstraints c
           JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-            ON tc.TABLE_SCHEMA = @v_emDbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = @v_emDbKey
+            ON tc.TABLE_SCHEMA = @v_emDbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = @v_emDbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(@v_emDbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = c.TableKey
            AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = c.ConstraintKey
            AND tc.CONSTRAINT_TYPE = ''CHECK''

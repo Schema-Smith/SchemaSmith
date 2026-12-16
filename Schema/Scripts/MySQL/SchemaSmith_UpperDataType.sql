@@ -11,6 +11,7 @@ CREATE FUNCTION SchemaSmith_UpperDataType(
 ) RETURNS TEXT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     -- Upper-cases a column's data-type keyword while preserving the quoted literals inside
     -- enum(...)/set(...). Those values are case-sensitive DATA, not keywords: a naive

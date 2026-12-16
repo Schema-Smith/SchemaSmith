@@ -27,7 +27,48 @@ public class DriftTests : DriftSharedTests
     protected override string QualifiedColumn(string table, string column) => $"public.{table}.{column}";
     protected override string DropTable(string table) => $"DROP TABLE IF EXISTS public.{table} CASCADE";
     protected override string DropColumn(string table, string column) => $"ALTER TABLE public.{table} DROP COLUMN {column}";
+    protected override string AddColumnAndIndex(string table, string column, string index) =>
+        $"ALTER TABLE public.{table} ADD COLUMN {column} INT NULL; CREATE INDEX {index} ON public.{table} (a)";
+    protected override string PackageName(string table, string part) => $"public.{table}.{part}";
     protected override string ViewScript(string view, int value) => $"CREATE OR REPLACE VIEW public.{view} AS SELECT {value} AS x";
     protected override string DropView(string view) => $"DROP VIEW IF EXISTS public.{view}";
     protected override string StampTable => "\"SchemaSmith\".\"KindleStamp\"";
+    protected override string DropAHelper => "DROP PROCEDURE \"SchemaSmith\".\"ModifiedTableQuench\"";
+    protected override (string Script1, string Script2, string DataType, string Drop)? ScriptedType => (
+        "DO $$ BEGIN CREATE DOMAIN public.drift_money AS numeric(10, 2); EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE DOMAIN public.drift_money AS numeric(12, 2); EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "public.drift_money", "DROP DOMAIN IF EXISTS public.drift_money CASCADE");
+
+    // A drift check on the helpers already there (KindleTheForge false) runs in no transaction, so what the expression
+    // map's scratch-copy check records for the preview stays unless it is put back; it was not put back on any drift, and a
+    // check documented as changing nothing left the map changed.
+    [Test]
+    public void ADriftCheckOnTheHelpersAlreadyThere_LeavesTheExpressionMapAsItWas()
+    {
+        const string t = "drift_adopt";
+        Exec($"DROP TABLE IF EXISTS public.{t} CASCADE");
+        Exec($"CREATE TABLE public.{t} (id INT NOT NULL, tag TEXT NULL, CONSTRAINT ck_{t} CHECK (starts_with(tag, 'a')))");
+        try
+        {
+            WriteFile("Tables", $"public.{t}.json", $$"""
+                { "Schema": "public", "Name": "{{t}}",
+                  "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false }, { "Name": "tag", "DataType": "text", "Nullable": true } ],
+                  "CheckConstraints": [ { "Name": "ck_{{t}}", "Expression": "starts_with(tag, 'a')" } ] }
+                """);
+
+            var run = RunDrift(settings: NoKindle);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(run.Log, Has.Some.Contains("on a scratch copy"), "setup: the check verified the expression, so it wrote for the preview; " + run.Describe());
+                Assert.That(Count($"SELECT COUNT(*) FROM \"SchemaSmith\".\"ExpressionMap\" WHERE \"ObjectTable\" = '{t}'"), Is.Zero,
+                    "the drift check left rows in the expression map");
+            });
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS public.{t} CASCADE");
+            Exec($"DELETE FROM \"SchemaSmith\".\"ExpressionMap\" WHERE \"ObjectTable\" = '{t}'");
+        }
+    }
 }

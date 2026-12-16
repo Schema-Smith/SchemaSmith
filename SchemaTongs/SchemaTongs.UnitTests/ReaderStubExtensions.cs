@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System;
 using System.Collections.Generic;
 using System.Data;
 using NSubstitute;
@@ -26,8 +27,22 @@ internal static class ReaderStubExtensions
     internal static void StubReaders(this IDbCommand command, params IDataReader[] readers)
     {
         var queue = new Queue<IDataReader>(readers);
-        command.ExecuteReader().Returns(_ => queue.Count > 0 ? queue.Dequeue() : Exhausted());
+        // The MySQL extraction first compares every object's name with what the account can see, and checks that no table
+        // is held by another session's DDL; these tests are about the objects themselves, so those reads find nothing and
+        // take none of the readers they stub. So too the read of where each table lives (SHOW CREATE TABLE).
+        command.ExecuteReader().Returns(_ => IsObjectNameComparison(command.CommandText) || IsHeldTableCheck(command.CommandText) || IsPlacementRead(command.CommandText) ? Exhausted()
+            : queue.Count > 0 ? queue.Dequeue() : Exhausted());
     }
+
+    private static bool IsPlacementRead(string sql) => sql != null && sql.StartsWith("SHOW CREATE TABLE ", StringComparison.Ordinal);
+
+    private static bool IsObjectNameComparison(string sql) =>
+        sql != null && (sql.Contains("SchemaSmith_ObjectNames", StringComparison.Ordinal)
+                        || sql.Contains("UNION ALL SELECT 'EVENT'", StringComparison.Ordinal));
+
+    private static bool IsHeldTableCheck(string sql) =>
+        sql != null && (sql == "SHOW WARNINGS"
+                        || sql.Contains(@"TABLE_SCHEMA = DATABASE() AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'", StringComparison.Ordinal));
 
     /// <summary>A reader with no rows, whose indexer answers rather than returning null.</summary>
     internal static IDataReader Exhausted()

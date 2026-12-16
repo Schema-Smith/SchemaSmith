@@ -52,7 +52,7 @@
           },
           "Generated": {
             "type": "string",
-            "pattern": "^(?:STORED|VIRTUAL)$"
+            "pattern": "^(?:[Ss][Tt][Oo][Rr][Ee][Dd]|[Vv][Ii][Rr][Tt][Uu][Aa][Ll])$"
           },
           "CharacterSet": {
             "type": "string"
@@ -116,7 +116,7 @@
           },
           "IndexType": {
             "type": "string",
-            "pattern": "^(?:BTREE|HASH|FULLTEXT|SPATIAL|VECTOR)$"
+            "pattern": "^(?:[Bb][Tt][Rr][Ee][Ee]|[Hh][Aa][Ss][Hh]|[Ff][Uu][Ll][Ll][Tt][Ee][Xx][Tt]|[Ss][Pp][Aa][Tt][Ii][Aa][Ll]|[Vv][Ee][Cc][Tt][Oo][Rr])$"
           },
           "Visible": {
             "type": "boolean"
@@ -153,11 +153,11 @@
           },
           "DeleteAction": {
             "type": "string",
-            "pattern": "^(NO ACTION|RESTRICT|CASCADE|SET NULL|SET DEFAULT)?$"
+            "pattern": "^(?:[Nn][Oo] [Aa][Cc][Tt][Ii][Oo][Nn]|[Rr][Ee][Ss][Tt][Rr][Ii][Cc][Tt]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee]|[Ss][Ee][Tt] [Nn][Uu][Ll][Ll]|[Ss][Ee][Tt] [Dd][Ee][Ff][Aa][Uu][Ll][Tt]|)$"
           },
           "UpdateAction": {
             "type": "string",
-            "pattern": "^(NO ACTION|RESTRICT|CASCADE|SET NULL|SET DEFAULT)?$"
+            "pattern": "^(?:[Nn][Oo] [Aa][Cc][Tt][Ii][Oo][Nn]|[Rr][Ee][Ss][Tt][Rr][Ii][Cc][Tt]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee]|[Ss][Ee][Tt] [Nn][Uu][Ll][Ll]|[Ss][Ee][Tt] [Dd][Ee][Ff][Aa][Uu][Ll][Tt]|)$"
           },
           "ShouldApplyExpression": {
             "type": "string"
@@ -247,7 +247,7 @@
             },
             "ContentEncoding": {
               "type": "string",
-              "pattern": "^(?:Json|Xml)$"
+              "pattern": "^(?:[Jj][Ss][Oo][Nn]|[Xx][Mm][Ll])$"
             },
             "TimeZone": {
               "type": "string",
@@ -292,7 +292,7 @@
               },
               "ContentEncoding": {
                 "type": "string",
-                "pattern": "^(?:Json|Xml)$"
+                "pattern": "^(?:[Jj][Ss][Oo][Nn]|[Xx][Mm][Ll])$"
               },
               "TimeZone": {
                 "type": "string",
@@ -426,7 +426,7 @@
     },
     "Compression": {
       "type": "string",
-      "pattern": "^(?:zlib|lz4|none)$",
+      "pattern": "^(?:[Zz][Ll][Ii][Bb]|[Ll][Zz]4|[Nn][Oo][Nn][Ee])$",
       "description": "MySQL only. InnoDB transparent page compression for the table's tablespace file. MariaDB spells this PAGE_COMPRESSED instead. MySQL only."
     },
     "KeyBlockSize": {
@@ -440,7 +440,7 @@
       "properties": {
         "Method": {
           "type": "string",
-          "pattern": "^(?:RANGE|LIST|HASH|KEY|LINEAR HASH|LINEAR KEY|RANGE COLUMNS|LIST COLUMNS|SYSTEM_TIME)$",
+          "pattern": "^(?:[Rr][Aa][Nn][Gg][Ee]|[Ll][Ii][Ss][Tt]|[Hh][Aa][Ss][Hh]|[Kk][Ee][Yy]|[Ll][Ii][Nn][Ee][Aa][Rr] [Hh][Aa][Ss][Hh]|[Ll][Ii][Nn][Ee][Aa][Rr] [Kk][Ee][Yy]|[Rr][Aa][Nn][Gg][Ee] [Cc][Oo][Ll][Uu][Mm][Nn][Ss]|[Ll][Ii][Ss][Tt] [Cc][Oo][Ll][Uu][Mm][Nn][Ss]|[Ss][Yy][Ss][Tt][Ee][Mm]_[Tt][Ii][Mm][Ee])$",
           "description": "RANGE, LIST, HASH, KEY, LINEAR HASH, LINEAR KEY, RANGE COLUMNS, LIST COLUMNS or SYSTEM_TIME. The LINEAR forms take a PartitionCount, as HASH and KEY do. SYSTEM_TIME (MariaDB) partitions a system-versioned table's history and takes SystemTime instead of an Expression."
         },
         "Expression": {
@@ -463,7 +463,7 @@
           "properties": {
             "Method": {
               "type": "string",
-              "pattern": "^(?:HASH|KEY|LINEAR HASH|LINEAR KEY)$",
+              "pattern": "^(?:[Hh][Aa][Ss][Hh]|[Kk][Ee][Yy]|[Ll][Ii][Nn][Ee][Aa][Rr] [Hh][Aa][Ss][Hh]|[Ll][Ii][Nn][Ee][Aa][Rr] [Kk][Ee][Yy])$",
               "description": "HASH, KEY, LINEAR HASH or LINEAR KEY."
             },
             "Expression": {
@@ -543,7 +543,7 @@
     },
     "Encryption": {
       "type": "string",
-      "pattern": "^(?:Y|N)$",
+      "pattern": "^(?:[Yy]|[Nn])$",
       "description": "MySQL only. InnoDB at-rest tablespace encryption ('Y' or 'N'). MariaDB spells this ENCRYPTED=YES/NO instead. MySQL only."
     },
     "Tablespace": {

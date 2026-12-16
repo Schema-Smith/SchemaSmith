@@ -89,6 +89,28 @@ public static class ConfigHelper
     /// <summary>Whether this run's logs are JSON lines (LogFormat: json), so nothing else may be written to standard output.</summary>
     public static bool JsonLogs { get; private set; }
 
+    // A host that starts the tool without a window (a runner, a CI agent, a service) gives it a hidden console on the OEM
+    // code page, so a reader that takes the redirected output as UTF-8, as such hosts do, gets a garbled — or ─. A
+    // console with a window keeps its code page, which the shell reading it expects, and a writer a caller installed
+    // stays: only the system's own code-page writer of a redirected stream is replaced.
+    private static void Utf8OutputWithoutAConsoleWindow()
+    {
+        if (!OperatingSystem.IsWindows() || NativeConsole.GetConsoleWindow() != IntPtr.Zero) return;
+        if (Console.IsOutputRedirected && IsCodePageWriter(Console.Out))
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+        if (Console.IsErrorRedirected && IsCodePageWriter(Console.Error))
+            Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+    }
+
+    private static bool IsCodePageWriter(TextWriter writer) => writer.Encoding.CodePage is not (65001 or 1200);
+
+    private static class NativeConsole
+    {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+        internal static extern IntPtr GetConsoleWindow();
+    }
+
     private static void UseUtf8Console()
     {
         try
@@ -148,6 +170,7 @@ public static class ConfigHelper
         {
             var config = FactoryContainer.Resolve<IConfigurationRoot>();
             if (config != null) return config;
+            Utf8OutputWithoutAConsoleWindow();
 
             // Config bootstrap must read the REAL current directory, not a mockable isolator:
             // tests register a mock IDirectory for other components, and a mock's null

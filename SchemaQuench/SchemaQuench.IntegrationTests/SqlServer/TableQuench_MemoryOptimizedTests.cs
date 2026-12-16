@@ -41,7 +41,8 @@ public class TableQuench_MemoryOptimizedTests : BaseTableQuenchTests
         if (Convert.ToInt32(cmd.ExecuteScalar()) != 1)
             Assert.Ignore("This SQL Server edition does not support memory-optimized tables (IsXTPSupported = 0).");
 
-        cmd.CommandText = $"CREATE DATABASE [{_db}]";
+        // Case-sensitive like the suite's own database, so a value compared exactly would show here too.
+        cmd.CommandText = $"CREATE DATABASE [{_db}] COLLATE {Schema.IntegrationTests.SqlServer.ForeignCollation.For(cmd)}";
         cmd.ExecuteNonQuery();
         cmd.CommandText = $@"
 DECLARE @v_Path NVARCHAR(500) = (SELECT LEFT(physical_name, LEN(physical_name) - CHARINDEX('\', REVERSE(physical_name)) + 1) FROM sys.master_files WHERE database_id = DB_ID('{_db}') AND file_id = 1);
@@ -192,6 +193,41 @@ EXEC('ALTER DATABASE [{_db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' 
 
                 Assert.That(extracted.MemoryOptimized, Is.True, "extraction must round-trip the memory-optimized flag");
                 Assert.That(extracted.Durability, Is.EqualTo("SCHEMA_AND_DATA"));
+            });
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{table}];";
+            cmd.ExecuteNonQuery();
+        }
+        conn.Close();
+    }
+
+    // Durability cannot be altered, so a value compared exactly would refuse the second deploy rather than rebuild. This
+    // fixture's database is case-sensitive (ForeignCollation), where a lower-case declaration would show it.
+    [Test]
+    public void LowerCaseDurability_DeploysAndASecondDeployLeavesTheTableAlone()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var product = $"MOLowerDurability_{uid}";
+        var table = $"MOLowerDurability_{uid}";
+
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+
+        try
+        {
+            RunTableQuenchProc(cmd, WithMemoryOptimizedTable(table, "schema_only", bucketCount: 512), productName: product);
+            cmd.CommandText = $"SELECT OBJECT_ID('dbo.{table}')";
+            var created = cmd.ExecuteScalar();
+            RunTableQuenchProc(cmd, WithMemoryOptimizedTable(table, "schema_only", bucketCount: 512), productName: product);
+            Assert.Multiple(() =>
+            {
+                cmd.CommandText = $"SELECT durability_desc FROM sys.tables WHERE [object_id] = OBJECT_ID('dbo.{table}')";
+                Assert.That(cmd.ExecuteScalar()?.ToString(), Is.EqualTo("SCHEMA_ONLY"));
+                cmd.CommandText = $"SELECT OBJECT_ID('dbo.{table}')";
+                Assert.That(cmd.ExecuteScalar(), Is.EqualTo(created), "the second deploy must not re-create the table");
             });
         }
         finally

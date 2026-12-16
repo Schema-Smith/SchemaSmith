@@ -29,7 +29,11 @@ CREATE PROCEDURE SchemaSmith.TableQuench
     @CdcSupportsNetChanges BIT = NULL,
     -- OnlineApply (OFF, PREFER or REQUIRE) and the resumable build's minutes, forwarded to the table and index passes.
     @OnlineApply VARCHAR(7) = 'OFF',
-    @OnlineApplyMaxDuration INT = NULL
+    @OnlineApplyMaxDuration INT = NULL,
+    -- The destructive-change policy (allow or fail) and the changes it accepts, forwarded to ModifiedTableQuench, which
+    -- owns the gate. 'allow' is what an existing caller got before, so passing nothing changes nothing.
+    @DestructiveChangePolicy VARCHAR(5) = 'allow',
+    @AcceptDestructive NVARCHAR(MAX) = NULL
 AS
 BEGIN TRY
     SET NOCOUNT ON
@@ -57,7 +61,8 @@ BEGIN TRY
   {{CdcRotateTable}}
   EXEC SchemaSmith.ModifiedTableQuench @ProductName = @ProductName, @WhatIf = @WhatIf, @DropUnknownIndexes = @DropUnknownIndexes, @DropTablesRemovedFromProduct = @DropTablesRemovedFromProduct, @DropSchemaBoundDependents = @DropSchemaBoundDependents,
                                        @RebuildPolicyMode = @RebuildPolicyMode, @RebuildPolicyThreshold = @RebuildPolicyThreshold, @RebuildPolicyOnOrderMismatch = @RebuildPolicyOnOrderMismatch,
-                                       @OnlineApply = @OnlineApply, @OnlineApplyMaxDuration = @OnlineApplyMaxDuration
+                                       @OnlineApply = @OnlineApply, @OnlineApplyMaxDuration = @OnlineApplyMaxDuration,
+                                       @DestructiveChangePolicy = @DestructiveChangePolicy, @AcceptDestructive = @AcceptDestructive
   EXEC SchemaSmith.MissingIndexesAndConstraintsQuench @ProductName, @WhatIf, @OnlineApply = @OnlineApply, @OnlineApplyMaxDuration = @OnlineApplyMaxDuration
   -- Once every index exists: a declared Disabled state is state on an index that must already be there. Before the
   -- foreign keys and constraint states, because disabling a key's index disables the keys that reference it, and

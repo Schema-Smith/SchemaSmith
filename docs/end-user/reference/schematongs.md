@@ -43,7 +43,7 @@ SchemaTongs connects to the source database, reads every enabled object type, an
 
 ### Schema-only mode
 
-If you just need to regenerate the `.json-schemas/*.schema` validation files for an existing product -- without connecting to a database -- use the `--WriteSchemasOnly` switch. It also adds the `$schema` reference to each package file that lacks one, which is how a package extracted before v2.7.0 gains editor validation without being re-extracted. The product path comes from your `SchemaTongs.settings.json` (or an environment variable override), not from the command line:
+If you just need to regenerate the `.json-schemas/*.schema` validation files for an existing product -- without connecting to a database -- use the `--WriteSchemasOnly` switch. It also adds the `$schema` reference to each package file that lacks one, which is how a package extracted before v2.7.0 gains editor validation without being re-extracted. The product path is the `Product:Path` setting, read from your `SchemaTongs.settings.json`, an environment variable or a `--Key=value` override on the command line; left blank, it is the current directory:
 
 ```bash
 # Run from the directory that contains SchemaTongs.settings.json with Product:Path already set
@@ -51,6 +51,10 @@ SchemaTongs --WriteSchemasOnly
 
 # Or set the path inline via environment variable (note the double underscore for the nested key)
 SmithySettings_Product__Path=./my-product SchemaTongs --WriteSchemasOnly
+
+
+# Or as a command-line override (an override needs the '=')
+SchemaTongs --WriteSchemasOnly --Product__Path=./my-product
 ```
 
 This reads the `Platform` from `Product.json`, regenerates the schema files on the fly from the current engine's C# domain types, and exits. No database connection, no extraction. Useful when you've updated SchemaSmith and want CI validation to match the new engine without re-extracting.
@@ -65,7 +69,7 @@ Before any extraction work begins, SchemaTongs detects the **source** server's v
 Source SqlServer version 16.0.4260.1 (compatibility level 160)
 ```
 
-The compatibility level is appended on SQL Server only; the other engines have no such concept. The version string is whatever the engine itself publishes — see [SchemaQuench — The detected version is reported in each engine's own form](schemaquench.md#the-detected-version-is-reported-in-each-engines-own-form) for why the four differ.
+The compatibility level is appended on SQL Server only; the other engines have no such concept. The version string is whatever the engine itself publishes — see [SchemaQuench — The detected version is reported in each engine's own form](engine-compatibility.md#the-detected-version-is-reported-in-each-engines-own-form) for why the four differ.
 
 **The floor is structural, not opt-in.** You declare nothing. It is the version below which the engine scripts do not run at all — SQL Server 2008, PostgreSQL 12, MySQL 5.7.16 (8.0.11 on the 8.0 line), MariaDB 10.2.13. A below-floor source aborts before extraction starts:
 
@@ -83,10 +87,51 @@ srv01: database Northwind is at compatibility level 90; SchemaSmith requires 100
 
 Failing here is deliberate. Without the pre-flight, a below-floor source dies deep inside extraction with a raw engine error — on SQL Server, typically `'STRING_AGG' is not a recognized built-in function name`, which reads like a SchemaSmith bug rather than an unsupported server.
 
-> **This is not `Product.MinimumVersion`.** That is a separate, opt-in gate you declare per product to raise the floor *further*, and it is a deployment-time concern — see [SchemaQuench — MinimumVersion pre-flight gate](schemaquench.md#minimumversion-pre-flight-gate). The floor described here is always enforced and cannot be lowered or disabled.
+> **This is not `Product.MinimumVersion`.** That is a separate, opt-in gate you declare per product to raise the floor *further*, and it is a deployment-time concern — see [SchemaQuench — MinimumVersion pre-flight gate](engine-compatibility.md#minimumversion-pre-flight-gate). The floor described here is always enforced and cannot be lowered or disabled.
 
 ---
 
+## Privileges
+
+SchemaTongs reads the source through SchemaSmith's helper routines, which live in the source database ([What SchemaSmith Installs](schemaquench.md#what-schemasmith-installs-in-your-database)). What the account needs depends on whether they are already there.
+
+**Helpers current: read access.** When a run of this SchemaSmith version has already installed the helpers in the source database, extraction only reads them. On MySQL, where the account holds `CREATE TEMPORARY TABLES`, SchemaTongs keeps a session temporary table; nothing lasting is written. The account needs read access to the objects it extracts, `EXECUTE` on SchemaSmith's routines and `SELECT` on SchemaSmith's tables there (on SQL Server, `SELECT` on the `SchemaSmith` schema, which also covers the table-valued functions the helpers use). An account that cannot read SchemaSmith's tables stops before anything is extracted, with exit code `3`:
+
+```
+SchemaSmith reads its helper routines' stamp in <database> before it uses them, and this account could not: <the engine's message> Grant this account SELECT on SchemaSmith's tables there and EXECUTE on its routines (enough when the helpers are current), or, to install or replace them, see "Installing the helpers" in the SchemaQuench reference.
+```
+
+On MySQL and MariaDB, reading the definitions of views, routines, triggers and events needs further rights; see [MySQL and MariaDB](#mysql-and-mariadb).
+
+**Helpers missing or from another version: install rights.** Extraction installs the helpers first, and that needs the per-engine rights in [Installing the helpers](schemaquench.md#installing-the-helpers). An account without them is told what SchemaSmith was doing, the engine's own words and the grant for its engine, and the run stops with exit code `3`. Instead of granting them, you can run once as an account that has them: any deploy or extraction by it installs the helpers, and later runs need only the read access above. A read-only source is checked rather than installed into; see [Extracting from a Read-Only Replica](#extracting-from-a-read-only-replica).
+
+Three parts of the MySQL grant need a word of explanation:
+
+- **`PROCESS`.** The helpers extraction uses are `SQL SECURITY DEFINER` routines owned by the account that installs them, so they run with that account's rights whoever calls them. They read InnoDB's own catalog views (`INFORMATION_SCHEMA.INNODB_TABLES` and its neighbours), which MySQL shows only to an account holding `PROCESS`. The installing account needs it; an account that only calls the helpers later does not. Helpers installed by an account without it extract no table on MySQL: each one fails with `MySQL error extracting <table>: Access denied; you need (at least one of) the PROCESS privilege(s) for this operation`, and the run exits `2`. Grant `PROCESS` to the account that installed them and run again.
+- **`SYSTEM_USER` (MySQL 8.0 and later).** MySQL lets only an account holding `SYSTEM_USER` replace a routine whose definer holds it. Helpers installed by such an account (`root`, for one) can therefore be replaced, when a run of another SchemaSmith version arrives, only by an account that also holds it. Either grant `SYSTEM_USER` to the account for the update, or have an account that holds it run once to replace the helpers. The second way leaves the helpers owned by that account again, so the next version's update meets the same rule; installing with the account that will keep running SchemaSmith avoids it.
+- **Binary logging.** With binary logging on, the server's rule for who may create a stored function applies, on MariaDB as well: the installing account also needs `SUPER`, or the server needs `log_bin_trust_function_creators=1`.
+
+**PostgreSQL: a table the account cannot fully read is not extracted.** `information_schema` shows a role only the columns it holds a privilege on, so a table the account holds no privilege on, or one on only some of its columns, or one in a schema it has no `USAGE` on, would be written with columns missing. It is skipped instead, with a warning that names it:
+
+```
+<schema>.<table> was not extracted: this account holds no privilege on it, or one on only some of its columns, so it cannot be read in full. Any file it has in the package is kept as it was, and the package is not up to date for it. Grant this account SELECT on the whole table (and USAGE on its schema).
+```
+
+The rest of the database extracts, and the run exits `1`. The table's owner, or a member of the owning role, needs no grant on the table, only `USAGE` on its schema. PostgreSQL shows every role its views, triggers and routines, so nothing else can be hidden there.
+
+**MySQL and MariaDB: an object the account cannot see is named.** The catalog lists an account only the tables, views, triggers, events, routines and (MariaDB) sequences and packages it holds a privilege on. SchemaSmith's helpers list them all by name, so each one the account was not shown is named with the grant it needs, any file it has in the package is kept as it was, and the run exits `1`:
+
+```
+Table <name> was not extracted: this account holds no privilege that lets it see it. Any file it has in the package is kept as it was, and the package is not up to date for it. Grant this account SELECT on the table.
+```
+
+A view needs `SELECT` and `SHOW VIEW` on it, a trigger (named with its table) `TRIGGER` on its table, an event `EVENT` on the database, a procedure, function or package `EXECUTE` on it, and a sequence `SELECT` on it. A privilege on the database shows every routine in it, so a routine is hidden only from an account granted routines one by one. A routine the account can see but whose definition it cannot read is skipped with its own message.
+
+**SQL Server: a login that cannot see every object is warned.** SQL Server shows a login only the objects it holds a permission on, and SchemaSmith runs nothing there with more than the login's own rights, so a hidden object cannot be named. A login that does not see every object in the database (one that is not `sysadmin`, the owner or a `db_owner` member, and holds no `VIEW DEFINITION` on the database) is told once that objects may be missing, with the grant, and the run exits `1`.
+
+**Hidden objects and orphans.** A file whose object the account cannot see is not treated as an orphan; see [Orphan Detection](#orphan-detection).
+
+---
 
 ## Extracting from a Read-Only Replica
 
@@ -143,6 +188,7 @@ For the full explanation of configuration loading, environment variable mapping,
     "Platform": "",
     "CompatEncoding": "",              // auto (blank), legacy or modern
     "CommandTimeoutSeconds": 0,        // how long one extraction command may run; 0 (default) = no limit
+    "LockTimeoutSeconds": 30,          // MySQL / MariaDB: how long to wait for a table another session's DDL holds
     "ConnectionProperties": {
       "TrustServerCertificate": "True"
     }
@@ -219,7 +265,7 @@ For the full explanation of configuration loading, environment variable mapping,
 }
 ```
 
-The platform-specific `ShouldCast` flags are simply ignored when they don't apply to the configured `Source:Platform`. You can leave the full set in place across all your environments. Every `ShouldCast` object flag defaults to `true` when it is left out; `ValidateScripts`, the deprecated `ScriptDynamicDependencyRemovalForFunctions` and the [settings and server-object switches](#server-and-database-settings) default to `false`. In the MySQL family, `Sequences` and `Packages` act on MariaDB only -- MySQL has neither object, so the flags mean nothing there whatever they say. `Source:CompatEncoding` takes `auto` (the default when blank), `legacy` or `modern`, choosing the payload encoding SchemaTongs uses against a SQL Server source; `auto` picks the legacy form when the database's compatibility level is below 130 or the server is older than SQL Server 2017. `Source:CommandTimeoutSeconds` is how long one extraction command may run, `0` (the default) for no limit; a command timeout set in `ConnectionProperties` or a `--ConnectionString` takes precedence.
+The platform-specific `ShouldCast` flags are simply ignored when they don't apply to the configured `Source:Platform`. You can leave the full set in place across all your environments. Every `ShouldCast` object flag defaults to `true` when it is left out; `ValidateScripts`, the deprecated `ScriptDynamicDependencyRemovalForFunctions` and the [settings and server-object switches](#server-and-database-settings) default to `false`. In the MySQL family, `Sequences` and `Packages` act on MariaDB only -- MySQL has neither object, so the flags mean nothing there whatever they say. `Source:CompatEncoding` takes `auto` (the default when blank), `legacy` or `modern`, choosing the payload encoding SchemaTongs uses against a SQL Server source; `auto` picks the legacy form when the database's compatibility level is below 130 or the server is older than SQL Server 2017. `Source:CommandTimeoutSeconds` is how long one extraction command may run, `0` (the default) for no limit; a command timeout set in `ConnectionProperties` or a `--ConnectionString` takes precedence. `Source:LockTimeoutSeconds` is how long extraction waits for a table another session holds, 30 seconds unless set ([A table another session holds](#a-table-another-session-holds)).
 
 ### Source connection
 
@@ -232,16 +278,36 @@ The platform-specific `ShouldCast` flags are simply ignored when they don't appl
 | `Source:Password` | string | _(empty)_ | Login password. |
 | `Source:Database` | string | _(required)_ | Name of the database to extract from. |
 | `Source:ConnectionProperties` | object | `{}` | Arbitrary key-value pairs appended to the connection string. Platform-specific keys -- see the [Configuration Reference](configuration.md#connection-configuration). |
+| `Source:CommandTimeoutSeconds` | int | `0` | How long one extraction command may run; `0` is no limit, and at most `2000000` (about 23 days). A command timeout set in `ConnectionProperties` or a `--ConnectionString` takes precedence. |
+| `Source:LockTimeoutSeconds` | int | `30` | How long extraction waits for a table another session holds, 1--86400. See [A table another session holds](#a-table-another-session-holds). |
+
+#### A table another session holds
+
+A table another session is changing (its DDL), or has locked, cannot be read until that session lets go. SchemaTongs waits
+up to `Source:LockTimeoutSeconds` for each read of it, then stops with exit code `2`, writes nothing it could not read in full, and
+says which table it could not read, and why. On MySQL 5.7 and MariaDB more than one read can wait on it, so more than one wait of
+`Source:LockTimeoutSeconds` can pass before it stops:
+
+```
+<database>.<table> is held by another session (its DDL, or a lock it took), so it could not be read in full while <what it was reading> (SchemaTongs waits up to 30 seconds for it, Source:LockTimeoutSeconds). Extraction stopped, and nothing it could not read in full was written. Run again once that DDL has finished, or wait longer with that setting.
+```
+
+When the table cannot be named, the message begins `A table in <database>`. Tables read in full before the stop may
+already have been written; the held table's file, and every object after it, is left as it was. On MySQL 5.7 and
+MariaDB a held table reads past the wait as if it were missing or had no columns; SchemaTongs checks for that rather
+than write a table short of its columns. On MySQL 5.7 and MariaDB an extraction limited to listed objects ([`ObjectList`](#objectlist-filtering))
+still stops when another session's DDL holds any table in the database, naming that table, once its wait has run out; more
+than one wait of `Source:LockTimeoutSeconds` can pass before it stops. On MySQL 8.0 and later it extracts the listed objects.
 
 Each connection key falls back to its `Target:` twin when the `Source:` key is absent -- `Platform`, `Server`, `Port`, `User`, `Password`, `IntegratedSecurity`, and `ConnectionProperties` -- so one settings file can point SchemaQuench and SchemaTongs at the same server.
 
-The `--ConnectionString` switch bypasses all `Source` settings entirely. When provided, `Server`, `Port`, `User`, `Password`, `Database`, and `ConnectionProperties` are all ignored. `Source:Platform` (or its `Target:Platform` twin) is still required so the right adapter can claim the connection.
+The `--ConnectionString` switch replaces the `Source` connection settings. When provided, `Server`, `Port`, `User`, `Password` and `ConnectionProperties` are ignored. `Source:Platform` (or its `Target:Platform` twin) is still required so the right adapter can claim the connection. `Source:Database` still names the template and its `<Template>Db` token, so the two must agree: a connection string that names a different database stops the run with exit code `2`, naming both; one that names no database connects to `Source:Database`; and with no `Source:Database`, the database the connection string names is used.
 
 ### Product output
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `Product:Path` | string | _(required)_ | Directory where the schema package is created or updated. |
+| `Product:Path` | string | `"."` | Directory where the schema package is created or updated. Blank or left out, it is the current directory. |
 | `Product:Name` | string | _(directory name)_ | Product name written to `Product.json`. If blank, defaults to the last segment of `Product:Path`. |
 | `Product:CheckConstraintStyle` | string | `ColumnLevel` | Controls how check constraints are written when creating a new `Product.json`. See [CheckConstraintStyle](#checkconstraintstyle). |
 | `Product:ObjectOrder` | string | `Physical` | Sequence used for a table's **column list** when there is nothing to preserve. `Physical` uses the table's own column order; `Name` sorts alphabetically. Every other list is always name-ordered. See [Column and object order](#column-and-object-order). |
@@ -293,7 +359,7 @@ Control exactly what gets cast from the database. Each object type can be indivi
 
 **Created once, not converged.** Schemas, user-defined and table types, synonyms, full-text catalogs and stop lists, and XML schema collections are written as a `CREATE` inside an existence check (`IF NOT EXISTS (...)`). SQL Server cannot alter most of them in place, and a type cannot be dropped while a column or parameter uses it, so the script never replaces what is there. A redeploy is therefore safe, and an edited script changes nothing once the object exists. To change one, write the change as a [migration script](schemaquench.md#migration-script-tracking): an `ALTER` where SQL Server has one (`ALTER XML SCHEMA COLLECTION ... ADD`, `ALTER FULLTEXT CATALOG`), otherwise a drop and re-create in an order its dependents allow. Module scripts (views, functions, procedures, triggers) are different: they are written as `CREATE OR ALTER` (or the `Legacy` stub and `ALTER`), so an edit deploys.
 
-**A sequence is written as declared JSON** in `Sequences/` (SQL Server 2012 and later), its current value never, so the deploy converges each attribute `ALTER SEQUENCE` can change and never resets it (see [Sequence JSON Format](schema-packages.md#sequence-json-format-postgresql-sql-server-mariadb)). A re-extraction that writes `X.json` beside the `X.sql` an earlier version wrote treats the script as superseded, not orphaned: it is reported, deleted under `DetectDeleteAndCleanup`, and never dropped by a cleanup script.
+**A sequence is written as declared JSON** in `Sequences/` (SQL Server 2012 and later), its current value never, so the deploy converges each attribute `ALTER SEQUENCE` can change and never resets it (see [Sequence JSON Format](declared-objects.md#sequence-json-format-postgresql-sql-server-mariadb)). A re-extraction that writes `X.json` beside the `X.sql` an earlier version wrote treats the script as superseded, not orphaned: it is reported, deleted under `DetectDeleteAndCleanup`, and never dropped by a cleanup script.
 
 ### PostgreSQL
 
@@ -341,7 +407,7 @@ Range types, operators and casts are created where they are missing and left alo
 - **A routine or trigger script sets the object's own `sql_mode` around its `CREATE`** and restores the session's mode afterwards. The server renders the text in that mode (double-quoted identifiers under `ANSI_QUOTES`, Oracle syntax under `ORACLE`) and runs the body under it, so the deployed object keeps it whatever mode the target server runs.
 - **A trigger's `FOLLOWS` is rebuilt from the catalog's `ACTION_ORDER`.** `SHOW CREATE TRIGGER` returns the statement as it was written, which never carries the order. A follower whose file sorts before its predecessor fails on the deploy's first pass and is created on the retry pass.
 - **A MariaDB package and its body are one file in `Packages/`**: `DROP PACKAGE IF EXISTS`, then each half under the `sql_mode` it was created in (`ORACLE`, or from 11.4 any mode), so a redeploy replaces both. A package with no body is written without one. The folder is added to `Template.json` the first time a package is extracted.
-- **A MariaDB sequence is written as declared JSON in `Sequences/`**, its options read from `SHOW CREATE SEQUENCE` and its current value never, so the deploy converges each attribute in place and never resets it (see [Sequence JSON Format](schema-packages.md#sequence-json-format-postgresql-sql-server-mariadb)). A column default of `nextval(`db`.`s`)` is written with the bare sequence name, so the package deploys to any database.
+- **A MariaDB sequence is written as declared JSON in `Sequences/`**, its options read from `SHOW CREATE SEQUENCE` and its current value never, so the deploy converges each attribute in place and never resets it (see [Sequence JSON Format](declared-objects.md#sequence-json-format-postgresql-sql-server-mariadb)). A column default of `nextval(`db`.`s`)` is written with the bare sequence name, so the package deploys to any database.
 
 A view is written as `CREATE OR REPLACE VIEW`, so a view that fails to deploy leaves the previous view in place. A reference to a table in the same database is written unqualified, and a reference to another database keeps its qualifier, so the package deploys to a database of any name.
 
@@ -378,6 +444,8 @@ SchemaTongs can capture how a reference server is configured, so a package bring
 ```
 
 **Three output forms.** `Json` writes the settings files. `Script` writes one compare-then-set script per setting instead -- into a `ServerSettings` folder registered as a product `Before` folder, or a `DatabaseSettings` folder registered as the template's `Setup` folder -- for a team that would rather review SQL. `Both` writes the JSON, which deploys, and the scripts into `ServerSettingsScripts` / `DatabaseSettingsScripts`, which no slot runs, as a copy to read; nothing is applied twice.
+
+A value that no supported version of the engine takes -- outside the setting's range, or not one of its words, by the engine's own catalog -- is not scripted: the extraction warns `<setting> is not scripted: <reason>` and goes on, rather than writing a script that every deploy would run against a server that refuses the value (MySQL and MariaDB hold the nearest number in range instead, with a warning). `--Validate` warns of the same values in a settings file (`SS-SET-005`).
 
 ### Server objects (SQL Server)
 
@@ -422,8 +490,9 @@ The keys are `ScriptObjectType` values (e.g., `Schemas`, `Functions`, `Views`, `
 A few rules:
 
 - **Fixed folders cannot be remapped.** `IndexedViews` (SQL Server) and `MaterializedViews` (PostgreSQL) always live in `Indexed Views/` and `Materialized Views/`. Tables always live in `Tables/`.
-- **Duplicate folder names are rejected.** SchemaTongs validates the mapping at startup; if two object types map to the same folder, you get an error before extraction begins.
+- **Duplicate folder names are rejected.** SchemaTongs validates the mapping before it writes anything: an unknown object type, a fixed folder, or two object types mapped to the same folder stops the run with exit code `2`, and no `Product.json`, `Template.json` or folder is created, so the corrected rerun starts clean.
 - **Unmapped types use the platform default.** Anything you leave out of `FolderMapping` keeps its standard folder name.
+- **An existing template keeps its folders.** The mapping shapes a template SchemaTongs creates. Once `Template.json` exists, its `ScriptFolders` decide where each type goes, and a mapping that names a different folder draws a warning; edit `Template.json` (and move the folder) to rename one later.
 
 This pairs naturally with the `ScriptFolders` array on `Template.json`. You can extract using your renamed folder layout and SchemaQuench will still pick up the right slot for each folder.
 
@@ -454,8 +523,8 @@ Databases change. Objects get dropped or renamed. The old script files linger in
 | Mode | Behavior |
 |---|---|
 | `Detect` | Orphaned files are logged as warnings. No files are modified or deleted. **Default.** |
-| `DetectWithCleanupScripts` | Orphaned files are logged. For each orphan in a script folder, a cleanup script containing a `DROP` statement is generated as `_OrphanCleanup_<FolderName>.sql` in the log directory. An orphaned schema, operator or cast gets no `DROP` line -- a schema is never dropped this way, and an operator's or cast's file name cannot be read back into the signature a `DROP` needs -- but it is still reported. The orphaned files themselves are left in place. |
-| `DetectDeleteAndCleanup` | Orphaned files are deleted from the package. Cleanup `DROP` scripts are generated in the log directory. |
+| `DetectWithCleanupScripts` | Orphaned files are logged. For each orphan in a script folder, a cleanup script containing a `DROP` statement is generated as `_OrphanCleanup_<FolderName>.sql` in the template's `Logs` folder (`Templates/<Name>/Logs/`), with any spaces in the folder name removed (`_OrphanCleanup_TextSearchConfigurations.sql`). An orphaned schema, operator or cast gets no `DROP` line -- a schema is never dropped this way, and an operator's or cast's file name cannot be read back into the signature a `DROP` needs -- but it is still reported. The orphaned files themselves are left in place. |
+| `DetectDeleteAndCleanup` | Orphaned files are deleted from the package. Cleanup `DROP` scripts are generated in the template's `Logs` folder, as above. |
 
 ### When to use each mode
 
@@ -465,7 +534,7 @@ Databases change. Objects get dropped or renamed. The old script files linger in
 
 ### How it works
 
-SchemaTongs builds a file index for each extraction folder before extraction begins. As objects are extracted and written to disk, each file is marked as "written." After extraction completes, any indexed file that wasn't written is an orphan. Cleanup scripts from previous runs are archived into numbered `SchemaTongs.NNNN` backup directories before new ones are generated.
+SchemaTongs builds a file index for each extraction folder before extraction begins. As objects are extracted and written to disk, each file is marked as "written." After extraction completes, any indexed file that wasn't written is an orphan. Cleanup scripts a previous run left in the template's `Logs` folder are moved into a subfolder of it named for the time of the move (`yyyy-MM-dd_HHmmss`) before new ones are generated.
 
 Orphan detection only runs for object types that were fully extracted (`ShouldCast` flag enabled and no `ObjectList` filter active).
 
@@ -473,6 +542,8 @@ Two kinds of file are never orphans, because extraction was never going to write
 
 - **Files in the SchemaSmith namespace** -- `SchemaSmith.<name>` on SQL Server and PostgreSQL, `SchemaSmith_<name>` on MySQL and MariaDB. Extraction does not read that namespace (see [Excluded Objects](#excluded-objects)), but your own objects can live there: the [recycle-bin hooks](recyclebin.md) do.
 - **Gated table declarations** -- a table file with a `ShouldApplyExpression` whose table is absent from this source. The gate kept it off this database; it was not removed.
+
+**Not written is not the same as gone.** Before a file counts as an orphan, SchemaTongs checks that its object is no longer in the database. A file whose object is still there but whose definition this account cannot see, or whose absence the account cannot confirm, is kept in every mode: it is not deleted and gets no cleanup line. A warning names it (`Kept <file> in <folder>: its object is still in the database, but this account cannot see its definition, so it was not extracted.`, or `... this account could not confirm whether it is still in the database (<reason>).`), and it is counted as a skipped object, so the run exits `1`. Give the account visibility of the object (`VIEW DEFINITION` on SQL Server) and extract again, or remove the file by hand if the object is gone. A file whose object the run found but failed to extract (an extraction error, or on PostgreSQL a table the account can see but cannot read in full) is kept the same way, after the warning that named the failure, and listed once per folder: `Retained <n> file(s) in <folder> for objects this run could not extract; they are still in the database and are not treated as removed: <files>`. `Kept` means the object could not be seen or its absence confirmed; `Retained` means it was seen and its extraction failed.
 
 ### The core tension
 
@@ -484,7 +555,7 @@ An "orphan" might be a script for an object that was genuinely removed from the 
 
 Custom metadata you've attached to your tables under [`Extensions`](custom-properties.md) is preserved across re-extractions. When SchemaTongs writes a table file, it checks whether a previous file existed for the same table and copies the previous `Extensions` content forward onto the freshly extracted table.
 
-One entry is not carried: a SQL Server `MS_Description` left inside `ExtendedProperties` by an older extraction. That value is `Description` now, read fresh from the database on every extraction, so the stale copy is dropped rather than left to disagree with it (see [Descriptions](schema-packages.md#descriptions)).
+One entry is not carried: a SQL Server `MS_Description` left inside `ExtendedProperties` by an older extraction. That value is `Description` now, read fresh from the database on every extraction, so the stale copy is dropped rather than left to disagree with it (see [Descriptions](table-json.md#descriptions)).
 
 The preservation pass uses the component's `Name` (with quote/bracket characters stripped, case-insensitive). For columns and the table itself, matching also falls back to `OldName`, so renamed components keep their custom metadata as long as you set `OldName` correctly before the rename is deployed.
 
@@ -506,6 +577,8 @@ The preservation pass uses the component's `Name` (with quote/bracket characters
 
 This is what makes [Custom Properties](custom-properties.md) trustworthy across the SchemaTongs / SchemaQuench round-trip: you attach metadata once, and it survives every re-extraction as long as the underlying object stays.
 
+Only keys under `Extensions` are yours to add. Before it writes anything, an extraction into an existing package reads `Product.json`, the template's `Template.json` and, when it extracts tables, every table file in the `Tables` folder and the folders under it, as a deploy reads them; it reads them all even when `ObjectList` names only some tables, since a deploy reads them all. A key the deploy would refuse, such as a misspelt `ScriptTokns` or an `Owner` added outside `Extensions`, or a table file that cannot be read at all, stops the run before any file is written, and the stop names every such file and key with its path and position, so you can correct them all in one pass (`--Validate` reports the same keys). Correct a misspelt key, move one you keep for your own use under `Extensions`, or remove it, and run again; a table file that cannot be read can also be deleted, to have its table extracted fresh.
+
 ---
 
 ## Table File Naming
@@ -520,7 +593,7 @@ The optional `VariantName` segment comes after the schema and table, so a table'
 
 A table's identity lives in its file *content* -- `Schema`, `Name`, and `VariantName` -- not in its filename. SchemaTongs matches an existing file to an extracted table by that content identity, so a file you renamed by hand is still found and refreshed in place rather than duplicated. On PostgreSQL, `"Schema": "public"` and an absent `Schema` are the same identity: extraction omits the default schema, and a file that declares it is refreshed in place and keeps declaring it. The canonical name is a convention, not a contract: if a file's name drifts from canonical, the deploy still works and [`--Validate`](validate.md#file-naming) emits an `SS-FILE-NAME-003` warning pointing at the canonical name.
 
-**Case in a table name.** A file named for its table in another case (`Widget.json` for `widget`) is renamed to the table's own spelling, since Windows and macOS would otherwise keep the old name. Two tables whose names differ only in case cannot both have a file -- on Windows and macOS the two files cannot exist side by side -- so extraction stops before writing anything and names them: rename one of each pair, or extract them separately with `ObjectList`.
+**Case in a table name.** A file named for its table in another case (`Widget.json` for `widget`) is renamed to the table's own spelling, since Windows and macOS would otherwise keep the old name. Two tables whose names differ only in case cannot both have a file -- on Windows and macOS the two files cannot exist side by side -- so extraction stops before writing anything and names them: rename one of each pair, or extract them separately with `ObjectList`. On a MySQL or MariaDB server with lower_case_table_names set to 1, the default on Windows, the server keeps every table name in lowercase, so that is the table's own spelling: a package file named `Orders.json` is renamed to `orders.json`, and the table's `Name` is written in lowercase.
 
 ## Routine File Naming (PostgreSQL)
 
@@ -574,7 +647,7 @@ Validation failures aren't always genuine errors. Common false positives include
 
 To override a false positive, rename the file from `.sqlerror` to `.sql`. SchemaQuench will then include it in the next deployment.
 
-When any scripts fail validation, SchemaTongs generates an `_InvalidObjectCleanup.sql` file in the log directory containing diagnostic information for all invalid objects detected during the extraction run.
+When any scripts fail validation, SchemaTongs writes an `_InvalidObjectCleanup.sql` file in the template's `Logs` folder (`Templates/<Name>/Logs/`). It holds a count of the invalid objects the run found and a `DROP` statement for each one a `DROP` can be written for. Review it before running any of it: a false positive is listed there too. A file a previous run left is moved into a subfolder named for the time of the move (`yyyy-MM-dd_HHmmss`).
 
 ### Exit code
 
@@ -583,7 +656,7 @@ Extraction carries on past an object it cannot write, and the exit code tells a 
 | Code | Meaning |
 |---|---|
 | `0` | Every object was extracted. |
-| `1` | Finished, but the package is missing something: a script failed validation (saved as `.sqlerror` or removed), an existing `.sqlerror` was skipped with validation off, a module is encrypted (SQL Server), an index is of a kind a package cannot declare yet (SQL Server vector indexes), a table is a FileTable or an external table, a PostgreSQL table inherits from another or is a typed table, a procedure is numbered, or an object's definition came back empty. The summary counts them under `Skipped` and `Invalid`. |
+| `1` | Finished, but the package is missing something: a script failed validation (saved as `.sqlerror` or removed), an existing `.sqlerror` was skipped with validation off, a module is encrypted (SQL Server), an index is of a kind a package cannot declare yet (SQL Server vector indexes), a table is a FileTable or an external table, a PostgreSQL table inherits from another or is a typed table, a PostgreSQL partitioned table has a partition in another schema or a foreign-table partition, a PostgreSQL base type, operator class or family, or text search parser or template needs a server library, a procedure is numbered, a MySQL routine is written in a language other than SQL, the server did not return a MySQL or MariaDB object's definition, or an object's definition came back empty. The summary counts them under `Skipped` and `Invalid`. |
 | `2` | At least one table failed to extract. |
 
 The full table of codes is in [Configuration -- Exit Codes](configuration.md#exit-codes).
@@ -639,7 +712,7 @@ A policy script compares the live policy with the extracted one when it runs. It
 The first extraction is where your schema package is born. When SchemaTongs runs against a path that doesn't yet contain a schema package, it creates the full structure:
 
 1. Creates the product directory at `Product:Path`.
-2. Generates `Product.json` with the configured product name and the `Platform` from `Source:Platform`.
+2. Generates `Product.json` with the configured product name, the `Platform` from `Source:Platform`, and a `<TemplateName>Db` script token holding the source database's name. It writes no `ValidationScript`, so the package deploys to any server of that platform; add one when deployments should check they reached the right server (see [ValidationScript](schema-packages.md)).
 3. Creates the template directory under `Templates/<TemplateName>/`.
 4. Generates `Template.json` with a `DatabaseIdentificationScript` targeting the source database.
 5. Creates all standard script folders for the active platform (see [Default Folders](schema-packages.md#default-folders)).
@@ -730,7 +803,7 @@ order explicitly, so the tool's own default is `Physical`.
 
 The `Product:CheckConstraintStyle` setting controls how check constraints are represented in extracted table JSON. It only takes effect when creating a new `Product.json` -- on existing products, the style is read from the product file itself.
 
-**SQL Server and PostgreSQL only.** MySQL always extracts check constraints table-level, into the `CheckConstraints` array, whatever this setting says: its catalog cannot attribute a check to a column, and a column `CheckExpression` is not accepted there. MariaDB extracts a column-level check -- the one MariaDB names after its column -- as that column's `CheckExpression`, and every other check table-level, whatever this setting says. See [Check Constraints](schema-packages.md#check-constraints).
+**SQL Server and PostgreSQL only.** MySQL always extracts check constraints table-level, into the `CheckConstraints` array, whatever this setting says: its catalog cannot attribute a check to a column, and a column `CheckExpression` is not accepted there. MariaDB extracts a column-level check -- the one MariaDB names after its column -- as that column's `CheckExpression`, and every other check table-level, whatever this setting says. See [Check Constraints](table-json.md#check-constraints).
 
 ### ColumnLevel (default)
 
@@ -804,7 +877,7 @@ SchemaTongs automatically excludes the platform's system schemas and internal in
 - **Extension members** (PostgreSQL) -- Every object an installed extension owns (`pg_trgm`'s functions, PostGIS's `spatial_ref_sys`, an extension's types, operators and views). They belong to the extension, which is a prerequisite of the target database, not to the package. The run log says how many were skipped per extension.
 - **Base types, operator classes and families, text search parsers and templates** (PostgreSQL) -- each needs support functions compiled into a server library, so a package cannot create one on an empty database; they normally come with an extension (above). Each is named in a warning and counted as skipped. An operator class's own family is not named twice.
 - **Inheritance children and typed tables** (PostgreSQL) -- table inheritance (`INHERITS`) and typed tables (`OF type`) are not modelled, so each is skipped at extraction with a warning naming it, and its triggers and rules are left out with it; the rest of the database extracts and the run exits `1`, as for any skipped object. Written as a plain table, a child would lose the columns it inherits and a typed table its type. The parent is extracted, and DataTongs reads only its own rows (`FROM ONLY`).
-- **What a PostgreSQL partition has of its own** -- a partitioned table is extracted with its partitions under `Partitioning` (see [Partitioning (PostgreSQL)](schema-packages.md#partitioning-postgresql)), and a partition gets no file of its own. An index a partition has of its own (not attached to one of the parent's) is named in a warning and left out. A trigger on the partitioned table is extracted; the copies PostgreSQL clones onto each partition are not. A partitioned table with a partition in another schema, or a foreign-table partition, cannot be declared, so it is skipped with a warning.
+- **What a PostgreSQL partition has of its own** -- a partitioned table is extracted with its partitions under `Partitioning` (see [Partitioning (PostgreSQL)](table-json.md#partitioning-postgresql)), and a partition gets no file of its own. An index a partition has of its own (not attached to one of the parent's) is named in a warning and left out. A trigger on the partitioned table is extracted; the copies PostgreSQL clones onto each partition are not. A partitioned table with a partition in another schema, or a foreign-table partition, cannot be declared, so it is skipped with a warning.
 
 ---
 
@@ -848,27 +921,30 @@ In schema-template mode, SchemaTongs rewrites extracted content so it is schema-
 | **Filename** | `tenant_acme.Customers.json` | `Customers.json` (schema prefix dropped) |
 | **JSON `Schema` field** | Set to source schema | Omitted -- engine fills `{{SchemaName}}` at template load |
 | **FK `RelatedTableSchema`** | Set to actual reference schema | Omitted when it matches the source schema; preserved as-is for cross-schema FKs |
-| **SQL bodies** | Object names emitted as `tenant_acme.Obj` | Source-schema-qualified refs rewritten to `{{SchemaName}}.Obj`; cross-schema refs (`dbo.Countries`, `public.LookupTable`) preserved literally |
-| **Expression fields in JSON** | Emitted as-is | `Default`, `CheckExpression`, `ComputedExpression`, `FilterExpression`, `GenerationExpression`, and similar expression-bearing properties are also rewritten through the same source-schema substitution |
+| **SQL bodies** | Object names emitted as `tenant_acme.Obj` | Source-schema-qualified refs rewritten to `[{{SchemaName}}].Obj` on SQL Server and `"{{SchemaName}}".Obj` on PostgreSQL; cross-schema refs (`dbo.Countries`, `public.LookupTable`) preserved literally |
+| **Expression fields in JSON** | Emitted as-is | `Default`, `CheckExpression`, `ComputedExpression`, `FilterExpression`, `GenerationExpression`, PostgreSQL index column expressions, exclude-constraint elements, statistics expressions, policy expressions and the partition key are rewritten through the same source-schema substitution |
+| **Column and domain `DataType`** | `tenant_acme.customer_tier`, `tenant_acme.Phone`, `tenant_acme.[My Code]` | `"{{SchemaName}}".customer_tier`, `[{{SchemaName}}].Phone`, `[{{SchemaName}}].[My Code]`, `XML([{{SchemaName}}].[NoteSchema])`: a type in the source schema is each tenant's own; a type in another schema is kept. A SQL Server alias type's name is bracketed only where SQL needs it (a space, dot, parenthesis or reserved word) |
+| **SQL Server history table, ledger view, edge nodes** | Named with the source schema | `HistoryTableSchema` and the ledger view's `Schema` omitted when they are the source schema (they default to the table's); an edge constraint's node tables written without it |
+| **Guards and descriptions in written scripts** | `N'tenant_acme'` in the existence check and the description commands | `N'{{SchemaName}}'`, so each tenant's script checks for and describes its own object |
 
 The rewriter handles three identifier forms for the source schema:
 
 - SQL Server: `[tenant_acme].[Customers]`, `tenant_acme.Customers`, `"tenant_acme"."Customers"`
 - PostgreSQL: `"tenant_acme"."Customers"`, `tenant_acme.Customers`
 
-All collapse to `{{SchemaName}}.<name>`, preserving the original quoting style on the object name. References to any other schema are left untouched.
+All collapse to the token quoted as the engine quotes a name, `[{{SchemaName}}].<name>` on SQL Server and `"{{SchemaName}}".<name>` on PostgreSQL, preserving the original quoting style on the object name, so a tenant whose name needs quoting deploys: one with a capital letter on PostgreSQL, a space or a hyphen on SQL Server. References to any other schema are left untouched. A template extracted before 2026.12.0 wrote a bare `{{SchemaName}}.`; extracting it again gives the quoted form, a one-time difference in every rewritten line. `--Validate` reports a bare token that names an object (`SS-TOK-005`).
 
-> **Note:** The rewriter masks single-quoted string literals before substitution, so a source-schema name embedded inside a `'...'` literal is preserved verbatim. PostgreSQL dollar-quoted blocks (`$tag$...$tag$`) are not recognized as literals -- content inside them is treated as ordinary SQL and is subject to rewriting. This is a known limitation; the unqualified-identifier audit (below) surfaces affected files for review.
+> **Note:** The rewriter masks single-quoted string literals before substitution, so a source-schema name embedded inside a `'...'` literal you wrote, such as dynamic SQL, is preserved verbatim; only the literals SchemaTongs itself writes into a guard or a description command are given `{{SchemaName}}`. PostgreSQL dollar-quoted blocks (`$tag$...$tag$`) are not recognized as literals -- content inside them is treated as ordinary SQL and is subject to rewriting. This is a known limitation; the unqualified-identifier audit (below) surfaces affected files for review.
 
 ### Unqualified ids
 
 Unqualified identifiers in extracted SQL bodies are left untouched. SchemaTongs cannot safely determine whether `Foo` refers to `tenant_acme.Foo` or to a shared schema without semantic analysis of the full SQL context.
 
-After extraction, SchemaTongs emits one warning listing every `.sql` file containing unqualified object references, along with 1-based line numbers:
+After extraction, SchemaTongs emits one warning listing every `.sql` file containing unqualified object references, along with 1-based line numbers (this one is from SQL Server; on PostgreSQL it names `"{{SchemaName}}".`):
 
 ```
 The following extracted files contain unqualified object references. Review them
-and add `{{SchemaName}}.` qualification where the reference targets the iteration
+and add `[{{SchemaName}}].` qualification where the reference targets the iteration
 schema. Unqualified references that target a shared schema (built-in functions,
 shared lookup tables) can stay as-is — make that decision deliberately, because
 the deployed engine does not set a default schema per iteration.
@@ -877,7 +953,7 @@ the deployed engine does not set a default schema per iteration.
   - Functions/CalculateTotal.sql: lines 8
 ```
 
-This is a punch list, not a blocker. References that target a shared schema (`dbo`, `public`, a global lookup) can stay unqualified. References that target the tenant schema need `{{SchemaName}}.` prepended. The decision is yours -- SchemaTongs never auto-prefixes.
+This is a punch list, not a blocker. References that target a shared schema (`dbo`, `public`, a global lookup) can stay unqualified. References that target the tenant schema need the quoted token prepended: `[{{SchemaName}}].` on SQL Server, `"{{SchemaName}}".` on PostgreSQL. The decision is yours -- SchemaTongs never auto-prefixes.
 
 ### Generated stub
 

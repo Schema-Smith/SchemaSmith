@@ -12,6 +12,7 @@ CREATE FUNCTION SchemaSmith_IsSystemTimePeriodColumn(
     p_Column VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 ) RETURNS TINYINT
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
     -- Name keys: the catalog may spell the schema and table differently from the caller (lower_case_table_names).
     DECLARE v_DbCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_Schema;
@@ -50,8 +51,8 @@ BEGIN
     RETURN COALESCE((
         SELECT CASE WHEN c.GENERATION_EXPRESSION IN ('ROW START', 'ROW END') THEN 1 ELSE 0 END
         FROM INFORMATION_SCHEMA.COLUMNS c
-        WHERE c.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = v_DbKey
-          AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = v_TableKey
+        WHERE c.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR c.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(c.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR c.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+          AND SchemaSmith_IdentifierKey(c.TABLE_NAME) = v_TableKey AND (@@lower_case_table_names = 2 OR c.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3))
           AND SchemaSmith_NameKeyCI(c.COLUMN_NAME) = v_ColumnKey
     ), 0);
 END //

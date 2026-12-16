@@ -58,6 +58,9 @@ internal static class ConnectionLostClassifier
         {
             switch (e)
             {
+                // The tool killed the connection itself to stop a script at Target:CommandTimeoutSeconds; the server is fine.
+                case Schema.DataAccess.ScriptTimeoutException:
+                    return false;
                 // Unambiguous transport failure anywhere in the chain. IOException also covers
                 // EndOfStreamException (derived) — how Npgsql/MySqlConnector surface a torn stream.
                 case SocketException:

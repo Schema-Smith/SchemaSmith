@@ -1,0 +1,7 @@
+{
+  "$schema": "../../.json-schemas/templates.sqlserver.schema",
+  "Name": "TenantBody",
+  "DatabaseIdentificationScript": "SELECT 'App'",
+  "SchemaIdentificationScript": "SELECT N'main' UNION ALL SELECT [Name] FROM dbo.Tenants",
+  "ScriptFolders": []
+}

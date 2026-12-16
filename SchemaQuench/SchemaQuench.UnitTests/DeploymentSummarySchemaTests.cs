@@ -6,6 +6,7 @@ using System.Linq;
 using Newtonsoft.Json.Linq;
 using NJsonSchema;
 using NUnit.Framework;
+using Schema.Reporting;
 using SchemaQuench.Reporting;
 
 namespace SchemaQuench.UnitTests;
@@ -65,7 +66,11 @@ public class DeploymentSummarySchemaTests
                 Package = new PackageIdentity("sha256:00", 3), Source = new RunSource("acme/db", "abc", "main", "ci"),
                 Ci = new CiInfo("GitHubActions", "Deploy", "1", "1", "https://x", "octocat", "production"), Host = new RunHost("BUILD01", "svc")
             },
-            Targets = summary.Targets.Select(t => t with { ConnectedAs = "deploy_user" }).ToList(),
+            Targets = summary.Targets.Select(t => t with
+            {
+                ConnectedAs = "deploy_user",
+                Engine = new TargetEngine("16.0.4135.4", 16, null, "Standard", "Standard Edition (64-bit)", 150)
+            }).ToList(),
             PreventDrop = new PreventDropSummary(true, [new WouldDropEntry("Table", "[dbo].[Old]")]),
             UnsupportedDowngrade = new UnsupportedDowngradeSummary([new UnsupportedDowngradeEntry("NULLS NOT DISTINCT (PG15)", "ix")]),
             LockWaits = [new LockWait("[s].[d]", "ModifiedTables", 2, 1500, "succeeded")],
@@ -119,6 +124,28 @@ public class DeploymentSummarySchemaTests
 
         Assert.That(objectChanges.Values<string>(), Does.Contain("scriptsUnchanged"));
         Assert.That(target.Values<string>(), Does.Contain("databaseSource").And.Contain("connectedAs"));
+    }
+
+    // A reader can count on every key of targets[].engine, null where the engine has no such thing, and on engine itself,
+    // null for a target that ended before its version was read.
+    [Test]
+    public void TheEngine_IsAlwaysWritten_AndEveryKeyInIt()
+    {
+        var schema = DeploymentSummarySchema.Generate();
+        var engine = (JArray)schema.SelectToken("definitions.TargetEngine.required")!;
+        var target = (JArray)schema.SelectToken("definitions.TargetSummary.required")!;
+        var summary = Full();
+        var written = JObject.Parse(DeploymentSummaryJson.Serialize(summary with { Targets = summary.Targets.Select(t => t with { Engine = null }).ToList() }));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(engine.Values<string>(), Is.EquivalentTo(new[]
+                { "version", "versionComparable", "patchComparable", "edition", "editionText", "compatibilityLevel" }));
+            Assert.That(target.Values<string>(), Does.Contain("engine"));
+            Assert.That(((JObject)written["targets"]![0]!).Property("engine")?.Value.Type, Is.EqualTo(JTokenType.Null),
+                "a target with no detection writes engine: null rather than leaving it out");
+            Assert.That(Errors(summary with { Targets = summary.Targets.Select(t => t with { Engine = null }).ToList() }), Is.Empty);
+        });
     }
 
     // Left out of the JSON when null, so a consumer cannot require it.

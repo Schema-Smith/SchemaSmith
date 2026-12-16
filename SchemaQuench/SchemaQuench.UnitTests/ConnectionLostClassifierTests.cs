@@ -157,4 +157,14 @@ public class ConnectionLostClassifierTests
                 new SocketException(10054)));
         Assert.That(ConnectionLostClassifier.IsConnectionLost(ex), Is.True);
     }
+
+    // A MySQL script stopped at the limit: the tool killed its connection, so the driver's error is a torn stream, and the run
+    // said the server had stopped responding.
+    [Test]
+    public void AConnectionTheToolKilledAtTheLimit_IsNotALostConnection()
+    {
+        var ex = new Exception("Unable to quench",
+            new Schema.DataAccess.ScriptTimeoutException(2, new EndOfStreamException("torn stream")));
+        Assert.That(ConnectionLostClassifier.IsConnectionLost(ex), Is.False);
+    }
 }

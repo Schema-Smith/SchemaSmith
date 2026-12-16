@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using Schema.Configuration;
 using Schema.Domain;
 using Schema.Isolators;
@@ -14,7 +15,7 @@ public static class CommandLineParser
 {
     // Read on every step (DebugSql.Enabled), so the parse is kept per command line: the same string parses the same way,
     // and a test that swaps the command line gets a fresh parse. Callers get copies.
-    private static readonly object ParseLock = new();
+    private static readonly Lock ParseLock = new();
     private static string _parsedCommandLine;
     private static List<string> _parsedArguments;
     private static Dictionary<string, string> _parsedSwitches;
@@ -75,7 +76,7 @@ public static class CommandLineParser
     private static Dictionary<string, string> ParseSwitches(List<string> arguments)
     {
         var result = new Dictionary<string, string>(StringComparer.InvariantCultureIgnoreCase);
-        foreach (var argument in arguments.Where(x => x.StartsWith("/") || x.StartsWith("-")))
+        foreach (var argument in arguments.Where(x => x.StartsWith("/", StringComparison.Ordinal) || x.StartsWith("-", StringComparison.Ordinal)))
         {
             // split into max 2 parts to handle values with embedded colon or equals
             var parts = argument.Split(new[] { ':', '=' }, 2);
@@ -105,7 +106,7 @@ public static class CommandLineParser
         get
         {
             var result = new Dictionary<string, string>(StringComparer.InvariantCultureIgnoreCase);
-            foreach (var trimmed in Arguments.Where(x => x.StartsWith("/") || x.StartsWith("-")).Select(TrimKeyName))
+            foreach (var trimmed in Arguments.Where(x => x.StartsWith("/", StringComparison.Ordinal) || x.StartsWith("-", StringComparison.Ordinal)).Select(TrimKeyName))
             {
                 // Value boundary: the first '=' if present, else the first ':'. '=' wins so a
                 // ':'-nested key (e.g. Target:Server) can still carry an '='-delimited value.
@@ -132,6 +133,10 @@ public static class CommandLineParser
     {
         return SwitchesAndValues.ContainsKey(switchName);
     }
+
+    /// <summary>A switch that takes true or false: on when given bare or with any value but false.</summary>
+    public static bool SwitchIsOn(string switchName) =>
+        ContainsSwitch(switchName) && !string.Equals(ValueOfSwitch(switchName), "false", StringComparison.OrdinalIgnoreCase);
 
     public static string ValueOfSwitch(string switchName, string defval = "")
     {
@@ -212,7 +217,7 @@ public static class CommandLineParser
                                      + "- e.g. --LogPath:./logs");
     }
 
-    private static bool IsSwitch(string arg) => arg.StartsWith("/") || arg.StartsWith("-");
+    private static bool IsSwitch(string arg) => arg.StartsWith("/", StringComparison.Ordinal) || arg.StartsWith("-", StringComparison.Ordinal);
 
     private static bool CarriesNoValue(string arg) => arg.IndexOf('=') < 0 && arg.IndexOf(':') < 0;
 
@@ -224,7 +229,7 @@ public static class CommandLineParser
 
     private static string ForceLeadingSpace(string commandLine)
     {
-        if (!commandLine.StartsWith(" "))
+        if (!commandLine.StartsWith(" ", StringComparison.Ordinal))
             commandLine = " " + commandLine;
         return commandLine;
     }

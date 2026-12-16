@@ -35,7 +35,7 @@ namespace Schema.Domain.PostgreSQL
         public string Schema { get; set; }
 
         /// <summary>smallint, integer or bigint. Determines the sequence's range.</summary>
-        [SchemaProperty(Pattern = "smallint|integer|bigint",
+        [SchemaProperty(Pattern = "smallint|integer|bigint", PatternIgnoreCase = true,
             Description = "The sequence's data type: smallint, integer or bigint. Defaults to bigint, matching PostgreSQL.")]
         [JsonProperty(Order = 3)]
         [DefaultValue("bigint")]

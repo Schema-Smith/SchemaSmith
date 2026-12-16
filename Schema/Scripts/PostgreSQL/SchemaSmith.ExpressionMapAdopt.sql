@@ -180,6 +180,8 @@ BEGIN
     FOR i IN 1 .. 3 LOOP
       v_try := CASE i WHEN 1 THEN r."AuthoredText" WHEN 2 THEN v_recorded ELSE v_first END;
       CONTINUE WHEN v_try IS NULL OR (i > 1 AND v_try = r."AuthoredText");
+      -- The recorded text comes from a table, not the package: it is tried only as an expression, never as a second statement.
+      CONTINUE WHEN i = 2 AND POSITION(';' IN v_try) > 0;
       v_rendered := NULL;
       BEGIN
         EXECUTE format('CREATE TEMPORARY TABLE schemasmith_probe (LIKE %I.%I)', r."ObjectSchema", r."ObjectTable");

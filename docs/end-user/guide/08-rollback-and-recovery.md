@@ -45,6 +45,42 @@ The target keeps its own account of the run: its [deployment record](../referenc
 
 Read the failure with [My deployment failed](12-troubleshooting.md#my-deployment-failed), resume with [Resuming a failed deployment](09-power-workflows.md#resuming-a-failed-deployment), and set the failure routing with [ContinueOnDatabaseFailure](../reference/schemaquench.md#continueondatabasefailure).
 
+## Waiting on locks
+
+A deploy changes tables that other sessions are using, and unless you say otherwise it waits for them for as long as the engine allows. Three settings under `Target` put a bound on that, so a deploy into a busy database either gets its lock promptly or steps aside and tells you.
+
+| Setting | Default | What it bounds |
+|---|---|---|
+| `Target:LockTimeoutSeconds` | not set (the engine's own wait) | How long one statement waits for a lock another session holds. 1 to 86400. |
+| `Target:ContentionRetryAttempts` | `20` | How many times a statement that timed out on a lock, or lost a deadlock, is run. 1 to 100; `1` means no retry. |
+| `Target:CommandTimeoutSeconds` | `0` (no limit) | How long any one command the deploy sends may run before the client stops it, SchemaSmith's own steps included. Leave room for the slowest of them on a busy server. On MySQL and MariaDB, see [how a script is stopped](../reference/configuration.md#timeouts-and-contention). |
+
+`LockTimeoutSeconds` is set on every connection the deploy opens, so it covers SchemaSmith's own work, your scripts and data delivery alike:
+
+| Engine | What each connection is told |
+|---|---|
+| SQL Server | `SET LOCK_TIMEOUT <seconds x 1000>` |
+| PostgreSQL | `SET lock_timeout = '<seconds>s'` |
+| MySQL, MariaDB | `SET SESSION lock_wait_timeout = <seconds>, SESSION innodb_lock_wait_timeout = <seconds>` |
+
+**What is retried.** Only work that is safe to run again: SchemaSmith's table, index, constraint, foreign-key and view steps, and the install of its helpers. The log shows each wait as it happens:
+
+```
+Waiting on another session (deadlock or lock timeout); retrying (attempt 2 of 20) after 87 ms
+```
+
+Your own scripts are never retried, because running a migration twice is not safe to assume. They stop at the first timeout.
+
+**When it gives up.** The target fails, and the first line says which setting stopped it and where:
+
+```
+gave up waiting for a lock after 15 s (Target:LockTimeoutSeconds) in step ModifiedTables, after 20 attempts. Another session holds a lock on the object being changed; re-run with --ResumeQuench when it is free.
+```
+
+A command that runs past `CommandTimeoutSeconds` is stopped and not retried -- it would only run as long again -- and the message tells you to raise the setting and resume. Either way the recovery is the one this chapter already describes: nothing needs undoing, and [`--ResumeQuench`](09-power-workflows.md#resuming-a-failed-deployment) picks up at the step that stopped.
+
+Leave `LockTimeoutSeconds` unset and a deploy waits exactly as it always has, so setting it is a choice you make per environment. What each wait costs on each engine, the retry timing, and the SQL Server batch caveat for your own scripts are in [Timeouts and contention](../reference/configuration.md#timeouts-and-contention).
+
 ## What needs migration scripts
 
 While schema structure reverts automatically, **data preservation** for destructive operations requires planning. SchemaSmith handles the schema; you handle the data when needed.
@@ -57,6 +93,38 @@ While schema structure reverts automatically, **data preservation** for destruct
 | **Data transformations** | Complex data migrations (splitting columns, merging tables) require migration scripts to transform data appropriately during rollback. |
 
 Most rollbacks don't require migration scripts. Data preservation is only needed when rolling back involves data loss -- either from columns added in the newer release, or when restoring data that was dropped. The declarative model handles structure; you handle data when the operation is destructive.
+
+## Data-loss policy
+
+A rollback is the deployment most likely to remove data: the prior package no longer declares the tables and columns the newer release added, so the deploy drops them. `Target:DestructiveChangePolicy` decides, per environment, what a deploy does when a change would remove data.
+
+| Value | What the deploy does |
+|---|---|
+| `allow` | Makes the change, with an information line in the log. |
+| `warn` (default) | Makes the change, logs a warning for each one, and lists each in the deployment summary with its table's row count. The exit code does not change. |
+| `fail` | Refuses the step before anything in it is dropped, and fails that database (exit code `2`). |
+
+**What counts.** A table or a column dropped because the package no longer declares it; a column type change that would round or cut the values already there without the engine raising an error; and a column that has to be dropped and added again. A drop the deploy would not make anyway -- `DropTablesRemovedFromProduct` or `DropColumnsRemovedFromProduct` is off, or the table is under `PreventDrop` -- is not destructive and is not refused. The full list is in the [reference](../reference/configuration.md#destructivechangepolicy).
+
+**What a refusal says.** Under `fail`, the log and the failure report name every change the step would have made, with the catalog's estimate of the rows involved:
+
+```
+Destructive change refused (DestructiveChangePolicy is fail): column dbo.Orders.LegacyNote dropped (about 1,200 rows). Nothing in this step was dropped or altered. Name each one in AcceptDestructive to proceed, restore it to the package, or keep it with DropColumnsRemovedFromProduct or PreventDrop.
+```
+
+The steps before the refused one have already run -- new tables and columns, `Before` scripts -- and a re-run converges from there.
+
+**Saying yes to one.** `Target:AcceptDestructive` names the changes you intend, as `schema.table` (every change to that table) or `schema.table.column`, separated by `;` or `,`. On MySQL and MariaDB the schema is the database. A named change goes ahead under any policy and is recorded as accepted; anything you did not name is still refused.
+
+```bash
+SchemaQuench --Target__DestructiveChangePolicy=fail --Target__AcceptDestructive=dbo.Orders.LegacyNote
+```
+
+> **Tip:** Set `AcceptDestructive` for the run that makes the change -- on the command line or in the pipeline -- and never in a settings file that travels with the package. A package goes to every environment, and an acceptance stored with it would carry itself into production.
+
+**Preview it.** `SchemaQuench --WhatIf` under `fail` lists every change it would refuse, changes nothing, and fails. That is the rehearsal a rollback deserves: run it against the prior package and you have the list of drops to write preservation scripts for, or to accept by name.
+
+A mistyped policy value stops the run rather than falling back to the default, so a typo cannot quietly switch the protection off.
 
 ## How to roll back a release
 
@@ -94,9 +162,9 @@ Most rollbacks don't require migration scripts. Data preservation is only needed
 
 **Rehearse the rollback.** A rollback is a deployment the pipeline has usually not run before, against data that has moved on since the prior release -- the case WhatIf exists for. Run it, read the drops it lists, and run the preservation scripts those drops call for before the real run.
 
-**Choose your auto-drop posture.** `DropTablesRemovedFromProduct` defaults to `true`, so rolling back to a prior package removes the tables the newer release added -- clean convergence, but an outright drop destroys their data. Two safe postures fit a rollback-friendly deployment: (1) set `DropTablesRemovedFromProduct: false` so the rollback leaves those tables in place until you're sure it's permanent, then clean them up explicitly -- the conservative default when you have no other safety net; or (2) keep auto-drops on but install the `SchemaSmith.CustomTableDrop` / `SchemaSmith.CustomTableRestore` recyclebin hooks that move a removed table to a recoverable holding area instead of destroying it, so the rollback converges *and* the data is recoverable. Either way, **a dropped column is never caught by these mechanisms** -- `DropColumnsRemovedFromProduct: false` keeps the column, or preserve its data yourself before a rollback that drops it. See [SchemaQuench -- DropTablesRemovedFromProduct](../reference/schemaquench.md#droptablesremovedfromproduct), [DropColumnsRemovedFromProduct](../reference/schemaquench.md#dropcolumnsremovedfromproduct) and [Recyclebin -- Soft-Drop and Restore Hooks](../reference/recyclebin.md).
+**Choose your auto-drop posture.** `DropTablesRemovedFromProduct` defaults to `true`, so rolling back to a prior package removes the tables the newer release added -- clean convergence, but an outright drop destroys their data. Two safe postures fit a rollback-friendly deployment: (1) set `DropTablesRemovedFromProduct: false` so the rollback leaves those tables in place until you're sure it's permanent, then clean them up explicitly -- the conservative default when you have no other safety net; or (2) keep auto-drops on but install the `SchemaSmith.CustomTableDrop` / `SchemaSmith.CustomTableRestore` recyclebin hooks that move a removed table to a recoverable holding area instead of destroying it, so the rollback converges *and* the data is recoverable. Either way, **a dropped column is never caught by these mechanisms** -- `DropColumnsRemovedFromProduct: false` keeps the column, or preserve its data yourself before a rollback that drops it. See [SchemaQuench -- DropTablesRemovedFromProduct](../reference/configuration.md#droptablesremovedfromproduct), [DropColumnsRemovedFromProduct](../reference/configuration.md#dropcolumnsremovedfromproduct) and [Recyclebin -- Soft-Drop and Restore Hooks](../reference/recyclebin.md).
 
-> **Tip:** When one specific table must never be dropped -- not on a rollback, not when the package is trimmed -- set `PreventDrop: true` on it. The protection is *sticky*: SchemaSmith persists it in the database, so the table is skipped even after you remove it from the package entirely. See [SchemaQuench -- PreventDrop](../reference/schemaquench.md#preventdrop).
+> **Tip:** When one specific table must never be dropped -- not on a rollback, not when the package is trimmed -- set `PreventDrop: true` on it. The protection is *sticky*: SchemaSmith persists it in the database, so the table is skipped even after you remove it from the package entirely. See [SchemaQuench -- PreventDrop](../reference/configuration.md#preventdrop).
 
 ---
 

@@ -1,5 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using Schema.Configuration;
+
 namespace SchemaQuench;
 
 /// <summary>
@@ -33,10 +35,14 @@ public sealed record DatabaseQuenchOptions
     public bool DriftInTransaction { get; init; }
     /// <summary>Tier 2 of a drift check (MySQL, MariaDB): the database the helpers are kindled into instead of the target.</summary>
     public string DriftHelperDatabase { get; init; }
+    /// <summary>A preview limited to some tables (Target:Tables): only the table steps run, over the tables in scope.</summary>
+    public bool TableScoped { get; init; }
     public bool SuppressKindling { get; init; }
     public bool ForceReKindle { get; init; }
     public bool RunScriptsTwice { get; init; }
     public bool UpdateTables { get; init; } = true;
+    /// <summary>The run's settings are a data fix's: KindleTheForge and UpdateTables both off (not a template that merely has no tables).</summary>
+    public bool DataFix { get; init; }
     public bool DeliverData { get; init; } = true;
     public bool TrackRunOnceMigrations { get; init; } = true;
     public bool PruneObsoleteMigrationTracking { get; init; } = true;

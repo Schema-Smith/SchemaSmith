@@ -41,6 +41,9 @@ public sealed class CoherenceCheck : ISchemaCheck
     private const string NullsNotDistinctOnKeyCode = "SS-IDX-004";
     private const string VectorIndexColumnCode = "SS-IDX-005";
     private const string VectorIndexCountCode = "SS-IDX-006";
+    private const string PrimaryKeyCountCode = "SS-IDX-007";
+    private const string VectorIndexLimitCode = "SS-IDX-008";
+    private const int VectorIndexCurrentMaxM = 127;
     private const string PeriodPairIncompleteCode = "SS-TMP-001";
     private const string PeriodRoleRepeatedCode = "SS-TMP-002";
     private const string PeriodWithoutTemporalCode = "SS-TMP-003";
@@ -67,6 +70,7 @@ public sealed class CoherenceCheck : ISchemaCheck
     private const string DeprecatedNumericFormCode = "SS-COL-006";
     private const string QuotedExpressionDefaultCode = "SS-COL-007";
     private const string NullableKeyColumnCode = "SS-COL-008";
+    private const string IdentityRepeatedCode = "SS-COL-009";
     private const string WrappedPostgreSqlNameCode = "SS-IDENT-003";
     private const string RebuildThresholdCode = "SS-TBL-001";
     private const string IgnoredThresholdCode = "SS-TBL-002";
@@ -148,6 +152,8 @@ public sealed class CoherenceCheck : ISchemaCheck
         [NullsNotDistinctOnKeyCode] = WarningLevel,
         [VectorIndexColumnCode] = ErrorLevel,
         [VectorIndexCountCode] = ErrorLevel,
+        [PrimaryKeyCountCode] = ErrorLevel,
+        [VectorIndexLimitCode] = WarningLevel,
         [PeriodPairIncompleteCode] = ErrorLevel,
         [PeriodRoleRepeatedCode] = ErrorLevel,
         [PeriodWithoutTemporalCode] = ErrorLevel,
@@ -174,6 +180,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         [DeprecatedNumericFormCode] = WarningLevel,
         [QuotedExpressionDefaultCode] = WarningLevel,
         [NullableKeyColumnCode] = WarningLevel,
+        [IdentityRepeatedCode] = ErrorLevel,
         [RebuildThresholdCode] = ErrorLevel,
         [IgnoredThresholdCode] = WarningLevel,
         [EdgeConstraintTableKindCode] = ErrorLevel,
@@ -264,7 +271,7 @@ public sealed class CoherenceCheck : ISchemaCheck
             findings.AddRange(CheckForeignKeyNameReuse(template, ctx.Product));
 
         foreach (var template in ctx.Templates)
-            findings.AddRange(CheckModeledFolderObjectCoexistence(template));
+            findings.AddRange(CheckModeledFolderObjectCoexistence(template, ctx.Product.Platform));
 
         foreach (var template in ctx.Templates)
             findings.AddRange(IdentifierLengthFindings(ModeledObjectNamedParts(template), $"Template '{template.Name}'", ctx.Product.Platform));
@@ -288,6 +295,7 @@ public sealed class CoherenceCheck : ISchemaCheck
             findings.AddRange(CheckMySqlFamilyForeignKeys(table, location, tablesByKey, ctx.Product.Platform));
             findings.AddRange(CheckMySqlFamilyColumnTypes(table, location, ctx.Product.Platform));
             findings.AddRange(CheckQuotedExpressionDefaults(table, location, ctx.Product.Platform));
+            findings.AddRange(CheckSqlServerIdentityClauses(table, location, ctx.Product.Platform));
 
             foreach (var index in table.Indexes)
                 findings.AddRange(CheckIndex(table, index, location, columnsAreOwnedElsewhere));
@@ -318,6 +326,7 @@ public sealed class CoherenceCheck : ISchemaCheck
             findings.AddRange(CheckMariaDbPeriods(table, location));
             findings.AddRange(CheckPartitionedForeignKeys(table, location, tablesByKey));
             findings.AddRange(CheckMemoryOptimizedPlacement(table, location));
+            findings.AddRange(CheckPrimaryKeyCount(table, location));
         }
 
         return findings;
@@ -505,12 +514,12 @@ public sealed class CoherenceCheck : ISchemaCheck
     }
 
     private static readonly System.Text.RegularExpressions.Regex RemovedHashFunction =
-        new(@"\b(MD5|SHA1|SHA)\s*\(", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        new(@"\b(MD5|SHA1|SHA)\s*\(", System.Text.RegularExpressions.RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly System.Text.RegularExpressions.Regex NationalCharacterType =
-        new(@"^\s*(NVARCHAR|NCHAR|NATIONAL\s+(VARCHAR|CHAR|CHARACTER))\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        new(@"^\s*(NVARCHAR|NCHAR|NATIONAL\s+(VARCHAR|CHAR|CHARACTER))\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly System.Text.RegularExpressions.Regex DeprecatedNumericForm =
         new(@"^\s*(FLOAT|DOUBLE|REAL)\s*\(\s*\d+\s*,\s*\d+\s*\)|^\s*(FLOAT|DOUBLE|REAL|DECIMAL|NUMERIC)\b.*\bUNSIGNED\b|\bZEROFILL\b",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
     /// Column declarations the MySQL family accepts today but that will stop deploying, or that do something other than
@@ -544,6 +553,17 @@ public sealed class CoherenceCheck : ISchemaCheck
                 yield return new Finding(Severity.Warning, DeprecatedNumericFormCode, Category, location,
                     $"'{column.DataType}' uses a form MySQL 8.0.17 deprecated (FLOAT(M,D), UNSIGNED on FLOAT, DOUBLE or DECIMAL, or ZEROFILL), which a later release will remove.");
         }
+    }
+
+    private static readonly Regex IdentityClause = new(@"\bIDENTITY\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    // SQL Server refuses a column with two IDENTITY clauses (8148) at CREATE TABLE, which aborts the template.
+    private static IEnumerable<Finding> CheckSqlServerIdentityClauses(Table table, string tableLocation, Platform platform)
+    {
+        if (platform != Platform.SqlServer) yield break;
+        foreach (var column in table.Columns.Where(c => IdentityClause.Matches(c.DataType ?? "").Count > 1))
+            yield return new Finding(Severity.Error, IdentityRepeatedCode, Category, $"{tableLocation} / Column '{column.Name}'",
+                $"'{column.DataType}' declares IDENTITY more than once; SQL Server refuses the table (8148). Declare it once.");
     }
 
     /// <summary>
@@ -750,8 +770,8 @@ public sealed class CoherenceCheck : ISchemaCheck
                 }
                 family = type;
             }
-            family ??= tessellation?.StartsWith("GEOGRAPHY") == true ? "GEOGRAPHY" : tessellation?.StartsWith("GEOMETRY") == true ? "GEOMETRY" : null;
-            if (tessellation != null && family != null && !tessellation.StartsWith(family))
+            family ??= tessellation?.StartsWith("GEOGRAPHY", StringComparison.Ordinal) == true ? "GEOGRAPHY" : tessellation?.StartsWith("GEOMETRY", StringComparison.Ordinal) == true ? "GEOMETRY" : null;
+            if (family != null && tessellation?.StartsWith(family, StringComparison.Ordinal) == false)
             {
                 yield return new Finding(Severity.Error, SpatialFamilyCode, Category, location,
                     $"Spatial index '{index.Name}' uses {index.Tessellation} on a {family.ToLowerInvariant()} column: use {family}_GRID or {family}_AUTO_GRID.");
@@ -766,7 +786,7 @@ public sealed class CoherenceCheck : ISchemaCheck
             else if (index.BoundingBox is { } box && (box.XMax <= box.XMin || box.YMax <= box.YMin))
                 yield return new Finding(Severity.Error, SpatialBoundingBoxCode, Category, location,
                     $"Spatial index '{index.Name}' has a BoundingBox with no area: XMax must exceed XMin and YMax must exceed YMin.");
-            if (index.Grids != null && tessellation?.EndsWith("_AUTO_GRID") == true)
+            if (index.Grids != null && tessellation?.EndsWith("_AUTO_GRID", StringComparison.Ordinal) == true)
                 yield return new Finding(Severity.Error, SpatialGridsCode, Category, location,
                     $"Spatial index '{index.Name}' declares Grids on {index.Tessellation}, which chooses its own: Grids apply to GEOMETRY_GRID and GEOGRAPHY_GRID.");
         }
@@ -793,7 +813,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         if (!mariaTable.IsSystemVersioned)
             yield return new Finding(Severity.Error, PeriodWithoutTemporalCode, Category, tableLocation,
                 $"Table '{table.Name}' declares ROW START / ROW END columns but not IsSystemVersioned: they exist only on a system-versioned table, so set IsSystemVersioned or remove GeneratedAlways.");
-        foreach (var column in periods.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*(TIMESTAMP\s*\(\s*6\s*\)|BIGINT(\s*\(\s*\d+\s*\))?\s+UNSIGNED)\s*$", RegexOptions.IgnoreCase)))
+        foreach (var column in periods.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*(TIMESTAMP\s*\(\s*6\s*\)|BIGINT(\s*\(\s*\d+\s*\))?\s+UNSIGNED)\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
             yield return new Finding(Severity.Error, PeriodTypeCode, Category, tableLocation,
                 $"System-time column '{column.Name}' is {column.DataType}: MariaDB takes TIMESTAMP(6), or BIGINT UNSIGNED for transaction-precise history.");
     }
@@ -829,7 +849,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         foreach (var group in columns.GroupBy(c => c.GeneratedAlways.Trim(), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
             yield return new Finding(Severity.Error, LedgerRoleRepeatedCode, Category, tableLocation,
                 $"Columns {string.Join(", ", group.Select(c => $"'{c.Name}'"))} all declare GeneratedAlways {group.Key}: a ledger table has one column of each role.");
-        foreach (var column in columns.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*\[?BIGINT\]?\s*$", RegexOptions.IgnoreCase)))
+        foreach (var column in columns.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*\[?BIGINT\]?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
             yield return new Finding(Severity.Error, LedgerColumnTypeCode, Category, tableLocation,
                 $"Ledger column '{column.Name}' is {column.DataType}: SQL Server makes a ledger table's generated columns BIGINT.");
     }
@@ -855,7 +875,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         if (!sqlTable.IsTemporal)
             yield return new Finding(Severity.Error, PeriodWithoutTemporalCode, Category, tableLocation,
                 $"Table '{table.Name}' declares period columns but not IsTemporal: they are created only with system versioning, so set IsTemporal or remove GeneratedAlways.");
-        foreach (var column in periods.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*\[?DATETIME2\]?\s*(\(\s*\d\s*\))?\s*$", RegexOptions.IgnoreCase)))
+        foreach (var column in periods.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*\[?DATETIME2\]?\s*(\(\s*\d\s*\))?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
             yield return new Finding(Severity.Error, PeriodTypeCode, Category, tableLocation,
                 $"Period column '{column.Name}' is {column.DataType}: a period column must be DATETIME2 or DATETIME2(n).");
     }
@@ -1012,6 +1032,10 @@ public sealed class CoherenceCheck : ISchemaCheck
             if (vectorIndexes.Count > 1 && !ReferenceEquals(vectorIndexes[0], index))
                 yield return new Finding(Severity.Error, VectorIndexCountCode, Category, location,
                     $"Index '{index.Name}' is the table's second VECTOR index, after '{vectorIndexes[0].Name}': MariaDB allows one per table.");
+            if (index is MariaDbIndex { M: > VectorIndexCurrentMaxM } wide)
+                yield return new Finding(Severity.Warning, VectorIndexLimitCode, Category, location,
+                    $"Index '{index.Name}' is a VECTOR index with M {wide.M}. MariaDB 11.8.10, 12.3.4 and 13.1 take at most " +
+                    $"{VectorIndexCurrentMaxM}, and a deploy that has to build the index there stops before it changes a table. Declare {VectorIndexCurrentMaxM} or less.");
         }
 
         // A temporal key (WITHOUT OVERLAPS) is a primary key or unique key; on MariaDB its last part names one of the
@@ -1042,10 +1066,10 @@ public sealed class CoherenceCheck : ISchemaCheck
 
         // A SQL Server graph table's pseudo-columns are key parts a package can name without declaring them:
         // $node_id on a node table; $edge_id, $from_id and $to_id on an edge table.
-        var graphPseudoColumns = (table as SqlServerTable)?.GraphType switch
+        var graphPseudoColumns = (table as SqlServerTable)?.GraphType?.Trim().ToUpperInvariant() switch
         {
-            "Node" => new[] { "$node_id" },
-            "Edge" => new[] { "$edge_id", "$from_id", "$to_id" },
+            "NODE" => new[] { "$node_id" },
+            "EDGE" => new[] { "$edge_id", "$from_id", "$to_id" },
             _ => Array.Empty<string>()
         };
 
@@ -1627,6 +1651,18 @@ public sealed class CoherenceCheck : ISchemaCheck
     /// MemoryOptimized is a contradiction the engine rejects with its own error. Caught here by name so the
     /// author sees which two settings conflict rather than a raw CREATE failure.
     /// </summary>
+    // No engine takes a second primary key; the deploy failed after creating the table. A key behind a
+    // ShouldApplyExpression may be the other's alternative, so only unconditional keys are counted.
+    private static IEnumerable<Finding> CheckPrimaryKeyCount(Table table, string tableLocation)
+    {
+        var keys = table.Indexes.Where(i => i.PrimaryKey && string.IsNullOrWhiteSpace(i.ShouldApplyExpression))
+            .Select(i => i.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (keys.Count > 1)
+            yield return new Finding(Severity.Error, PrimaryKeyCountCode, Category, tableLocation,
+                $"Table '{table.Name}' declares {keys.Count} primary keys ({string.Join(", ", keys.Select(k => $"'{k}'"))}); a table takes one. " +
+                "Keep one as PrimaryKey and make the others Unique.");
+    }
+
     private static IEnumerable<Finding> CheckMemoryOptimizedPlacement(Table table, string tableLocation)
     {
         if (table is not SqlServerTable sqlTable || !sqlTable.MemoryOptimized) yield break;
@@ -1662,6 +1698,9 @@ public sealed class CoherenceCheck : ISchemaCheck
         if (pg.ExcludeConstraints.Count > 0)
             yield return new Finding(Severity.Warning, PgPartitionedTableUnsupportedCode, Category, location,
                 $"Table '{table.Name}' is partitioned and declares an exclusion constraint, which PostgreSQL accepts on a partitioned table from 17; below that the deploy fails creating it.");
+        foreach (var index in pg.Indexes.OfType<PostgreSqlIndex>().Where(i => i.Clustered))
+            yield return new Finding(Severity.Error, PgPartitionedTableUnsupportedCode, Category, location,
+                $"Index '{index.Name}' on table '{table.Name}' is Clustered, but the table is partitioned: PostgreSQL cannot mark an index clustered on a partitioned table, and the deploy fails after creating the table. Remove Clustered.");
         if (pg.UpdateFillFactor || pg.FillFactor is not (0 or 100))
             yield return new Finding(Severity.Warning, PartitioningValueInertCode, Category, location,
                 $"Table '{table.Name}' is partitioned, and a partitioned table holds no rows: its FillFactor is not applied. Declare it on no partitioned table.");
@@ -1736,9 +1775,9 @@ public sealed class CoherenceCheck : ISchemaCheck
                 ? method != "HASH"
                 : method switch
                 {
-                    "RANGE" => Regex.IsMatch(bound, @"^FOR VALUES FROM \(.*\) TO \(.*\)$", RegexOptions.IgnoreCase | RegexOptions.Singleline),
-                    "LIST" => Regex.IsMatch(bound, @"^FOR VALUES IN \(.*\)$", RegexOptions.IgnoreCase | RegexOptions.Singleline),
-                    "HASH" => Regex.IsMatch(bound, @"^FOR VALUES WITH \(\s*MODULUS\s+\d+\s*,\s*REMAINDER\s+\d+\s*\)$", RegexOptions.IgnoreCase),
+                    "RANGE" => Regex.IsMatch(bound, @"^FOR VALUES FROM \(.*\) TO \(.*\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline),
+                    "LIST" => Regex.IsMatch(bound, @"^FOR VALUES IN \(.*\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline),
+                    "HASH" => Regex.IsMatch(bound, @"^FOR VALUES WITH \(\s*MODULUS\s+\d+\s*,\s*REMAINDER\s+\d+\s*\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
                     _ => true
                 };
             if (!shapeOk)
@@ -1751,12 +1790,12 @@ public sealed class CoherenceCheck : ISchemaCheck
                     });
             else if (method == "HASH" && !isDefault)
             {
-                var m = Regex.Match(bound, @"MODULUS\s+(\d+)\s*,\s*REMAINDER\s+(\d+)", RegexOptions.IgnoreCase);
+                var m = Regex.Match(bound, @"MODULUS\s+(\d+)\s*,\s*REMAINDER\s+(\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
                 hash.Add((part.Name, int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture), int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture)));
             }
             else if (method == "RANGE" && !isDefault && keyParts.Count > 1)
             {
-                var m = Regex.Match(bound, @"^FOR VALUES FROM \((.*)\) TO \((.*)\)$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+                var m = Regex.Match(bound, @"^FOR VALUES FROM \((.*)\) TO \((.*)\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline);
                 if (m.Success && (SplitNames(m.Groups[1].Value).Count != keyParts.Count || SplitNames(m.Groups[2].Value).Count != keyParts.Count))
                     yield return new Finding(Severity.Error, PgPartitionBoundShapeCode, Category, location,
                         $"Partition '{part.Name}' of '{parent}' declares '{part.Bound}', but the key has {keyParts.Count} columns: FROM and TO each take one value per key column.");
@@ -1864,7 +1903,7 @@ public sealed class CoherenceCheck : ISchemaCheck
                 var oldName = NormalizeIdentifier(column.OldName);
                 if (!System.Text.RegularExpressions.Regex.IsMatch(expressions,
                         $@"(?<![\w$])`?{System.Text.RegularExpressions.Regex.Escape(oldName)}`?(?![\w$])",
-                        System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))) continue;
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1))) continue;
                 yield return new Finding(severity, PartitionColumnRenamedCode, Category, tableLocation,
                     $"Column '{column.Name}' of table '{table.Name}' is renamed from '{oldName}', which the table's partitioning " +
                     "uses: MySQL refuses to rename a partitioning column from 8.0.17 (3855). Rename it by hand after " +
@@ -1914,7 +1953,7 @@ public sealed class CoherenceCheck : ISchemaCheck
     }
 
     private static readonly System.Text.RegularExpressions.Regex ValuesClausePrefix =
-        new(@"^\s*(LESS\s+THAN\b|VALUES\b|IN\s*\()", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        new(@"^\s*(LESS\s+THAN\b|VALUES\b|IN\s*\()", System.Text.RegularExpressions.RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // #568: MariaDB refuses a period over a column the table does not have, and allows one application-time period per
     // table; both failed the deploy after --Validate passed them.
@@ -1955,7 +1994,21 @@ public sealed class CoherenceCheck : ISchemaCheck
 
     // Every primary and unique key must hold each partitioning column whole (1503 on every MySQL and MariaDB version);
     // a prefix key part does not count. Checked where the method names columns: KEY (an empty list means the primary
-    // key's) and the COLUMNS forms. An expression method's columns are not parsed.
+    // key's), the COLUMNS forms and an expression method's identifiers. A string literal is matched so its text is
+    // skipped: a column's name inside quotes is not a column.
+    private static readonly Regex ExpressionIdentifier = new(
+        @"'(?:[^'\\]|\\.|'')*'|""(?:[^""\\]|\\.|"""")*""|`((?:[^`]|``)+)`|\b([A-Za-z_][A-Za-z0-9_$]*)\b", RegexOptions.Compiled);
+
+    private static List<string> ExpressionColumns(string expression, IEnumerable<string> declaredColumns)
+    {
+        var declared = declaredColumns.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return ExpressionIdentifier.Matches(expression ?? "")
+            .Select(m => m.Groups[1].Success ? m.Groups[1].Value.Replace("``", "`") : m.Groups[2].Value)
+            .Where(declared.Contains)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
     private static IEnumerable<Finding> CheckMyPartitionKeys(MySqlTable table, string method, string expression, string tableLocation)
     {
         var keys = table.Indexes.Where(i => i.PrimaryKey || i.Unique || i.UniqueConstraint).ToList();
@@ -1969,6 +2022,10 @@ public sealed class CoherenceCheck : ISchemaCheck
         }
         else if (method is "RANGE COLUMNS" or "LIST COLUMNS")
             columns = SplitNames(expression).Select(NormalizeIdentifier).ToList();
+        else if (method is "RANGE" or "LIST" or "HASH" or "LINEAR HASH")
+            // An expression: its columns are the identifiers in it that name a declared column, so a function name
+            // (YEAR, TO_DAYS) or a keyword (DIV) is never taken for one.
+            columns = ExpressionColumns(expression, table.Columns.Select(c => NormalizeIdentifier(c.Name ?? "")));
         else
             yield break;
 
@@ -1978,7 +2035,7 @@ public sealed class CoherenceCheck : ISchemaCheck
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var column in columns.Where(c => c.Length > 0 && !whole.Contains(c)))
                 yield return new Finding(Severity.Error, MyPartitionKeyMissesColumnCode, Category, tableLocation,
-                    $"Table '{table.Name}' partitions by {method} on '{column}', which key '{key.Name}' does not hold whole " +
+                    $"Table '{NormalizeIdentifier(table.Name)}' partitions by {method} on '{column}', which key '{NormalizeIdentifier(key.Name)}' does not hold whole " +
                     "(a prefix part does not count). Every primary and unique key must include every partitioning column, " +
                     "or the engine refuses the table — add the column to the key, or partition on columns the keys hold.");
         }
@@ -2051,24 +2108,24 @@ public sealed class CoherenceCheck : ISchemaCheck
     /// needs SchemaQuench slot-ordering evidence which this check does not have, and guessing it in a
     /// finding message would be worse than leaving it out.</para>
     /// </summary>
-    private static IEnumerable<Finding> CheckModeledFolderObjectCoexistence(Template template)
+    private static IEnumerable<Finding> CheckModeledFolderObjectCoexistence(Template template, Platform platform)
     {
         foreach (var finding in CoexistenceFindings(
-                     template, "Enum Types", DuplicateEnumTypeCode, "Enum type",
+                     template, platform, "Enum Types", DuplicateEnumTypeCode, "Enum type",
                      template.EnumTypes.Select(e => (e.Schema, e.Name)),
                      "The scripted form is a guarded CREATE TYPE, so once the type exists the script " +
                      "silently does nothing while the declared form is what converges"))
             yield return finding;
 
         foreach (var finding in CoexistenceFindings(
-                     template, "Domain Types", DuplicateDomainTypeCode, "Domain type",
+                     template, platform, "Domain Types", DuplicateDomainTypeCode, "Domain type",
                      template.DomainTypes.Select(d => (d.Schema, d.Name)),
                      "There is no CREATE OR REPLACE DOMAIN, so the scripted form is a guarded CREATE " +
                      "DOMAIN and silently does nothing once the domain exists"))
             yield return finding;
 
         foreach (var finding in CoexistenceFindings(
-                     template, "Sequences", DuplicateSequenceCode, "Sequence",
+                     template, platform, "Sequences", DuplicateSequenceCode, "Sequence",
                      template.Sequences.Select(s => (s.Schema, s.Name)).Concat(template.MariaDbSequences.Select(s => ((string)null, s.Name)))
                          .Concat(template.SqlServerSequences.Select(s => (s.Schema, s.Name))),
                      "Two authoring paths for one object leave it ambiguous which one is in charge"))
@@ -2077,6 +2134,7 @@ public sealed class CoherenceCheck : ISchemaCheck
 
     private static IEnumerable<Finding> CoexistenceFindings(
         Template template,
+        Platform platform,
         string folder,
         string code,
         string noun,
@@ -2089,8 +2147,15 @@ public sealed class CoherenceCheck : ISchemaCheck
         var scripted = ScriptedNamesIn(template, folder);
         if (scripted.Count == 0) yield break;
 
-        // A script file names its object bare ("status.sql") or schema-qualified ("public.status.sql").
-        foreach (var (schema, name) in declared.Where(d => scripted.Contains(d.Name) || scripted.Contains($"{d.Schema}.{d.Name}")))
+        // A script file names its object bare ("status.sql") or schema-qualified ("public.status.sql"), without the delimiters a
+        // declaration may carry and the deploy strips ("[order_no]" deploys order_no).
+        bool Scripted((string Schema, string Name) d)
+        {
+            var name = Identifier.Unwrap(d.Name, platform);
+            return scripted.Contains(name) || scripted.Contains($"{Identifier.Unwrap(d.Schema, platform)}.{name}");
+        }
+
+        foreach (var (schema, name) in declared.Where(Scripted))
             yield return new Finding(Severity.Error, code, Category,
                 $"Template '{template.Name}'",
                 $"{noun} '{(string.IsNullOrEmpty(schema) ? name : $"{schema}.{name}")}' is declared as JSON and also scripted as a .sql file in the same " +

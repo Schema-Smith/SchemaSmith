@@ -9,6 +9,7 @@ CREATE FUNCTION `SchemaSmith_SystemTimePartitionable`(p_HasList TINYINT, p_HasSt
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   RETURN IF(SchemaSmith_SupportsSystemVersioning() = 1
             AND (SchemaSmith_SupportsSystemTimePartitionCount() = 1 OR (p_HasList = 1 AND p_HasStarts = 0)), 1, 0);

@@ -38,7 +38,7 @@ SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + x.[Stmt]
                       ELSE '''' END) x
   WHERE x.[Stmt] <> ''''
   FOR XML PATH(''''), TYPE).value(''.'', ''NVARCHAR(MAX)''), 1, 2, '''')
-IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
 
 -- The ledger view, managed only when the package declares one; then a member it leaves out is the engine''s default.
 -- A new name in the same schema is applied with sp_rename. Another schema, and the view''s column names, cannot be
@@ -80,7 +80,7 @@ SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) +
               ELSE '''' END
   FROM #LedgerViews v
   FOR XML PATH(''''), TYPE).value(''.'', ''NVARCHAR(MAX)''), 1, 2, '''')
-IF @v_SQL <> '''' BEGIN IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL) END
+IF @v_SQL <> '''' BEGIN IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL) END
 '
   EXEC sp_executesql @v_Body, N'@WhatIf BIT', @WhatIf = @WhatIf
 END

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -14,6 +15,7 @@ using log4net;
 using Microsoft.Extensions.Configuration;
 using Schema.DataAccess;
 using Schema.Domain;
+using Schema.Domain.PostgreSQL;
 using Schema.Domain.SqlServer;
 using Schema.Checkpointing;
 using Schema.Isolators;
@@ -21,6 +23,7 @@ using Schema.Utility;
 using SchemaQuench.Settings;
 using Schema.Domain.Settings;
 using Schema.Settings;
+using Schema.Reporting;
 using SchemaQuench.Reporting;
 using Schema.Configuration;
 
@@ -55,6 +58,8 @@ public class ProductQuench
     private readonly SessionTimeouts _timeouts = SessionTimeouts.Default;
     private int _warnedOverrideWithoutUserVariables;
     private readonly Dictionary<string, TargetVersionInfo> _detectedVersions = new(StringComparer.OrdinalIgnoreCase);
+    // Read once per server and handed to each of its units; units run in parallel.
+    private readonly ConcurrentDictionary<string, ServerEngineFacts> _serverEngineFacts = new(StringComparer.OrdinalIgnoreCase);
     private readonly ContentionLog _contention = new();
     private readonly DestructivePolicy _destructive = DestructivePolicy.Default;
     private bool _updateFailed;
@@ -86,6 +91,9 @@ public class ProductQuench
     // H1: a drift check -- a preview whose answer is whether the deploy would change anything.
     private readonly bool _drift;
     private readonly DriftFailOn _driftFailOn;
+    private readonly TableScope _tableScope;
+    // By template name: the tables a table scope left out, still declared, so no template's deploy reads them as removed.
+    internal Dictionary<string, List<Table>> TablesLeftOut { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     private readonly DriftCapture _driftCapture = new();
     private readonly int _driftTier = -1;
     internal bool IsDrift => _drift;
@@ -140,7 +148,13 @@ public class ProductQuench
     /// True when the run finished but left something the package asked for unapplied: a feature downgraded on a target
     /// that lacks it, including a data delivery the target cannot take. Exit code 1.
     /// </summary>
-    public bool Incomplete => !Failed && _changeAudit.Snapshot().Any(r => r.Action == "downgraded");
+    public bool Incomplete => !Failed && _changeAudit.Snapshot().Any(r => r.Action is "downgraded" or "notChecked");
+
+    /// <summary>
+    /// True when a preview could not check something the deploy would (a foreign key of a table another session's DDL
+    /// held, read only by waiting without PROCESS). Never a clean result, whatever ExitZeroOnDowngrade says.
+    /// </summary>
+    public bool NotChecked => !Failed && _changeAudit.Snapshot().Any(r => r.Action == "notChecked");
 
     public ProductQuench()
     {
@@ -157,11 +171,9 @@ public class ProductQuench
             _maxThreads = 10;
         }
         // --WhatIf is the switch people reach for; it is the same dry run as the WhatIfONLY setting.
-        var whatIfSwitch = CommandLineParser.ContainsSwitch("WhatIf")
-                           && !string.Equals(CommandLineParser.ValueOfSwitch("WhatIf"), "false", StringComparison.OrdinalIgnoreCase);
-        _whatIfOnly = whatIfSwitch || _config[SettingsKeys.WhatIfOnly]?.ToLower() == "true";
-        _drift = CommandLineParser.ContainsSwitch("Drift")
-                 && !string.Equals(CommandLineParser.ValueOfSwitch("Drift"), "false", StringComparison.OrdinalIgnoreCase);
+        var whatIfSwitch = CommandLineParser.SwitchIsOn("WhatIf");
+        _whatIfOnly = whatIfSwitch || _config[SettingsKeys.WhatIfOnly]?.ToLowerInvariant() == "true";
+        _drift = CommandLineParser.SwitchIsOn("Drift");
         if (_drift)
         {
             if (IsWhatIfOnly)
@@ -170,19 +182,22 @@ public class ProductQuench
             _driftFailOn = DriftFailOn.Parse(CommandLineParser.ValueOfSwitch("DriftFailOn"));
             _whatIfOnly = true;
         }
-        _runScriptsTwice = _config[SettingsKeys.RunScriptsTwice]?.ToLower() == "true";
+        _tableScope = new TableScope(ReadTableScope(), _product.Platform);
+        if (_tableScope.IsScoped && !IsWhatIfOnly)
+            throw new RunFailedException("Target:Tables (--Tables) limits a preview to some tables, so it is read only with --Drift or --WhatIf. "
+                                         + "A deploy always applies the whole template; remove the setting to deploy.");
+        _runScriptsTwice = _config[SettingsKeys.RunScriptsTwice]?.ToLowerInvariant() == "true";
         _primaryServer = PrimaryServer(_config);
-        _skipKindling = _config[SettingsKeys.KindleTheForge]?.ToLower() == "false";
-        _exitZeroOnDowngrade = CommandLineParser.ContainsSwitch(SettingsKeys.ExitZeroOnDowngrade)
-                               || ConfigBool(_config, SettingsKeys.ExitZeroOnDowngrade) == true;
+        _skipKindling = _config[SettingsKeys.KindleTheForge]?.ToLowerInvariant() == "false";
+        _exitZeroOnDowngrade = ExitZeroOnDowngradeOn(_config);
         if (_drift) _driftTier = DriftTiers.Choose(_product.Platform, _skipKindling, _config[SettingsKeys.DriftHelperDatabase]);
         // CLI-overridable (unlike the other kindling flags): ForceReKindle is an ad-hoc operational
         // gesture run on demand, not a sticky pipeline default, so a command-line switch is the natural UX.
-        _forceReKindle = CommandLineParser.ContainsSwitch("ForceReKindle") || _config[SettingsKeys.ForceReKindle]?.ToLower() == "true";
-        _updateTables = _config[SettingsKeys.UpdateTables]?.ToLower() != "false";
-        _deliverData = _config[SettingsKeys.DeliverData]?.ToLower() != "false";
-        _trackRunOnceMigrations = _config[SettingsKeys.TrackRunOnceMigrations]?.ToLower() != "false";
-        _pruneObsoleteMigrationTracking = _config[SettingsKeys.PruneObsoleteMigrationTracking]?.ToLower() != "false";
+        _forceReKindle = CommandLineParser.ContainsSwitch("ForceReKindle") || _config[SettingsKeys.ForceReKindle]?.ToLowerInvariant() == "true";
+        _updateTables = _config[SettingsKeys.UpdateTables]?.ToLowerInvariant() != "false";
+        _deliverData = _config[SettingsKeys.DeliverData]?.ToLowerInvariant() != "false";
+        _trackRunOnceMigrations = _config[SettingsKeys.TrackRunOnceMigrations]?.ToLowerInvariant() != "false";
+        _pruneObsoleteMigrationTracking = _config[SettingsKeys.PruneObsoleteMigrationTracking]?.ToLowerInvariant() != "false";
         _protectedMode = ProtectedModeEnabled(_config);
         _targetTemplates = ReadFilterArray(SettingsKeys.Target.Templates);
         _targetDatabases = ReadFilterArray(SettingsKeys.Target.Databases);
@@ -192,6 +207,7 @@ public class ProductQuench
         _timeouts = SessionTimeouts.Read(_config);
         _destructive = DestructivePolicy.Read(_config);
         RefuseNonBooleanDropSettings(_config);
+        RefuseUnknownUnsupportedFeaturePolicy(_config);
         // A tier-1 drift check holds its kindle's locks until it rolls back; another session must wait a bounded time, not forever.
         if (_drift && _driftTier == 1 && _timeouts.LockTimeoutSeconds == null) _timeouts = _timeouts with { LockTimeoutSeconds = 10 };
         // A preview neither records progress nor reads or discards a failed deploy's resume point (A16).
@@ -230,6 +246,17 @@ public class ProductQuench
 
     // SQL Server names a server on another port `host,port`. An array item is one server whole; in the comma-separated
     // string, an all-digit item is the port of the server before it.
+    // The port a target's connection used when Target:Port supplied it (ConnectionString.Build applies it to every server,
+    // except a SQL Server name that carries its own after a comma), so two servers on one host differ in the summary.
+    private string PortFor(string server) => PortFor(_config[SettingsKeys.Target.Port], _product.Platform, server);
+
+    internal static string PortFor(string configuredPort, Platform platform, string server)
+    {
+        var port = configuredPort?.Trim();
+        if (string.IsNullOrEmpty(port)) return null;
+        return platform.GetBasePlatform() == Platform.SqlServer && (server ?? "").Contains(',') ? null : port;
+    }
+
     internal static List<string> ReadSecondaryServers(IConfiguration config)
     {
         var listed = ReadFilterArray(config, SettingsKeys.Target.SecondaryServers);
@@ -244,59 +271,6 @@ public class ProductQuench
                 servers.Add(item);
         }
         return servers;
-    }
-
-    internal static bool ResolveCascadedFlag(bool? env, bool? product, bool? template, bool defaultValue)
-    {
-        var effective = defaultValue;
-        var locked = false;
-        foreach (var level in new[] { env, product, template })
-        {
-            if (!level.HasValue) continue;
-            if (!level.Value) { effective = false; locked = true; }
-            else if (!locked) { effective = true; }
-        }
-        return effective;
-    }
-
-    // ResolveCascadedFlag (above) and ResolveCascadedPolicy (below) resolve their cascades by DIFFERENT
-    // rules on purpose. Neither is a bug in the other; do not "fix" one to match.
-    //
-    //   ResolveCascadedFlag  — veto / AND. A false at ANY level locks the result false and the levels
-    //                          COMBINE into a single answer.
-    //   ResolveCascadedPolicy — most-specific-wins on the WHOLE object. The nearest non-null level is
-    //                          returned entire and no other level is consulted at all.
-    //
-    // So a table declaring only `Mode: ALWAYS` does NOT pick up the product's `Threshold` — it gets its
-    // own policy, whole. Blending the levels field-by-field would hand a partially-specified table a
-    // trigger its author never wrote, which is the opposite of what a per-table override is for.
-    internal static RebuildPolicy ResolveCascadedPolicy(RebuildPolicy env, RebuildPolicy product, RebuildPolicy template, RebuildPolicy table) =>
-        table ?? template ?? product ?? env ?? new RebuildPolicy();
-
-    /// <summary>
-    /// Composes the environment tier's <see cref="RebuildPolicy"/> from its three flat settings keys.
-    /// Returns null when none of them is set, so an unconfigured environment stays absent from the
-    /// cascade rather than shadowing a product/template policy with an all-defaults object.
-    /// </summary>
-    internal static RebuildPolicy ReadEnvRebuildPolicy(IConfiguration config)
-    {
-        var mode = config[SettingsKeys.RebuildPolicyMode];
-        var threshold = config[SettingsKeys.RebuildPolicyThreshold];
-        var onOrderMismatch = ConfigBool(config, SettingsKeys.RebuildPolicyOnOrderMismatch);
-
-        if (string.IsNullOrWhiteSpace(mode) && string.IsNullOrWhiteSpace(threshold) && !onOrderMismatch.HasValue)
-            return null;
-
-        var policy = new RebuildPolicy { OnOrderMismatch = onOrderMismatch == true };
-        if (!string.IsNullOrWhiteSpace(mode)) policy.Mode = mode.Trim().ToUpperInvariant();
-        if (!string.IsNullOrWhiteSpace(threshold))
-        {
-            if (!int.TryParse(threshold, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedThreshold))
-                throw new RunFailedException($"{SettingsKeys.RebuildPolicyThreshold} is '{threshold}', which is not a whole number. "
-                                             + "Set it to a number of changes, or leave it out to use the package's setting.");
-            policy.Threshold = parsedThreshold;
-        }
-        return policy;
     }
 
     // Drop settings read with ConfigBool. Most default to true, so a value that is neither true nor false must not read as
@@ -314,7 +288,29 @@ public class ProductQuench
         foreach (var key in DropSettings)
             if (!string.IsNullOrWhiteSpace(config[key]) && ConfigBool(config, key) == null)
                 throw new RunFailedException($"{key} is '{config[key]}', which is not true or false. Set it to true or false, or leave it out to use the package's setting.");
+        // The safety switch: a typo must stop the run, not leave the environment unprotected.
+        if (!string.IsNullOrWhiteSpace(config[SettingsKeys.PreventDrop]) && ConfigBool(config, SettingsKeys.PreventDrop) == null)
+            throw new RunFailedException($"PreventDrop is '{config[SettingsKeys.PreventDrop]}', which is not true or false. Set it to true or false; left out, it is off.");
     }
+
+    // Target:UnsupportedFeaturePolicy is warn (the default) or fail. Every reader goes through this, so a value the refusal
+    // below accepts means the same thing everywhere.
+    internal static string ResolveUnsupportedFeaturePolicy(IConfiguration config) =>
+        string.Equals(config[SettingsKeys.UnsupportedFeaturePolicy]?.Trim(), "fail", StringComparison.OrdinalIgnoreCase) ? "fail" : "warn";
+
+    internal static void RefuseUnknownUnsupportedFeaturePolicy(IConfiguration config)
+    {
+        var raw = config[SettingsKeys.UnsupportedFeaturePolicy];
+        if (string.IsNullOrWhiteSpace(raw) || raw.Trim().Equals("warn", StringComparison.OrdinalIgnoreCase)
+            || raw.Trim().Equals("fail", StringComparison.OrdinalIgnoreCase)) return;
+        throw new RunFailedException($"{SettingsKeys.UnsupportedFeaturePolicy} is '{raw}', which is not warn or fail. Set it to warn or fail; left out, it is warn.");
+    }
+
+    // The command line wins over a settings file, so --ExitZeroOnDowngrade:false is off whatever the file says.
+    internal static bool ExitZeroOnDowngradeOn(IConfiguration config) =>
+        CommandLineParser.ContainsSwitch(SettingsKeys.ExitZeroOnDowngrade)
+            ? CommandLineParser.SwitchIsOn(SettingsKeys.ExitZeroOnDowngrade)
+            : ConfigBool(config, SettingsKeys.ExitZeroOnDowngrade) == true;
 
     internal static bool? ConfigBool(IConfiguration config, string key)
     {
@@ -462,6 +458,22 @@ public class ProductQuench
         }
     }
 
+    internal void ValidateProductBaseline(IDbCommand command)
+    {
+        if (string.IsNullOrWhiteSpace(_product.BaselineValidationScript)) return;
+        _progressLog.Info("Validate Baseline");
+        command.CommandText = _product.BaselineValidationScript;
+        if (ScalarToBool(command.ExecuteScalar())) return;
+        var message = BaselineRefusal.Message("product", _product.Name, _product.BaselineValidationScriptAsWritten ?? _product.BaselineValidationScript);
+        _failureRecords.Add(new FailureRecord("Validate", "Product", message, Array.Empty<string>(), null));
+        EmitFailureRollup();
+        throw new RunFailedException(message);
+    }
+
+    // A failed read is not kept, so the server's next unit asks again.
+    internal ServerEngineFacts ServerFactsFor(string server, IDbCommand command) =>
+        _serverEngineFacts.GetOrAdd(server, _ => TargetVersionDetector.DetectServerFacts(command, _product.Platform));
+
     // The connection test reads each server's version on the connection it opens; a check run on its own opens one.
     private TargetVersionInfo DetectedVersion(string server)
     {
@@ -606,6 +618,10 @@ public class ProductQuench
         // prepush-allow: generic-catch -- any failure to connect is reported with the server it was for
         catch (Exception e)
         {
+            // SqlClient replays a failed login to every open on that pool for up to a minute, so a database an earlier
+            // template creates could not be reached by a later one that had looked for it before it existed.
+            if (connection is Microsoft.Data.SqlClient.SqlConnection sqlConnection)
+                Microsoft.Data.SqlClient.SqlConnection.ClearPool(sqlConnection);
             connection.Dispose();
             throw new RunFailedException(ConnectFailure(_product.Platform, server, target, _config[SettingsKeys.Target.User], e.Message), e);
         }
@@ -651,7 +667,7 @@ public class ProductQuench
         else _progressLog.Info(line + message);
     }
 
-    private bool VerboseLogging => _config[SettingsKeys.VerboseLogging]?.ToLower() == "true";
+    private bool VerboseLogging => _config[SettingsKeys.VerboseLogging]?.ToLowerInvariant() == "true";
 
     /// <summary>
     /// Resolves <see cref="Template.IdentificationDatabase"/> through the product + template
@@ -847,7 +863,7 @@ public class ProductQuench
         {
             command.CommandText = "SELECT @@lower_case_table_names";
             var value = command.ExecuteScalar();
-            _serverFoldsNames = value is not null and not DBNull && Convert.ToInt32(value) != 0;
+            _serverFoldsNames = value is not null and not DBNull && Convert.ToInt32(value, CultureInfo.InvariantCulture) != 0;
             return _serverFoldsNames.Value;
         }
         finally
@@ -878,6 +894,8 @@ public class ProductQuench
 
     public void QuenchProduct(bool suppressKindlingForTesting = false)
     {
+        // A stop ends the process; one set by an earlier run in this process (an in-process caller) does not carry over.
+        Schema.DataAccess.LiveDeploySessions.BeginRun();
         _startedUtc = DateTime.UtcNow;
         _checkpointing.StampRunId(_runId);
         // A package with table data can be large; the hash is only needed when the summary is written.
@@ -920,7 +938,7 @@ public class ProductQuench
     }
 
     /// <summary>2 a target failed; under --Drift 5 when a target drifted; 1 finished with something left unapplied; 0.</summary>
-    public int ExitCode => _drift ? DriftVerdict.ExitCode(Failed, DriftReport?.Drifted == true, Incomplete) : RunExitCode(Failed, Incomplete, _exitZeroOnDowngrade);
+    public int ExitCode => _drift ? DriftVerdict.ExitCode(Failed, DriftReport?.Drifted == true, Incomplete) : RunExitCode(Failed, Incomplete, _exitZeroOnDowngrade && !NotChecked);
 
     // 1 for a run that finished with a downgrade, unless the pipeline expects downgrades (ExitZeroOnDowngrade, #616): the
     // summary still says Incomplete and lists each one. ExitNonZeroOnWarning is applied after this, so it still wins.
@@ -946,8 +964,6 @@ public class ProductQuench
 
         if (_protectedMode)
             _progressLog.Info("PreventDrop is ENABLED — this environment will skip every drop-by-absence and report the suppressed drops (no objects are dropped for being absent from the product).");
-        else if (!string.IsNullOrWhiteSpace(_config[SettingsKeys.PreventDrop]) && ConfigBool(_config, SettingsKeys.PreventDrop) == null)
-            _progressLog.Warn($"PreventDrop value '{_config[SettingsKeys.PreventDrop]}' is not a recognized boolean (true/false) — the no-drop protection tier is NOT enabled.");
 
         LogProductInfo();
         if (_drift) _progressLog.Info(DriftTiers.Explain(_driftTier));
@@ -987,18 +1003,7 @@ public class ProductQuench
                 }
             }
 
-            if (!string.IsNullOrWhiteSpace(_product.BaselineValidationScript))
-            {
-                _progressLog.Info("Validate Baseline");
-                command.CommandText = _product.BaselineValidationScript;
-                if (!ScalarToBool(command.ExecuteScalar()))
-                {
-                    _failureRecords.Add(new FailureRecord("Validate", "Product",
-                        "Invalid baseline for this release", Array.Empty<string>(), null));
-                    EmitFailureRollup();
-                    throw new RunFailedException("Invalid baseline for this release");
-                }
-            }
+            ValidateProductBaseline(command);
 
             if (_product.QueryTokens.Count > 0)
             {
@@ -1029,14 +1034,25 @@ public class ProductQuench
             // for Target.Templates runs against the loaded template list — typos surface here.
             if (!TryFilterTemplatesByTarget(templates, out var templatesInScope))
                 return;
-
+            // Before the table scope: a collision a deploy would refuse is refused in a scoped preview too.
             if (RefuseFoldedTableNameCollisions(templatesInScope)) return;
 
-            QuenchServerSettings();
-            QuenchProductScripts(_product.BeforeFolders, "Before Product", true);
+            if (!TryApplyTableScope(templatesInScope, out templatesInScope))
+                return;
 
+            // A preview limited to some tables reads nothing but those tables.
+            if (!_tableScope.IsScoped)
+            {
+                QuenchServerSettings();
+                QuenchProductScripts(_product.BeforeFolders, "Before Product", true);
+            }
+            MapTemplateDatabases(templates);
+
+            var first = true;
             foreach (var template in templatesInScope)
             {
+                if (!first) MapUnmappedTemplatesAgain();
+                first = false;
                 // A template is not checkpointed: each of its databases resumes from its own checkpoint.
                 QuenchTemplate(template, suppressKindling);
                 if (_updateFailed && ShouldAbortOnFailure(template))
@@ -1048,6 +1064,7 @@ public class ProductQuench
                     break;
                 }
             }
+            WarnOfTemplatesNeverMapped();
 
             // ContinueOnDatabaseFailure keeps the other templates deploying; it does not make a failed deploy complete.
             // After Product scripts finish a product whose templates are all in place, and the version stamp tells
@@ -1055,9 +1072,11 @@ public class ProductQuench
             // --ResumeQuench that completes the failed templates runs them then.
             if (_anyFailure)
             {
-                _progressLog.Error("Skipped the After Product scripts and the product version stamp: one or more templates failed.");
+                // A drift check runs neither, so there is nothing to say it skipped.
+                if (!_drift)
+                    _progressLog.Error("Skipped the After Product scripts and the product version stamp: one or more templates failed.");
             }
-            else
+            else if (!_tableScope.IsScoped)
             {
                 QuenchProductScripts(_product.AfterFolders, "After Product", false);
 
@@ -1120,11 +1139,11 @@ public class ProductQuench
             var summary = DeploymentSummaryAssembler.Assemble(
                 _product.Name, _product.Platform.ToString(), CommandLineParser.ToolVersion(),
                 _startedUtc, DateTime.UtcNow, mode, outcome, LogBackup.EffectiveExitCode(exitCode), resumed,
-                _targetResults.ToArray(), _runTiming, _migrationScripts.Snapshot(),
+                _targetResults.Select(t => t with { Port = PortFor(t.Server) }).ToArray(), _runTiming, _migrationScripts.Snapshot(),
                 _whatIf.Snapshot(), _failureRecords.ToArray(), BottleneckThresholdMs(), _changeAudit,
                 protectedModeEnabled: _protectedMode, lockWaits: _contention.Snapshot(), settings: _timeouts,
                 destructivePolicy: _destructive.Policy, drift: DriftReport, driftTier: _drift ? _driftTier : null,
-                identity: BuildRunIdentity());
+                identity: BuildRunIdentity(), tableScope: TableScopeMatched);
             var (jsonPath, mdPath) = ResolveReportPaths(CommandLineParser.ValueOfSwitch("report", null), ConfigHelper.ResolveLogPath(), "SchemaQuench");
             EnsureReportDirectory(jsonPath);
             var file = FileWrapper.GetFromFactory();
@@ -1303,9 +1322,15 @@ public class ProductQuench
         {
             throw new RunFailedException(e.Message, e);
         }
+        // A table file's parse error arrives wrapped already, naming the file.
+        catch (RunFailedException e) when (e.InnerException is Newtonsoft.Json.JsonException)
+        {
+            throw new RunFailedException(Schema.Validation.PackageLoader.LoadMessage(e.Message), e);
+        }
         catch (Newtonsoft.Json.JsonException e)
         {
-            throw new RunFailedException(e.Message, e);
+            // Worded as --Validate words it: the key as the file has it, not the serializer's internal type.
+            throw new RunFailedException(Schema.Validation.PackageLoader.LoadMessage(e.Message), e);
         }
         catch (System.IO.IOException e)
         {
@@ -1354,8 +1379,10 @@ public class ProductQuench
             using var command = GetCommand(server);
             try
             {
-                var major = SettingDescriptors.MajorVersion(_product.Platform, TargetVersionDetector.Detect(command, _product.Platform).ServerComparable);
-                var step = new SettingsStep(kind => SettingDescriptors.For(_product.Platform, SettingScope.Server, kind, major));
+                var comparable = TargetVersionDetector.Detect(command, _product.Platform).ServerComparable;
+                var major = SettingDescriptors.MajorVersion(_product.Platform, comparable);
+                var step = new SettingsStep(kind => SettingDescriptors.For(_product.Platform, SettingScope.Server, kind, major), null,
+                    SettingsStep.CatalogRefusal(_product.Platform, SettingScope.Server, comparable));
                 var result = step.Run(command, _product.ServerSettings, null, IsWhatIfOnly, e => FolderGate.ShouldApply(command, e), _changeAudit,
                     new ChangeTarget(server, null), (level, message) => LogServerSetting(level, $"  {message}"));
                 if (result.Stopped) stop ??= $"{server}: {result.StopMessage}";
@@ -1399,7 +1426,7 @@ public class ProductQuench
             var serverQueue = new TaskQueueManager<string>(_maxThreads);
             _secondaryServers.Union([_primaryServer]).Distinct().ToList()
                 .ForEach(server => serverQueue.AddToQueue(server, s => QuenchProductScriptsOnServer(s, msg,
-                    folders.Where(f => s.Equals(_primaryServer) ? f.QuenchOnPrimary : f.QuenchOnSecondary).ToList(),
+                    folders.Where(f => s.Equals(_primaryServer, StringComparison.Ordinal) ? f.QuenchOnPrimary : f.QuenchOnSecondary).ToList(),
                     isBefore)));
             serverQueue.WaitForAll();
         }
@@ -1517,6 +1544,13 @@ public class ProductQuench
             // flattening their scripts. Evaluated on the same server command the scripts run against.
             var scriptsToQuench = GateProductFolders(productScriptCommand, folders, server)
                 .SelectMany(f => f.Scripts).Select(j => j.Clone()).ToList();
+            // A template script's {{ServerMajorVersion}} is its server's; a product script's is too, each clone per server.
+            if (scriptsToQuench.Any(s => s.Batches.Any(b => b.Contains(ServerMajorVersionPlaceholder, StringComparison.OrdinalIgnoreCase))))
+            {
+                var versionTokens = TokenHelper.AssembleProductScopeGateTokens(DetectedVersion(server).ServerComparable);
+                foreach (var script in scriptsToQuench)
+                    script.ReplaceQueryTokens(versionTokens);
+            }
             QuenchProductScriptList(productScriptCommand, scriptsToQuench, server, isBefore);
         }
         catch (RunFailedException)
@@ -1560,6 +1594,7 @@ public class ProductQuench
         // dispatch to a single MaxThreads-bounded pool. SQL Server's per-server ServerToQuench
         // selection is applied at enumeration; PostgreSQL/MySQL run against the primary server only.
         var workUnits = EnumerateWorkUnitsForTemplate(template);
+        WarnOfReferencesIntoOtherTenants(template, workUnits);
 
         // Slice-5 selective execution (§9.3, §9.4): apply Target.Databases / Target.Schemas to
         // the per-template enumerated set, validating filter values against this template's
@@ -1623,6 +1658,16 @@ public class ProductQuench
         LogBackup.BackupLogsAndExit("SchemaQuench", 2);
     }
 
+    // Read from the tenants the enumeration already discovered (or TemplateTargets supplied), before any Target filter, so
+    // it costs no query. A unit with no schema is a database not created yet, whose tenants are unknown.
+    private void WarnOfReferencesIntoOtherTenants(Template template, List<WorkUnit> workUnits)
+    {
+        if (!template.IsSchemaTemplate) return;
+        foreach (var database in workUnits.Where(u => !string.IsNullOrEmpty(u.SchemaName)).GroupBy(u => (u.Server, u.DatabaseName)))
+            foreach (var warning in CrossTenantReferences.Warnings(template, database.Select(u => u.SchemaName).ToList()))
+                _progressLog.Warn($"[{database.Key.Server}].[{database.Key.DatabaseName}] {warning}");
+    }
+
     /// <summary>
     /// Returns whether a failure inside this template's processing should abort the product
     /// run. The relevant ContinueOn... setting is determined by template type: schema templates
@@ -1666,9 +1711,7 @@ public class ProductQuench
             .ToList();
         if (missing.Count > 0)
         {
-            var message =
-                $"Target.Templates value(s) not present in the loaded template list: " +
-                $"[{string.Join(",", missing)}]. Available: [{string.Join(",", loadedNames)}].";
+            var message = UnknownTargetTemplates(missing, loadedNames);
             _progressLog.Error(message);
             _errorLog.Error(message);
             _anyFailure = true;
@@ -1682,6 +1725,58 @@ public class ProductQuench
         _progressLog.Info($"[Target] Resolved {inScope.Count} of {templates.Count} loaded template(s) in scope.");
         return true;
     }
+
+    // Sorted so the listing reads the same whatever order the templates were loaded in.
+    internal static string UnknownTargetTemplates(IEnumerable<string> missing, IEnumerable<string> loadedNames) =>
+        $"Target.Templates value(s) not present in the loaded template list: " +
+        $"[{string.Join(",", missing)}]. Available: [{string.Join(",", loadedNames.Order(StringComparer.Ordinal))}].";
+
+    /// <summary>
+    /// Limits a preview to the tables <c>Target:Tables</c> names. An entry that names no table stops the run before any
+    /// database is compared, as an unknown <c>Target:Templates</c> value does, so a typo never reads as a clean check of the whole template.
+    /// A template left with no table is not run.
+    /// </summary>
+    private bool TryApplyTableScope(List<Template> templates, out List<Template> inScope)
+    {
+        inScope = templates;
+        if (!_tableScope.IsScoped) return true;
+
+        _progressLog.Info($"[Target] Tables:    {WorkUnitFilter.FormatList(_tableScope.Entries)}");
+        var unmatched = _tableScope.Apply(templates, out var leftOut);
+        TablesLeftOut = leftOut;
+        if (unmatched.Count > 0)
+        {
+            var message = $"Target:Tables value(s) that name no table in the template(s) in scope: [{string.Join(",", unmatched)}]. "
+                          + "Name a table as the package declares it, Name or Schema.Name ({{SchemaName}}.Name in a schema template).";
+            _progressLog.Error(message);
+            _errorLog.Error(message);
+            _anyFailure = true;
+            EmitFailureRollup();
+            WriteDeploymentSummary(RunOutcome.Aborted, 2);
+            LogBackup.BackupLogsAndExit("SchemaQuench", 2);
+            return false;
+        }
+
+        inScope = templates.Where(t => t.Tables.Count > 0).ToList();
+        foreach (var skipped in templates.Where(t => t.Tables.Count == 0))
+            _progressLog.Info($"[Target] Template {skipped.Name} has no table in scope; not run.");
+        _progressLog.Info($"[Target] Scoped to {_tableScope.Matched.Count} table(s): {string.Join(", ", _tableScope.Matched)}. "
+                          + "Only these tables are checked; scripts, data, views, types and the other tables are not.");
+        return true;
+    }
+
+    // --Tables replaces the setting. The setting is an array, or one string holding a comma list (as an environment variable
+    // gives it), never silently ignored; an array, from any source, wins over a string.
+    private IReadOnlyList<string> ReadTableScope()
+    {
+        if (TableScope.FromCommandLine(_product.Platform) is { } given) return given;
+        var array = ReadFilterArray(SettingsKeys.Target.Tables);
+        var scalar = _config[SettingsKeys.Target.Tables];
+        return array.Count > 0 || string.IsNullOrWhiteSpace(scalar) ? array : TableScope.SplitList(scalar, _product.Platform);
+    }
+
+    internal IReadOnlyList<string> TableScopeMatched =>
+        !_tableScope.IsScoped ? null : _tableScope.Matched.Count > 0 ? _tableScope.Matched : _tableScope.Entries;
 
     /// <summary>
     /// Per design §3.6: surfaces template-shape configuration through the startup log so a reader
@@ -1722,6 +1817,108 @@ public class ProductQuench
     /// the SQL-Server-vs-other-platforms server-selection logic. The default implementation is what
     /// production code runs.</para>
     /// </summary>
+    // #753: a template's deploy drops a table by absence only when no other template of the product declares it in that
+    // database. Every template is mapped, the ones a Target.Templates filter leaves out included, after the Before
+    // Product scripts (which may create a database) and before any template deploys.
+    private readonly Dictionary<string, List<(string Template, string Schema)>> _templatesByDatabase = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Template> _templatesByName = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _unmappedTemplates = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _keptForUnmapped = new(StringComparer.Ordinal);
+    private bool _quietEnumeration;
+
+    private ILog EnumerationProgress => _quietEnumeration ? SilentLog.Instance : _progressLog;
+    private ILog EnumerationErrors => _quietEnumeration ? SilentLog.Instance : _errorLog;
+
+    private static string DatabaseKey(string server, string database) => $"{server}\u001f{database}";
+
+    internal void MapTemplateDatabases(IReadOnlyCollection<Template> templates)
+    {
+        _templatesByDatabase.Clear();
+        _templatesByName.Clear();
+        _unmappedTemplates.Clear();
+        _keptForUnmapped.Clear();
+        // A template a table scope left with no table still declares the ones it left out.
+        var withTables = templates.Where(t => (t.Tables.Count > 0 || TablesLeftOut.GetValueOrDefault(t.Name) is { Count: > 0 })
+                                              && !string.IsNullOrWhiteSpace(t.DatabaseIdentificationScript)).ToList();
+        if (withTables.Count < 2) return;
+
+        foreach (var template in withTables)
+        {
+            _templatesByName[template.Name] = template;
+            MapTemplate(template);
+        }
+    }
+
+    // A template's databases may be named in a database, or in data, that an earlier template creates in this deploy, so
+    // one that could not be listed before is listed again once another template has deployed.
+    internal void MapUnmappedTemplatesAgain()
+    {
+        foreach (var name in _unmappedTemplates.ToList())
+            MapTemplate(_templatesByName[name]);
+    }
+
+    // Said only of a template whose tables were kept for it and whose databases could still not be listed at the end.
+    internal void WarnOfTemplatesNeverMapped()
+    {
+        foreach (var name in _unmappedTemplates.Where(_keptForUnmapped.Contains))
+            _progressLog.Warn($"Template {name}: its databases could not be listed, so the other templates kept its tables in every database they deployed to.");
+    }
+
+    private void MapTemplate(Template template)
+    {
+        foreach (var here in _templatesByDatabase.Values) here.RemoveAll(e => e.Template == template.Name);
+        var updateFailed = _updateFailed;
+        _quietEnumeration = true;
+        try
+        {
+            // Enumeration reports a database it could not identify, or schemas it could not discover, through
+            // _updateFailed rather than by throwing.
+            _updateFailed = false;
+            var units = EnumerateWorkUnitsForTemplate(template, previewOnly: true);
+            if (_updateFailed) _unmappedTemplates.Add(template.Name);
+            else _unmappedTemplates.Remove(template.Name);
+            foreach (var unit in units)
+            {
+                var key = DatabaseKey(unit.Server, unit.DatabaseName);
+                if (!_templatesByDatabase.TryGetValue(key, out var here)) _templatesByDatabase[key] = here = [];
+                here.Add((template.Name, unit.SchemaName ?? ""));
+            }
+        }
+        finally
+        {
+            _quietEnumeration = false;
+            _updateFailed = updateFailed;
+        }
+    }
+
+    internal IReadOnlyList<(string Schema, string Name)> TablesDeclaredElsewhere(Template template, WorkUnit unit)
+    {
+        var declared = new List<(string Schema, string Name)>();
+        void Add(Template sibling, string iterationSchema, bool skipIterationTables)
+        {
+            foreach (var table in sibling.Tables.Concat(TablesLeftOut.GetValueOrDefault(sibling.Name) ?? []))
+            {
+                var schema = TableScope.SchemaOf(table);
+                var perSchema = schema.Contains(SchemaDefaultResolver.SchemaNameToken);
+                if (perSchema && (skipIterationTables || string.IsNullOrEmpty(iterationSchema))) continue;
+                declared.Add((schema.Replace(SchemaDefaultResolver.SchemaNameToken, iterationSchema), table.Name));
+            }
+        }
+
+        if (_templatesByDatabase.TryGetValue(DatabaseKey(unit.Server, unit.DatabaseName), out var here))
+            foreach (var (name, schema) in here.Where(e => e.Template != template.Name).Distinct())
+                Add(_templatesByName[name], schema, skipIterationTables: false);
+        foreach (var name in _unmappedTemplates.Where(n => n != template.Name))
+        {
+            _keptForUnmapped.Add(name);
+            Add(_templatesByName[name], "", skipIterationTables: true);
+        }
+        // A table scope's left-out tables are this template's too: the deploy must neither change nor drop them.
+        foreach (var table in TablesLeftOut.GetValueOrDefault(template.Name) ?? [])
+            declared.Add((TableScope.SchemaOf(table).Replace(SchemaDefaultResolver.SchemaNameToken, unit.SchemaName ?? ""), table.Name));
+        return declared.Distinct().ToList();
+    }
+
     internal virtual List<WorkUnit> EnumerateWorkUnitsForTemplate(Template template, bool previewOnly = false)
     {
         var serverList = DetermineServerListForTemplate(template);
@@ -1799,14 +1996,14 @@ public class ProductQuench
         {
             databases = new List<string>(overrideEntry!.Databases);
             databaseSource = $"TemplateTargets:{template.Name}:Databases";
-            _progressLog.Info(
+            EnumerationProgress.Info(
                 $"[{server}] Template '{template.Name}' Databases sourced from " +
                 $"TemplateTargets ({databases.Count} entr{(databases.Count == 1 ? "y" : "ies")}); " +
                 $"DatabaseIdentificationScript bypassed.");
         }
         else
         {
-            _progressLog.Info($"Locate Databases To Quench ({server})");
+            EnumerationProgress.Info($"Locate Databases To Quench ({server})");
             try
             {
                 using var command = GetCommandForIdentification(server, template);
@@ -1824,7 +2021,7 @@ public class ProductQuench
                         databases.Add(name);
                     }
                     if (blank > 0)
-                        _progressLog.Warn($"DatabaseIdentificationScript for template '{template.Name}' on {server} returned {blank} blank database name{(blank == 1 ? "" : "s")}; skipped.");
+                        EnumerationProgress.Warn($"DatabaseIdentificationScript for template '{template.Name}' on {server} returned {blank} blank database name{(blank == 1 ? "" : "s")}; skipped.");
                 }
                 finally
                 {
@@ -1844,8 +2041,8 @@ public class ProductQuench
                 // enumeration-phase failures that prevented any iteration from running. Regular
                 // templates keep the bare "[server]" shape (no schema dimension).
                 var schemaTemplateTag = template.IsSchemaTemplate ? " [Schema: <enumeration>]" : "";
-                _progressLog.Error($"[{server}]{schemaTemplateTag} Database enumeration FAILED for template '{template.Name}': {e.Message}");
-                _errorLog.Error($"[{server}]{schemaTemplateTag} Database enumeration failed (template '{template.Name}'):\r\n{e}");
+                EnumerationProgress.Error($"[{server}]{schemaTemplateTag} Database enumeration FAILED for template '{template.Name}': {e.Message}");
+                EnumerationErrors.Error($"[{server}]{schemaTemplateTag} Database enumeration failed (template '{template.Name}'):\r\n{e}");
                 _updateFailed = true;
                 return !ShouldAbortOnFailure(template);
             }
@@ -1873,7 +2070,7 @@ public class ProductQuench
             // A preview too: the database does not exist yet, so there is nothing to discover schemas in.
             if (template.IsSchemaTemplate && wouldCreateThisDb && !schemasOverride)
             {
-                _progressLog.Info($"[{server}].[{db}] {(previewOnly ? "" : "[WhatIf] ")}Schemas are discovered once the database exists; template '{template.Name}' would deploy to each.");
+                EnumerationProgress.Info($"[{server}].[{db}] {(previewOnly ? "" : "[WhatIf] ")}Schemas are discovered once the database exists; template '{template.Name}' would deploy to each.");
                 workUnits.Add(new WorkUnit(server, db, template.Name, "")
                 {
                     DatabaseSource = databaseSource,
@@ -1908,8 +2105,8 @@ public class ProductQuench
                         // Tagged "[Schema: <enumeration>]" so the same grep that finds per-iteration
                         // log lines also catches enumeration failures that aborted before any
                         // tenant schema could be identified.
-                        _progressLog.Error($"[{server}].[{db}] [Schema: <enumeration>] Schema discovery FAILED for template '{template.Name}': {e.Message}");
-                        _errorLog.Error($"[{server}].[{db}] [Schema: <enumeration>] Schema discovery failed (template '{template.Name}'):\r\n{e}");
+                        EnumerationProgress.Error($"[{server}].[{db}] [Schema: <enumeration>] Schema discovery FAILED for template '{template.Name}': {e.Message}");
+                        EnumerationErrors.Error($"[{server}].[{db}] [Schema: <enumeration>] Schema discovery failed (template '{template.Name}'):\r\n{e}");
                         _updateFailed = true;
                         if (ShouldAbortOnFailure(template))
                             return false;
@@ -1996,9 +2193,9 @@ public class ProductQuench
             // Admin-connection failure here is a server-level failure (e.g., login denied to
             // master/postgres/information_schema). Surface a clear diagnostic and route through
             // the DB-failure path — the template's continue policy decides whether to abort.
-            _progressLog.Error(
+            EnumerationProgress.Error(
                 $"[{server}] Database existence check FAILED for '{databaseName}' (template '{template.Name}'): {e.Message}");
-            _errorLog.Error(
+            EnumerationErrors.Error(
                 $"[{server}] Database existence check failed for '{databaseName}' (template '{template.Name}'):\r\n{e}");
             _updateFailed = true;
             RecordDatabaseGateFailure(server, databaseName, template, "Database existence check failed", e.Message);
@@ -2011,7 +2208,7 @@ public class ProductQuench
         {
             if (previewOnly)
             {
-                _progressLog.Info($"[{server}] Database '{databaseName}' does not exist — would be created (CreateIfMissing: true).");
+                EnumerationProgress.Info($"[{server}] Database '{databaseName}' does not exist — would be created (CreateIfMissing: true).");
                 return new DbAxisGate(true, true);   // proceed for reporting; nothing provisioned
             }
 
@@ -2034,9 +2231,9 @@ public class ProductQuench
                 // how the per-DB iteration loop handles failures under ContinueOnDatabaseFailure.
                 // The underlying engine exception is preserved as ex (and as InnerException when
                 // the wrapper applies).
-                _progressLog.Error(
+                EnumerationProgress.Error(
                     $"[{server}] Database provisioning FAILED for '{databaseName}' (template '{template.Name}'): {ex.Message}");
-                _errorLog.Error(
+                EnumerationErrors.Error(
                     $"[{server}] Database provisioning failed for '{databaseName}' (template '{template.Name}'):\r\n{ex}");
                 _updateFailed = true;
                 RecordDatabaseGateFailure(server, databaseName, template, "Database provisioning failed", ex.Message);
@@ -2050,7 +2247,7 @@ public class ProductQuench
         // "CreateIfMissing is false" catches both axes. The "[server]" prefix already names
         // the server identity, so the message body says "this database" rather than repeating
         // the server name.
-        _progressLog.Info(
+        EnumerationProgress.Info(
             $"[{server}] Database '{databaseName}' does not exist and " +
             $"TemplateTargets CreateIfMissing is false — skipping all iterations for this server-database pair.");
         // No work unit is created for it, so the summary's target row is written here, or the skip leaves no trace there.
@@ -2283,25 +2480,25 @@ public class ProductQuench
             return;
         }
 
-        var dropRemovedTables = ResolveCascadedFlag(
+        var dropRemovedTables = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropTablesRemovedFromProduct), _product.DropTablesRemovedFromProduct,
             template.DropTablesRemovedFromProduct, defaultValue: true);
-        var dropRemovedColumns = ResolveCascadedFlag(
+        var dropRemovedColumns = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropColumnsRemovedFromProduct), _product.DropColumnsRemovedFromProduct,
             template.DropColumnsRemovedFromProduct, defaultValue: true);
-        var dropRemovedForeignKeys = ResolveCascadedFlag(
+        var dropRemovedForeignKeys = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropForeignKeysRemovedFromProduct), _product.DropForeignKeysRemovedFromProduct,
             template.DropForeignKeysRemovedFromProduct, defaultValue: true);
-        var dropRemovedCheckConstraints = ResolveCascadedFlag(
+        var dropRemovedCheckConstraints = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropCheckConstraintsRemovedFromProduct), _product.DropCheckConstraintsRemovedFromProduct,
             template.DropCheckConstraintsRemovedFromProduct, defaultValue: true);
-        var dropRemovedExcludeConstraints = ResolveCascadedFlag(
+        var dropRemovedExcludeConstraints = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropExcludeConstraintsRemovedFromProduct), _product.DropExcludeConstraintsRemovedFromProduct,
             template.DropExcludeConstraintsRemovedFromProduct, defaultValue: true);
-        var dropRemovedStatistics = ResolveCascadedFlag(
+        var dropRemovedStatistics = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropStatisticsRemovedFromProduct), _product.DropStatisticsRemovedFromProduct,
             template.DropStatisticsRemovedFromProduct, defaultValue: true);
-        var dropRemovedIndexes = ResolveCascadedFlag(
+        var dropRemovedIndexes = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropIndexesRemovedFromProduct), _product.DropIndexesRemovedFromProduct,
             template.DropIndexesRemovedFromProduct, defaultValue: true);
         // Environment tier only. The table tier lives on MariaDbTable and is resolved inside the proc,
@@ -2310,7 +2507,7 @@ public class ProductQuench
         // Default FALSE, unlike every sibling above: a package that cannot declare its periods must not
         // have them dropped for not declaring them.
         var dropRemovedPeriods = ConfigBool(_config, SettingsKeys.DropPeriodsRemovedFromProduct) ?? false;
-        var dropUnknownIndexes = ResolveCascadedFlag(
+        var dropUnknownIndexes = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropUnknownIndexes), _product.DropUnknownIndexes,
             template.DropUnknownIndexes, defaultValue: false);
         // No-drop protection tier (#270 Slice E): a protected environment never drops an object BY
@@ -2329,8 +2526,8 @@ public class ProductQuench
         // resolved here: it lives in the parsed working set inside the database, alongside the sentinel
         // that says whether the table declared a policy at all, so the proc picks between this policy and
         // the table's own — whole, never field by field.
-        var rebuildPolicy = ResolveCascadedPolicy(
-            ReadEnvRebuildPolicy(_config), _product.RebuildPolicy, template.RebuildPolicy, table: null);
+        var rebuildPolicy = PolicyCascade.ResolveCascadedPolicy(
+            PolicyCascade.ReadEnvRebuildPolicy(_config), _product.RebuildPolicy, template.RebuildPolicy, table: null);
         var quench = new DatabaseQuench(_product, template, new DatabaseQuenchOptions
         {
             Server = unit.Server,
@@ -2339,10 +2536,12 @@ public class ProductQuench
             SuppressKindling = suppressKindling,
             WhatIf = IsWhatIfOnly,
             Drift = _drift,
+            TableScoped = _tableScope.IsScoped,
             DriftInTransaction = _drift && _driftTier == 1,
             DriftHelperDatabase = _drift && _driftTier == 2 ? _config[SettingsKeys.DriftHelperDatabase] : null,
             RunScriptsTwice = _runScriptsTwice,
             UpdateTables = _updateTables && template.Tables.Count > 0,
+            DataFix = suppressKindling && !_updateTables,
             DeliverData = _deliverData,
             TrackRunOnceMigrations = _trackRunOnceMigrations,
             // A patch carries only some of the product's migrations, so pruning by absence would erase the rest's history.
@@ -2367,9 +2566,10 @@ public class ProductQuench
             ChangeAudit = _changeAudit,
             ReadsChangeAudit = _updateTables,
             CaptureWouldDrop = _protectedMode,
+            TablesDeclaredElsewhere = TablesDeclaredElsewhere(template, unit),
             CascadedRebuildPolicy = rebuildPolicy,
             DropPeriodsRemovedFromProduct = dropRemovedPeriods,
-            DropSchemaBoundDependents = ResolveCascadedFlag(
+            DropSchemaBoundDependents = PolicyCascade.ResolveCascadedFlag(
                 ConfigBool(_config, SettingsKeys.DropSchemaBoundDependents), _product.DropSchemaBoundDependents,
                 template.DropSchemaBoundDependents, defaultValue: false),
             // Environment-level only for now: an event is a template-scoped object, so there is no
@@ -2377,7 +2577,8 @@ public class ProductQuench
             // protection tier (PreventDrop) exactly like every other drop-by-absence pass -- the tier's
             // contract is that nothing is dropped for being absent from the product, events included.
             DropRemovedEvents = !_protectedMode && (ConfigBool(_config, SettingsKeys.DropEventsRemovedFromProduct) ?? false),
-            DeploymentRecord = _deploymentRecord
+            DeploymentRecord = _deploymentRecord,
+            ServerFacts = command => ServerFactsFor(unit.Server, command)
         };
         var workUnitStopwatch = Stopwatch.StartNew();
         // A tier-1 drift check's uncommitted kindle holds locks on the helpers every other unit of the database needs.
@@ -2393,10 +2594,11 @@ public class ProductQuench
         workUnitStopwatch.Stop();
         _targetResults.Add(new TargetResult(
             quench.LogPrefix, unit.Server, unit.DatabaseName, unit.SchemaName ?? "", unit.TemplateName,
-            TargetResult.DeriveOutcome(quench.QuenchSuccessful, quench.WasSkipped), workUnitStopwatch.ElapsedMilliseconds,
+            TargetResult.DeriveOutcome(quench.QuenchSuccessful, quench.WasSkipped, quench.EndedIncomplete), workUnitStopwatch.ElapsedMilliseconds,
             // Source disclosure rides the record that already has one row per work unit, so the report
             // carries the audit trail the progress log used to repeat per unit.
-            unit.DatabaseSource, unit.SchemaSource, quench.ConnectedAs));
+            unit.DatabaseSource, unit.SchemaSource, quench.ConnectedAs,
+            Engine: quench.Engine));
         if (!quench.QuenchSuccessful)
         {
             if (quench.LastFailure != null) _failureRecords.Add(quench.LastFailure);
@@ -2419,7 +2621,7 @@ public class ProductQuench
             if (IsWhatIfOnly)
             {
                 _progressLog.Info($"{serverMsg}[{initDb}]    Would Quench {script.LogPath}");
-                _whatIf.Record(WhatIfCategory.Apply, $"{serverMsg}[{initDb}]", script.LogPath);
+                _whatIf.Record(WhatIfCategory.Apply, $"{serverMsg}[{initDb}]", MakeScriptPathRelative(script.LogPath, Path.GetDirectoryName(_product.FilePath) ?? ""));
                 script.HasBeenQuenched = true;
                 continue;
             }
@@ -2436,8 +2638,13 @@ public class ProductQuench
                     {
                         currentBatchIndex = batchIndex;
                         var batch = script.Batches[batchIndex];
-                        needDBReset = needDBReset || batch.ContainsIgnoringCase("USE ");
-                        ScriptStatement.Execute(destCmd, batch);
+                        needDBReset = needDBReset || ScriptDatabaseSwitch.MayChangeDatabase(batch, _product.Platform);
+                        // A new session is in the connection string's database; product scripts take no deploy lock.
+                        if (ScriptStatement.Execute(destCmd, batch, w => _progressLog.Warn($"{serverMsg}[{initDb}]    {script.LogPath}: {w}")))
+                        {
+                            RenewLockTimeout(destCmd);
+                            ResetDb(destCmd);
+                        }
                     }
                 }
 
@@ -2445,9 +2652,24 @@ public class ProductQuench
                 script.Error = null;
                 _migrationScripts.Record(server, "", "", "", slot, MakeScriptPathRelative(script.LogPath, Path.GetDirectoryName(_product.FilePath) ?? ""));
             }
+            // As in a template's script folders: the script says it does not apply, and is recorded as done.
+            catch (DbException ex) when (SentinelClassifier.IsShouldNotApply(ex))
+            {
+                script.HasBeenQuenched = true;
+                script.Error = null;
+                script.Outcome = ScriptOutcome.Skipped;
+                _progressLog.Info($"{serverMsg}[{initDb}]    Skipped (ShouldNotApply): {script.LogPath}");
+                _migrationScripts.Record(server, "", "", "", slot, MakeScriptPathRelative(script.LogPath, Path.GetDirectoryName(_product.FilePath) ?? ""), "Skipped");
+            }
             catch (Exception ex)
             {
                 script.Error = ex;
+                // Stopping a MySQL script at the limit opens the connection afresh, in the connection string's database.
+                if (ex is ScriptTimeoutException)
+                {
+                    needDBReset = true;
+                    RenewLockTimeout(destCmd);
+                }
                 // currentBatchIndex is the batch that was executing when the exception was thrown;
                 // -1 (never entered the batch loop, e.g. token-check threw first) falls back to the last batch.
                 failingBatchIndexes[script] = currentBatchIndex >= 0 ? currentBatchIndex : script.Batches.Count - 1;
@@ -2469,8 +2691,13 @@ public class ProductQuench
                 // per-server product-script loop covers secondaries too); keep the full stack in the
                 // error log. Otherwise surface the raw error as before.
                 var connectionLost = ConnectionLostClassifier.IsConnectionLost(sqlScript.Error);
+                // A timeout names the setting that set it, as a template script's does; the driver's text goes to the error log.
+                var timeoutKind = sqlScript.Error == null ? null
+                    : DeadlockClassifier.IsLockTimeout(sqlScript.Error) ? "lockTimeout"
+                    : DeadlockClassifier.IsCommandTimeout(sqlScript.Error) ? "commandTimeout" : null;
                 var scriptError = connectionLost
                     ? ConnectionLostMessage.Build(server, isBefore ? "BeforeScripts" : "AfterScripts")
+                    : timeoutKind != null ? ScriptTimeoutMessage(timeoutKind)
                     : sqlScript.Error?.Message ?? $"Unable to quench '{sqlScript.LogPath}'";
 
                 if (connectionLost)
@@ -2479,7 +2706,11 @@ public class ProductQuench
                     _errorLog.Error($"{serverMsg}[{initDb}] Lost connection quenching '{sqlScript.LogPath}'", sqlScript.Error);
                 }
                 else
-                    _progressLog.Error($"{serverMsg}[{initDb}] Unable to quench '{sqlScript.LogPath}':\r\n{sqlScript.Error}");
+                {
+                    // The message for the reader; the type and stack trace for the error log.
+                    _progressLog.Error($"{serverMsg}[{initDb}] Unable to quench '{sqlScript.LogPath}': {scriptError}");
+                    _errorLog.Error($"{serverMsg}[{initDb}] Unable to quench '{sqlScript.LogPath}'", sqlScript.Error);
+                }
 
                 string artifactPath = null;
                 try
@@ -2508,12 +2739,31 @@ public class ProductQuench
                 _failureRecords.Add(new FailureRecord(
                     isBefore ? "BeforeScripts" : "AfterScripts", $"[{server}]",
                     scriptError,
-                    new[] { $"Unable to quench '{sqlScript.LogPath}'" }, artifactPath));
+                    new[] { $"Unable to quench '{MakeScriptPathRelative(sqlScript.LogPath, Path.GetDirectoryName(_product.FilePath) ?? "")}'" }, artifactPath,
+                    timeoutKind ?? "other"));
             }
 
             throw new RunFailedException($"{serverMsg}[{initDb}] Unable to quench one or more scripts");
         }
     }
+
+    // A new session has the server's lock wait, not Target:LockTimeoutSeconds.
+    private void RenewLockTimeout(IDbCommand command)
+    {
+        try
+        {
+            if (command.Connection is { State: ConnectionState.Open } connection) _timeouts.ApplyLockTimeout(connection, _product.Platform);
+        }
+        catch (DbException e)
+        {
+            _progressLog.Warn($"Could not set Target:LockTimeoutSeconds on the new session ({e.Message}); the server's lock wait applies to the scripts after it.");
+        }
+    }
+
+    private string ScriptTimeoutMessage(string kind) => kind == "commandTimeout"
+        ? $"stopped a command that ran longer than {_timeouts.CommandTimeoutSeconds} s (Target:CommandTimeoutSeconds). Raise the setting (0 = no limit) and run again."
+        : $"gave up waiting for a lock{(_timeouts.LockTimeoutSeconds is { } seconds ? $" after {seconds} s (Target:LockTimeoutSeconds)" : "")}. "
+          + "Another session holds a lock on what the script changes; run again when it is free.";
 
     /// <summary>
     /// Config resolution for the product-level resolved-SQL artifact surface (#327 S4.3), mirroring

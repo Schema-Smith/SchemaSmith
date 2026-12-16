@@ -170,14 +170,194 @@ BEGIN TRY
     RAISERROR('Table %s declares FileStreamFileGroup %s, which is not a FILESTREAM filegroup on this database. SchemaSmith does not create filegroups -- create it with CONTAINS FILESTREAM on the target first, or correct the declared name.', 16, 1, @v_FsTable, @v_FsName)
   END
 
+  -- OBJECT_ID returns NULL for a table hidden from this account (a DENY of VIEW DEFINITION, or no right on it) as well as
+  -- for one that does not exist. A hidden OldName would be planned as a new, empty table under the new name with the data
+  -- left in the old one, so a plain read tells the two apart (208 only when it does not exist) and a hidden one is refused.
+  -- The cursor reads a table variable, not the caller's #Tables: a cursor over the caller's temp table made SQL Server
+  -- recompile every statement that reads the caller's temp tables, here and in the steps after, on every deploy.
+  DECLARE @v_OldTable NVARCHAR(600), @v_NewTable NVARCHAR(600), @v_Probe NVARCHAR(MAX)
+  DECLARE @v_UnseenOldNames TABLE (OldTable NVARCHAR(600) NOT NULL, NewTable NVARCHAR(600) NOT NULL)
+  INSERT @v_UnseenOldNames (OldTable, NewTable)
+    SELECT t.[Schema] + '.' + t.[OldName], t.[Schema] + '.' + t.[Name]
+      FROM #Tables t WITH (NOLOCK)
+      WHERE ISNULL(SchemaSmith.fn_StripBracketWrapping(t.[OldName]), '') <> ''
+        AND OBJECT_ID(t.[Schema] + '.' + t.[OldName]) IS NULL
+        AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL
+  DECLARE old_names CURSOR LOCAL FAST_FORWARD FOR SELECT OldTable, NewTable FROM @v_UnseenOldNames
+  OPEN old_names
+  FETCH NEXT FROM old_names INTO @v_OldTable, @v_NewTable
+  WHILE @@FETCH_STATUS = 0
+  BEGIN
+    BEGIN TRY
+      SET @v_Probe = N'SELECT TOP (0) 1 FROM ' + @v_OldTable
+      EXEC (@v_Probe)
+    END TRY
+    BEGIN CATCH
+      IF ERROR_NUMBER() = 208 SET @v_OldTable = NULL
+    END CATCH
+    IF @v_OldTable IS NOT NULL
+      RAISERROR('Table %s declares OldName %s, which exists but is hidden from this account, so it cannot be renamed. Grant VIEW DEFINITION on %s to this account (and remove any DENY of VIEW DEFINITION or CONTROL), or deploy as an account that can see it.', 16, 1, @v_NewTable, @v_OldTable, @v_OldTable)
+    FETCH NEXT FROM old_names INTO @v_OldTable, @v_NewTable
+  END
+  CLOSE old_names
+  DEALLOCATE old_names
+
+  -- An old name held by something other than a table (a view, a sequence, a procedure) is not this table under its old
+  -- name: renaming it would give the view the declared table's name and record a table rename. Refused, naming what it is.
+  DECLARE @v_NotATable NVARCHAR(600), @v_NotATableNew NVARCHAR(600), @v_NotATableKind NVARCHAR(120)
+  SELECT TOP 1 @v_NotATable = t.[Schema] + '.' + t.[OldName], @v_NotATableNew = t.[Schema] + '.' + t.[Name],
+               @v_NotATableKind = LOWER(REPLACE(o.[type_desc], '_', ' '))
+    FROM #Tables t WITH (NOLOCK)
+    JOIN sys.objects o ON o.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[OldName])
+    WHERE ISNULL(SchemaSmith.fn_StripBracketWrapping(t.[OldName]), '') <> ''
+      AND o.[type] <> 'U'
+      AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL
+  IF @v_NotATable IS NOT NULL
+  BEGIN
+    SET @v_NotATableKind = CASE @v_NotATableKind WHEN 'view' THEN 'a view' WHEN 'sequence object' THEN 'a sequence'
+                                                 ELSE 'a ' + REPLACE(@v_NotATableKind, 'sql ', '') END
+    RAISERROR('Table %s declares OldName %s, which is %s, not a table, so it cannot be renamed. Remove the OldName, or rename or drop that object first.', 16, 1, @v_NotATableNew, @v_NotATable, @v_NotATableKind)
+  END
+
+  -- The package's names reach the server through this database's code page: a letter the page cannot hold arrives as '?' or
+  -- a look-alike. So where the package names a stored column whose name the page cannot hold, as a declared column or the
+  -- OldName of one, the name arrives folded and cannot name it: deploying the table would add a column under the folded name
+  -- and move or drop what is defined on the stored one. Refused before any change. A stored column so named that the package
+  -- does not name even folded is not refused: it is dropped as removed from the package, or kept, as the settings say.
+  RAISERROR('Validate stored column names survive the code page', 10, 100) WITH NOWAIT
+  DECLARE @v_CpTable NVARCHAR(1010) = NULL, @v_CpColumns NVARCHAR(MAX) = NULL
+  SELECT TOP 1 @v_CpTable = t.[Schema] + '.' + QUOTENAME(c.TABLE_NAME),
+               @v_CpColumns = STUFF((SELECT ', ' + QUOTENAME(c2.COLUMN_NAME)
+                                       FROM INFORMATION_SCHEMA.COLUMNS c2
+                                       WHERE c2.TABLE_SCHEMA = c.TABLE_SCHEMA AND c2.TABLE_NAME = c.TABLE_NAME
+                                         AND CAST(CAST(CAST(c2.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(CAST(c2.COLUMN_NAME AS NVARCHAR(MAX)) AS VARBINARY(MAX))
+                                         AND EXISTS (SELECT 1 FROM #Columns cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name]
+                                                         AND QUOTENAME(CAST(c2.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))) IN (cc.[ColumnName] COLLATE DATABASE_DEFAULT, cc.[OldName] COLLATE DATABASE_DEFAULT))
+                                       ORDER BY c2.ORDINAL_POSITION
+                                       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+    FROM #Tables t WITH (NOLOCK)
+    JOIN INFORMATION_SCHEMA.COLUMNS c ON t.[Schema] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_SCHEMA)
+                                     AND (t.[Name] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_NAME) OR t.[OldName] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_NAME))
+    WHERE CAST(CAST(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(CAST(c.COLUMN_NAME AS NVARCHAR(MAX)) AS VARBINARY(MAX))
+      AND EXISTS (SELECT 1 FROM #Columns cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name]
+                                                     AND QUOTENAME(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))) IN (cc.[ColumnName] COLLATE DATABASE_DEFAULT, cc.[OldName] COLLATE DATABASE_DEFAULT))
+    ORDER BY t.[Schema], c.TABLE_NAME
+  -- A declared foreign key names the columns it references on another table, which the package may not declare: such a
+  -- column, named folded, is refused the same way.
+  IF @v_CpTable IS NULL
+    SELECT TOP 1 @v_CpTable = QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME), @v_CpColumns = QUOTENAME(c.COLUMN_NAME)
+      FROM #ForeignKeys fk WITH (NOLOCK)
+      JOIN INFORMATION_SCHEMA.COLUMNS c ON fk.[RelatedTableSchema] COLLATE DATABASE_DEFAULT = QUOTENAME(c.TABLE_SCHEMA)
+                                       AND fk.[RelatedTable] COLLATE DATABASE_DEFAULT IN (QUOTENAME(c.TABLE_NAME), QUOTENAME(CAST(c.TABLE_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))))
+      WHERE CAST(CAST(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(CAST(c.COLUMN_NAME AS NVARCHAR(MAX)) AS VARBINARY(MAX))
+        AND CHARINDEX(QUOTENAME(CAST(c.COLUMN_NAME COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))), fk.[RelatedColumns] COLLATE DATABASE_DEFAULT) > 0
+      ORDER BY c.TABLE_SCHEMA, c.TABLE_NAME, c.ORDINAL_POSITION
+  IF @v_CpTable IS NOT NULL
+    RAISERROR('Table %s holds columns whose stored names have a letter this database''s code page cannot hold: %s. The package declares them, but each name reaches the server as the code page gives it and cannot name the stored column, so the table is not deployed: it would gain a column under that name, and what is defined on the stored column would be moved or dropped. Rename those columns to names the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_CpTable, @v_CpColumns)
+
+  -- The same for a table: the package names one whose stored name the code page cannot hold, as a declared table, the OldName
+  -- of one, or the table a declared foreign key references, but the name arrives folded and matches the stored table only in
+  -- that form. Deploying would create an empty table under the folded name beside it, or drop the foreign key and fail to put
+  -- it back. Refused before any change. An owned table so named that the package does not name even folded is left out of the
+  -- tables dropped for leaving the product, in ModifiedTableQuench.
+  DECLARE @v_CpStoredTable NVARCHAR(1010) = NULL, @v_CpFoldedTable NVARCHAR(1010) = NULL
+  SELECT TOP 1 @v_CpStoredTable = QUOTENAME(s.[name]) + '.' + QUOTENAME(o.[name]), @v_CpFoldedTable = QUOTENAME(s.[name]) + '.' + QUOTENAME(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)))
+    FROM sys.tables o
+    JOIN sys.schemas s ON s.[schema_id] = o.[schema_id]
+    WHERE CAST(CAST(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(CAST(o.[name] AS NVARCHAR(MAX)) AS VARBINARY(MAX))
+      AND (EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK)
+                    WHERE t.[Schema] COLLATE DATABASE_DEFAULT = QUOTENAME(s.[name])
+                      AND QUOTENAME(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))) IN (t.[Name] COLLATE DATABASE_DEFAULT, t.[OldName] COLLATE DATABASE_DEFAULT))
+           OR EXISTS (SELECT 1 FROM #ForeignKeys fk WITH (NOLOCK)
+                       WHERE fk.[RelatedTableSchema] COLLATE DATABASE_DEFAULT = QUOTENAME(s.[name]) AND fk.[RelatedTable] COLLATE DATABASE_DEFAULT = QUOTENAME(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)))))
+    ORDER BY s.[name], o.[name]
+  IF @v_CpStoredTable IS NOT NULL
+    RAISERROR('Table %s has a stored name with a letter this database''s code page cannot hold. The package names it, but the name reaches the server as %s and cannot name the table, so nothing is deployed: an empty table would be created under that name beside it, or a foreign key to it dropped. Rename the table to a name the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_CpStoredTable, @v_CpFoldedTable)
+
+  -- The same for a schema: the package names a table in a stored schema whose name the code page cannot hold, as a declared
+  -- table (or its OldName) or the table a declared foreign key references, but the schema's name arrives folded and matches it
+  -- only in that form. Deploying would create the table again in a schema of the folded name, where one exists, or drop the
+  -- foreign key and fail to put it back. Refused before any change. A schema so named that holds no table the package names
+  -- is not refused: a declared table there is new, and lands as any new name does.
+  DECLARE @v_CpStoredSchema NVARCHAR(500) = NULL, @v_CpFoldedSchema NVARCHAR(500) = NULL
+  SELECT TOP 1 @v_CpStoredSchema = QUOTENAME(sc.[name]), @v_CpFoldedSchema = QUOTENAME(CAST(sc.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)))
+    FROM sys.schemas sc
+    WHERE CAST(CAST(CAST(sc.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(CAST(sc.[name] AS NVARCHAR(MAX)) AS VARBINARY(MAX))
+      AND EXISTS (SELECT 1 FROM sys.tables o
+                   WHERE o.[schema_id] = sc.[schema_id]
+                     AND (EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK)
+                                   WHERE t.[Schema] COLLATE DATABASE_DEFAULT = QUOTENAME(CAST(sc.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)))
+                                     AND (t.[Name] COLLATE DATABASE_DEFAULT IN (QUOTENAME(o.[name]), QUOTENAME(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))))
+                                          OR t.[OldName] COLLATE DATABASE_DEFAULT IN (QUOTENAME(o.[name]), QUOTENAME(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX))))))
+                          OR EXISTS (SELECT 1 FROM #ForeignKeys fk WITH (NOLOCK)
+                                      WHERE fk.[RelatedTableSchema] COLLATE DATABASE_DEFAULT = QUOTENAME(CAST(sc.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)))
+                                        AND fk.[RelatedTable] COLLATE DATABASE_DEFAULT IN (QUOTENAME(o.[name]), QUOTENAME(CAST(o.[name] COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)))))))
+    ORDER BY sc.[name]
+  IF @v_CpStoredSchema IS NOT NULL
+    RAISERROR('Schema %s has a stored name with a letter this database''s code page cannot hold. The package names it, but the name reaches the server as %s and cannot name the schema, so nothing is deployed: a table would be created in a schema of that name, or a foreign key into it dropped. Rename the schema to a name the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_CpStoredSchema, @v_CpFoldedSchema)
+
+  -- Two declared names the server needs unique that reach it alike: a name with letters the code page cannot hold arrives
+  -- changed, so two can arrive the same (or a look-alike and a plain one), and the package can also declare a name twice.
+  -- Deploying would drop what the stored names carry and stop part way at the second name. Refused before any change.
+  DECLARE @v_DupKind NVARCHAR(20) = NULL, @v_DupScope NVARCHAR(1010) = NULL, @v_DupName NVARCHAR(500) = NULL
+  ;WITH d AS (
+    SELECT CAST('columns' AS NVARCHAR(20)) AS [Kind], CAST(c.[Schema] + '.' + c.[TableName] AS NVARCHAR(1010)) AS [Scope], CAST(SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]) AS NVARCHAR(500)) COLLATE DATABASE_DEFAULT AS [Nm] FROM #Columns c WITH (NOLOCK)
+    UNION ALL SELECT 'indexes', i.[Schema] + '.' + i.[TableName], SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) COLLATE DATABASE_DEFAULT FROM #Indexes i WITH (NOLOCK)
+    UNION ALL SELECT 'tables or constraints', i.[Schema], SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) COLLATE DATABASE_DEFAULT FROM #Indexes i WITH (NOLOCK) WHERE i.[PrimaryKey] = 1 OR i.[UniqueConstraint] = 1
+    UNION ALL SELECT 'tables or constraints', cc.[Schema], SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]) COLLATE DATABASE_DEFAULT FROM #CheckConstraints cc WITH (NOLOCK)
+    UNION ALL SELECT 'tables or constraints', fk.[Schema], SchemaSmith.fn_StripBracketWrapping(fk.[KeyName]) COLLATE DATABASE_DEFAULT FROM #ForeignKeys fk WITH (NOLOCK)
+    UNION ALL SELECT 'tables or constraints', t.[Schema], SchemaSmith.fn_StripBracketWrapping(t.[Name]) COLLATE DATABASE_DEFAULT FROM #Tables t WITH (NOLOCK)
+  )
+  SELECT TOP 1 @v_DupKind = d.[Kind], @v_DupScope = d.[Scope], @v_DupName = d.[Nm]
+    FROM d
+    WHERE ISNULL(d.[Nm], '') <> ''
+    GROUP BY d.[Kind], d.[Scope], d.[Nm]
+    HAVING COUNT(*) > 1
+    ORDER BY d.[Kind], d.[Scope], d.[Nm]
+  IF @v_DupName IS NOT NULL
+    RAISERROR('The package declares two %s in %s that reach the server under the same name, %s. A name with letters this database''s code page cannot hold arrives changed, so two names can arrive alike; or the package declares the name twice. Nothing is deployed. Rename one so that the two differ in letters the code page holds, or deploy to a database with a UTF-8 collation (SQL Server 2019 and later).', 16, 1, @v_DupKind, @v_DupScope, @v_DupName)
+
   RAISERROR('Handle Table Renames', 10, 100) WITH NOWAIT
+  -- #781: the renames this step makes, recorded once it has made them (or, under WhatIf, would make them).
+  IF OBJECT_ID('tempdb..#RenamedTables') IS NOT NULL DROP TABLE #RenamedTables
+  SELECT t.[Schema], t.[OldName], t.[Name]
+    INTO #RenamedTables
+    FROM #Tables t WITH (NOLOCK)
+    WHERE OBJECT_ID(t.[Schema] + '.' + t.[OldName], 'U') IS NOT NULL
+      AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Rename ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[OldName], '''', ''''''), '%', '%%') + ' to ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'EXEC sp_rename N''' + REPLACE((t.[Schema] + '.' + t.[OldName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(t.[Name]), '''', '''''') + ''';' + CHAR(13) + CHAR(10) AS NVARCHAR(MAX))
                            FROM #Tables t WITH (NOLOCK)
-                           WHERE OBJECT_ID(t.[Schema] + '.' + t.[OldName]) IS NOT NULL
+                           WHERE OBJECT_ID(t.[Schema] + '.' + t.[OldName], 'U') IS NOT NULL
                              AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT @@SPID, 'table', (r.[Schema] + '.' + r.[Name]) COLLATE DATABASE_DEFAULT, CASE WHEN @WhatIf = 1 THEN 'wouldRename' ELSE 'renamed' END,
+           (r.[Schema] + '.' + r.[OldName]) COLLATE DATABASE_DEFAULT
+      FROM #RenamedTables r WITH (NOLOCK)
+
+  -- #781: a preview only prints a rename, so every later step would find the table under its old name and nothing under
+  -- the new one, and plan a create and a drop. Under WhatIf the working set names it as the server still does, so the
+  -- preview plans what the deploy does after the rename; its audit rows are respelled to the new name in SchemaQuench.
+  IF @WhatIf = 1 AND EXISTS (SELECT 1 FROM #RenamedTables WITH (NOLOCK))
+  BEGIN
+    UPDATE x SET [Name] = r.[OldName] FROM #Tables x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[Name]
+    UPDATE x SET [TableName] = r.[OldName] FROM #Columns x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #Indexes x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #XmlIndexes x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #SpatialIndexes x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #JsonIndexes x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #ForeignKeys x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [RelatedTable] = r.[OldName] FROM #ForeignKeys x JOIN #RenamedTables r ON r.[Schema] = x.[RelatedTableSchema] AND r.[Name] = x.[RelatedTable]
+    UPDATE x SET [TableName] = r.[OldName] FROM #CheckConstraints x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #EdgeConstraints x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #Statistics x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #FullTextIndexes x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = r.[OldName] FROM #LedgerColumns x JOIN #RenamedTables r ON r.[Schema] = x.[Schema] AND r.[Name] = x.[TableName]
+    UPDATE x SET [TableName] = SchemaSmith.fn_StripBracketWrapping(r.[OldName])
+      FROM #ExtendedProperties x JOIN #RenamedTables r ON r.[Schema] = SchemaSmith.fn_SafeBracketWrap(x.[Schema]) AND r.[Name] = SchemaSmith.fn_SafeBracketWrap(x.[TableName])
+  END
 
   RAISERROR('Drop Objects That Block Column Renames', 10, 100) WITH NOWAIT
   -- sp_rename refuses a column while a check constraint, a computed column, a filtered index or a filtered statistic
@@ -324,6 +504,12 @@ BEGIN TRY
       WHERE RTRIM(ISNULL(c.[ComputedExpression], '')) <> ''
 
   RAISERROR('Handle Column Renames', 10, 100) WITH NOWAIT
+  IF OBJECT_ID('tempdb..#RenamedColumns') IS NOT NULL DROP TABLE #RenamedColumns
+  SELECT c.[Schema], c.[TableName], c.[OldName], c.[ColumnName]
+    INTO #RenamedColumns
+    FROM #Columns c WITH (NOLOCK)
+    WHERE COLUMNPROPERTY(OBJECT_ID(c.[Schema] + '.' + c.[TableName]), SchemaSmith.fn_StripBracketWrapping(c.[OldName]), 'AllowsNull') IS NOT NULL
+      AND COLUMNPROPERTY(OBJECT_ID(c.[Schema] + '.' + c.[TableName]), SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), 'AllowsNull') IS NULL
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Rename ' + REPLACE(REPLACE(c.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[OldName], '''', ''''''), '%', '%%') + ' to ' + REPLACE(REPLACE(c.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[ColumnName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'EXEC sp_rename N''' + REPLACE((c.[Schema] + '.' + c.[TableName] + '.' + c.[OldName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), '''', '''''') + ''', ''COLUMN'';' + CHAR(13) + CHAR(10) AS NVARCHAR(MAX))
                            FROM #Columns c WITH (NOLOCK)
@@ -331,6 +517,58 @@ BEGIN TRY
                              AND COLUMNPROPERTY(OBJECT_ID(c.[Schema] + '.' + c.[TableName]), SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), 'AllowsNull') IS NULL
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+    SELECT @@SPID, 'column', (r.[Schema] + '.' + r.[TableName] + '.' + r.[ColumnName]) COLLATE DATABASE_DEFAULT, CASE WHEN @WhatIf = 1 THEN 'wouldRename' ELSE 'renamed' END,
+           (r.[Schema] + '.' + r.[TableName] + '.' + r.[OldName]) COLLATE DATABASE_DEFAULT
+      FROM #RenamedColumns r WITH (NOLOCK)
+
+  -- #781: as for tables above, under WhatIf the working set names a renamed column as the server still does, in its own
+  -- row and in every column list that names it (lists are bracketed by parse). Expressions are left as written.
+  IF @WhatIf = 1 AND EXISTS (SELECT 1 FROM #RenamedColumns WITH (NOLOCK))
+  BEGIN
+    -- What the deploy drops before the rename and the later passes put back, which this preview's later passes find in place.
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+      SELECT @@SPID, b.[AuditType], b.[AuditName], 'wouldCreate'
+        FROM #RenameBlockers b WITH (NOLOCK)
+        WHERE b.[Kind] <> 'statistic'
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+      SELECT @@SPID, 'column', (bc.[Schema] + '.' + bc.[TableName] + '.' + QUOTENAME(bc.[ColumnName])) COLLATE DATABASE_DEFAULT, 'wouldCreate'
+        FROM #RenameBlockingColumns bc WITH (NOLOCK)
+
+    DECLARE @v_RnSchema NVARCHAR(500), @v_RnTable NVARCHAR(500), @v_RnOld NVARCHAR(500), @v_RnNew NVARCHAR(500)
+    DECLARE RenamedColumnCursor CURSOR LOCAL FAST_FORWARD FOR
+      SELECT [Schema], [TableName], [OldName], [ColumnName] FROM #RenamedColumns WITH (NOLOCK)
+    OPEN RenamedColumnCursor
+    FETCH NEXT FROM RenamedColumnCursor INTO @v_RnSchema, @v_RnTable, @v_RnOld, @v_RnNew
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+      UPDATE #Columns SET [ColumnName] = @v_RnOld WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable AND [ColumnName] = @v_RnNew
+      UPDATE #Tables SET [PartitionColumn] = @v_RnOld WHERE [Schema] = @v_RnSchema AND [Name] = @v_RnTable AND [PartitionColumn] = @v_RnNew
+      UPDATE #Indexes
+         SET [IndexColumns] = REPLACE([IndexColumns], @v_RnNew, @v_RnOld),
+             [Order] = REPLACE([Order], @v_RnNew, @v_RnOld),
+             [PartitionColumn] = CASE WHEN [PartitionColumn] = @v_RnNew THEN @v_RnOld ELSE [PartitionColumn] END,
+             -- Included columns are kept sorted, as they are read back.
+             [IncludeColumns] = STUFF((SELECT ',' + REPLACE(s.[value], @v_RnNew, @v_RnOld)
+                                         FROM SchemaSmith.fn_SplitList([IncludeColumns], ',') s
+                                         ORDER BY REPLACE(s.[value], @v_RnNew, @v_RnOld)
+                                         FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')
+       WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable
+      UPDATE #XmlIndexes SET [Column] = @v_RnOld WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable AND [Column] = @v_RnNew
+      UPDATE #SpatialIndexes SET [Column] = @v_RnOld WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable AND [Column] = @v_RnNew
+      UPDATE #JsonIndexes SET [Column] = @v_RnOld WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable AND [Column] = @v_RnNew
+      UPDATE #ForeignKeys SET [Columns] = REPLACE([Columns], @v_RnNew, @v_RnOld) WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable
+      UPDATE #ForeignKeys SET [RelatedColumns] = REPLACE([RelatedColumns], @v_RnNew, @v_RnOld) WHERE [RelatedTableSchema] = @v_RnSchema AND [RelatedTable] = @v_RnTable
+      UPDATE #Statistics SET [Columns] = REPLACE([Columns], @v_RnNew, @v_RnOld) WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable
+      UPDATE #FullTextIndexes SET [Columns] = REPLACE([Columns], @v_RnNew, @v_RnOld) WHERE [Schema] = @v_RnSchema AND [TableName] = @v_RnTable
+      UPDATE #ExtendedProperties SET [ObjectName] = SchemaSmith.fn_StripBracketWrapping(@v_RnOld)
+       WHERE [ObjectType] = 'column' AND SchemaSmith.fn_SafeBracketWrap([Schema]) = @v_RnSchema AND SchemaSmith.fn_SafeBracketWrap([TableName]) = @v_RnTable
+         AND SchemaSmith.fn_SafeBracketWrap([ObjectName]) = @v_RnNew
+      FETCH NEXT FROM RenamedColumnCursor INTO @v_RnSchema, @v_RnTable, @v_RnOld, @v_RnNew
+    END
+    CLOSE RenamedColumnCursor
+    DEALLOCATE RenamedColumnCursor
+  END
 
   IF OBJECT_ID('SchemaSmith.CustomTableRestore') IS NOT NULL
   BEGIN
@@ -407,9 +645,9 @@ BEGIN TRY
                 AND NOT EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
                                  WHERE c.[Schema] = t.[Schema] AND c.[TableName] = t.[Name]
                                    AND ISNULL(c.[FileStream], 0) = 0
-                                   AND (UPPER(REPLACE(c.[DataType], ' ', '')) LIKE '%(MAX)%'
-                                        OR UPPER(c.[DataType]) IN ('TEXT', 'NTEXT', 'IMAGE', 'XML')
-                                        OR UPPER(c.[DataType]) LIKE 'XML(%')))
+                                   AND (UPPER(REPLACE(c.[DataType], ' ', '') COLLATE Latin1_General_BIN2) LIKE '%(MAX)%'
+                                        OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) IN ('TEXT', 'NTEXT', 'IMAGE', 'XML')
+                                        OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) LIKE 'XML(%')))
   BEGIN
     DECLARE @v_NoLobTable NVARCHAR(1010)
     SELECT TOP 1 @v_NoLobTable = t.[Schema] + '.' + t.[Name]
@@ -418,9 +656,9 @@ BEGIN TRY
        AND NOT EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
                         WHERE c.[Schema] = t.[Schema] AND c.[TableName] = t.[Name]
                           AND ISNULL(c.[FileStream], 0) = 0
-                          AND (UPPER(REPLACE(c.[DataType], ' ', '')) LIKE '%(MAX)%'
-                               OR UPPER(c.[DataType]) IN ('TEXT', 'NTEXT', 'IMAGE', 'XML')
-                               OR UPPER(c.[DataType]) LIKE 'XML(%'))
+                          AND (UPPER(REPLACE(c.[DataType], ' ', '') COLLATE Latin1_General_BIN2) LIKE '%(MAX)%'
+                               OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) IN ('TEXT', 'NTEXT', 'IMAGE', 'XML')
+                               OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) LIKE 'XML(%'))
     RAISERROR('Table %s declares TextImageFileGroup but has no large-object column to place. SQL Server rejects TEXTIMAGE_ON on such a table (error 1709). Large-object columns are text, ntext, image, xml, and the (MAX) types -- a FILESTREAM column does not count. Remove TextImageFileGroup, or declare a large-object column.', 16, 1, @v_NoLobTable)
   END
   -- THE COLUMNS OF THE TABLES BEING CREATED, KEYED ONCE.
@@ -477,7 +715,10 @@ BEGIN TRY
                                   REPLACE(CASE WHEN RTRIM(ISNULL(t.[VariantName], '')) <> '' THEN ' (variant: ' + REPLACE(RTRIM(t.[VariantName]), '''', '''''') + ')' ELSE '' END, '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   -- The statement runs inside EXEC(N'...'), so every quote in it -- a name's, a default's -- is doubled, once.
                                   'EXEC(N''' + REPLACE((CASE WHEN t.[HasPaddingOff] = 1 THEN 'SET ANSI_PADDING OFF; ' ELSE '' END +
-                                  'CREATE TABLE ' + t.[Schema] + '.' + t.[Name] + ' (' + ScriptColumns + InlineIndexes + ')' +
+                                  'CREATE TABLE ' + t.[Schema] + '.' + t.[Name] +
+                                  -- An edge table may have no columns of its own, and then takes no column list: an empty one made the whole
+                                  -- statement NULL, which dropped the table from the batch without a word.
+                                  ISNULL(' (' + ScriptColumns + InlineIndexes + ')', '') +
                                   -- Filegroup placement (#filegroups): ON comes right after the column list,
                                   -- BEFORE the WITH clause, per CREATE TABLE's own grammar. Existence was
                                   -- already validated above, so this can emit unconditionally.

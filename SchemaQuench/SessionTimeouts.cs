@@ -4,6 +4,7 @@ using System.Data;
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Schema.Configuration;
+using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
 
@@ -21,8 +22,10 @@ public sealed record SessionTimeouts(int CommandTimeoutSeconds, int? LockTimeout
 
     public static SessionTimeouts Default { get; } = new(0, null, DefaultContentionRetryAttempts);
 
+    // The clients, and the timer that stops a MySQL-family script, take the limit in milliseconds as a 32-bit number, so a
+    // larger one failed with the client's own error, naming no setting.
     public static SessionTimeouts Read(IConfigurationRoot config) => new(
-        WholeNumber(config, SettingsKeys.CommandTimeoutSeconds, min: 0, max: int.MaxValue) ?? 0,
+        WholeNumber(config, SettingsKeys.CommandTimeoutSeconds, min: 0, max: ConnectionString.MaxCommandTimeoutSeconds) ?? 0,
         WholeNumber(config, SettingsKeys.LockTimeoutSeconds, min: 1, max: 86400),
         WholeNumber(config, SettingsKeys.ContentionRetryAttempts, min: 1, max: 100) ?? DefaultContentionRetryAttempts);
 
@@ -31,18 +34,11 @@ public sealed record SessionTimeouts(int CommandTimeoutSeconds, int? LockTimeout
         var raw = config?[key];
         if (string.IsNullOrWhiteSpace(raw)) return null;
         if (!int.TryParse(raw.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value < min || value > max)
-            throw new RunFailedException($"{key} is '{raw}'; it must be a whole number from {min} to {(max == int.MaxValue ? "any" : max.ToString(CultureInfo.InvariantCulture))}.");
+            throw new RunFailedException($"{key} is '{raw}'; it must be a whole number from {min} to {max.ToString(CultureInfo.InvariantCulture)}.");
         return value;
     }
 
-    // MySQL and MariaDB bound a metadata lock (what DDL waits on) by lock_wait_timeout and a row lock by
-    // innodb_lock_wait_timeout; both raise 1205.
-    public static string LockTimeoutStatement(Platform platform, int seconds) => platform.GetBasePlatform() switch
-    {
-        Platform.SqlServer => $"SET LOCK_TIMEOUT {seconds * 1000}",
-        Platform.PostgreSQL => $"SET lock_timeout = '{seconds}s'",
-        _ => $"SET SESSION lock_wait_timeout = {seconds}, SESSION innodb_lock_wait_timeout = {seconds}",
-    };
+    public static string LockTimeoutStatement(Platform platform, int seconds) => SessionLockTimeout.Statement(platform, seconds);
 
     public IDbCommand NewCommand(IDbConnection connection)
     {
@@ -55,8 +51,6 @@ public sealed record SessionTimeouts(int CommandTimeoutSeconds, int? LockTimeout
     public void ApplyLockTimeout(IDbConnection connection, Platform platform)
     {
         if (LockTimeoutSeconds is not { } seconds) return;
-        using var command = NewCommand(connection);
-        command.CommandText = LockTimeoutStatement(platform, seconds);
-        command.ExecuteNonQuery();
+        SessionLockTimeout.Apply(connection, platform, seconds, CommandTimeoutSeconds);
     }
 }

@@ -4,6 +4,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
+using Schema.Domain;
+using Schema.Reporting;
 using SchemaQuench.Reporting;
 
 namespace SchemaQuench.UnitTests;
@@ -71,6 +73,32 @@ public class DeploymentSummaryAssemblerTests
             changeAudit: changeAudit,
             protectedModeEnabled: protectedModeEnabled,
             identity: identity);
+    }
+
+    // Two servers on one host, reached through Target:Port, read as the same server in the summary without the port.
+    [Test]
+    public void Assemble_CarriesEachTargetsPort()
+    {
+        var targets = new List<TargetResult>
+        {
+            new("[localhost].[chinook]", "localhost", "chinook", "", "Main", TargetOutcome.Success, 10, Port: "11433"),
+            new("[localhost].[chinook]", "localhost", "chinook", "", "Main", TargetOutcome.Success, 10, Port: "15432"),
+            new("[other].[db]", "other", "db", "", "Main", TargetOutcome.Success, 10)
+        };
+
+        var mapped = AssembleWith(targets: targets).Targets;
+
+        Assert.That(mapped.Select(t => t.Port), Is.EqualTo(new[] { "11433", "15432", null }));
+    }
+
+    [TestCase("11433", Platform.PostgreSQL, "localhost", "11433", TestName = "PortForAServer_FromTargetPort")]
+    [TestCase(" 3306 ", Platform.MariaDb, "localhost", "3306", TestName = "PortForAServer_Trimmed")]
+    [TestCase(null, Platform.MySQL, "localhost", null, TestName = "PortForAServer_NoneSet")]
+    [TestCase("1433", Platform.SqlServer, "db01", "1433", TestName = "PortForAServer_SqlServerAppended")]
+    [TestCase("1433", Platform.SqlServer, "db01,1434", null, TestName = "PortForAServer_SqlServerNameCarriesItsOwn")]
+    public void PortFor_IsThePortTheConnectionUsed(string configured, Platform platform, string server, string expected)
+    {
+        Assert.That(ProductQuench.PortFor(configured, platform, server), Is.EqualTo(expected));
     }
 
     [Test]
@@ -171,6 +199,63 @@ public class DeploymentSummaryAssemblerTests
         Assert.That(summary.ObjectChanges.Details.Select(d => d.Action), Does.Not.Contain("dropSuppressed"));
     }
 
+    // A table whose engine and collation both change is one table modified, though each option writes its own row; the
+    // same name on another target is another table.
+    [TestCase("modified")]
+    [TestCase("wouldModify")]
+    public void Assemble_ObjectChanges_CountEachObjectOnce_PerTarget(string action)
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("table", "orders", action, detail: "ENGINE: InnoDB -> MyISAM", target: new ChangeTarget("srv", "db1", null));
+        cap.Record("table", "orders", action, detail: "COLLATE: utf8mb4_unicode_ci -> utf8mb4_bin", target: new ChangeTarget("srv", "db1", null));
+        cap.Record("table", "orders", action, target: new ChangeTarget("srv", "db2", null));
+        cap.Record("column", "orders.total", action, target: new ChangeTarget("srv", "db1", null));
+        cap.MarkInstrumented();
+
+        var oc = AssembleWith(changeAudit: cap, protectedModeEnabled: false).ObjectChanges;
+
+        Assert.That(oc.Modified.Tables, Is.EqualTo(2), "orders on db1 once, orders on db2 once");
+        Assert.That(oc.Modified.Columns, Is.EqualTo(1));
+        Assert.That(oc.Details, Has.Count.EqualTo(4), "the detail keeps every row, so each option change stays visible");
+    }
+
+    [TestCase("renamed", "modified")]
+    [TestCase("wouldRename", "wouldModify")]
+    public void Assemble_ObjectChanges_ARenamedAndModifiedObject_CountsOnce(string rename, string modify)
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("table", "dbo.Orders", rename, detail: "dbo.OrdersOld");
+        cap.Record("table", "dbo.Orders", modify);
+        cap.Record("column", "dbo.Orders.Total", rename, detail: "dbo.Orders.Amount");
+        cap.Record("column", "dbo.Orders.Total", modify);
+        cap.MarkInstrumented();
+
+        var oc = AssembleWith(changeAudit: cap, protectedModeEnabled: false).ObjectChanges;
+
+        Assert.That(oc.Modified.Tables, Is.EqualTo(1), "one table, renamed and changed");
+        Assert.That(oc.Modified.Columns, Is.EqualTo(1), "one column, renamed and changed");
+    }
+
+    [TestCase("created", "dropped", "renamed")]
+    [TestCase("wouldCreate", "wouldDrop", "wouldRename")]
+    public void Assemble_ObjectChanges_XmlAndFullTextIndexes_CountAsIndexes(string create, string drop, string rename)
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("index", "[dbo].[Orders].[IX_Orders]", create);
+        cap.Record("xmlIndex", "[dbo].[Orders].[XI_Doc]", drop);
+        cap.Record("xmlIndex", "[dbo].[Orders].[XI_Doc]", create);
+        cap.Record("fullTextIndex", "[dbo].[Orders]", drop);
+        cap.Record("fullTextIndex", "[dbo].[Orders]", create);
+        cap.Record("xmlIndex", "[dbo].[Orders].[XI_New]", rename, detail: "[dbo].[Orders].[XI_Old]");
+        cap.MarkInstrumented();
+
+        var oc = AssembleWith(changeAudit: cap, protectedModeEnabled: false).ObjectChanges;
+
+        Assert.That(oc.Created.Indexes, Is.EqualTo(3), "the index, the re-created XML index and the re-created full-text index");
+        Assert.That(oc.Dropped.Indexes, Is.EqualTo(2), "the XML index and the full-text index dropped to be re-created");
+        Assert.That(oc.Details.Count(d => d.Action == rename), Is.EqualTo(1), "an XML index rename is listed, not counted");
+    }
+
     [Test]
     public void Assemble_ObjectChanges_WhatIfWouldActions_MapIntoCreatedModifiedDroppedBuckets()
     {
@@ -248,6 +333,20 @@ public class DeploymentSummaryAssemblerTests
         Assert.That(summary.ObjectChanges.Details.Select(d => d.Action), Does.Not.Contain("downgraded"));
     }
 
+    // A run over several targets downgraded the same feature on some of them; each entry says where.
+    [Test]
+    public void Assemble_UnsupportedDowngrade_NamesTheTargetOfEachEntry()
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("NULLS NOT DISTINCT (PG15)", "public.t.uq_t", "downgraded", target: new ChangeTarget("pg14", "Orders"));
+        cap.Record("NULLS NOT DISTINCT (PG15)", "t.uq_t", "downgraded", target: new ChangeTarget("pg14", "Tenants", "acme"));
+
+        var summary = AssembleWith(changeAudit: cap);
+
+        Assert.That(summary.UnsupportedDowngrade?.Downgrades.Select(d => (d.ObjectName, d.Server, d.Database, d.Schema)),
+            Is.EquivalentTo(new[] { ("public.t.uq_t", "pg14", "Orders", (string)null), ("t.uq_t", "pg14", "Tenants", "acme") }));
+    }
+
     [Test]
     public void Assemble_AggregatesChangeAudit_WhenInstrumented()
     {
@@ -291,6 +390,26 @@ public class DeploymentSummaryAssemblerTests
         Assert.That(oc.Instrumented, Is.False);
         Assert.That(oc.ScriptsRan, Is.EqualTo(0));
         Assert.That(oc.Created.Tables, Is.EqualTo(0));
+    }
+
+    // A WhatIf into a database CreateIfMissing would create reads no audit, and the summary dropped the one row it had: the
+    // preview said nothing would happen.
+    [Test]
+    public void Assemble_NotInstrumented_KeepsTheDatabaseItWouldCreate_AndCountsNothing()
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("database", "shop_test", "wouldCreate", target: new ChangeTarget("localhost", "shop_test"));
+        cap.RecordRan("procedure", "dbo.GetOrders", new ChangeTarget("localhost", "shop_test"));
+
+        var oc = AssembleWith(changeAudit: cap).ObjectChanges;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(oc.Instrumented, Is.False);
+            Assert.That(oc.Details, Is.EqualTo(new[] { new ObjectChangeDetail("database", "shop_test", "wouldCreate", Server: "localhost", Database: "shop_test") }));
+            Assert.That(oc.ScriptsRan, Is.EqualTo(0));
+            Assert.That(oc.Created, Is.EqualTo(new CreatedCounts(0, 0, 0, 0, 0, 0, 0, 0)));
+        });
     }
 
     [Test]
@@ -520,5 +639,46 @@ public class DeploymentSummaryAssemblerTests
         var details = AssembleWith(changeAudit: cap).ObjectChanges.Details;
 
         Assert.That(details.Select(d => $"{d.Server}/{d.Database}/{d.Schema}"), Is.EqualTo(new[] { "srv/dbA/sales", "srv/dbB/" }));
+    }
+
+    // A foreign key left to the deploy that set it aside is not a change this run made or would make: listed, with why,
+    // and counted nowhere.
+    [TestCase("waiting")]
+    public void Assemble_AForeignKeyWaitingOnADeployStillRunning_IsListedWithItsReason_AndNotCounted(string action)
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("foreignKey", "[dbo].[Lines].[FK_Lines_Orders]", action, reason: ModuleRunReason.SetAsideByARunningDeploy);
+        cap.MarkInstrumented();
+
+        var oc = AssembleWith(changeAudit: cap, protectedModeEnabled: false).ObjectChanges;
+
+        Assert.Multiple(() =>
+        {
+            var detail = oc.Details.Single();
+            Assert.That(detail.Action, Is.EqualTo("waiting"));
+            Assert.That(detail.Reason, Is.EqualTo("setAsideByARunningDeploy"));
+            Assert.That(oc.Created.ForeignKeys, Is.Zero);
+            Assert.That(oc.Dropped.ForeignKeys, Is.Zero);
+        });
+    }
+
+    // A foreign key a stopped run recorded disabled or not trusted, put back enabled and trusted, was created by this run: it is
+    // counted, and its row says why it is not as it was.
+    [Test]
+    public void Assemble_AForeignKeyRestoredStrongerThanRecorded_IsCounted_AndCarriesItsReason()
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("foreignKey", "[dbo].[Lines].[FK_Lines_Orders]", "created", reason: ModuleRunReason.RestoredStrongerThanRecorded);
+        cap.MarkInstrumented();
+
+        var oc = AssembleWith(changeAudit: cap, protectedModeEnabled: false).ObjectChanges;
+
+        Assert.Multiple(() =>
+        {
+            var detail = oc.Details.Single();
+            Assert.That(detail.Action, Is.EqualTo("created"));
+            Assert.That(detail.Reason, Is.EqualTo("restoredStrongerThanRecorded"));
+            Assert.That(oc.Created.ForeignKeys, Is.EqualTo(1));
+        });
     }
 }

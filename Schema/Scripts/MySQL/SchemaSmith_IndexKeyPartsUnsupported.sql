@@ -11,6 +11,7 @@ CREATE FUNCTION `SchemaSmith_IndexKeyPartsUnsupported`(
 ) RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when a declared index has a key part this target cannot build: a functional key part where functional indexes
   -- are not supported, or a multi-valued one (CAST(... AS ... ARRAY), MySQL 8.0.17) below 8.0.17 -- it is a functional

@@ -92,10 +92,12 @@ In earlier versions of SchemaSmith, custom properties were sprinkled directly in
 | JsonIndex | `JsonIndexes` array | Yes |
 | Statistic | `Statistics` array | Yes |
 | FullTextIndex | `FullTextIndex` object, or each variant in its array | Yes |
-| EdgeConstraint | `EdgeConstraints` array | Metadata only |
+| EdgeConstraint | `EdgeConstraints` array | Yes (its gate) |
 | EdgeConstraint clause | `Clauses` array inside an edge constraint | Metadata only |
 | IndexedView | Top-level indexed view definition file | Yes |
 | IndexedView Index | `Indexes` array inside an indexed view definition | Yes |
+
+| Sequence | Top-level file in `Sequences/` | Metadata only |
 
 ### PostgreSQL Additional
 
@@ -110,6 +112,8 @@ In earlier versions of SchemaSmith, custom properties were sprinkled directly in
 | Domain constraint | `CheckConstraints` array inside a domain type | Metadata only |
 | EnumType | Top-level file in `Enum Types/` | Metadata only |
 | Sequence | Top-level file in `Sequences/` | Metadata only |
+| Partitioning | `Partitioning` object, on the table or on a partition that is partitioned again | Metadata only |
+| Partition | `Partitions` array inside `Partitioning` | Metadata only |
 
 ### MySQL Additional
 
@@ -117,7 +121,7 @@ MariaDB tables carry every MySQL object below, plus the two marked MariaDB.
 
 | Object | Lives In | Tokens |
 |---|---|---|
-| FullTextIndex | `FullTextIndexes` array | Metadata only |
+| FullTextIndex | `FullTextIndexes` array | Yes (its gate) |
 | Event | Top-level file in `Events/` | Metadata only |
 | Partitioning | `Partitioning` object | Metadata only |
 | Subpartitioning | `Subpartitioning` object inside `Partitioning` | Metadata only |
@@ -141,7 +145,10 @@ Here's where custom properties stop being passive metadata and start driving beh
 - **Table-level `Extensions`** are also available in every *child* component's expression fields using the **`Table.` prefix** (`{{Table.Workload}}`).
 - **Component-level `Extensions`** are available in that component's own expression fields using bare names (`{{MaskInNonProd}}`).
 - Within a component's expression, the script tokens, the parent table's `Table.`-prefixed tokens and the component's own bare-name tokens are all available. The prefix keeps table and component names apart, so those two never collide.
+- **A token reads only its own object's properties.** A column's `{{Table.Tier}}` is its own table's `Tier`; another table declaring `Tier` does not give it a value. A token with no value is left as written, so a gate that reads it is false and the object it gates is not declared. To make a property optional, declare it on every object that reads it, with an empty value (`"Tier": ""`). `--Validate` warns about a token only another object gives (`SS-TOK-006`).
 - **First definition wins.** The token list is built in the order *script tokens* (`Product.json` and `Template.json` `ScriptTokens`, plus the automatic `ProductName` and `TemplateName`), then the table's `Table.`-prefixed values, then the component's bare values -- and a name is replaced by the first entry that matches it. So a bare custom property that happens to share a name with a `ScriptTokens` entry resolves to the **script token**, not the custom property; the same holds for a table's own bare names in its own `ShouldApplyExpression`. Pick names that do not shadow your script tokens.
+
+- **Views use their own prefix.** In an indexed view file, the view's `Extensions` are `{{IndexedView.Name}}`; in a materialized view file, `{{MaterializedView.Name}}`. The prefix is required everywhere in the file, including the view's own `ShouldApplyExpression` -- a view has no bare-name form, and `Table.` does not apply to it. An index inside the view reads the view's values through the same prefix and its own `Extensions` by bare name. The order is the same as for a table: script tokens, then the view's prefixed values, then the index's bare values.
 
 ### Flattening rules
 
@@ -149,6 +156,8 @@ Here's where custom properties stop being passive metadata and start driving beh
 - **Nested objects** flatten with dot notation: `Extensions.Retention.Policy` becomes `{{Retention.Policy}}` at table scope or `{{Table.Retention.Policy}}` from child components.
 - **Arrays** become comma-joined strings: `["Billing", "Compliance"]` becomes `Billing,Compliance`.
 - Token names are matched case-insensitively.
+- **One name, one value.** A flat `"Retention.Policy"` and a nested `"Retention": { "Policy" }` on the same object both become `{{Retention.Policy}}`, as do `Tier` and `tier`; the first in the file wins. `--Validate` warns (`SS-TOK-007`). Keep each name to one spelling.
+- **A name a token can reach.** A reference is the text between `{{` and the next `}}`, on one line and under 100 characters, so a name holding a newline or `}}`, ending with `}`, or that long, cannot be used (`SS-TOK-008`).
 
 ### Where tokens are substituted
 
@@ -156,15 +165,24 @@ Custom property tokens are narrower than script tokens. They are substituted whi
 
 | Field | Where |
 |---|---|
-| `ShouldApplyExpression` | The table itself; every column, index, foreign key and check constraint; SQL Server XML, spatial and JSON indexes, statistics and full-text index variants; PostgreSQL statistics, exclude constraints and policies; an indexed or materialized view and its indexes |
+| `ShouldApplyExpression` | The table itself; every column, index, foreign key and check constraint; SQL Server XML, spatial and JSON indexes, statistics, full-text index variants and edge constraints; PostgreSQL statistics, exclude constraints and policies; MySQL and MariaDB full-text indexes; an indexed or materialized view and its indexes |
 | `Default` | Every column |
 | `Expression` | Table-level check constraints |
-| `CheckExpression`, `ComputedExpression` | SQL Server columns |
+| `CheckExpression` | SQL Server, PostgreSQL and MariaDB columns (a MySQL column has none) |
+| `ComputedExpression` | SQL Server columns |
 | `GenerationExpression` | PostgreSQL, MySQL and MariaDB columns |
 | `FilterExpression` | SQL Server indexes and statistics; PostgreSQL indexes, exclude constraints and materialized-view indexes |
 | `UsingExpression`, `WithCheckExpression` | PostgreSQL policies |
 
-They do **not** reach `.sql` script files, the `Product.json` and `Template.json` script properties, a `DataDelivery` gate, a MySQL or MariaDB `FullTextIndexes` entry, `Partitioning`, or the declared-object files (events, enum types, domain types, sequences) -- in those places `Extensions` is metadata only. To hand a custom property to a script, read it out of the [`{{TableSchema}}`](script-tokens.md#automatic-tokens) payload, which carries every component's `Extensions` as written.
+A value is inserted exactly as written, with no quoting added, as script tokens are: a value meant for a string literal (`'{{Table.Owner}}'`) must carry its own doubled quotes, so `O''Brien`, not `O'Brien`, which breaks the statement.
+
+Every gate, and every field named `…Expression` or `Default`, of a table or view is in this table, except the few below, where custom properties are metadata only by design (a test holds the table and view model to this list). Fields that hold SQL under other names take no custom-property tokens either: a view's `Definition`, index and statistics column lists (an expression index's expressions included), exclude-constraint elements, partition bounds, and a data delivery's `MergeFilter` (which takes `{{SchemaName}}` only).
+
+- **`.sql` scripts and the `Product.json` and `Template.json` script properties** -- they belong to no one table. To hand a custom property to a script, read it out of the [`{{TableSchema}}`](script-tokens.md#automatic-tokens) payload, which carries every component's `Extensions` as written.
+- **A `DataDelivery` gate** -- it is evaluated by the data delivery step with the folder gate's tokens (`{{SchemaName}}`, `{{ServerMajorVersion}}`, `{{CompatibilityLevel}}`), not a table's custom properties.
+- **`Partitioning`**, and its subpartitioning and partitions -- the partition key is the table's structure, not a gate or a value.
+- **The declared-object files** (events, enum types, domain types and their constraints, sequences) -- each is its own file, outside any table or view, so there is no table property for a token to read.
+- **An indexed view's index `FilterExpression`** -- SQL Server allows no filtered index on a view.
 
 ### Example — a table property combined with the environment
 
@@ -226,6 +244,32 @@ At quench time, the index is declared only where the deploy's `DeployEnvironment
 ```
 
 Bare names pull from the column's own `Extensions`; `Table.`-prefixed names climb to the parent table, and script tokens such as `DeployEnvironment` resolve here too. Where the gate is false -- a PII column in a non-production deploy -- the column is not declared, so an existing copy is dropped with its data. That is the point of this gate: the column never lives outside production.
+
+### Example — a view and its index
+
+A materialized view reads its own `Extensions` through the `MaterializedView.` prefix, in its own gate and in its indexes. An indexed view works the same way with `IndexedView.`.
+
+```json
+{
+  "Schema": "public",
+  "Name": "mv_sales_summary",
+  "Definition": "SELECT region, SUM(total) AS total FROM public.orders GROUP BY region",
+  "Extensions": {
+    "Audience": "Reporting"
+  },
+  "ShouldApplyExpression": "'{{MaterializedView.Audience}}' = 'Reporting' AND '{{DeployEnvironment}}' = 'Production'",
+  "Indexes": [
+    {
+      "Name": "ix_mv_sales_summary_region",
+      "IndexColumns": "region",
+      "Extensions": { "Tier": "Hot" },
+      "ShouldApplyExpression": "'{{MaterializedView.Audience}}' = 'Reporting' AND '{{Tier}}' = 'Hot'"
+    }
+  ]
+}
+```
+
+`{{MaterializedView.Audience}}` comes from the view, `{{Tier}}` from the index's own `Extensions`, and `{{DeployEnvironment}}` from the script tokens. A bare `{{Audience}}` in the view's gate would not resolve: it reaches the server as literal text and the deploy fails there.
 
 ---
 
@@ -307,7 +351,7 @@ Drop that into `.json-schemas/tables.<platform>.schema` (e.g. `tables.sqlserver.
 
 **What this enforces at PR time:**
 
-- **Require keys** -- `"required": ["DataClassification"]` fails any table that omits the field.
+- **Require keys** -- `"required": ["DataClassification"]` fails any table that omits the field, including one with no `Extensions` at all: `--WriteSchemasOnly` adds `Extensions` to that object's own `required` list wherever its fragment has a `required` list of its own, and `--Validate` applies the same rule to a file written before it (reporting that file as stale once). A requirement written inside `allOf`, `anyOf`, `if` or a `$ref` is not carried to the bag: state the keys in the fragment's own `required` list.
 - **Constrain values** -- `"enum": [...]` fails any table that uses a classification or team name not in the list.
 - **No database needed** -- the same `GrantBirki/json-yaml-validate` action that checks standard structure now checks your governance rules in the same step.
 

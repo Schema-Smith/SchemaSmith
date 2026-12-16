@@ -35,6 +35,10 @@ public static class Program
 
         var skipKindlingForge = SkipsKindling(args);
         AppDomain.CurrentDomain.UnhandledException += UnhandledException;
+        // A deploy stopped with Ctrl-C (or a termination signal) ends its own MySQL and MariaDB sessions on the way out: one
+        // whose statement waits on a lock would otherwise go on holding the deploy lock, refusing the next deploy.
+        Console.CancelKeyPress += (_, _) => Schema.DataAccess.LiveDeploySessions.EndAll();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Schema.DataAccess.LiveDeploySessions.EndAll();
         LogFactory.LogInitializer = ConfigHelper.ConfigureLog4Net;
         var config = ConfigHelper.GetAppSettingsAndUserSecrets("SchemaQuench", LogFactory.GetLogger("ProgressLog").Info);
         try
@@ -61,7 +65,7 @@ public static class Program
         // reported as a finding (SS-LOAD-001) instead of an unhandled exception.
         if (CommandLineParser.ContainsSwitch("Validate"))
         {
-            var validator = new SchemaPackageValidator(PackageLoader.LoadPackage, ValidationCheckRegistry.Default());
+            var validator = new SchemaPackageValidator(PackageLoader.LoadPackage, ValidationCheckRegistry.Default(LogHygieneOptions.FromConfiguration(config)));
             var result = validator.Validate(config[SettingsKeys.SchemaPackagePath] ?? ".");
             foreach (var line in ValidationReporter.Render(result.Findings))
                 LogFactory.GetLogger("ProgressLog").Info(line);
@@ -239,6 +243,7 @@ public static class Program
         Console.WriteLine("  --WhatIfDetail:<mode>            WhatIf console verbosity: concise | normal (default) | verbose. Concise collapses each section's per-script lines into per-category counts. Does not affect the WhatIf summary file.");
         Console.WriteLine("  --Drift                          Read-only: does each target match the package? Exit 0 no drift, 5 drift, 2 a target could not be checked.");
         Console.WriteLine("  --DriftFailOn:<list>             What --Drift counts: create, modify, drop and/or object types (table, column, index, ..., modules, migrations). Default: create,modify,drop,modules.");
+        Console.WriteLine("  --Tables:<list>                  --Drift or --WhatIf checks only these tables (Name or Schema.Name, comma list; same as Target:Tables). No scripts, views, types or data.");
         Console.WriteLine("  --report:<basepath>              Write the deployment summary to <basepath>.json and <basepath>.md instead of the log directory. Give the path without an extension.");
         Console.WriteLine("  --WriteDebugSql                  Write the resolved SQL of each step to ArtifactPath (same as the WriteDebugSql setting). Holds real values; local debugging only.");
     }

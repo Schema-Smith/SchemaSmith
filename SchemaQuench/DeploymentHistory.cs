@@ -1,10 +1,12 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using Schema.Domain;
+using SchemaQuench.Reporting;
 
 namespace SchemaQuench;
 
@@ -42,7 +44,7 @@ internal static class DeploymentHistory
     };
 
     internal static long Start(IDbCommand command, Platform platform, DeploymentRecordRun run, string template, string schema,
-        string deployedAs, Guid? resumedFromRunId, DateTime startedUtc)
+        string deployedAs, Guid? resumedFromRunId, DateTime startedUtc, TargetEngine engine = null)
     {
         var values = new (string Column, object Value)[]
         {
@@ -50,10 +52,13 @@ internal static class DeploymentHistory
             ("SchemaName", string.IsNullOrEmpty(schema) ? null : schema), ("StartedUtc", Unkinded(startedUtc)), ("Outcome", "Started"),
             ("ToolVersion", run.ToolVersion ?? ""), ("PackageHash", run.PackageHash?.Invoke(false)), ("SourceCommit", run.SourceCommit),
             ("SourceBranch", run.SourceBranch), ("RunLabel", run.RunLabel), ("PipelineUrl", run.PipelineUrl), ("Actor", run.Actor),
-            ("DeployedAs", deployedAs ?? ""), ("ResumedFromRunId", resumedFromRunId?.ToString())
+            ("DeployedAs", deployedAs ?? ""), ("ResumedFromRunId", resumedFromRunId?.ToString()),
+            ("EngineVersion", Fit(engine?.Version)), ("EngineEdition", engine?.Edition ?? Fit(engine?.EditionText)),
+            ("CompatibilityLevel", engine?.CompatibilityLevel)
         };
         command.Parameters.Clear();
-        foreach (var (column, value) in values) Add(command, column, value);
+        // An untyped null is text, which PostgreSQL will not put in an integer column.
+        foreach (var (column, value) in values) Add(command, column, value, column == "CompatibilityLevel" ? DbType.Int32 : DbType.String);
         var columns = string.Join(", ", values.Select(v => Column(platform, v.Column)));
         var parameters = string.Join(", ", values.Select(v => "@" + v.Column));
         command.CommandText = platform.GetBasePlatform() switch
@@ -62,7 +67,7 @@ internal static class DeploymentHistory
             Platform.PostgreSQL => $"INSERT INTO {Table(platform)} ({columns}) VALUES ({parameters}) RETURNING \"Id\"",
             _ => $"INSERT INTO {Table(platform)} ({columns}) VALUES ({parameters}); SELECT LAST_INSERT_ID()"
         };
-        return Convert.ToInt64(command.ExecuteScalar());
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
     internal static void Finish(IDbCommand command, Platform platform, long id, string outcome, int? changesApplied, DateTime finishedUtc,
@@ -94,6 +99,32 @@ internal static class DeploymentHistory
     }
 
     private static object Unkinded(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+
+    // The engine columns are varchar(64); an engine's own words can run longer, and a cut value beats a failed insert.
+    internal const int EngineColumnLength = 64;
+
+    private static string Fit(string value) => value == null || value.Length <= EngineColumnLength ? value : value[..EngineColumnLength];
+
+    /// <summary>The newest run of this product, template and schema still marked Started, as "run &lt;id&gt;, started &lt;utc&gt;
+    /// UTC by &lt;actor&gt;", or null when there is none. Read to name the deploy that holds a target's deploy lock.</summary>
+    internal static string RunningHolder(IDbCommand command, Platform platform, string product, string template, string schema)
+    {
+        command.Parameters.Clear();
+        Add(command, "Product", product);
+        Add(command, "Template", template ?? "");
+        Add(command, "SchemaName", schema ?? "");
+        var c = (string name) => Column(platform, name);
+        var filter = $"WHERE {c("Product")} = @Product AND {c("Template")} = @Template AND COALESCE({c("SchemaName")}, '') = @SchemaName AND {c("Outcome")} = 'Started'";
+        var select = $"{c("RunId")}, {c("StartedUtc")}, {c("Actor")}";
+        command.CommandText = platform.GetBasePlatform() == Platform.SqlServer
+            ? $"SELECT TOP (1) {select} FROM {Table(platform)} {filter} ORDER BY {c("StartedUtc")} DESC"
+            : $"SELECT {select} FROM {Table(platform)} {filter} ORDER BY {c("StartedUtc")} DESC LIMIT 1";
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) return null;
+        var actor = reader.IsDBNull(2) ? null : reader.GetValue(2)?.ToString();
+        var started = Convert.ToDateTime(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture);
+        return $"run {reader.GetValue(0)}, started {started:yyyy-MM-dd HH:mm:ss} UTC{(string.IsNullOrEmpty(actor) ? "" : $" by {actor}")}";
+    }
 
     private static void Add(IDbCommand command, string name, object value, DbType nullType = DbType.String)
     {

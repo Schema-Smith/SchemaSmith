@@ -11,6 +11,7 @@ CREATE FUNCTION SchemaSmith_RebuildBlockedReason(
     p_Table VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 ) RETURNS VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
     -- Name keys: the catalog may spell the schema and table differently from the caller (lower_case_table_names).
     DECLARE v_DbCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_Schema;
@@ -29,8 +30,8 @@ BEGIN
     -- never appears below 10.3, where system versioning arrived.
     SELECT COUNT(*) INTO v_Count
     FROM INFORMATION_SCHEMA.TABLES t
-    WHERE t.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = v_DbKey
-      AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = v_TableKey
+    WHERE t.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR t.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(t.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(t.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR t.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+      AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = v_TableKey AND (@@lower_case_table_names = 2 OR t.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3))
       AND t.TABLE_TYPE = 'SYSTEM VERSIONED';
 
     IF v_Count > 0 THEN
@@ -54,7 +55,7 @@ BEGIN
     --
     -- SYSTEM_TIME is excluded so the reason names the state accurately: the system-versioning check above
     -- already owns that case and returns first.
-    SET v_Count = 0 /*M!110400 + (SELECT COUNT(*) FROM INFORMATION_SCHEMA.PERIODS pd WHERE pd.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pd.TABLE_SCHEMA) = v_DbKey AND SchemaSmith_IdentifierKey(pd.TABLE_NAME) = v_TableKey AND pd.PERIOD <> 'SYSTEM_TIME') */;
+    SET v_Count = 0 /*M!110400 + (SELECT COUNT(*) FROM INFORMATION_SCHEMA.PERIODS pd WHERE pd.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pd.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR pd.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) AND SchemaSmith_IdentifierKey(pd.TABLE_NAME) = v_TableKey AND (@@lower_case_table_names = 2 OR pd.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) AND pd.PERIOD <> 'SYSTEM_TIME') */;
 
     IF v_Count > 0 THEN
         RETURN 'an application-time period is defined';
@@ -70,8 +71,8 @@ BEGIN
     -- floor on both engines (verified on MySQL 5.7 and MariaDB 10.2), so it is read statically.
     SELECT COUNT(*) INTO v_Count
     FROM INFORMATION_SCHEMA.PARTITIONS pt
-    WHERE pt.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pt.TABLE_SCHEMA) = v_DbKey
-      AND SchemaSmith_IdentifierKey(pt.TABLE_NAME) = v_TableKey
+    WHERE pt.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR pt.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(pt.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(pt.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR pt.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+      AND SchemaSmith_IdentifierKey(pt.TABLE_NAME) = v_TableKey AND (@@lower_case_table_names = 2 OR pt.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3))
       AND pt.PARTITION_NAME IS NOT NULL;
 
     IF v_Count > 0 THEN

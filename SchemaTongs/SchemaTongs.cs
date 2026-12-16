@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -54,6 +55,8 @@ public class SchemaTongs
     // Schema-template extraction mode (design §7). Activated by Source.Schema non-empty.
     private bool _isSchemaTemplate;
     private string _sourceSchema;
+    private string _sourceSchemaName;
+    private SchemaTemplateReferences _templateReferences = new(Platform.SqlServer, "");
     private string _schemaIdentificationScript;
 
     // Aggregated unqualified-identifier audit (design §7.4). Populated as each .sql body is
@@ -144,7 +147,9 @@ public class SchemaTongs
 
     internal void SetTemplatePath(string path) => _templatePath = path;
 
-    internal void ResolveFolderMappings()
+    // A template that already exists keeps its folders and the mapping only warns; a template this run creates was
+    // written with the default folders, so a mapped one takes the mapped name.
+    internal void ResolveFolderMappings(bool templateIsNew = false)
     {
         var config = FactoryContainer.ResolveOrCreate<IConfigurationRoot>();
         _folderMappingConfig = new FolderMappingConfig(config, _platform);
@@ -153,7 +158,7 @@ public class SchemaTongs
         var templateFile = Path.Join(_templatePath, "Template.json");
         if (!FileWrapper.GetFromFactory().Exists(templateFile)) return;
 
-        var template = JsonHelper.Load<Template>(templateFile);
+        var template = ReadTemplate(templateFile);
 
         // In schema-template mode (design §7.2), the four database-scoped types are
         // intentionally omitted from the folder set — using the schema-template overload
@@ -173,7 +178,18 @@ public class SchemaTongs
 
             var templateFolder = template.ScriptFolders.FirstOrDefault(f => f.ObjectType == type);
 
-            if (templateFolder != null)
+            if (templateFolder != null && templateIsNew && !string.Equals(templateFolder.FolderPath, configFolder, StringComparison.OrdinalIgnoreCase))
+            {
+                var directory = DirectoryWrapper.GetFromFactory();
+                var defaultPath = Path.Join(_templatePath, templateFolder.FolderPath);
+                // The empty default folder init just created; nothing else can be in it yet.
+                if (directory.Exists(defaultPath) && !directory.EnumerateFileSystemEntries(defaultPath, "*", SearchOption.TopDirectoryOnly).Any()) directory.Delete(defaultPath, false);
+                templateFolder.FolderPath = configFolder;
+                ResolvedFolders[type] = configFolder;
+                modified = true;
+                directory.CreateDirectory(Path.Join(_templatePath, configFolder));
+            }
+            else if (templateFolder != null)
             {
                 ResolvedFolders[type] = templateFolder.FolderPath;
                 if (!string.Equals(templateFolder.FolderPath, configFolder, StringComparison.OrdinalIgnoreCase))
@@ -219,7 +235,9 @@ public class SchemaTongs
         return defaultFolderName;
     }
 
-    private IDbConnection GetConnection(string targetDb)
+    // A source that cannot be opened ends the run (exit 2) with the line DataTongs prints; the orphan probe passes false and
+    // takes the engine's error as its own, since a probe it cannot make only leaves the file in place.
+    private IDbConnection GetConnection(string targetDb, bool endRunOnFailure = true)
     {
         var connectionStringOverride = CommandLineParser.ValueOfSwitch("ConnectionString", null);
         if (!string.IsNullOrEmpty(connectionStringOverride))
@@ -231,9 +249,13 @@ public class SchemaTongs
                                   "This is required for SchemaSmith stored procedures that use PREPARE/EXECUTE.");
             }
             var overrideFactory = GetConnectionFactory();
+            var overrideConfig = FactoryContainer.ResolveOrCreate<IConfigurationRoot>();
+            // An override that names no database reaches the one the template is named after, not the login's default.
+            if (ConnectionString.DatabaseNamedIn(connectionStringOverride, _platform) == null)
+                connectionStringOverride = ConnectionString.RetargetDatabase(connectionStringOverride, overrideConfig[SettingsKeys.Source.Database], _platform);
             var overrideConnection = overrideFactory.GetDbConnection(
-                ConnectionString.WithSourceCommandTimeout(connectionStringOverride, _platform, FactoryContainer.ResolveOrCreate<IConfigurationRoot>()));
-            overrideConnection.Open();
+                ConnectionString.WithSourceCommandTimeout(connectionStringOverride, _platform, overrideConfig));
+            OpenSource(overrideConnection, targetDb, fromOverride: true, endRunOnFailure);
             return Prepared(overrideConnection);
         }
 
@@ -252,8 +274,21 @@ public class SchemaTongs
             ConnectionString.Build(_platform, server, targetDb, user, password, port, connectionProperties, integratedSecurity: integratedSecurity), _platform, config);
         var connectionFactory = GetConnectionFactory();
         var connection = connectionFactory.GetDbConnection(connectionString);
-        connection.Open();
+        OpenSource(connection, targetDb, fromOverride: false, endRunOnFailure);
         return Prepared(connection);
+    }
+
+    private void OpenSource(IDbConnection connection, string targetDb, bool fromOverride, bool endRunOnFailure)
+    {
+        try
+        {
+            connection.Open();
+        }
+        catch (DbException e) when (endRunOnFailure)
+        {
+            connection.Dispose();
+            throw new RunFailedException(SourceConnection.FailureMessage(_platform, targetDb, e, fromOverride), e);
+        }
     }
 
     private IDbConnection Prepared(IDbConnection connection)
@@ -282,6 +317,9 @@ public class SchemaTongs
             jitOff.CommandText = "SET jit = off";
             jitOff.ExecuteNonQuery();
         }
+        // An extraction command has no time limit by default, so a read of a table another session's DDL holds would wait
+        // as long as the server's lock wait: a year, unless it was changed.
+        SourceLockTimeout.Apply(connection, _platform, FactoryContainer.ResolveOrCreate<IConfigurationRoot>());
         return connection;
     }
 
@@ -306,7 +344,7 @@ public class SchemaTongs
     public void PreFlightSourceVersion()
     {
         var config = FactoryContainer.ResolveOrCreate<IConfigurationRoot>();
-        var targetDb = config[SettingsKeys.Source.Database] ?? config[SettingsKeys.Source.Schema];
+        var targetDb = ResolveSourceDatabase(config, _platform);
         var server = config[SettingsKeys.Source.Server] ?? config[SettingsKeys.Target.Server] ?? "source";
         using var connection = GetConnection(targetDb);
         using var command = connection.CreateCommand();
@@ -343,17 +381,35 @@ public class SchemaTongs
             ? Environment.NewLine + "   AND NOT EXISTS (SELECT 1 FROM sys.tables lt WHERE lt.ledger_view_id = o.object_id)"
             : "";
 
+    // The database extracted is the one the template, its <Template>Db token and the version pre-flight are named after,
+    // so a --ConnectionString that names a different one is refused rather than extracting one database under another's
+    // name. With no Source:Database, the database the connection string names is used.
+    internal static string ResolveSourceDatabase(IConfiguration config, Platform platform)
+    {
+        var configured = config[SettingsKeys.Source.Database];
+        var named = ConnectionString.DatabaseNamedIn(CommandLineParser.ValueOfSwitch("ConnectionString", null), platform);
+        var comparison = platform.GetBasePlatform() == Platform.PostgreSQL ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        if (named != null && !string.IsNullOrEmpty(configured) && !string.Equals(named, configured, comparison))
+            throw new RunFailedException($"--ConnectionString connects to database '{named}', but Source:Database is '{configured}'. "
+                                         + "The template and its token are named after Source:Database, so the two must name the same database.");
+        return !string.IsNullOrEmpty(configured) ? configured : named ?? config[SettingsKeys.Source.Schema];
+    }
+
+    // ShouldCast:ObjectList: names separated by ',' or ';', compared without case; "a, b" names b, not " b".
+    internal static string[] ParseObjectList(string raw) =>
+        (raw?.ToLowerInvariant() ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
     public void CastTemplate()
     {
         _stopwatch.Start();
         var config = FactoryContainer.ResolveOrCreate<IConfigurationRoot>();
-        var targetDb = config[SettingsKeys.Source.Database] ?? config[SettingsKeys.Source.Schema];
+        var targetDb = ResolveSourceDatabase(config, _platform);
         if (string.IsNullOrEmpty(targetDb)) throw new RunFailedException("Source database is required. Set 'Source:Database' in SchemaTongs.settings.json.");
         _productPath = ConfigHelper.PathSetting(config, SettingsKeys.ProductKeys.Path);
 
         LoadShouldCastSettings(config);
 
-        _objectsToCast = (config[SettingsKeys.ShouldCast.ObjectList]?.ToLower() ?? "").Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
+        _objectsToCast = ParseObjectList(config[SettingsKeys.ShouldCast.ObjectList]);
 
         var configStyle = Enum.TryParse<CheckConstraintStyle>(config[SettingsKeys.ProductKeys.CheckConstraintStyle], true, out var style)
             ? style : (CheckConstraintStyle?)null;
@@ -365,6 +421,29 @@ public class SchemaTongs
             ? order : ObjectOrder.Physical;
         _preserveExistingOrder = !bool.TryParse(config[SettingsKeys.ProductKeys.PreserveExistingOrder], out var preserve) || preserve;
 
+        // Checked before anything is written: found after Product.json and the template, a bad mapping left a package whose
+        // template then took no mapping on the corrected rerun.
+        try
+        {
+            new FolderMappingConfig(config, _platform).Validate();
+        }
+        catch (ArgumentException e)
+        {
+            throw new RunFailedException(e.Message);
+        }
+
+        // Another platform's package is refused for its platform, as before, rather than for the keys that platform declares.
+        RepositoryHelper.RefuseOtherPlatform(_productPath, _platform);
+
+        // Before anything is written: a package file this run would write back, holding what the deploy would refuse, lost it
+        // without a word. Every such file and key is named, and nothing is written.
+        var checkedTemplate = Path.Join(_productPath, "Templates", string.IsNullOrEmpty(config[SettingsKeys.TemplateKeys.Name]) ? targetDb : config[SettingsKeys.TemplateKeys.Name]);
+        var problems = PackageFiles.Problems(_productPath, checkedTemplate, _platform, _includeTables);
+        if (problems.Count > 0)
+            throw new RunFailedException($"Stopped before writing anything: {(problems.Count == 1 ? "a package file holds" : $"{problems.Count} entries in the package files hold")} "
+                + "what a deploy refuses, and writing the file back would lose it without a word. Correct a misspelt key, move one kept for the package's own use under \"Extensions\", or remove it, then run again; --Validate reports the same."
+                + Environment.NewLine + string.Join(Environment.NewLine, problems.Select(p => "  " + p)));
+
         var productFile = Path.Combine(_productPath, "Product.json");
         var productIsNew = !FileWrapper.GetFromFactory().Exists(productFile);
 
@@ -373,6 +452,8 @@ public class SchemaTongs
 
         ApplyCheckConstraintStyle(productFile, productIsNew, configStyle);
 
+        var templateName = string.IsNullOrEmpty(config[SettingsKeys.TemplateKeys.Name]) ? targetDb : config[SettingsKeys.TemplateKeys.Name];
+        var templateIsNew = !FileWrapper.GetFromFactory().Exists(Path.Join(_productPath, "Templates", templateName, "Template.json"));
         _templatePath = RepositoryHelper.UpdateOrInitTemplate(
             _productPath, config[SettingsKeys.TemplateKeys.Name], targetDb, _platform,
             sourceSchema: _isSchemaTemplate ? _sourceSchema : null,
@@ -380,7 +461,7 @@ public class SchemaTongs
                 ? (string.IsNullOrWhiteSpace(_schemaIdentificationScript) ? null : _schemaIdentificationScript)
                 : null);
 
-        ResolveFolderMappings();
+        ResolveFolderMappings(templateIsNew);
 
         BuildFileIndexes();
 
@@ -405,7 +486,7 @@ public class SchemaTongs
         CastDatabaseObjects(targetDb);
         CastServerObjects(targetDb);
         CleanupResolvedSqulerrorFiles();
-        ProcessOrphanedFiles();
+        ProcessOrphanedFiles(targetDb);
 
         GenerateInvalidObjectCleanupScript();
         EmitUnqualifiedReferenceAudit();
@@ -427,15 +508,15 @@ public class SchemaTongs
 
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("The following extracted files contain unqualified object references. " +
-                      "Review them and add `{{SchemaName}}.` qualification where the reference " +
+                      $"Review them and add `{_templateReferences.Token}.` qualification where the reference " +
                       "targets the iteration schema. Unqualified references that target a shared " +
                       "schema (built-in functions, shared lookup tables) can stay as-is — make that " +
                       "decision deliberately, because the deployed engine does not set a default " +
                       "schema per iteration.");
         foreach (var (relPath, lines) in _unqualifiedReferenceAudit)
-            sb.AppendLine($"  - {relPath}: lines {string.Join(", ", lines)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  - {relPath}: lines {string.Join(", ", lines)}");
         foreach (var (relPath, context) in _unqualifiedPropertyAudit)
-            sb.AppendLine($"  - {relPath}: {context}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  - {relPath}: {context}");
         _progressLog.Warn(sb.ToString());
     }
 
@@ -448,7 +529,7 @@ public class SchemaTongs
     private string RewriteSqlBodyForSchemaTemplate(string body, string fileName)
     {
         if (!_isSchemaTemplate) return body;
-        var result = SqlBodyRewriter.Rewrite(body, _sourceSchema);
+        var result = _templateReferences.RewriteBody(body);
         if (result.UnqualifiedReferenceLines.Count > 0)
         {
             var relativePath = fileName.StartsWith(_templatePath, StringComparison.OrdinalIgnoreCase)
@@ -460,90 +541,21 @@ public class SchemaTongs
     }
 
     /// <summary>
-    /// In schema-template mode, scrub schema-bearing properties on a deserialized table so the
-    /// downstream <c>JsonHelper.Write</c> emits an unqualified package:
-    /// <list type="bullet">
-    /// <item>The platform-specific <c>Schema</c> property is nulled (engine fills with
-    /// <c>{{SchemaName}}</c> at template load via <see cref="SchemaDefaultResolver"/>).</item>
-    /// <item>FK <c>RelatedTableSchema</c> values matching the source schema are nulled
-    /// (same-iteration FK); cross-schema literals are preserved as-is per design §7.2.</item>
-    /// <item>SQL expression strings carried as JSON properties (table-level check constraints,
-    /// column defaults / computed / check / generation expressions, filtered-index expressions,
-    /// exclude-constraint filter expressions) are rewritten through <see cref="SqlBodyRewriter"/>
-    /// so source-schema-qualified references collapse to <c>{{SchemaName}}</c> (design §7.3).
-    /// Unqualified references inside those bodies are captured for the §7.4 audit, attributed
-    /// by property context (e.g. <c>CheckConstraint 'CK_Email_Format'</c>) rather than line
-    /// number — line numbers within a JSON property body don't align to the JSON file's lines.</item>
-    /// </list>
-    /// No-op outside schema-template mode.
+    /// In schema-template mode, rewrites a deserialized table into the template's form through
+    /// <see cref="SchemaTemplateReferences"/>, and records each unqualified reference for the §7.4 audit, attributed by
+    /// property rather than line number. No-op outside schema-template mode.
     /// </summary>
     private void ScrubSchemaForTemplate(Table tableObj, string fileName = null)
     {
         if (!_isSchemaTemplate || tableObj == null) return;
-        var relPath = ResolveAuditRelativePath(fileName);
-
-        // Common expression rewrites (Table-level CheckConstraints, Column.Default,
-        // base Index — none of those properties are platform-specific).
-        foreach (var check in tableObj.CheckConstraints ?? Enumerable.Empty<CheckConstraint>())
-            check.Expression = RewriteJsonExpression(check.Expression, relPath, $"CheckConstraint '{check.Name}'");
-        foreach (var col in tableObj.Columns ?? Enumerable.Empty<Column>())
-            col.Default = RewriteJsonExpression(col.Default, relPath, $"Column.Default '{col.Name}'");
-
-        switch (tableObj)
-        {
-            case SqlServerTable ss:
-                ss.Schema = null;
-                foreach (var fk in ss.ForeignKeys.OfType<SqlServerForeignKey>())
-                {
-                    if (string.Equals(
-                            Identifier.Unwrap(fk.RelatedTableSchema, _platform),
-                            Identifier.Unwrap(_sourceSchema, _platform),
-                            _schemaNameComparison))
-                        fk.RelatedTableSchema = null;
-                }
-                foreach (var col in ss.Columns.OfType<SqlServerColumn>())
-                {
-                    col.CheckExpression = RewriteJsonExpression(col.CheckExpression, relPath, $"Column.CheckExpression '{col.Name}'");
-                    col.ComputedExpression = RewriteJsonExpression(col.ComputedExpression, relPath, $"Column.ComputedExpression '{col.Name}'");
-                }
-                foreach (var idx in ss.Indexes.OfType<SqlServerIndex>())
-                    idx.FilterExpression = RewriteJsonExpression(idx.FilterExpression, relPath, $"Index.FilterExpression '{idx.Name}'");
-                foreach (var stat in ss.Statistics ?? Enumerable.Empty<Schema.Domain.SqlServer.Statistic>())
-                    stat.FilterExpression = RewriteJsonExpression(stat.FilterExpression, relPath, $"Statistic.FilterExpression '{stat.Name}'");
-                break;
-            case PostgreSqlTable pg:
-                pg.Schema = null;
-                foreach (var fk in pg.ForeignKeys.OfType<PostgreSqlForeignKey>())
-                {
-                    if (string.Equals(
-                            Identifier.Unwrap(fk.RelatedTableSchema, _platform),
-                            Identifier.Unwrap(_sourceSchema, _platform),
-                            _schemaNameComparison))
-                        fk.RelatedTableSchema = null;
-                }
-                foreach (var col in pg.Columns.OfType<PostgreSqlColumn>())
-                    col.GenerationExpression = RewriteJsonExpression(col.GenerationExpression, relPath, $"Column.GenerationExpression '{col.Name}'");
-                foreach (var idx in pg.Indexes.OfType<PostgreSqlIndex>())
-                    idx.FilterExpression = RewriteJsonExpression(idx.FilterExpression, relPath, $"Index.FilterExpression '{idx.Name}'");
-                foreach (var ex in pg.ExcludeConstraints ?? Enumerable.Empty<ExcludeConstraint>())
-                    ex.FilterExpression = RewriteJsonExpression(ex.FilterExpression, relPath, $"ExcludeConstraint.FilterExpression '{ex.Name}'");
-                break;
-        }
+        AuditUnqualified(ResolveAuditRelativePath(fileName), _templateReferences.Rewrite(tableObj));
     }
 
-    /// <summary>
-    /// Rewrites one expression-bearing JSON property value in schema-template mode. Returns the
-    /// rewritten body and, when the property contained an unqualified table-position identifier,
-    /// records a §7.4 audit entry attributed by <paramref name="propertyContext"/>. Returns the
-    /// input verbatim for null/empty values or outside schema-template mode.
-    /// </summary>
-    private string RewriteJsonExpression(string value, string relPath, string propertyContext)
+    private void AuditUnqualified(string relPath, IReadOnlyList<UnqualifiedSchemaReference> references)
     {
-        if (string.IsNullOrEmpty(value)) return value;
-        var result = SqlBodyRewriter.Rewrite(value, _sourceSchema);
-        if (result.UnqualifiedReferenceLines.Count > 0 && !string.IsNullOrEmpty(relPath))
-            _unqualifiedPropertyAudit.Add((relPath, propertyContext));
-        return result.Body;
+        if (string.IsNullOrEmpty(relPath)) return;
+        foreach (var reference in references)
+            _unqualifiedPropertyAudit.Add((relPath, reference.Label));
     }
 
     /// <summary>
@@ -636,12 +648,12 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
 
     private void LoadSettingsCastSettings(IConfigurationRoot config)
     {
-        _castServerSettings = config[SettingsKeys.ShouldCast.ServerSettings]?.ToLower() == "true";
-        _castDatabaseSettings = config[SettingsKeys.ShouldCast.DatabaseSettings]?.ToLower() == "true";
+        _castServerSettings = config[SettingsKeys.ShouldCast.ServerSettings]?.ToLowerInvariant() == "true";
+        _castDatabaseSettings = config[SettingsKeys.ShouldCast.DatabaseSettings]?.ToLowerInvariant() == "true";
         _settingsPolicy = ParseOrRefuse(config, SettingsKeys.ShouldCast.SettingsDefaultPolicy, SettingsPolicyDefault.Report);
         _settingsOutput = ParseOrRefuse(config, SettingsKeys.ShouldCast.SettingsOutput, SettingsOutput.Json);
         _settingsAllowlist = config[SettingsKeys.ShouldCast.SettingsAllowlist];
-        _castServerObjects = config[SettingsKeys.ShouldCast.ServerObjects]?.ToLower() == "true";
+        _castServerObjects = config[SettingsKeys.ShouldCast.ServerObjects]?.ToLowerInvariant() == "true";
     }
 
     private bool _castServerObjects;
@@ -672,7 +684,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         }
 
         var productFile = Path.Join(_productPath, "Product.json");
-        var product = JsonHelper.Load<Product>(productFile);
+        var product = PackageFiles.ReadProduct(productFile);
         var added = false;
         foreach (var folder in SqlServerServerObjectCaster.Folders.Where(f => scripts.Any(s => s.Folder == f)))
         {
@@ -750,14 +762,14 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         if (server)
         {
             var productFile = Path.Join(_productPath, "Product.json");
-            var product = JsonHelper.Load<Product>(productFile);
+            var product = PackageFiles.ReadProduct(productFile);
             if (product.ScriptFolders.Any(f => string.Equals(f.FolderPath, folder, StringComparison.OrdinalIgnoreCase))) return;
             product.ScriptFolders.Insert(0, new ProductFolder { FolderPath = folder, QuenchSlot = ProductQuenchSlot.Before });
             WritePackageObject(productFile, product, "products");
             return;
         }
         var templateFile = Path.Join(_templatePath, "Template.json");
-        var template = JsonHelper.Load<Template>(templateFile);
+        var template = ReadTemplate(templateFile);
         if (template.ScriptFolders.Any(f => string.Equals(f.FolderPath, folder, StringComparison.OrdinalIgnoreCase))) return;
         template.ScriptFolders.Insert(0, new TemplateFolder { FolderPath = folder, QuenchSlot = TemplateQuenchSlot.Setup });
         WritePackageObject(templateFile, template, "templates");
@@ -768,74 +780,78 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         _orphanHandlingMode = Enum.TryParse<OrphanHandlingMode>(config[SettingsKeys.OrphanHandling.Mode], true, out var mode)
             ? mode : OrphanHandlingMode.Detect;
 
-        _validateScripts = config[SettingsKeys.ShouldCast.ValidateScripts]?.ToLower() == "true";
+        _validateScripts = config[SettingsKeys.ShouldCast.ValidateScripts]?.ToLowerInvariant() == "true";
         LoadSettingsCastSettings(config);
-        _saveInvalidScripts = config[SettingsKeys.ShouldCast.SaveInvalidScripts]?.ToLower() != "false";
+        _saveInvalidScripts = config[SettingsKeys.ShouldCast.SaveInvalidScripts]?.ToLowerInvariant() != "false";
 
-        _includeTables = config[SettingsKeys.ShouldCast.Tables]?.ToLower() != "false";
-        _includeViews = config[SettingsKeys.ShouldCast.Views]?.ToLower() != "false";
+        _includeTables = config[SettingsKeys.ShouldCast.Tables]?.ToLowerInvariant() != "false";
+        _includeViews = config[SettingsKeys.ShouldCast.Views]?.ToLowerInvariant() != "false";
 
         // Schema-template extraction mode (design §7.1). MySQL excluded — no schema-inside-database concept (design §2).
-        _sourceSchema = _platform.GetBasePlatform() != Platform.MySQL ? (config[SettingsKeys.Source.Schema] ?? "") : "";
+        // Kept as written ([acme], "acme"): each consumer removes the delimiters once, so a name that is itself delimited
+        // ([[x]]] for the schema [x]) keeps its own.
+        _sourceSchema = _platform.GetBasePlatform() != Platform.MySQL ? config[SettingsKeys.Source.Schema] ?? "" : "";
+        _sourceSchemaName = Identifier.Unwrap(_sourceSchema, _platform) ?? "";
         var rawSourceSchema = config[SettingsKeys.Source.Schema];
         if (_platform.GetBasePlatform() == Platform.MySQL && !string.IsNullOrWhiteSpace(rawSourceSchema))
             _progressLog.Warn($"MySQL: Source.Schema='{rawSourceSchema}' is set but ignored as schema-template activator — running in regular mode.");
         _schemaIdentificationScript = config[SettingsKeys.TemplateKeys.SchemaIdentificationScript] ?? "";
-        _isSchemaTemplate = !string.IsNullOrWhiteSpace(_sourceSchema);
+        _isSchemaTemplate = !string.IsNullOrWhiteSpace(_sourceSchemaName);
+        _templateReferences = new SchemaTemplateReferences(_platform, _sourceSchema);
 
         switch (_platform.GetBasePlatform())
         {
             case Platform.SqlServer:
-                _includeSchemas = config[SettingsKeys.ShouldCast.Schemas]?.ToLower() != "false";
-                _includeUserDefinedTypes = config[SettingsKeys.ShouldCast.UserDefinedTypes]?.ToLower() != "false";
-                _includeUserDefinedFunctions = config[SettingsKeys.ShouldCast.Functions]?.ToLower() != "false";
-                _includeStoredProcedures = config[SettingsKeys.ShouldCast.Procedures]?.ToLower() != "false";
-                _includeTableTriggers = config[SettingsKeys.ShouldCast.TableTriggers]?.ToLower() != "false";
-                _includeFullTextCatalogs = config[SettingsKeys.ShouldCast.Catalogs]?.ToLower() != "false";
-                _includeFullTextStopLists = config[SettingsKeys.ShouldCast.StopLists]?.ToLower() != "false";
-                _includeDDLTriggers = config[SettingsKeys.ShouldCast.DdlTriggers]?.ToLower() != "false";
-                _includeXmlSchemaCollections = config[SettingsKeys.ShouldCast.XmlSchemaCollections]?.ToLower() != "false";
-                _scriptDynamicDependencyRemovalForFunctions = config[SettingsKeys.ShouldCast.ScriptDynamicDependencyRemovalForFunctions]?.ToLower() == "true";
+                _includeSchemas = config[SettingsKeys.ShouldCast.Schemas]?.ToLowerInvariant() != "false";
+                _includeUserDefinedTypes = config[SettingsKeys.ShouldCast.UserDefinedTypes]?.ToLowerInvariant() != "false";
+                _includeUserDefinedFunctions = config[SettingsKeys.ShouldCast.Functions]?.ToLowerInvariant() != "false";
+                _includeStoredProcedures = config[SettingsKeys.ShouldCast.Procedures]?.ToLowerInvariant() != "false";
+                _includeTableTriggers = config[SettingsKeys.ShouldCast.TableTriggers]?.ToLowerInvariant() != "false";
+                _includeFullTextCatalogs = config[SettingsKeys.ShouldCast.Catalogs]?.ToLowerInvariant() != "false";
+                _includeFullTextStopLists = config[SettingsKeys.ShouldCast.StopLists]?.ToLowerInvariant() != "false";
+                _includeDDLTriggers = config[SettingsKeys.ShouldCast.DdlTriggers]?.ToLowerInvariant() != "false";
+                _includeXmlSchemaCollections = config[SettingsKeys.ShouldCast.XmlSchemaCollections]?.ToLowerInvariant() != "false";
+                _scriptDynamicDependencyRemovalForFunctions = config[SettingsKeys.ShouldCast.ScriptDynamicDependencyRemovalForFunctions]?.ToLowerInvariant() == "true";
                 if (_scriptDynamicDependencyRemovalForFunctions)
                     _progressLog.Warn("ShouldCast:ScriptDynamicDependencyRemovalForFunctions is deprecated and does nothing: SchemaQuench drops the schema-bound " +
                                       "dependents a changed function blocks on and later steps put them back. Remove the setting.");
-                _includeIndexedViews = config[SettingsKeys.ShouldCast.IndexedViews]?.ToLower() != "false";
-                _includeSequences = config[SettingsKeys.ShouldCast.Sequences]?.ToLower() != "false";
-                _includeSynonyms = config[SettingsKeys.ShouldCast.Synonyms]?.ToLower() != "false";
-                _includeSecurityPolicies = config[SettingsKeys.ShouldCast.SecurityPolicies]?.ToLower() != "false";
+                _includeIndexedViews = config[SettingsKeys.ShouldCast.IndexedViews]?.ToLowerInvariant() != "false";
+                _includeSequences = config[SettingsKeys.ShouldCast.Sequences]?.ToLowerInvariant() != "false";
+                _includeSynonyms = config[SettingsKeys.ShouldCast.Synonyms]?.ToLowerInvariant() != "false";
+                _includeSecurityPolicies = config[SettingsKeys.ShouldCast.SecurityPolicies]?.ToLowerInvariant() != "false";
                 _moduleSyntax = ReadModuleSyntax(config[SettingsKeys.ShouldCast.ModuleSyntax]);
                 break;
 
             case Platform.PostgreSQL:
-                _includeSchemas = config[SettingsKeys.ShouldCast.Schemas]?.ToLower() != "false";
-                _includeDomainTypes = config[SettingsKeys.ShouldCast.DomainTypes]?.ToLower() != "false";
-                _includeEnumTypes = config[SettingsKeys.ShouldCast.EnumTypes]?.ToLower() != "false";
-                _includeCompositeTypes = config[SettingsKeys.ShouldCast.CompositeTypes]?.ToLower() != "false";
-                _includeFunctions = config[SettingsKeys.ShouldCast.Functions]?.ToLower() != "false";
-                _includeAggregates = config[SettingsKeys.ShouldCast.Aggregates]?.ToLower() != "false";
-                _includeProcedures = config[SettingsKeys.ShouldCast.Procedures]?.ToLower() != "false";
-                _includeSequences = config[SettingsKeys.ShouldCast.Sequences]?.ToLower() != "false";
-                _includeRules = config[SettingsKeys.ShouldCast.Rules]?.ToLower() != "false";
-                _includeTriggers = config[SettingsKeys.ShouldCast.TableTriggers]?.ToLower() != "false";
-                _includeMaterializedViews = config[SettingsKeys.ShouldCast.MaterializedViews]?.ToLower() != "false";
-                _includeCollations = config[SettingsKeys.ShouldCast.Collations]?.ToLower() != "false";
-                _includePublications = config[SettingsKeys.ShouldCast.Publications]?.ToLower() != "false";
-                _includeRangeTypes = config[SettingsKeys.ShouldCast.RangeTypes]?.ToLower() != "false";
-                _includeTextSearchConfigurations = config[SettingsKeys.ShouldCast.TextSearchConfigurations]?.ToLower() != "false";
-                _includeOperators = config[SettingsKeys.ShouldCast.Operators]?.ToLower() != "false";
-                _includeCasts = config[SettingsKeys.ShouldCast.Casts]?.ToLower() != "false";
-                _includeEventTriggers = config[SettingsKeys.ShouldCast.EventTriggers]?.ToLower() != "false";
+                _includeSchemas = config[SettingsKeys.ShouldCast.Schemas]?.ToLowerInvariant() != "false";
+                _includeDomainTypes = config[SettingsKeys.ShouldCast.DomainTypes]?.ToLowerInvariant() != "false";
+                _includeEnumTypes = config[SettingsKeys.ShouldCast.EnumTypes]?.ToLowerInvariant() != "false";
+                _includeCompositeTypes = config[SettingsKeys.ShouldCast.CompositeTypes]?.ToLowerInvariant() != "false";
+                _includeFunctions = config[SettingsKeys.ShouldCast.Functions]?.ToLowerInvariant() != "false";
+                _includeAggregates = config[SettingsKeys.ShouldCast.Aggregates]?.ToLowerInvariant() != "false";
+                _includeProcedures = config[SettingsKeys.ShouldCast.Procedures]?.ToLowerInvariant() != "false";
+                _includeSequences = config[SettingsKeys.ShouldCast.Sequences]?.ToLowerInvariant() != "false";
+                _includeRules = config[SettingsKeys.ShouldCast.Rules]?.ToLowerInvariant() != "false";
+                _includeTriggers = config[SettingsKeys.ShouldCast.TableTriggers]?.ToLowerInvariant() != "false";
+                _includeMaterializedViews = config[SettingsKeys.ShouldCast.MaterializedViews]?.ToLowerInvariant() != "false";
+                _includeCollations = config[SettingsKeys.ShouldCast.Collations]?.ToLowerInvariant() != "false";
+                _includePublications = config[SettingsKeys.ShouldCast.Publications]?.ToLowerInvariant() != "false";
+                _includeRangeTypes = config[SettingsKeys.ShouldCast.RangeTypes]?.ToLowerInvariant() != "false";
+                _includeTextSearchConfigurations = config[SettingsKeys.ShouldCast.TextSearchConfigurations]?.ToLowerInvariant() != "false";
+                _includeOperators = config[SettingsKeys.ShouldCast.Operators]?.ToLowerInvariant() != "false";
+                _includeCasts = config[SettingsKeys.ShouldCast.Casts]?.ToLowerInvariant() != "false";
+                _includeEventTriggers = config[SettingsKeys.ShouldCast.EventTriggers]?.ToLowerInvariant() != "false";
                 break;
 
             case Platform.MySQL:
-                _includeUserDefinedFunctions = config[SettingsKeys.ShouldCast.Functions]?.ToLower() != "false";
-                _includeStoredProcedures = config[SettingsKeys.ShouldCast.Procedures]?.ToLower() != "false";
-                _includeTableTriggers = config[SettingsKeys.ShouldCast.TableTriggers]?.ToLower() != "false";
-                _includeEvents = config[SettingsKeys.ShouldCast.Events]?.ToLower() != "false";
+                _includeUserDefinedFunctions = config[SettingsKeys.ShouldCast.Functions]?.ToLowerInvariant() != "false";
+                _includeStoredProcedures = config[SettingsKeys.ShouldCast.Procedures]?.ToLowerInvariant() != "false";
+                _includeTableTriggers = config[SettingsKeys.ShouldCast.TableTriggers]?.ToLowerInvariant() != "false";
+                _includeEvents = config[SettingsKeys.ShouldCast.Events]?.ToLowerInvariant() != "false";
                 // MariaDb-only: MySQL has no native SEQUENCE object, so the flag stays false on plain MySQL
                 // regardless of config — there is nothing for ShouldCast:Sequences to mean there.
-                _includeSequences = _platform == Platform.MariaDb && config[SettingsKeys.ShouldCast.Sequences]?.ToLower() != "false";
-                _includePackages = _platform == Platform.MariaDb && config[SettingsKeys.ShouldCast.Packages]?.ToLower() != "false";
+                _includeSequences = _platform == Platform.MariaDb && config[SettingsKeys.ShouldCast.Sequences]?.ToLowerInvariant() != "false";
+                _includePackages = _platform == Platform.MariaDb && config[SettingsKeys.ShouldCast.Packages]?.ToLowerInvariant() != "false";
                 break;
         }
 
@@ -953,7 +969,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         var templateFile = Path.Join(_templatePath, "Template.json");
         if (FileWrapper.GetFromFactory().Exists(templateFile))
         {
-            var template = JsonHelper.Load<Template>(templateFile);
+            var template = ReadTemplate(templateFile);
             if (template?.ScriptTokens != null) tokens.AddRange(template.ScriptTokens);
         }
 
@@ -988,7 +1004,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         var templateFile = Path.Join(_templatePath, "Template.json");
         if (!FileWrapper.GetFromFactory().Exists(templateFile)) return;
 
-        var template = JsonHelper.Load<Template>(templateFile);
+        var template = ReadTemplate(templateFile);
         if (template == null) return;
 
         foreach (var folder in template.ScriptFolders)
@@ -1046,6 +1062,16 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         _folderIndexes.GetValueOrDefault(folderName)?.MarkWritten(path);
     }
 
+    // An object found in the database and taken in hand this run: whatever then becomes of it (refused, failed, its file
+    // locked), its file is not an orphan. Named by both of the stems an extractor writes, with and without its schema.
+    private void AttemptingObject(string baseFolderPath, string schema, string name)
+    {
+        var index = _folderIndexes.GetValueOrDefault(GetRelativeFolderName(baseFolderPath));
+        if (index == null || string.IsNullOrEmpty(name)) return;
+        index.RetainAttempted(FileNameEncoder.Encode(name));
+        if (!string.IsNullOrEmpty(schema)) index.RetainAttempted($"{FileNameEncoder.Encode(schema)}.{FileNameEncoder.Encode(name)}");
+    }
+
     private static string EncodeFileName(string schema, string name, string extension)
     {
         return $"{FileNameEncoder.Encode(schema)}.{FileNameEncoder.Encode(name)}{extension}";
@@ -1064,7 +1090,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
 
     private string GetRelativeFolderName(string fullPath)
     {
-        if (fullPath.StartsWith(_templatePath))
+        if (fullPath.StartsWith(_templatePath, StringComparison.Ordinal))
         {
             var relative = fullPath.Substring(_templatePath.Length)
                 .TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -1095,9 +1121,13 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
     internal static string ScriptForValidation(string script, bool isSchemaTemplate, string sourceSchema, Platform platform)
     {
         if (!isSchemaTemplate || string.IsNullOrEmpty(sourceSchema) || script == null) return script;
-        var name = Identifier.EscapeDelimited(Identifier.Unwrap(sourceSchema, platform), platform);
+        var unwrapped = Identifier.Unwrap(sourceSchema, platform);
+        var name = Identifier.EscapeDelimited(unwrapped, platform);
+        var token = SchemaDefaultResolver.SchemaNameToken;
         var quoted = platform.GetBasePlatform() == Platform.PostgreSQL ? $"\"{name}\"" : $"[{name}]";
-        return script.Replace(SchemaDefaultResolver.SchemaNameToken, quoted);
+        // The token arrives quoted where it names an object and bare inside a string, as the deploy substitutes it.
+        return script.Replace($"\"{token}\"", quoted).Replace($"[{token}]", quoted)
+            .Replace($"'{token}", "'" + unwrapped.Replace("'", "''")).Replace(token, quoted);
     }
 
     internal void ValidateAndHandleScript(IDbConnection connection, string filePath, string script,
@@ -1173,7 +1203,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
             var existingScripts = directory.GetFiles(logsDir, "_InvalidObjectCleanup.sql", SearchOption.TopDirectoryOnly);
             if (existingScripts.Length > 0)
             {
-                var archiveDir = Path.Combine(logsDir, DateTime.Now.ToString("yyyy-MM-dd_HHmmss"));
+                var archiveDir = Path.Join(logsDir, DateTime.Now.ToString("yyyy-MM-dd_HHmmss", CultureInfo.InvariantCulture));
                 directory.CreateDirectory(archiveDir);
                 foreach (var script in existingScripts)
                 {
@@ -1184,7 +1214,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         }
 
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"-- {_invalidScripts.Count} invalid objects detected during extraction on {DateTime.Now:yyyy-MM-dd}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"-- {_invalidScripts.Count} invalid objects detected during extraction on {DateTime.Now:yyyy-MM-dd}");
         sb.AppendLine();
 
         foreach (var (fileName, _, objectType) in _invalidScripts)
@@ -1217,10 +1247,14 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
     /// broken schema in an editor and is worse than none.
     /// </para>
     /// </remarks>
+    // Every read of Template.json goes through here: read as its platform's type, so a write-back keeps what that type
+    // declares (a SQL Server template's ServerToQuench).
+    private Template ReadTemplate(string templateFile) => PackageFiles.ReadTemplate(templateFile, _platform);
+
     private void WritePackageObject<T>(string filePath, T obj, string schemaKind) where T : class
     {
         var schemaFile = Path.Join(_productPath, ".json-schemas",
-            $"{schemaKind}.{_platform.ToCanonicalString().ToLower()}.schema");
+            $"{schemaKind}.{_platform.ToCanonicalString().ToLowerInvariant()}.schema");
         if (obj != null && FileWrapper.GetFromFactory().Exists(schemaFile))
         {
             var property = obj.GetType().GetProperty("SchemaRef");
@@ -1230,7 +1264,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         JsonHelper.Write(filePath, obj);
     }
 
-    private void ProcessOrphanedFiles()
+    private void ProcessOrphanedFiles(string targetDb)
     {
         var fullyExtracted = GetFullyExtractedFolders();
         if (fullyExtracted.Count == 0) return;
@@ -1239,7 +1273,9 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
         var logsDir = Path.Combine(_templatePath, "Logs");
 
         var handler = new OrphanHandler();
-        handler.ProcessOrphans(_folderIndexes, _platform, _orphanHandlingMode, fullyExtracted, logsDir, folderObjectTypes);
+        using var absenceProbe = new OrphanAbsenceProbe(() => GetConnection(targetDb, endRunOnFailure: false), _platform, targetDb);
+        // A file kept because its object could not be shown gone leaves the package uncertain: counted as skipped (exit 1).
+        _stats.SkippedObjects += handler.ProcessOrphans(_folderIndexes, _platform, _orphanHandlingMode, fullyExtracted, logsDir, folderObjectTypes, absenceProbe);
     }
 
     private HashSet<string> GetFullyExtractedFolders()
@@ -1332,21 +1368,36 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
 
     private void CastDatabaseObjects(string targetDb)
     {
-        switch (_platform.GetBasePlatform())
+        try
         {
-            case Platform.SqlServer:
-                CastSqlServerObjects(targetDb);
-                break;
-            case Platform.PostgreSQL:
-                CastPostgreSqlObjects(targetDb);
-                break;
-            case Platform.MySQL:
-                CastMySqlObjects(targetDb);
-                break;
-            default:
-                throw new Exception($"Unsupported platform: {_platform}");
+            switch (_platform.GetBasePlatform())
+            {
+                case Platform.SqlServer:
+                    CastSqlServerObjects(targetDb);
+                    break;
+                case Platform.PostgreSQL:
+                    CastPostgreSqlObjects(targetDb);
+                    break;
+                case Platform.MySQL:
+                    CastMySqlObjects(targetDb);
+                    break;
+                default:
+                    throw new Exception($"Unsupported platform: {_platform}");
+            }
+        }
+        catch (DbException ex) when (IsLockTimeout(ex))
+        {
+            throw HeldTableStop(targetDb, null, "reading its objects", ex);
         }
     }
+
+    // SQL Server's lock timeout (1222) and PostgreSQL's (55P03): Source:LockTimeoutSeconds ran out on a lock another
+    // session holds. The MySQL family's 1205 is handled where its reads are, since it also arrives as a warning.
+    private const int SqlServerLockTimeout = 1222;
+    private const string PostgreSqlLockTimeout = "55P03";
+
+    private static bool IsLockTimeout(DbException ex) =>
+        ex is SqlException { Number: SqlServerLockTimeout } || ex is PostgresException { SqlState: PostgreSqlLockTimeout };
 
     #region SQL Server Extraction
 
@@ -1385,6 +1436,7 @@ SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
             ForgeKindler.KindleTheForge(command, _platform, encoding: _ingestEncoding, serverMajorVersion: sourceMajor,
                                         allowReadOnlyTarget: true);
 
+            WarnIfSqlServerHidesObjects(command, targetDb);
             if (_includeTables) ExtractTableDefinitions(command, targetDb);
             // Always Encrypted arrived in 2016 (major 13); below it there are no keys to read.
             if (_includeTables && !_isSchemaTemplate && sourceMajor is 0 or >= 13) ScriptSqlServerAlwaysEncryptedKeys(command, targetDb);
@@ -1459,6 +1511,20 @@ SELECT s.name, s.schema_id
 
     // G3: a schema-scoped object's extended properties, in a batch after its create, so a deploy to a database that never
     // had them carries them.
+    // A schema named in a string literal of an extracted script. The body rewrite leaves literals alone, so in a schema
+    // template the source schema is written as the token here, and each tenant's script checks and describes its own object.
+    private string SchemaLiteral(string schema) =>
+        _isSchemaTemplate && _templateReferences.IsSourceSchema(schema) ? SchemaDefaultResolver.SchemaNameToken : EscapeSql(schema);
+
+    // The guarded CREATE scripts PostgreSQL extraction writes (composite and range types, text search, operators) test
+    // nspname = 'schema' in a literal; in a schema template the source schema there is each tenant's own.
+    internal string TokenizeNamespaceGuards(string script)
+    {
+        if (!_isSchemaTemplate || string.IsNullOrEmpty(script)) return script;
+        var literal = Regex.Escape("'" + _sourceSchemaName.Replace("'", "''") + "'");
+        return Regex.Replace(script, $@"(\bnspname\s*=\s*){literal}", m => m.Groups[1].Value + "'" + SchemaDefaultResolver.SchemaNameToken + "'");
+    }
+
     private string SqlServerExtendedPropertyTail(IDbCommand command, string schema, string level1Type, string name)
     {
         var properties = GetExtendedProperties(command, "SCHEMA", schema, level1Type, name);
@@ -1497,7 +1563,8 @@ SELECT name, CAST(value AS NVARCHAR(MAX)) AS value
 
         if (properties.Count == 0) return "";
 
-        var spLevel0 = $" , @level0type=N'{level0Type}',@level0name=N'{EscapeSql(level0Name)}'";
+        var level0Literal = level0Type == "SCHEMA" ? SchemaLiteral(level0Name) : EscapeSql(level0Name);
+        var spLevel0 = $" , @level0type=N'{level0Type}',@level0name=N'{level0Literal}'";
         var spLevel1 = level1Type != null ? $" , @level1type=N'{level1Type}',@level1name=N'{EscapeSql(level1Name)}'" : "";
         var spLevel2 = level2Type != null ? $" , @level2type=N'{level2Type}',@level2name=N'{EscapeSql(level2Name)}'" : "";
 
@@ -1506,7 +1573,7 @@ SELECT name, CAST(value AS NVARCHAR(MAX)) AS value
         {
             var escapedValue = propValue.Replace("'", "''");
             var escapedPropName = EscapeSql(propName);
-            var fnArgs = $"N'{escapedPropName}' , N'{level0Type}',N'{EscapeSql(level0Name)}', {fnLevel1Type},{fnLevel1Name}, {fnLevel2Type},{fnLevel2Name}";
+            var fnArgs = $"N'{escapedPropName}' , N'{level0Type}',N'{level0Literal}', {fnLevel1Type},{fnLevel1Name}, {fnLevel2Type},{fnLevel2Name}";
             var addArgs = $"@name=N'{escapedPropName}', @value=N'{escapedValue}'{spLevel0}{spLevel1}{spLevel2}";
             var updateArgs = $"@name=N'{escapedPropName}', @value=N'{escapedValue}'{spLevel0}{spLevel1}{spLevel2}";
 
@@ -1561,7 +1628,7 @@ SELECT s.name AS SchemaName, t.name AS TypeName,
         {
             var typeSpec = FormatBaseType(baseType, maxLength, precision, scale);
             var nullSpec = isNullable ? "NULL" : "NOT NULL";
-            var script = $"IF NOT EXISTS (SELECT * FROM sys.types st JOIN sys.schemas ss ON st.schema_id = ss.schema_id WHERE st.name = N'{EscapeSql(name)}' AND ss.name = N'{EscapeSql(schema)}')\r\n" +
+            var script = $"IF NOT EXISTS (SELECT * FROM sys.types st JOIN sys.schemas ss ON st.schema_id = ss.schema_id WHERE st.name = N'{EscapeSql(name)}' AND ss.name = N'{SchemaLiteral(schema)}')\r\n" +
                          $"CREATE TYPE [{Identifier.EscapeDelimited(schema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(name, Platform.SqlServer)}] FROM {typeSpec} {nullSpec}" +
                          SqlServerExtendedPropertyTail(command, schema, "TYPE", name);
 
@@ -1713,7 +1780,7 @@ SELECT cc.definition
             var createScript = $"CREATE TYPE [{Identifier.EscapeDelimited(schema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(name, Platform.SqlServer)}] AS TABLE(\r\n{body}\r\n)" +
                                (isMemoryOptimized ? "\r\nWITH (MEMORY_OPTIMIZED = ON)" : "");
 
-            var script = $"IF NOT EXISTS (SELECT * FROM sys.types st JOIN sys.schemas ss ON st.schema_id = ss.schema_id WHERE st.name = N'{EscapeSql(name)}' AND ss.name = N'{EscapeSql(schema)}')\r\n" +
+            var script = $"IF NOT EXISTS (SELECT * FROM sys.types st JOIN sys.schemas ss ON st.schema_id = ss.schema_id WHERE st.name = N'{EscapeSql(name)}' AND ss.name = N'{SchemaLiteral(schema)}')\r\n" +
                          createScript + SqlServerExtendedPropertyTail(command, schema, "TYPE", name);
 
             var fileName = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".sql"));
@@ -1883,7 +1950,7 @@ SELECT SCHEMA_NAME(p.[schema_id]), p.[name], p.is_enabled, p.is_schema_bound, p.
         DirectoryWrapper.GetFromFactory().CreateDirectory(castPath);
         var templateFile = Path.Join(_templatePath, "Template.json");
         if (!FileWrapper.GetFromFactory().Exists(templateFile)) return;
-        var template = JsonHelper.Load<Template>(templateFile);
+        var template = ReadTemplate(templateFile);
         if (template.ScriptFolders.Any(f => f.ObjectType == type)) return;
         var folder = Template.GetDefaultTemplateFolders(_platform, _isSchemaTemplate).First(f => f.ObjectType == type);
         template.ScriptFolders.Add(new TemplateFolder { FolderPath = ResolveFolderName(folder.FolderPath, type), QuenchSlot = folder.QuenchSlot, ObjectType = type });
@@ -1935,7 +2002,7 @@ SELECT s.name AS SchemaName, sy.name AS SynonymName, sy.base_object_name
             // CREATE SYNONYM has no IF NOT EXISTS form and must be the first statement in its batch, so
             // (like Schemas above) the guarded create goes through EXEC sys.sp_executesql dynamic SQL
             // rather than a plain IF block.
-            var script = $"IF NOT EXISTS (SELECT * FROM sys.synonyms sy JOIN sys.schemas ss ON sy.schema_id = ss.schema_id WHERE sy.name = N'{EscapeSql(name)}' AND ss.name = N'{EscapeSql(schema)}')\r\n" +
+            var script = $"IF NOT EXISTS (SELECT * FROM sys.synonyms sy JOIN sys.schemas ss ON sy.schema_id = ss.schema_id WHERE sy.name = N'{EscapeSql(name)}' AND ss.name = N'{SchemaLiteral(schema)}')\r\n" +
                          $"EXEC sys.sp_executesql N'CREATE SYNONYM [{EscapeSql(Identifier.EscapeDelimited(schema, Platform.SqlServer))}].[{EscapeSql(Identifier.EscapeDelimited(name, Platform.SqlServer))}] FOR {EscapeSql(baseObjectName)}'\r\n" +
                          SqlServerExtendedPropertyTail(command, schema, "SYNONYM", name);
 
@@ -2138,7 +2205,7 @@ ELSE
   SELECT [name], key_store_provider_name, key_path, CAST(0 AS BIT), CAST(NULL AS VARBINARY(MAX)) FROM sys.column_master_keys ORDER BY [name]";
         using (var reader = command.ExecuteReader())
             while (reader.Read())
-                masterKeys.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), !reader.IsDBNull(3) && Convert.ToBoolean(reader.GetValue(3)),
+                masterKeys.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), !reader.IsDBNull(3) && Convert.ToBoolean(reader.GetValue(3), CultureInfo.InvariantCulture),
                                 reader.IsDBNull(4) ? null : (byte[])reader.GetValue(4)));
 
         var encryptionKeys = new List<(string Name, string MasterKey, string Algorithm, byte[] Value)>();
@@ -2162,12 +2229,12 @@ SELECT k.[name], m.[name], v.encryption_algorithm_name, v.encrypted_value
         }
 
         _progressLog.Info("Casting Always Encrypted Keys");
-        string Quote(string name) => "[" + Identifier.EscapeDelimited(name, Platform.SqlServer) + "]";
-        string Hex(byte[] bytes) => "0x" + Convert.ToHexString(bytes);
-        string Exec(string sql) => $"EXEC(N'{EscapeSql(sql)}')";
+        static string Quote(string name) => "[" + Identifier.EscapeDelimited(name, Platform.SqlServer) + "]";
+        static string Hex(byte[] bytes) => "0x" + Convert.ToHexString(bytes);
+        static string Exec(string sql) => $"EXEC(N'{EscapeSql(sql)}')";
 
         var sb = new StringBuilder();
-        sb.Append($"-- The Always Encrypted keys of {targetDb}, written by SchemaTongs on every extraction: change the source database,\r\n");
+        sb.Append(CultureInfo.InvariantCulture, $"-- The Always Encrypted keys of {targetDb}, written by SchemaTongs on every extraction: change the source database,\r\n");
         sb.Append("-- not this file. A key is created only where it is missing; one that exists is left as it is. KEY_PATH names a\r\n");
         sb.Append("-- certificate or vault key outside the database, which any client that reads the encrypted columns needs access to.\r\n");
         sb.Append("IF OBJECT_ID('sys.column_master_keys') IS NULL\r\n");
@@ -2218,7 +2285,7 @@ SELECT DISTINCT pf.[name], t.[name] +
  ORDER BY pf.[name]";
         using (var reader = command.ExecuteReader())
             while (reader.Read())
-                functions.Add((reader.GetString(0), reader.GetString(1), Convert.ToBoolean(reader.GetValue(2))));
+                functions.Add((reader.GetString(0), reader.GetString(1), Convert.ToBoolean(reader.GetValue(2), CultureInfo.InvariantCulture)));
 
         var folder = Path.Join(_templatePath, Template.PrerequisitesFolder);
         var file = Path.Join(folder, PartitionSchemesScript);
@@ -2267,11 +2334,11 @@ SELECT ps.[name], pf.[name], fg.[name]
                 schemes.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
 
         _progressLog.Info("Casting Partition Schemes");
-        string Quote(string name) => "[" + Identifier.EscapeDelimited(name, Platform.SqlServer) + "]";
-        string Exec(string sql) => $"EXEC(N'{EscapeSql(sql)}')";
+        static string Quote(string name) => "[" + Identifier.EscapeDelimited(name, Platform.SqlServer) + "]";
+        static string Exec(string sql) => $"EXEC(N'{EscapeSql(sql)}')";
 
         var sb = new StringBuilder();
-        sb.Append($"-- The partition functions and schemes the tables of {targetDb} are stored on, written by SchemaTongs on every\r\n");
+        sb.Append(CultureInfo.InvariantCulture, $"-- The partition functions and schemes the tables of {targetDb} are stored on, written by SchemaTongs on every\r\n");
         sb.Append("-- extraction: change the source database, not this file. One is created only where it is missing; one that exists is\r\n");
         sb.Append("-- left as it is, boundaries and all. The filegroups are the source's and must exist on the target.\r\n");
         foreach (var function in functions)
@@ -2305,7 +2372,7 @@ SELECT ps.[name], pf.[name], fg.[name]
     {
         var templateFile = Path.Join(_templatePath, "Template.json");
         if (!FileWrapper.GetFromFactory().Exists(templateFile)) return;
-        var template = JsonHelper.Load<Template>(templateFile);
+        var template = ReadTemplate(templateFile);
         if (template == null || template.ScriptFolders.Count == 0
             || template.ScriptFolders.Any(f => string.Equals(f.FolderPath, Template.PrerequisitesFolder, StringComparison.OrdinalIgnoreCase))) return;
         template.ScriptFolders.Insert(0, new TemplateFolder { FolderPath = Template.PrerequisitesFolder, QuenchSlot = TemplateQuenchSlot.Objects });
@@ -2387,13 +2454,13 @@ SELECT stopword, language
 
             var escapedListName = Identifier.EscapeDelimited(name, Platform.SqlServer);
             script.Clear();
-            script.Append($"IF NOT EXISTS (SELECT * FROM sys.fulltext_stoplists ftsl WHERE ftsl.name = N'{EscapeSql(name)}')\r\n")
+            script.Append(CultureInfo.InvariantCulture, $"IF NOT EXISTS (SELECT * FROM sys.fulltext_stoplists ftsl WHERE ftsl.name = N'{EscapeSql(name)}')\r\n")
                 .Append("BEGIN\r\n")
-                .Append($"CREATE FULLTEXT STOPLIST [{escapedListName}]\r\n")
+                .Append(CultureInfo.InvariantCulture, $"CREATE FULLTEXT STOPLIST [{escapedListName}]\r\n")
                 .Append(";\r\n");
 
             foreach (var (word, language) in stopWords)
-                script.Append($"ALTER FULLTEXT STOPLIST [{escapedListName}] ADD '{EscapeSql(word)}' LANGUAGE '{EscapeSql(language)}';\r\n");
+                script.Append(CultureInfo.InvariantCulture, $"ALTER FULLTEXT STOPLIST [{escapedListName}] ADD '{EscapeSql(word)}' LANGUAGE '{EscapeSql(language)}';\r\n");
 
             script.Append("END\r\n");
 
@@ -2495,7 +2562,7 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
             if (!definition.Contains("\r\n"))
                 definition = definition.Replace("\n", "\r\n");
 
-            var createMatch = Regex.Match(SqlTextMask.Blank(definition), @"(?<!\w)CREATE(\s+)TRIGGER\b", RegexOptions.IgnoreCase);
+            var createMatch = Regex.Match(SqlTextMask.Blank(definition), @"(?<!\w)CREATE(\s+)TRIGGER\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (createMatch.Success)
                 definition = WithOrAlter(definition, createMatch);
 
@@ -2559,8 +2626,13 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
             command.CommandText = $"SELECT CAST(XML_SCHEMA_NAMESPACE(N'{EscapeSql(schema)}', N'{EscapeSql(name)}') AS NVARCHAR(MAX))";
             var xmlContent = (string)command.ExecuteScalar();
 
+            // In a schema template the schema is each tenant's: the token follows its quote, so a tenant name with a quote
+            // in it is escaped when the token is replaced.
+            var guard = _isSchemaTemplate && _templateReferences.IsSourceSchema(schema)
+                ? $"s.name = N'{SchemaDefaultResolver.SchemaNameToken}' AND c.name = N'{EscapeSql(name)}'"
+                : $"(quotename(s.name) + '.' + quotename(c.name)) = N'[{EscapeSql(Identifier.EscapeDelimited(schema, Platform.SqlServer))}].[{EscapeSql(Identifier.EscapeDelimited(name, Platform.SqlServer))}]'";
             var script =
-                $"IF NOT EXISTS (SELECT * FROM sys.xml_schema_collections c, sys.schemas s WHERE c.schema_id = s.schema_id AND (quotename(s.name) + '.' + quotename(c.name)) = N'[{EscapeSql(Identifier.EscapeDelimited(schema, Platform.SqlServer))}].[{EscapeSql(Identifier.EscapeDelimited(name, Platform.SqlServer))}]')\r\n" +
+                $"IF NOT EXISTS (SELECT * FROM sys.xml_schema_collections c, sys.schemas s WHERE c.schema_id = s.schema_id AND {guard})\r\n" +
                 $"CREATE XML SCHEMA COLLECTION [{Identifier.EscapeDelimited(schema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(name, Platform.SqlServer)}] AS N'{xmlContent}'";
             script = FormatXmlInScript(script);
 
@@ -2580,7 +2652,7 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
     // text does not, so the two disagree and a script written from the text would create the old name.
     private static readonly Regex CreateHeaderName = new(
         @"(?<!\w)CREATE\s+(OR\s+ALTER\s+)?(PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\s+(?<full>(\[[^\]]+\]|""[^""]+""|[\w$#@]+)(\s*\.\s*(\[[^\]]+\]|""[^""]+""|[\w$#@]+))?)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     internal static string DefinedObjectName(string definition)
     {
@@ -2613,7 +2685,7 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
     {
         var createMatch = Regex.Match(SqlTextMask.Blank(definition),
             @"(?<!\w)CREATE(\s+)(PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\b",
-            RegexOptions.IgnoreCase);
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var result = createMatch.Success ? WithOrAlter(definition, createMatch) : definition;
         return QualifyHeaderName(result, schemaName, objectName);
     }
@@ -2639,10 +2711,10 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
     internal static string QualifyTriggerTable(string definition, string tableSchema, string tableName)
     {
         var masked = SqlTextMask.Blank(definition);
-        var header = Regex.Match(masked, @"(?<!\w)CREATE\s+(OR\s+ALTER\s+)?TRIGGER\b", RegexOptions.IgnoreCase);
+        var header = Regex.Match(masked, @"(?<!\w)CREATE\s+(OR\s+ALTER\s+)?TRIGGER\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!header.Success) return definition;
-        var on = new Regex($@"\bON\s+\[?{Regex.Escape(tableSchema)}\]?\s*\.\s*\[?{Regex.Escape(tableName)}\]?(?![\w$#@\]])", RegexOptions.IgnoreCase);
-        var first = Regex.Match(masked[header.Index..], @"\bON\s+", RegexOptions.IgnoreCase);
+        var on = new Regex($@"\bON\s+\[?{Regex.Escape(tableSchema)}\]?\s*\.\s*\[?{Regex.Escape(tableName)}\]?(?![\w$#@\]])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var first = Regex.Match(masked[header.Index..], @"\bON\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!first.Success) return definition;
         var match = on.Match(masked, header.Index + first.Index);
         if (!match.Success || match.Index != header.Index + first.Index) return definition;
@@ -2663,7 +2735,7 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
     // change those and the stub must be creatable wherever the real object is. A null schema is a database trigger.
     internal static string ConvertToLegacyModuleForm(string definition, string schemaName, string objectName, string parentTableName = null)
     {
-        var header = Regex.Match(definition, @"(?<!\w)CREATE\s+(OR\s+ALTER\s+)?(?<kind>PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\b", RegexOptions.IgnoreCase);
+        var header = Regex.Match(definition, @"(?<!\w)CREATE\s+(OR\s+ALTER\s+)?(?<kind>PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!header.Success) return definition;
 
         var name = $"[{Identifier.EscapeDelimited(objectName, Platform.SqlServer)}]";
@@ -2676,13 +2748,13 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
                 stub = $"CREATE VIEW {qualified} AS SELECT 1 AS x";
                 break;
             case "FUNCTION":
-                stub = Regex.IsMatch(definition, @"\bRETURNS\s+@\w+\s+TABLE\b", RegexOptions.IgnoreCase) ? $"CREATE FUNCTION {qualified}() RETURNS @t TABLE (x INT) AS BEGIN RETURN END"
-                    : Regex.IsMatch(definition, @"\bRETURNS\s+TABLE\b", RegexOptions.IgnoreCase) ? $"CREATE FUNCTION {qualified}() RETURNS TABLE AS RETURN SELECT 1 AS x"
+                stub = Regex.IsMatch(definition, @"\bRETURNS\s+@\w+\s+TABLE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? $"CREATE FUNCTION {qualified}() RETURNS @t TABLE (x INT) AS BEGIN RETURN END"
+                    : Regex.IsMatch(definition, @"\bRETURNS\s+TABLE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? $"CREATE FUNCTION {qualified}() RETURNS TABLE AS RETURN SELECT 1 AS x"
                     : $"CREATE FUNCTION {qualified}() RETURNS INT AS BEGIN RETURN 0 END";
                 break;
             case "TRIGGER" when parentTableName != null:
             {
-                var firing = Regex.Match(definition, @"\b(?<mode>AFTER|FOR|INSTEAD\s+OF)\s+(?<event>INSERT|UPDATE|DELETE)\b", RegexOptions.IgnoreCase);
+                var firing = Regex.Match(definition, @"\b(?<mode>AFTER|FOR|INSTEAD\s+OF)\s+(?<event>INSERT|UPDATE|DELETE)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
                 var mode = firing.Success && firing.Groups["mode"].Value.StartsWith("INSTEAD", StringComparison.OrdinalIgnoreCase) ? "INSTEAD OF" : "AFTER";
                 var firstEvent = firing.Success ? firing.Groups["event"].Value.ToUpperInvariant() : "INSERT";
                 stub = $"CREATE TRIGGER {qualified} ON [{Identifier.EscapeDelimited(schemaName, Platform.SqlServer)}].[{Identifier.EscapeDelimited(parentTableName, Platform.SqlServer)}] {mode} {firstEvent} AS RETURN";
@@ -2698,7 +2770,22 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
         }
 
         var altered = definition[..header.Index] + "ALTER " + header.Groups["kind"].Value + definition[(header.Index + header.Length)..];
-        return $"{guard} EXEC('{EscapeSql(stub)}')\r\nGO\r\n\r\n{altered}";
+        if (schemaName != SchemaDefaultResolver.SchemaNameToken)
+            return $"{guard} EXEC('{EscapeSql(stub)}')\r\nGO\r\n\r\n{altered}";
+
+        // In a schema template the schema is the token. Inside a literal it is escaped only where it follows the quote, so
+        // the name is assembled with QUOTENAME(N'{{SchemaName}}'), and the stub through a variable (EXEC takes no function).
+        if (guard.StartsWith("IF OBJECT_ID(", StringComparison.Ordinal))
+            guard = $"IF OBJECT_ID({TenantLiteral(qualified)}) IS NULL";
+        return $"{guard}\r\nBEGIN DECLARE @stub NVARCHAR(MAX) = {TenantLiteral(stub)}; EXEC(@stub) END\r\nGO\r\n\r\n{altered}";
+    }
+
+    // N'...' for text naming [{{SchemaName}}], with the schema spliced in as QUOTENAME(N'{{SchemaName}}').
+    private static string TenantLiteral(string text)
+    {
+        var bracketed = $"[{SchemaDefaultResolver.SchemaNameToken}]";
+        var parts = text.Split(bracketed).Select(p => $"N'{EscapeSql(p)}'");
+        return string.Join($" + QUOTENAME(N'{SchemaDefaultResolver.SchemaNameToken}') + ", parts);
     }
 
     internal string ScriptSqlServerProgrammableObject(IDbCommand command, string schemaName, string objectName,
@@ -2749,8 +2836,10 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier
 
         definition = Regex.Replace(definition, @"(?<=\bAS[ \t]*\r\n)([ \t]*)(?=\S)", "$1\r\n");
 
+        // The guard and the stub sit in string literals, which the schema-template body rewrite leaves alone.
         if (_moduleSyntax == ModuleSyntax.Legacy)
-            definition = ConvertToLegacyModuleForm(definition, schemaName, objectName, level2ParentName);
+            definition = ConvertToLegacyModuleForm(definition,
+                _isSchemaTemplate && _templateReferences.IsSourceSchema(schemaName) ? SchemaDefaultResolver.SchemaNameToken : schemaName, objectName, level2ParentName);
 
         var level1Name = level2Type != null ? level2ParentName : objectName;
         var extPropsLevel1Type = level2Type != null ? "TABLE" : level1Type;
@@ -2800,6 +2889,19 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier
         }
     }
 
+    // SQL Server shows a login only the objects it holds a permission on, and nothing SchemaSmith runs there has more than the
+    // login's own rights to look further, so an object it cannot see cannot be named. A login that does not see every
+    // object is told so once, and the run exits 1 as for a skip.
+    private void WarnIfSqlServerHidesObjects(IDbCommand command, string targetDb)
+    {
+        command.CommandText = CatalogVisibility.SqlServerSeesEveryObject;
+        if (!int.TryParse(Convert.ToString(command.ExecuteScalar(), CultureInfo.InvariantCulture), out var seesEverything) || seesEverything == 1) return;
+        _progressLog.Warn($"  This login cannot see every object in {targetDb}, so tables, views, procedures, functions and triggers may be missing "
+                          + "from this extraction without being named. Any file they have in the package is kept as it was. Grant this login VIEW DEFINITION "
+                          + "on the database, or extract as a login that has it.");
+        _stats.SkippedObjects++;
+    }
+
     private void CastSqlServerIndexedViews(IDbCommand command)
     {
         command.CommandText = @"
@@ -2845,10 +2947,11 @@ SELECT s.name AS SchemaName, v.name AS ViewName
         foreach (var (schema, name) in indexedViews)
         {
             if (NotListedToCast(name, schema)) continue;
+            AttemptingObject(castPath, schema, name);
 
             _progressLog.Info($"  Cast {_ingestEncoding} for {schema}.{name}");
             var viewJson = ExtractIndexedViewModel(command, schema, name);
-            if (string.IsNullOrWhiteSpace(viewJson) || viewJson.Trim().Equals("{}"))
+            if (string.IsNullOrWhiteSpace(viewJson) || viewJson.Trim().Equals("{}", StringComparison.Ordinal))
             {
                 _progressLog.Error($"    No json returned for {schema}.{name}");
                 _stats.SkippedObjects++;
@@ -2860,13 +2963,7 @@ SELECT s.name AS SchemaName, v.name AS ViewName
             // view's Definition body AND any contained filtered-index FilterExpression so source-
             // schema references collapse to {{SchemaName}}. Capture unqualified-ref audit hits.
             if (_isSchemaTemplate)
-            {
-                viewObj.Schema = null;
-                var relPath = ResolveAuditRelativePath(viewFile);
-                viewObj.Definition = RewriteJsonExpression(viewObj.Definition, relPath, $"IndexedView.Definition '{viewObj.Name}'");
-                foreach (var idx in viewObj.Indexes ?? new List<SqlServerIndex>())
-                    idx.FilterExpression = RewriteJsonExpression(idx.FilterExpression, relPath, $"Index.FilterExpression '{idx.Name}'");
-            }
+                AuditUnqualified(ResolveAuditRelativePath(viewFile), _templateReferences.Rewrite(viewObj));
             _progressLog.Info($"    Casting {viewFile}");
             WritePackageObject(viewFile, viewObj, "indexedviews");
             _stats.IndexedViews++;
@@ -3000,7 +3097,7 @@ SELECT e.extname, COUNT(*) AS members
             while (reader.Read())
             {
                 var extension = reader["extname"]?.ToString();
-                if (!string.IsNullOrEmpty(extension)) skipped.Add((extension, Convert.ToInt64(reader["members"] ?? 0)));
+                if (!string.IsNullOrEmpty(extension)) skipped.Add((extension, Convert.ToInt64(reader["members"] ?? 0, CultureInfo.InvariantCulture)));
             }
         foreach (var (extension, members) in skipped)
             _progressLog.Info($"  Skipping {members} objects owned by extension {extension} (an extension's members are not extracted; the extension itself is a prerequisite of the target)");
@@ -3050,7 +3147,7 @@ SELECT t.schemaname, t.tablename, c.relkind, c.relispartition,
                     : reader["inherits_from"] is string parents
                         ? $"inherits from {parents} — table inheritance is not modeled; skipped rather than emitted as an unrelated standalone table. The parent is extracted, and DataTongs reads only its own rows."
                         : null;
-                tables.Add((sch, reader["tablename"].ToString(), reader["relkind"].ToString(), Convert.ToBoolean(reader["relispartition"]), refusal));
+                tables.Add((sch, reader["tablename"].ToString(), reader["relkind"].ToString(), Convert.ToBoolean(reader["relispartition"], CultureInfo.InvariantCulture), refusal));
             }
         }
 
@@ -3060,9 +3157,24 @@ SELECT t.schemaname, t.tablename, c.relkind, c.relispartition,
         TableFileResolver.RefuseCaseOnlyNames(tables.Where(t => !t.Item4 && t.Item5 == null && !NotListedToCast(t.Item2, t.Item1))
             .Select(t => (t.Item1, t.Item2)), _isSchemaTemplate);
 
+        // information_schema, which the table JSON reads, shows a role only the columns it holds a privilege on: a table it
+        // cannot fully see would be written with columns missing, or fail. Its file is kept and the run says so instead.
+        var notFullyReadable = new HashSet<string>(TableVisibilityCheck.Incomplete(command, _platform,
+            tables.Where(t => t.Item5 == null && !t.Item4 && !NotListedToCast(t.Item2, t.Item1)).Select(t => (t.Item1, t.Item2))), StringComparer.Ordinal);
+
         foreach (var (schema, table, relKind, isPartitionChild, refusal) in tables)
         {
             if (NotListedToCast(table, schema)) continue;
+            AttemptingObject(castPath, schema, table);
+
+            if (notFullyReadable.Contains($"{schema}.{table}"))
+            {
+                _progressLog.Warn($"    {schema}.{table} was not extracted: this account holds no privilege on it, or one on only some of its columns, "
+                                  + "so it cannot be read in full. Any file it has in the package is kept as it was, and the package is not up to date for it. "
+                                  + "Grant this account SELECT on the whole table (and USAGE on its schema).");
+                _stats.SkippedObjects++;
+                continue;
+            }
 
             // A warning and a skip, not an error: the rest of the database extracts, and the run exits 1 as for any skip.
             if (refusal != null)
@@ -3081,7 +3193,7 @@ SELECT t.schemaname, t.tablename, c.relkind, c.relispartition,
             {
                 command.CommandText = $"SELECT \"SchemaSmith\".\"GenerateTableJSON\"('{EscapeSql(schema)}', '{EscapeSql(table)}', '{_objectOrder}')";
                 var tableJson = command.ExecuteScalar()?.ToString() ?? "";
-                if (string.IsNullOrWhiteSpace(tableJson) || tableJson.Trim().Equals("{}"))
+                if (string.IsNullOrWhiteSpace(tableJson) || tableJson.Trim().Equals("{}", StringComparison.Ordinal))
                 {
                     _progressLog.Error($"    No json returned for {schema}.{table}");
                     _stats.TableErrors++;
@@ -3157,19 +3269,23 @@ SELECT con.conname AS ""Name"",
                 WritePackageObject(tableFile, tableObj, "tables");
                 _stats.Tables++;
             }
+            catch (NpgsqlException ex) when (IsLockTimeout(ex))
+            {
+                throw HeldTableStop(targetDb, $"{schema}.{table}", $"extracting {schema}.{table}", ex);
+            }
             catch (NpgsqlException ex)
             {
-                _progressLog.Error($"    ERROR: PostgreSQL error extracting {schema}.{table}: {ex.Message}");
+                _progressLog.Error($"    PostgreSQL error extracting {schema}.{table}: {ex.Message}");
                 _stats.TableErrors++;
             }
             catch (JsonException ex)
             {
-                _progressLog.Error($"    ERROR: JSON parsing error for {schema}.{table}: {ex.Message}");
+                _progressLog.Error($"    JSON parsing error for {schema}.{table}: {ex.Message}");
                 _stats.TableErrors++;
             }
             catch (IOException ex)
             {
-                _progressLog.Error($"    ERROR: File write error for {schema}.{table}: {ex.Message}");
+                _progressLog.Error($"    File write error for {schema}.{table}: {ex.Message}");
                 _stats.TableErrors++;
             }
         }
@@ -3237,6 +3353,7 @@ SELECT n.nspname AS SchemaName, t.typname AS TypeName
         foreach (var (schema, name) in types)
         {
             if (NotListedToCast(name, schema)) continue;
+            AttemptingObject(castPath, schema, name);
 
             _progressLog.Info($"  Cast Json for domain type {schema}.{name}");
             command.CommandText = $"SELECT \"SchemaSmith\".\"GenerateDomainTypeJSON\"('{EscapeSql(schema)}', '{EscapeSql(name)}')";
@@ -3249,8 +3366,9 @@ SELECT n.nspname AS SchemaName, t.typname AS TypeName
             }
 
             var typeObj = JsonText.Deserialize<PostgreSqlDomainType>(typeJson);
-            if (_isSchemaTemplate) typeObj.Schema = null;
             var file = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".json"));
+            if (_isSchemaTemplate)
+                AuditUnqualified(ResolveAuditRelativePath(file), _templateReferences.Rewrite(typeObj));
             WritePackageObject(file, typeObj, "domaintypes");
             _stats.DomainTypes++;
         }
@@ -3301,6 +3419,7 @@ SELECT n.nspname AS SchemaName, t.typname AS TypeName
         foreach (var (schema, name) in types)
         {
             if (NotListedToCast(name, schema)) continue;
+            AttemptingObject(castPath, schema, name);
 
             _progressLog.Info($"  Cast Json for enum type {schema}.{name}");
             command.CommandText = $"SELECT \"SchemaSmith\".\"GenerateEnumTypeJSON\"('{EscapeSql(schema)}', '{EscapeSql(name)}')";
@@ -3543,6 +3662,7 @@ SELECT n.nspname AS SchemaName, s.relname AS SequenceName
         foreach (var (schema, name) in sequences)
         {
             if (NotListedToCast(name, schema)) continue;
+            AttemptingObject(castPath, schema, name);
 
             _progressLog.Info($"  Cast Json for sequence {schema}.{name}");
             command.CommandText = $"SELECT \"SchemaSmith\".\"GenerateSequenceJSON\"('{EscapeSql(schema)}', '{EscapeSql(name)}')";
@@ -3893,11 +4013,12 @@ SELECT mv.schemaname, mv.matviewname
         foreach (var (schema, name) in matViews)
         {
             if (NotListedToCast(name, schema)) continue;
+            AttemptingObject(castPath, schema, name);
 
             _progressLog.Info($"  Cast Json for {schema}.{name}");
             command.CommandText = $"SELECT \"SchemaSmith\".\"GenerateMaterializedViewJson\"('{EscapeSql(schema)}', '{EscapeSql(name)}')";
             var viewJson = command.ExecuteScalar()?.ToString() ?? "";
-            if (string.IsNullOrWhiteSpace(viewJson) || viewJson.Trim().Equals("{}"))
+            if (string.IsNullOrWhiteSpace(viewJson) || viewJson.Trim().Equals("{}", StringComparison.Ordinal))
             {
                 _progressLog.Error($"    No json returned for {schema}.{name}");
                 _stats.SkippedObjects++;
@@ -3909,13 +4030,7 @@ SELECT mv.schemaname, mv.matviewname
             // materialized view's Definition body AND any contained filtered-index FilterExpression
             // so source-schema references collapse to {{SchemaName}}. Capture audit hits.
             if (_isSchemaTemplate)
-            {
-                viewObj.Schema = null;
-                var relPath = ResolveAuditRelativePath(viewFile);
-                viewObj.Definition = RewriteJsonExpression(viewObj.Definition, relPath, $"MaterializedView.Definition '{viewObj.Name}'");
-                foreach (var idx in viewObj.Indexes ?? new List<PostgreSqlIndex>())
-                    idx.FilterExpression = RewriteJsonExpression(idx.FilterExpression, relPath, $"Index.FilterExpression '{idx.Name}'");
-            }
+                AuditUnqualified(ResolveAuditRelativePath(viewFile), _templateReferences.Rewrite(viewObj));
             _progressLog.Info($"    Casting {viewFile}");
             WritePackageObject(viewFile, viewObj, "materializedviews");
             _stats.MaterializedViews++;
@@ -3926,14 +4041,14 @@ SELECT mv.schemaname, mv.matviewname
     // overload as it takes a routine that has none; the full signature takes that one alone.
     // ShouldCast:ObjectList: true when a list is given and names neither the object nor (with a schema) schema.object.
     private bool NotListedToCast(string name, string schema = null) =>
-        _objectsToCast.Length > 0 && !_objectsToCast.Contains(name.ToLower()) && (schema == null || !_objectsToCast.Contains($"{schema}.{name}".ToLower()));
+        _objectsToCast.Length > 0 && !_objectsToCast.Contains(name.ToLowerInvariant()) && (schema == null || !_objectsToCast.Contains($"{schema}.{name}".ToLowerInvariant()));
 
     private bool IsListedToCast(string fullName)
     {
         var open = fullName.IndexOf('(');
         var baseName = open > 0 ? fullName[..open] : fullName;
         return new[] { fullName, baseName }.Any(n =>
-            _objectsToCast.Contains(n.ToLower()) || _objectsToCast.Contains(Identifier.SplitQualifiedName(n, _platform).Name.ToLower()));
+            _objectsToCast.Contains(n.ToLowerInvariant()) || _objectsToCast.Contains(Identifier.SplitQualifiedName(n, _platform).Name.ToLowerInvariant()));
     }
 
     // G3: a scripted object's comment, after its definition, so a deploy to a database that never had it carries it.
@@ -3974,7 +4089,7 @@ SELECT mv.schemaname, mv.matviewname
 
         foreach (var (_, _, fileName, script, folderName, _) in records)
         {
-            var body = RewriteSqlBodyForSchemaTemplate(script, fileName);
+            var body = RewriteSqlBodyForSchemaTemplate(TokenizeNamespaceGuards(script), fileName);
             _progressLog.Info($"  Casting {fileName}");
             FileWrapper.GetFromFactory().WriteAllText(fileName, body);
             var objectType = ScriptFolderTypeInference.InferFromFolderName(folderName);
@@ -4008,6 +4123,8 @@ SELECT mv.schemaname, mv.matviewname
                 // which creates the procedures under the server's own mode, so both tools stamp the same kindle.
                 using var sqlMode = MySqlSessionSettings.UseParseNeutralSqlMode(command, "PIPES_AS_CONCAT");
 
+                StopIfATableIsHeld(command, targetSchema);
+                ReportUnseenMySqlObjects(command, targetSchema);
                 if (_includeTables) ExtractMySqlTableDefinitions(command, targetSchema);
                 if (_includeUserDefinedFunctions) ScriptMySqlFunctions(command, targetSchema);
                 if (_includeViews) ScriptMySqlViews(command, targetSchema);
@@ -4022,10 +4139,95 @@ SELECT mv.schemaname, mv.matviewname
                 connection.Close();
             }
         }
+        catch (MySqlException ex) when (ex.Number == LockWaitTimeout)
+        {
+            throw HeldTableStop(targetSchema, null, "reading its objects", ex);
+        }
         catch (MySqlException ex)
         {
             _progressLog.Error($"MySQL Error: {ex.Message}");
             throw new RunFailedException($"Database connection or query failed: {ex.Message}", ex);
+        }
+    }
+
+    private const int LockWaitTimeout = 1205;
+    private const int SkippedUnderDdl = 1684;
+
+    // A table another session's DDL holds cannot be read in full: past the lock wait the catalog leaves it out, or lists it
+    // with no type and no columns, with only a warning. So extraction stops at the first sign of one rather than write a
+    // package short of it.
+    private RunFailedException HeldTableStop(string database, string table, string reading, Exception inner = null)
+    {
+        var seconds = SourceLockTimeout.Seconds(FactoryContainer.ResolveOrCreate<IConfigurationRoot>());
+        var which = string.IsNullOrEmpty(table) ? $"A table in {database}" : $"{database}.{table}";
+        return new RunFailedException($"{which} is held by another session (its DDL, or a lock it took), so it could not be read in full while {reading} "
+            + $"(SchemaTongs waits up to {seconds.ToString(CultureInfo.InvariantCulture)} seconds for it, {SettingsKeys.SourceLockTimeoutSeconds}). "
+            + "Extraction stopped, and nothing it could not read in full was written. Run again once that DDL has finished, or wait longer with that setting.", inner);
+    }
+
+    // True when the last read on the session warned that a table was held past the lock wait or skipped under DDL; the
+    // name, when the warning gives one.
+    private static (bool Held, string Table) HeldTableWarning(IDbCommand command)
+    {
+        command.CommandText = "SHOW WARNINGS";
+        using var reader = command.ExecuteReader();
+        var held = false;
+        string table = null;
+        while (reader.Read())
+        {
+            var code = Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture);
+            if (code is not (LockWaitTimeout or SkippedUnderDdl)) continue;
+            held = true;
+            var named = Regex.Match(reader.GetString(2), @"Table '[^']*'\.'(?<t>[^']*)'", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            if (named.Success) table ??= named.Groups["t"].Value;
+        }
+        return (held, table);
+    }
+
+    private void StopIfShortened(IDbCommand command, string database, string reading)
+    {
+        var (held, table) = HeldTableWarning(command);
+        if (held) throw HeldTableStop(database, table, reading);
+    }
+
+    // Before anything is written: a table listed by name but missing from the read of types and engines, or with no
+    // columns, was not read. Past a lock-wait warning that is enough; otherwise each one is opened, and one that is held
+    // stops the run, while one that fails to open for another reason (a broken table) is left to its own extraction.
+    private void StopIfATableIsHeld(IDbCommand command, string targetSchema)
+    {
+        command.CommandText = @"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'";
+        var named = ReadNames(command);
+        // Warnings belong to the last statement only, so each read is checked before the next one waits again.
+        StopIfShortened(command, targetSchema, "listing its tables");
+        command.CommandText = @"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'
+   AND (TABLE_TYPE = 'VIEW' OR (TABLE_TYPE IS NOT NULL AND ENGINE IS NOT NULL))";
+        var typed = ReadNames(command).ToHashSet(StringComparer.Ordinal);
+        var (warned, warnedTable) = HeldTableWarning(command);
+        var unread = named.Where(n => !typed.Contains(n)).ToList();
+        if (warned)
+        {
+            if (warnedTable != null || unread.Count > 0) throw HeldTableStop(targetSchema, warnedTable ?? unread[0], "listing its tables");
+            return;
+        }
+        command.CommandText = @"SELECT DISTINCT TABLE_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'";
+        var columned = ReadNames(command).ToHashSet(StringComparer.Ordinal);
+        StopIfShortened(command, targetSchema, "listing its tables");
+        foreach (var name in named.Where(n => !typed.Contains(n) || !columned.Contains(n)))
+        {
+            try
+            {
+                command.CommandText = $"SHOW CREATE TABLE `{name.Replace("`", "``")}`";
+                using var reader = command.ExecuteReader();
+                while (reader.Read()) { }
+            }
+            catch (MySqlException ex) when (ex.Number == LockWaitTimeout)
+            {
+                throw HeldTableStop(targetSchema, name, "listing its tables", ex);
+            }
+            catch (MySqlException ex)
+            {
+                _progressLog.Warn($"  {name} could not be opened ({ex.Message.TrimEnd('.')}); its own extraction reports it.");
+            }
         }
     }
 
@@ -4088,13 +4290,47 @@ SELECT TABLE_NAME
   ORDER BY TABLE_NAME";
         // CREATE OR REPLACE: no window with the view missing, and a failed replace leaves the old view in place.
         // A view stores no sql_mode, so there is nothing to pin.
-        _stats.Views = ScriptMySqlShowCreateObjects(command, ReadNames(command), "Views", ScriptObjectType.Views, name =>
+        var views = ReadNames(command);
+        StopIfShortened(command, targetSchema, "listing its views");
+        _stats.Views = ScriptMySqlShowCreateObjects(command, views, "Views", ScriptObjectType.Views, name =>
         {
             var shown = ShowCreate(command, "VIEW", targetSchema, name, "Create View");
             if (shown == null) return null;
             var create = StripDefiner(shown.Value.Create);
-            return Regex.Replace(create, @"^CREATE\s+(?!OR\s+REPLACE\b)", "CREATE OR REPLACE ", RegexOptions.IgnoreCase) + ";\n";
+            return Regex.Replace(create, @"^CREATE\s+(?!OR\s+REPLACE\b)", "CREATE OR REPLACE ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) + ";\n";
         });
+    }
+
+    // A rebuild stopped after its swap leaves the table's triggers on the parked copy, since a rename takes a table's
+    // triggers with it, and the table has none. The copy is not extracted, so neither is a trigger on it, nor on a shadow:
+    // a script on a table the package does not have would fail its deploy. Each is named, and its file left as it is.
+    private List<(string Name, string Table, string Timing, string[] Events, int Order)> WithoutTriggersOnRebuildLeftovers(IDbCommand command,
+        string targetSchema, List<(string Name, string Table, string Timing, string[] Events, int Order)> triggers)
+    {
+        if (!triggers.Any(t => t.Table.EndsWith(RebuildLeftovers.ShadowSuffix, StringComparison.OrdinalIgnoreCase)
+                               || t.Table.EndsWith(RebuildLeftovers.ParkedSuffix, StringComparison.OrdinalIgnoreCase))) return triggers;
+        command.CommandText = $@"
+SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
+ WHERE TABLE_SCHEMA = {MySqlLiteral(targetSchema)} AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')";
+        var tableNames = new List<string>();
+        using (var reader = command.ExecuteReader())
+            while (reader.Read()) tableNames.Add(reader.GetString(0));
+        var leftovers = RebuildLeftovers.Find(tableNames, NamesIgnoreCase(command));
+        var castPath = GetCastPath(ScriptObjectType.Triggers, "Triggers");
+        var kept = new List<(string Name, string Table, string Timing, string[] Events, int Order)>();
+        foreach (var trigger in triggers)
+        {
+            if (!leftovers.TryGetValue(trigger.Table, out var leftover) || leftover.BaseTable == null)
+            {
+                kept.Add(trigger);
+                continue;
+            }
+            AttemptingObject(castPath, null, trigger.Name);
+            _progressLog.Warn(leftover.Kind == RebuildLeftovers.Kind.Parked
+                ? $"    Not extracted: trigger {trigger.Name} is on {trigger.Table}, the copy of {leftover.BaseTable} a stopped rebuild parked, and {leftover.BaseTable} has no such trigger now: the rebuild's swap moved it with the copy, and it goes when the copy is dropped. Any file it has in the package is left as it is."
+                : $"    Not extracted: trigger {trigger.Name} is on {trigger.Table}, the working table of a stopped rebuild of {leftover.BaseTable}. Any file it has in the package is left as it is.");
+        }
+        return kept;
     }
 
     private void ScriptMySqlTriggers(IDbCommand command, string targetSchema)
@@ -4112,13 +4348,10 @@ SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTI
             while (reader.Read())
                 triggers.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2),
                     reader.GetString(3).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-                    Convert.ToInt32(reader.GetValue(4))));
+                    Convert.ToInt32(reader.GetValue(4), CultureInfo.InvariantCulture)));
         }
-
-        // Without the TRIGGER privilege the catalog does not list the triggers at all, so there is nothing to skip and
-        // warn about one by one; an empty list from an account without the privilege is said once.
-        if (triggers.Count == 0 && !HasMySqlPrivilege(command, "TRIGGER", targetSchema))
-            _progressLog.Warn("  No triggers were listed, and the extracting account has no TRIGGER privilege on this database, so any it has are invisible to it.");
+        StopIfShortened(command, targetSchema, "listing its triggers");
+        triggers = WithoutTriggersOnRebuildLeftovers(command, targetSchema, triggers);
 
         // SHOW CREATE TRIGGER returns the statement as the user wrote it, which never carries FOLLOWS / PRECEDES:
         // the order lives only in ACTION_ORDER, so the clause is rebuilt from the trigger one position earlier in
@@ -4135,26 +4368,73 @@ SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTI
             if (shown == null) return null;
             var create = StripDefiner(shown.Value.Create);
             var predecessor = Predecessor(triggers.First(t => t.Name == name));
-            if (predecessor != null && !Regex.IsMatch(create, @"\bFOR\s+EACH\s+ROW\s+(FOLLOWS|PRECEDES)\b", RegexOptions.IgnoreCase))
-                create = Regex.Replace(create, @"\bFOR\s+EACH\s+ROW\b", m => $"{m.Value} FOLLOWS `{predecessor.Replace("`", "``")}`", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(5));
+            if (predecessor != null && !Regex.IsMatch(create, @"\bFOR\s+EACH\s+ROW\s+(FOLLOWS|PRECEDES)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                create = Regex.Replace(create, @"\bFOR\s+EACH\s+ROW\b", m => $"{m.Value} FOLLOWS `{predecessor.Replace("`", "``")}`", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(5));
             return WrapMySqlDelimitedScript("TRIGGER", name, shown.Value.SqlMode, create);
         });
     }
 
-    // Global, database-level or table-level; a privilege held through a role is not seen, so a false "no" is possible
-    // and the warning that uses this is advisory.
-    private static bool HasMySqlPrivilege(IDbCommand command, string privilege, string database)
+    // The catalog lists an account only the tables, views, triggers, events, routines and sequences it holds a privilege on, so one it was not
+    // shown would be left out of the package without a word. SchemaSmith_ObjectNames lists them all by name, read with the
+    // installer's rights; each one the account's own catalog did not show is named, its file is kept as it was, and the
+    // run exits 1, as a skip does.
+    private void ReportUnseenMySqlObjects(IDbCommand command, string targetSchema)
     {
-        command.CommandText = $@"
-SELECT COUNT(*)
-  FROM (SELECT GRANTEE, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.USER_PRIVILEGES
-        UNION ALL
-        SELECT GRANTEE, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA = {MySqlLiteral(database)}
-        UNION ALL
-        SELECT GRANTEE, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = {MySqlLiteral(database)}) p
-  WHERE p.PRIVILEGE_TYPE = '{privilege}'
-    AND p.GRANTEE = CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')";
-        return Convert.ToInt32(command.ExecuteScalar()) > 0;
+        const string objects = @"
+SELECT 'TABLE', CONVERT(TABLE_NAME USING utf8mb4), NULL FROM INFORMATION_SCHEMA.TABLES
+ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED') AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'
+UNION ALL SELECT 'VIEW', CONVERT(TABLE_NAME USING utf8mb4), NULL FROM INFORMATION_SCHEMA.TABLES
+ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'VIEW' AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'
+UNION ALL SELECT 'TRIGGER', CONVERT(TRIGGER_NAME USING utf8mb4), CONVERT(EVENT_OBJECT_TABLE USING utf8mb4) FROM INFORMATION_SCHEMA.TRIGGERS
+ WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME NOT LIKE 'SchemaSmith\_%'
+UNION ALL SELECT 'EVENT', CONVERT(EVENT_NAME USING utf8mb4), NULL FROM INFORMATION_SCHEMA.EVENTS
+ WHERE EVENT_SCHEMA = DATABASE() AND EVENT_NAME NOT LIKE 'SchemaSmith\_%'
+UNION ALL SELECT CONVERT(ROUTINE_TYPE USING utf8mb4), CONVERT(ROUTINE_NAME USING utf8mb4), NULL FROM INFORMATION_SCHEMA.ROUTINES
+ WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE IN ('PROCEDURE', 'FUNCTION', 'PACKAGE') AND ROUTINE_NAME NOT LIKE 'SchemaSmith\_%'
+UNION ALL SELECT 'SEQUENCE', CONVERT(TABLE_NAME USING utf8mb4), NULL FROM INFORMATION_SCHEMA.TABLES
+ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'SEQUENCE' AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'";
+        var seen = ReadObjectNames(command, objects).Select(o => (o.Kind, o.Name)).ToHashSet();
+        StopIfShortened(command, targetSchema, "listing its objects");
+        List<(string Kind, string Name, string Table)> all;
+        try
+        {
+            all = ReadObjectNames(command, "CALL SchemaSmith_ObjectNames()");
+        }
+        catch (MySqlException ex) when (ex.Number == 1305)
+        {
+            // A read-only source whose helpers predate it: nothing to compare with, and the run says so.
+            _progressLog.Warn("  Objects this account cannot see could not be listed (SchemaSmith_ObjectNames is not installed here), so any are missing from this extraction without being named.");
+            return;
+        }
+        foreach (var (kind, name, table) in all)
+        {
+            if (seen.Contains((kind, name))) continue;
+            var (included, castPath, schema, what, grant) = kind switch
+            {
+                "TABLE" => (_includeTables, Path.Join(_templatePath, "Tables"), targetSchema, $"Table {name}", "SELECT on the table"),
+                "VIEW" => (_includeViews, GetCastPath(ScriptObjectType.Views, "Views"), null, $"View {name}", "SELECT and SHOW VIEW on the view"),
+                "TRIGGER" => (_includeTableTriggers, GetCastPath(ScriptObjectType.Triggers, "Triggers"), null, $"Trigger {name} on table {table}", "TRIGGER on its table"),
+                "PROCEDURE" => (_includeStoredProcedures, GetCastPath(ScriptObjectType.Procedures, "Procedures"), null, $"Procedure {name}", "EXECUTE on the procedure"),
+                "FUNCTION" => (_includeUserDefinedFunctions, GetCastPath(ScriptObjectType.Functions, "Functions"), null, $"Function {name}", "EXECUTE on the function"),
+                "PACKAGE" => (_includePackages, GetCastPath(ScriptObjectType.Packages, "Packages"), null, $"Package {name}", "EXECUTE on the package"),
+                "SEQUENCE" => (_includeSequences, GetCastPath(ScriptObjectType.Sequences, "Sequences"), null, $"Sequence {name}", "SELECT on the sequence"),
+                _ => (_includeEvents, Path.Join(_templatePath, ResolveFolderName("Events", ScriptObjectType.Events)), null, $"Event {name}", "EVENT on the database"),
+            };
+            if (!included || (kind == "TABLE" ? NotListedToCast(name, targetSchema) : NotListedToCast(name))) continue;
+            AttemptingObject(castPath, schema, name);
+            _progressLog.Warn($"    {what} was not extracted: this account holds no privilege that lets it see it. Any file it has in the package is "
+                              + $"kept as it was, and the package is not up to date for it. Grant this account {grant}.");
+            _stats.SkippedObjects++;
+        }
+    }
+
+    private static List<(string Kind, string Name, string Table)> ReadObjectNames(IDbCommand command, string sql)
+    {
+        var names = new List<(string, string, string)>();
+        command.CommandText = sql;
+        using var reader = command.ExecuteReader();
+        while (reader.Read()) names.Add((reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+        return names;
     }
 
     private static List<string> ReadNames(IDbCommand command)
@@ -4184,7 +4464,7 @@ SELECT COUNT(*)
     // with double quotes; a bare user@host form is possible too.
     private static readonly Regex DefinerClause = new(
         @"\bDEFINER\s*=\s*(`[^`]*`|""[^""]*""|[^\s@`""]+)@(`[^`]*`|""[^""]*""|\S+)\s+",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     internal static string StripDefiner(string create) => DefinerClause.Replace(create, "", 1);
 
@@ -4281,6 +4561,7 @@ SELECT EVENT_NAME
         foreach (var name in names)
         {
             if (NotListedToCast(name)) continue;
+            AttemptingObject(castPath, null, name);
 
             _progressLog.Info($"  Cast Json for event {name}");
             command.CommandText = $"CALL SchemaSmith_GenerateEventJSON({MySqlLiteral(targetSchema)}, {MySqlLiteral(name)})";
@@ -4359,7 +4640,7 @@ SELECT p.ROUTINE_NAME,
             while (reader.Read())
             {
                 names.Add(reader.GetString(0));
-                if (Convert.ToInt32(reader.GetValue(1)) == 1) withBody.Add(reader.GetString(0));
+                if (Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture) == 1) withBody.Add(reader.GetString(0));
             }
         }
         var castPath = GetCastPath(ScriptObjectType.Packages, "Packages");
@@ -4427,6 +4708,7 @@ SELECT TABLE_NAME, TABLE_COMMENT
         foreach (var name in sequenceNames)
         {
             if (NotListedToCast(name)) continue;
+            AttemptingObject(castPath, null, name);
 
             command.CommandText = $"SHOW CREATE SEQUENCE `{targetSchema.Replace("`", "``")}`.`{name.Replace("`", "``")}`";
             string createStatement;
@@ -4453,17 +4735,17 @@ SELECT TABLE_NAME, TABLE_COMMENT
     {
         long Number(string keyword, long fallback)
         {
-            var m = Regex.Match(createStatement, $@"\b{keyword}\s+(?<n>-?\d+)", RegexOptions.IgnoreCase);
+            var m = Regex.Match(createStatement, $@"\b{keyword}\s+(?<n>-?\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             return m.Success ? long.Parse(m.Groups["n"].Value, System.Globalization.CultureInfo.InvariantCulture) : fallback;
         }
 
         var sequence = new MariaDbSequence { Name = name };
-        var type = Regex.Match(createStatement, @"\bas\s+(?<type>\w+(?:\s+unsigned)?)\s+start\b", RegexOptions.IgnoreCase);
+        var type = Regex.Match(createStatement, @"\bas\s+(?<type>\w+(?:\s+unsigned)?)\s+start\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (type.Success) sequence.DataType = type.Groups["type"].Value.ToLowerInvariant();
         sequence.Increment = Number("increment by", 1);
         // A cache of 0 is written "nocache", with no number to read.
-        sequence.Cache = Regex.IsMatch(createStatement, @"\bnocache\b", RegexOptions.IgnoreCase) ? 0 : Number("cache", 1000);
-        sequence.Cycle = Regex.IsMatch(createStatement, @"\scycle\b", RegexOptions.IgnoreCase);
+        sequence.Cache = Regex.IsMatch(createStatement, @"\bnocache\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? 0 : Number("cache", 1000);
+        sequence.Cycle = Regex.IsMatch(createStatement, @"\scycle\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var ascending = sequence.Increment > 0;
         var min = Number("minvalue", ascending ? 1 : -9223372036854775807);
         var max = Number("maxvalue", ascending ? 9223372036854775806 : -1);
@@ -4500,16 +4782,23 @@ WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = @table AND SUBPARTITION_NAME IS NO
             parameter.Value = value;
             command.Parameters.Add(parameter);
         }
-        var named = Convert.ToInt32(command.ExecuteScalar());
+        var named = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
         command.Parameters.Clear();
         return named > 0;
     }
 
     internal static void StripSequenceDatabase(Table table, string database)
     {
-        var qualified = new Regex(@"nextval\(`" + Regex.Escape(database) + "`\\.`", RegexOptions.IgnoreCase);
+        var qualified = new Regex(@"nextval\(`" + Regex.Escape(database) + "`\\.`", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         foreach (var column in table.Columns)
             if (column.Default != null) column.Default = qualified.Replace(column.Default, "nextval(`");
+    }
+
+    // lower_case_table_names 1 or 2: the server, and a rebuild with it, compares table names without case.
+    private static bool NamesIgnoreCase(IDbCommand command)
+    {
+        command.CommandText = "SELECT @@lower_case_table_names";
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) != 0;
     }
 
     private void ExtractMySqlTableDefinitions(IDbCommand command, string targetSchema)
@@ -4546,6 +4835,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     tables.Add(($"{reader["TABLE_SCHEMA"]}", $"{reader["TABLE_NAME"]}"));
                 }
             }
+            StopIfShortened(command, targetSchema, "listing its tables");
 
             TableFileResolver.RefuseCaseOnlyNames(tables.Where(t => !NotListedToCast(t.Table, t.Schema)).Select(t => (t.Schema, t.Table)), _isSchemaTemplate);
             var totalTables = tables.Count;
@@ -4561,11 +4851,42 @@ SELECT TABLE_SCHEMA, TABLE_NAME
             // trip to every table in the schema for a value that never changes.
             commandJson.CommandText = $"SET @SchemaSmith_ObjectOrder = '{_objectOrder}'";
             commandJson.ExecuteNonQuery();
+            // Where each table lives, from SHOW CREATE TABLE: InnoDB's catalog, read otherwise, waits on every table another
+            // session's DDL holds, so a held table the extraction does not read would stop it. It is kept in a temporary
+            // table. The record only saves a wait, so it never fails the extraction: an account that may not create one (an
+            // extraction needs no such right), or any other failure, leaves the catalog to answer. A listed table that is
+            // itself held still stops it, as it would have when the catalog was read.
+            if (_platform == Platform.MySQL)
+            {
+                try
+                {
+                    MySqlLivePlacement.Record(commandJson, tables.Where(t => !NotListedToCast(t.Table, t.Schema))
+                        .Select(t => (MySqlReservedWords.Unquote(t.Table), (IReadOnlyCollection<string>)[MySqlReservedWords.Unquote(t.Table)])));
+                }
+                catch (MySqlException ex) when (ex.Number != LockWaitTimeout) { /* the catalog answers */ }
+            }
+
+            // What a stopped rebuild left: not cast as a table of its own, and a key it still holds is cast at its table.
+            var namesIgnoreCase = NamesIgnoreCase(command);
+            var leftovers = RebuildLeftovers.Find(tables.Select(t => MySqlReservedWords.Unquote(t.Table)), namesIgnoreCase);
 
             var extracted = new List<Table>();
             foreach (var (schema, table) in tables)
             {
                 if (NotListedToCast(table, schema)) continue;
+                AttemptingObject(tableDir, schema, table);
+
+                if (leftovers.TryGetValue(MySqlReservedWords.Unquote(table), out var leftover))
+                {
+                    if (leftover.BaseTable != null)
+                    {
+                        _progressLog.Warn(leftover.Kind == RebuildLeftovers.Kind.Shadow
+                            ? $"    Not extracted: {table} is the copy a stopped rebuild of {leftover.BaseTable} was filling. The next rebuild of {leftover.BaseTable} drops it; until then it is left in the database, and any file it has in the package is left as it is."
+                            : $"    Not extracted: {table} is {leftover.BaseTable} as it was before a rebuild that was stopped after swapping it out. It is left in the database for you to keep or drop, and any file it has in the package is left as it is.");
+                        continue;
+                    }
+                    _progressLog.Warn($"    {table} is named as a stopped rebuild's working table, but no table here is the one it would belong to. Extracted as a table of its own; drop it if it is a leftover.");
+                }
 
                 _progressLog.Info($"  Cast Json for {table}");
 
@@ -4580,9 +4901,9 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                             json += $"{jsonReader[0]}\r\n";
                     }
 
-                    if (string.IsNullOrWhiteSpace(json) || json.Trim().Equals("{}"))
+                    if (string.IsNullOrWhiteSpace(json) || json.Trim().Equals("{}", StringComparison.Ordinal))
                     {
-                        _progressLog.Error($"    ERROR: No json returned for {table}");
+                        _progressLog.Error($"    No json returned for {table}");
                         _stats.TableErrors++;
                         continue;
                     }
@@ -4594,7 +4915,15 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     var tableObj = PlatformDeserializer.DeserializeTable(json, _platform);
                     if (tableObj == null)
                     {
-                        _progressLog.Error($"    ERROR: Failed to deserialize json for {table}");
+                        _progressLog.Error($"    Failed to deserialize json for {table}");
+                        _stats.TableErrors++;
+                        continue;
+                    }
+
+                    // Every table has a column; a table read with none was not read (one another session's DDL holds reads so).
+                    if (tableObj.Columns is not { Count: > 0 })
+                    {
+                        _progressLog.Error($"    {table} was not extracted: none of its columns could be read. Any file it has in the package is kept as it was.");
                         _stats.TableErrors++;
                         continue;
                     }
@@ -4603,7 +4932,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     {
                         if (HasExplicitSubpartitionNames(commandJson, schema, table, mySqlTable))
                         {
-                            _progressLog.Error($"    ERROR: {table} names its subpartitions; SchemaSmith models subpartitions as a count, which the engine names <partition>sp<n>. Skipped rather than emitted with names a deploy would not create.");
+                            _progressLog.Error($"    {table} names its subpartitions; SchemaSmith models subpartitions as a count, which the engine names <partition>sp<n>. Skipped rather than emitted with names a deploy would not create.");
                             _stats.TableErrors++;
                             continue;
                         }
@@ -4650,9 +4979,22 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     }
 
                     if (_platform == Platform.MariaDb) StripSequenceDatabase(tableObj, targetSchema);
+                    foreach (var fk in tableObj.ForeignKeys)
+                    {
+                        // A key to another database's table of that name references that table.
+                        if (fk is MySqlForeignKey { RelatedTableSchema: var relatedSchema }
+                            && RebuildLeftovers.InAnotherDatabase(relatedSchema, targetSchema, namesIgnoreCase)) continue;
+                        if (RebuildLeftovers.ParkedCopyBase(leftovers, fk.RelatedTable) is not { } parkedBase) continue;
+                        _progressLog.Warn($"    Foreign key {table}.{fk.Name.Trim('`')} references {fk.RelatedTable.Trim('`')}, the copy a stopped rebuild parked; extracted as referencing {parkedBase.Trim('`')}, its table.");
+                        fk.RelatedTable = parkedBase;
+                    }
                     WritePackageObject(filename, tableObj, "tables");
                     extracted.Add(tableObj);
                     _stats.Tables++;
+                }
+                catch (MySqlException ex) when (ex.Number == LockWaitTimeout)
+                {
+                    throw HeldTableStop(targetSchema, null, $"extracting {table}", ex);
                 }
                 catch (MySqlException ex)
                 {
@@ -4660,17 +5002,17 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     // continued table skip is otherwise indistinguishable in the log from any other
                     // MySqlException, which makes a "table silently missing from the package" report
                     // unnecessarily hard to root-cause after the fact.
-                    _progressLog.Error($"    ERROR: MySQL error extracting {table}: {ex.GetType().Name}: {ex.Message}");
+                    _progressLog.Error($"    MySQL error extracting {table}: {ex.Message}");
                     _stats.TableErrors++;
                 }
                 catch (JsonException ex)
                 {
-                    _progressLog.Error($"    ERROR: JSON parsing error for {table}: {ex.GetType().Name}: {ex.Message}");
+                    _progressLog.Error($"    JSON parsing error for {table}: {ex.Message}");
                     _stats.TableErrors++;
                 }
                 catch (IOException ex)
                 {
-                    _progressLog.Error($"    ERROR: File write error for {table}: {ex.GetType().Name}: {ex.Message}");
+                    _progressLog.Error($"    File write error for {table}: {ex.Message}");
                     _stats.TableErrors++;
                 }
             }
@@ -4753,6 +5095,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
             {
                 if (!ShouldExtractFromSchema(tableSchema)) continue;
                 if (NotListedToCast(tableName, tableSchema)) continue;
+                AttemptingObject(tableDir, tableSchema, tableName);
 
                 _progressLog.Info($"  Cast {_ingestEncoding} for {tableSchema}.{tableName}");
                 // One bad table (e.g. a partitioned table hitting an engine-side extraction defect)
@@ -4763,7 +5106,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                     var json = _ingestEncoding == IngestEncoding.Xml
                         ? ExtractTableModelXml(commandJson, tableSchema, tableName, _objectOrder)
                         : ExtractTableModelJson(commandJson, tableSchema, tableName, _objectOrder);
-                    if (string.IsNullOrWhiteSpace(json) || json.Trim().Equals("{}"))
+                    if (string.IsNullOrWhiteSpace(json) || json.Trim().Equals("{}", StringComparison.Ordinal))
                     {
                         _progressLog.Error($"    No json returned for {tableSchema}.{tableName}");
                         _stats.TableErrors++;
@@ -4825,19 +5168,23 @@ SELECT cc.name AS [Name],
                     _stats.Tables++;
                     WarnIndexesNotExtracted(commandJson, tableSchema, tableName);
                 }
+                catch (SqlException ex) when (IsLockTimeout(ex))
+                {
+                    throw HeldTableStop(targetDb, $"{tableSchema}.{tableName}", $"extracting {tableSchema}.{tableName}", ex);
+                }
                 catch (SqlException ex)
                 {
-                    _progressLog.Error($"    ERROR: SQL Server error extracting {tableSchema}.{tableName}: {ex.Message}");
+                    _progressLog.Error($"    SQL Server error extracting {tableSchema}.{tableName}: {ex.Message}");
                     _stats.TableErrors++;
                 }
                 catch (JsonException ex)
                 {
-                    _progressLog.Error($"    ERROR: JSON parsing error for {tableSchema}.{tableName}: {ex.Message}");
+                    _progressLog.Error($"    JSON parsing error for {tableSchema}.{tableName}: {ex.Message}");
                     _stats.TableErrors++;
                 }
                 catch (IOException ex)
                 {
-                    _progressLog.Error($"    ERROR: File write error for {tableSchema}.{tableName}: {ex.Message}");
+                    _progressLog.Error($"    File write error for {tableSchema}.{tableName}: {ex.Message}");
                     _stats.TableErrors++;
                 }
             }
@@ -4857,7 +5204,7 @@ SELECT cc.name AS [Name],
         using var reader = command.ExecuteReader();
         var json = new StringBuilder();
         while (reader.Read())
-            json.Append($"{reader[0]}\r\n");
+            json.Append(CultureInfo.InvariantCulture, $"{reader[0]}\r\n");
         return json.ToString();
     }
 
@@ -4951,7 +5298,7 @@ SELECT [name], type_desc AS kind FROM sys.indexes
 
     internal static string FormatBaseType(string baseType, short maxLength, byte precision, byte scale)
     {
-        var lower = baseType.ToLower();
+        var lower = baseType.ToLowerInvariant();
         switch (lower)
         {
             case "nvarchar":

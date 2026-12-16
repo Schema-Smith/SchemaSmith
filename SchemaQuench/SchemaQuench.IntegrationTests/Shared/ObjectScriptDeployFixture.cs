@@ -13,6 +13,7 @@ using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
+using Schema.Configuration;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 
@@ -32,10 +33,14 @@ public abstract class ObjectScriptDeployFixture
 
     protected IDbConnection Connection { get; private set; } = null!;
     protected string PackageDir { get; private set; } = "";
+    // A line the run wrote to the error log, not the console: it still starts with ERROR, so checks for an error see it,
+    // and a check of what the user reads can leave it out.
+    protected const string ErrorLogMark = "ERROR [error log] ";
+
     protected string TemplateDir => Path.Join(PackageDir, "Templates", "Main");
 
     protected sealed record DeployResult(Dictionary<string, ScriptOutcome> Outcomes, IReadOnlyList<ChangeAuditRow> Audit, List<string> Log,
-        FailureRecord Failure = null, IReadOnlyList<LockWait> LockWaits = null)
+        FailureRecord Failure = null, IReadOnlyList<LockWait> LockWaits = null, IReadOnlyList<WhatIfRun> WhatIf = null)
     {
         public string Describe() => string.Join(", ", Outcomes.Select(kv => $"{kv.Key}={kv.Value}"));
         public string DescribeAudit() => string.Join(", ", Audit.Select(r => $"{r.ObjectType} {r.ObjectName} {r.Action}"));
@@ -49,9 +54,13 @@ public abstract class ObjectScriptDeployFixture
             ConnectionString.ReadProperties(config, $"{ConfigPrefix}:ConnectionProperties"));
     }
 
+    /// <summary>Runs before the fixture connects to <see cref="MainDb"/>: a fixture with a database of its own creates it here.</summary>
+    protected virtual void BeforeConnecting() { }
+
     [OneTimeSetUp]
     public void OpenConnectionAndPackageFolder()
     {
+        BeforeConnecting();
         Connection = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
         Connection.Open();
         if (Platform.GetBasePlatform() != Platform.MySQL) Connection.ChangeDatabase(MainDb);
@@ -67,9 +76,10 @@ public abstract class ObjectScriptDeployFixture
         if (Directory.Exists(PackageDir)) Directory.Delete(PackageDir, true);
     }
 
-    protected void Exec(string sql)
+    protected void Exec(string sql, int? commandTimeoutSeconds = null)
     {
         using var cmd = Connection.CreateCommand();
+        if (commandTimeoutSeconds.HasValue) cmd.CommandTimeout = commandTimeoutSeconds.Value;
         cmd.CommandText = sql;
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
@@ -107,10 +117,11 @@ public abstract class ObjectScriptDeployFixture
     /// <param name="expectSuccess">False for a deploy that is meant to stop: the result is returned instead of asserted on.</param>
     /// <param name="checkpointDir">A checkpoint directory the caller owns and keeps between deploys, for a resumed run.</param>
     /// <param name="resume">Adopt the checkpoint a previous deploy left, as --ResumeQuench does.</param>
+    /// <param name="configure">Adjusts the deploy before it runs, for a test that needs a step to behave otherwise.</param>
     protected DeployResult Deploy(bool skipUnchanged = true, bool whatIf = false, bool runTwice = false, bool expectSuccess = true, bool dropSchemaBoundDependents = false,
         bool updateTables = true, (string User, string Password)? login = null, bool dropRemovedTables = false,
         string checkpointDir = null, bool resume = false, IReadOnlyDictionary<string, string> settings = null, bool keepColumns = false,
-        bool deliverData = false)
+        bool deliverData = false, string schemaName = null, bool dropUnknownIndexes = false, Action<DatabaseQuench> configure = null)
     {
         var ownsCheckpointDir = checkpointDir == null;
         checkpointDir ??= Path.Join(Path.GetTempPath(), $"Checkpoint_{Guid.NewGuid():N}");
@@ -144,13 +155,15 @@ public abstract class ObjectScriptDeployFixture
                 progressLog.When(l => l.Warn(Arg.Any<object>())).Do(ci => log.Add("WARN " + ci.ArgAt<object>(0)));
                 progressLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add("ERROR " + ci.ArgAt<object>(0)));
                 var errorLog = Substitute.For<log4net.ILog>();
-                errorLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add("ERROR " + ci.ArgAt<object>(0)));
-                errorLog.When(l => l.Error(Arg.Any<object>(), Arg.Any<Exception>())).Do(ci => log.Add("ERROR " + ci.ArgAt<object>(0) + " " + ci.ArgAt<Exception>(1)?.Message));
+                errorLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add(ErrorLogMark + ci.ArgAt<object>(0)));
+                errorLog.When(l => l.Error(Arg.Any<object>(), Arg.Any<Exception>())).Do(ci => log.Add(ErrorLogMark + ci.ArgAt<object>(0) + " " + ci.ArgAt<Exception>(1)?.Message));
                 LogFactory.Register("ProgressLog", progressLog);
                 LogFactory.Register("ErrorLog", errorLog);
                 var audit = new ChangeAuditCapture();
                 var contention = new ContentionLog();
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = MainDb, SuppressKindling = login != null, WhatIf = whatIf, RunScriptsTwice = runTwice, UpdateTables = updateTables, DeliverData = deliverData, Drops = new DropPolicy(Tables: dropRemovedTables, Columns: !keepColumns, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true), Destructive = DestructivePolicy.Read(FactoryContainer.Resolve<IConfigurationRoot>()) }, new FileCheckpointManager(checkpointDir, resume)) { ChangeAudit = audit, DropSchemaBoundDependents = dropSchemaBoundDependents, Contention = contention };
+                var whatIfCapture = new WhatIfCapture();
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = MainDb, SchemaName = schemaName ?? "", SuppressKindling = login != null, WhatIf = whatIf, RunScriptsTwice = runTwice, UpdateTables = updateTables, DeliverData = deliverData, Drops = new DropPolicy(Tables: dropRemovedTables, Columns: !keepColumns, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, UnknownIndexes: dropUnknownIndexes), Destructive = DestructivePolicy.Read(FactoryContainer.Resolve<IConfigurationRoot>()) }, new FileCheckpointManager(checkpointDir, resume)) { ChangeAudit = audit, DropSchemaBoundDependents = dropSchemaBoundDependents, Contention = contention, WhatIf = whatIfCapture };
+                configure?.Invoke(quench);
                 quench.Execute();
                 var scripts = quench.IterationObjectScripts.Concat(quench.IterationAfterTablesObjectScripts).ToList();
                 var errors = scripts.Where(s => s.Error != null).Select(s => $"{Path.GetFileName(s.LogPath)}: {s.Error.Message}");
@@ -163,7 +176,7 @@ public abstract class ObjectScriptDeployFixture
                     var folder = Path.GetFileName(Path.GetDirectoryName(script.LogPath) ?? "");
                     outcomes[folder] = script.Outcome;
                 }
-                return new DeployResult(outcomes, audit.Snapshot(), log, quench.LastFailure, contention.Snapshot());
+                return new DeployResult(outcomes, audit.Snapshot(), log, quench.LastFailure, contention.Snapshot(), whatIfCapture.Snapshot());
             }
             finally
             {
@@ -174,7 +187,7 @@ public abstract class ObjectScriptDeployFixture
         }
     }
 
-    protected sealed record DriftRun(int ExitCode, DriftReport Report, List<string> Log, string Refusal = null, int? DriftTier = null)
+    protected sealed record DriftRun(int ExitCode, DriftReport Report, List<string> Log, string Refusal = null, int? DriftTier = null, string SummaryJson = null)
     {
         public string Describe() => $"exit {ExitCode}; {Refusal}; changes: "
                                     + string.Join(", ", Report?.Targets.SelectMany(t => t.Changes).Select(c => $"{c.ObjectType} {c.ObjectName} {c.Action}") ?? [])
@@ -185,6 +198,13 @@ public abstract class ObjectScriptDeployFixture
     /// Runs the whole product through ProductQuench with <paramref name="switches"/> on the command line (--Drift by default),
     /// as SchemaQuench.exe would, and returns the exit code it would end with and the drift verdict.
     /// </summary>
+    private static bool WarningsFailTheRun(string switches, IReadOnlyDictionary<string, string> settings) =>
+        switches.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(s => s.Equals("--ExitNonZeroOnWarning", StringComparison.OrdinalIgnoreCase)
+                                                                          || s.Equals("--ExitNonZeroOnWarning:true", StringComparison.OrdinalIgnoreCase))
+        || (settings.TryGetValue(SettingsKeys.ExitNonZeroOnWarning, out var on) && string.Equals(on, "true", StringComparison.OrdinalIgnoreCase));
+
+    private static string SummaryText(string reportBase) => File.Exists(reportBase + ".json") ? File.ReadAllText(reportBase + ".json") : null;
+
     protected DriftRun RunDrift(string switches = "--Drift", IReadOnlyDictionary<string, string> settings = null)
     {
         var reportBase = Path.Join(Path.GetTempPath(), $"DriftReport_{Guid.NewGuid():N}");
@@ -226,8 +246,8 @@ public abstract class ObjectScriptDeployFixture
                 progressLog.When(l => l.Warn(Arg.Any<object>())).Do(ci => log.Add("WARN " + ci.ArgAt<object>(0)));
                 progressLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add("ERROR " + ci.ArgAt<object>(0)));
                 var errorLog = Substitute.For<log4net.ILog>();
-                errorLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add("ERROR " + ci.ArgAt<object>(0)));
-                errorLog.When(l => l.Error(Arg.Any<object>(), Arg.Any<Exception>())).Do(ci => log.Add("ERROR " + ci.ArgAt<object>(0) + " " + ci.ArgAt<Exception>(1)?.Message));
+                errorLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add(ErrorLogMark + ci.ArgAt<object>(0)));
+                errorLog.When(l => l.Error(Arg.Any<object>(), Arg.Any<Exception>())).Do(ci => log.Add(ErrorLogMark + ci.ArgAt<object>(0) + " " + ci.ArgAt<Exception>(1)?.Message));
                 LogFactory.Register("ProgressLog", progressLog);
                 LogFactory.Register("ErrorLog", errorLog);
 
@@ -247,10 +267,15 @@ public abstract class ObjectScriptDeployFixture
                 catch (RunFailedException e)
                 {
                     SummaryConformance.AssertConforms(reportBase + ".json");
-                    return new DriftRun(2, product.DriftReport, log, e.Message, product.DriftTier);
+                    return new DriftRun(2, product.DriftReport, log, e.Message, product.DriftTier, SummaryText(reportBase));
                 }
                 SummaryConformance.AssertConforms(reportBase + ".json");
-                return new DriftRun(exited ?? product.ExitCode, product.DriftReport, log, null, product.DriftTier);
+                var exitCode = exited ?? product.ExitCode;
+                // The process turns exit 0 into 1 from the warnings a log4net appender counts; these loggers are substitutes,
+                // so the same rule is applied here to what they took, or a warning would pass a test that says it fails the run.
+                if (exitCode == 0 && WarningsFailTheRun(switches, values) && log.Any(l => l != null && (l.StartsWith("WARN ") || l.StartsWith("ERROR "))))
+                    exitCode = 1;
+                return new DriftRun(exitCode, product.DriftReport, log, null, product.DriftTier, SummaryText(reportBase));
             }
             finally
             {

@@ -170,6 +170,9 @@ public class SchemaBoundModuleChangeTests : ObjectScriptDeployFixture
         Assert.Multiple(() =>
         {
             Assert.That(second.Log, Has.Some.Contains("Rolled back").And.Contains("dbo.sb_filter"), "the run says what it rolled back and why");
+            // The summary's record names the script by its path in the package, never by where the package sat on disk.
+            Assert.That(second.Failure?.Error, Is.Not.Null.And.Contains("rolled back so that security policy dbo.sb_filter keeps protecting its table"), "the failure record says why");
+            Assert.That(second.Failure?.Error, Does.Contain("fn_sb_rep.sql").And.Not.Contain(PackageDir), "the failure record names the script package-relative");
             Assert.That(Count("SELECT COUNT(*) FROM sys.security_policies WHERE name = 'sb_filter' AND is_schema_bound = 1 AND is_enabled = 1"), Is.EqualTo(1),
                 "the table keeps its row-level security: " + second.Describe());
             Assert.That(Scalar("SELECT OBJECT_DEFINITION(OBJECT_ID('dbo.fn_sb_rep'))")?.ToString(), Does.Contain("@qty >= 0").And.Not.Contain("@floor"),

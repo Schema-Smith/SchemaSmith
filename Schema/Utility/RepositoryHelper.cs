@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -68,8 +69,7 @@ public static class RepositoryHelper
         var product = new Product
         {
             Name = productName,
-            Platform = platform,
-            ValidationScript = GetValidationScript(templateName, platform)
+            Platform = platform
         };
 
         if (file.Exists(productFile))
@@ -100,6 +100,33 @@ public static class RepositoryHelper
         JsonHelper.Write(productFile, product);
     }
 
+    /// <summary>
+    /// Refuses a package whose Product.json names another platform than the one being extracted. Said before anything else
+    /// about the package's files, since the other platform's keys are what such a package is expected to hold. A file that
+    /// cannot be read is left to the reader that names what is wrong with it.
+    /// </summary>
+    public static void RefuseOtherPlatform(string productPath, Platform platform)
+    {
+        var productFile = Path.Join(productPath, "Product.json");
+        if (!FileWrapper.GetFromFactory().Exists(productFile)) return;
+        Product existing;
+        try
+        {
+            existing = JsonHelper.Load<Product>(productFile);
+        }
+        catch (JsonException)
+        {
+            return;
+        }
+        if (existing != null) RefuseOtherPlatform(existing, platform);
+    }
+
+    private static void RefuseOtherPlatform(Product existing, Platform platform)
+    {
+        if (existing.Platform != Platform.Unknown && existing.Platform != platform)
+            throw new Exception($"Platform mismatch: Product '{existing.Name}' is configured for {existing.Platform.ToDisplayName()} but config specifies {platform.ToDisplayName()}.");
+    }
+
     // #551: an existing Product.json is the user's. Writing the model back dropped every key it does not write
     // (BranchNameFile, BeforeBranchNameMask, and a DropTablesRemovedFromProduct: true equal to its default), and a
     // <Template>Db token was added for a template the package already had, which nothing referenced. Only what extraction
@@ -110,8 +137,7 @@ public static class RepositoryHelper
     {
         var file = FileWrapper.GetFromFactory();
         var existing = JsonHelper.Load<Product>(productFile) ?? new Product();
-        if (existing.Platform != Platform.Unknown && existing.Platform != platform)
-            throw new Exception($"Platform mismatch: Product '{existing.Name}' is configured for {existing.Platform.ToDisplayName()} but config specifies {platform.ToDisplayName()}.");
+        RefuseOtherPlatform(existing, platform);
 
         var json = JsonText.ParseObject(file.ReadAllText(productFile));
         var changed = false;
@@ -170,6 +196,7 @@ public static class RepositoryHelper
         var schemaPath = Path.Combine(productPath, ".json-schemas");
         directory.CreateDirectory(schemaPath);
 
+        var wrote = false;
         foreach (var fileName in GetSchemaFileNames(platform).Concat(SettingsSchemaFileNamesFor(productPath, schemaPath, platform)))
         {
             var schemaFile = Path.Combine(schemaPath, fileName);
@@ -177,7 +204,26 @@ public static class RepositoryHelper
 
             var generated = SchemaGenerator.GenerateSchema(GetTypeForSchemaFile(fileName, platform), PlatformElementResolver(platform), platform);
             file.WriteAllText(schemaFile, generated.ToString(Formatting.Indented));
+            wrote = true;
         }
+        if (wrote) WriteReleaseStamp(schemaPath);
+    }
+
+    /// <summary>The file in <c>.json-schemas</c> naming the release and tool that last wrote the schemas there.</summary>
+    public const string ReleaseStampFileName = "schemasmith-release.json";
+
+    // Which release wrote a package's schemas, which its shape alone cannot always tell. A file beside the schemas rather
+    // than a key in Product.json or Template.json, which an older release refuses as unknown.
+    private static void WriteReleaseStamp(string schemaPath)
+    {
+        var release = typeof(RepositoryHelper).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                      ?? typeof(RepositoryHelper).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+        var stamp = new JObject
+        {
+            ["release"] = release.Split('+')[0],
+            ["tool"] = (Assembly.GetEntryAssembly() ?? typeof(RepositoryHelper).Assembly).GetName().Name
+        };
+        FileWrapper.GetFromFactory().WriteAllText(Path.Join(schemaPath, ReleaseStampFileName), stamp.ToString(Formatting.Indented));
     }
 
     /// <summary>
@@ -216,6 +262,7 @@ public static class RepositoryHelper
         var results = new List<SchemaFileResult>();
         foreach (var fileName in schemaFileNames)
             results.Add(WriteSchemaFileWithResult(schemaPath, fileName, platform));
+        WriteReleaseStamp(schemaPath);
 
         // Losing an authored fragment is a real loss, so it is reported per file rather than summarised.
         // The user has to re-author it, and cannot do that without knowing which file it was.
@@ -286,7 +333,9 @@ public static class RepositoryHelper
         }
         else
         {
-            template = JsonHelper.Load<Template>(templateFile) ?? template;
+            // As its platform's type: read as the base type, a SQL Server template's ServerToQuench was lost when the
+            // folders were upgraded and the file written back.
+            template = JsonHelper.WithFileContext(templateFile, () => PlatformDeserializer.DeserializeTemplate(file.ReadAllText(templateFile), platform)) ?? template;
 
             var needsUpgrade = template.ScriptFolders.Any(f => f.ObjectType == ScriptObjectType.None
                 && ScriptFolderTypeInference.InferFromFolderName(f.FolderPath) != ScriptObjectType.None);
@@ -308,19 +357,24 @@ public static class RepositoryHelper
     /// schema template (design §7.5). The stub returns the source schema as a single row
     /// so the package quench-tests immediately without user editing.
     /// </summary>
-    internal static string GetSchemaIdentificationStub(string sourceSchema, Platform platform) => platform.GetBasePlatform() switch
+    internal static string GetSchemaIdentificationStub(string sourceSchema, Platform platform)
     {
-        Platform.SqlServer =>
-            "-- TODO: replace with a query returning the active iteration schemas.\n" +
-            "-- Placeholder uses the seed schema as a single-row example.\n" +
-            $"SELECT '{sourceSchema}' AS SchemaName",
-        Platform.PostgreSQL =>
-            "-- TODO: replace with a query returning the active iteration schemas.\n" +
-            "-- Placeholder uses the seed schema as a single-row example.\n" +
-            $"SELECT '{sourceSchema}' AS \"SchemaName\"",
-        _ => throw new ArgumentOutOfRangeException(nameof(platform), platform,
-            $"Schema-template extraction is not supported on {platform}.")
-    };
+        // The deploy reads the row as the schema's name, so it carries no delimiters ([acme]) and a quote in it is doubled.
+        var literal = Identifier.Unwrap(sourceSchema ?? "", platform)?.Replace("'", "''");
+        return platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer =>
+                "-- TODO: replace with a query returning the active iteration schemas.\n" +
+                "-- Placeholder uses the seed schema as a single-row example.\n" +
+                $"SELECT '{literal}' AS SchemaName",
+            Platform.PostgreSQL =>
+                "-- TODO: replace with a query returning the active iteration schemas.\n" +
+                "-- Placeholder uses the seed schema as a single-row example.\n" +
+                $"SELECT '{literal}' AS \"SchemaName\"",
+            _ => throw new ArgumentOutOfRangeException(nameof(platform), platform,
+                $"Schema-template extraction is not supported on {platform}.")
+        };
+    }
 
     private static SchemaFileResult WriteSchemaFileWithResult(string schemaPath, string fileName, Platform platform)
     {
@@ -426,7 +480,7 @@ public static class RepositoryHelper
     // is extracted and regenerated exactly as before.
     public static string[] GetSettingsSchemaFileNames(Platform platform)
     {
-        var platformName = platform.ToCanonicalString().ToLower();
+        var platformName = platform.ToCanonicalString().ToLowerInvariant();
         return [$"serversettings.{platformName}.schema", $"databasesettings.{platformName}.schema"];
     }
 
@@ -445,7 +499,7 @@ public static class RepositoryHelper
 
     public static string[] GetSchemaFileNames(Platform platform)
     {
-        var platformName = platform.ToCanonicalString().ToLower();
+        var platformName = platform.ToCanonicalString().ToLowerInvariant();
         var files = new List<string>
         {
             $"products.{platformName}.schema",
@@ -500,7 +554,7 @@ public static class RepositoryHelper
     public static string BuildSchemaRef(string productPath, string jsonFilePath, string schemaKind, Platform platform)
     {
         var schemaFile = Path.Join(productPath, ".json-schemas",
-            $"{schemaKind}.{platform.ToCanonicalString().ToLower()}.schema");
+            $"{schemaKind}.{platform.ToCanonicalString().ToLowerInvariant()}.schema");
         var fromDirectory = Path.GetDirectoryName(Path.GetFullPath(jsonFilePath)) ?? productPath;
         return Path.GetRelativePath(fromDirectory, Path.GetFullPath(schemaFile)).Replace('\\', '/');
     }
@@ -519,7 +573,7 @@ public static class RepositoryHelper
     {
         var file = FileWrapper.GetFromFactory();
         var schemaFile = Path.Join(productPath, ".json-schemas",
-            $"{schemaKind}.{platform.ToCanonicalString().ToLower()}.schema");
+            $"{schemaKind}.{platform.ToCanonicalString().ToLowerInvariant()}.schema");
         if (!file.Exists(jsonFilePath) || !file.Exists(schemaFile)) return false;
 
         try
@@ -578,7 +632,7 @@ public static class RepositoryHelper
             // broken schema rather than silently skipping, and nothing in the deploy path would ever
             // surface it.
             if (!file.Exists(Path.Join(productPath, ".json-schemas",
-                    $"{kind}.{platform.ToCanonicalString().ToLower()}.schema")))
+                    $"{kind}.{platform.ToCanonicalString().ToLowerInvariant()}.schema")))
                 continue;
 
             var reference = BuildSchemaRef(productPath, jsonFile, kind, platform);
@@ -747,14 +801,6 @@ public static class RepositoryHelper
         return opening.Replace(json,
             $"{match.Groups[1].Value}{newline}{indent}\"$schema\": {encoded},{newline}{indent}", 1);
     }
-
-    internal static string GetValidationScript(string templateName, Platform platform) => platform.GetBasePlatform() switch
-    {
-        Platform.SqlServer => $"SELECT CAST(CASE WHEN EXISTS(SELECT * FROM master.sys.databases WHERE [Name] = '{{{{{templateName}Db}}}}') THEN 1 ELSE 0 END AS BIT)",
-        Platform.PostgreSQL => $"SELECT EXISTS(SELECT * FROM pg_database WHERE datname = '{{{{{templateName}Db}}}}')",
-        Platform.MySQL => $"SELECT EXISTS(SELECT * FROM information_schema.schemata WHERE SCHEMA_NAME = '{{{{{templateName}Db}}}}')",
-        _ => throw new ArgumentOutOfRangeException(nameof(platform), platform, $"Unsupported platform: {platform}")
-    };
 
     internal static string GetDatabaseIdentificationScript(string templateName, Platform platform) => platform.GetBasePlatform() switch
     {

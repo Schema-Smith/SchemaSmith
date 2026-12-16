@@ -10,6 +10,7 @@ CREATE FUNCTION SchemaSmith_NumericDefaultsEqual(
     p_DataType VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 ) RETURNS TINYINT
 DETERMINISTIC
+SQL SECURITY DEFINER
 BEGIN
     -- MySQL stores a DECIMAL default at the column's scale: DEFAULT 0 on DECIMAL(12,2) comes back as
     -- '0.00'. Compared as text that never equals the declared '0', so the column was re-ALTERed on every

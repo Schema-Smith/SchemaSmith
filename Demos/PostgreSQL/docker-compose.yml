@@ -78,6 +78,11 @@ services:
       POSTGRES_PASSWORD: ${PostGreSQL_PASSWORD}
       PGPASSWORD: ${PostGreSQL_PASSWORD}
     command: postgres -c max_connections=2000
+    # Without a limit the server can grow into most of the Docker VM under a long test run and starve everything
+    # else. 2g was not enough for the integration suites: a backend was killed at the cap and the server's recovery
+    # failed every test connected at the time. The floor sweep's PostgreSQL bands hold under 3g.
+    mem_limit: 3g
+    memswap_limit: 3g
     volumes:
       # Sentinel init script (99-*, runs last) — see healthcheck below.
       - ./docker/init:/docker-entrypoint-initdb.d

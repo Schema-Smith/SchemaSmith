@@ -57,9 +57,9 @@ DELIMITER //
 --
 --   Step 1 (create shadow / copy / reseed) -- FULLY REVERSIBLE. A failure strands the shadow table and
 --     nothing else. The original is untouched under its own name with all of its rows, its inbound
---     foreign keys, its indexes and its constraints. The stranded shadow is NOT auto-dropped: the
---     shadow/old name-collision refusal below catches it on the next run and makes a human look at it,
---     which is the same judgement the collision refusal already makes about any leftover.
+--     foreign keys, its indexes and its constraints. The next rebuild of the table drops the stranded
+--     shadow and says so (section 3): it never went live, so it holds nothing the original does not. A
+--     deploy stopped here (Ctrl-C ends its session) must not leave the product unable to deploy.
 --
 --   Step 2 (RENAME TABLE t TO t_old, t_shadow TO t) -- ATOMIC. It either happens or it does not.
 --
@@ -86,7 +86,7 @@ CREATE PROCEDURE SchemaSmith_RebuildTable(
     IN p_Table VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_WhatIf TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     DECLARE v_SchemaRaw VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_TableRaw VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -99,6 +99,8 @@ BEGIN
     DECLARE v_WorkingSetMissing TINYINT DEFAULT 0;
     DECLARE v_Probe INT DEFAULT 0;
     DECLARE v_Count INT DEFAULT 0;
+    DECLARE v_ShadowCount INT DEFAULT 0;
+    DECLARE v_OldCount INT DEFAULT 0;
     DECLARE v_ShadowColumnList LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_CopyColumnList LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_LiveCollation VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -131,6 +133,8 @@ BEGIN
     DECLARE v_DirectoryAt INT DEFAULT 0;
     DECLARE v_LiveTablespace VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_LiveDataDirectory VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    -- What could not be read of where the table lives: a rebuild would move it to the default location.
+    DECLARE v_PlacementUnread VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
     DECLARE v_NeedSchema VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_NeedTable VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_NeedKey VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -225,13 +229,9 @@ BEGIN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
     END IF;
 
-    -- BASE TABLE only. A view is not something this procedure knows how to replace, and a MariaDB
-    -- SYSTEM VERSIONED table is already refused above with the reason that actually explains it.
-    SELECT COUNT(*) INTO v_Count
-      FROM INFORMATION_SCHEMA.TABLES ist
-     WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey
-       AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_TableKey
-       AND ist.TABLE_TYPE = 'BASE TABLE';
+    -- A table, not a view: a view is not something this procedure knows how to replace. A MariaDB SYSTEM VERSIONED
+    -- table counts as a table here, but is already refused above with the reason that actually explains it.
+    CALL SchemaSmith_BaseTableExists(v_SchemaRaw, v_TableRaw, v_Count);
 
     IF v_Count = 0 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -262,7 +262,7 @@ BEGIN
        AND t.OldName IS NOT NULL
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.TABLES o
-                    WHERE o.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey
+                    WHERE o.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR o.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(o.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                       AND SchemaSmith_IdentifierKey(o.TABLE_NAME) = t.OldNameKey
                       AND o.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED'));
 
@@ -284,13 +284,13 @@ BEGIN
        AND c.OldName IS NOT NULL
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.COLUMNS o
-                    WHERE o.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey
-                      AND SchemaSmith_IdentifierKey(o.TABLE_NAME) = v_TableKey
+                    WHERE o.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR o.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(o.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(o.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                      AND SchemaSmith_IdentifierKey(o.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR o.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                       AND SchemaSmith_NameKeyCI(o.COLUMN_NAME) = c.OldNameKey)
        AND NOT EXISTS (SELECT 1
                          FROM INFORMATION_SCHEMA.COLUMNS n
-                        WHERE n.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(n.TABLE_SCHEMA) = v_DbKey
-                          AND SchemaSmith_IdentifierKey(n.TABLE_NAME) = v_TableKey
+                        WHERE n.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR n.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(n.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(n.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR n.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                          AND SchemaSmith_IdentifierKey(n.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR n.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                           AND SchemaSmith_NameKeyCI(n.COLUMN_NAME) = c.ColumnKey);
 
     IF v_Count > 0 THEN
@@ -336,9 +336,13 @@ BEGIN
     --
     -- MySQL and MariaDB cap an identifier at 64 CHARACTERS (not bytes -- which is why this needs no
     -- equivalent of the PostgreSQL twin's 63-byte refusal: LEFT(name, 45) plus the longest suffix is 64
-    -- characters exactly, on any alphabet). Both names are refused if already taken -- a leftover from an
-    -- interrupted rebuild is an operator decision, not something to overwrite, and on this engine that
-    -- refusal is doing double duty: it is also what surfaces a shadow stranded by a step-1 failure.
+    -- characters exactly, on any alphabet).
+    --
+    -- A shadow stranded by a step-1 stop, with no parked old table beside it, is dropped and the rebuild
+    -- goes on: the swap never happened, so the live table is the one in use and the shadow holds nothing it
+    -- does not. Anything else in the way is refused for an operator to inspect: a parked old table (it
+    -- holds the pre-rebuild rows), a working name the package itself declares, or a shadow another table's
+    -- foreign key references (nothing SchemaSmith built would be).
     -- ================================================================================================
     SET v_ShadowRaw = CONCAT(LEFT(v_TableRaw, 45), '_SchemaSmithRebuild');
     SET v_OldRaw = CONCAT(LEFT(v_TableRaw, 45), '_SchemaSmithOld');
@@ -347,12 +351,50 @@ BEGIN
     SET v_ShadowQualified = CONCAT(SchemaSmith_SafeBacktickWrap(v_SchemaRaw), '.', SchemaSmith_SafeBacktickWrap(v_ShadowRaw));
     SET v_OldQualified = CONCAT(SchemaSmith_SafeBacktickWrap(v_SchemaRaw), '.', SchemaSmith_SafeBacktickWrap(v_OldRaw));
 
-    SELECT COUNT(*) INTO v_Count
+    SELECT COALESCE(SUM(SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_ShadowKey), 0),
+           COALESCE(SUM(SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_OldKey), 0)
+      INTO v_ShadowCount, v_OldCount
       FROM INFORMATION_SCHEMA.TABLES ist
-     WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey
+     WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR ist.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(ist.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) IN (v_ShadowKey, v_OldKey);
 
-    IF v_Count > 0 THEN
+    IF v_ShadowCount > 0 AND v_OldCount = 0 THEN
+        SELECT COUNT(*) INTO v_Count FROM _SchemaSmith_Tables t WHERE t.TableKey = v_ShadowKey;
+        IF v_Count = 0 THEN
+            BEGIN
+                -- Present only when ModifiedTableQuench called this; a direct call has no other templates.
+                DECLARE CONTINUE HANDLER FOR 1146 SET v_Count = 0;
+                SELECT COUNT(*) INTO v_Count FROM _SchemaSmith_TablesDeclaredElsewhere e
+                 WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = v_ShadowKey;
+            END;
+        END IF;
+        IF v_Count = 0 THEN
+            SELECT COUNT(*) INTO v_Count
+              FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+             WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+               AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = v_ShadowKey;
+        END IF;
+        IF v_Count = 0 THEN
+            IF p_WhatIf = 1 THEN
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('  Would drop ', v_ShadowQualified, ', left by an interrupted rebuild of ', v_Qualified,
+                        ' before its swap, then rebuild it: ', v_Qualified, ' is the table in use and the copy holds nothing it does not.'));
+            ELSE
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('  Dropping ', v_ShadowQualified, ', left by an interrupted rebuild of ', v_Qualified,
+                        ' before its swap: ', v_Qualified, ' is the table in use and the copy holds nothing it does not.'));
+                SET @exec_sql = CONCAT('DROP TABLE ', v_ShadowQualified);
+                PREPARE stmt FROM @exec_sql;
+                EXECUTE stmt;
+                DEALLOCATE PREPARE stmt;
+            END IF;
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+            VALUES (CONNECTION_ID(), 'table', v_ShadowRaw, IF(p_WhatIf = 1, 'wouldDrop', 'dropped'));
+            SET v_ShadowCount = 0;
+        END IF;
+    END IF;
+
+    IF v_ShadowCount + v_OldCount > 0 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         VALUES (CONNECTION_ID(), CONCAT('  Table rebuild refused for ', v_Qualified, ': the working names ',
                 v_ShadowQualified, ' / ', v_OldQualified,
@@ -419,8 +461,8 @@ BEGIN
     SELECT MAX(ist.AUTO_INCREMENT), MAX(ist.TABLE_COLLATION), MAX(ist.ENGINE), MAX(ist.CREATE_OPTIONS)
       INTO v_CapturedAutoIncrement, v_LiveCollation, v_LiveEngine, v_LiveOptions
       FROM INFORMATION_SCHEMA.TABLES ist
-     WHERE ist.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey
-       AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_TableKey;
+     WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR ist.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(ist.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+       AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */;
 
     IF v_StatsExpirySwapped = 1 AND @ss_rebuild_stats_expiry IS NOT NULL THEN
         BEGIN
@@ -447,8 +489,8 @@ BEGIN
        AND c.IsAutoIncrement = 1
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.COLUMNS isc
-                    WHERE isc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey
-                      AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey
+                    WHERE isc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR isc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(isc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                      AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                       AND SchemaSmith_NameKeyCI(isc.COLUMN_NAME) = c.ColumnKey);
 
     SET v_AutoIncrementInCopy = CASE WHEN v_Count > 0 THEN 1 ELSE 0 END;
@@ -508,8 +550,8 @@ BEGIN
        AND (c.GeneratedExpression IS NULL OR TRIM(c.GeneratedExpression) = '')
        AND EXISTS (SELECT 1
                      FROM INFORMATION_SCHEMA.COLUMNS isc
-                    WHERE isc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey
-                      AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey
+                    WHERE isc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR isc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(isc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                      AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */
                       AND SchemaSmith_NameKeyCI(isc.COLUMN_NAME) = c.ColumnKey);
 
     -- Nothing to copy AND rows to lose. Every live column is being removed, so the rows would survive only
@@ -614,15 +656,37 @@ BEGIN
         END IF;
     END WHILE;
     IF v_OwnsTablespace = 0 THEN
-        CALL SchemaSmith_TableTablespace(v_SchemaRaw, v_TableRaw, v_LiveTablespace);
+        -- The InnoDB catalog needs PROCESS (on the account that installed the helpers; in a drift helper database, the caller).
+        BEGIN
+            DECLARE CONTINUE HANDLER FOR 1227 SET v_PlacementUnread = 'tablespace';
+            CALL SchemaSmith_TableTablespace(v_SchemaRaw, v_TableRaw, v_LiveTablespace);
+        END;
         IF COALESCE(v_LiveTablespace, '') != '' THEN
             SET v_KeptOptions = CONCAT(v_KeptOptions, ' TABLESPACE ', SchemaSmith_SafeBacktickWrap(v_LiveTablespace));
         END IF;
     END IF;
     IF v_OwnsDataDirectory = 0 THEN
-        CALL SchemaSmith_TableDataDirectory(v_SchemaRaw, v_TableRaw, v_LiveDataDirectory);
+        BEGIN
+            DECLARE CONTINUE HANDLER FOR 1227 SET v_PlacementUnread = COALESCE(v_PlacementUnread, 'data directory');
+            CALL SchemaSmith_TableDataDirectory(v_SchemaRaw, v_TableRaw, v_LiveDataDirectory);
+        END;
         IF COALESCE(v_LiveDataDirectory, '') != '' THEN
             SET v_KeptOptions = CONCAT(v_KeptOptions, ' DATA DIRECTORY=', QUOTE(v_LiveDataDirectory));
+        END IF;
+    END IF;
+    -- Unread, the replacement would be created in the default location and the table would move without a word: a deploy
+    -- refuses the rebuild by name; a preview shows it without the placement and counts what it could not check.
+    IF v_PlacementUnread IS NOT NULL THEN
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(),
+            CONCAT('  The ', v_PlacementUnread, ' of ', v_TableRaw, ' could not be read: neither InnoDB''s catalog (PROCESS on the account that installed ',
+                   'SchemaSmith''s helpers; for a drift check in a helper database, on the account running it) nor SHOW CREATE TABLE showed it. ',
+                   'A rebuild without it would move the table to the default location.'));
+        IF p_WhatIf = 1 THEN
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            VALUES (CONNECTION_ID(), v_PlacementUnread, v_TableRaw, 'notChecked', 'the rebuild');
+        ELSE
+            SET @ss_msg = LEFT(CONCAT('Rebuild of ', v_TableRaw, ' refused: its ', v_PlacementUnread, ' cannot be read without PROCESS. See the deploy log.'), 128);
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
         END IF;
     END IF;
 
@@ -711,7 +775,8 @@ BEGIN
         ReferencedColumns TEXT,
         DeleteRule VARCHAR(64),
         UpdateRule VARCHAR(64),
-        Definition TEXT,
+        ChildColumnNames TEXT COLLATE utf8mb4_bin,
+        ReferencedColumnNames TEXT COLLATE utf8mb4_bin,
         Declared TINYINT NOT NULL DEFAULT 0,
         Need VARCHAR(500),
         Stmt TEXT
@@ -742,15 +807,18 @@ BEGIN
     -- in one expression is an illegal-mix error rather than a wrong answer. Every statement below either
     -- reads I_S alone or reads the temp tables alone, so no expression ever spans the two.
     -- MySQL below 8.0.14 gives a foreign key's referenced column in lowercase; its table's own column list keeps the declared spelling.
-    INSERT INTO _SchemaSmith_RebuildInboundFks (ChildSchema, ChildTable, AlterTable, ConstraintName, ChildColumns, ReferencedColumns, DeleteRule, UpdateRule)
+    CALL SchemaSmith_ResolveDeferredSkips(p_Schema, CONCAT('the rebuild of ', p_Table));
+    INSERT INTO _SchemaSmith_RebuildInboundFks (ChildSchema, ChildTable, AlterTable, ConstraintName, ChildColumns, ReferencedColumns, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule)
     SELECT kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.TABLE_NAME, kcu.CONSTRAINT_NAME,
            GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(kcu.COLUMN_NAME), '`') ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','),
            GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(COALESCE(CASE WHEN SchemaSmith_ServerVersionPatchNum() BETWEEN 80000 AND 80013 THEN (SELECT c.COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = kcu.REFERENCED_TABLE_SCHEMA AND c.TABLE_NAME = kcu.REFERENCED_TABLE_NAME AND c.COLUMN_NAME = kcu.REFERENCED_COLUMN_NAME LIMIT 1) END, kcu.REFERENCED_COLUMN_NAME)), '`') ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','),
+           CONCAT('[', GROUP_CONCAT(JSON_QUOTE(kcu.COLUMN_NAME) ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','), ']'),
+           CONCAT('[', GROUP_CONCAT(JSON_QUOTE(COALESCE(CASE WHEN SchemaSmith_ServerVersionPatchNum() BETWEEN 80000 AND 80013 THEN (SELECT c.COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = kcu.REFERENCED_TABLE_SCHEMA AND c.TABLE_NAME = kcu.REFERENCED_TABLE_NAME AND c.COLUMN_NAME = kcu.REFERENCED_COLUMN_NAME LIMIT 1) END, kcu.REFERENCED_COLUMN_NAME)) ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','), ']'),
            MAX(rc.DELETE_RULE), MAX(rc.UPDATE_RULE)
       FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
       JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc
         ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA AND rc.TABLE_NAME = kcu.TABLE_NAME AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
-     WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+     WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
        AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = v_TableKey
      GROUP BY kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.CONSTRAINT_NAME;
 
@@ -758,14 +826,14 @@ BEGIN
     SELECT kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.CONSTRAINT_NAME,
            COALESCE(CASE WHEN SchemaSmith_ServerVersionPatchNum() BETWEEN 80000 AND 80013 THEN (SELECT c.COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = kcu.REFERENCED_TABLE_SCHEMA AND c.TABLE_NAME = kcu.REFERENCED_TABLE_NAME AND c.COLUMN_NAME = kcu.REFERENCED_COLUMN_NAME LIMIT 1) END, kcu.REFERENCED_COLUMN_NAME)
       FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-     WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+     WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
        AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = v_TableKey;
 
     INSERT INTO _SchemaSmith_RebuildLiveColumns (ColumnKey, COLUMN_TYPE, CHARACTER_SET_NAME, COLLATION_NAME)
     SELECT SchemaSmith_NameKeyCI(isc.COLUMN_NAME), isc.COLUMN_TYPE, isc.CHARACTER_SET_NAME, isc.COLLATION_NAME
       FROM INFORMATION_SCHEMA.COLUMNS isc
-     WHERE isc.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey
-       AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey;
+     WHERE isc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR isc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(isc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(isc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+       AND SchemaSmith_IdentifierKey(isc.TABLE_NAME) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR isc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3)) */;
 
     UPDATE _SchemaSmith_RebuildInboundFkColumns k
       JOIN _SchemaSmith_RebuildInboundFks f
@@ -781,10 +849,7 @@ BEGIN
     UPDATE _SchemaSmith_RebuildInboundFks
        SET Stmt = CONCAT('ALTER TABLE ', SchemaSmith_SafeBacktickWrap(ChildSchema), '.',
                          SchemaSmith_SafeBacktickWrap(AlterTable),
-                         ' DROP FOREIGN KEY ', SchemaSmith_SafeBacktickWrap(ConstraintName)),
-           Definition = CONCAT('FOREIGN KEY (', ChildColumns, ') REFERENCES ', SchemaSmith_SafeBacktickWrap(v_SchemaRaw), '.',
-                               SchemaSmith_SafeBacktickWrap(v_TableRaw), ' (', ReferencedColumns, ') ON DELETE ', DeleteRule,
-                               ' ON UPDATE ', UpdateRule);
+                         ' DROP FOREIGN KEY ', SchemaSmith_SafeBacktickWrap(ConstraintName));
 
     -- Declared: this package defines the key on a table in this database, so the foreign-key pass adds it from that.
     UPDATE _SchemaSmith_RebuildInboundFks f
@@ -942,7 +1007,7 @@ BEGIN
                 VALUES (CONNECTION_ID(), CONCAT('  Table rebuild aborted for ', v_Qualified, ': the replacement holds ',
                         v_RowsAfter, ' rows but the original holds ', v_RowsBefore,
                         '. Nothing has been swapped -- the original table is untouched under its own name; the shadow ',
-                        v_ShadowQualified, ' is left in place for inspection and must be dropped deliberately.'));
+                        v_ShadowQualified, ' is left in place for inspection; the next rebuild of this table drops it.'));
                 SET @ss_msg = CONCAT('Table rebuild aborted for ', v_TableRaw, ': row count mismatch. See the deploy log.');
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
             END IF;
@@ -971,7 +1036,7 @@ BEGIN
             VALUES (CONNECTION_ID(), CONCAT('  Table rebuild aborted for ', v_Qualified, ': the original held ',
                     v_RowsBefore, ' rows when the copy started and holds ', v_RowsFinal,
                     ' now, so another session wrote to it mid-rebuild and those rows are not in the replacement. Nothing has been swapped -- the original table is untouched under its own name; the shadow ',
-                    v_ShadowQualified, ' is left in place for inspection and must be dropped deliberately. Re-run against a quiesced target.'));
+                    v_ShadowQualified, ' is left in place for inspection; the next rebuild of this table drops it. Re-run against a quiesced target.'));
             SET @ss_msg = CONCAT('Table rebuild aborted for ', v_TableRaw, ': the source changed mid-rebuild. See the deploy log.');
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
         END IF;
@@ -993,8 +1058,28 @@ BEGIN
             RESIGNAL;
         END;
         REPLACE INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable,
-                                                             ReferencedColumns, Definition, Declared)
-        SELECT f.ChildSchema, f.ChildTable, f.ConstraintName, v_SchemaRaw, v_TableRaw, f.ReferencedColumns, f.Definition, f.Declared
+                                                             ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared)
+        SELECT f.ChildSchema, f.ChildTable, f.ConstraintName, v_SchemaRaw, v_TableRaw,
+               f.ChildColumnNames, f.ReferencedColumnNames, f.DeleteRule, f.UpdateRule, f.Declared
+          FROM _SchemaSmith_RebuildInboundFks f;
+        -- This session's own copy: the foreign-key pass restores these from here, read from the catalog by this run,
+        -- and checks any other row in the table before it restores it. Same definition as in SchemaSmith_ForeignKeyQuench.
+        CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_SetAsideThisRun (
+            ChildSchema VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ChildTable VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            KeyName VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ParentSchema VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ParentTable VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+            ChildColumnNames TEXT COLLATE utf8mb4_bin NOT NULL,
+            ReferencedColumnNames TEXT COLLATE utf8mb4_bin NOT NULL,
+            DeleteRule VARCHAR(64) NOT NULL,
+            UpdateRule VARCHAR(64) NOT NULL,
+            PRIMARY KEY (ChildSchema, ChildTable, KeyName)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        REPLACE INTO _SchemaSmith_SetAsideThisRun (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable,
+                                                   ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule)
+        SELECT f.ChildSchema, f.ChildTable, f.ConstraintName, v_SchemaRaw, v_TableRaw,
+               f.ChildColumnNames, f.ReferencedColumnNames, f.DeleteRule, f.UpdateRule
           FROM _SchemaSmith_RebuildInboundFks f;
 
         SET @exec_sql = v_SwapSql;

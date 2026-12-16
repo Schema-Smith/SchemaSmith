@@ -190,6 +190,59 @@ public class JsonSchemaCheckTests
         Assert.That(findings[0].Message, Does.Contain("DataClassification"));
     }
 
+    // A fragment that requires a key requires it of every object of that type, as the docs promise: an object with no
+    // Extensions bag at all used to pass, since JSON Schema reads properties.Extensions only when Extensions is present.
+    private static JObject RequiresKeys(params string[] keys) =>
+        new() { ["type"] = "object", ["required"] = new JArray(keys.Cast<object>().ToArray()) };
+
+    private static JObject LevelOf(JObject schema, string level) => level switch
+    {
+        "table" => schema,
+        "column" => (JObject)schema["properties"]!["Columns"]!["items"]!,
+        _ => (JObject)schema["properties"]!["Indexes"]!["items"]!
+    };
+
+    [TestCase("table", @"{ ""Name"": ""Customer"", ""Columns"": [ { ""Name"": ""Id"", ""DataType"": ""int"", ""Extensions"": { ""Owner"": ""x"" } } ], ""Indexes"": [ { ""Name"": ""IX"", ""IndexColumns"": ""Id"", ""Extensions"": { ""Owner"": ""x"" } } ] }", "#")]
+    [TestCase("column", @"{ ""Name"": ""Customer"", ""Extensions"": { ""Owner"": ""x"" }, ""Columns"": [ { ""Name"": ""Id"", ""DataType"": ""int"" } ], ""Indexes"": [ { ""Name"": ""IX"", ""IndexColumns"": ""Id"", ""Extensions"": { ""Owner"": ""x"" } } ] }", "Columns[0]")]
+    [TestCase("index", @"{ ""Name"": ""Customer"", ""Extensions"": { ""Owner"": ""x"" }, ""Columns"": [ { ""Name"": ""Id"", ""DataType"": ""int"", ""Extensions"": { ""Owner"": ""x"" } } ], ""Indexes"": [ { ""Name"": ""IX"", ""IndexColumns"": ""Id"" } ] }", "Indexes[0]")]
+    public void ARequiredCustomProperty_IsRequiredOfAnObjectWithNoExtensions_AtEveryLevel(string level, string tableJson, string path)
+    {
+        var authored = FreshTablesSchema();
+        foreach (var l in new[] { "table", "column", "index" })
+            ((JObject)LevelOf(authored, l)["properties"]!)["Extensions"] = RequiresKeys("Owner");
+        // As --WriteSchemasOnly writes it: the merge carries the fragments forward.
+        CommitTablesSchema(SchemaGenerator.MergeExtensionsDefinition(FreshTablesSchema(), authored));
+        var tableFile = TableFilePath();
+        JsonFiles(tableFile);
+        FileContent(tableFile, tableJson);
+
+        var findings = new JsonSchemaCheck().Run(Context()).ToList();
+
+        Assert.That(findings, Has.Exactly(1).Items, string.Join("\n", findings.Select(f => $"{f.Code} {f.Message}")));
+        Assert.That(findings[0].Code, Is.EqualTo("SS-JSON-001"));
+        Assert.That(findings[0].Message, Does.Contain("missing required property 'Extensions'").And.Contain("requires Owner in it").And.Contain(path));
+    }
+
+    // A schema file written before the rule reads as stale once, and the rule is still enforced against it.
+    [Test]
+    public void ACommittedFragmentWrittenBeforeTheRule_ReadsAsStale_AndIsStillEnforced()
+    {
+        var old = FreshTablesSchema();
+        ColumnItemsProperties(old)["Extensions"] = RequiresKeys("DataClassification");
+        CommitTablesSchema(old);
+        var tableFile = TableFilePath();
+        JsonFiles(tableFile);
+        FileContent(tableFile, @"{ ""Name"": ""Customer"", ""Columns"": [ { ""Name"": ""Id"", ""DataType"": ""int"" } ] }");
+
+        var findings = new JsonSchemaCheck().Run(Context()).ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(findings.Select(f => f.Code), Does.Contain("SS-STALE-001"));
+            Assert.That(findings.Where(f => f.Code == "SS-JSON-001").Select(f => f.Message), Has.Some.Contains("requires DataClassification"));
+        });
+    }
+
     [Test]
     public void ValidFileAgainstFreshSchema_NoFindings()
     {
@@ -382,7 +435,7 @@ public class JsonSchemaCheckTests
         var findings = new JsonSchemaCheck().Run(Context()).ToList();
 
         Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-STALE-003" }), string.Join("\n", findings.Select(f => f.Message)));
-        Assert.That(findings[0].Message, Does.Contain("futurevalue").And.Contain("FutureMember"));
+        Assert.That(findings[0].Message, Does.Contain("FUTUREVALUE").And.Contain("FutureMember"));
     }
 
     [Test]
@@ -428,6 +481,71 @@ public class JsonSchemaCheckTests
         FileContent(tableFile, @"{ ""Name"": ""Customer"", ""Columns"": [ { ""Name"": ""Id"", ""DataType"": ""int"" } ] }");
 
         Assert.That(new JsonSchemaCheck().Run(Context()).Select(f => f.Code), Is.EqualTo(new[] { "SS-STALE-001" }));
+    }
+
+    // ---- A newer release may make an existing allowed value case-insensitive, and a space in such a value may be written
+    // plain or as "\ ". Both make the pattern wider, not different, so the file reads as newer and names the widening. ----
+
+    private static JObject WithPattern(string pattern) => new()
+    {
+        ["type"] = "object",
+        ["properties"] = new JObject { ["Value"] = new JObject { ["type"] = "string", ["pattern"] = pattern } }
+    };
+
+    [TestCase(@"^(?:[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt]|[Bb][Ii][Gg][Ii][Nn][Tt])$", "^(?:smallint|bigint)$", "'smallint' in any case")]
+    [TestCase(@"^(?:[Nn][Oo]\ [Aa][Cc][Tt][Ii][Oo][Nn]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee])$", "^(?:NO ACTION|CASCADE)$", "'NO ACTION' in any case")]
+    [TestCase(@"^(?:[Nn][Oo]\ [Aa][Cc][Tt][Ii][Oo][Nn]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee]|)$", "^(NO ACTION|CASCADE)?$", "'CASCADE' in any case")]
+    [TestCase(@"^(?:[Nn][Oo] [Aa][Cc][Tt][Ii][Oo][Nn]|[Cc][Aa][Ss][Cc][Aa][Dd][Ee]|)$", "^(NO ACTION|CASCADE)?$", "'NO ACTION' in any case")]
+    [TestCase(@"^(?:[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt]|[Tt][Ii][Nn][Yy][Ii][Nn][Tt])$", "^(?:smallint)$", "'tinyint'")]
+    public void AValueANewerReleaseAcceptsInAnyCase_ReadsAsNewer_AndIsNamed(string newer, string older, string named)
+    {
+        var unknown = new List<string>();
+
+        Assert.That(JsonSchemaCheck.DescribesForTest(WithPattern(newer), WithPattern(older), unknown), Is.True,
+            $"{newer} must hold everything {older} accepts");
+        Assert.That(unknown, Has.Some.Contains(named), string.Join("; ", unknown));
+    }
+
+    [TestCase("^(?:smallint|bigint)$", @"^(?:[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt]|[Bb][Ii][Gg][Ii][Nn][Tt])$", TestName = "Narrower: the older accepted any case")]
+    [TestCase("^(?:Primary)$", "^(?:PRIMARY)$", TestName = "Another spelling, not a wider one")]
+    [TestCase("^(?:[Ss]mallint)$", "^(?:smallint)$", TestName = "Partly folded: not a value list")]
+    [TestCase("^(?:smallint|bigint)$", "^(?:smallint|bigint|integer)$", TestName = "A value removed")]
+    public void APatternThatDoesNotHoldEverythingTheOlderAccepts_IsNotNewer(string newer, string older)
+    {
+        Assert.That(JsonSchemaCheck.DescribesForTest(WithPattern(newer), WithPattern(older), []), Is.False);
+    }
+
+    // What 2.8.0 and this release write for the same packages. This release only widened what 2.8.0 accepted (any case,
+    // new properties, the foreign-key actions' optional group now an empty alternative), so each file must read as newer.
+    private static JToken ReleaseSchema(string type, string release)
+    {
+        var name = typeof(JsonSchemaCheckTests).Assembly.GetManifestResourceNames().Single(n => n.EndsWith($".ReleaseSchemaPairs.{type}.{release}.schema"));
+        using var reader = new StreamReader(typeof(JsonSchemaCheckTests).Assembly.GetManifestResourceStream(name)!);
+        return JToken.Parse(reader.ReadToEnd());
+    }
+
+    [TestCase("tables.sqlserver")]
+    [TestCase("tables.postgresql")]
+    [TestCase("sequences.postgresql")]
+    [TestCase("tables.mysql")]
+    [TestCase("events.mysql")]
+    [TestCase("tables.mariadb")]
+    [TestCase("events.mariadb")]
+    public void TheSchemasThisReleaseWrites_ReadAsNewer_ThanThose280Wrote(string type)
+    {
+        var unknown = new List<string>();
+
+        Assert.That(JsonSchemaCheck.DescribesForTest(ReleaseSchema(type, "2026.12.0"), ReleaseSchema(type, "2.8.0"), unknown), Is.True,
+            $"{type}: this release's file must hold everything 2.8.0's does");
+        Assert.That(unknown, Has.Some.Contains("in any case"), $"{type}: and name the values it now accepts in any case: {string.Join("; ", unknown)}");
+    }
+
+    // 2.8.0 wrote the MariaDB sequence type as a nested regex, "(tinyint|...)( unsigned)?", not a list of values. A
+    // structure change is not something the comparison can read as wider, so it stays stale.
+    [Test]
+    public void TheMariaDbSequenceSchema_ChangedStructure_AndStillReadsAsStale()
+    {
+        Assert.That(JsonSchemaCheck.DescribesForTest(ReleaseSchema("sequences.mariadb", "2026.12.0"), ReleaseSchema("sequences.mariadb", "2.8.0"), []), Is.False);
     }
 
     // ---- Regression: #326 — a table named "Product" (MySQL-style file layout: no schema
@@ -499,7 +617,7 @@ public class JsonSchemaCheckTests
         JsonFiles(productFile);
         // TemplateOrder is a Product-only array. Validated against the products schema this is a TYPE
         // error; misclassified as a table it would instead be an unknown-property error, so the
-        // expected-Array wording is what proves the classification. (This used to lean on
+        // must-be-a-list wording is what proves the classification. (This used to lean on
         // ValidationScript being required, which it no longer is.)
         FileContent(productFile, @"{ ""Name"": ""Acme"", ""TemplateOrder"": ""not-an-array"" }");
 
@@ -508,8 +626,7 @@ public class JsonSchemaCheckTests
         Assert.That(findings, Has.Exactly(1).Items);
         Assert.That(findings[0].Code, Is.EqualTo("SS-JSON-001"));
         Assert.That(findings[0].Location, Is.EqualTo(productFile));
-        Assert.That(findings[0].Message, Does.Contain("TemplateOrder"));
-        Assert.That(findings[0].Message, Does.Contain("Array"));
+        Assert.That(findings[0].Message, Is.EqualTo(@"'TemplateOrder' at #/TemplateOrder is the text ""not-an-array""; it must be a list"));
     }
 
     // ---- Extra coverage beyond the brief's mandatory list ----

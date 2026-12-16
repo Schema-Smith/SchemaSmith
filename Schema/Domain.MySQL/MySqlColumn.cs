@@ -15,7 +15,7 @@ namespace Schema.Domain.MySQL
         [JsonProperty(Order = 101)]
         public bool AutoIncrement { get; set; }
 
-        [SchemaProperty(Pattern = "STORED|VIRTUAL")]
+        [SchemaProperty(Pattern = "STORED|VIRTUAL", PatternIgnoreCase = true)]
         [JsonProperty(Order = 102)]
         public string Generated { get; set; }
 

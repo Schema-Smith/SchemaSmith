@@ -22,7 +22,7 @@ namespace Schema.Domain.MariaDb
         [JsonProperty(Order = 111)]
         public string CheckExpression { get; set; }
 
-        [SchemaProperty(Pattern = "RowStart|RowEnd",
+        [SchemaProperty(Pattern = "RowStart|RowEnd", PatternIgnoreCase = true,
             Description = "MariaDB only, on a table with IsSystemVersioned. The column is the engine's ROW START or ROW END: declare both, as TIMESTAMP(6) (or BIGINT UNSIGNED for transaction-precise history), and the pair becomes PERIOD FOR SYSTEM_TIME. Invisible hides one. Omitted, the table has the implicit hidden row_start/row_end. An existing table with the implicit pair takes declared ones from MariaDB 11.7, with SystemVersioningAlterHistory set to KEEP; below 11.7 it keeps the implicit pair and the deploy records a downgrade. MariaDB adds the ROW END column to every unique key of such a table itself, so a key declared without it compares equal.")]
         [JsonProperty(Order = 112, NullValueHandling = NullValueHandling.Ignore)]
         public string GeneratedAlways { get; set; }

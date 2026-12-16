@@ -959,6 +959,8 @@ EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'CdcNarrow
                 Assert.That(ex.Message, Does.Contain("change table [cdc].[dbo_CdcNarrow_CT] of capture instance dbo_CdcNarrow"));
                 Assert.That(ex.Message, Does.Contain("(the longest is 34 characters)").And.Not.Contain("tempdb"), "the reason is the history's, not the probe's");
                 Assert.That(ex.Message, Does.Contain("@source_name = N'CdcNarrow', @capture_instance = N'dbo_CdcNarrow'"), "the message names the instance to drop");
+                // The refusal comes after the deploy has created, renamed and dropped tables, so it claims only what is true.
+                Assert.That(ex.Message, Does.Contain("No existing column has been altered").And.Not.Contain("Nothing has been changed"));
                 Assert.That(valType, Is.EqualTo("VARCHAR(50)"), "nothing on the table changed");
                 Assert.That(otherType, Is.EqualTo("INT"), "not even the change that would have been fine");
                 Assert.That(instances, Is.EqualTo(1));

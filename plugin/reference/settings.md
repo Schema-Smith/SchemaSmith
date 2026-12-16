@@ -38,7 +38,7 @@ Each tool reads `<Tool>.settings.json` in the current folder, or the file named 
 }
 ```
 
-`SchemaPackagePath` is the folder holding the package's `Product.json`. A template deploys to the databases its `DatabaseIdentificationScript` names. A package extracted by SchemaTongs has none, so name the database for each template under `Target:TemplateTargets:<template>:Databases`; the template's name is in the package's `Product.json` (`TemplateOrder`). Add `"CreateIfMissing": true` beside `Databases` to create a database that does not exist yet.
+`SchemaPackagePath` is the folder holding the package's `Product.json`. A template deploys to the databases its `DatabaseIdentificationScript` names. In a package extracted by SchemaTongs that script names the database it was extracted from, through a `{{<template>Db}}` token in `Product.json`. To deploy anywhere else, name the database for each template under `Target:TemplateTargets:<template>:Databases`, which takes the script's place; the template's name is in the package's `Product.json` (`TemplateOrder`). Add `"CreateIfMissing": true` beside `Databases` to create a database that does not exist yet.
 
 ## Log folder
 

@@ -340,6 +340,39 @@ public class SystemVersioningDeployTests : BaseTableQuenchTests
         return cmd.ExecuteScalar() as string;
     }
 
+    // QUOTE(NULL) is the word NULL, not a NULL, so an interval declared without StartsAt was created with "STARTS NULL" and
+    // the engine refused the table ("wrong value for 'STARTS'").
+    [Test]
+    public void ASystemTimeIntervalWithoutStartsAt_IsCreated()
+    {
+        const string table = "SysTimeNoStarts";
+        using var conn = DbConnectionFactory.ForPlatform(Platform.MariaDb).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        if (Scalar(cmd, "SELECT SchemaSmith_SupportsSystemTimePartitionCount()") == 0)
+            Assert.Ignore("This server cannot create SYSTEM_TIME partitioning by interval (MariaDB 10.5+).");
+        cmd.CommandText = $"DROP TABLE IF EXISTS `{table}`";
+        cmd.ExecuteNonQuery();
+        try
+        {
+            RunTableQuenchProc(cmd, SystemTimePackage(table, """{ "Method": "SYSTEM_TIME", "SystemTime": { "Interval": "1 MONTH" } }"""));
+
+            cmd.CommandText = $"SHOW CREATE TABLE `{_mainDb}`.`{table}`";
+            string created;
+            using (var reader = cmd.ExecuteReader()) { reader.Read(); created = reader.GetString(1); }
+            Assert.Multiple(() =>
+            {
+                Assert.That(LiveSystemTimeMethod(cmd, table), Is.EqualTo("SYSTEM_TIME"), created);
+                Assert.That(created, Does.Contain("INTERVAL 1 MONTH"), created);
+            });
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS `{table}`";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     // The interval form, as the engine writes it on extraction. Where AUTO or the count form is newer than the server,
     // the table is still created versioned, without what it cannot have, and the loss is recorded.
     [Test]

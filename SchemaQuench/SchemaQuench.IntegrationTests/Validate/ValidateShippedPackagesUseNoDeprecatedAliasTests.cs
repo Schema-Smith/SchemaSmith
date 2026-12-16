@@ -38,6 +38,23 @@ public class ValidateShippedPackagesUseNoDeprecatedAliasTests : ValidateFixtureT
             $"{offenders.Count} deprecated-alias use(s) in {tree} ({packages.Count} packages scanned):\n  " + string.Join("\n  ", offenders));
     }
 
+    // A name two PostgreSQL objects share fails the deploy, so no package we ship or test with may carry one; and a check
+    // that reported one in a working package would be wrong.
+    [TestCase("Demos", Category = "DemoPackages")]
+    [TestCase("TestProducts")]
+    public void NoPackage_GivesTwoPostgreSqlObjectsOneName(string tree)
+    {
+        var packages = PackagesUnder(Path.Join(RepoRoot(), tree));
+        Assert.That(packages, Is.Not.Empty, $"found no packages under {tree} -- the scan proves nothing");
+
+        var offenders = packages.SelectMany(package => RunValidate(package).Findings
+                .Where(f => f.Code == "SS-DUP-003")
+                .Select(f => $"{Path.GetRelativePath(RepoRoot(), package)}: {f.Message}"))
+            .ToList();
+
+        Assert.That(offenders, Is.Empty, $"{offenders.Count} name clash(es) in {tree}:\n  " + string.Join("\n  ", offenders));
+    }
+
     // A package is a directory holding both Product.json and Templates/ -- a table merely named Product.json
     // is not one.
     private static List<string> PackagesUnder(string root) =>

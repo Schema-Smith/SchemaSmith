@@ -1,7 +1,7 @@
 {
   "name": "schemasmith",
   "displayName": "SchemaSmith",
-  "version": "2.8.0",
+  "version": "2026.12.0",
   "description": "Operates the SchemaSmith command-line tools from a conversation: install, settings, extraction, validation, preview, a deployment you confirm, drift checks, reading a run's results, and the GitHub Action.",
   "author": {
     "name": "SchemaSmith Contributors",

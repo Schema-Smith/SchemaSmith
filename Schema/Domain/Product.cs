@@ -34,7 +34,7 @@ namespace Schema.Domain
         // Recommended, not required: SchemaQuench runs it only when it is set
         // (ProductQuench: `if (!string.IsNullOrWhiteSpace(...))`), so marking it Required made
         // --Validate reject packages that deploy perfectly well.
-        [SchemaProperty(Description = "Recommended. SQL run after deployment to validate the product; skipped when unset.")]
+        [SchemaProperty(Description = "Recommended. SQL run on the server before any deployment work, to confirm this is the right server; a result that is not true stops the run. Skipped when unset.")]
         [JsonProperty(Order = 2)]
         public string ValidationScript { get; set; }
 
@@ -68,6 +68,10 @@ namespace Schema.Domain
 
         [JsonProperty(Order = 10)]
         public string BaselineValidationScript { get; set; }
+
+        /// <summary>The baseline script before token values are put in, for the message that quotes it.</summary>
+        [JsonIgnore]
+        public string BaselineValidationScriptAsWritten { get; set; }
 
         [JsonProperty(Order = 11)]
         public string VersionStampScript { get; set; }
@@ -114,7 +118,7 @@ namespace Schema.Domain
         /// <summary>
         /// Product tier of the rebuild-policy cascade. Null inherits from the environment. Unlike the
         /// <c>Drop*RemovedFromProduct</c> flags above it, the levels do not combine — the nearest
-        /// declared policy wins whole (<c>ProductQuench.ResolveCascadedPolicy</c>).
+        /// declared policy wins whole (<c>PolicyCascade.ResolveCascadedPolicy</c>).
         /// </summary>
         [JsonProperty(Order = 22)]
         public RebuildPolicy RebuildPolicy { get; set; }
@@ -245,6 +249,7 @@ namespace Schema.Domain
             foreach (var folder in ScriptFolders)
                 folder.LoadSqlFiles(Path.GetDirectoryName(FilePath) ?? "", scriptTokens, Platform);
             ValidationScript = SqlScript.TokenReplace(ValidationScript ?? "", scriptTokens);
+            BaselineValidationScriptAsWritten = BaselineValidationScript;
             BaselineValidationScript = SqlScript.TokenReplace(BaselineValidationScript ?? "", scriptTokens);
             VersionStampScript = SqlScript.TokenReplace(VersionStampScript ?? "", scriptTokens);
         }

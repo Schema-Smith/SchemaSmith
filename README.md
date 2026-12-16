@@ -23,7 +23,7 @@ Self-contained, single-file executables for Windows, Linux, and macOS. No .NET r
 - **SchemaTongs** — Extracts databases into schema packages across all four platforms. Pure SQL extraction with no external SDKs, orphan detection with cleanup-script generation, post-extraction script validation, and subfolder preservation so your repository organization survives re-extraction.
 - **SchemaQuench** — Deploys schema packages to SQL Server, PostgreSQL, MySQL, and MariaDB. 10 execution slots (8 template, 2 product), conditional deployment via `ShouldApplyExpression`, secondary-server fan-out, FK-aware data delivery, checkpoint/resume, WhatIf analysis, indexed views (SQL Server), materialized views (PostgreSQL), and a token system that reaches every script.
 - **DataTongs** — Extracts table data and generates platform-aware MERGE scripts for SQL Server, PostgreSQL, MySQL, and MariaDB. Auto primary-key detection, complex type support (geometry, hierarchyid, binary), and full token resolution including MySQL.
-- **SchemaShears** — Carves an object-level patch (subset) package from a full product via a manifest. Emitted patches suppress drop-by-absence so omitted objects are preserved.
+- **SchemaShears** — Carves an object-level patch (subset) package from a full product via a manifest. Emitted patches suppress drop-by-absence so omitted objects are preserved; a template's indexed or materialized views go in all together or not at all.
 
 For the complete feature reference, see [docs/FEATURE_LIST.md](docs/FEATURE_LIST.md).
 
@@ -48,7 +48,7 @@ These are the minimum engine versions SchemaSmith supports. The floor is enforce
 | MySQL | 5.7.16 / 8.0.11 |
 | MariaDB | 10.2.13 |
 
-The floor is enforced from the detected server version — below it, the run aborts before any change. SchemaSmith reaches these floors by generating version-correct SQL for each target rather than demanding a uniform version: newer-version features are taken by an equivalent path (or degraded through a policy with a downgrade manifest) instead of refused. For SQL Server the target database's `compatibility_level` is also checked (100+). Full detail — the compatibility-level floor, the per-version feature adaptations, and how to raise the floor per product — is in the [Engine Version Compatibility](docs/end-user/reference/schemaquench.md#engine-version-compatibility) reference.
+The floor is enforced from the detected server version — below it, the run aborts before any change. SchemaSmith reaches these floors by generating version-correct SQL for each target rather than demanding a uniform version: newer-version features are taken by an equivalent path (or degraded through a policy with a downgrade manifest) instead of refused. For SQL Server the target database's `compatibility_level` is also checked (100+). Full detail — the compatibility-level floor, the per-version feature adaptations, and how to raise the floor per product — is in the [Engine Version Compatibility](docs/end-user/reference/engine-compatibility.md) reference.
 
 ## Installation
 
@@ -74,7 +74,7 @@ Installs all four CLI commands (`SchemaQuench`, `SchemaTongs`, `DataTongs`, `Sch
 curl -fsSL https://schemasmith.com/dl/install.sh | sh
 ```
 
-Installs the CLI tools (`schemaquench`, `schematongs`, `datatongs`, `schemashears`) from the official release binaries — to `/usr/local/bin` as root, otherwise `~/.local/bin`. Resolves the latest release automatically; pin a version with `INSTALL_VERSION=x.y.z` or redirect with `INSTALL_DIR=<path>`. Targets glibc-based Linux and macOS (Alpine/musl isn't supported — use the `.deb` / `.rpm` packages or a glibc base image).
+Installs the CLI tools (`schemaquench`, `schematongs`, `datatongs`, `schemashears`) from the official release binaries — to `/usr/local/bin` as root, otherwise `~/.local/bin`. Resolves the latest release automatically; pin a version with `INSTALL_VERSION=x.y.z` or redirect with `INSTALL_DIR=<path>`. Targets glibc-based Linux and macOS (Alpine/musl isn't supported — the binaries need glibc, so use a glibc-based distro or base image).
 
 ### GitHub Releases
 
@@ -123,7 +123,7 @@ docker run --rm -v "$PWD/schema:/pkg" \
   ghcr.io/schema-smith/schemaquench:2.8.0 --Validate
 ```
 
-Tags: `latest`, `X.Y.Z` (immutable), `X.Y`, `X`. Multi-arch (`linux/amd64` + `linux/arm64`). Configure via `SmithySettings_` environment variables (`__` denotes nesting) or a mounted `SchemaQuench.settings.json`; append `--Key:value` overrides as needed.
+Tags: `latest`, `YYYY.MM.N` (the full version, immutable) and `YYYY.MM` (that month's newest release). Multi-arch (`linux/amd64` + `linux/arm64`). Configure via `SmithySettings_` environment variables (`__` denotes nesting) or a mounted `SchemaQuench.settings.json`; append `--Key:value` overrides as needed.
 
 ## Claude Code
 
@@ -141,7 +141,7 @@ Run SchemaQuench in a workflow with the **SchemaSmith Deploy** action ([GitHub M
 ```yaml
 - name: WhatIf on PR
   if: github.event_name == 'pull_request'
-  uses: Schema-Smith/schemasmith-deploy@v2.8.0
+  uses: Schema-Smith/schemasmith-deploy@v2026.12.0
   with:
     mode: whatif
     product-path: ./schema
@@ -151,7 +151,7 @@ Run SchemaQuench in a workflow with the **SchemaSmith Deploy** action ([GitHub M
 
 - name: Deploy on merge
   if: github.ref == 'refs/heads/main'
-  uses: Schema-Smith/schemasmith-deploy@v2.8.0
+  uses: Schema-Smith/schemasmith-deploy@v2026.12.0
   with:
     mode: deploy
     product-path: ./schema
@@ -160,10 +160,10 @@ Run SchemaQuench in a workflow with the **SchemaSmith Deploy** action ([GitHub M
     password: ${{ secrets.DB_PASSWORD }}
 ```
 
-The action fetches the matching self-contained binary for the runner OS at run time — no runtime install. **Pinning a release tag (`@v2.8.0` above) is recommended for production** — a tag pins both the action and the CLI version it runs; `@main` tracks the latest action instead (the `version` input defaults from the ref).
+The action fetches the matching self-contained binary for the runner OS at run time — no runtime install. **Pinning a release tag (`@v2026.12.0` above) is recommended for production** — a tag pins both the action and the CLI version it runs; `@main` tracks the latest action instead (the `version` input defaults from the ref).
 
-- **Inputs:** `version`, `mode` (`deploy` / `whatif` / `validate` / `test-connection` / `preview-targets`), `product-path`, `server`, `user`, `password` (passed via env, never on the command line), `extra-args` (raw `--Key:value` passthrough — port, template/database/schema filters, `Drop*` toggles, connection properties, and more).
-- **Outputs:** `exit-code`, `log-dir`, `summary-path` (the `SchemaQuench - Summary.md`/`.json` — e.g. post a WhatIf summary as a PR comment).
+- **Inputs:** `version`, `mode` (`deploy` / `whatif` / `drift` / `validate` / `test-connection` / `preview-targets`), `product-path`, `server`, `user`, `password` (passed via env, never on the command line), `step-summary` (write the deployment summary to the job page; on by default), `pr-comment` (on a pull request, post the summary as a comment and update it on later runs; off by default, needs `pull-requests: write`), `extra-args` (raw `--Key:value` passthrough — port, template/database/schema filters, `Drop*` toggles, connection properties, and more).
+- **Outputs:** `exit-code`, `log-dir`, `summary-path` (`SchemaQuench - Summary.md`), `summary-json-path` (`SchemaQuench - Summary.json`).
 
 ## Quick Start
 

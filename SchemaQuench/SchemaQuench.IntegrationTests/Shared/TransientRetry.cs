@@ -1,6 +1,8 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.IO;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Schema.Utility;
 
@@ -28,10 +30,15 @@ internal static class TransientRetry
 
     // beforeRetry restores the starting state for a test whose claim depends on it: a retried deploy finds what the
     // failed attempt already created, which is a different deploy from the one the test describes.
-    public static void Run(Action action, Action beforeRetry = null) => Run(() => { action(); return 0; }, beforeRetry);
+    // label names the call in the retry note; without one the note gives the call's file and line, since a test can make several.
+    public static void Run(Action action, Action beforeRetry = null, string label = null,
+        [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0) =>
+        Run(() => { action(); return 0; }, beforeRetry, label, callerFile, callerLine);
 
-    public static T Run<T>(Func<T> func, Action beforeRetry = null)
+    public static T Run<T>(Func<T> func, Action beforeRetry = null, string label = null,
+        [CallerFilePath] string callerFile = "", [CallerLineNumber] int callerLine = 0)
     {
+        var call = label ?? $"{Path.GetFileName(callerFile)}:{callerLine}";
         for (var attempt = 1; attempt < Attempts; attempt++)
         {
             try
@@ -43,7 +50,7 @@ internal static class TransientRetry
             {
                 // A retried call that had already changed something can explain an assertion that fails only in a full run.
                 // Out as well as Progress: the console logger hides Progress, and Out lands in the test's TRX output.
-                var note = $"TransientRetry: attempt {attempt} of {TestContext.CurrentContext.Test.Name} failed: {e.Message}";
+                var note = $"TransientRetry: attempt {attempt} of {TestContext.CurrentContext.Test.Name} ({call}) failed: {e.Message}";
                 TestContext.Progress.WriteLine(note);
                 TestContext.Out.WriteLine(note);
                 // Growing and jittered: a flat second ran all ten attempts into one stream of other workers' DDL (MariaDB 10.6, 1684).

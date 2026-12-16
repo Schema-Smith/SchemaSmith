@@ -87,6 +87,45 @@ public class TableFileNameCheckTests
         Assert.That(findings[0].Message, Does.Contain("'Customers~v1.json'"));
     }
 
+    // A schema template's table may name its schema as the token (the docs' accepted form) or as any schema; either way
+    // the loader refuses a dotted file name there, so the suggestion must never carry a schema segment.
+    [TestCase("{{SchemaName}}", "", "Customers.json")]
+    [TestCase("[{{SchemaName}}]", "", "Customers.json")]
+    [TestCase("{{SchemaName}}", "v1", "Customers~v1.json")]
+    public void SchemaTemplateTable_NamingItsSchema_IsCanonicalWithoutASchemaSegment(string schema, string variant, string canonical)
+    {
+        StubSchemaTemplate();
+        StubTableFiles((Path.Join(TablesDir, canonical), TableJson(schema, "Customers", variant, variant == "" ? "" : "1=1")));
+
+        Assert.That(new TableFileNameCheck().Run(Context()), Is.Empty);
+    }
+
+    [Test]
+    public void SchemaTemplateTable_NamingItsSchema_InAWrongFile_SuggestsTheUndottedName()
+    {
+        StubSchemaTemplate();
+        StubTableFiles((Path.Join(TablesDir, "Orders.json"), TableJson("{{SchemaName}}", "Customers")));
+
+        var findings = new TableFileNameCheck().Run(Context()).ToList();
+
+        Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-FILE-NAME-003" }));
+        Assert.That(findings[0].Message, Does.Contain("canonical name 'Customers.json'"));
+    }
+
+    // Materialized views are refused with a schema segment in a schema template, like tables; a sequence may name another
+    // schema there, so only the token itself is dropped from its name.
+    [TestCase("Materialized Views", "{{SchemaName}}", "order_totals.json")]
+    [TestCase("Materialized Views", "reporting", "order_totals.json")]
+    [TestCase("Sequences", "{{SchemaName}}", "order_totals.json")]
+    [TestCase("Sequences", "shared", "shared.order_totals.json")]
+    public void SchemaTemplateModeledObject_IsNamedAsTheLoaderAccepts(string folder, string schema, string canonical)
+    {
+        StubSchemaTemplate();
+        StubTableFiles((Path.Join(TemplateFolder(folder), canonical), TableJson(schema, "order_totals")));
+
+        Assert.That(new TableFileNameCheck().Run(Context(Platform.PostgreSQL)), Is.Empty);
+    }
+
     [Test]
     public void SchemaLessVariant_OutsideASchemaTemplate_KeepsTheDot()
     {

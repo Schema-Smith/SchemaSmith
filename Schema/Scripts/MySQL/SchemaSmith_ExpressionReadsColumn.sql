@@ -12,6 +12,7 @@ CREATE FUNCTION SchemaSmith_ExpressionReadsColumn(
 ) RETURNS TINYINT
 DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
     -- Whether a declared generation expression names the column as a whole identifier, bare or in backticks. A
     -- substring test read `total AS (price + tax_amount)` as reading `tax`, so two independent generated columns

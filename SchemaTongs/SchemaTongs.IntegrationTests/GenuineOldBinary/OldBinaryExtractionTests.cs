@@ -97,7 +97,7 @@ public class OldBinaryExtractionTests
             Assert.That(files, Has.Some.EndsWith("Tables/dbo.Customer.json"));
             Assert.That(files, Has.Some.EndsWith("Views/dbo.vCustomer.sql"));
             Assert.That(files, Has.Some.EndsWith("Synonyms/dbo.Cust.sql"), "the step after sequences must run");
-            Assert.That(files.Any(f => f.EndsWith("Sequences/dbo.OrderNo.sql")), Is.EqualTo(_serverMajor >= 11),
+            Assert.That(files.Any(f => f.EndsWith("Sequences/dbo.OrderNo.json")), Is.EqualTo(_serverMajor >= 11),
                 $"sequences are extracted from SQL Server 2012 (major 11); this server is major {_serverMajor}");
         });
     }

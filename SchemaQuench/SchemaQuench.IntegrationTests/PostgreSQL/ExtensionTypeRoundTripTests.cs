@@ -7,6 +7,7 @@ using Npgsql;
 using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.PostgreSQL;
 
@@ -30,6 +31,7 @@ public class ExtensionTypeRoundTripTests : BaseTableQuenchTests
             probe.CommandText = "SELECT COUNT(*) FROM pg_available_extensions WHERE name = 'vector'";
             withVector = Convert.ToInt32(probe.ExecuteScalar()) > 0;
             if (!withPostGis && !withVector) Assert.Ignore("Neither PostGIS nor pgvector is available on this server.");
+            probe.CommandTimeout = DatabaseDdlTimeout.Seconds;
             probe.CommandText = $"CREATE DATABASE \"{db}\"";
             probe.ExecuteNonQuery();
         }
@@ -75,6 +77,7 @@ public class ExtensionTypeRoundTripTests : BaseTableQuenchTests
             using var drop = server.CreateCommand();
             drop.CommandText = $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{db}' AND pid <> pg_backend_pid()";
             drop.ExecuteNonQuery();
+            drop.CommandTimeout = DatabaseDdlTimeout.Seconds;
             drop.CommandText = $"DROP DATABASE IF EXISTS \"{db}\"";
             drop.ExecuteNonQuery();
         }

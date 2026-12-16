@@ -136,15 +136,17 @@ BEGIN
   SELECT [ChildSchema] = OBJECT_SCHEMA_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT,
          [ChildTable] = OBJECT_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT,
          [KeyName] = fk.[name] COLLATE DATABASE_DEFAULT,
-         [Definition] = CAST('FOREIGN KEY (' + STUFF((SELECT ',' + QUOTENAME(COL_NAME(fkc.parent_object_id, fkc.parent_column_id))
-                                                       FROM sys.foreign_key_columns fkc WHERE fkc.constraint_object_id = fk.[object_id]
-                                                      ORDER BY fkc.constraint_column_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '') +
-                             ') REFERENCES ' + @v_SchemaBr + '.' + @v_TableBr + ' (' +
-                             STUFF((SELECT ',' + QUOTENAME(COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id))
+         -- The key as its parts, read from the catalog: column names as <c i="n">name</c>, each action as the catalog
+         -- names it. The restore quotes every name and takes the actions from a closed list, so nothing stored is run as text.
+         [ChildColumnNames] = CAST((SELECT fkc.constraint_column_id AS [@i], COL_NAME(fkc.parent_object_id, fkc.parent_column_id) AS [text()]
                                       FROM sys.foreign_key_columns fkc WHERE fkc.constraint_object_id = fk.[object_id]
-                                     ORDER BY fkc.constraint_column_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '') +
-                             ') ON DELETE ' + REPLACE(fk.delete_referential_action_desc, '_', ' ') + ' ON UPDATE ' + REPLACE(fk.update_referential_action_desc, '_', ' ') +
-                             CASE WHEN fk.is_not_for_replication = 1 THEN ' NOT FOR REPLICATION' ELSE '' END AS NVARCHAR(MAX)),
+                                     ORDER BY fkc.constraint_column_id FOR XML PATH('c')) AS NVARCHAR(MAX)),
+         [ReferencedColumnNames] = CAST((SELECT fkc.constraint_column_id AS [@i], COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) AS [text()]
+                                           FROM sys.foreign_key_columns fkc WHERE fkc.constraint_object_id = fk.[object_id]
+                                          ORDER BY fkc.constraint_column_id FOR XML PATH('c')) AS NVARCHAR(MAX)),
+         [DeleteAction] = CAST(REPLACE(fk.delete_referential_action_desc, '_', ' ') AS NVARCHAR(60)) COLLATE DATABASE_DEFAULT,
+         [UpdateAction] = CAST(REPLACE(fk.update_referential_action_desc, '_', ' ') AS NVARCHAR(60)) COLLATE DATABASE_DEFAULT,
+         [NotForReplication] = CAST(fk.is_not_for_replication AS BIT),
          [ReferencedColumns] = CAST(STUFF((SELECT ', ' + QUOTENAME(COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id))
                                              FROM sys.foreign_key_columns fkc WHERE fkc.constraint_object_id = fk.[object_id]
                                             ORDER BY fkc.constraint_column_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') AS NVARCHAR(MAX)),
@@ -199,8 +201,8 @@ BEGIN
     IF OBJECT_ID('tempdb..#Indexes') IS NOT NULL
       INSERT INTO #RebuildDeclaredKeyColumns ([IndexName], [ColumnName])
         SELECT i.[IndexName],
-               SchemaSmith.fn_StripBracketWrapping(CASE WHEN UPPER(v.[Item]) LIKE '% DESC' THEN RTRIM(LEFT(v.[Item], LEN(v.[Item]) - 5))
-                                                        WHEN UPPER(v.[Item]) LIKE '% ASC' THEN RTRIM(LEFT(v.[Item], LEN(v.[Item]) - 4))
+               SchemaSmith.fn_StripBracketWrapping(CASE WHEN UPPER(v.[Item] COLLATE Latin1_General_BIN2) LIKE '% DESC' THEN RTRIM(LEFT(v.[Item], LEN(v.[Item]) - 5))
+                                                        WHEN UPPER(v.[Item] COLLATE Latin1_General_BIN2) LIKE '% ASC' THEN RTRIM(LEFT(v.[Item], LEN(v.[Item]) - 4))
                                                         ELSE v.[Item] END)
           FROM #Indexes i WITH (NOLOCK)
           CROSS APPLY SchemaSmith.fn_SplitList(i.[IndexColumns], ',') l
@@ -363,7 +365,7 @@ BEGIN
   SELECT TOP 1 @v_DeclaredIdentityColumn = c.[ColumnName]
     FROM #Columns c WITH (NOLOCK)
     WHERE c.[Schema] = @v_SchemaBr AND c.[TableName] = @v_TableBr
-      AND UPPER(LTRIM(RTRIM(c.[DataType]))) LIKE '% IDENTITY%'
+      AND UPPER(LTRIM(RTRIM(c.[DataType])) COLLATE Latin1_General_BIN2) LIKE '% IDENTITY%'
     ORDER BY c.[_RowId]
 
   DECLARE @v_CapturedIdentity DECIMAL(38, 0) = NULL
@@ -416,7 +418,7 @@ BEGIN
                                       WHERE c.[Schema] = @v_SchemaBr AND c.[TableName] = @v_TableBr
                                         AND RTRIM(ISNULL(c.[ComputedExpression], '')) = ''
                                         AND ISNULL(c.[IsColumnSet], 0) = 0
-                                        AND UPPER(LTRIM(RTRIM(c.[DataType]))) <> 'TIMESTAMP'
+                                        AND UPPER(LTRIM(RTRIM(c.[DataType])) COLLATE Latin1_General_BIN2) <> 'TIMESTAMP'
                                         AND COLUMNPROPERTY(@v_ObjectId, SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), 'ColumnId') IS NOT NULL
                                       ORDER BY c.[_RowId]
                                       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
@@ -498,8 +500,8 @@ BEGIN
                                                  WHERE h.[object_id] = @v_ObjectId AND h.index_id < 2 AND ds.[type] = 'FG')),
          @v_ShadowTextImage = CASE WHEN EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
                                                  WHERE c.[Schema] = @v_SchemaBr AND c.[TableName] = @v_TableBr AND ISNULL(c.[FileStream], 0) = 0
-                                                   AND (UPPER(REPLACE(c.[DataType], ' ', '')) LIKE '%(MAX)%'
-                                                        OR UPPER(c.[DataType]) IN ('TEXT', 'NTEXT', 'IMAGE', 'XML') OR UPPER(c.[DataType]) LIKE 'XML(%'))
+                                                   AND (UPPER(REPLACE(c.[DataType], ' ', '') COLLATE Latin1_General_BIN2) LIKE '%(MAX)%'
+                                                        OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) IN ('TEXT', 'NTEXT', 'IMAGE', 'XML') OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) LIKE 'XML(%'))
                                    THEN COALESCE(t.[TextImageFileGroup], (SELECT QUOTENAME(ds.[name]) FROM sys.tables st JOIN sys.data_spaces ds ON ds.data_space_id = st.lob_data_space_id
                                                                            WHERE st.[object_id] = @v_ObjectId AND st.lob_data_space_id <> 0
                                                                              AND st.lob_data_space_id <> (SELECT h.data_space_id FROM sys.indexes h WHERE h.[object_id] = @v_ObjectId AND h.index_id < 2))) END,
@@ -603,6 +605,21 @@ BEGIN
   ----------------------------------------------------------------------------------------------------
   SET XACT_ABORT ON
 
+  -- Taken before the keys are recorded and held until this session's foreign-key pass ends (ForeignKeyQuench releases it):
+  -- while it is held, another deploy's foreign-key pass leaves the records to this one, which it could not otherwise tell
+  -- from records a stopped run left. A deploy putting back a stopped run's records holds it exclusively while it does;
+  -- this waits for that, up to the session's lock timeout, and is refused past it before anything changes.
+  IF EXISTS (SELECT 1 FROM #RebuildInboundKeys) AND APPLOCK_MODE('public', N'SchemaSmith_RebuildSetAside', 'Session') = 'NoLock'
+  BEGIN
+    DECLARE @v_SetAsideLock INT
+    EXEC @v_SetAsideLock = sp_getapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockMode = 'Shared', @LockOwner = 'Session'
+    IF @v_SetAsideLock < 0
+    BEGIN
+      RAISERROR('Rebuild of %s stopped before anything changed: it waited for another deploy in this database that was putting back foreign keys a table rebuild had set aside, until its lock timeout ran out. Run again once that deploy has finished.', 16, 1, @v_Qualified)
+      RETURN
+    END
+  END
+
   BEGIN TRY
     BEGIN TRANSACTION
 
@@ -627,9 +644,24 @@ BEGIN
     DELETE s FROM SchemaSmith.RebuildSetAsideForeignKeys s
      WHERE EXISTS (SELECT 1 FROM #RebuildInboundKeys k
                     WHERE k.[ChildSchema] = s.[ChildSchema] AND k.[ChildTable] = s.[ChildTable] AND k.[KeyName] = s.[KeyName])
-    INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [Definition], [WasTrusted], [WasEnabled], [Declared])
-      SELECT k.[ChildSchema], k.[ChildTable], k.[KeyName], @v_SchemaRaw, @v_TableRaw, k.[Definition], k.[WasTrusted], k.[WasEnabled], k.[Declared]
+    INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames],
+                                                        [ReferencedColumnNames], [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled], [Declared])
+      SELECT k.[ChildSchema], k.[ChildTable], k.[KeyName], @v_SchemaRaw, @v_TableRaw, k.[ChildColumnNames],
+             k.[ReferencedColumnNames], k.[DeleteAction], k.[UpdateAction], k.[NotForReplication], k.[WasTrusted], k.[WasEnabled], k.[Declared]
         FROM #RebuildInboundKeys k
+    -- This session's own copy, created by the parse that started this run: the foreign-key pass restores these from it, and
+    -- checks any other row in the table before it restores it.
+    IF OBJECT_ID('tempdb..#SchemaSmithSetAsideThisRun') IS NOT NULL
+    BEGIN
+      DELETE m FROM #SchemaSmithSetAsideThisRun m
+       WHERE EXISTS (SELECT 1 FROM #RebuildInboundKeys k
+                      WHERE k.[ChildSchema] = m.[ChildSchema] AND k.[ChildTable] = m.[ChildTable] AND k.[KeyName] = m.[KeyName])
+      INSERT INTO #SchemaSmithSetAsideThisRun ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames],
+                                               [ReferencedColumnNames], [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled])
+        SELECT k.[ChildSchema], k.[ChildTable], k.[KeyName], @v_SchemaRaw, @v_TableRaw, k.[ChildColumnNames],
+               k.[ReferencedColumnNames], k.[DeleteAction], k.[UpdateAction], k.[NotForReplication], k.[WasTrusted], k.[WasEnabled]
+          FROM #RebuildInboundKeys k
+    END
 
     IF @v_DropInboundFkSql IS NOT NULL EXEC(@v_DropInboundFkSql)
 

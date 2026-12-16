@@ -22,17 +22,17 @@ The practical approach works the same way across all alignment settings:
 
 2. **Build up the repository in stages.** Don't try to capture everything in one shot. Add objects to your schema package in controlled stages -- maybe one schema area at a time. Deploy each stage, verify performance, confirm the deployment window is acceptable.
 
-3. **Keep enforcement off during alignment.** While building up the repository, you don't want to accidentally drop objects you haven't captured yet. Leave enforcement settings (`DropUnknownIndexes`, `DropTablesRemovedFromProduct`) off until you're confident the repository represents the complete desired state.
+3. **Keep enforcement off during alignment.** While building up the repository, you don't want to accidentally drop objects you haven't captured yet. Two of the settings below are on unless you turn them off, so set them before the first deploy: `"DropTablesRemovedFromProduct": false` in `SchemaQuench.settings.json` (or `SmithySettings_DropTablesRemovedFromProduct=false` in the environment), and `"UpdateFillFactor": false` in each `Template.json`. `DropUnknownIndexes` is off by default -- leave it off. Keep all three off until you're confident the repository represents the complete desired state.
 
 4. **Turn on enforcement to prevent drift from returning.** Once the schema definition is clear and you have verified alignment across environments, enable the enforcement settings. From then on, each deploy removes what those settings cover, so drift of that kind does not survive the next run. SchemaSmith does not stop someone changing a database between deploys.
 
 ### Settings that follow this pattern
 
-| Setting | What it enforces | What goes wrong if you enable too early |
-|---------|-----------------|----------------------------------------|
-| `DropUnknownIndexes` | Index alignment | Indexes dropped that you haven't captured yet. Deployment may take much longer than expected, and query performance may degrade. |
-| `DropTablesRemovedFromProduct` | Table cleanup | Tables dropped, data gone, rollback requires restore from backup. |
-| `UpdateFillFactor` | Fill factor alignment | Every index on every table rebuilt to match declared fill factors -- potentially hours of deployment time on large databases. |
+| Setting | Default | What it enforces | What goes wrong if you enable too early |
+|---------|---------|-----------------|----------------------------------------|
+| `DropUnknownIndexes` | Off | Index alignment | Indexes dropped that you haven't captured yet. Deployment may take much longer than expected, and query performance may degrade. |
+| `DropTablesRemovedFromProduct` | On | Table cleanup | Tables dropped, data gone, rollback requires restore from backup. |
+| `UpdateFillFactor` | On (in `Template.json`; SQL Server and PostgreSQL) | Fill factor alignment | Every index on every table rebuilt to match declared fill factors -- potentially hours of deployment time on large databases. |
 
 ### Bite-sized is the only size
 
@@ -142,7 +142,7 @@ The same pattern works at the table level. In the table's JSON file:
 
 Quench, verify, remove `OldName`. The workflow is identical.
 
-The mechanics behind this -- what happens when both names are present, how a rename is ordered against drop-by-absence, what is taken down and restored around the renamed object, and case-only renames -- are in [Renames with OldName](../reference/schema-packages.md#renames-with-oldname). For the full table and column JSON schema, see the [Schema Packages Reference](../reference/schema-packages.md).
+The mechanics behind this -- what happens when both names are present, how a rename is ordered against drop-by-absence, what is taken down and restored around the renamed object, and case-only renames -- are in [Renames with OldName](../reference/table-json.md#renames-with-oldname). For the full table and column JSON schema, see the [Schema Packages Reference](../reference/schema-packages.md).
 
 ## RunScriptsTwice -- idempotency testing
 
@@ -168,7 +168,7 @@ See [SchemaQuench Reference -- RunScriptsTwice](../reference/schemaquench.md#run
 
 Declare `MinimumVersion` in `Product.json` to set the version floor for a product. SchemaQuench detects each target's version before deployment begins -- if any target is below the floor, the run aborts cleanly with a diagnostic naming the offending servers. For targets that meet the floor, SchemaSmith adapts the DDL it generates to match the engine version automatically. You deploy the same package to older and newer targets; SchemaSmith picks the right form for each.
 
-See [SchemaQuench -- Engine Version Compatibility](../reference/schemaquench.md#engine-version-compatibility) for the full pre-flight behavior, version-adaptive code generation cases, and the supported engine floors. See the [Schema Packages Reference](../reference/schema-packages.md#productjson) for accepted `MinimumVersion` value formats.
+See [SchemaQuench -- Engine Version Compatibility](../reference/engine-compatibility.md) for the full pre-flight behavior, version-adaptive code generation cases, and the supported engine floors. See the [Schema Packages Reference](../reference/schema-packages.md#productjson) for accepted `MinimumVersion` value formats.
 
 ## Orphan handling strategies
 
@@ -320,6 +320,36 @@ This works across SQL Server, PostgreSQL, MySQL, and MariaDB -- wherever you can
 > **Note:** `IndexOnlyTableQuenches` is a template-level flag (default `false`). Each template in your product runs independently, so you can mix an index-only template for the third-party schema alongside a normal template for your own tables, all in one product.
 
 For the full property description, see [Schema Packages Reference -- Template.json](../reference/schema-packages.md#templatejson). For the quench-sequence detail of what runs and what's skipped, see [Database Quench Sequence](../reference/schemaquench.md#database-quench-sequence).
+
+## Two deploys at once
+
+Run one deployment per target at a time. Two deploys of the same product to the same database at once is never what you want:
+
+- **The same release twice** is wasted work at best.
+- **Two releases** are a race. SchemaQuench brings a database to the package it was given, object by object, so whichever deploy writes an object last decides it. An older release that finishes after a newer one undoes the newer one's changes, and nothing in either run can know which order you meant.
+- **Migration scripts.** Each run executes every run-once script it finds unrecorded, so two overlapping runs both execute it.
+
+No setting can make that safe, because the order of releases is a fact about your pipeline, not about the database. Serialize deploys per target: a concurrency group per environment in the pipeline, a lock on the environment, or one release train that every deploy waits in.
+
+**The guard rail.** SchemaQuench refuses the overlap rather than racing it. Before it changes anything, each deploy takes a lock for its product, template and schema in the target database. A second deploy that finds the lock held fails that target at once, with exit code `2`, and changes nothing in that database:
+
+```
+Another deploy of product 'Billing' (template 'Main') is running against billing: run 5d2c1a0e-7f3b-4a55-9a0c-1c2f6f0e8b11, started 2026-11-21 14:03:22 UTC by deploy-bot. This deploy changed nothing in billing. Two deploys of one product to one database at once can run its migration scripts twice and let an older release undo a newer one, so run one at a time.
+```
+
+The other run is named from the [deployment record](../reference/schemaquench.md#deployment-record) once it has written its row; a deploy that started a moment earlier may not have yet. The lock belongs to the database session, so a deploy whose process dies releases it when its connection closes, and a crashed run does not leave the target locked. A `--WhatIf` or `--Drift` run takes no lock, because it changes nothing. The lock is per database, so the product's `Before` scripts, which run on the server ahead of every database and on every deploy, may already have run when a database refuses; they are written to run any number of times. A refused deploy writes no deployment-record row, because it did not deploy.
+
+> **Warning:** The guard rail stops deploys that overlap. It cannot put them in order: a pipeline that runs an older release after a newer one has finished still takes the database back to the older package. Keep releases in order in the pipeline.
+
+Different products deployed to one database never share migration scripts, because each product's run-once record is its own, so the lock does not hold one back for the other. They can still change the same objects if their packages overlap, which is a reason to keep each object in one product.
+
+**Foreign keys a rebuild set aside.** A [table rebuild](../reference/configuration.md#rebuildpolicy) sets aside the foreign keys other tables hold against the table, and the same deploy puts them back later in its run. On SQL Server and PostgreSQL, another product's deploy into the same database in the meantime leaves them alone, prints a line for each, and lists it in its [summary](../reference/deployment-summary-report.md#objectchanges--what-actually-changed) as `waiting`, which is not a change and not drift:
+
+```
+  Foreign key [dbo].[OrderLines].[FK_OrderLines_Orders] waits: the deploy that set it aside while rebuilding a table is still running, and puts it back itself; if that deploy stops first, the next deploy does
+```
+
+A deploy that stops before putting its keys back leaves nothing waiting: the next deploy into that database puts them back. While one deploy does that, a rebuild in another waits for it, up to `Target:LockTimeoutSeconds`, and past it stops before changing anything, saying what it waited for. On PostgreSQL the two can each be holding what the other needs; the engine stops one, and SchemaQuench runs that step again, as it does for any deadlock. MySQL and MariaDB have no trusted or validated state for a key to lose, so there a key is put back as it was whichever deploy does it.
 
 ---
 

@@ -11,6 +11,7 @@ CREATE FUNCTION SchemaSmith_TablePeriodsJson(
     p_Table VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 ) RETURNS LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
     -- Name keys: the catalog may spell the schema and table differently from the caller (lower_case_table_names).
     DECLARE v_DbCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_Schema;
@@ -47,8 +48,8 @@ BEGIN
                                'EndColumn', pd.END_COLUMN_NAME)
                    ORDER BY pd.PERIOD SEPARATOR ','), ']')
         FROM INFORMATION_SCHEMA.PERIODS pd
-        WHERE pd.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pd.TABLE_SCHEMA) = v_DbKey
-          AND SchemaSmith_IdentifierKey(pd.TABLE_NAME) = v_TableKey
+        WHERE pd.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(pd.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR pd.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+          AND SchemaSmith_IdentifierKey(pd.TABLE_NAME) = v_TableKey AND (@@lower_case_table_names = 2 OR pd.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3))
           AND pd.PERIOD <> 'SYSTEM_TIME'
     ), '[]');
     */

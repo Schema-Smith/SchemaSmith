@@ -20,13 +20,14 @@ CREATE FUNCTION `SchemaSmith_IndexTypesMatch`(
     p_Table VARCHAR(64) CHARACTER SET utf8mb4)
 RETURNS TINYINT
 READS SQL DATA
+SQL SECURITY INVOKER
 BEGIN
   DECLARE v_engine VARCHAR(64) CHARACTER SET utf8mb4 DEFAULT NULL;
   DECLARE v_declared VARCHAR(32) CHARACTER SET utf8mb4;
   DECLARE v_live VARCHAR(32) CHARACTER SET utf8mb4 DEFAULT UPPER(TRIM(COALESCE(p_Live, '')));
 
   SELECT UPPER(ENGINE) INTO v_engine FROM information_schema.TABLES
-   WHERE TABLE_SCHEMA = p_Schema AND TABLE_NAME = SchemaSmith_StripBacktickWrapping(p_Table) LIMIT 1;
+   WHERE TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND TABLE_NAME = SchemaSmith_StripBacktickWrapping(p_Table) LIMIT 1;
   SET v_declared = UPPER(TRIM(COALESCE(NULLIF(TRIM(p_Declared), ''), 'BTREE')));
 
   IF v_declared = v_live THEN RETURN 1; END IF;

@@ -11,7 +11,7 @@ BEGIN
   -- pg_attribute.attcompression is a PostgreSQL 14 column (per-column TOAST compression); below 14 the
   -- property does not exist and there is no per-column compression, so the serialized form is 'DEFAULT'
   -- (matching how a PG14+ column with no explicit compression serializes). It is read via EXECUTE so the
-  -- column is referenced only at runtime on a server that actually has it — a static reference is a
+  -- column is referenced only at runtime on a server that actually has it - a static reference is a
   -- plan-time 42703 on an older server, including from SchemaTongs extraction. Keyed on the REAL server
   -- version (a physical column-existence question), not the override-aware ServerVersionNum().
   IF (current_setting('server_version_num')::int / 10000) >= 14 THEN

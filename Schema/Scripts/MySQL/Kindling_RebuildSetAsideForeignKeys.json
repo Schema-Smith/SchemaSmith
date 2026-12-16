@@ -39,13 +39,25 @@
       "Collation": "utf8mb4_bin"
     },
     {
-      "Name": "ReferencedColumns",
+      "Name": "ChildColumnNames",
       "DataType": "TEXT",
+      "Nullable": false,
+      "Collation": "utf8mb4_bin"
+    },
+    {
+      "Name": "ReferencedColumnNames",
+      "DataType": "TEXT",
+      "Nullable": false,
+      "Collation": "utf8mb4_bin"
+    },
+    {
+      "Name": "DeleteRule",
+      "DataType": "VARCHAR(64)",
       "Nullable": false
     },
     {
-      "Name": "Definition",
-      "DataType": "TEXT",
+      "Name": "UpdateRule",
+      "DataType": "VARCHAR(64)",
       "Nullable": false
     },
     {

@@ -86,6 +86,51 @@ public abstract class DeploymentHistorySharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // A fleet inventory: each target's engine as the server itself answers, in the summary's targets[].engine and on the
+    // record row. The expected values are read from the server here, never from the settings or the tool's own detection.
+    [Test]
+    public void ADeploy_RecordsTheTargetsEngine_AsTheServerReportsIt()
+    {
+        var runId = NewRun();
+        var run = RunDrift(switches: "");
+        Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
+
+        var detected = Scalar(TargetVersionDetector.GetVersionQuery(Platform))?.ToString();
+        var (version, editionText, compatibility) = Platform.GetBasePlatform() switch
+        {
+            Schema.Domain.Platform.SqlServer => (Scalar("SELECT CONVERT(varchar(50), SERVERPROPERTY('ProductVersion'))")?.ToString(),
+                Scalar("SELECT CONVERT(nvarchar(128), SERVERPROPERTY('Edition'))")?.ToString(),
+                (int?)Convert.ToInt32(Scalar($"SELECT compatibility_level FROM sys.databases WHERE name = N'{MainDb}'"))),
+            Schema.Domain.Platform.PostgreSQL => (Scalar("SELECT current_setting('server_version')")?.ToString()!.Split(' ')[0], (string)null, (int?)null),
+            _ => (Scalar("SELECT VERSION()")?.ToString(), Scalar("SELECT @@version_comment")?.ToString(), (int?)null)
+        };
+        var engine = Newtonsoft.Json.Linq.JObject.Parse(run.SummaryJson!)["targets"]![0]!["engine"];
+        string Text(string key) => engine?[key]?.Type is null or Newtonsoft.Json.Linq.JTokenType.Null ? null : engine[key]!.ToString();
+        var edition = Text("edition");
+        var editionNamed = Platform == Schema.Domain.Platform.SqlServer || Platform == Schema.Domain.Platform.MySQL;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(version, Is.Not.Empty, "setup: the engine reports a version");
+            Assert.That(engine?.Type, Is.EqualTo(Newtonsoft.Json.Linq.JTokenType.Object), "targets[].engine is written");
+            Assert.That(Text("version"), Is.EqualTo(version));
+            Assert.That(engine?["versionComparable"]?.ToObject<int>(), Is.EqualTo(VersionHelper.ParseDetectedVersion(detected, Platform)),
+                "the number the capability registry compares against");
+            Assert.That(engine?["patchComparable"]?.ToObject<int?>(), Is.EqualTo(VersionHelper.ParsePatchComparable(detected, Platform)));
+            Assert.That(Text("editionText"), Is.EqualTo(editionText));
+            if (editionNamed)
+                Assert.That(editionText, Does.Contain(edition ?? "<no edition token>"), "the token is the edition the server names");
+            else
+                Assert.That(edition, Is.Null, "this engine has no editions");
+            Assert.That(engine?["compatibilityLevel"]?.ToObject<int?>(), Is.EqualTo(compatibility));
+
+            Assert.That(Field(runId, "EngineVersion"), Is.EqualTo(version), "the record row says the same");
+            Assert.That(Field(runId, "EngineEdition"), Is.EqualTo((object)edition ?? (object)editionText ?? DBNull.Value),
+                "the token, else the engine's own words");
+            Assert.That(Field(runId, "CompatibilityLevel") is DBNull ? null : (int?)Convert.ToInt32(Field(runId, "CompatibilityLevel")), Is.EqualTo(compatibility));
+        });
+    }
+
     [Test]
     public void AFailingScript_LeavesAFinishedFailedRow()
     {
@@ -351,6 +396,12 @@ public abstract class DeploymentHistorySharedTests : ObjectScriptDeployFixture
             Assert.That(run.ExitCode, Is.EqualTo(1), run.Describe());
 
             Assert.That(Field(runId, "Outcome"), Is.EqualTo("Incomplete"));
+            // #801: each downgrade the engine reported says where it happened.
+            var downgrades = Newtonsoft.Json.Linq.JObject.Parse(run.SummaryJson!).SelectTokens("unsupportedDowngrade.downgrades[*]").ToList();
+            Assert.That(downgrades, Is.Not.Empty, "the summary lists the downgrade");
+            Assert.That(downgrades.Select(d => ((string)d["server"], (string)d["database"])),
+                Has.All.Matches<(string Server, string Database)>(d => !string.IsNullOrEmpty(d.Server) && d.Database == MainDb),
+                "every downgrade names the server and the database it was made on");
 
             // #616: a pipeline that expects the downgrade exits 0, and the record still says Incomplete.
             Exec(down.Drop);

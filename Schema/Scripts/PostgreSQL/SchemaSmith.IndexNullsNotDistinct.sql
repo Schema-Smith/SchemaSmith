@@ -10,7 +10,7 @@ DECLARE
 BEGIN
   -- pg_index.indnullsnotdistinct is a PostgreSQL 15 column; below 15 the property does not exist and
   -- is always false. It is read via EXECUTE so the column is referenced only at runtime on a server
-  -- that actually has it — a static reference is a plan-time 42703 on an older server, even from
+  -- that actually has it - a static reference is a plan-time 42703 on an older server, even from
   -- SchemaTongs extraction. Keyed on the REAL server version (a physical column-existence question),
   -- not the override-aware ServerVersionNum().
   IF (current_setting('server_version_num')::int / 10000) >= 15 THEN

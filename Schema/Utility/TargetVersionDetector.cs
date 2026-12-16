@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Data;
 using Schema.Domain;
@@ -75,6 +76,83 @@ namespace Schema.Utility
                 compatibilityLevel = DetectSqlServerCompatibilityLevel(command, databaseName);
 
             return new TargetVersionInfo(platform, raw, comparable.Value, compatibilityLevel);
+        }
+
+        /// <summary>
+        /// The version as a person reads it: the engine's own string on SQL Server, MySQL and MariaDB, and on PostgreSQL the
+        /// first word of server_version, falling back to major.minor of the server_version_num detection reads.
+        /// </summary>
+        public static string VersionText(TargetVersionInfo info, ServerEngineFacts facts)
+        {
+            if (info.Platform.GetBasePlatform() != Platform.PostgreSQL) return info.RawVersion?.Trim();
+            if (facts?.VersionText != null) return facts.VersionText;
+            return int.TryParse(info.RawVersion, out var num) ? $"{num / 10000}.{num % 10000}" : info.RawVersion;
+        }
+
+        /// <summary>
+        /// One read per server for what the version detection does not give: the edition on SQL Server, MySQL and MariaDB,
+        /// and the version text on PostgreSQL, whose detection reads only the number.
+        /// </summary>
+        public static ServerEngineFacts DetectServerFacts(IDbCommand command, Platform platform)
+        {
+            command.CommandText = platform.GetBasePlatform() switch
+            {
+                Platform.SqlServer =>
+                    "SELECT CONVERT(nvarchar(10), SERVERPROPERTY('EngineEdition')) + N' ' + CONVERT(nvarchar(128), SERVERPROPERTY('Edition'))",
+                Platform.PostgreSQL => "SELECT current_setting('server_version')",
+                _ => "SELECT @@version_comment"
+            };
+            return ParseServerFacts(platform, command.ExecuteScalar()?.ToString());
+        }
+
+        public static ServerEngineFacts ParseServerFacts(Platform platform, string raw)
+        {
+            raw = string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
+            switch (platform.GetBasePlatform())
+            {
+                case Platform.SqlServer:
+                    if (raw == null) return new ServerEngineFacts(null, null, null);
+                    var parts = raw.Split(' ', 2);
+                    var hasNumber = parts.Length == 2 && int.TryParse(parts[0], out _);
+                    int? engineEdition = hasNumber ? int.Parse(parts[0], CultureInfo.InvariantCulture) : null;
+                    var text = hasNumber ? parts[1].Trim() : raw;
+                    if (text.Length == 0) text = null;
+                    return new ServerEngineFacts(null, SqlServerEdition(engineEdition, text), text);
+                case Platform.PostgreSQL:
+                    return new ServerEngineFacts(raw?.Split(' ', 2)[0], null, null);
+                default:
+                    return new ServerEngineFacts(null, platform == Platform.MySQL ? MySqlEdition(raw) : null, raw);
+            }
+        }
+
+        // Ordered so a compound name takes its distinguishing word: "Enterprise Developer Edition" is Developer, and
+        // "Enterprise Evaluation Edition" is Evaluation. Azure SQL Database and Managed Instance both call themselves
+        // "SQL Azure", so only SERVERPROPERTY('EngineEdition') tells them apart.
+        private static readonly string[] SqlServerEditionWords = ["Developer", "Evaluation", "Express", "Web", "Standard", "Enterprise"];
+
+        private static string SqlServerEdition(int? engineEdition, string text)
+        {
+            switch (engineEdition)
+            {
+                case 5: return "AzureSqlDatabase";
+                case 8: return "ManagedInstance";
+            }
+            var word = text == null ? null : Array.Find(SqlServerEditionWords, w => text.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0);
+            return word ?? engineEdition switch
+            {
+                2 => "Standard",
+                3 => "Enterprise",
+                4 => "Express",
+                _ => null
+            };
+        }
+
+        // A fork or a cloud build names neither, and then has no edition rather than a guessed one.
+        private static string MySqlEdition(string versionComment)
+        {
+            if (versionComment == null) return null;
+            if (versionComment.IndexOf("Enterprise", StringComparison.OrdinalIgnoreCase) >= 0) return "Enterprise";
+            return versionComment.IndexOf("Community", StringComparison.OrdinalIgnoreCase) >= 0 ? "Community" : null;
         }
 
         // The target database's compatibility_level selects the model-ingest encoding independently of

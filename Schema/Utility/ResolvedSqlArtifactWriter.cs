@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -77,11 +78,11 @@ public static class ResolvedSqlArtifactWriter
         sb.AppendLine(owner);
         sb.AppendLine(RealValuesLine);
         sb.AppendLine("-- ============================================================");
-        sb.AppendLine($"-- {singleLineHeader}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"-- {singleLineHeader}");
         sb.AppendLine("-- ============================================================");
         for (var i = 0; i < batches.Count; i++)
         {
-            if (i == failingBatchIndex) sb.AppendLine($"-- >>> FAILING BATCH (#{i + 1}) >>>");
+            if (i == failingBatchIndex) sb.AppendLine(CultureInfo.InvariantCulture, $"-- >>> FAILING BATCH (#{i + 1}) >>>");
             sb.AppendLine(batches[i]);
             sb.AppendLine("GO");
         }

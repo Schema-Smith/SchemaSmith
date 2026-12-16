@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
+using Schema.IntegrationTests.Shared;
 
 namespace Schema.IntegrationTests.PostgreSQL;
 
@@ -38,6 +39,53 @@ public class ForgeKindlerIntegrationTests
         _connection?.Dispose();
     }
 
+    // The kindle drops every overload of the helpers before it creates them again. One that failed partway left every helper
+    // after the failure missing until the next kindle, and a deploy that skipped kindling failed on the first of them.
+    [Test]
+    public void AKindleThatFailsPartway_LeavesTheHelpersAsTheyWere()
+    {
+        var scratch = $"kindle_tx_{Guid.NewGuid():N}"[..24];
+        using (var admin = _connection.CreateCommand())
+        {
+            admin.CommandTimeout = DatabaseDdlTimeout.Seconds;
+            admin.CommandText = $"CREATE DATABASE \"{scratch}\"";
+            admin.ExecuteNonQuery();
+        }
+        var builder = new Npgsql.NpgsqlConnectionStringBuilder(FixtureSetup.GetMainDbConnectionString()) { Database = scratch };
+        try
+        {
+            using (var connection = new Npgsql.NpgsqlConnection(builder.ConnectionString))
+            {
+                connection.Open();
+                using var cmd = connection.CreateCommand();
+                ForgeKindler.KindleTheForge(cmd, Platform.PostgreSQL);
+                // A helper the next kindle cannot replace (another return type) and cannot drop first (a view uses it).
+                cmd.CommandText = """
+                    DROP FUNCTION "SchemaSmith"."DeclaredTypeCanonical"(TEXT);
+                    CREATE FUNCTION "SchemaSmith"."DeclaredTypeCanonical"(p_type TEXT) RETURNS INT LANGUAGE sql AS 'SELECT 1';
+                    CREATE VIEW public.kindle_tx_blocker AS SELECT "SchemaSmith"."DeclaredTypeCanonical"('int') AS v;
+                    """;
+                cmd.ExecuteNonQuery();
+
+                Assert.That(() => ForgeKindler.KindleTheForge(cmd, Platform.PostgreSQL, forceReKindle: true), Throws.Exception,
+                    "setup: the re-kindle stops at the helper it cannot replace");
+
+                cmd.CommandText = """SELECT COUNT(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'SchemaSmith' AND p.proname = 'ColumnDataType'""";
+                Assert.That(Convert.ToInt64(cmd.ExecuteScalar()), Is.EqualTo(1), "a helper kindled after the failure is still there");
+            }
+        }
+        finally
+        {
+            Npgsql.NpgsqlConnection.ClearAllPools();
+            using var admin = _connection.CreateCommand();
+            admin.CommandText = $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{scratch}' AND pid <> pg_backend_pid()";
+            admin.ExecuteNonQuery();
+            admin.CommandTimeout = DatabaseDdlTimeout.Seconds;
+            admin.CommandText = $"DROP DATABASE IF EXISTS \"{scratch}\"";
+            admin.ExecuteNonQuery();
+        }
+    }
+
     // The deployment record's table is kindled with the other helper tables, with the columns the record writes.
     [Test]
     public void KindleTheForge_CreatesTheDeploymentHistoryTable()
@@ -48,7 +96,7 @@ public class ForgeKindlerIntegrationTests
         using (var reader = command.ExecuteReader())
             while (reader.Read()) columns.Add(reader.GetString(0));
 
-        Assert.That(columns, Is.EqualTo(new[] { "Id", "RunId", "Product", "Template", "SchemaName", "StartedUtc", "FinishedUtc", "Outcome", "ChangesApplied", "ToolVersion", "PackageHash", "SourceCommit", "SourceBranch", "RunLabel", "PipelineUrl", "Actor", "DeployedAs", "ResumedFromRunId" }));
+        Assert.That(columns, Is.EqualTo(new[] { "Id", "RunId", "Product", "Template", "SchemaName", "StartedUtc", "FinishedUtc", "Outcome", "ChangesApplied", "ToolVersion", "PackageHash", "SourceCommit", "SourceBranch", "RunLabel", "PipelineUrl", "Actor", "DeployedAs", "ResumedFromRunId", "EngineVersion", "EngineEdition", "CompatibilityLevel" }));
     }
 
     [Test]
@@ -334,6 +382,39 @@ public class ForgeKindlerIntegrationTests
         finally
         {
             // force: the version-gated kindle would otherwise skip, leaving state inconsistent
+            ForgeKindler.KindleTheForge(command, Platform.PostgreSQL, forceReKindle: true);
+        }
+    }
+
+    // A helper that gains a defaulted parameter is created as a second overload beside the one an earlier build kindled,
+    // and every named-argument call then matches both (42725). The 16-parameter ModifiedTableQuench of 2026.12.0's first build
+    // was on no list of signatures to drop, so a database it kindled failed its next deploy. Every overload of a helper
+    // the kindle creates is dropped first, so no list has to be kept.
+    [Test]
+    public void Kindle_UpgradePath_DropsAnOverloadNoListNames()
+    {
+        using var command = _connection.CreateCommand();
+        try
+        {
+            ForgeKindler.KindleTheForge(command, Platform.PostgreSQL, forceReKindle: true);
+            command.CommandText = @"CREATE OR REPLACE PROCEDURE ""SchemaSmith"".""ModifiedTableQuench""(
+                p_WhatIf BOOLEAN = FALSE, p_DropUnknownIndexes BOOLEAN = FALSE, p_DropTablesRemovedFromProduct BOOLEAN = TRUE,
+                p_DropColumnsRemovedFromProduct BOOLEAN = TRUE, p_DropForeignKeysRemovedFromProduct BOOLEAN = TRUE,
+                p_DropCheckConstraintsRemovedFromProduct BOOLEAN = TRUE, p_DropExcludeConstraintsRemovedFromProduct BOOLEAN = TRUE,
+                p_DropStatisticsRemovedFromProduct BOOLEAN = TRUE, p_DropIndexesRemovedFromProduct BOOLEAN = TRUE,
+                p_CaptureWouldDrop BOOLEAN = FALSE, p_RebuildPolicyMode TEXT = 'NEVER', p_RebuildPolicyThreshold INT = NULL,
+                p_RebuildPolicyOnOrderMismatch BOOLEAN = FALSE, p_OnlineApply TEXT = 'OFF', p_DestructiveChangePolicy TEXT = 'allow',
+                p_AcceptDestructive TEXT = NULL) LANGUAGE plpgsql AS $$ BEGIN END; $$;";
+            command.ExecuteNonQuery();
+            Assert.That(CountOverloads(command, "ModifiedTableQuench"), Is.EqualTo(2), "setup: the earlier build's overload beside the current one");
+
+            ForgeKindler.WriteStamp(command, Platform.PostgreSQL, new string('0', 64));
+            ForgeKindler.KindleTheForge(command, Platform.PostgreSQL);
+
+            Assert.That(CountOverloads(command, "ModifiedTableQuench"), Is.EqualTo(1), "one overload, so a named-argument call resolves");
+        }
+        finally
+        {
             ForgeKindler.KindleTheForge(command, Platform.PostgreSQL, forceReKindle: true);
         }
     }

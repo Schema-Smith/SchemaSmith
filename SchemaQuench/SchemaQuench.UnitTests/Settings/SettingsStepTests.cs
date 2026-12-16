@@ -160,6 +160,53 @@ public class SettingsStepTests
         Assert.That(AuditActions(), Is.EqualTo(new[] { "DatabaseSetting Option maxdop changed" }));
     }
 
+    // MySQL took max_connections = 0 as 1, and the deploy's next connection was refused: a value the server's version does not
+    // take is not sent, so the server is left as it was.
+    private SettingsStepResult RunRefusing(bool whatIf, params Setting[] settings) =>
+        new SettingsStep(_ => _descriptor, TimeSpan.Zero, (kind, name, value) => value == "0" ? $"{name} = 0: below the minimum 1" : null)
+            .Run(Substitute.For<IDbCommand>(), new SettingsFile { Scope = SettingScope.Server, Settings = settings.ToList() },
+                null, whatIf, _ => true, _audit, new ChangeTarget("srv", null), (level, message) => _log.Add((level, message)));
+
+    [Test]
+    public void AValueTheServerDoesNotTake_IsNotSent_AndCannotBeFixed()
+    {
+        Reads("151");
+
+        var result = RunRefusing(false, S(true, DriftLevel.Warn, "0", "max_connections"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Stopped, Is.False);
+            _descriptor.DidNotReceive().Apply(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>());
+            Assert.That(AuditActions(), Is.EqualTo(new[] { "ServerSetting Option max_connections unfixable" }));
+            Assert.That(_log.Single(), Is.EqualTo((SettingLevel.Warning,
+                "Server setting Option 'max_connections' cannot be fixed on this server: max_connections = 0: below the minimum 1 on this server's version, so it is not sent")));
+        });
+    }
+
+    [Test]
+    public void AValueTheServerDoesNotTake_UnderWhatIf_SaysSo_RatherThanWouldChange()
+    {
+        Reads("151");
+
+        RunRefusing(true, S(true, DriftLevel.Warn, "0", "max_connections"));
+
+        Assert.That(AuditActions(), Is.EqualTo(new[] { "ServerSetting Option max_connections unfixable" }));
+        // A preview sent nothing either way, so the line must not read as a deploy that happened.
+        Assert.That(_log.Single().Message, Does.EndWith("on this server's version, so it is not sent"));
+    }
+
+    [Test]
+    public void AValueTheServerTakes_IsSentAsBefore()
+    {
+        Reads("151", "300");
+
+        RunRefusing(false, S(true, DriftLevel.Warn, "300", "max_connections"));
+
+        _descriptor.Received(1).Apply(Arg.Any<IDbCommand>(), "max_connections", "300", null);
+        Assert.That(AuditActions(), Is.EqualTo(new[] { "ServerSetting Option max_connections changed" }));
+    }
+
     // A server that rounds or clamps a value takes the change but holds another value: the run names it, so the package can
     // declare what the server keeps, and an enforced setting still stops, since the server does not hold what it declares.
     [Test]

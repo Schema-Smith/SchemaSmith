@@ -257,6 +257,24 @@ public class WorkUnitFilterTests
     }
 
     [Test]
+    public void UnknownTemplateName_ListsAvailableTemplatesInOrdinalOrder_WhateverTheDiscoveryOrder()
+    {
+        var discovered = new List<WorkUnit>
+        {
+            new("primary", "AppA", "Zeta", ""),
+            new("primary", "AppA", "alpha", ""),
+            new("primary", "AppA", "Beta", "")
+        };
+        var filter = new WorkUnitFilter(["Nope"], [], []);
+
+        var ex = Assert.Throws<RunFailedException>(() => filter.Apply(discovered, warn: _ => { }));
+
+        Assert.That(ex!.Message, Is.EqualTo(
+            "One or more Target.* filter values do not match the discovered work-unit set. " +
+            "Target.Templates value(s) not discovered: [Nope]. Available: [Beta,Zeta,alpha]."));
+    }
+
+    [Test]
     public void UnknownNames_AcrossMultipleDimensions_AllListedInOneError()
     {
         // Per-missing-name detail (§9.4) — a single Apply call should report ALL the user's bad

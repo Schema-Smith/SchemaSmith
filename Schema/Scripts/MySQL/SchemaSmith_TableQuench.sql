@@ -14,7 +14,7 @@ CREATE PROCEDURE SchemaSmith_TableQuench(
     IN p_DropUnknownIndexes TINYINT,
     IN p_DropTablesRemovedFromProduct TINYINT
 )
-SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 BEGIN
     -- Combined TableQuench procedure for bootstrapping and manual table updates.
     -- Calls the individual procedures in sequence:
@@ -22,6 +22,17 @@ BEGIN
     -- 2. MissingTableAndColumnQuench - creates new tables and columns
     -- 3. ModifiedTableQuench - modifies existing columns
     -- 4. (Future) MissingIndexesAndConstraintsQuench - creates indexes and constraints
+
+    -- What this call declares, so a table another session's DDL holds that the call cannot act on is read around rather
+    -- than waited for (SchemaSmith_FirstRelevantSkip). Cleared on the way out, failed or not, so a later caller on this
+    -- session waits for every held table as before.
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        CALL SchemaSmith_ClearSkipScope();
+        RESIGNAL;
+    END;
+    CALL SchemaSmith_ClearSkipScope();
+    SET @ss_skip_scope_product = p_ProductName, @ss_skip_scope_db = p_DatabaseName;
 
     -- Step 1: Parse JSON into temp tables
     CALL SchemaSmith_ParseTableJson(p_DatabaseName, p_TableDefinitions);
@@ -34,14 +45,10 @@ BEGIN
     CALL SchemaSmith_MissingTableAndColumnQuench(p_DatabaseName, p_WhatIf);
 
     -- Step 3: Modify existing tables (column changes, drops if configured)
-    -- The upper-tier RebuildPolicy reaches ModifiedTableQuench in session variables (MySQL has no default
-    -- parameter values, so a parameter would break every direct caller — same reasoning as
-    -- @ss_capture_would_drop). This wrapper declares NO upper-tier policy: it clears them explicitly
-    -- rather than leaving whatever a pooled connection happened to carry, so only a table that declares
-    -- its own RebuildPolicy can be rebuilt through here.
-    SET @ss_rebuild_policy_mode = 'NEVER';
-    SET @ss_rebuild_policy_threshold = NULL;
-    SET @ss_rebuild_policy_on_order_mismatch = 0;
+    -- The deploy's settings (rebuild policy, destructive policy, OnlineApply and the rest) reach the procedures below in
+    -- session variables: MySQL has no default parameter values, so a parameter would break every direct caller. This
+    -- wrapper applies what its caller set and overrides none of it. A caller sets every one of them before each call, the
+    -- neutral values included, with Schema.DataAccess.MySqlQuenchSession, so nothing a pooled connection carried applies.
     CALL SchemaSmith_ModifiedTableQuench(p_ProductName, p_DatabaseName, p_WhatIf, p_DropTablesRemovedFromProduct, 1, 1, 1, 1, 0, p_DropUnknownIndexes, 1);
 
     -- Step 4: Create missing indexes and check constraints (no FKs)
@@ -58,6 +65,7 @@ BEGIN
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Indexes;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ForeignKeys;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CheckConstraints;
+    CALL SchemaSmith_ClearSkipScope();
 
 END//
 

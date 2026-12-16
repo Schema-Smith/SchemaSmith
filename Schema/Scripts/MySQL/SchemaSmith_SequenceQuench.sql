@@ -15,6 +15,7 @@ CREATE PROCEDURE SchemaSmith_SequenceQuench(
     IN p_WhatIf TINYINT
 )
 MODIFIES SQL DATA
+SQL SECURITY INVOKER
 BEGIN
     IF COALESCE(JSON_LENGTH(p_Sequences), 0) > 0 THEN
         SET @ss_msg = LEFT(CONCAT('Database ', p_DatabaseName, ' declares a sequence, and MySQL has no sequences: a Sequences/ folder belongs to a MariaDB package.'), 128);

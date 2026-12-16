@@ -1,0 +1,19 @@
+{
+  "$schema": "../../../.json-schemas/tables.postgresql.schema",
+  "Name": "orders",
+  "Columns": [
+    { "Name": "id", "DataType": "integer" },
+    { "Name": "customer_id", "DataType": "integer", "Nullable": true },
+    { "Name": "plan_id", "DataType": "integer", "Nullable": true },
+    { "Name": "tier", "DataType": "main.customer_tier", "Nullable": true },
+    { "Name": "region", "DataType": "\"Main\".region", "Nullable": true }
+  ],
+  "Indexes": [
+    { "Name": "pk_orders", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" }
+  ],
+  "ForeignKeys": [
+    { "Name": "fk_orders_customers", "Columns": "customer_id", "RelatedTableSchema": "main", "RelatedTable": "customers", "RelatedColumns": "id" },
+    { "Name": "fk_orders_plans", "Columns": "plan_id", "RelatedTableSchema": "public", "RelatedTable": "plans", "RelatedColumns": "id" }
+  ],
+  "CheckConstraints": []
+}

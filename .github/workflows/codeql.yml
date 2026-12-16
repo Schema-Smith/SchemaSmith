@@ -1,0 +1,45 @@
+# Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+# CodeQL security scanning, extended query suite: C#, GitHub Actions workflows, Python and JavaScript/TypeScript.
+#
+# It runs weekly whatever changed, on every pull request and every push to main outside documentation, and on demand. A
+# change confined to documentation, demo packages (their samples are not shipped), the plugin's prose or Markdown does
+# not start a scan of its own: every scan analyses the whole repository, so the next one covers it, the weekly one at
+# the latest. The three small languages share one job: each finishes in seconds, and a job of its own was
+# billed a full minute every time.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', 'Demos/**', 'plugin/**', '**/*.md']
+  pull_request:
+    branches: [main]
+    paths-ignore: ['docs/**', 'Demos/**', 'plugin/**', '**/*.md']
+  schedule:
+    - cron: '27 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.languages }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        languages: [csharp, 'actions,python,javascript-typescript']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: ${{ matrix.languages }}
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3

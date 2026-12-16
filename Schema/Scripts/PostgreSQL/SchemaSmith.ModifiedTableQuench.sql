@@ -6,7 +6,11 @@
 -- value). Placement differs by engine: SQL Server also removes here; MySQL/MariaDB remove in
 -- MissingIndexesAndConstraintsQuench instead. Do not infer capability from a missing parameter.
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."ModifiedTableQuench"
-  (p_WhatIf BOOLEAN = FALSE,
+  -- H3: allow, warn or fail (see DestructiveChangeGate). Required, and first because a parameter without a default must
+  -- come before those with one: an older release's kindle leaves its own version beside this one, and a call shaped for
+  -- that version must not match this one too, or it fails as "not unique".
+  (p_DestructiveChangePolicy TEXT,
+   p_WhatIf BOOLEAN = FALSE,
    p_DropUnknownIndexes BOOLEAN = FALSE,
    p_DropTablesRemovedFromProduct BOOLEAN = TRUE,
    p_DropColumnsRemovedFromProduct BOOLEAN = TRUE,
@@ -28,10 +32,10 @@ CREATE OR REPLACE PROCEDURE "SchemaSmith"."ModifiedTableQuench"
    -- OnlineApply (OFF, PREFER, REQUIRE), a table's own value over it: an index dropped because the package no longer
    -- declares it goes CONCURRENTLY after this procedure (DeferOnlineWork), and REQUIRE refuses a build that cannot.
    p_OnlineApply TEXT = 'OFF',
-   -- H3: allow, warn or fail, and the changes named as intended (see DestructiveChangeGate). The default keeps a direct
-   -- caller on what a deploy always did.
-   p_DestructiveChangePolicy TEXT = 'allow',
-   p_AcceptDestructive TEXT = NULL)
+   -- The changes named as intended under the policy (see DestructiveChangeGate).
+   p_AcceptDestructive TEXT = NULL,
+   -- The tables the product's other templates declare in this database, a JSON array of { "s": schema, "n": table } (#753).
+   p_TablesDeclaredElsewhere TEXT = '[]')
   LANGUAGE plpgsql
   -- JIT off: see the measurement in SchemaSmith.TableQuench.sql. Every procedure carries this, not just
   -- the ones that look like entry points -- the product CALLs ModifiedTableQuench and its siblings
@@ -47,10 +51,17 @@ DECLARE
   rebuild_target RECORD;
   undeclared_dependents TEXT;
 BEGIN
+    -- A table another template of the product declares here is still in the product (#753). Every pass below that drops,
+    -- reports or audits a table for leaving the product reads temp_product_ownership, so it is left out here.
+    DELETE FROM temp_product_ownership tp
+      WHERE tp."IndexName" IS NULL
+        AND EXISTS (SELECT 1 FROM json_array_elements(COALESCE(NULLIF(p_TablesDeclaredElsewhere, ''), '[]')::json) e
+                     WHERE e->>'s' = tp."Schema" AND e->>'n' = tp."TableName");
+
     -- OldName rename parity: a table renamed via OldName still has its PRE-rename name in
-    -- temp_product_ownership (owned on the prior deploy). It is NOT removed from the product — the
+    -- temp_product_ownership (owned on the prior deploy). It is NOT removed from the product - the
     -- physical table now lives under the new name (MissingTableAndColumnQuench already did the
-    -- ALTER ... RENAME) — so drop the stale old-name row from the ownership working set before ANY
+    -- ALTER ... RENAME) - so drop the stale old-name row from the ownership working set before ANY
     -- removed-table pass below. Otherwise the drop pass routes the already-renamed old name through
     -- CustomTableDrop (recyclebin targets) or DROP TABLE and errors / emits false drop audits.
     -- The persistent ProductOwnership row is reconciled old->new later by FixupTableOwnership
@@ -108,6 +119,17 @@ BEGIN
                               FROM pg_matviews mv
                               WHERE mv.schemaname = tp."Schema"
                                 AND mv.matviewname = tp."TableName");
+    END IF;
+    -- The rows each table removed from the product holds, for DestructiveChangeGate, which runs after the drops below.
+    DROP TABLE IF EXISTS temp_table_drop_rows;
+    CREATE TEMP TABLE temp_table_drop_rows ("TableName" TEXT, "EstimatedRows" BIGINT);
+    IF p_DropTablesRemovedFromProduct THEN
+      INSERT INTO temp_table_drop_rows ("TableName", "EstimatedRows")
+        SELECT tp."Schema" || '.' || tp."TableName", "SchemaSmith"."EstimatedTableRows"(tp."Schema", tp."TableName")
+          FROM temp_product_ownership tp
+          WHERE tp."IndexName" IS NULL
+            AND NOT COALESCE(tp."PreventDrop", FALSE)
+            AND NOT EXISTS (SELECT 1 FROM temp_tables t WHERE tp."Schema" = t."Schema" AND tp."TableName" = t."Name");
     END IF;
     IF p_DropTablesRemovedFromProduct THEN
       -- Data-loss guard: a partitioned table spreads data across multiple physical partitions
@@ -217,7 +239,7 @@ BEGIN
 
     -- Report protected-but-absent tables as skipped regardless of the global drop toggle (#270).
     RAISE NOTICE 'Report tables removed from product but protected by PreventDrop';
-    SELECT STRING_AGG('RAISE NOTICE ''  Table %.% removed from product but PreventDrop is set — skipping drop (protected)'', ''' || REPLACE((tp."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tp."TableName")::TEXT, '''', '''''') || ''';', CHR(10))
+    SELECT STRING_AGG('RAISE NOTICE ''  Table %.% removed from product but PreventDrop is set - skipping drop (protected)'', ''' || REPLACE((tp."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tp."TableName")::TEXT, '''', '''''') || ''';', CHR(10))
       INTO protect_notice
       FROM temp_product_ownership tp
       WHERE tp."IndexName" IS NULL
@@ -255,7 +277,7 @@ BEGIN
                   WHEN a.attidentity = 'a'
                   -- Identity KIND only. SchemaSmith does not manage the identity sequence's
                   -- START/INCREMENT declaratively (the package format can't express them), so
-                  -- capturing them here only produced spurious "modified" diffs — an identity
+                  -- capturing them here only produced spurious "modified" diffs - an identity
                   -- column then built an empty ALTER clause that stranded a sibling clause's
                   -- trailing comma, failing the Alter phase with 42601 on PG < 17.
                   THEN 'GENERATED ALWAYS AS IDENTITY'
@@ -278,6 +300,17 @@ BEGIN
                            AND NOT a.attisdropped
         WHERE t."Schema" = c.table_schema
           AND t."Name" = c.table_name;
+
+    -- Storage DEFAULT is the column type's own strategy, which the catalog reads back by name: compared as written it
+    -- never matched, and SET STORAGE DEFAULT is 16+. The declared type's strategy, or the live column's type's.
+    UPDATE temp_columns tc
+       SET "Storage" = CASE ty.typstorage WHEN 'p' THEN 'PLAIN' WHEN 'm' THEN 'MAIN' WHEN 'e' THEN 'EXTERNAL' ELSE 'EXTENDED' END
+      FROM pg_type ty
+     WHERE UPPER(COALESCE(tc."Storage", '') COLLATE "C") = 'DEFAULT'
+       AND ty.oid = COALESCE(to_regtype(tc."DataType"),
+                             (SELECT a.atttypid FROM pg_attribute a
+                               WHERE a.attrelid = to_regclass(QUOTE_IDENT(tc."TableSchema") || '.' || QUOTE_IDENT(tc."TableName"))
+                                 AND a.attname = tc."Name" AND NOT a.attisdropped));
 
     -- A package from an earlier release can spell a column's type or collation the way extraction used to: an
     -- extension type without its modifier (public.geometry), an array of a public type unqualified (e[]), a collation
@@ -443,7 +476,7 @@ BEGIN
       SELECT p."Schema", p."Name"
         FROM (SELECT t."Schema", t."Name",
                      -- The winning policy, taken WHOLE from one level.
-                     UPPER(TRIM(COALESCE(CASE WHEN COALESCE(t."RebuildPolicySpecified", FALSE) THEN t."RebuildPolicyMode" ELSE p_RebuildPolicyMode END, 'NEVER'))) AS "Mode",
+                     UPPER(TRIM(COALESCE(CASE WHEN COALESCE(t."RebuildPolicySpecified", FALSE) THEN t."RebuildPolicyMode" ELSE p_RebuildPolicyMode END, 'NEVER')) COLLATE "C") AS "Mode",
                      CASE WHEN COALESCE(t."RebuildPolicySpecified", FALSE) THEN t."RebuildPolicyThreshold" ELSE p_RebuildPolicyThreshold END AS "Threshold",
                      -- OnOrderMismatch COMPOSES with Mode rather than replacing it -- it is one more OR
                      -- arm on the WHERE below, not a fourth Mode value. { "Mode": "THRESHOLD",
@@ -471,7 +504,7 @@ BEGIN
                                                      AND ec."TableName" = c."TableName"
                                                      AND ec."ColumnName" = c."Name"
                         WHERE c."TableSchema" = t."Schema" AND c."TableName" = t."Name"
-                          AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+                          AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
                             OR c."Nullable" != ec."Nullable"
                             OR COALESCE(c."Default", '') != COALESCE(ec."Default", '')
                             OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
@@ -735,8 +768,8 @@ BEGIN
 
     -- No-drop protection tier (#270): the FK drop pass below still runs in protected mode but its
     -- by-absence branch is gated by p_DropForeignKeysRemovedFromProduct (forced FALSE), so only
-    -- modified (same-name) FKs are dropped. Record the FKs that WOULD be dropped by absence — name
-    -- gone from the product, per-table flag still honored — to the ChangeAudit seam as 'dropSuppressed'.
+    -- modified (same-name) FKs are dropped. Record the FKs that WOULD be dropped by absence - name
+    -- gone from the product, per-table flag still honored - to the ChangeAudit seam as 'dropSuppressed'.
     -- Mirrors the drop pass's removed-from-package branch (NOT EXISTS same-name + per-table flag).
     IF p_CaptureWouldDrop THEN
       RAISE NOTICE 'Capture foreign keys suppressed by PreventDrop (would drop by absence)';
@@ -757,7 +790,7 @@ BEGIN
                                 AND ek."DeleteAction" = fk."DeleteAction"
                                 AND ek."UpdateAction" = fk."UpdateAction"
                                 AND COALESCE(ek."SetNullColumns", '') = COALESCE("SchemaSmith"."BareColumnList"(fk."SetNullColumns"), '')
-                                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType"), ''), 'SIMPLE'))
+                                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType" COLLATE "C"), ''), 'SIMPLE'))
             AND NOT EXISTS (SELECT 1
                               FROM temp_fks fk2
                               WHERE ek."TableSchema" = fk2."TableSchema"
@@ -785,7 +818,7 @@ BEGIN
                             AND ek."DeleteAction" = fk."DeleteAction"
                             AND ek."UpdateAction" = fk."UpdateAction"
                                 AND COALESCE(ek."SetNullColumns", '') = COALESCE("SchemaSmith"."BareColumnList"(fk."SetNullColumns"), '')
-                                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType"), ''), 'SIMPLE'))
+                                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType" COLLATE "C"), ''), 'SIMPLE'))
         -- Split modified vs removed: a same-named FK whose definition changed is dropped
         -- unconditionally (the create-missing pass recreates it); a FK whose name is gone
         -- from the product is a by-absence removal, gated by the cascade flag.
@@ -831,7 +864,7 @@ BEGIN
                                 AND ek."DeleteAction" = fk."DeleteAction"
                                 AND ek."UpdateAction" = fk."UpdateAction"
                                 AND COALESCE(ek."SetNullColumns", '') = COALESCE("SchemaSmith"."BareColumnList"(fk."SetNullColumns"), '')
-                                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType"), ''), 'SIMPLE'))
+                                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType" COLLATE "C"), ''), 'SIMPLE'))
             AND (EXISTS (SELECT 1
                            FROM temp_fks fk2
                            WHERE ek."TableSchema" = fk2."TableSchema"
@@ -863,7 +896,7 @@ BEGIN
                       AND ek."DeleteAction" = fk."DeleteAction"
                       AND ek."UpdateAction" = fk."UpdateAction"
                       AND COALESCE(ek."SetNullColumns", '') = COALESCE("SchemaSmith"."BareColumnList"(fk."SetNullColumns"), '')
-                      AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType"), ''), 'SIMPLE')
+                      AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType" COLLATE "C"), ''), 'SIMPLE')
      WHERE ek."Deferrable" <> fk."Deferrable"
         OR (fk."Deferrable" AND ek."InitiallyDeferred" <> fk."InitiallyDeferred");
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
@@ -881,13 +914,13 @@ BEGIN
                           AND ek."DeleteAction" = fk."DeleteAction"
                           AND ek."UpdateAction" = fk."UpdateAction"
                           AND COALESCE(ek."SetNullColumns", '') = COALESCE("SchemaSmith"."BareColumnList"(fk."SetNullColumns"), '')
-                          AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType"), ''), 'SIMPLE')
+                          AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType" COLLATE "C"), ''), 'SIMPLE')
          WHERE ek."Deferrable" <> fk."Deferrable"
             OR (fk."Deferrable" AND ek."InitiallyDeferred" <> fk."InitiallyDeferred");
     END IF;
 
-    -- No-drop protection tier (#270): record check constraints that WOULD be dropped by absence —
-    -- name gone from the product, per-table flag still honored — as 'dropSuppressed'. Mirrors the drop
+    -- No-drop protection tier (#270): record check constraints that WOULD be dropped by absence -
+    -- name gone from the product, per-table flag still honored - as 'dropSuppressed'. Mirrors the drop
     -- pass's removed-from-package branch, keeping the column-level-check (CK_<table>_<column>)
     -- exclusion so a column-owned check is never mis-attributed to the table-level pass.
     IF p_CaptureWouldDrop THEN
@@ -996,7 +1029,8 @@ BEGIN
     -- SAME pg_get_constraintdef normalization (temp_existing_checks."Expression") as the table-level
     -- compare above, so an unchanged expression compares equal and is left untouched (idempotent).
     SELECT STRING_AGG('RAISE NOTICE ''  Column Check Constraint %.%.% modified'', ''' || REPLACE((ec."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."CheckName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."CheckName") || ' CASCADE;', CHR(10))
+                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."CheckName") || ' CASCADE;' || CHR(10) ||
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' || REPLACE((ec."TableSchema" || '.' || ec."TableName" || '.' || ec."CheckName")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
       INTO sql_script
       FROM temp_existing_checks ec
       JOIN temp_columns col ON col."TableSchema" = ec."TableSchema"
@@ -1010,11 +1044,12 @@ BEGIN
         AND NOT "SchemaSmith"."ExpressionMapUnchanged"(ec."TableSchema", ec."TableName", 'CHECK', ec."CheckName",
               'expression', col."CheckExpression", ec."Expression");
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
-    -- No-drop protection tier (#270): record statistics objects that WOULD be dropped by absence —
-    -- name gone from the product, per-table flag still honored — as 'dropSuppressed'. Mirrors the drop
+    -- No-drop protection tier (#270): record statistics objects that WOULD be dropped by absence -
+    -- name gone from the product, per-table flag still honored - as 'dropSuppressed'. Mirrors the drop
     -- pass's removed-from-package branch. Statistics are schema-scoped, so the object name follows the
-    -- pass's own notice form (schema.statisticsName); the drop pass emits no 'dropped' audit row.
+    -- pass's own notice form (schema.statisticsName).
     IF p_CaptureWouldDrop THEN
       RAISE NOTICE 'Capture statistics suppressed by PreventDrop (would drop by absence)';
       INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
@@ -1038,7 +1073,9 @@ BEGIN
     END IF;
     RAISE NOTICE 'Drop Modified or Removed Statistics';
     SELECT STRING_AGG('RAISE NOTICE ''  Statistics %.% modified or no longer in product'', ''' || REPLACE((es."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((es."StatisticsName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                      'DROP STATISTICS IF EXISTS ' || "SchemaSmith"."QuoteName"(es."StatisticsSchema") || '.' || "SchemaSmith"."QuoteName"(es."StatisticsName") || ' CASCADE;', CHR(10))
+                      'DROP STATISTICS IF EXISTS ' || "SchemaSmith"."QuoteName"(es."StatisticsSchema") || '.' || "SchemaSmith"."QuoteName"(es."StatisticsName") || ' CASCADE;' || CHR(10) ||
+                      -- Named as the create pass names it, so a changed statistic previews as a drop and a create of one object.
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''statistic'', ''' || REPLACE((es."TableSchema" || '.' || es."TableName" || '.' || es."StatisticsName")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
       INTO sql_script
       FROM temp_existing_statistics es
       JOIN temp_tables tt ON tt."Schema" = es."TableSchema"
@@ -1060,11 +1097,12 @@ BEGIN
                          AND es."StatisticsName" = ts2."Name")
              OR (p_DropStatisticsRemovedFromProduct AND COALESCE(tt."DropStatisticsRemovedFromProduct", TRUE)));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
-    -- No-drop protection tier (#270): record exclude constraints that WOULD be dropped by absence —
-    -- name gone from the product, per-table flag still honored — as 'dropSuppressed'. Mirrors the drop
+    -- No-drop protection tier (#270): record exclude constraints that WOULD be dropped by absence -
+    -- name gone from the product, per-table flag still honored - as 'dropSuppressed'. Mirrors the drop
     -- pass's removed-from-package branch. Object name follows the pass's own notice form
-    -- (schema.table.excludeName); the drop pass emits no 'dropped' audit row, ObjectType 'constraint'.
+    -- (schema.table.excludeName), ObjectType 'constraint'.
     IF p_CaptureWouldDrop THEN
       RAISE NOTICE 'Capture exclude constraints suppressed by PreventDrop (would drop by absence)';
       INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
@@ -1093,7 +1131,8 @@ BEGIN
     END IF;
     RAISE NOTICE 'Drop Modified or Removed Exclude Constraints';
     SELECT STRING_AGG('RAISE NOTICE ''  Exclude Constraint %.%.% modified or no longer in product'', ''' || REPLACE((ec."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."ExcludeName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."ExcludeName") || ' CASCADE;', CHR(10))
+                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."ExcludeName") || ' CASCADE;' || CHR(10) ||
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' || REPLACE((ec."TableSchema" || '.' || ec."TableName" || '.' || ec."ExcludeName")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
       INTO sql_script
       FROM temp_existing_excludes ec
       JOIN temp_tables tt ON tt."Schema" = ec."TableSchema"
@@ -1120,6 +1159,7 @@ BEGIN
                          AND ec."ExcludeName" = c2."Name")
              OR (p_DropExcludeConstraintsRemovedFromProduct AND COALESCE(tt."DropExcludeConstraintsRemovedFromProduct", TRUE)));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
     RAISE NOTICE 'Handle Renamed Indexes And Unique Constraints';
     -- The rename pairs are materialised, not just rendered to SQL: the drop election below starts from the
@@ -1174,6 +1214,18 @@ BEGIN
       INTO sql_script
       FROM temp_index_renames rn;
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+      SELECT pg_backend_pid(), CASE WHEN rn."PrimaryKey" OR rn."UniqueConstraint" THEN 'constraint' ELSE 'index' END,
+             rn."TableSchema" || '.' || rn."TableName" || '.' || rn."NewName", CASE WHEN p_WhatIf THEN 'wouldRename' ELSE 'renamed' END,
+             rn."TableSchema" || '.' || rn."TableName" || '.' || rn."OldName"
+        FROM temp_index_renames rn;
+    -- #781: a preview only prints the renames, so the later passes would find the index under its old name and plan an
+    -- add. Under WhatIf the declaration takes the name the index has, as it has the declared one after a deploy.
+    IF p_WhatIf THEN
+      UPDATE temp_indexes i SET "Name" = rn."OldName"
+        FROM temp_index_renames rn
+       WHERE rn."TableSchema" = i."TableSchema" AND rn."TableName" = i."TableName" AND rn."NewName" = i."Name";
+    END IF;
 
     RAISE NOTICE 'Identify Unknown, Removed, and Modified Indexes to Drop';
     DROP TABLE IF EXISTS temp_indexes_to_drop;
@@ -1188,6 +1240,7 @@ BEGIN
                           WHERE rn."TableSchema" = ei."TableSchema" AND rn."TableName" = ei."TableName"
                             AND rn."OldName" = ei."IndexName")
           AND ((p_DropUnknownIndexes 
+           AND NOT EXISTS (SELECT 1 FROM temp_product_ownership tp WHERE tp."IndexName" = ei."IndexName" AND tp."Schema" = ei."TableSchema" AND tp."TableName" = ei."TableName") -- An index this product owns is DropIndexesRemovedFromProduct's, under the table's own setting
            AND NOT EXISTS (SELECT 1 -- Unknown Index
                             FROM temp_indexes i
                             WHERE i."TableSchema" = ei."TableSchema"
@@ -1271,11 +1324,12 @@ BEGIN
           WHERE NOT EXISTS (SELECT 1 FROM temp_index_renames rn
                           WHERE rn."TableSchema" = ei."TableSchema" AND rn."TableName" = ei."TableName"
                             AND rn."OldName" = ei."IndexName")
-            AND (NOT EXISTS (SELECT 1 -- Unknown Index (minus the p_DropUnknownIndexes gate)
+            AND ((NOT EXISTS (SELECT 1 FROM temp_product_ownership tp WHERE tp."IndexName" = ei."IndexName" AND tp."Schema" = ei."TableSchema" AND tp."TableName" = ei."TableName") -- An index this product owns is DropIndexesRemovedFromProduct's, under the table's own setting
+                  AND NOT EXISTS (SELECT 1 -- Unknown Index (minus the p_DropUnknownIndexes gate)
                               FROM temp_indexes i
                               WHERE i."TableSchema" = ei."TableSchema"
                                 AND i."TableName" = ei."TableName"
-                                AND i."Name" = ei."IndexName")
+                                AND i."Name" = ei."IndexName"))
              OR (COALESCE((SELECT tt."DropIndexesRemovedFromProduct" FROM temp_tables tt WHERE tt."Schema" = ei."TableSchema" AND tt."Name" = ei."TableName"), TRUE) -- Index Removed from Product (minus the p_DropIndexesRemovedFromProduct gate; per-table opt-out kept)
                  AND EXISTS (SELECT 1
                                FROM temp_product_ownership tp
@@ -1366,8 +1420,8 @@ BEGIN
 
     -- No-drop protection tier (#270): the column drop pass below is gated inline by
     -- p_DropColumnsRemovedFromProduct (forced FALSE in protected mode), so it drops nothing. Record
-    -- the columns that WOULD be dropped by absence — gone from the product, per-table flag still
-    -- honored — as 'dropSuppressed'. This is a straight by-absence pass (no modified branch).
+    -- the columns that WOULD be dropped by absence - gone from the product, per-table flag still
+    -- honored - as 'dropSuppressed'. This is a straight by-absence pass (no modified branch).
     IF p_CaptureWouldDrop THEN
       RAISE NOTICE 'Capture columns suppressed by PreventDrop (would drop by absence)';
       INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
@@ -1417,7 +1471,8 @@ BEGIN
 
     RAISE NOTICE 'Fixup Any Modified Index Fill Factors';
     SELECT STRING_AGG('RAISE NOTICE ''  Modify Fillfactor for %.%'', ''' || REPLACE((ti."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ti."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                      'ALTER INDEX ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."Name") || ' SET (fillfactor = ' || ti."FillFactor" || ');', CHR(10))
+                      'ALTER INDEX ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."Name") || ' SET (fillfactor = ' || ti."FillFactor" || ');' || CHR(10) ||
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''' || REPLACE(CASE WHEN ei."PrimaryKey" OR ei."UniqueConstraint" THEN 'constraint' ELSE 'index' END, '''', '''''') || ''', ''' || REPLACE((ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name")::TEXT, '''', '''''') || ''', ''modified'');', CHR(10))
       INTO sql_script
       FROM temp_indexes ti
       JOIN temp_existing_indexes ei ON ei."TableSchema" = ti."TableSchema"
@@ -1431,12 +1486,20 @@ BEGIN
         -- Positive gate, not a deny-list: an extension AM (e.g. pgvector's hnsw/ivfflat) can't be
         -- enumerated in advance, so allow-listing the AMs verified to accept fillfactor fails safe
         -- (skip the ALTER) instead of failing loud (PostgreSQL's "unrecognized parameter" error).
-        AND COALESCE(ti."AccessMethod", 'btree') IN ('btree', 'gist', 'hash', 'spgist');
+        AND COALESCE(ti."AccessMethod", 'btree') IN ('btree', 'gist', 'hash', 'spgist')
+        -- A preview leaves a modified index in place; the deploy has dropped it by now and the add pass builds it new.
+        AND NOT (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                                       WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop'
+                                         AND a."ObjectType" IN ('index', 'constraint')
+                                         AND a."ObjectName" = ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name"));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
     RAISE NOTICE 'Drop Generated Columns Referencing Columns That Are Changing Data Type';
     SELECT STRING_AGG('RAISE NOTICE ''  Column %.%.% affected by type change'', ''' || REPLACE((ec."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."ColumnName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP COLUMN IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."ColumnName") || ' CASCADE;', CHR(10))
+                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP COLUMN IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."ColumnName") || ' CASCADE;' || CHR(10) ||
+                      -- The create pass adds it back and records that, so the drop is recorded to pair with it.
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''column'', ''' || REPLACE((ec."TableSchema" || '.' || ec."TableName" || '.' || ec."ColumnName")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
       INTO sql_script
       FROM temp_existing_columns ec
       WHERE ec."Generated" = 'ALWAYS'
@@ -1447,12 +1510,14 @@ BEGIN
                                                     AND ec2."ColumnName" = c."Name"                                                    
                       WHERE c."TableSchema" = ec."TableSchema"
                         AND c."TableName" = ec."TableName"
-                        AND ((c."Name" = ec."ColumnName" AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'))
+                        AND ((c."Name" = ec."ColumnName" AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'))
                           OR (c."Name" = ec."ColumnName" AND ec."Virtual" AND c."GenerationExpression" = '')
-                          OR (c."Name" != ec."ColumnName" AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec2."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') OR COALESCE(ec2."Collation", '') != COALESCE(c."Collation", '')) AND EXISTS (SELECT 1  -- the generated column reads c, by the catalog's own record; a substring matched any name inside another
+                          OR (c."Name" != ec."ColumnName" AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec2."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') OR COALESCE(ec2."Collation", '') != COALESCE(c."Collation", '')) AND EXISTS (SELECT 1  -- the generated column reads c, by the catalog's own record; a substring matched any name inside another
                                          FROM pg_attrdef ad
                                          JOIN pg_attribute ga ON ga.attrelid = ad.adrelid AND ga.attnum = ad.adnum
-                                         JOIN pg_depend dp ON dp.classid = 'pg_attrdef'::regclass AND dp.objid = ad.oid
+                                         -- PostgreSQL 15 records the expression's dependency against the default; 12 to 14 against the generated column itself.
+                                         JOIN pg_depend dp ON ((dp.classid = 'pg_attrdef'::regclass AND dp.objid = ad.oid)
+                                                               OR (dp.classid = 'pg_class'::regclass AND dp.objid = ad.adrelid AND dp.objsubid = ad.adnum))
                                                           AND dp.refclassid = 'pg_class'::regclass AND dp.refobjid = ad.adrelid
                                          JOIN pg_attribute ra ON ra.attrelid = dp.refobjid AND ra.attnum = dp.refobjsubid
                                         WHERE ad.adrelid = to_regclass(QUOTE_IDENT(ec."TableSchema") || '.' || QUOTE_IDENT(ec."TableName"))
@@ -1464,6 +1529,7 @@ BEGIN
                          AND ic.table_name = ec."TableName"
                          AND ic.column_name = ec."ColumnName");
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
     RAISE NOTICE 'Drop Columns Changing to Generated';
     SELECT STRING_AGG('RAISE NOTICE ''  Column %.%.% now generated'', ''' || REPLACE((ec."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."ColumnName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
@@ -1546,7 +1612,7 @@ BEGIN
           SELECT 'policy', ec."TableSchema", pol.polname, ec."TableName"
             FROM pg_policy pol
            WHERE d.classid = 'pg_policy'::regclass AND pol.oid = d.objid) dep
-       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
+       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
 
     IF to_regclass('pg_temp.temp_declared_modules') IS NOT NULL THEN
       SELECT STRING_AGG(dep."Kind" || ' ' || dep."Schema" || '.' || dep."Name", ', ' ORDER BY dep."Kind", dep."Schema", dep."Name")
@@ -1568,7 +1634,7 @@ BEGIN
         SELECT cap."ObjectType", cap."Schema", cap."Name", cap."Script"
           FROM (SELECT CASE dep."Kind" WHEN 'materialized view' THEN 'matview' ELSE dep."Kind" END AS "ObjectType",
                        dep."Schema", dep."Name",
-                       "SchemaSmith"."CapturePermissions"(dep."Schema", dep."Name", UPPER(dep."Kind")) AS "Script"
+                       "SchemaSmith"."CapturePermissions"(dep."Schema", dep."Name", UPPER(dep."Kind" COLLATE "C")) AS "Script"
                   FROM (SELECT DISTINCT "Kind", "Schema", "Name" FROM temp_type_change_dependents WHERE "Kind" <> 'policy') dep) cap
          WHERE cap."Script" IS NOT NULL;
     END IF;
@@ -1606,7 +1672,7 @@ BEGIN
         JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attname = ec."ColumnName"
         JOIN pg_depend d ON d.classid = 'pg_trigger'::regclass AND d.refclassid = 'pg_class'::regclass AND d.refobjid = tc.oid AND d.refobjsubid = a.attnum
         JOIN pg_trigger tg ON tg.oid = d.objid AND NOT tg.tgisinternal
-       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
+       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
     -- prqual and prattrs are PostgreSQL 15 columns, so the query is only planned where they exist. The catalog is asked
     -- rather than the version, which a test may pin above the server it runs on.
     IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'pg_catalog.pg_publication_rel'::regclass AND attname = 'prqual') THEN
@@ -1627,10 +1693,10 @@ BEGIN
             JOIN pg_depend d ON d.classid = 'pg_publication_rel'::regclass AND d.refclassid = 'pg_class'::regclass AND d.refobjid = tc.oid AND d.refobjsubid = a.attnum
             JOIN pg_publication_rel pr ON pr.oid = d.objid
             JOIN pg_publication pub ON pub.oid = pr.prpubid
-           WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+           WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
       $q$;
     END IF;
-    SELECT STRING_AGG('RAISE NOTICE ''  Dropping % % - it reads a type-changing column; put back after the column pass'', ''' || REPLACE((INITCAP(r."Kind"))::TEXT, '''', '''''') || ''', ''' || REPLACE((r."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
+    SELECT STRING_AGG('RAISE NOTICE ''  Dropping % % - it reads a type-changing column; put back after the column pass'', ''' || REPLACE((INITCAP(r."Kind" COLLATE "C"))::TEXT, '''', '''''') || ''', ''' || REPLACE((r."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       r."DropSql" || CHR(10) ||
                       'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''' || REPLACE((r."Kind")::TEXT, '''', '''''') || ''', ''' ||
                       REPLACE(r."Name", '''', '''''') || ''', ''dropped'');', CHR(10) ORDER BY r."Kind", r."Name")
@@ -1670,7 +1736,7 @@ BEGIN
                       WHERE c."TableSchema" = ec."TableSchema"
                         AND c."TableName" = ec."TableName"
                         AND c."Name" = ec."ColumnName"
-                        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
+                        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
     -- PG-128. A SQL-standard routine body (BEGIN ATOMIC / RETURN, PostgreSQL 14) records a dependency on the columns it
@@ -1697,10 +1763,13 @@ BEGIN
                       WHERE c."TableSchema" = ec."TableSchema"
                         AND c."TableName" = ec."TableName"
                         AND c."Name" = ec."ColumnName"
-                        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
+                        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
     RAISE NOTICE 'Add New Physical Columns Switched From Generated';
+    -- Adds back a declared plain column an earlier step here dropped, found as missing from the catalog. A preview drops
+    -- nothing, so a column missing then is one the package adds new, which "Add New Physical Columns" already previewed.
+    IF NOT p_WhatIf THEN
     SELECT STRING_AGG('RAISE NOTICE ''  Add new physical columns to %.% (%)'', ''' || REPLACE((tt."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tt."Name")::TEXT, '''', '''''') || ''', ''' || REPLACE(((SELECT STRING_AGG(tc."Name" || CASE WHEN COALESCE(tc."VariantName", '') <> '' THEN ' (variant: ' || REPLACE(tc."VariantName", '''', '''''') || ')' ELSE '' END, ', ')
                          FROM temp_columns tc
                          WHERE tc."TableSchema" = tt."Schema" AND tc."TableName" = tt."Name"
@@ -1725,15 +1794,16 @@ BEGIN
                         AND (COALESCE(tc."Generated", 'NEVER') = 'NEVER' OR COALESCE(tc."Generated", '') LIKE 'GENERATED%IDENTITY%')
                         AND NOT EXISTS (SELECT 1 FROM information_schema.columns ic WHERE ic.table_name = tc."TableName" AND ic.table_schema = tc."TableSchema" AND ic.column_name = tc."Name"));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    END IF;
 
     RAISE NOTICE 'Recreate Generated Columns With Changed Expression (PG < 17)';
     -- Sole handler for a generated-expression change on a generated column (status unchanged) on PG < 17.
     -- The re-add carries the FULL target definition (DataType, Collation, GENERATED ALWAYS AS (...) STORED,
     -- nullability) and applies non-default Storage/Compression on the freshly re-added column, so the column
-    -- is fully converged after this pass — type/collation/nullability/storage/compression changes ride along
+    -- is fully converged after this pass - type/collation/nullability/storage/compression changes ride along
     -- here even when they changed alongside the expression. The "Alter Modified Columns" pass below excludes
     -- EXACTLY this column set via a matching NOT (...) guard.
-    -- MUST match the "Alter Modified Columns" NOT (...) predicate below (Task A1 #296) — keep in lockstep.
+    -- MUST match the "Alter Modified Columns" NOT (...) predicate below (Task A1 #296) - keep in lockstep.
     IF "SchemaSmith"."ServerVersionNum"() < 17 THEN
       SELECT STRING_AGG('RAISE NOTICE ''  Recreating generated column %.%.% (expression changed)'', ''' || REPLACE((c."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((c."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((c."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                         'ALTER TABLE ' || "SchemaSmith"."QuoteName"(c."TableSchema") || '.' || "SchemaSmith"."QuoteName"(c."TableName") || ' DROP COLUMN IF EXISTS ' || "SchemaSmith"."QuoteName"(c."Name") || ' CASCADE;' || CHR(10) ||
@@ -1759,7 +1829,7 @@ BEGIN
                                      AND ec."ColumnName" = c."Name"
         WHERE COALESCE(c."Generated", 'NEVER') != 'NEVER'
           AND COALESCE(c."GenerationExpression", '') != ''
-          AND COALESCE(c."Generated", 'NEVER') = COALESCE(ec."Generated", 'NEVER')  -- generated status NOT changing — pure expression edit
+          AND COALESCE(c."Generated", 'NEVER') = COALESCE(ec."Generated", 'NEVER')  -- generated status NOT changing - pure expression edit
           AND COALESCE(c."GenerationExpression", '') != COALESCE(ec."GenerationExpression", '')
           AND EXISTS (SELECT 1
                         FROM information_schema.columns ic
@@ -1771,9 +1841,9 @@ BEGIN
 
     -- Un-generate a column (target is no longer GENERATED) on PostgreSQL < 13, which lacks
     -- ALTER COLUMN ... DROP EXPRESSION. Drop and re-add the column as a plain column (decision: Paul,
-    -- 2026-07-30 — achieve the un-generation on old PG; the previously-computed values are NOT preserved,
+    -- 2026-07-30 - achieve the un-generation on old PG; the previously-computed values are NOT preserved,
     -- unlike PG13+ in-place DROP EXPRESSION). Runs before the "Alter Modified Columns" pass, which excludes
-    -- these columns (the re-add carries the full target definition — type/collation/nullability/default).
+    -- these columns (the re-add carries the full target definition - type/collation/nullability/default).
     IF "SchemaSmith"."ServerVersionNum"() < 13 THEN
       -- The lost values go on the record: 'fail' refuses before anything is dropped, 'warn' records a
       -- downgrade row per column, and the drop-and-re-add below runs.
@@ -1885,7 +1955,7 @@ BEGIN
                                 AND ic2.column_name = ic."Name")
                 AND ic."TableSchema" = c."TableSchema"
                 AND ic."TableName" = c."TableName"
-                AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ic."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(iec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+                AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ic."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(iec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
                   OR ic."Nullable" != iec."Nullable"
                   OR COALESCE(ic."Default", '') != COALESCE(iec."Default", '')
                   OR COALESCE(ic."Collation", '') != COALESCE(iec."Collation", '')
@@ -1909,7 +1979,7 @@ BEGIN
                         AND COALESCE(sc."Default", '') != COALESCE(sec."Default", '')) || CHR(10), '') ||
            'ALTER TABLE ' || "SchemaSmith"."QuoteName"(c."TableSchema") || '.' || "SchemaSmith"."QuoteName"(c."TableName") || CHR(10) ||
            STRING_AGG(NULLIF(RTRIM(TRIM(TRAILING ',' FROM
-                      CASE WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
+                      CASE WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
                            THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET DATA TYPE ' || c."DataType" ||
                                                     "SchemaSmith"."CollateClause"(c."Collation") || ','
                            ELSE '' END ||
@@ -1934,7 +2004,7 @@ BEGIN
                       -- A type change leaves the stored default rendered for the old type, so a declared one is set again.
                       CASE WHEN COALESCE(c."Default", '') != COALESCE(ec."Default", '')
                                 OR (COALESCE(c."Default", '') != ''
-                                    AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'))
+                                    AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'))
                            THEN CASE WHEN COALESCE(c."Default", '') = ''
                                      THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' DROP DEFAULT,'
                                      ELSE ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET DEFAULT ' || c."Default" || ',' END
@@ -1949,7 +2019,7 @@ BEGIN
                       -- with the declared sequence options. Last, after the NOT NULL and the dropped default identity needs.
                       CASE WHEN COALESCE(c."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%' AND COALESCE(ec."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%'
                                 AND REGEXP_REPLACE(c."Generated", '\s*\(.*$', '') != ec."Generated"
-                           THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET GENERATED ' || CASE WHEN UPPER(c."Generated") LIKE 'GENERATED ALWAYS%' THEN 'ALWAYS' ELSE 'BY DEFAULT' END || ','
+                           THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET GENERATED ' || CASE WHEN UPPER(c."Generated" COLLATE "C") LIKE 'GENERATED ALWAYS%' THEN 'ALWAYS' ELSE 'BY DEFAULT' END || ','
                            WHEN COALESCE(c."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%' AND COALESCE(ec."Generated", 'NEVER') = 'NEVER'
                            THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' ADD ' || c."Generated" || ','
                            ELSE '' END ||
@@ -1967,7 +2037,7 @@ BEGIN
                       WHERE ic.table_schema = c."TableSchema"
                         AND ic.table_name = c."TableName"
                         AND ic.column_name = c."Name")
-        AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+        AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
           OR c."Nullable" != ec."Nullable"
           OR COALESCE(c."Default", '') != COALESCE(ec."Default", '')
           OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
@@ -1986,10 +2056,10 @@ BEGIN
                       AND "SchemaSmith"."IdentityOptionChanges"(c."Generated", c."TableSchema", c."TableName", c."Name") <> ''))
         AND NOT (-- PG < 17 generated-expression change on a generated column (status unchanged): handled SOLELY by the
                  -- drop-and-re-add pass above, which re-adds the FULL target definition. Exclude such columns from the
-                 -- ALTER pass entirely — regardless of whether type/collation/nullability ALSO changed (the re-add carries
+                 -- ALTER pass entirely - regardless of whether type/collation/nullability ALSO changed (the re-add carries
                  -- them). This guard must partition the column set IDENTICALLY to that pass: same predicate, no extra
                  -- "all other attributes equal" tail (a mixed change still belongs solely to drop-and-re-add).
-                 -- MUST match the "Recreate Generated Columns With Changed Expression (PG < 17)" predicate above (Task A1 #296) — keep in lockstep.
+                 -- MUST match the "Recreate Generated Columns With Changed Expression (PG < 17)" predicate above (Task A1 #296) - keep in lockstep.
                  "SchemaSmith"."ServerVersionNum"() < 17
                  AND COALESCE(c."Generated", 'NEVER') != 'NEVER'
                  AND COALESCE(c."GenerationExpression", '') != ''
@@ -1997,14 +2067,14 @@ BEGIN
                  AND COALESCE(c."GenerationExpression", '') != COALESCE(ec."GenerationExpression", ''))
         AND NOT (-- PG < 13 un-generate (target no longer GENERATED, currently generated): handled SOLELY by the
                  -- "Un-generating column" drop-and-re-add pass above (which re-adds the full plain-column
-                 -- definition). MUST match that pass's predicate — keep in lockstep.
+                 -- definition). MUST match that pass's predicate - keep in lockstep.
                  "SchemaSmith"."ServerVersionNum"() < 13
                  AND (COALESCE(c."Generated", 'NEVER') = 'NEVER' OR COALESCE(c."GenerationExpression", '') = '')
                  AND COALESCE(ec."GenerationExpression", '') != '')
        GROUP BY c."TableSchema", c."TableName") x;
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
-    SELECT STRING_AGG('RAISE NOTICE ''  Creating % % again'', ''' || REPLACE((INITCAP(r."Kind"))::TEXT, '''', '''''') || ''', ''' || REPLACE((r."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
+    SELECT STRING_AGG('RAISE NOTICE ''  Creating % % again'', ''' || REPLACE((INITCAP(r."Kind" COLLATE "C"))::TEXT, '''', '''''') || ''', ''' || REPLACE((r."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       r."CreateSql" || CHR(10) ||
                       'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''' || REPLACE((r."Kind")::TEXT, '''', '''''') || ''', ''' ||
                       REPLACE(r."Name", '''', '''''') || ''', ''created'');', CHR(10) ORDER BY r."Kind", r."Name")
@@ -2028,7 +2098,7 @@ BEGIN
                           WHERE ic.table_schema = c."TableSchema"
                             AND ic.table_name = c."TableName"
                             AND ic.column_name = c."Name")
-            AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+            AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
               OR c."Nullable" != ec."Nullable"
               OR COALESCE(c."Default", '') != COALESCE(ec."Default", '')
               OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
@@ -2120,7 +2190,7 @@ BEGIN
       -- partitioned again is one too.
       SELECT STRING_AGG('RAISE NOTICE ''  Setting the tablespace of partitioned % %.% to % (existing partitions are not moved)'', ''' ||
                         REPLACE(p.kind, '''', '''''') || ''', ''' || REPLACE(p.sch, '''', '''''') || ''', ''' || REPLACE(p.obj, '''', '''''') || ''', ''' || REPLACE(p.declared, '''', '''''') || ''';' || CHR(10) ||
-                        'ALTER ' || UPPER(p.kind) || ' ' || "SchemaSmith"."QuoteName"(p.sch) || '.' || "SchemaSmith"."QuoteName"(p.obj) || ' SET TABLESPACE ' || "SchemaSmith"."QuoteName"(p.declared) || ';' || CHR(10) ||
+                        'ALTER ' || UPPER(p.kind COLLATE "C") || ' ' || "SchemaSmith"."QuoteName"(p.sch) || '.' || "SchemaSmith"."QuoteName"(p.obj) || ' SET TABLESPACE ' || "SchemaSmith"."QuoteName"(p.declared) || ';' || CHR(10) ||
                         'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''' || REPLACE(p.kind, '''', '''''') || ''', ''' ||
                         REPLACE(p.sch || '.' || CASE WHEN p.kind = 'index' THEN p.tbl || '.' ELSE '' END || p.obj, '''', '''''') || ''', ''modified'');', CHR(10))
         INTO sql_script
@@ -2140,14 +2210,15 @@ BEGIN
                 LEFT JOIN pg_tablespace ts ON ts.oid = c.reltablespace) p
        WHERE COALESCE(p.declared, '') <> '' AND p.declared IS DISTINCT FROM p.live;
       CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+      IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
     END;
 
     RAISE NOTICE 'Fixup Table Attributes';
     SELECT STRING_AGG('RAISE NOTICE ''  Fixing up attributes for %.%'', ''' || REPLACE((t."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((t."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       'ALTER TABLE ' || "SchemaSmith"."QuoteName"(t."Schema") || '.' || "SchemaSmith"."QuoteName"(t."Name") || ' ' ||
                       TRIM(TRAILING ',' FROM
-                           CASE WHEN rls.relkind = 'r' AND t."PersistenceType" != '' AND LOWER(t."PersistenceType") != CASE rls.relpersistence WHEN 'p' THEN 'logged' WHEN 'u' THEN 'unlogged' END
-                                THEN 'SET ' || UPPER(t."PersistenceType") || ','
+                           CASE WHEN rls.relkind = 'r' AND t."PersistenceType" != '' AND LOWER(t."PersistenceType" COLLATE "C") != CASE rls.relpersistence WHEN 'p' THEN 'logged' WHEN 'u' THEN 'unlogged' END
+                                THEN 'SET ' || UPPER(t."PersistenceType" COLLATE "C") || ','
                                 ELSE '' END ||
                            CASE WHEN t."AccessMethod" != '' AND t."AccessMethod" IS DISTINCT FROM am.amname AND "SchemaSmith"."ServerVersionNum"() >= CASE rls.relkind WHEN 'p' THEN 17 ELSE 15 END
                                 THEN ' SET ACCESS METHOD ' || t."AccessMethod" || ','
@@ -2160,17 +2231,19 @@ BEGIN
                                 ELSE '' END ||
                            CASE WHEN rls.relkind = 'r' AND t."UpdateFillFactor" AND t."FillFactor" != COALESCE((SELECT SPLIT_PART(opt, '=', 2) FROM UNNEST(rls.reloptions) AS opts(opt) WHERE opt LIKE 'fillfactor=%'), '100')::INT2
                                 THEN ' SET (FILLFACTOR = ' || t."FillFactor" || '),'
-                                ELSE '' END), ';' || CHR(10)) || ';'
+                                ELSE '' END) || ';' || CHR(10) ||
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''table'', ''' || REPLACE((t."Schema" || '.' || t."Name")::TEXT, '''', '''''') || ''', ''modified'');', CHR(10))
       INTO sql_script
       FROM temp_tables t
       JOIN pg_class rls ON rls.relname = t."Name"
                        AND rls.relnamespace IN (SELECT oid FROM pg_namespace WHERE nspname = t."Schema")
                        AND rls.relkind IN ('r', 'p')
       LEFT JOIN pg_am am ON rls.relam = am.oid
-      WHERE (rls.relkind = 'r' AND t."PersistenceType" != '' AND LOWER(t."PersistenceType") != CASE rls.relpersistence WHEN 'p' THEN 'logged' WHEN 'u' THEN 'unlogged' END)
+      WHERE (rls.relkind = 'r' AND t."PersistenceType" != '' AND LOWER(t."PersistenceType" COLLATE "C") != CASE rls.relpersistence WHEN 'p' THEN 'logged' WHEN 'u' THEN 'unlogged' END)
          OR (t."AccessMethod" != '' AND t."AccessMethod" IS DISTINCT FROM am.amname AND "SchemaSmith"."ServerVersionNum"() >= CASE rls.relkind WHEN 'p' THEN 17 ELSE 15 END)
          OR t."RowLevelSecurity" != rls.relrowsecurity
          OR t."ForceRowLevelSecurity" != rls.relforcerowsecurity
          OR (rls.relkind = 'r' AND t."UpdateFillFactor" AND t."FillFactor" != COALESCE((SELECT SPLIT_PART(opt, '=', 2) FROM UNNEST(rls.reloptions) AS opts(opt) WHERE opt LIKE 'fillfactor=%'), '100')::INT2);
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 END $$;

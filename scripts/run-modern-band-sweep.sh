@@ -59,7 +59,9 @@ PASSWORD='SchemaSmith!Band2026'
 # tested images and a collation no CI leg ran. Each band is port|image|collation.
 TEST_USER='TestUser'
 . scripts/ci-steps-local.sh
-if ! ci_legs=$(python3 scripts/ci_matrix.py sqlserver); then
+. scripts/find-python.sh
+py=$(find_python) || exit 1
+if ! ci_legs=$("$py" scripts/ci_matrix.py sqlserver); then
   echo "FAIL: could not read CI's SQL Server legs."; exit 1
 fi
 BANDS=""

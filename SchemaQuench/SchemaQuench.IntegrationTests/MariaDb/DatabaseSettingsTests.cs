@@ -23,7 +23,7 @@ public class DatabaseSettingsTests : DatabaseSettingsSharedTests
     protected override string ValueA => "utf8mb4_general_ci";
     protected override string ValueB => "utf8mb4_bin";
     protected override string EquivalentSpellingOfA => "UTF8MB4_GENERAL_CI";
-    protected override (string Name, string Value, string Action) Refused => ("COLLATE", "no_such_collation_ci", "fixFailed");
+    protected override (string Name, string Value, string Action, string Says) Refused => ("COLLATE", "no_such_collation_ci", "unfixable", "'no_such_collation_ci' is not one of");
 
     [OneTimeSetUp]
     public void RememberTheCollation() => _original = ReadCurrent();

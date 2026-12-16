@@ -43,7 +43,8 @@
                                     // The --Encrypt / --NoEncrypt switches write the right one of these per platform.
         "Templates": [], // When non-empty, only these templates run. Empty = all.
         "Databases": [], // When non-empty, only these databases are touched. Empty = all.
-        "Schemas":   []  // When non-empty, only these schemas are touched (in schema templates). Empty = all.
+        "Schemas":   [], // When non-empty, only these schemas are touched (in schema templates). Empty = all.
+        "Tables":    []  // --Drift / --WhatIf only: when non-empty, check only these tables (Name or Schema.Name). Empty = all.
         // "TemplateTargets": { "TenantBody": { "Databases": ["tenant_a", "tenant_b"], "Schemas": ["acme"] } }
         // Per-template target override, keyed by template name: supplies that template's targets for this
         // run instead of its DatabaseIdentificationScript / SchemaIdentificationScript. Validated at

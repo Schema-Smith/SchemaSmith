@@ -125,6 +125,32 @@ public class SchemaTongsTests
         }
     }
 
+    // A bad FolderMapping was found after Product.json and the template were written, as an exception the tool did not
+    // catch (exit 3); on the corrected rerun the template existed, so the mapping only warned and was never applied.
+    [TestCase("FolderMapping:Bogus", "Somewhere", "Unknown ScriptObjectType 'Bogus'")]
+    [TestCase("FolderMapping:Views", "Procedures", "Duplicate folder names")]
+    public void CastTemplate_ABadFolderMapping_StopsTheRunBeforeAnythingIsWritten(string key, string value, string message)
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            RegisterConfig(Platform.SqlServer, new Dictionary<string, string> { [key] = value });
+            _fileWrapper.Exists(Arg.Any<string>()).Returns(false);
+            try
+            {
+                var tongs = new SchemaTongs(Platform.SqlServer);
+                Assert.That(Assert.Throws<RunFailedException>(() => tongs.CastTemplate())!.Message, Does.Contain(message));
+                _fileWrapper.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+                _directoryWrapper.DidNotReceive().CreateDirectory(Arg.Any<string>());
+            }
+            finally
+            {
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+            }
+        }
+    }
+
     [Test]
     public void CastTemplate_EmptyDatabase_ThrowsException()
     {
@@ -1996,7 +2022,8 @@ public class SchemaTongsTests
             var reader = Substitute.For<IDataReader>();
             var eventRowsRead = 0;
             reader.Read().Returns(_ =>
-                (_command.CommandText ?? string.Empty).Contains("INFORMATION_SCHEMA.EVENTS") && eventRowsRead++ < 1);
+                // The event listing only: the comparison of every object's name with what the account sees reads EVENTS too.
+                (_command.CommandText ?? string.Empty) is var sql && sql.Contains("INFORMATION_SCHEMA.EVENTS") && !sql.Contains("UNION ALL") && eventRowsRead++ < 1);
             // The event enumeration reads by ORDINAL (GetString(0)), not by name.
             reader.GetString(0).Returns("my_event");
             // NOT StubReaders: that hands the reader back ONCE and an exhausted one forever after, so an
@@ -2144,6 +2171,70 @@ public class SchemaTongsTests
             FactoryContainer.Clear();
             LogFactory.Clear();
         }
+    }
+
+    // With --ConnectionString, Source:Database still named the template and its token while the connection went wherever the
+    // string said, so one database could be extracted under another's name.
+    [TestCase(Platform.SqlServer, "Server=s;Database=other;User Id=u;Password=p", "testdb", null, "connects to database 'other', but Source:Database is 'testdb'")]
+    [TestCase(Platform.PostgreSQL, "Host=s;Database=TestDb;Username=u;Password=p", "testdb", null, "connects to database 'TestDb'")]
+    [TestCase(Platform.SqlServer, "Server=s;Database=TESTDB;User Id=u;Password=p", "testdb", "testdb", null)]
+    [TestCase(Platform.MySQL, "Server=s;Database=shop;Uid=u;Pwd=p", null, "shop", null)]
+    [TestCase(Platform.SqlServer, "Server=s;User Id=u;Password=p", "testdb", "testdb", null)]
+    public void ResolveSourceDatabase_WithAConnectionString_NamesTheDatabaseItConnectsTo(Platform platform, string connectionString,
+        string sourceDatabase, string expected, string refusal)
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            _environment.CommandLine.Returns($"schematongs.exe \"--ConnectionString={connectionString}\"");
+            RegisterConfig(platform, new Dictionary<string, string> { ["Source:Database"] = sourceDatabase });
+            try
+            {
+                var config = FactoryContainer.ResolveOrCreate<IConfigurationRoot>();
+                if (refusal != null)
+                    Assert.That(Assert.Throws<RunFailedException>(() => SchemaTongs.ResolveSourceDatabase(config, platform))!.Message, Does.Contain(refusal));
+                else
+                    Assert.That(SchemaTongs.ResolveSourceDatabase(config, platform), Is.EqualTo(expected));
+            }
+            finally
+            {
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+            }
+        }
+    }
+
+    [Test]
+    public void AConnectionStringThatNamesNoDatabase_ConnectsToSourceDatabase()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            _environment.CommandLine.Returns("schematongs.exe \"--ConnectionString=Server=s;User Id=u;Password=p\"");
+            RegisterConfig(Platform.SqlServer);
+            RegisterConnectionFactory(Platform.SqlServer);
+            try
+            {
+                // The mocked server answers no version query, so the pre-flight stops; only the connection string matters here.
+                Assert.Catch(() => new SchemaTongs(Platform.SqlServer).PreFlightSourceVersion());
+                _connectionFactory.Received().GetDbConnection(Arg.Is<string>(s => s.Contains("Initial Catalog=testdb")));
+            }
+            finally
+            {
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+            }
+        }
+    }
+
+    // "a, b" was split without trimming, so " b" matched nothing and the object was silently not extracted.
+    [TestCase("table1,table2;table3", new[] { "table1", "table2", "table3" })]
+    [TestCase(" dbo.Orders , Customers ;  Sales.Region ", new[] { "dbo.orders", "customers", "sales.region" })]
+    [TestCase("a,, ;b", new[] { "a", "b" })]
+    [TestCase(null, new string[0])]
+    public void ParseObjectList_TrimsEachNameAndIgnoresCase(string raw, string[] expected)
+    {
+        Assert.That(SchemaTongs.ParseObjectList(raw), Is.EqualTo(expected));
     }
 
     [Test]
@@ -2533,6 +2624,37 @@ public class SchemaTongsTests
                 s.Contains("Views") &&
                 s.Contains("DatabaseViews") &&
                 s.Contains("template")));
+
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+        }
+    }
+
+    // FolderMapping renames the default folders. A new template was written with every default folder before the mapping
+    // was read, so the template's folder always won and no mapping took effect on a new package.
+    [Test]
+    public void ResolveFolderMappings_ANewTemplate_TakesTheMappedFolderName()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            RegisterConfig(Platform.SqlServer, new Dictionary<string, string> { ["FolderMapping:Views"] = "DatabaseViews" });
+            var defaults = Newtonsoft.Json.JsonConvert.SerializeObject(Template.GetDefaultTemplateFolders(Platform.SqlServer));
+            _fileWrapper.ReadAllText(Arg.Is<string>(s => s.Contains("Template.json"))).Returns($"{{\"Name\":\"TestTemplate\",\"ScriptFolders\":{defaults},\"ScriptTokens\":{{}}}}");
+            string written = null;
+            _fileWrapper.WriteAllText(Arg.Is<string>(s => s.Contains("Template.json")), Arg.Do<string>(j => written = j));
+
+            var tongs = new global::SchemaTongs.SchemaTongs(Platform.SqlServer);
+            tongs.SetTemplatePath(Path.Join(Path.GetTempPath(), "TestProduct", "TestTemplate"));
+            tongs.ResolveFolderMappings(templateIsNew: true);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(tongs.ResolvedFolders[ScriptObjectType.Views], Is.EqualTo("DatabaseViews"));
+                Assert.That(written, Does.Contain("\"DatabaseViews\""), "the new template declares the mapped folder");
+                Assert.That(tongs.ResolvedFolders[ScriptObjectType.Procedures], Is.EqualTo("Procedures"), "an unmapped folder keeps its default");
+                _progressLog.DidNotReceive().Warn(Arg.Is<string>(s => s.Contains("per template definition")));
+            });
 
             FactoryContainer.Clear();
             LogFactory.Clear();

@@ -9,6 +9,7 @@ using Schema.Domain;
 using Schema.IntegrationTests;
 using Schema.Isolators;
 using Schema.Utility;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.PostgreSQL;
 
@@ -148,6 +149,7 @@ public class FleetIdentificationDatabaseTests
         {
             admin.Open();
             using var acmd = admin.CreateCommand();
+            acmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
             acmd.CommandText = $"CREATE DATABASE \"{ControlDb}\"";
             acmd.ExecuteNonQuery();
             admin.Close();

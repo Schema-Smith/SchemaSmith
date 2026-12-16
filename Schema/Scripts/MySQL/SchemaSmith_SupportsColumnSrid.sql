@@ -10,6 +10,7 @@ CREATE FUNCTION `SchemaSmith_SupportsColumnSrid`()
 RETURNS TINYINT
 NOT DETERMINISTIC
 NO SQL
+SQL SECURITY DEFINER
 BEGIN
   -- 1 when the target supports restricting a spatial column to one spatial reference system via the
   -- column-level SRID attribute (`col POINT SRID 4326`), which also makes

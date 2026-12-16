@@ -150,12 +150,31 @@ public class DataDeliveryConfiguratorImpl : IDataDeliveryConfigurator
         foreach (var candidate in candidates)
             if (file.Exists(candidate)) return candidate;
 
-        var files = directory.GetFiles(tablesDir, "*.json", SearchOption.TopDirectoryOnly);
+        // The deploy reads every table file under Tables/, subfolders included, and knows a table by the name it declares:
+        // by file name first, then by the declared Schema and Name.
+        var files = directory.GetFiles(tablesDir, "*.json", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal).ToList();
         var targetName = string.IsNullOrEmpty(tableSchema) ? tableName : $"{tableSchema}.{tableName}";
 
         return files.FirstOrDefault(f =>
-            Path.GetFileNameWithoutExtension(f).Equals(targetName, StringComparison.OrdinalIgnoreCase) ||
-            Path.GetFileNameWithoutExtension(f).Equals(tableName, StringComparison.OrdinalIgnoreCase));
+                   Path.GetFileNameWithoutExtension(f).Equals(targetName, StringComparison.OrdinalIgnoreCase) ||
+                   Path.GetFileNameWithoutExtension(f).Equals(tableName, StringComparison.OrdinalIgnoreCase))
+               ?? files.FirstOrDefault(f => Declares(file, f, tableSchema, tableName));
+    }
+
+    private static bool Declares(IFile file, string path, string tableSchema, string tableName)
+    {
+        static string Bare(string name) => name?.Trim().Trim('[', ']', '"', '`');
+        try
+        {
+            var declared = JObject.Parse(file.ReadAllText(path));
+            return string.Equals(Bare((string)declared["Name"]), tableName, StringComparison.OrdinalIgnoreCase)
+                   && (string.IsNullOrEmpty(tableSchema) || declared["Schema"] == null
+                       || string.Equals(Bare((string)declared["Schema"]), tableSchema, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Newtonsoft.Json.JsonException)
+        {
+            return false;
+        }
     }
 
     private static bool SetIfDifferent(JObject obj, string propertyName, string value,

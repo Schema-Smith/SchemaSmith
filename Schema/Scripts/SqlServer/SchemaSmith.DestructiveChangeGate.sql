@@ -60,8 +60,9 @@ BEGIN
         JOIN #Tables t ON t.[Schema] = cc.[Schema] AND t.[Name] = cc.[TableName]
         JOIN #Columns c ON c.[Schema] = cc.[Schema] AND c.[TableName] = cc.[TableName] AND c.[ColumnName] = cc.[ColumnName]
         JOIN sys.columns sc ON sc.[object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]) AND QUOTENAME(sc.[name]) = cc.[ColumnName] COLLATE DATABASE_DEFAULT
-        -- TYPE_NAME is catalog metadata: in a contained database it carries the catalog collation, not the database's.
-        CROSS APPLY (SELECT LiveType = (UPPER(TYPE_NAME(sc.system_type_id))
+        -- TYPE_NAME is catalog metadata: in a contained database it carries the catalog collation, not the database's, so the
+        -- whole value keeps the binary one. No COLLATE DATABASE_DEFAULT around it: SQL Server before 2016 refuses that (Msg 445).
+        CROSS APPLY (SELECT LiveType = (UPPER(TYPE_NAME(sc.system_type_id) COLLATE Latin1_General_BIN2)
                                        + CASE WHEN TYPE_NAME(sc.system_type_id) IN ('varchar', 'char', 'varbinary', 'binary')
                                                    THEN '(' + CASE WHEN sc.max_length = -1 THEN 'MAX' ELSE CAST(sc.max_length AS VARCHAR(10)) END + ')'
                                               WHEN TYPE_NAME(sc.system_type_id) IN ('nvarchar', 'nchar')
@@ -72,7 +73,7 @@ BEGIN
                                                    THEN '(' + CAST(sc.scale AS VARCHAR(10)) + ')'
                                               WHEN TYPE_NAME(sc.system_type_id) = 'float'
                                                    THEN '(' + CAST(sc.[precision] AS VARCHAR(10)) + ')'
-                                              ELSE '' END) COLLATE DATABASE_DEFAULT) lt
+                                              ELSE '' END)) lt
         WHERE cc.DropOnly = 0 AND t.NewTable = 0 AND sc.is_computed = 0
           AND ((cc.MustDropAndRecreate = 1
                 AND (RTRIM(ISNULL(c.[ComputedExpression], '')) <> '' OR (c.[DataType] LIKE '%IDENTITY%' AND sc.is_identity = 0)))
@@ -98,7 +99,10 @@ BEGIN
     SET @v_List = STUFF((SELECT '; ' + CASE Kind WHEN 'table drop' THEN 'table ' + ObjectName + ' dropped'
                                                  WHEN 'column drop' THEN 'column ' + ObjectName + ' dropped'
                                                  ELSE Kind + ' ' + ObjectName + ' ' + ISNULL(Detail, '') END
-                                + CASE WHEN EstimatedRows IS NULL THEN '' ELSE ' (about ' + CAST(EstimatedRows AS NVARCHAR(20)) + ' rows)' END
+                                -- Grouped by thousands (1,200), as the summary writes it; FORMAT is 2012+, so through MONEY's style 1.
+                                + CASE WHEN EstimatedRows IS NULL THEN ''
+                                       ELSE ' (about ' + REPLACE(CONVERT(NVARCHAR(30), CAST(EstimatedRows AS MONEY), 1), '.00', '')
+                                            + CASE WHEN EstimatedRows = 1 THEN ' row)' ELSE ' rows)' END END
                            FROM @v_Changes WHERE Disposition = 'refused' ORDER BY ObjectName
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
     IF LEN(@v_List) > 1400 SET @v_List = LEFT(@v_List, 1400) + '...'
