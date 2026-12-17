@@ -2,25 +2,22 @@
 
 ## Supported Versions
 
-| Version | Supported |
-|---------|-----------|
-| 2.x     | Yes       |
-| 1.x     | No        |
-
-v2.x is feature-complete across all four platforms (SQL Server, PostgreSQL, MySQL, MariaDB) and replaces v1 with no upgrade cost. v1.x is no longer maintained.
+Releases are numbered by date (`2026.12.0`, then `2026.12.1`). The latest release is supported, and security fixes ship in a new release. An older release is fixed by upgrading to the latest; the [CHANGELOG](CHANGELOG.md) lists the breaking changes between them. 1.x is no longer maintained.
 
 ## Reporting a Vulnerability
 
 **Do not open a public issue for security vulnerabilities.**
 
-Instead, please report security issues by emailing **security@schemasmith.com** with:
+Report it privately through GitHub: on this repository's **Security** tab, choose **Report a vulnerability**. If you cannot use GitHub, email **security@schemasmith.com** instead.
+
+Include:
 
 - Description of the vulnerability
 - Steps to reproduce
 - Affected tool(s) and version(s)
 - Impact assessment if known
 
-You should receive an acknowledgment within 48 hours. We will work with you to understand the issue and coordinate a fix before any public disclosure.
+We will work with you to understand the issue and coordinate a fix before any public disclosure.
 
 ## Scope
 
