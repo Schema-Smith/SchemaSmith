@@ -36,8 +36,7 @@ course3-module-07/
   raise annotations; without it the run still deploys and says so in a notice. On Windows the jobs run in Git Bash,
   so install Git for Windows.
 - **The SchemaSmith Deploy action at 2026.12.0.** The workflow pins `Schema-Smith/schemasmith-deploy@v2026.12.0`,
-  the first release with `mode: drift` and the pull-request comment. Until that release is published, the tag doesn't
-  exist and the workflow can't start.
+  the first release with `mode: drift` and the pull-request comment.
 
 ### A public repository, and why
 
