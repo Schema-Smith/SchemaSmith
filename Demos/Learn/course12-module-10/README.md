@@ -144,13 +144,6 @@ The first run creates the table and its three indexes; the second changes nothin
 # → ix_booking_details|CREATE INDEX ix_booking_details ON public.booking USING gin (details jsonb_path_ops)
 ```
 
-<!-- TRAINING-RELEASE-PIN #609 #610: the two notes below describe a --Validate false error and an expression-key churn. When a release includes the fixes: re-run --Validate on postgres/Package and drop the first note; deploy an expression key twice and drop the second, or move the tsvector index onto the expression. -->
-Two things to know today. `--Validate` reports `SS-IDX-001` for the `jsonb_path_ops` key, as if `details jsonb_path_ops`
-were a column name ([#609](https://github.com/Schema-Smith/SchemaSmith/issues/609)); the deploy reads it correctly.
-And a key that is a function call with more than one argument, such as `to_tsvector('english', notes)`, is dropped
-and re-created on every deploy ([#610](https://github.com/Schema-Smith/SchemaSmith/issues/610)), which is one more
-reason to index the stored `tsvector` column instead.
-
 ## Per-engine notes
 
 | | SQL Server | PostgreSQL | MySQL / MariaDB |

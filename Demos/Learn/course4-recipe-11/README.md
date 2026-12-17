@@ -194,10 +194,6 @@ Replace the index on your engine's table file with the two variants:
 ]
 ```
 
-<!-- TRAINING-RELEASE-PIN #609: the note below describes a --Validate false error on the PostgreSQL two-variant package. When a release includes the fix: run --Validate on the Step 3 package and drop the note. -->
-> **Note:** On PostgreSQL, `--Validate` reports `SS-IDX-001` for `attrs jsonb_path_ops`, reading the operator class as
-> part of a column name ([#609](https://github.com/Schema-Smith/SchemaSmith/issues/609)); the deploy reads it correctly.
-
 ## Step 4: Redeploy — nothing changes
 
 ```bash
@@ -358,11 +354,6 @@ PostgreSQL shows `Dropping Index public.document.ix_document_attrs` followed by 
 show ``Drop modified fulltext index: DROP INDEX `ft_document` ON `cookbook_r11_t2`.`Document` ``. In a real fleet,
 this list is your remaining work. Hand it to the DBAs and keep shipping the two-variant package until the list comes
 back empty.
-
-<!-- TRAINING-RELEASE-PIN #614: the note below describes a phantom drop in the SQL Server preview. When a release includes the fix: re-run Step 8 on SQL Server and drop the note. -->
-> **Note:** On SQL Server, the 2.8.0 preview also lists a `Dropping index [dbo].[Sale].[IX_Sale_Report]` line after the
-> rebuild ([#614](https://github.com/Schema-Smith/SchemaSmith/issues/614)). The real run does not drop the index; it
-> rebuilds it in place, as Step 9 shows.
 
 ## Step 9: Deploy the finished package
 
