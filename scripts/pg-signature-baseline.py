@@ -23,7 +23,7 @@ def git(*args):
 sigs = {}
 for path in git("ls-tree", "-r", "--name-only", tag, "Schema/Scripts/PostgreSQL/").split():
     text = git("show", f"{tag}:{path}")
-    for m in re.finditer(r'CREATE\s+OR\s+REPLACE\s+(?:PROCEDURE|FUNCTION)\s+"SchemaSmith"\."(\w+)"(?:\s|--[^\n]*)*\((.*?)\)\s*(?:RETURNS|LANGUAGE|AS|SET|\n)', text, re.S | re.I):
+    for m in re.finditer(r'CREATE\s+OR\s+REPLACE\s+(?:PROCEDURE|FUNCTION)\s+"SchemaSmith"\."(\w+)"(?:\s|--[^\n]*\n)*\((.*?)\)\s*(?:RETURNS|LANGUAGE|AS|SET|\n)', text, re.S | re.I):
         params = re.sub(r"--[^\n]*", "", m.group(2))
         parsed = []
         for p in (x.strip() for x in re.split(r",(?![^(]*\))", params)):

@@ -1,5 +1,5 @@
 {
- "release": "v2.8.0",
+ "release": "v2026.12.0",
  "signatures": {
   "AfterOnlineBuild": [
    [
@@ -76,6 +76,18 @@
    [
     {
      "name": "p_collation",
+     "default": false
+    }
+   ]
+  ],
+  "ColumnChangeLoss": [
+   [
+    {
+     "name": "p_from",
+     "default": false
+    },
+    {
+     "name": "p_to",
      "default": false
     }
    ]
@@ -180,6 +192,14 @@
     }
    ]
   ],
+  "ConstraintDescriptionQuench": [
+   [
+    {
+     "name": "p_whatif",
+     "default": false
+    }
+   ]
+  ],
   "ConstraintEnforced": [
    [
     {
@@ -204,6 +224,14 @@
    [
     {
      "name": "p_conoid",
+     "default": false
+    }
+   ]
+  ],
+  "DeclaredTypeCanonical": [
+   [
+    {
+     "name": "p_type",
      "default": false
     }
    ]
@@ -240,6 +268,30 @@
     }
    ]
   ],
+  "DestructiveChangeGate": [
+   [
+    {
+     "name": "p_policy",
+     "default": false
+    },
+    {
+     "name": "p_accept",
+     "default": false
+    },
+    {
+     "name": "p_whatif",
+     "default": false
+    },
+    {
+     "name": "p_droptables",
+     "default": false
+    },
+    {
+     "name": "p_dropcolumns",
+     "default": false
+    }
+   ]
+  ],
   "DomainTypeQuench": [
    [
     {
@@ -269,6 +321,46 @@
     {
      "name": "p_whatif",
      "default": true
+    }
+   ]
+  ],
+  "EstimatedTableRows": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_table",
+     "default": false
+    }
+   ]
+  ],
+  "ExcludeKeyList": [
+   [
+    {
+     "name": "p_conoid",
+     "default": false
+    }
+   ]
+  ],
+  "ExcludeKeysDeclared": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_table",
+     "default": false
+    },
+    {
+     "name": "p_access_method",
+     "default": false
+    },
+    {
+     "name": "p_columns",
+     "default": false
     }
    ]
   ],
@@ -704,12 +796,20 @@
    [
     {
      "name": "p_whatif",
-     "default": true
+     "default": false
+    },
+    {
+     "name": "p_onlineapply",
+     "default": false
     }
    ]
   ],
   "ModifiedTableQuench": [
    [
+    {
+     "name": "p_destructivechangepolicy",
+     "default": false
+    },
     {
      "name": "p_whatif",
      "default": true
@@ -764,6 +864,14 @@
     },
     {
      "name": "p_onlineapply",
+     "default": true
+    },
+    {
+     "name": "p_acceptdestructive",
+     "default": true
+    },
+    {
+     "name": "p_tablesdeclaredelsewhere",
      "default": true
     }
    ]
@@ -886,6 +994,22 @@
     }
    ]
   ],
+  "PartitionTreeJson": [
+   [
+    {
+     "name": "p_table",
+     "default": false
+    }
+   ]
+  ],
+  "PartitionVerify": [
+   [
+    {
+     "name": "p_whatif",
+     "default": true
+    }
+   ]
+  ],
   "QuoteColumnList": [
    [
     {
@@ -982,6 +1106,22 @@
     }
    ]
   ],
+  "RenameInList": [
+   [
+    {
+     "name": "p_list",
+     "default": false
+    },
+    {
+     "name": "p_from",
+     "default": false
+    },
+    {
+     "name": "p_to",
+     "default": false
+    }
+   ]
+  ],
   "ReplicaIdentityQuench": [
    [
     {
@@ -1003,6 +1143,22 @@
     {
      "name": "p_whatif",
      "default": true
+    }
+   ]
+  ],
+  "SerialSequenceName": [
+   [
+    {
+     "name": "p_schema",
+     "default": false
+    },
+    {
+     "name": "p_table",
+     "default": false
+    },
+    {
+     "name": "p_column",
+     "default": false
     }
    ]
   ],
@@ -1069,14 +1225,6 @@
     }
    ]
   ],
-  "StripTypeCast": [
-   [
-    {
-     "name": "p_text",
-     "default": false
-    }
-   ]
-  ],
   "TableQuench": [
    [
     {
@@ -1117,6 +1265,14 @@
     },
     {
      "name": "p_onlineapply",
+     "default": true
+    },
+    {
+     "name": "p_destructivechangepolicy",
+     "default": true
+    },
+    {
+     "name": "p_acceptdestructive",
      "default": true
     }
    ]
