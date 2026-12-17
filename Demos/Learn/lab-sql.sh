@@ -320,8 +320,12 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       echo "LAB-SQL: --file needs a path. Usage: lab-sql.sh <engine> <database> --file <path.sql>" >&2
       exit 2
     fi
-    lab_sql_file "$1" "$2" "$4"
+    result="$(lab_sql_file "$1" "$2" "$4")"
   else
-    lab_sql "$1" "$2" "$3"
+    result="$(lab_sql "$1" "$2" "$3")"
   fi
+  rc=$?
+  # The helpers print without a newline so callers can compare results exactly; a terminal needs one.
+  [ -n "$result" ] && printf '%s\n' "$result"
+  exit "$rc"
 fi
