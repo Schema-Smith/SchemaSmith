@@ -95,6 +95,41 @@ MySQL's quoting and casing here, and writes its own types (`int(11)`) — it's a
 Your `Extracted/` package should match `solution/`. From here, it's a normal SchemaSmith package — you
 manage it exactly like the one you built in Module 2: edit a table, preview with WhatIf, and quench.
 
+## Step 5: Preview a deploy of what you cast
+
+Each engine folder also has `whatif.settings.json`: the same server, pointed at `./Extracted`, with
+`"WhatIfONLY": true`. Preview a deploy of the package you just cast back onto the database it came from:
+
+```bash
+# from module-04/<engine>
+schemaquench --ConfigFile:whatif.settings.json --report:./out/whatif-summary
+```
+
+The package was read from this database a minute ago, so there is nothing to change. Open
+`out/whatif-summary.md`:
+
+```
+## Object Changes
+- Created: tables=0, columns=0, indexes=0, constraints=0, foreignKeys=0, procedures=0, views=0, functions=0
+- Modified: tables=0, columns=0
+- Dropped: tables=0, columns=0, indexes=0, constraints=0, foreignKeys=0
+- Ran (object scripts): 0
+- Unchanged (object scripts): 0
+```
+
+No `## Changes` section follows, because there are none. On PostgreSQL, MySQL and MariaDB the log has no
+statements either. On SQL Server it lists one batch more: the extended properties a first deploy writes to
+mark each table and index as this package's (`ProductName` on the seven tables and nine indexes, `PreventDrop`
+on the tables):
+
+```
+[localhost,11433].[chinook]       EXEC sp_addextendedproperty @name = N'ProductName', @value = N'Chinook', @level0type = N'Schema', @level0name = N'dbo', @level1type = N'Table', @level1name = N'Album';
+  ... (and the rest)
+```
+
+They change no table, column, key or index, so the summary counts none of them. The first real deploy writes
+them once; preview again afterwards and they're gone.
+
 ## Reset
 
 To start over, drop the database and re-run the seed:
