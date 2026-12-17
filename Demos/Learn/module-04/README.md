@@ -105,7 +105,10 @@ Each engine folder also has `whatif.settings.json`: the same server, pointed at 
 schemaquench --ConfigFile:whatif.settings.json --report:./out/whatif-summary
 ```
 
-The package was read from this database a minute ago, so there is nothing to change. Open
+The package was read from this database a minute ago, so there is nothing to change. One thing did land in
+`chinook` already: SchemaTongs installed SchemaSmith's helper objects when it cast the database, so the preview's log
+says `Kindle stamp current … skipping kindle`. A preview kindles like a real deploy, so on a database nothing had
+kindled it would install them itself ([what they are](https://github.com/Schema-Smith/SchemaSmith/blob/main/docs/end-user/reference/schemaquench.md#what-schemasmith-installs-in-your-database)). They hold none of your data. Open
 `out/whatif-summary.md`:
 
 ```
