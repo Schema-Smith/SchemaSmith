@@ -32,7 +32,7 @@ Testing connection to configured servers
   localhost,11433 (<container id>) connection succeeded
 
 Validate server version floor
-  localhost,11433: detected SqlServer version 16.0.4260.1
+  localhost,11433: detected SqlServer version 16.0.4305.5
 Validate Minimum Version
 RESULT: PASS (connections and minimum version validated)
 ```
@@ -61,14 +61,14 @@ Re-run:
 schemaquench --ConfigFile:quench.settings.json --TestConnection
 ```
 
-SQL Server output (floor `99`, detected version `16.0.4260.1`):
+SQL Server output (floor `99`, detected version `16.0.4305.5`):
 
 ```
 Validate server version floor
-  localhost,11433: detected SqlServer version 16.0.4260.1
+  localhost,11433: detected SqlServer version 16.0.4305.5
 Validate Minimum Version
 ERROR: Pre-flight FAILED: One or more target servers are below the product's declared MinimumVersion; aborting before any deployment:
-  localhost,11433: detected version 16.0.4260.1 is below the product's declared MinimumVersion 99
+  localhost,11433: detected version 16.0.4305.5 is below the product's declared MinimumVersion 99
 ```
 
 PostgreSQL output (floor `99`, detected version `16`):
@@ -119,7 +119,7 @@ Testing connection to configured servers
   localhost,11433 (<container id>) connection succeeded
 
 Validate server version floor
-  localhost,11433: detected SqlServer version 16.0.4260.1
+  localhost,11433: detected SqlServer version 16.0.4305.5
 Validate Minimum Version
 Load Template Schema: Main
 Check for Template Special Script Tokens
@@ -208,12 +208,12 @@ The exit codes — 0 and 2 — are the contract. Whether the gate is GitHub Acti
 |---|---|---|---|---|
 | Connection | `localhost,11433` (sa) | `localhost:15432` (postgres) | `localhost:13306` (root) | `localhost:13307` (root) |
 | `DatabaseIdentificationScript` | `SELECT [Name] FROM master.sys.databases WHERE [Name] LIKE 'shop_tenant_%'` | `SELECT datname FROM pg_database WHERE datname LIKE 'shop_tenant_%'` | `SELECT SCHEMA_NAME FROM information_schema.schemata WHERE SCHEMA_NAME LIKE 'shop_tenant_%'` | `SELECT SCHEMA_NAME FROM information_schema.schemata WHERE SCHEMA_NAME LIKE 'shop_tenant_%'` |
-| Detected version display | `16.0.4260.1` | `16` | `8.0.46` | `11.4.13-MariaDB-ubu2404` |
+| Detected version display | `16.0.4305.5` | `16` | `8.0.46` | `11.4.13-MariaDB-ubu2404` |
 | Floor **this lab declares** | `2019` | `15` | `8.0` | `10.6` |
 
 Each engine reports its version in its own native form, so that row is what the sandbox's current images happen to return — yours will differ. The shapes vary because the precision does: SQL Server's full build number distinguishes 2016 **SP1** from 2016 RTM (`CREATE OR ALTER` is an SP1 feature), the MySQL family gates mid-major (CHECK at MySQL **8.0.16**, `RENAME COLUMN` at MariaDB **10.5.2**), and PostgreSQL gates on the major alone. SchemaSmith prints what the server publishes rather than trimming all four to a common shape, because the trimmed digits are the ones that explain a degrade.
 
-The declared floor is a separate, friendlier grammar — you never match the detected string's shape. This lab declares `2019` and passes against a server reporting `16.0.4260.1`.
+The declared floor is a separate, friendlier grammar — you never match the detected string's shape. This lab declares `2019` and passes against a server reporting `16.0.4305.5`.
 
 The last row is what each lab package declares in its own `Product.json`, chosen well above what the lab actually needs so Scenario 2 has something to fail against. It is **not** SchemaSmith's supported floor — those are SQL Server 2008, PostgreSQL 12, MySQL 5.7.16 (8.0.11 on the 8.0 line), and MariaDB 10.2.13.
 

@@ -36,7 +36,7 @@ schemaquench --ConfigFile:quench.settings.json.legacy.json --LogPath:"$PWD/logs"
 ```
 
 ```
-[localhost,11433].[learn_2008]   [learn_2008] detected SQL Server version 16.0.4260.1 (compatibility level 100)
+[localhost,11433].[learn_2008]   [learn_2008] detected SQL Server version 16.0.4305.5 (compatibility level 100)
 [localhost,11433].[learn_2008]   [learn_2008] model ingest encoding: Xml (auto)
 [localhost,11433].[learn_2008]   Delivering table data
 [localhost,11433].[learn_2008]     Delivering dbo.CountryCode (converted to Xml for compatibility level 100)

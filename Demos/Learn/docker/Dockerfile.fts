@@ -1,6 +1,6 @@
 # SQL Server 2022 with Full-Text Search, for Course 4 Recipe 17. The stock image omits it;
 # Microsoft installs it on Linux from the mssql-server-fts package.
-FROM mcr.microsoft.com/mssql/server:2022-latest
+FROM mcr.microsoft.com/mssql/server:2022-CU27-GDR1-ubuntu-22.04
 USER root
 RUN apt-get update \
  && apt-get install -yq curl gnupg \

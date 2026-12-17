@@ -132,8 +132,8 @@ SQL Server result, from a SQL client:
 ```
 Environment    ProductName       ReleaseVersion    EngineVersion
 -------------  ----------------  ---------------   -------------
-Development    BillingService    2.4.0-dev         16.0.4260.1
-Production     BillingService    2.4.0             16.0.4260.1
+Development    BillingService    2.4.0-dev         16.0.4305.5
+Production     BillingService    2.4.0             16.0.4305.5
 ```
 
 `Environment` and `ReleaseVersion` differ because the settings file overrode those tokens.
@@ -170,7 +170,7 @@ stamp script makes, not the token engine's — this demo deliberately keeps one 
 
 | | SQL Server | PostgreSQL | MySQL |
 | --- | --- | --- | --- |
-| Engine-version query | `SERVERPROPERTY('ProductVersion')` → `16.0.4260.1` | `split_part(current_setting('server_version'),' ',1)` → `16.13` | `VERSION()` → `8.0.45` |
+| Engine-version query | `SERVERPROPERTY('ProductVersion')` → `16.0.4305.5` | `split_part(current_setting('server_version'),' ',1)` → `16.13` | `VERSION()` → `8.0.45` |
 | New-table wording | `Adding new table [dbo].[DeploymentLog]` | `Create new table public.deploymentlog` | ``Create table `DeploymentLog` `` |
 | Identifier case | mixed-case, bracketed | folded to lowercase | backticked |
 | Idempotent stamp | `INSERT … WHERE NOT EXISTS` | `INSERT … WHERE NOT EXISTS` | `INSERT IGNORE` (MySQL forbids referencing an insert's target table in a subquery, so idempotency rides on the `Environment` primary key) |

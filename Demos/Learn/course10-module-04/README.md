@@ -52,12 +52,12 @@ as JSON. The tables land the same way on both — but the log now says which rou
 straight after the detected version:
 
 ```
-[learn_2022] detected SQL Server version 16.0.4260.1 (compatibility level 160)
+[learn_2022] detected SQL Server version 16.0.4305.5 (compatibility level 160)
 [learn_2022] model ingest encoding: Json (auto)
 ```
 
 ```
-[learn_2008] detected SQL Server version 16.0.4260.1 (compatibility level 100)
+[learn_2008] detected SQL Server version 16.0.4305.5 (compatibility level 100)
 [learn_2008] model ingest encoding: Xml (auto)
 ```
 

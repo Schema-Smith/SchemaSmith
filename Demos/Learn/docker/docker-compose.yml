@@ -10,7 +10,7 @@ services:
   sqlserver:
     # Overridable via MSSQL_IMAGE (2017 / 2019 / 2022 / 2025) -- pick a lighter/older
     # image for a faster first boot on slow hardware. See Demos/Learn/README.
-    image: ${MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}
+    image: ${MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-CU27-GDR1-ubuntu-22.04}
     container_name: learn-sqlserver
     mem_limit: 4g
     environment:
@@ -42,8 +42,10 @@ services:
   # have it ready (PostgreSQL and MySQL auto-create theirs via env vars; SQL
   # Server's image does not). Runs once after SQL Server is healthy, then exits.
   sqlserver-init:
-    image: mcr.microsoft.com/mssql-tools
+    # The server image's own sqlcmd, so no separate tools image is pulled.
+    image: ${MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-CU27-GDR1-ubuntu-22.04}
     container_name: learn-sqlserver-init
+    mem_limit: 256m
     depends_on:
       sqlserver:
         condition: service_healthy
@@ -53,7 +55,9 @@ services:
       - -c
       - |
         for i in $$(seq 1 360); do
-          /opt/mssql-tools/bin/sqlcmd -S sqlserver -U sa -P 'Learn!Passw0rd' -Q "IF DB_ID('learn') IS NULL CREATE DATABASE learn" && exit 0
+          for b in /opt/mssql-tools18/bin/sqlcmd /opt/mssql-tools/bin/sqlcmd; do
+            [ -x $$b ] && $$b -S sqlserver -U sa -P 'Learn!Passw0rd' -C -Q "IF DB_ID('learn') IS NULL CREATE DATABASE learn" && exit 0
+          done
           echo "waiting for SQL Server to accept the sa login... ($$i)"
           sleep 5
         done
@@ -181,7 +185,7 @@ services:
   # `docker compose up` -- opt in with:  docker compose --profile latest-tier up -d
   # SQL Server is ~2 GB; mem_limit keeps it from taking the rest of the Docker VM.
   sqlserver-latest:
-    image: mcr.microsoft.com/mssql/server:2025-latest
+    image: mcr.microsoft.com/mssql/server:2025-CU10-ubuntu-24.04
     container_name: learn-sqlserver-2025
     profiles: ["latest-tier"]
     mem_limit: 4g
@@ -246,7 +250,7 @@ services:
   # Enterprise/Developer feature, so OnlineApply's edition refusal shows here. Course 7 M7 also
   # uses it as a second, separate server. Opt in with:  docker compose --profile edition-tier up -d
   sqlserver-express:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: mcr.microsoft.com/mssql/server:2022-CU27-GDR1-ubuntu-22.04
     container_name: learn-sqlserver-express
     profiles: ["edition-tier"]
     mem_limit: 2g
@@ -288,7 +292,7 @@ services:
   # gets servers of its own. Opt in with:  docker compose --profile server-settings up -d
   # and remove them, data and all, with:  docker compose --profile server-settings rm -sfv
   sqlserver-settings:
-    image: ${MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}
+    image: ${MSSQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-CU27-GDR1-ubuntu-22.04}
     container_name: learn-settings-sqlserver
     mem_limit: 4g
     profiles: ["server-settings"]

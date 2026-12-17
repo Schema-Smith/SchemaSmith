@@ -201,7 +201,7 @@ cd sqlserver && schemaquench --ConfigFile:deploy.settings.json --report:./compat
 
 ```
 Re-baselined 5 recorded expression(s): they were recorded under a different SQL Server version or compatibility
-level, and their stored canonical text is now refreshed for version 16.0.4260.1 at compatibility level 150. No
+level, and their stored canonical text is now refreshed for version 16.0.4305.5 at compatibility level 150. No
 object was changed.
 ```
 
