@@ -49,14 +49,14 @@ Both `amd64` and `arm64` builds are published with every release. Use `schemasmi
 
 ## RHEL, Fedora, and Amazon Linux: .rpm
 
-Same idea on RPM-based distros:
+Same idea on RPM-based distros. Replace `<version>` with the release you want:
 
 ```bash
-wget https://github.com/Schema-Smith/SchemaSmith/releases/download/v2.8.0/schemasmith-2.8.0-1.x86_64.rpm
-sudo rpm -i schemasmith-2.8.0-1.x86_64.rpm
+wget https://github.com/Schema-Smith/SchemaSmith/releases/download/v<version>/schemasmith-<version>-1.x86_64.rpm
+sudo dnf install ./schemasmith-<version>-1.x86_64.rpm
 ```
 
-Layout matches the `.deb` package -- binaries under `/usr/lib/schemasmith/`, symlinks in `/usr/bin/`, no system dependencies. Both `x86_64` and `aarch64` builds are published per release. Works on Fedora, RHEL/CentOS Stream, Amazon Linux 2023, and any other distro that supports `rpm -i`.
+Layout matches the `.deb` package -- binaries under `/usr/lib/schemasmith/`, symlinks in `/usr/bin/`, no system dependencies. Both `x86_64` and `aarch64` builds are published per release. Works on Fedora, RHEL/CentOS Stream, Amazon Linux 2023, and any other distro that installs packages with `dnf`.
 
 ## Arch Linux: AUR
 
@@ -205,7 +205,7 @@ Useful for procurement review and dependency auditing.
 | winget | `winget upgrade SchemaSmith.SchemaSmith` |
 | Chocolatey | `choco upgrade schemasmith` |
 | `install.sh` | Run it again -- it resolves the latest release (or the `INSTALL_VERSION` you pin) and replaces the four binaries in place |
-| `.deb` / `.rpm` | Install the newer package: `sudo dpkg -i schemasmith_<version>_amd64.deb` / `sudo rpm -U schemasmith-<version>-1.x86_64.rpm` |
+| `.deb` / `.rpm` | Install the newer package: `sudo dpkg -i schemasmith_<version>_amd64.deb` / `sudo dnf upgrade ./schemasmith-<version>-1.x86_64.rpm` |
 | AUR | Upgrade `schemasmith-bin` with your AUR helper |
 | Manual `.tar.gz` / `.zip` | Extract the new bundle over the old one |
 | Docker | Pull the newer tag |
