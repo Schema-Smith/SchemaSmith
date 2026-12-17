@@ -2,7 +2,8 @@
 # Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 #
 # Tests for the release gate's helpers: which commits' CI results hold for the release commit (trusted-shas.sh), and the
-# release body that fits GitHub's limit (fit-notes.sh). Runs in throwaway git repositories; touches nothing else.
+# release body that fits GitHub's limit (fit-notes.sh), and the runtime floor every bundle must meet (runtime-floor.sh).
+# Runs in throwaway git repositories and folders; touches nothing else.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RELEASE="$(cd "$HERE/.." && pwd)"
@@ -72,5 +73,36 @@ assert_eq "$(grep -c 'https://github.com/Schema-Smith/SchemaSmith/blob/v2026.12.
 bash "$RELEASE/fit-notes.sh" "$notes" 2026.12.0 Schema-Smith/SchemaSmith 50 > "$WORK/out.md" 2> "$WORK/err.txt"
 assert_eq "$?" "1" "still over the limit without Fixed: fails, so the release stops before the tag"
 assert_eq "$(grep -c 'limit' "$WORK/err.txt")" "1" "and says why"
+
+# --- runtime-floor.sh ------------------------------------------------------------------------------------------------
+meta="$WORK/releases.json"
+printf '{\n  "channel-version": "10.0",\n  "latest-release": "10.0.16",\n  "latest-runtime": "10.0.16",\n  "latest-sdk": "10.0.405"\n}\n' > "$meta"
+tool_carrying() { mkdir -p "$(dirname "$1")"; printf 'MZ\0\0{"runtimeTarget":{},"libraries":{"runtimepack.Microsoft.NETCore.App.Runtime.%s/%s":{}}}\0' "$2" "$3" > "$1"; }
+floor() { bash "$RELEASE/runtime-floor.sh" "$@" > "$WORK/floor.out" 2>&1; echo $?; }
+
+for t in SchemaQuench SchemaTongs DataTongs SchemaShears; do tool_carrying "$WORK/cur/$t.exe" win-x64 10.0.16; done
+assert_eq "$(floor "$meta" "$WORK/cur")" "0" "every tool carries the latest runtime: passes"
+
+tool_carrying "$WORK/new/SchemaQuench" linux-x64 10.0.17
+assert_eq "$(floor "$meta" "$WORK/new")" "0" "a newer runtime than the metadata lists passes"
+
+tool_carrying "$WORK/old/SchemaQuench" linux-x64 10.0.16
+tool_carrying "$WORK/old/SchemaShears" linux-x64 10.0.15
+assert_eq "$(floor "$meta" "$WORK/old")" "1" "one tool a patch behind: fails"
+assert_eq "$(grep -c 'SchemaShears carries .NET runtime 10.0.15, older than Microsoft.s latest 10.0.16' "$WORK/floor.out")" "1" "and names the tool and both versions"
+
+tool_carrying "$WORK/two/SchemaQuench" osx-arm64 10.0.9
+printf '{"latest-runtime": "10.0.10"}' > "$WORK/ten.json"
+assert_eq "$(floor "$WORK/ten.json" "$WORK/two")" "1" "versions compare by number, not as text (10.0.9 is older than 10.0.10)"
+
+mkdir -p "$WORK/none" && printf 'MZ no deps here' > "$WORK/none/DataTongs.exe"
+assert_eq "$(floor "$meta" "$WORK/none")" "1" "a tool that names no runtime pack fails"
+
+mkdir -p "$WORK/empty"
+assert_eq "$(floor "$meta" "$WORK/empty")" "1" "a bundle with none of the tools fails"
+
+printf '<html>rate limited</html>' > "$WORK/bad.json"
+assert_eq "$(floor "$WORK/bad.json" "$WORK/cur")" "1" "metadata with no latest-runtime fails closed"
+assert_eq "$(floor "$WORK/no-such-file.json" "$WORK/cur")" "1" "missing metadata fails closed"
 
 echo "---"; [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

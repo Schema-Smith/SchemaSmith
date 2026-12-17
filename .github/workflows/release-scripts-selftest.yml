@@ -1,7 +1,8 @@
 name: Release Scripts Self-Test
 
-# Tests the release gate's helpers (scripts/release-gate): which commits' CI results hold for a release commit, and the
-# release body that fits GitHub's limit. Throwaway git repositories only; publishes and tags nothing.
+# Tests the release gate's helpers (scripts/release-gate): which commits' CI results hold for a release commit, the
+# release body that fits GitHub's limit, and the .NET runtime floor every bundle must meet. Throwaway git repositories
+# and folders only; publishes and tags nothing.
 
 on:
   pull_request:
