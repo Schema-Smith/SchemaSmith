@@ -129,4 +129,4 @@ schemaquench --ConfigFile:quench.settings.json --LogPath:"$PWD\logs"
 
 ## Up next
 
-Module 5 is the capstone: an independent release for one service and a cross-service reference-data dependency handled correctly — what to do when `sessions` needs a lookup table that `catalog` owns, and how to deploy that dependency without coupling their pipelines.
+Module 6 is the capstone: an independent release for one service and a cross-service reference-data dependency handled correctly — what to do when `sessions` needs a lookup table that `catalog` owns, and how to deploy that dependency without coupling their pipelines.
