@@ -5,7 +5,7 @@ This lab does two things:
 1. Stands up the **diagnostics baseline database** — one empty `diag_baseline` per engine
    (SQL Server, PostgreSQL, MySQL, MariaDB) on the shared sandbox.
 2. Walks a **successful** deploy of the `Shop` schema into it, so you can open the evidence a
-   *healthy* run leaves behind — the logs, the phase-named resolved-SQL artifacts — and see the one
+   *healthy* run leaves behind — the logs and the run summary — and see the one
    thing that is **absent** on success: a checkpoint. That contrast is the whole diagnostic method
    Course 8 is built on. Module 1 breaks a deploy on purpose; here you learn what "green" looks like
    first.
@@ -72,7 +72,7 @@ you will learn to read under failure.
 | `logs/SchemaQuench - Progress.log` | The run narrative. Read the phase lines in order — `Quenching missing tables and columns` → `modified tables` → `indexes and constraints` → `foreign keys` → `Successfully Quenched`. **This ordered list is the quench phase map**, the spine of every diagnosis in this course. |
 | `logs/SchemaQuench - Errors.log` | The error log. On a green run it stays empty — that is the point. |
 | `logs/SchemaQuench.0001/` | A numbered backup of the logs. SchemaSmith copies the logs into `.0001`, `.0002`, … on **every** run, so a later run never overwrites the evidence from an earlier one. |
-| `artifacts/SchemaQuench - *.sql` | The **resolved-SQL artifacts** — one per mechanical phase, written only when the run has `--WriteDebugSql` (add it to the Step 2 command to see them), every token expanded to its real value. The table JSON has its own: `Parse Table Json …` declares it (`DECLARE @TableDefinitions VARCHAR(MAX)= '[` on SQL Server) and turns it into rows. `Quench Missing Tables And Columns …` then works on temp tables (`#Tables`, `#Indexes`, …) that earlier steps of the same session created, so it doesn't run on its own pasted into a fresh client window — read it for exactly what the phase did. Module 1 opens the artifacts of a *failure*. |
+| `artifacts/SchemaQuench - *.sql` | The **resolved-SQL artifacts** — one per mechanical phase. **Not here after a green run:** they're written only with `--WriteDebugSql`, and a run that succeeds deletes its own as it finishes, so Module 1 opens them after a failure. Each has every token expanded to its real value. The table JSON has its own: `Parse Table Json …` declares it (`DECLARE @TableDefinitions VARCHAR(MAX)= '[` on SQL Server) and turns it into rows. `Quench Missing Tables And Columns …` then works on temp tables (`#Tables`, `#Indexes`, …) that earlier steps of the same session created, so it doesn't run on its own pasted into a fresh client window — read it for exactly what the phase did. Module 1 opens the artifacts of a *failure*. |
 | `checkpoints/` | **Empty.** This is the punchline. A checkpoint is written only so an interrupted run can resume — and it is **deleted the moment a run succeeds**. No checkpoint means the last run finished clean. When Module 1's deploy fails, a checkpoint will survive here — its very presence is your first signal that something stopped. |
 
 Re-run the quench and it is a clean no-op: SchemaSmith compares the live database to the declared
