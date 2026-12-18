@@ -133,6 +133,34 @@ would protect nothing at the only moment it mattered.
 Which gives you the rule: `PreventDrop` is how you say *"keep this."* The partition guard is what
 catches you when you forgot to.
 
+## Step 5: Delete the ordinary table
+
+`LegalHold` isn't partitioned, so nothing guards it. `protected/` still declares `LedgerEntry`; delete
+`LegalHold`'s file from it and deploy:
+
+```bash
+# from course11-module-03/<engine>
+rm protected/Templates/Main/Tables/*LegalHold.json
+schemaquench --ConfigFile:quench.settings.protected.json   # exit 0
+```
+
+**SQL Server:**
+
+```text
+        Dropping table [dbo].[LegalHold]
+WARNING: ... Destructive change: table dbo.LegalHold dropped (about 0 rows). Name it in AcceptDestructive to record it as intended.
+```
+
+**MySQL and MariaDB:**
+
+```text
+      Drop table: LegalHold
+WARNING: ... Destructive change: table vault_m3.LegalHold dropped (about 0 rows). Name it in AcceptDestructive to record it as intended.
+```
+
+Exit **0**. The table is gone, and the warning names it. That's drop-by-absence doing what you enabled. The guard
+stays out of it: `LegalHold` isn't partitioned.
+
 ## Cleanup
 
 From the lab folder:
@@ -141,6 +169,7 @@ From the lab folder:
 # from course11-module-03
 ../lab-sql.sh sqlserver vault_m3 "DROP TABLE IF EXISTS dbo.LedgerEntry; DROP TABLE IF EXISTS dbo.LegalHold"
 for e in mysql mariadb; do ../lab-sql.sh $e vault_m3 "DROP TABLE IF EXISTS LedgerEntry; DROP TABLE IF EXISTS LegalHold"; done
+git checkout -- sqlserver/protected mysql/protected mariadb/protected
 ```
 
 ## The principle
