@@ -13,6 +13,8 @@ For full release details and download links, see [GitHub Releases](https://githu
 
 ### Fixed
 
+- **DataTongs extracts a lone half of a surrogate pair from SQL Server exactly.** An `nvarchar` value can hold one, and `FOR JSON` writes it as the raw character, which a UTF-8 file cannot hold, so writing the content file or the script failed and extraction stopped for that table (exit code `2`). Each lone half is now written as its `\uXXXX` escape, which delivery reads back as the same character.
+- **An `Xml` extraction from SQL Server that meets a character XML cannot hold names it.** A lone half of a surrogate pair or a control character stopped the table with SQL Server's own error, which named no column and advised a `BINARY BASE64` directive. The table still stops, with a message naming the column and the character and saying that `Json` carries it.
 - **`SchemaQuench - Summary.md` ends with a newline,** so printing it no longer leaves the shell prompt on its last line.
 - **The TenantCRM demo READMEs attach each switch value with `=`.** Their commands wrote `--Target:Server localhost` with a space, which SchemaQuench refuses as an unrecognized argument (exit code `2`).
 

@@ -84,4 +84,30 @@ public class JsonTextTests
     [TestCase(null)]
     [TestCase("")]
     public void Minify_LeavesNothingAlone(string json) => Assert.That(JsonText.Minify(json), Is.EqualTo(json));
+
+    // SQL Server's FOR JSON writes a lone half of a surrogate pair as the raw code unit, which no UTF-8 file can hold.
+    [Test]
+    public void EscapeLoneSurrogates_WritesEachLoneHalfAsItsEscape_AndLeavesAPairAsItIs()
+    {
+        var json = "[{\"S\":\"a\uD83Db\"},{\"S\":\"a\uDE00b\"},{\"S\":\"a\uD83D\uDE00b\"},{\"S\":\"\uDE00\uD83D\"},{\"S\":\"x\uD83D\"}]";
+
+        Assert.That(JsonText.EscapeLoneSurrogates(json),
+            Is.EqualTo("[{\"S\":\"a\\ud83db\"},{\"S\":\"a\\ude00b\"},{\"S\":\"a\uD83D\uDE00b\"},{\"S\":\"\\ude00\\ud83d\"},{\"S\":\"x\\ud83d\"}]"));
+    }
+
+    // What reads the escape back is SQL Server's OPENJSON (the DataTongs SQL Server integration tests); Newtonsoft reads a
+    // lone half's escape as U+FFFD, so it is no reference here.
+    [Test]
+    public void EscapeLoneSurrogates_GivesTextAStrictUtf8EncoderAccepts()
+    {
+        var escaped = JsonText.EscapeLoneSurrogates("[{\"S\":\"a\uD83Db\uDE00c\uD83D\uDE00\"}]");
+
+        Assert.DoesNotThrow(() => new System.Text.UTF8Encoding(false, true).GetBytes(escaped));
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("[{\"S\":\"plain \\\"quoted\\\" \\u00e9\"}]")]
+    public void EscapeLoneSurrogates_LeavesTextWithoutOneAlone(string json) =>
+        Assert.That(JsonText.EscapeLoneSurrogates(json), Is.SameAs(json));
 }

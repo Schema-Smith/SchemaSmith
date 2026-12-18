@@ -984,7 +984,7 @@ SELECT {selectColumns}
   ORDER BY {orderColumns}
   FOR JSON AUTO) AS NVARCHAR(MAX))
 ";
-        return FormatJsonResult(MarkedFloat.Replace(cmd.ExecuteScalar()?.ToString() ?? "", "$1"));
+        return FormatJsonResult(JsonText.EscapeLoneSurrogates(MarkedFloat.Replace(cmd.ExecuteScalar()?.ToString() ?? "", "$1")));
     }
 
     // FOR JSON writes a float with 16 significant digits, where about one double in four needs 17, and a real with 8, where
@@ -1131,7 +1131,50 @@ SELECT CAST((
      FOR XML PATH('row'), ROOT('rows')
 ) AS NVARCHAR(MAX))
 ";
-        return cmd.ExecuteScalar()?.ToString() ?? "";
+        try
+        {
+            return cmd.ExecuteScalar()?.ToString() ?? "";
+        }
+        catch (Microsoft.Data.SqlClient.SqlException e) when (e.Number == XmlCannotHoldCharacter)
+        {
+            throw new DataException(XmlCannotHoldMessage(cmd, columns, floatStyle, tableSchema, tableName, whereClause, e.Message), e);
+        }
+    }
+
+    private const int XmlCannotHoldCharacter = 6841;
+    private static readonly Regex XmlRefusedCharacter = new(@"\(0x([0-9A-F]{4})\)", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    // SQL Server names no column in the refusal, so each column is tried alone to find the ones that hold such a character.
+    private static string XmlCannotHoldMessage(IDbCommand cmd, IEnumerable<ColumnInfo> columns, int floatStyle, string tableSchema,
+        string tableName, string whereClause, string serverMessage)
+    {
+        var table = $"[{Identifier.EscapeDelimited(tableSchema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(tableName, Platform.SqlServer)}]";
+        var offending = new List<string>();
+        foreach (var column in columns)
+        {
+            cmd.CommandText = $@"
+SET QUOTED_IDENTIFIER ON;
+SELECT CAST((
+  SELECT (SELECT x.v AS [*] FROM (VALUES {BuildSqlServerXmlValueFragment(column, floatStyle)}) AS x(n, v) WHERE x.v IS NOT NULL FOR XML PATH('c'), TYPE)
+    FROM {table} AS t WITH (NOLOCK)
+  {whereClause}
+     FOR XML PATH('row'), ROOT('rows')
+) AS NVARCHAR(MAX))";
+            try
+            {
+                cmd.ExecuteScalar();
+            }
+            catch (Microsoft.Data.SqlClient.SqlException e) when (e.Number == XmlCannotHoldCharacter)
+            {
+                offending.Add($"[{column.Name.Replace("]", "]]")}]");
+            }
+        }
+
+        var character = XmlRefusedCharacter.Match(serverMessage) is { Success: true } m ? $" (0x{m.Groups[1].Value})" : "";
+        var where = offending.Count == 0 ? "a value" : $"column {string.Join(", ", offending)}";
+        return $"{where} of {table} holds a character{character} that XML cannot hold (a lone half of a surrogate pair, or a control "
+               + "character), so nothing was written for this table. Json content encoding (ShouldCast:DeliveryEncoding Json, SQL Server "
+               + "2016 and later) carries it exactly.";
     }
 
     // One VALUES tuple per column: ('ColName', <text-yielding expression over t.[ColName]>). The name

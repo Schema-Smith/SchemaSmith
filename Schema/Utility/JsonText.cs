@@ -77,4 +77,43 @@ public static class JsonText
         }
         return sb.ToString();
     }
+
+    /// <summary>
+    /// The JSON text with each lone half of a surrogate pair written as its <c>\uXXXX</c> escape. SQL Server's FOR JSON
+    /// writes one as the raw code unit, which a UTF-8 file cannot hold; the escape reads back as the same code unit.
+    /// A lone half cannot stand outside a string in valid JSON, so the text is not parsed.
+    /// </summary>
+    public static string EscapeLoneSurrogates(string json)
+    {
+        var first = FirstLoneSurrogate(json);
+        if (first < 0) return json;
+        var sb = new System.Text.StringBuilder(json, 0, first, json.Length + 16);
+        for (var i = first; i < json.Length; i++)
+        {
+            var ch = json[i];
+            if (IsPairAt(json, i))
+            {
+                sb.Append(ch).Append(json[++i]);
+                continue;
+            }
+            if (char.IsSurrogate(ch))
+                sb.Append("\\u").Append(((int)ch).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+            else
+                sb.Append(ch);
+        }
+        return sb.ToString();
+    }
+
+    private static bool IsPairAt(string text, int i) => char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]);
+
+    private static int FirstLoneSurrogate(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return -1;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (IsPairAt(text, i)) i++;
+            else if (char.IsSurrogate(text[i])) return i;
+        }
+        return -1;
+    }
 }

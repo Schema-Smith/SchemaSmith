@@ -265,6 +265,49 @@ INSERT INTO [dbo].[{source}] VALUES (1, CAST('[0.123456789, 16777216, -1.5]' AS 
         }
     }
 
+    // nvarchar holds UTF-16 code units, so a lone half of a surrogate pair is a value SQL Server stores and returns. FOR JSON
+    // wrote it raw, which delivery changed to U+FFFD and a file write refused; it is written as its escape now.
+    [Test]
+    public void EndToEnd_RoundTrip_LoneSurrogateHalves_Json()
+    {
+        const string encoding = "Json";
+        using var command = _connection.CreateCommand();
+        var source = $"E2ESurS_{Guid.NewGuid():N}".Substring(0, 28);
+        var target = $"E2ESurT_{Guid.NewGuid():N}".Substring(0, 28);
+        try
+        {
+            command.CommandText = $@"
+CREATE TABLE [dbo].[{source}] ([Id] INT NOT NULL PRIMARY KEY, [S] NVARCHAR(50) NULL);
+CREATE TABLE [dbo].[{target}] ([Id] INT NOT NULL PRIMARY KEY, [S] NVARCHAR(50) NULL);
+INSERT INTO [dbo].[{source}] VALUES
+    (1, N'a' + NCHAR(0xD83D) + N'b'),
+    (2, N'a' + NCHAR(0xDE00) + N'b'),
+    (3, N'a' + NCHAR(0xD83D) + NCHAR(0xDE00) + N'b'),
+    (4, N'plain');";
+            command.ExecuteNonQuery();
+
+            var payload = _dataTongs.GetTableDataJson(command, _dataTongs.GetSelectColumns(command, "dbo", source), "dbo", source, "[Id]", null);
+            command.CommandText = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, command, "dbo", target, payload, "[Id]",
+                mergeUpdate: true, mergeDelete: true, disableTriggers: false, tokenizeScripts: false, mergeFilter: null,
+                contentEncoding: encoding);
+            command.ExecuteNonQuery();
+
+            command.CommandText = $@"SELECT s.[Id], CONVERT(VARCHAR(200), CAST(s.[S] AS VARBINARY(200)), 2), CONVERT(VARCHAR(200), CAST(d.[S] AS VARBINARY(200)), 2)
+                FROM [dbo].[{source}] s LEFT JOIN [dbo].[{target}] d ON d.[Id] = s.[Id] ORDER BY s.[Id]";
+            var changed = new System.Collections.Generic.List<string>();
+            using (var reader = command.ExecuteReader())
+                while (reader.Read())
+                    if (reader.IsDBNull(2) || reader.GetString(1) != reader.GetString(2))
+                        changed.Add($"{reader.GetValue(0)}: {reader.GetValue(1)} arrived as {(reader.IsDBNull(2) ? "nothing" : reader.GetString(2))}");
+            Assert.That(changed, Is.Empty, $"every value arrives code unit for code unit (UTF-16LE hex). Extracted: {payload}");
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS [dbo].[{source}]; DROP TABLE IF EXISTS [dbo].[{target}]";
+            command.ExecuteNonQuery();
+        }
+    }
+
     [Test]
     public void EndToEnd_RoundTrip_HandlesNullValues()
     {
