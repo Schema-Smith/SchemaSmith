@@ -55,10 +55,10 @@ From a checkout of the repo, with SchemaQuench on `PATH`:
 
 ```bash
 schemaquench \
-  --SchemaPackagePath ./Demos/SqlServer/TenantCRM \
-  --Target:Server localhost \
-  --Target:User sa \
-  --Target:Password <yourpassword>
+  --SchemaPackagePath=./Demos/SqlServer/TenantCRM \
+  --Target:Server=localhost \
+  --Target:User=sa \
+  --Target:Password=<yourpassword>
 ```
 
 Expected log highlights (truncated):
@@ -138,8 +138,8 @@ narrowed to one tenant:
 
 ```bash
 schemaquench \
-  --SchemaPackagePath ./Demos/SqlServer/TenantCRM \
-  --Target:Server localhost \
+  --SchemaPackagePath=./Demos/SqlServer/TenantCRM \
+  --Target:Server=localhost \
   --Target:Schemas:0 tenant_acme
 ```
 

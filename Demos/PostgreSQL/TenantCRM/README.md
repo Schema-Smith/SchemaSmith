@@ -55,10 +55,10 @@ From a checkout of the repo, with SchemaQuench on `PATH`:
 
 ```bash
 schemaquench \
-  --SchemaPackagePath ./Demos/PostgreSQL/TenantCRM \
-  --Target:Server localhost \
-  --Target:User postgres \
-  --Target:Password <yourpassword>
+  --SchemaPackagePath=./Demos/PostgreSQL/TenantCRM \
+  --Target:Server=localhost \
+  --Target:User=postgres \
+  --Target:Password=<yourpassword>
 ```
 
 Expected log highlights (truncated):
@@ -132,8 +132,8 @@ narrowed to one tenant:
 
 ```bash
 schemaquench \
-  --SchemaPackagePath ./Demos/PostgreSQL/TenantCRM \
-  --Target:Server localhost \
+  --SchemaPackagePath=./Demos/PostgreSQL/TenantCRM \
+  --Target:Server=localhost \
   --Target:Schemas:0 tenant_acme
 ```
 
