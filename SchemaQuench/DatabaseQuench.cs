@@ -254,6 +254,8 @@ public partial class DatabaseQuench
     private readonly bool _dropRemovedStatistics;
     private readonly bool _dropRemovedIndexes;
     private readonly bool _updateTables;
+    private readonly bool _warnTablesKept;
+    private readonly IReadOnlyCollection<string> _packageTableNames;
     private readonly bool _dataFix;
 
     /// <summary>
@@ -466,6 +468,8 @@ public partial class DatabaseQuench
         _dropRemovedIndexes = options.Drops.Indexes;
         _dropUnknownIndexes = options.Drops.UnknownIndexes;
         _updateTables = options.UpdateTables;
+        _warnTablesKept = options.WarnTablesKeptWithoutTableStep;
+        _packageTableNames = options.PackageTableNames;
         _deliverData = options.DeliverData;
         // A preview never reads, writes or deletes a checkpoint (A16).
         _checkpointing = _whatIfOnly ? NoCheckpointing.Instance : checkpointing ?? NoCheckpointing.Instance;
@@ -3072,6 +3076,68 @@ SET NOCOUNT ON
         {
             return "Whether this product owns it could not be read";
         }
+    }
+
+    // A template with no table runs no table step, so the tables this product deployed here and no template declares any more
+    // stay. One line names them; a package that never held tables here says nothing.
+    internal void WarnTablesKeptWithoutTableStep(IDbCommand command)
+    {
+        var kept = ProductTablesHere(command)
+            .Where(t => !_packageTableNames.Contains(t.Name))
+            .Select(t => _product.Platform.GetBasePlatform() == Platform.SqlServer ? $"[{t.Schema}].[{t.Name}]" : $"{t.Schema}.{t.Name}")
+            .ToList();
+        if (kept.Count == 0) return;
+        lock (_lockObject)
+            _progressLog.Warn($"{LogPrefix} Template {_template.Name} declares no table, so it runs no table step and drops none: "
+                              + $"{string.Join(", ", kept)} {(kept.Count == 1 ? "stays" : "stay")}, although this product deployed "
+                              + $"{(kept.Count == 1 ? "it" : "them")} and no template declares {(kept.Count == 1 ? "it" : "them")}. "
+                              + "Drop by hand what is meant to go, or remove a table while the template still declares another.");
+    }
+
+    private List<(string Schema, string Name)> ProductTablesHere(IDbCommand command)
+    {
+        var db = Identifier.EscapeDelimited(_databaseName, _product.Platform);
+        command.Parameters.Clear();
+        command.CommandText = _product.Platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => $@"SELECT s.name, t.name FROM [{db}].sys.tables t JOIN [{db}].sys.schemas s ON s.schema_id = t.schema_id
+JOIN [{db}].sys.extended_properties ep ON ep.class = 1 AND ep.major_id = t.object_id AND ep.minor_id = 0 AND ep.name = 'ProductName'
+WHERE CAST(ep.value AS NVARCHAR(4000)) = @product AND t.name NOT LIKE 'MSSQL[_]DroppedLedger%'
+  AND NOT EXISTS (SELECT 1 FROM [{db}].sys.extended_properties px WHERE px.class = 1 AND px.major_id = t.object_id AND px.minor_id = 0
+                   AND px.name = 'PreventDrop' AND CAST(px.value AS NVARCHAR(100)) = 'true')
+ORDER BY s.name, t.name",
+            Platform.PostgreSQL => @"SELECT po.""Schema"", po.""TableName"" FROM ""SchemaSmith"".""ProductOwnership"" po
+JOIN pg_catalog.pg_namespace n ON n.nspname = po.""Schema""
+JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = po.""TableName"" AND c.relkind IN ('r', 'p')
+WHERE to_regclass('""SchemaSmith"".""ProductOwnership""') IS NOT NULL AND po.""IndexName"" IS NULL AND po.""ProductName"" = @product
+  AND NOT COALESCE(po.""PreventDrop"", FALSE)
+ORDER BY 1, 2",
+            _ => @"SELECT po.ObjectSchema, po.ObjectName FROM SchemaSmith_ProductOwnership po
+WHERE po.ObjectType = 'TABLE' AND po.ProductName = @product AND COALESCE(po.PreventDrop, 0) = 0
+  AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(DATABASE())
+  AND EXISTS (SELECT 1 FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
+               AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = SchemaSmith_IdentifierKey(po.ObjectName))
+ORDER BY po.ObjectName"
+        };
+        AddParameter(command, "@product", _product.Name);
+        var tables = new List<(string, string)>();
+        if (!HelperTableExists(command)) return tables;
+        using var reader = command.ExecuteReader();
+        while (reader.Read()) tables.Add((reader.GetString(0), reader.GetString(1)));
+        return tables;
+    }
+
+    // Ownership lives in a kindled table outside SQL Server; a database this product never deployed to has none.
+    private bool HelperTableExists(IDbCommand command)
+    {
+        if (_product.Platform.GetBasePlatform() == Platform.SqlServer) return true;
+        using var probe = command.Connection.CreateCommand();
+        probe.Transaction = command.Transaction;
+        probe.CommandText = _product.Platform.GetBasePlatform() == Platform.PostgreSQL
+            ? @"SELECT COUNT(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'SchemaSmith' AND c.relname = 'ProductOwnership'"
+            : "SELECT COUNT(*) FROM information_schema.ROUTINES r WHERE r.ROUTINE_SCHEMA = DATABASE() AND r.ROUTINE_NAME = 'SchemaSmith_IdentifierKey' "
+              + "AND EXISTS (SELECT 1 FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_NAME = 'SchemaSmith_ProductOwnership')";
+        return Convert.ToInt64(probe.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
     }
 
     private static void AddParameter(IDbCommand command, string name, object value)

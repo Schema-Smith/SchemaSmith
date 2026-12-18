@@ -135,6 +135,8 @@ public partial class DatabaseQuench
             // gives a unit no record in a read-only mode.
             new("DeploymentRecord", null, () => DeploymentRecord != null, () => StartDeploymentRecord(silentCmd), StepPreview.Skip),
 
+            new("WarnTablesKept", null, () => _warnTablesKept, () => WarnTablesKeptWithoutTableStep(silentCmd), StepPreview.SameCall),
+
             // H1, tier 2: what the deploy reads back from the target -- ownership, stamps, migrations run, the expression map.
             new("DriftCopyState", null, () => _driftHelperDatabase != null, () =>
             {

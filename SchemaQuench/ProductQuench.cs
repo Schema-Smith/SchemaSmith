@@ -1016,6 +1016,8 @@ public class ProductQuench
             // Loading and checking the templates touches no database, so a package or target error stops the run
             // here, before the Before scripts change anything.
             var templates = LoadTemplates();
+            _packageTableNames = templates.SelectMany(t => t.Tables).Select(t => TableVisibilityCheck.Unquote(t.Name)?.Trim('`'))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var suppressKindling = suppressKindlingForTesting || _skipKindling;
 
             // TemplateTargets pre-flight: validate Target.TemplateTargets against the loaded
@@ -1840,6 +1842,7 @@ public class ProductQuench
     // Product scripts (which may create a database) and before any template deploys.
     private readonly Dictionary<string, List<(string Template, string Schema)>> _templatesByDatabase = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Template> _templatesByName = new(StringComparer.Ordinal);
+    private IReadOnlyCollection<string> _packageTableNames = [];
     private readonly HashSet<string> _unmappedTemplates = new(StringComparer.Ordinal);
     private readonly HashSet<string> _keptForUnmapped = new(StringComparer.Ordinal);
     private bool _quietEnumeration;
@@ -2559,6 +2562,8 @@ public class ProductQuench
             DriftHelperDatabase = _drift && _driftTier == 2 ? _config[SettingsKeys.DriftHelperDatabase] : null,
             RunScriptsTwice = _runScriptsTwice,
             UpdateTables = _updateTables && template.Tables.Count > 0,
+            WarnTablesKeptWithoutTableStep = _updateTables && template.Tables.Count == 0 && dropRemovedTables && !_drift && !_tableScope.IsScoped,
+            PackageTableNames = _packageTableNames,
             DataFix = suppressKindling && !_updateTables,
             DeliverData = _deliverData,
             TrackRunOnceMigrations = _trackRunOnceMigrations,

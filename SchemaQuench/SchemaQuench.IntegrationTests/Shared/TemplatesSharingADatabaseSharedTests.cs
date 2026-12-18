@@ -93,6 +93,36 @@ public abstract class TemplatesSharingADatabaseSharedTests
         });
     }
 
+    // A template with no table runs no table step: an empty Tables folder is also what a scripts-only package looks like, so
+    // dropping there could drop every table the product owns. The table stays, and the run says so in one line.
+    [Test]
+    public void ThePackagesLastTableRemoved_IsKept_AndTheRunNamesIt()
+    {
+        Deploy("v1", ("Main", ["p_a"]));
+
+        Deploy("v2", ("Main", []));
+
+        var warnings = WarningsNaming("declares no table");
+        Assert.Multiple(() =>
+        {
+            Assert.That(TableExists("p_a"), Is.True, "a template with no table drops nothing");
+            Assert.That(warnings, Has.Count.EqualTo(1), "one line for the run");
+            Assert.That(warnings.FirstOrDefault() ?? "", Does.Contain("p_a").And.Contain("Template Main"), "the line names the table it left");
+        });
+    }
+
+    [Test]
+    public void ATemplateThatNeverHeldATable_SaysNothingAboutTables()
+    {
+        Deploy("v1", ("Main", []));
+
+        Assert.That(WarningsNaming("declares no table"), Is.Empty);
+    }
+
+    private System.Collections.Generic.List<string> WarningsNaming(string text) =>
+        _progressLog.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "Warn")
+            .Select(c => c.GetArguments()[0]?.ToString() ?? "").Where(m => m.Contains(text, StringComparison.Ordinal)).ToList();
+
     [Test]
     public void ARunScopedToOneTemplate_LeavesTheOtherTemplatesTables()
     {

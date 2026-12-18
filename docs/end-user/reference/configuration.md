@@ -755,7 +755,7 @@ anything, preview it: `--WhatIf` under `fail` lists every change it would refuse
 
 ## DropTablesRemovedFromProduct
 
-Controls whether SchemaQuench drops tables that exist in the database, no longer appear in any table JSON file in the schema package, and were previously managed by this product, so the database stays clean as tables leave the package over time. Three tiers compose to produce the effective value, resolved environment → product → template. On MySQL and MariaDB a template left with no table JSON at all skips the table steps, so the last table a package removes stays in the database; drop it by hand, or remove it while another table is still declared.
+Controls whether SchemaQuench drops tables that exist in the database, no longer appear in any table JSON file in the schema package, and were previously managed by this product, so the database stays clean as tables leave the package over time. Three tiers compose to produce the effective value, resolved environment → product → template. A template with no table JSON at all runs no table step, on every engine, so it drops nothing: an empty `Tables` folder is also what a scripts-only package looks like. When this product deployed tables to that database that no template declares any more, the run names them in one warning; drop them by hand, or remove a table while the template still declares another.
 
 | Scope | Where to set | Default |
 |---|---|---|
