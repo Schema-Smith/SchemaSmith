@@ -111,6 +111,18 @@ public abstract class TemplatesSharingADatabaseSharedTests
         });
     }
 
+    // With no checkpoint directory set, the clean-up asked a fresh checkpoint manager, which knew no target, so every clean
+    // run left its targets' files in the temp folder.
+    [Test]
+    public void ACleanDeploy_LeavesNoCheckpointFileForItsTarget()
+    {
+        Deploy("v1", ("Main", ["p_a"]));
+
+        var folder = Path.Join(Path.GetTempPath(), "schemaquench-checkpoints");
+        var left = Directory.Exists(folder) ? Directory.GetFiles(folder, $"{ProductName}.*{Db}*") : [];
+        Assert.That(left, Is.Empty, "a clean run removes its own targets' checkpoints");
+    }
+
     [Test]
     public void ATemplateThatNeverHeldATable_SaysNothingAboutTables()
     {

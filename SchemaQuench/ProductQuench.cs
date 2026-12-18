@@ -1843,6 +1843,7 @@ public class ProductQuench
     private readonly Dictionary<string, List<(string Template, string Schema)>> _templatesByDatabase = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Template> _templatesByName = new(StringComparer.Ordinal);
     private IReadOnlyCollection<string> _packageTableNames = [];
+    internal ICheckpointing Checkpointing => _checkpointing;
     private readonly HashSet<string> _unmappedTemplates = new(StringComparer.Ordinal);
     private readonly HashSet<string> _keptForUnmapped = new(StringComparer.Ordinal);
     private bool _quietEnumeration;

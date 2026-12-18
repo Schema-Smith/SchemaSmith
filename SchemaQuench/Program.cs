@@ -136,7 +136,7 @@ public static class Program
         if (!productQuench.Failed)
         {
             // A preview took up no checkpoint, so a failed deploy's resume point is still the real run's to use.
-            if (!productQuench.IsWhatIfOnly) CleanupCheckpoints();
+            if (!productQuench.IsWhatIfOnly) CleanupCheckpoints(productQuench.Checkpointing);
             // #576: a clean run leaves none of its debug files behind; a drift check that finished is one.
             ResolvedSqlArtifactWriter.DeleteOwned(DebugSql.ArtifactDirectory, o => o.Run == ResolvedSqlArtifactWriter.RunId);
             if (productQuench.IsDrift)
@@ -176,11 +176,12 @@ public static class Program
             FactoryContainer.Register<ICheckpointing>(new FileCheckpointManager(dir));
     }
 
-    private static void CleanupCheckpoints()
+    // The run's own manager: with no checkpoint directory set, the factory builds a new one on each call, which knows no target.
+    private static void CleanupCheckpoints(ICheckpointing checkpointing)
     {
         try
         {
-            FileCheckpointManager.GetFromFactory().DeleteCheckpointsOfThisRun(Product.Load().Name);
+            checkpointing.DeleteCheckpointsOfThisRun(Product.Load().Name);
         }
         catch
         {
