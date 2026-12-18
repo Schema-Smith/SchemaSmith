@@ -232,7 +232,8 @@ def capture_sqlserver(major):
     image = f"mcr.microsoft.com/mssql/server:{SQL_SERVER_IMAGES[major]}"
     name = f"catalog-mssql-{major}"
     run(["docker", "rm", "-fv", name], check=False)
-    run(["docker", "run", "-d", "--name", name, "--memory", "4g", "--memory-swap", "4g", "-e", "ACCEPT_EULA=Y",
+    # SQL Server 2019 can size itself from the host, not the cap, and be killed for it: its own limit stays under the cap.
+    run(["docker", "run", "-d", "--name", name, "--memory", "4g", "--memory-swap", "4g", "-e", "MSSQL_MEMORY_LIMIT_MB=3072", "-e", "ACCEPT_EULA=Y",
          "-e", f"MSSQL_SA_PASSWORD={PASSWORD}", "-p", "14399:1433", image])
     try:
         for _ in range(90):

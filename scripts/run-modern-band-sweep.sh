@@ -93,7 +93,8 @@ for band in $BANDS; do
   echo "===== band $image ($collation) on $port ====="
 
   docker rm -fv "$name" >/dev/null 2>&1
-  if ! docker run -d --name "$name" --memory 4g --memory-swap 4g -p "$port:1433" \
+  # SQL Server 2019 can size itself from the host, not the cap, and be killed for it: its own limit stays under the cap.
+  if ! docker run -d --name "$name" --memory 4g --memory-swap 4g -e MSSQL_MEMORY_LIMIT_MB=3072 -p "$port:1433" \
        -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$PASSWORD" -e "MSSQL_COLLATION=$collation" "$image" >/dev/null; then
     echo "  could not start $image -- recording as NOT RUN rather than skipping silently"
     SWEEP_ROWS="${SWEEP_ROWS}| $image @ $port | CONTAINER FAILED TO START | full SqlServer category |

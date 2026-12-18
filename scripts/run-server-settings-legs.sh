@@ -66,7 +66,8 @@ for engine in $ENGINES; do
     SqlServer)
       port=14450; prefix=SqlServer; user=sa; image=$SQLSERVER_IMAGE
       # SA_PASSWORD for 2017; sqlcmd moved to mssql-tools18 (with -C) from 2022.
-      docker run -d --rm --name "$name" --memory 4g --memory-swap 4g -p "$port:1433" -e ACCEPT_EULA=Y \
+      # SQL Server 2019 can size itself from the host, not the cap, and be killed for it: its own limit stays under the cap.
+      docker run -d --rm --name "$name" --memory 4g --memory-swap 4g -e MSSQL_MEMORY_LIMIT_MB=3072 -p "$port:1433" -e ACCEPT_EULA=Y \
         -e "MSSQL_SA_PASSWORD=$PASSWORD" -e "SA_PASSWORD=$PASSWORD" -e MSSQL_COLLATION=SQL_Latin1_General_CP1_CS_AS -e MSSQL_AGENT_ENABLED=true \
         "$image" >/dev/null
       # Ready means Agent has started too: it turns 'show advanced options' on and back off to enable Agent XPs, which
