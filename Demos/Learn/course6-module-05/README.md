@@ -5,7 +5,7 @@ and without collateral damage. You'll see the disaster a naive hand-carved subse
 it doesn't mention), then watch **SchemaShears** build a patch that carves the same change safely: it stamps
 the emitted package so the omitted objects can't be dropped. All four engines.
 
-This is the Course 6 finale. Module 1 fixed bad *data* as a scoped datafix; here you ship the *schema* side of
+Module 1 fixed bad *data* as a scoped datafix; here you ship the *schema* side of
 an incident response — the object-level patch that a full-product deploy would be overkill (and dangerous) for.
 
 ## Before you start
@@ -250,5 +250,5 @@ subset" (fast, catastrophic). SchemaShears carves the minimal valid patch *and* 
 alter — never silently drop the objects it left out. Fast, minimal, and safe by construction. That's how you
 patch one object in production without holding your breath.
 
-That's the end of Course 6 — you can now operate SchemaSmith end to end: least privilege, datafix, pre-flight,
+With this module you can take SchemaSmith through an incident end to end: least privilege, datafix, pre-flight,
 CI validation, runtime gates, and object-level emergency patching.

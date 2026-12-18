@@ -284,5 +284,5 @@ artifact to see the exact SQL the engine tried to run. Fix with intent — not j
 what broke, I removed the specific condition that caused it, and I confirmed the fix before resuming." Then
 resume, and the engine handles the rest.
 
-That's Course 7 complete. You can stand up a fleet, steer it, grow it, operate it safely when a tenant
+That's the first half of Course 7. You can stand up a fleet, steer it, grow it, operate it safely when a tenant
 drifts, and now diagnose it precisely when more than one tenant fails in different ways.
