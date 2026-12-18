@@ -1,0 +1,20 @@
+{
+  "$schema": "../../../.json-schemas/tables.mariadb.schema",
+  "Name": "`Contract`",
+  "IsSystemVersioned": true,
+  "Columns": [
+    { "Name": "`ContractId`", "DataType": "INT", "Nullable": false },
+    { "Name": "`Sku`", "DataType": "VARCHAR(20)", "Nullable": false },
+    { "Name": "`Amount`", "DataType": "DECIMAL(10,2)", "Nullable": false },
+    { "Name": "`ValidFrom`", "DataType": "DATE", "Nullable": false },
+    { "Name": "`ValidTo`", "DataType": "DATE", "Nullable": false },
+    { "Name": "`rs`", "DataType": "TIMESTAMP(6)", "Nullable": false, "GeneratedAlways": "RowStart", "Invisible": true },
+    { "Name": "`re`", "DataType": "TIMESTAMP(6)", "Nullable": false, "GeneratedAlways": "RowEnd", "Invisible": true }
+  ],
+  "Periods": [
+    { "Name": "Validity", "StartColumn": "ValidFrom", "EndColumn": "ValidTo" }
+  ],
+  "Indexes": [
+    { "Name": "PRIMARY", "PrimaryKey": true, "IndexColumns": "`ContractId`" }
+  ]
+}

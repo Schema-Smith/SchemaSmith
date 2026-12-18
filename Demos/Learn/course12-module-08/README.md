@@ -257,13 +257,36 @@ One version caveat for your own servers: MariaDB periods work from 10.4.3, but t
 11.4. Extracting from a server in between returns no periods even where the table has them. Deploying works on every
 version; only the read is blind.
 
+## Step 7: Both kinds of time on one table (MariaDB)
+
+`Price` and `Rate` each carry one kind of time. One table can carry both: system versioning for when a row was
+stored, and a period for when it was true. [`mariadb/extras/Contract.json`](mariadb/extras/Contract.json) declares
+`IsSystemVersioned` with its `rs` and `re` columns, and a `Validity` period over `ValidFrom` and `ValidTo`:
+
+```bash
+# from course12-module-08/mariadb
+cp extras/Contract.json Package/Templates/Main/Tables/
+schemaquench --ConfigFile:deploy.settings.json        # exit 0, Create table `Contract`
+../../lab-sql.sh mariadb declared_m8 "SHOW CREATE TABLE Contract"
+```
+
+The definition ends with both periods and the versioning clause:
+
+```
+  PERIOD FOR `Validity` (`ValidFrom`, `ValidTo`),
+  PERIOD FOR SYSTEM_TIME (`rs`, `re`)
+) ... WITH SYSTEM VERSIONING
+```
+
+Deploy again and nothing changes: the run's summary counts zero created, modified and dropped.
+
 ## What you proved
 
 - Versioning, the history table, retention and the period columns are all declarations, on both engines.
 - A rename and a `Hidden` change apply in place on a versioned table. A precision change doesn't, and the deploy says
   so instead of switching versioning off behind your back.
 - System time records when a row was **stored**; application time records when it was **true**. MariaDB lets one
-  database carry both, and `WITHOUT OVERLAPS` makes the engine enforce the second.
+  table carry both, and `WITHOUT OVERLAPS` makes the engine enforce the second.
 
 ## Clean up
 
@@ -271,7 +294,8 @@ version; only the read is blind.
 # from course12-module-08
 rm -rf sqlserver/extracted mariadb/extracted
 ../lab-sql.sh sqlserver declared_m8 "IF OBJECT_ID('dbo.Price') IS NOT NULL BEGIN ALTER TABLE dbo.Price SET (SYSTEM_VERSIONING = OFF); DROP TABLE dbo.Price; DROP TABLE dbo.PriceHistory; END"
-../lab-sql.sh mariadb declared_m8 "DROP TABLE IF EXISTS Price, Rate"
+../lab-sql.sh mariadb declared_m8 "DROP TABLE IF EXISTS Price, Rate, Contract"
+rm -f mariadb/Package/Templates/Main/Tables/Contract.json
 ```
 
 Put the package files back with `git checkout -- sqlserver/Package` if you want to run the module again.
