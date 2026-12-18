@@ -11,13 +11,13 @@ local gate scripts under `scripts/`, and the release workflow's `REQUIRED_CHECKS
 
 Every pull request and every push to `main` that changes code or tests builds the solution, runs the unit tests and
 then runs the full integration suite against real database servers in containers. Pull requests run a cut-down matrix:
-each engine's newest and oldest supported version, which is where version-specific defects collect, and PostgreSQL 18
-as well. A merge to `main` runs every leg.
+each engine's newest and oldest supported version, which is where version-specific defects collect. A merge to `main`
+runs every leg.
 
 | Engine | Merge to `main` | Pull request | Local only, before a release |
 |---|---|---|---|
 | SQL Server | 2017, 2019, 2022, 2025 | 2017, 2025 | 2008 R2, 2012, 2014, 2016 (genuine binaries) |
-| PostgreSQL | 12, 13, 14, 15, 16, 17, 18, 19 | 12, 18, 19 | |
+| PostgreSQL | 12, 13, 14, 15, 16, 17, 18, 19 | 12, 19 | |
 | MySQL | 5.7.16, 5.7, 8.0.11, 8.0, 8.4, 9.7, 26 | 5.7, 26 | 5.7.21, 8.0.12, 8.0.15, 8.0.22 |
 | MariaDB | 10.2, 10.6, 11.4, 11.8, 12.3, 13 | 10.2, 13 | 10.2.13, 10.2.21, 10.4, 10.6.8, 13.0 |
 | `lower_case_table_names=1` | MySQL 8.0, MariaDB 11.4 | MySQL 8.0 | |

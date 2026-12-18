@@ -375,11 +375,10 @@ jobs:
     # version is caught at merge rather than on the PR, and the mitigation is process, not CI: the full
     # gate and floor sweep are run locally before a PR is opened -- including, for an external
     # contribution, by a maintainer on the contributor's behalf.
-    # A pull request runs 18 as well as 19: 18 is the check the branch ruleset requires by name.
     strategy:
       fail-fast: false
       matrix:
-        pg: ${{ github.event_name == 'pull_request' && fromJSON('["19","18","12"]') || fromJSON('["19","18","17","16","15","14","13","12"]') }}
+        pg: ${{ github.event_name == 'pull_request' && fromJSON('["19","12"]') || fromJSON('["19","18","17","16","15","14","13","12"]') }}
     permissions:
       contents: read
       checks: write
