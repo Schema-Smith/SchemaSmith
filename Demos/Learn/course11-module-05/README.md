@@ -109,7 +109,7 @@ One honest exception, so the table doesn't oversell: on MySQL and MariaDB a comm
 table definition, so a package that leaves `Description` out of a table it manages clears the comment there.
 The engine gives no way to change a column without restating it.
 
-Read that list as one idea rather than seven: your package's authority extends exactly as far as what it
+Read that list as one idea rather than ten: your package's authority extends exactly as far as what it
 declares, and no further.
 
 ## Cleanup

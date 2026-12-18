@@ -226,5 +226,4 @@ demo is wired up here to keep the module focused.
 ## Up next
 
 Module 4 — **the oldest tier.** You've let the engine adapt, gated what it can't, and gated on
-state it can't detect. Next: what to do when a tier is so far back that even the gates run thin —
-and how the whole scheme retires itself once the last laggard finally catches up.
+state it can't detect. Next: what to do when a tier is so far back that even the gates run thin.
