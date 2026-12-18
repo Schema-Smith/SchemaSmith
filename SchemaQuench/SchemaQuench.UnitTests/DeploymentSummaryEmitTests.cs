@@ -111,4 +111,54 @@ public class DeploymentSummaryEmitTests
     {
         Assert.DoesNotThrow(() => ProductQuench.EnsureReportDirectory("summary.json"));
     }
+
+    // The tool's own folder is under the user profile for a per-user install, so printing it put a user name in every
+    // CI log and recording.
+    [Test]
+    public void ReportDisplayPath_InTheToolsFolder_NamesTheFileAndNotTheFolder()
+    {
+        var toolDir = Path.Join(Path.GetTempPath(), "Users", "someone", "AppData", "tool");
+        var shown = ProductQuench.ReportDisplayPath(Path.Join(toolDir, "SchemaQuench - Summary.json"), toolDir + Path.DirectorySeparatorChar,
+            Path.Join(Path.GetTempPath(), "work"));
+
+        Assert.That(shown, Is.EqualTo("SchemaQuench - Summary.json, in the tool's folder"));
+    }
+
+    [Test]
+    public void ReportDisplayPath_UnderTheCurrentDirectory_IsRelativeToIt()
+    {
+        var cwd = Path.Join(Path.GetTempPath(), "Users", "someone", "work");
+        var shown = ProductQuench.ReportDisplayPath(Path.Join(cwd, "logs", "SchemaQuench - Summary.json"),
+            Path.Join(Path.GetTempPath(), "tool"), cwd);
+
+        Assert.That(shown, Is.EqualTo(Path.Join("logs", "SchemaQuench - Summary.json")));
+    }
+
+    [Test]
+    public void ReportDisplayPath_ARelativeReportPath_StaysAsGiven()
+    {
+        var shown = ProductQuench.ReportDisplayPath(Path.Join("reports", "run.json"), Path.Join(Path.GetTempPath(), "tool"),
+            Path.Join(Path.GetTempPath(), "work"));
+
+        Assert.That(shown, Is.EqualTo(Path.Join("reports", "run.json")));
+    }
+
+    [Test]
+    public void ReportDisplayPath_AFolderTheUserNamedElsewhere_IsPrintedInFull()
+    {
+        var elsewhere = Path.Join(Path.GetTempPath(), "ci-artifacts", "run.json");
+        var shown = ProductQuench.ReportDisplayPath(elsewhere, Path.Join(Path.GetTempPath(), "tool"), Path.Join(Path.GetTempPath(), "work"));
+
+        Assert.That(shown, Is.EqualTo(Path.GetFullPath(elsewhere)));
+    }
+
+    [Test]
+    public void ReportDisplayPath_ASiblingFolderSharingThePrefix_IsNotTakenForTheToolsFolder()
+    {
+        var toolDir = Path.Join(Path.GetTempPath(), "tool");
+        var sibling = Path.Join(Path.GetTempPath(), "tool-logs", "SchemaQuench - Summary.json");
+        var shown = ProductQuench.ReportDisplayPath(sibling, toolDir, Path.Join(Path.GetTempPath(), "work"));
+
+        Assert.That(shown, Is.EqualTo(Path.GetFullPath(sibling)));
+    }
 }

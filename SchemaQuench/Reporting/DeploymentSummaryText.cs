@@ -57,6 +57,9 @@ public static class DeploymentSummaryText
         return string.Join("\n", lines);
     }
 
+    // The file ends with a newline, so `cat` of it leaves the shell prompt on a line of its own.
+    public static string RenderFile(DeploymentSummary summary) => Render(summary) + "\n";
+
     private static void RenderHeader(DeploymentSummary summary, List<string> lines)
     {
         var run = summary.Run;

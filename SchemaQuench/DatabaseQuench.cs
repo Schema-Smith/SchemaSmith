@@ -989,7 +989,7 @@ public partial class DatabaseQuench
                 throw new RunFailedException("Destructive change would be refused (DestructiveChangePolicy is fail): "
                                              + string.Join("; ", wouldRefuse.Select(DestructiveLog.Describe)) + ".");
 
-            SafeProgressLog("Successfully Quenched");
+            SafeProgressLog(IsDrift ? "Successfully Checked for Drift" : IsWhatIf ? "Successfully Previewed" : "Successfully Quenched");
             QuenchSuccessful = true;
         }
         catch (Exception e)

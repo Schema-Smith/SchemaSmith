@@ -160,6 +160,9 @@ TRUNCATE TABLE SchemaSmith.TestLog";
 
             Assert.That(File.Exists(jsonPath), Is.True, $"Expected deployment summary JSON at {jsonPath}");
             Assert.That(File.Exists(mdPath), Is.True, $"Expected deployment summary Markdown at {mdPath}");
+            Assert.That(File.ReadAllText(mdPath), Does.EndWith("\n"), "the Markdown summary ends with a newline");
+            _progressLog.Received(1).Info(Arg.Is<string>(s => s.StartsWith("Deployment summary written: ")
+                && !s.Contains(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)));
 
             var json = JObject.Parse(File.ReadAllText(jsonPath));
             Assert.That(json.SelectToken("run.outcome")?.Value<string>(), Is.EqualTo("Success"));
@@ -235,8 +238,8 @@ TRUNCATE TABLE SchemaSmith.TestLog";
                 _environment.DidNotReceive().Exit(3);
 
                 // Should complete successfully
-                _progressLog.Received(1).Info($"[{_server}].[{_mainDb}] Successfully Quenched");
-                _progressLog.Received(1).Info($"[{_server}].[{_secondaryDb}] Successfully Quenched");
+                _progressLog.Received(1).Info($"[{_server}].[{_mainDb}] Successfully Previewed");
+                _progressLog.Received(1).Info($"[{_server}].[{_secondaryDb}] Successfully Previewed");
                 _progressLog.Received(1).Info("Completed quench of ValidProduct");
 
                 // WhatIf log messages for Main template database quench

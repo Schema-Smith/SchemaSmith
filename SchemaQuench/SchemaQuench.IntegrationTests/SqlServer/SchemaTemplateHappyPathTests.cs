@@ -518,7 +518,7 @@ WHERE fs.name = '{tenant}' AND ft.name = 'Orders' AND fk.name = 'FK_Orders_Looku
 
                 foreach (var tenant in DefaultTenants)
                     _progressLog.Received(1).Info(
-                        $"[{_server}].[{_mainDb}] [Schema: {tenant}] Successfully Quenched");
+                        $"[{_server}].[{_mainDb}] [Schema: {tenant}] Successfully Previewed");
 
                 foreach (var tenant in DefaultTenants)
                 {
@@ -682,10 +682,10 @@ WHERE fs.name = '{tenant}' AND ft.name = 'Orders' AND fk.name = 'FK_Orders_Looku
                 _environment.DidNotReceive().Exit(2);
                 _environment.DidNotReceive().Exit(3);
 
-                // The target tenant must run (under WhatIf) — its Successfully Quenched line
+                // The target tenant must run (under WhatIf) — its Successfully Previewed line
                 // appears, and its WhatIf Before-scripts line appears.
                 _progressLog.Received(1).Info(
-                    $"[{_server}].[{_mainDb}] [Schema: {targetTenant}] Successfully Quenched");
+                    $"[{_server}].[{_mainDb}] [Schema: {targetTenant}] Successfully Previewed");
                 _progressLog.Received().Info(Arg.Is<string>(s =>
                     s.Contains($"[Schema: {targetTenant}]") && s.Contains("[WhatIf] Before database scripts:")));
 
@@ -695,7 +695,7 @@ WHERE fs.name = '{tenant}' AND ft.name = 'Orders' AND fk.name = 'FK_Orders_Looku
                 foreach (var sibling in siblingTenants)
                 {
                     _progressLog.DidNotReceive().Info(
-                        $"[{_server}].[{_mainDb}] [Schema: {sibling}] Successfully Quenched");
+                        $"[{_server}].[{_mainDb}] [Schema: {sibling}] Successfully Previewed");
                     _progressLog.DidNotReceive().Info(Arg.Is<string>(s =>
                         s.Contains($"[Schema: {sibling}]") && s.Contains("[WhatIf]")));
                     _progressLog.DidNotReceive().Info(Arg.Is<string>(s =>

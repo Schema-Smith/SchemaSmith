@@ -142,6 +142,25 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
         AssertTheDroppedColumnIsDrift(RunDrift(settings: NoKindle));
     }
 
+    // A drift check quenches nothing, so it must not close its targets with the deploy's "Successfully Quenched".
+    [Test]
+    public void ADriftCheck_ClosesEachTargetWithItsOwnLine_DriftOrNot()
+    {
+        var clean = RunDrift(settings: NoKindle);
+        Exec(DropColumn(Table, "b"));
+        var drifted = RunDrift(settings: NoKindle);
+
+        Assert.Multiple(() =>
+        {
+            foreach (var (name, run) in new[] { ("clean", clean), ("drifted", drifted) })
+            {
+                Assert.That(run.Log.Count(l => l != null && l.EndsWith("] Successfully Checked for Drift", StringComparison.Ordinal)), Is.EqualTo(1),
+                    $"{name}: {run.Describe()}");
+                Assert.That(run.Log.Where(l => l != null && l.Contains("Successfully Quenched", StringComparison.Ordinal)), Is.Empty, name);
+            }
+        });
+    }
+
     // A database the deploy would create does not exist: the largest drift there is, not a clean target. (Guards the
     // provisioner's wouldCreate row, which is what drift counts here; the run creates nothing.)
     [Test]

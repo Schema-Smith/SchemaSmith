@@ -181,8 +181,8 @@ DROP TABLE IF EXISTS ""SchemaSmith"".""TestLog"";
                 _environment.DidNotReceive().Exit(3);
 
                 // Should complete successfully
-                _progressLog.Received(1).Info($"[{_server}].[{_mainDb}] Successfully Quenched");
-                _progressLog.Received(1).Info($"[{_server}].[{_secondaryDb}] Successfully Quenched");
+                _progressLog.Received(1).Info($"[{_server}].[{_mainDb}] Successfully Previewed");
+                _progressLog.Received(1).Info($"[{_server}].[{_secondaryDb}] Successfully Previewed");
                 _progressLog.Received(1).Info("Completed quench of ValidProduct");
 
                 // WhatIf log messages for Main template database quench

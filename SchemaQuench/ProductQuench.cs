@@ -1148,8 +1148,8 @@ public class ProductQuench
             EnsureReportDirectory(jsonPath);
             var file = FileWrapper.GetFromFactory();
             file.WriteAllText(jsonPath, DeploymentSummaryJson.Serialize(summary));
-            file.WriteAllText(mdPath, DeploymentSummaryText.Render(summary));
-            _progressLog.Info($"Deployment summary written: {jsonPath}");
+            file.WriteAllText(mdPath, DeploymentSummaryText.RenderFile(summary));
+            _progressLog.Info($"Deployment summary written: {ReportDisplayPath(jsonPath, AppContext.BaseDirectory, Directory.GetCurrentDirectory())}");
         }
         catch (Exception ex)
         {
@@ -1172,6 +1172,24 @@ public class ProductQuench
         var dir = Path.GetDirectoryName(reportFilePath);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
     }
+
+    // The tool's folder is under the user profile for a per-user install, and this line lands in CI logs and recordings.
+    internal static string ReportDisplayPath(string path, string toolDir, string currentDir)
+    {
+        if (!Path.IsPathRooted(path)) return path;
+        var full = Path.GetFullPath(path);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (IsInside(full, currentDir, comparison)) return Path.GetRelativePath(Path.GetFullPath(currentDir), full);
+        var folder = Path.GetDirectoryName(full);
+        return string.Equals(folder, TrimSeparators(Path.GetFullPath(toolDir)), comparison)
+            ? $"{Path.GetFileName(full)}, in the tool's folder"
+            : full;
+    }
+
+    private static bool IsInside(string fullPath, string dir, StringComparison comparison) =>
+        fullPath.StartsWith(TrimSeparators(Path.GetFullPath(dir)) + Path.DirectorySeparatorChar, comparison);
+
+    private static string TrimSeparators(string dir) => dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
     internal static (string JsonPath, string MdPath) ResolveReportPaths(string reportSwitch, string logDir, string appName) =>
         string.IsNullOrWhiteSpace(reportSwitch)

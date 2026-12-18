@@ -4,6 +4,18 @@ All notable changes to SchemaSmith are documented here.
 
 For full release details and download links, see [GitHub Releases](https://github.com/Schema-Smith/SchemaSmith/releases).
 
+## [Unreleased]
+
+### Changed
+
+- **A preview or drift check no longer ends with "Successfully Quenched".** Each target that succeeds now closes with a line that says what the run did: `Successfully Previewed` for `--WhatIf`, `Successfully Checked for Drift` for `--Drift`. A deploy still ends `Successfully Quenched`. A script that matches the old line on preview or drift output needs the new one.
+- **The "Deployment summary written" line no longer prints the tool's own folder.** For a per-user install that folder is under the user's profile, and the line lands in every CI log. A summary in the tool's folder is now named by file (`SchemaQuench - Summary.json, in the tool's folder`), one under the current directory by its relative path, and one anywhere else (`--LogPath`, `--report`) in full. The summary's `run.host` field is unchanged.
+
+### Fixed
+
+- **`SchemaQuench - Summary.md` ends with a newline,** so printing it no longer leaves the shell prompt on its last line.
+- **The TenantCRM demo READMEs attach each switch value with `=`.** Their commands wrote `--Target:Server localhost` with a space, which SchemaQuench refuses as an unrecognized argument (exit code `2`).
+
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 
 Releases are now numbered by date: the year and month of the release, then a count of releases within that month (`2026.12.0`, then `2026.12.1`). A breaking change is still listed under **Breaking Changes** in the release that makes it.

@@ -509,7 +509,7 @@ SELECT COUNT(*) FROM information_schema.table_constraints tc
 
                 foreach (var tenant in DefaultTenants)
                     _progressLog.Received(1).Info(
-                        $"[{_server}].[{_mainDb}] [Schema: {tenant}] Successfully Quenched");
+                        $"[{_server}].[{_mainDb}] [Schema: {tenant}] Successfully Previewed");
 
                 foreach (var tenant in DefaultTenants)
                 {
@@ -569,10 +569,10 @@ SELECT COUNT(*) FROM information_schema.table_constraints tc
                 _environment.DidNotReceive().Exit(2);
                 _environment.DidNotReceive().Exit(3);
 
-                // Targeted tenant runs (under WhatIf): Successfully Quenched line appears + a
+                // Targeted tenant runs (under WhatIf): Successfully Previewed line appears + a
                 // WhatIf Before-scripts line carries its [Schema:] prefix.
                 _progressLog.Received(1).Info(
-                    $"[{_server}].[{_mainDb}] [Schema: {targetTenant}] Successfully Quenched");
+                    $"[{_server}].[{_mainDb}] [Schema: {targetTenant}] Successfully Previewed");
                 _progressLog.Received().Info(Arg.Is<string>(s =>
                     s.Contains($"[Schema: {targetTenant}]") && s.Contains("[WhatIf] Before database scripts:")));
 
@@ -580,7 +580,7 @@ SELECT COUNT(*) FROM information_schema.table_constraints tc
                 foreach (var sibling in siblingTenants)
                 {
                     _progressLog.DidNotReceive().Info(
-                        $"[{_server}].[{_mainDb}] [Schema: {sibling}] Successfully Quenched");
+                        $"[{_server}].[{_mainDb}] [Schema: {sibling}] Successfully Previewed");
                     _progressLog.DidNotReceive().Info(Arg.Is<string>(s =>
                         s.Contains($"[Schema: {sibling}]") && s.Contains("[WhatIf]")));
                     _progressLog.DidNotReceive().Info(Arg.Is<string>(s =>

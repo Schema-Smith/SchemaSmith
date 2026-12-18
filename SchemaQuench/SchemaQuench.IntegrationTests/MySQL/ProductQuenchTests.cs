@@ -169,8 +169,8 @@ public class ProductUpdateTests
                 _environment.DidNotReceive().Exit(3);
 
                 // Should complete successfully
-                _progressLog.Received(1).Info(Arg.Is<string>(s => s.Contains(_mainDb, StringComparison.OrdinalIgnoreCase) && s.Contains("Successfully Quenched")));
-                _progressLog.Received(1).Info(Arg.Is<string>(s => s.Contains(_secondaryDb, StringComparison.OrdinalIgnoreCase) && s.Contains("Successfully Quenched")));
+                _progressLog.Received(1).Info(Arg.Is<string>(s => s.Contains(_mainDb, StringComparison.OrdinalIgnoreCase) && s.Contains("Successfully Previewed")));
+                _progressLog.Received(1).Info(Arg.Is<string>(s => s.Contains(_secondaryDb, StringComparison.OrdinalIgnoreCase) && s.Contains("Successfully Previewed")));
                 _progressLog.Received(1).Info("Completed quench of ValidProduct");
 
                 // WhatIf log messages for Main template database quench

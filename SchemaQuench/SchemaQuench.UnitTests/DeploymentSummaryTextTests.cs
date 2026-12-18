@@ -71,6 +71,16 @@ public class DeploymentSummaryTextTests
         });
     }
 
+    // Without a final newline, `cat` of the file left the shell prompt on its last line.
+    [Test]
+    public void RenderFile_EndsWithExactlyOneNewline()
+    {
+        var text = DeploymentSummaryText.RenderFile(BuildFullyPopulatedSummary());
+
+        Assert.That(text, Does.EndWith("\n"));
+        Assert.That(text, Does.Not.EndWith("\n\n"));
+    }
+
     // Summary.md is what gets pasted into pull requests and tickets.
     [Test]
     public void Render_NeverPrintsTheHost()
