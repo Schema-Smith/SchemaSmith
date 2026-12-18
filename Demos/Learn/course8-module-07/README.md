@@ -1,6 +1,6 @@
 # Course 8 · Module 7 — Before you share the log
 
-The last module of Course 8. Every module so far ended with a log you read. This one ends with a log you
+The seventh module of Course 8. Every module so far ended with a log you read. This one ends with a log you
 **hand to someone else** — attached to a ticket, uploaded as a CI artifact, pasted into a chat. Before it
 leaves your machine, you want to know what's in it. SchemaSmith masks a lot on its own. This module shows
 you what it masks, the secret it lets through, how to close that gap, and the one file it never masks on

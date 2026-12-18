@@ -6,7 +6,7 @@ deploy a release twice, preview it, break the next release, read the failure fro
 run id, resume, and turn the record off.
 
 The package is one `Shipment` table. `deploy.settings.json` targets its own database, `history_m8`, created if
-missing. `extras/` holds the pieces Step 6 adds: a column, and a migration script that fails because the table it
+missing. `extras/` holds the pieces Step 4 adds: a column, and a migration script that fails because the table it
 loads doesn't exist.
 
 | Engine | The record |
