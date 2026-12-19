@@ -14,21 +14,22 @@ using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
 
-namespace SchemaQuench.IntegrationTests.SqlServer;
+namespace SchemaQuench.IntegrationTests.FileStream;
 
 /// <summary>
 /// A declared FILESTREAM column, deployed through SchemaQuench's REAL path (#424). The FILESTREAM step ran only from
 /// the <c>SchemaSmith.TableQuench</c> SQL wrapper, which the product never calls.
 /// <para>[Explicit] with no SqlServer category, like <c>FileStreamDeployTests</c>: FILESTREAM is unsupported on SQL
-/// Server on Linux, so only the local Windows instance <c>localhost\SQL2016</c> (FILESTREAM enabled, integrated
-/// security — the TCP form fails SSPI) can prove it.</para>
+/// Server on Linux, so only a Windows instance with FILESTREAM enabled can prove it. In its own namespace so the SQL
+/// Server set-up, which kindles test databases a 2016 instance cannot hold, does not run for it.</para>
 /// </summary>
-[Explicit("Requires localhost\\SQL2016 with FILESTREAM enabled; run manually.")]
+[Explicit("Requires a Windows SQL Server with FILESTREAM enabled; run with scripts/run-filestream-leg.sh.")]
 [TestFixture]
 public class DeployPathFileStreamTests
 {
-    private const string Instance = @"localhost\SQL2016";
-    private const string MasterConn = @"Server=localhost\SQL2016;Database=master;Integrated Security=True;Encrypt=False;TrustServerCertificate=True";
+    // The server SqlServer:Server names (the leg script sets it), reached with Windows authentication.
+    private static string Instance => ConfigHelper.GetAppSettingsAndUserSecrets("test", null)["SqlServer:Server"] ?? @"localhost\SQL2016";
+    private static string MasterConn => $"Server={Instance};Database=master;Integrated Security=True;Encrypt=False;TrustServerCertificate=True";
 
     // WhatIf creates nothing, so a new table and the ROWGUIDCOL constraint it declares both read as missing: the
     // FILESTREAM preflight must not refuse a preview for that.
@@ -59,9 +60,10 @@ public class DeployPathFileStreamTests
 
         lock (FactoryContainer.SharedLockObject)
         {
-            var config = FactoryContainer.Resolve<IConfigurationRoot>();
+            var config = ConfigHelper.GetAppSettingsAndUserSecrets("test", null);
             var keys = new[] { "SchemaPackagePath", "Target:Server", "Target:Port", "Target:User", "Target:Password",
-                               "Target:ConnectionProperties:Column Encryption Setting", "WhatIfONLY" };
+                               "Target:ConnectionProperties:Column Encryption Setting",
+                               "Target:ConnectionProperties:TrustServerCertificate", "WhatIfONLY" };
             var saved = keys.ToDictionary(k => k, k => config[k]);
             try
             {
@@ -74,6 +76,7 @@ public class DeployPathFileStreamTests
                 config["Target:User"] = null;
                 config["Target:Password"] = null;
                 config["Target:ConnectionProperties:Column Encryption Setting"] = "Disabled";
+                config["Target:ConnectionProperties:TrustServerCertificate"] = "True";
                 config["WhatIfONLY"] = whatIf ? "true" : "false";
 
                 Program.Main([]);

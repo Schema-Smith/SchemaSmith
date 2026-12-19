@@ -137,6 +137,9 @@ Every local gate except one runs on any machine with Docker, the .NET SDK, Pytho
   and remove them when they finish. They take hours, not minutes, and need memory for one engine container at a time.
 - **The genuine-binary sweep** is maintainer-only: it needs licensed SQL Server 2008 R2-2016 installations, which no
   container provides.
+- **The FILESTREAM leg** (`scripts/run-filestream-leg.sh`) needs a Windows SQL Server with FILESTREAM enabled, which
+  SQL Server on Linux refuses, so no container or CI leg can run it. Any edition works, Express included. The script
+  fails when fewer tests pass than it expects, so a server with FILESTREAM off cannot read as green.
 
 ### What a pull request needs
 

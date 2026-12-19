@@ -21,7 +21,7 @@ namespace Schema.IntegrationTests.FileStream;
 // sp_configure 'filestream access level'), pointing the usual SmithySettings_SqlServer__* env vars at
 // it. It Ignores rather than fails when FILESTREAM is off, so an explicit run against the wrong target
 // says why instead of looking broken.
-[Explicit("Requires a Windows SQL Server instance with FILESTREAM enabled; run manually via the SmithySettings_SqlServer__* env vars.")]
+[Explicit("Requires a Windows SQL Server instance with FILESTREAM enabled; run with scripts/run-filestream-leg.sh.")]
 [TestFixture]
 public class FileStreamDeployTests
 {
@@ -266,6 +266,19 @@ public class FileStreamDeployTests
             Is.EqualTo("LobFg"),
             "TEXTIMAGE_ON is the third filegroup clause alongside ON and FILESTREAM_ON, both of which are "
             + "already honoured");
+    }
+
+    // A rebuild copies the table into a shadow, which cannot carry a FILESTREAM column's data; the guard refuses it.
+    [Test]
+    public void AFileStreamTable_IsRefusedARebuild_NamingFileStream()
+    {
+        Exec("CREATE TABLE dbo.FsRebuildGuard (Id UNIQUEIDENTIFIER ROWGUIDCOL NOT NULL UNIQUE DEFAULT NEWID(), "
+             + "Doc VARBINARY(MAX) FILESTREAM NULL) FILESTREAM_ON FsFg");
+
+        var reason = ScalarString("SELECT SchemaSmith.fn_RebuildBlockedReason('dbo', 'FsRebuildGuard')");
+
+        Assert.That(reason, Is.Not.Null, "a FILESTREAM table must be refused a rebuild");
+        Assert.That(reason, Does.Contain("FILESTREAM"), reason);
     }
 
     [Test]
