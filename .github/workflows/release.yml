@@ -18,6 +18,7 @@ env:
 jobs:
   read-version:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.get-version.outputs.version }}
     steps:
@@ -158,6 +159,7 @@ jobs:
 
   build-release:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: read-version
     strategy:
       matrix:
@@ -213,6 +215,7 @@ jobs:
 
   sign-windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     needs: build-release
     environment: release
     permissions:
@@ -279,6 +282,7 @@ jobs:
 
   package-zip-windows:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [build-release, sign-windows, read-version]
     strategy:
       matrix:
@@ -314,6 +318,7 @@ jobs:
 
   package-tar-unix:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [build-release, read-version]
     strategy:
       matrix:
@@ -350,6 +355,7 @@ jobs:
 
   package-linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [build-release, read-version]
     strategy:
       fail-fast: false
@@ -439,6 +445,7 @@ jobs:
 
   sbom:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [read-version]
     steps:
       - name: Checkout
@@ -475,6 +482,7 @@ jobs:
 
   create-release:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [package-zip-windows, package-tar-unix, package-linux, read-version, sbom]
     permissions:
       contents: write
@@ -578,6 +586,7 @@ jobs:
 
   cleanup-artifacts:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: create-release
     permissions:
       actions: write

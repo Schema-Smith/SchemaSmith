@@ -20,6 +20,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run action unit tests
@@ -50,6 +51,7 @@ jobs:
     # intact) deploys clean. SchemaQuench bootstraps via the `postgres` maintenance DB
     # and the demo's Initialize template keys off the `TestMain` database (as CI does).
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16

@@ -59,6 +59,7 @@ jobs:
   gate:
     name: Docs-only gate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.check.outputs.docs_only }}
     steps:
@@ -87,6 +88,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: echo "docs-only change — no build required; satisfying the required check."
 
@@ -95,6 +97,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: echo "docs-only change — no integration run required."
 
@@ -103,6 +106,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: echo "docs-only change — no integration run required."
 
@@ -111,6 +115,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: echo "docs-only change — no integration run required."
 
@@ -121,6 +126,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: echo "docs-only change — no integration run required."
 
@@ -129,6 +135,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: echo "docs-only change — no integration run required."
 
@@ -137,6 +144,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: echo "docs-only change — no integration run required."
 
@@ -145,6 +153,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: echo "docs-only change — no integration run required."
 
@@ -154,6 +163,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: echo "docs-only change — no integration run required."
 
@@ -167,6 +177,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: echo "docs-only change — the recorded genuine-binary sweep still covers this tree."
 
@@ -175,6 +186,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: echo "docs-only change — no engine ceiling check required."
 
@@ -183,5 +195,6 @@ jobs:
     needs: gate
     if: needs.gate.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: echo "docs-only change — no coverage run required."

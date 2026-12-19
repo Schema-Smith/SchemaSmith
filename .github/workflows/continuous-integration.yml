@@ -103,6 +103,7 @@ jobs:
   build-and-unit-tests:
     name: Build & Unit Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       checks: write
@@ -140,7 +141,7 @@ jobs:
         # need no database — they run here rather than in an engine job, which each filter Category=<Engine>
         # and would otherwise never run them (that gap let SS-STALE-001 schema staleness go undetected). The demo
         # packages are validate-demo-schemas.yml's: this workflow does not run for a change under Demos/.
-        run: dotnet test SchemaQuench/SchemaQuench.IntegrationTests/SchemaQuench.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=Validate&Category!=DemoPackages" --logger trx --results-directory TestResults
+        run: dotnet test SchemaQuench/SchemaQuench.IntegrationTests/SchemaQuench.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=Validate&Category!=DemoPackages" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
 
       - name: Suite Time Summary
         if: ${{ !cancelled() && hashFiles('TestResults/nunit/*.xml') != '' }}
@@ -168,6 +169,7 @@ jobs:
   integration-tests-sqlserver:
     name: Integration Tests (SQL Server ${{ matrix.ss }})
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     needs: [build-and-unit-tests, sweep-record]
     # SQL Server has the MOST version-specific behaviour of the four engines -- compat-level cliffs, the
     # OPENJSON/STRING_AGG boundary, catalog columns that arrive in 2017, ledger in 2022, native json in
@@ -325,7 +327,7 @@ jobs:
           SS_COMPAT_LEG: ${{ matrix.ss == '2019' && 'true' || 'skip' }}
         # Three concurrent test processes against the one server: most SQL Server test time is under an
         # in-process lock that NUnit workers cannot overlap, and separate processes can. Same job, same minutes.
-        run: bash scripts/run-sqlserver-shards.sh TestResults -- --settings coverage.runsettings --collect "XPlat Code Coverage"
+        run: bash scripts/run-sqlserver-shards.sh TestResults -- --settings coverage.runsettings --collect "XPlat Code Coverage" --blame-hang-timeout 20m --blame-hang-dump-type none
 
       - name: Suite Time Summary
         if: ${{ !cancelled() && hashFiles('TestResults/nunit/*.xml') != '' }}
@@ -353,6 +355,7 @@ jobs:
   integration-tests-postgresql:
     name: Integration Tests (PostgreSQL ${{ matrix.pg }})
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: [build-and-unit-tests, sweep-record]
     # latest + the intermediate/floor versions (14, 13, 12): the real old containers are the only way to
     # exercise the version-adaptive branches below 15 (physical-column-existence questions no override can
@@ -410,10 +413,10 @@ jobs:
 
       - name: Run PostgreSQL Integration Tests
         run: |
-          dotnet test Schema/Schema.IntegrationTests/Schema.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=PostgreSQL" --logger trx --results-directory TestResults
-          dotnet test SchemaQuench/SchemaQuench.IntegrationTests/SchemaQuench.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=PostgreSQL" --logger trx --results-directory TestResults
-          dotnet test SchemaTongs/SchemaTongs.IntegrationTests/SchemaTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=PostgreSQL" --logger trx --results-directory TestResults
-          dotnet test DataTongs/DataTongs.IntegrationTests/DataTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=PostgreSQL" --logger trx --results-directory TestResults
+          dotnet test Schema/Schema.IntegrationTests/Schema.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=PostgreSQL" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
+          dotnet test SchemaQuench/SchemaQuench.IntegrationTests/SchemaQuench.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=PostgreSQL" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
+          dotnet test SchemaTongs/SchemaTongs.IntegrationTests/SchemaTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=PostgreSQL" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
+          dotnet test DataTongs/DataTongs.IntegrationTests/DataTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=PostgreSQL" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
 
       - name: Suite Time Summary
         if: ${{ !cancelled() && hashFiles('TestResults/nunit/*.xml') != '' }}
@@ -441,6 +444,7 @@ jobs:
   integration-tests-mysql:
     name: Integration Tests (MySQL ${{ matrix.mysql }})
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: [build-and-unit-tests, sweep-record]
     # Current 8.0 + the supported floor (5.7). MySQL 5.7 lacks JSON_TABLE, CHECK constraints, descending indexes,
     # and RENAME COLUMN — the version-adaptive engine takes an equivalent path or degrades via the policy.
@@ -497,10 +501,10 @@ jobs:
 
       - name: Run MySQL Integration Tests
         run: |
-          dotnet test Schema/Schema.IntegrationTests/Schema.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MySQL" --logger trx --results-directory TestResults
-          dotnet test SchemaQuench/SchemaQuench.IntegrationTests/SchemaQuench.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MySQL" --logger trx --results-directory TestResults
-          dotnet test SchemaTongs/SchemaTongs.IntegrationTests/SchemaTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MySQL" --logger trx --results-directory TestResults
-          dotnet test DataTongs/DataTongs.IntegrationTests/DataTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MySQL" --logger trx --results-directory TestResults
+          dotnet test Schema/Schema.IntegrationTests/Schema.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MySQL" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
+          dotnet test SchemaQuench/SchemaQuench.IntegrationTests/SchemaQuench.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MySQL" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
+          dotnet test SchemaTongs/SchemaTongs.IntegrationTests/SchemaTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MySQL" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
+          dotnet test DataTongs/DataTongs.IntegrationTests/DataTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MySQL" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
 
       - name: Suite Time Summary
         if: ${{ !cancelled() && hashFiles('TestResults/nunit/*.xml') != '' }}
@@ -528,6 +532,7 @@ jobs:
   integration-tests-mariadb:
     name: Integration Tests (MariaDB ${{ matrix.mariadb }})
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: [build-and-unit-tests, sweep-record]
     # Current LTS (11.4, whose new utf8mb4_uca1400_ai_ci default collation exercises the data-delivery
     # collation fix #15), plus 10.6 and the supported floor (10.2). MariaDB 10.2-10.5 lacks JSON_TABLE
@@ -595,10 +600,10 @@ jobs:
 
       - name: Run MariaDB Integration Tests
         run: |
-          dotnet test Schema/Schema.IntegrationTests/Schema.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MariaDb" --logger trx --results-directory TestResults
-          dotnet test SchemaQuench/SchemaQuench.IntegrationTests/SchemaQuench.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MariaDb" --logger trx --results-directory TestResults
-          dotnet test SchemaTongs/SchemaTongs.IntegrationTests/SchemaTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MariaDb" --logger trx --results-directory TestResults
-          dotnet test DataTongs/DataTongs.IntegrationTests/DataTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MariaDb" --logger trx --results-directory TestResults
+          dotnet test Schema/Schema.IntegrationTests/Schema.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MariaDb" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
+          dotnet test SchemaQuench/SchemaQuench.IntegrationTests/SchemaQuench.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MariaDb" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
+          dotnet test SchemaTongs/SchemaTongs.IntegrationTests/SchemaTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MariaDb" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
+          dotnet test DataTongs/DataTongs.IntegrationTests/DataTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=MariaDb" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
 
       - name: Suite Time Summary
         if: ${{ !cancelled() && hashFiles('TestResults/nunit/*.xml') != '' }}
@@ -630,6 +635,7 @@ jobs:
   integration-tests-lctn1:
     name: Integration Tests (${{ matrix.engine }} ${{ matrix.version }}, lower_case_table_names=1)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: [build-and-unit-tests, sweep-record]
     strategy:
       fail-fast: false
@@ -725,6 +731,7 @@ jobs:
   engine-ceiling-ratchet:
     name: Engine Ceiling Ratchet
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -818,6 +825,7 @@ jobs:
   coverage-gate:
     name: Coverage Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [build-and-unit-tests, integration-tests-sqlserver, integration-tests-postgresql, integration-tests-mysql, integration-tests-mariadb]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -872,6 +880,7 @@ jobs:
   sweep-record:
     name: Genuine Sweep Record
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:

@@ -20,6 +20,7 @@ concurrency:
 jobs:
   publish:
     runs-on: windows-latest
+    timeout-minutes: 20
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:

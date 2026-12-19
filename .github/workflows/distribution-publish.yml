@@ -17,6 +17,7 @@ permissions:
 jobs:
   version:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
@@ -30,6 +31,7 @@ jobs:
     # Multi-arch (amd64+arm64) image to GHCR (always, via GITHUB_TOKEN) and Docker Hub (only when
     # DOCKERHUB_TOKEN exists), built from the published release's linux tarballs.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: version
     environment: release
     permissions:
@@ -79,6 +81,7 @@ jobs:
     # published Windows release zips. Skipped when WINGET_PAT is absent, or when the channel is
     # parked (see the gate step).
     runs-on: windows-latest
+    timeout-minutes: 20
     needs: version
     environment: release
     steps:
@@ -131,6 +134,7 @@ jobs:
     # Publish the schemasmith-bin PKGBUILD to the AUR from the published linux tarballs.
     # Skipped when AUR_SSH_PRIVATE_KEY is absent.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: version
     environment: release
     steps:
@@ -170,6 +174,7 @@ jobs:
     # opens an issue in the mirror, assigned to the release owner, with the draft release to finish.
     # Skipped when ACTION_REPO_TOKEN (fine-grained PAT: contents + issues write on schemasmith-deploy) is absent.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: version
     environment: release
     steps:
@@ -254,6 +259,7 @@ jobs:
           - { os: macos-latest, shell: zsh }
           - { os: macos-15-intel, shell: bash }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - name: Install with the public install.sh
         env:

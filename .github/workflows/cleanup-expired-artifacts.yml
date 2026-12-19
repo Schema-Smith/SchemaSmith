@@ -17,6 +17,7 @@ concurrency:
 jobs:
   purge-expired:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Delete expired artifacts
         env:
