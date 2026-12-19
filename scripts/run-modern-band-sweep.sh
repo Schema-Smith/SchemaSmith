@@ -71,6 +71,22 @@ while IFS=$'\t' read -r img tag collation; do
   port=$((port + 1))
 done <<< "$ci_legs"
 
+# The ceiling, as CI's engine-ceiling-ratchet asks it: if `latest` no longer resolves to the digest of the year
+# engine-ceilings.json names, a new major has shipped and no band pins it. An unresolved digest is a failure too.
+ceiling=$("$py" -c "import json; print(json.load(open('.github/engine-ceilings.json'))['sqlserver'])")
+accept='application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json'
+digest() { curl -sS --max-time 30 -I -H "Accept: $accept" "https://mcr.microsoft.com/v2/mssql/server/manifests/$1" | tr -d '\r' | grep -i '^docker-content-digest:' | awk '{print $2}'; }
+latest_digest=$(digest latest); ceiling_digest=$(digest "$ceiling-latest")
+if [ -z "$latest_digest" ] || [ -z "$ceiling_digest" ]; then
+  echo "FAIL: could not resolve SQL Server's latest and $ceiling-latest digests from MCR."; exit 1
+elif [ "$latest_digest" != "$ceiling_digest" ]; then
+  echo "FAIL: SQL Server latest is no longer $ceiling-latest, so a new major has shipped. Pin it in continuous-integration.yml"
+  echo "      (the bands follow) and release.yml's REQUIRED_CHECKS, then set sqlserver in .github/engine-ceilings.json."; exit 1
+elif ! printf '%s\n' "$ci_legs" | cut -f2 | grep -q "^$ceiling-"; then
+  echo "FAIL: the ceiling is $ceiling and no band runs a $ceiling image."; exit 1
+fi
+echo "SQL Server ceiling: latest = $ceiling-latest, and a band runs $ceiling."
+
 cleanup() {
   for band in $BANDS; do
     docker rm -fv "ss-band-${band%%|*}" >/dev/null 2>&1
