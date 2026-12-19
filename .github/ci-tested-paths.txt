@@ -36,6 +36,7 @@ scripts/gate_ledger.py
 scripts/gate-inputs.json
 scripts/ci-mysql-family-setup.sh
 scripts/ci-sqlserver-setup.sh
+scripts/ci-sqlserver-fts.sh
 scripts/ci-postgres-setup.sh
 .github/ci-tested-paths.txt
 .github/workflows/continuous-integration.yml

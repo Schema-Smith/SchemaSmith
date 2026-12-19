@@ -108,22 +108,8 @@ for band in $BANDS; do
   # Ubuntu release, exactly as demoserver.Dockerfile does it, with 18.04 -> 2017 added: 2017-latest is
   # built on 18.04 (not 16.04), and packages.microsoft.com still serves that list.
   echo "  installing full-text search"
-  if ! docker exec -u 0 "$name" sh -c '
-      set -e
-      . /etc/os-release
-      case "$VERSION_ID" in
-        18.04) PROD=2017 ;;
-        20.04) PROD=2019 ;;
-        22.04) PROD=2022 ;;
-        24.04) PROD=2025 ;;
-        *) echo "unsupported Ubuntu base $VERSION_ID for mssql-server-fts" >&2; exit 1 ;;
-      esac
-      command -v curl >/dev/null || { apt-get update -qq; apt-get install -y -qq curl; }
-      curl -fsSL "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/mssql-server-${PROD}.list" \
-        -o /etc/apt/sources.list.d/mssql-server.list
-      apt-get update -qq
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mssql-server-fts
-  ' >/dev/null 2>&1; then
+  # At the engine's own build, as CI installs it: the fts package alone pulls the newest engine of the line.
+  if ! bash scripts/ci-sqlserver-fts.sh "$name" >/dev/null 2>&1; then
     echo "  full-text install FAILED -- recording as NOT RUN rather than certifying without it"
     SWEEP_ROWS="${SWEEP_ROWS}| $image @ $port | FULL-TEXT INSTALL FAILED | full SqlServer category |
 "

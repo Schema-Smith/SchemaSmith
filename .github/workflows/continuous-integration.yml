@@ -30,6 +30,7 @@ on:
       - 'scripts/gate-inputs.json'
       - 'scripts/ci-mysql-family-setup.sh'
       - 'scripts/ci-sqlserver-setup.sh'
+      - 'scripts/ci-sqlserver-fts.sh'
       - 'scripts/ci-postgres-setup.sh'
       - '.github/ci-tested-paths.txt'
       - '.github/workflows/continuous-integration.yml'
@@ -69,6 +70,7 @@ on:
       - 'scripts/gate-inputs.json'
       - 'scripts/ci-mysql-family-setup.sh'
       - 'scripts/ci-sqlserver-setup.sh'
+      - 'scripts/ci-sqlserver-fts.sh'
       - 'scripts/ci-postgres-setup.sh'
       - '.github/ci-tested-paths.txt'
       - '.github/workflows/continuous-integration.yml'
@@ -243,21 +245,9 @@ jobs:
           # used by anything here (the restart below is `docker container restart`). It went unnoticed
           # because the only SQL Server leg was 2019, whose 20.04 base does have it; the 2017 leg added
           # in this release is 18.04, and this step failed before a single test ran.
-          retry docker exec -u 0 mssql apt-get update
-          retry docker exec -u 0 mssql sh -c 'command -v curl >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl'
-          retry docker exec -u 0 mssql sh -c '
-            set -e
-            . /etc/os-release
-            case "$VERSION_ID" in
-              18.04) PROD=2017 ;;
-              20.04) PROD=2019 ;;
-              22.04) PROD=2022 ;;
-              24.04) PROD=2025 ;;
-              *) echo "unsupported Ubuntu base $VERSION_ID for mssql-server-fts" >&2; exit 1 ;;
-            esac
-            curl -fsSL "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/mssql-server-${PROD}.list"               -o /etc/apt/sources.list.d/mssql-server.list'
-          retry docker exec -u 0 mssql apt-get update
-          retry docker exec -u 0 mssql apt-get install -y mssql-server-fts
+          # At the engine's own build: the images keep no dpkg record of mssql-server, so the fts package alone pulls
+          # the newest engine of the line and the leg would test that build instead of the image's pin.
+          bash scripts/ci-sqlserver-fts.sh mssql
           docker container restart mssql
 
       - name: Wait for SQL Server to be ready
