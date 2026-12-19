@@ -55,6 +55,17 @@ public class CiLocalParityTests
     }
 
     [Test]
+    public void EveryLowerCaseTableNamesLegCiRunsOnMain_IsALegTheLocalScriptRuns()
+    {
+        var run = Regex.Match(Read("scripts", "run-lctn1-legs.sh"), @"run-linux-leg\.sh ([^\r\n]+)").Groups[1].Value.Split(' ');
+        var defined = Regex.Matches(Read("scripts", "run-linux-leg.sh"), @"^\s*(\w+lctn1)\)\s+image='([^']+)';\s+category='(\w+)'", RegexOptions.Multiline)
+            .Where(m => run.Contains(m.Groups[1].Value)).Select(m => $"{m.Groups[2].Value}:{m.Groups[3].Value}").ToHashSet();
+        Assert.That(defined, Has.Count.GreaterThan(0), "read the lctn1 legs run-lctn1-legs.sh runs");
+        var missing = Legs("lctn1").Select(l => l.Split('\t')).Select(f => $"{f[0]}:{f[1]}:{f[2]}").Where(l => !defined.Contains(l));
+        Assert.That(missing, Is.Empty, "a lower_case_table_names=1 leg CI runs and run-lctn1-legs.sh does not");
+    }
+
+    [Test]
     public void EachEnginesSetup_IsOneScript_ThatCiAndTheLocalSweepsBothRun()
     {
         var workflow = Read(".github", "workflows", "continuous-integration.yml");

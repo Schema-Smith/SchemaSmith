@@ -20,7 +20,9 @@ for p in Schema/Schema.UnitTests SchemaQuench/SchemaQuench.UnitTests SchemaTongs
   n="$(basename "$p")"
   # NUnit's result XML as well (in $results/nunit): it times each fixture including its one-time setup and teardown.
   scope=(); case "$n" in *IntegrationTests) scope=("${filter[@]}") ;; esac
-  dotnet test "$p/$n.csproj" --no-build "${scope[@]}" --results-directory "$results" --logger "trx;LogFileName=$n.trx" \
+  # Coverage as CI collects it, so the thresholds CI's coverage gate enforces can be read here before a push.
+  dotnet test "$p/$n.csproj" --no-build "${scope[@]}" --settings coverage.runsettings --collect "XPlat Code Coverage" \
+    --results-directory "$results" --logger "trx;LogFileName=$n.trx" \
     -- NUnit.TestOutputXml=nunit NUnit.OutputXmlFolderMode=RelativeToResultDirectory 2>&1 \
     | grep -E "^(Passed!|Failed!)|^  Failed |^(One|)TearDown (failed|:)"
   # The grep would otherwise decide the script's exit status, and a red run would read as green. A failed one-time
@@ -29,6 +31,16 @@ for p in Schema/Schema.UnitTests SchemaQuench/SchemaQuench.UnitTests SchemaTongs
 done
 echo "TRX results: $results"
 py=$(find_python) && "$py" scripts/suite-overhead.py "$results/nunit"
+# CI merges coverage from every leg, old engines included; this merges the demo engines' run. Report-only until the
+# difference between the two is measured, so a gap that only the old engines' code paths close cannot read as a red.
+if command -v reportgenerator >/dev/null 2>&1; then
+  reportgenerator "-reports:$results/**/coverage.cobertura.xml" "-targetdir:$results/coverage-merged" "-reporttypes:Cobertura" \
+    > "$results/reportgenerator.log" 2>&1 \
+    && "$py" scripts/check-coverage-thresholds.py "$results/coverage-merged/Cobertura.xml" --report-only \
+    || echo "Coverage: could not merge or read the coverage files (see $results/reportgenerator.log)."
+else
+  echo "Coverage: reportgenerator is not installed (dotnet tool install -g dotnet-reportgenerator-globaltool); CI's thresholds were not read."
+fi
 if [ $status -eq 0 ]; then
   engines=",${GATE_ENGINES:-SqlServer,PostgreSQL,MySQL,MariaDb},"
   gates=(unit)
