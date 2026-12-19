@@ -75,12 +75,20 @@ public class TableQuench_DeclarativePartitioningTests : BaseTableQuenchTests
 
     private const string Tablespace = "ss_decl_part_ts";
 
-    // A second tablespace, so a partition's can differ from the database default. Made once; left for later runs.
+    // A second tablespace, so a partition's can differ from the database default. Made once; left for later runs. Its folder
+    // is under /tmp, which a container restart empties while the catalog keeps the tablespace, so the server's folder in it
+    // is made again each time; the server makes the rest.
     private static bool EnsureTablespace(IDbConnection conn)
     {
-        if (Scalar(conn, $"SELECT 1 FROM pg_tablespace WHERE spcname = '{Tablespace}'") == "1") return true;
+        var folder = Scalar(conn, $"SELECT pg_tablespace_location(oid) || '/PG_' || (current_setting('server_version_num')::int / 10000) || '_' || " +
+                                  $"(SELECT catalog_version_no FROM pg_control_system()) FROM pg_tablespace WHERE spcname = '{Tablespace}'");
         try
         {
+            if (!string.IsNullOrEmpty(folder))
+            {
+                Exec(conn, $"COPY (SELECT 1) TO PROGRAM 'mkdir -p {folder.Replace("'", "''")}'");
+                return true;
+            }
             Exec(conn, $"COPY (SELECT 1) TO PROGRAM 'mkdir -p /tmp/{Tablespace}'");
             Exec(conn, $"CREATE TABLESPACE {Tablespace} LOCATION '/tmp/{Tablespace}'");
             return true;
