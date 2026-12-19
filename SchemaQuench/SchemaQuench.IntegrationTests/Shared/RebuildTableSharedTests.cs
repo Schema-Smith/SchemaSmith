@@ -723,6 +723,7 @@ CREATE TABLE `{table}_SchemaSmithOld` (`Id` INT NOT NULL);");
             Assert.That(log, Does.Contain("already in use"),
                 "MySQL truncates a signalled message at 128 characters, so the reason lives in the run log. "
                 + $"It has to say what is in the way. Log: {log}");
+            Assert.That(log, Does.Contain("a rebuild stopped after its swap parked the table as it was"), $"And why. Log: {log}");
 
             Assert.That(Int(cmd, $"SELECT COUNT(*) FROM `{table}`"), Is.EqualTo(2),
                 "The refusal must fire BEFORE any DDL -- the table and its rows must be exactly as they were.");
@@ -892,6 +893,14 @@ INSERT INTO `{table}_SchemaSmithRebuild` (`Id`) VALUES (99);");
             Assert.That(ex!.Message, Does.Contain(table), $"The refusal must name the table. Got: '{ex.Message}'.");
             var log = StatusLog(cmd);
             Assert.That(log, Does.Contain("already in use"), $"The log must say what is in the way. Log: {log}");
+            var reason = why switch
+            {
+                "parkedOld" => "a rebuild stopped after its swap parked the table as it was",
+                "declared" => "is a table the package declares",
+                "referenced" => "a foreign key references",
+                _ => "does not carry the comment a rebuild gives its working copy of this table",
+            };
+            Assert.That(log, Does.Contain(reason), $"And why it is in the way ({why}). Log: {log}");
             Assert.That(Int(cmd, $"SELECT COUNT(*) FROM `{table}_SchemaSmithRebuild` WHERE `Id` = 99"), Is.EqualTo(1),
                 $"The leftover must be left exactly as found ({why}).");
             Assert.That(MarkerIndexCount(cmd, table), Is.EqualTo(1), "And the live table untouched.");

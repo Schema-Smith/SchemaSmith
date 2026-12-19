@@ -103,6 +103,7 @@ BEGIN
     DECLARE v_Count INT DEFAULT 0;
     DECLARE v_ShadowCount INT DEFAULT 0;
     DECLARE v_ShadowMarked INT DEFAULT 0;
+    DECLARE v_InUseReason VARCHAR(400) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '';
     DECLARE v_OldCount INT DEFAULT 0;
     DECLARE v_ShadowColumnList LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_CopyColumnList LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -370,6 +371,10 @@ BEGIN
      WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR ist.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(ist.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) IN (v_ShadowKey, v_OldKey);
 
+    SET v_InUseReason = CASE
+        WHEN v_OldCount > 0 THEN CONCAT(v_OldQualified, ' is there: a rebuild stopped after its swap parked the table as it was')
+        WHEN v_ShadowCount > 0 AND v_ShadowMarked = 0 THEN CONCAT(v_ShadowQualified, ' does not carry the comment a rebuild gives its working copy of this table')
+        ELSE '' END;
     IF v_ShadowCount > 0 AND v_OldCount = 0 AND v_ShadowMarked > 0 THEN
         SELECT COUNT(*) INTO v_Count FROM _SchemaSmith_Tables t WHERE t.TableKey = v_ShadowKey;
         IF v_Count = 0 THEN
@@ -380,11 +385,13 @@ BEGIN
                  WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = v_ShadowKey;
             END;
         END IF;
+        IF v_Count > 0 THEN SET v_InUseReason = CONCAT(v_ShadowQualified, ' is a table the package declares'); END IF;
         IF v_Count = 0 THEN
             SELECT COUNT(*) INTO v_Count
               FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
              WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
                AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = v_ShadowKey;
+            IF v_Count > 0 THEN SET v_InUseReason = CONCAT('a foreign key references ', v_ShadowQualified); END IF;
         END IF;
         IF v_Count = 0 THEN
             IF p_WhatIf = 1 THEN
@@ -409,8 +416,8 @@ BEGIN
     IF v_ShadowCount + v_OldCount > 0 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         VALUES (CONNECTION_ID(), CONCAT('  Table rebuild refused for ', v_Qualified, ': the working names ',
-                v_ShadowQualified, ' / ', v_OldQualified,
-                ' are already in use. That is normally a leftover from an interrupted rebuild -- inspect it and drop it deliberately rather than having this run overwrite it.'));
+                v_ShadowQualified, ' / ', v_OldQualified, ' are already in use (', v_InUseReason,
+                '). That is normally a leftover from an interrupted rebuild -- inspect it and drop it deliberately rather than having this run overwrite it.'));
         SET @ss_msg = CONCAT('Table rebuild refused for ', v_TableRaw, ': the rebuild working names are already in use.');
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
     END IF;
