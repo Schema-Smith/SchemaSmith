@@ -5,7 +5,8 @@
   tree                 the working tree's content hash (tracked and new files, ignored ones left out)
   require-pretest [--commit C]   exit 1 unless the pre-test marker names the working tree (or commit C's tree)
   record [--commit C] GATE...    record that GATE passed on its inputs in the working tree (or in commit C)
-  check-push BASE [C]  exit 1 unless every gate the changes from BASE to C (HEAD) reach passed on C's inputs
+  check-push BASE [C] [--target REF]   exit 1 unless every gate the changes from BASE to C (HEAD) reach passed on C's
+                       inputs; for a REF other than main with no open pull request (a backup push), the pre-test checks only
   check-map            exit 1 when a tracked file is in no group and not in 'none'
 
 A gate's inputs are the groups scripts/gate-inputs.json names for it. The ledger and the marker live in the git
@@ -122,6 +123,31 @@ def require_pretest(tree):
     return False
 
 
+def open_pull_request(branch):
+    """True or False when GitHub answers; None when it cannot be asked (no gh, no network, not signed in)."""
+    gh = shutil.which("gh")
+    if not gh:
+        return None
+    try:
+        result = subprocess.run([gh, "pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", "length"],
+                                capture_output=True, text=True, cwd=ROOT, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0 or not result.stdout.strip().isdigit():
+        return None
+    return int(result.stdout.strip()) > 0
+
+
+def needs_full_record(target, has_open_pr):
+    """A push CI reviews (main, or a branch a pull request is open on) needs every gate; a backup push does not."""
+    if not target or not target.startswith("refs/heads/"):
+        return True
+    branch = target[len("refs/heads/"):]
+    if branch == "main":
+        return True
+    return has_open_pr(branch) is not False
+
+
 def main(argv):
     command = argv[1] if len(argv) > 1 else ""
     if command == "tree":
@@ -142,8 +168,17 @@ def main(argv):
         print(f"Recorded the pass of {', '.join(gates)}.")
         return 0
     if command == "check-push":
-        base = argv[2]
-        commit = argv[3] if len(argv) > 3 else "HEAD"
+        args = argv[2:]
+        target = args[args.index("--target") + 1] if "--target" in args else None
+        if "--target" in args:
+            del args[args.index("--target"):args.index("--target") + 2]
+        base = args[0]
+        commit = args[1] if len(args) > 1 else "HEAD"
+        if not needs_full_record(target, open_pull_request):
+            if not require_pretest(git("rev-parse", f"{commit}^{{tree}}").strip()):
+                return 1
+            print(f"Backup push to {target}: no pull request is open on it, so the pre-test checks are enough.")
+            return 0
         changed = [p for p in git("diff", "--name-only", f"{base}...{commit}").splitlines() if p]
         head_tree = git("rev-parse", f"{commit}^{{tree}}").strip()
         if not require_pretest(head_tree):
@@ -178,6 +213,20 @@ def main(argv):
         }
         wrong = [f"{path}: {sorted(reached(path))}, expected {sorted(want)}" for path, want in cases.items() if reached(path) != want]
         print("\n".join(wrong) or "selftest passed", file=sys.stderr if wrong else sys.stdout)
+        return 1 if wrong else 0
+    if command == "selftest-push-scope":
+        cases = [
+            ("refs/heads/main", lambda b: False, True),
+            ("refs/heads/main", lambda b: None, True),
+            ("refs/heads/release/anvil", lambda b: True, True),
+            ("refs/heads/release/anvil", lambda b: False, False),
+            ("refs/heads/release/anvil", lambda b: None, True),
+            ("refs/tags/v1.0.0", lambda b: False, True),
+            (None, lambda b: False, True),
+        ]
+        wrong = [f"{target} (pull request open: {lookup('x')}): full record {needs_full_record(target, lookup)}, expected {want}"
+                 for target, lookup, want in cases if needs_full_record(target, lookup) != want]
+        print("\n".join(wrong) or "selftest-push-scope passed", file=sys.stderr if wrong else sys.stdout)
         return 1 if wrong else 0
     if command == "check-map":
         orphans = [p for p in git("ls-files").splitlines() if not NONE(p) and not any(in_group(g, p) for g in GROUPS)]

@@ -26,4 +26,13 @@ public class GateInputsTests
         var (exit, output) = CiTestedPathsTests.Python(Ledger, "selftest");
         Assert.That(exit, Is.EqualTo(0), output);
     }
+
+    // A push to main or to a branch with an open pull request needs every gate it reaches; a backup push to any other
+    // branch needs the pre-test checks only. When whether a pull request is open cannot be read, the full record is asked.
+    [Test]
+    public void APush_NeedsTheFullGateRecord_OnlyForMainOrABranchWithAnOpenPullRequest()
+    {
+        var (exit, output) = CiTestedPathsTests.Python(Ledger, "selftest-push-scope");
+        Assert.That(exit, Is.EqualTo(0), output);
+    }
 }
