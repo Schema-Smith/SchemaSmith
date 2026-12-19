@@ -2,6 +2,11 @@
   "about": "Every Breaking entry in CHANGELOG.md since v2.0.0. packageFormat is true when the change alters what a package means or which keys it may carry: those rows say where the old form shows (fingerprint) and how to rewrite it, as the entry's migration line does. BreakingChangesDataTests fails when a CHANGELOG Breaking entry has no row here.",
   "changes": [
     {
+      "release": "Unreleased",
+      "entry": "MySQL and MariaDB: a rebuild refuses a working copy that 2026.12.0 or earlier left",
+      "packageFormat": false
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

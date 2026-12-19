@@ -363,13 +363,21 @@ BEGIN
     SET v_WorkingCopyComment = CONCAT('SchemaSmith rebuild working copy of ', v_TableRaw);
 
     SELECT COALESCE(SUM(SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_ShadowKey), 0),
-           COALESCE(SUM(SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_OldKey), 0),
-           COALESCE(SUM(SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_ShadowKey
-                        AND CAST(ist.TABLE_COMMENT AS BINARY) = CAST(v_WorkingCopyComment AS BINARY)), 0)
-      INTO v_ShadowCount, v_OldCount, v_ShadowMarked
+           COALESCE(SUM(SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_OldKey), 0)
+      INTO v_ShadowCount, v_OldCount
       FROM INFORMATION_SCHEMA.TABLES ist
      WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR ist.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(ist.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) IN (v_ShadowKey, v_OldKey);
+
+    -- The comment is read apart, for the shadow alone: a read of a column from inside a table makes MariaDB open the tables it
+    -- lists, so it names the one table. A shadow it cannot open reads as unmarked, which refuses rather than drops.
+    IF v_ShadowCount > 0 THEN
+        SELECT COUNT(*) INTO v_ShadowMarked
+          FROM INFORMATION_SCHEMA.TABLES ist
+         WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR ist.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(ist.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+           AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_ShadowKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_NAME = CONVERT(v_ShadowKey USING utf8mb3)) */
+           AND CAST(ist.TABLE_COMMENT AS BINARY) = CAST(v_WorkingCopyComment AS BINARY);
+    END IF;
 
     SET v_InUseReason = CASE
         WHEN v_OldCount > 0 THEN CONCAT(v_OldQualified, ' is there: a rebuild stopped after its swap parked the table as it was')
