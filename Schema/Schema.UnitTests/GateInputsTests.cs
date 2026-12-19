@@ -35,4 +35,13 @@ public class GateInputsTests
         var (exit, output) = CiTestedPathsTests.Python(Ledger, "selftest-push-scope");
         Assert.That(exit, Is.EqualTo(0), output);
     }
+
+    // status reads which gates have passed on a tree without recording anything, so a pass measured on another machine
+    // can be checked before and after it is recorded here.
+    [Test]
+    public void Status_ShowsEachGateAsMatchOrStale_AndThePreTestMarker()
+    {
+        var (exit, output) = CiTestedPathsTests.Python(Ledger, "selftest-status");
+        Assert.That(exit, Is.EqualTo(0), output);
+    }
 }

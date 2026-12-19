@@ -8,6 +8,8 @@
   check-push BASE [C] [--target REF]   exit 1 unless every gate the changes from BASE to C (HEAD) reach passed on C's
                        inputs; for a REF other than main with no open pull request (a backup push), the pre-test checks only
   check-map            exit 1 when a tracked file is in no group and not in 'none'
+  status [--commit C]  read-only: each gate as match or stale for the working tree (or commit C's tree), and the
+                       pre-test marker; a pass measured elsewhere on C is recorded with record --commit C GATE
 
 A gate's inputs are the groups scripts/gate-inputs.json names for it. The ledger and the marker live in the git
 directory, so they never travel with the branch.
@@ -115,8 +117,7 @@ def read_ledger():
 
 
 def require_pretest(tree):
-    marker = open(MARKER, encoding="ascii").read().split()[0] if os.path.exists(MARKER) else None
-    if marker == tree:
+    if read_marker() == tree:
         return True
     print("The pre-test checks have not passed on this tree. Run python3 scripts/pretest.py, fix what it reports, and start"
           " again: a test run on a tree they have not passed does not count toward a push.", file=sys.stderr)
@@ -146,6 +147,18 @@ def needs_full_record(target, has_open_pr):
     if branch == "main":
         return True
     return has_open_pr(branch) is not False
+
+
+def gate_status(tree, ledger, marker):
+    """(name, 'match' or 'stale', what to run) for the pre-test marker and each gate, judged on tree."""
+    rows = [("pre-test", "match" if marker == tree else "stale", "python3 scripts/pretest.py")]
+    for gate, spec in MAP["gates"].items():
+        rows.append((gate, "match" if ledger.get(gate) == input_hash(gate, tree) else "stale", spec["run"]))
+    return rows
+
+
+def read_marker():
+    return open(MARKER, encoding="ascii").read().split()[0] if os.path.exists(MARKER) else None
 
 
 def main(argv):
@@ -227,6 +240,25 @@ def main(argv):
         wrong = [f"{target} (pull request open: {lookup('x')}): full record {needs_full_record(target, lookup)}, expected {want}"
                  for target, lookup, want in cases if needs_full_record(target, lookup) != want]
         print("\n".join(wrong) or "selftest-push-scope passed", file=sys.stderr if wrong else sys.stdout)
+        return 1 if wrong else 0
+    if command == "status":
+        tree = tree_of(argv[2:])
+        print(f"Tree {tree[:12]}" + (f" (commit {argv[argv.index('--commit') + 1]})" if "--commit" in argv else " (working tree)"))
+        for name, state, run in gate_status(tree, read_ledger(), read_marker()):
+            print(f"  {name:16} {state}" + (f"   {run}" if state == "stale" else ""))
+        return 0
+    if command == "selftest-status":
+        tree = git("rev-parse", "HEAD^{tree}").strip()
+        gates = list(MAP["gates"])
+        ledger = {gates[0]: input_hash(gates[0], tree), gates[1]: "0" * 64}
+        want = {"pre-test": "match", gates[0]: "match", gates[1]: "stale", **{g: "stale" for g in gates[2:]}}
+        got = {name: state for name, state, _ in gate_status(tree, ledger, tree)}
+        wrong = [f"{name}: {got.get(name)}, expected {state}" for name, state in want.items() if got.get(name) != state]
+        if {name: state for name, state, _ in gate_status(tree, {}, "f" * 40)}["pre-test"] != "stale":
+            wrong.append("pre-test: a marker for another tree reads as match")
+        if set(got) != set(want):
+            wrong.append(f"rows {sorted(got)}, expected {sorted(want)}")
+        print("\n".join(wrong) or "selftest-status passed", file=sys.stderr if wrong else sys.stdout)
         return 1 if wrong else 0
     if command == "check-map":
         orphans = [p for p in git("ls-files").splitlines() if not NONE(p) and not any(in_group(g, p) for g in GROUPS)]
