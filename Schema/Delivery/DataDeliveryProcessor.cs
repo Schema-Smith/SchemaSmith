@@ -215,6 +215,11 @@ public class DataDeliveryProcessor : IDataDelivery
                         ? new DeliveryContent(MergeScriptHelper.JsonPayloadToXml(content), "Xml", $" (converted to Xml for compatibility level {context.SqlServerCompatibilityLevel})")
                         : new DeliveryContent(content, delivery.ContentEncoding ?? "Json");
                 }
+                catch (XmlCannotHoldCharacterException ex)
+                {
+                    contentFileErrors.Add($"{tableKey}: {ex.Message}, so '{contentPath}' cannot be converted to Xml for compatibility level "
+                                          + $"{context.SqlServerCompatibilityLevel}. At compatibility level 130 or later the Json is delivered as it is.");
+                }
                 catch (Exception ex)
                 {
                     contentFileErrors.Add($"{tableKey}: Error reading content file: '{contentPath}' - {ex.Message}");

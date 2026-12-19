@@ -29,6 +29,80 @@ public class DataTongsTests
         CreateTestDatabases();
     }
 
+    // XML cannot hold a control character, so an Xml cast stops the table, naming the column and the character, and says that
+    // Json carries it; nothing is written for the table.
+    [Test]
+    [NonParallelizable]
+    public void AnXmlCastOfAControlCharacter_StopsTheTable_NamingTheColumnAndCharacter()
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_integrationDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+DROP TABLE IF EXISTS public.""XmlControl"";
+CREATE TABLE public.""XmlControl"" (""Id"" INT NOT NULL PRIMARY KEY, ""Note"" VARCHAR(50) NULL);
+INSERT INTO public.""XmlControl"" VALUES (1, 'plain'), (2, 'a' || chr(1) || 'b');";
+        cmd.ExecuteNonQuery();
+
+        var progressErrors = new System.Collections.Generic.List<string>();
+        var progressLog = Substitute.For<ILog>();
+        progressLog.When(l => l.Error(Arg.Any<object>())).Do(ci => progressErrors.Add(ci.ArgAt<object>(0)?.ToString() ?? ""));
+        var file = Substitute.For<IFile>();
+        try
+        {
+            lock (FactoryContainer.SharedLockObject)
+            {
+                LogFactory.Register("ErrorLog", Substitute.For<ILog>());
+                LogFactory.Register("ProgressLog", progressLog);
+                FactoryContainer.Register(Substitute.For<IEnvironment>());
+                FactoryContainer.Register(file);
+                FactoryContainer.Register(Substitute.For<IDirectory>());
+                try
+                {
+                    var config = ConfigHelper.GetAppSettingsAndUserSecrets("test", null);
+                    config["Source:Server"] = config["PostgreSQL:Server"] ?? "127.0.0.1";
+                    config["Source:Port"] = config["PostgreSQL:Port"];
+                    config["Source:User"] = config["PostgreSQL:User"];
+                    config["Source:Password"] = config["PostgreSQL:Password"];
+                    config["Source:database"] = _integrationDb;
+                    foreach (var prop in ConnectionString.ReadProperties(config, "PostgreSQL:ConnectionProperties"))
+                        config[$"Source:ConnectionProperties:{prop.Key}"] = prop.Value;
+                    config["Tables:0:Name"] = "public.XmlControl";
+                    config["ShouldCast:OutputScripts"] = "true";
+                    config["ShouldCast:DeliveryEncoding"] = "Xml";
+
+                    var tongs = new DataTongs(Platform.PostgreSQL);
+                    tongs.CastData();
+
+                    Assert.Multiple(() =>
+                    {
+                        Assert.That(tongs.ExitCode, Is.EqualTo(2));
+                        Assert.That(progressErrors, Has.Count.EqualTo(1), string.Join(" | ", progressErrors));
+                        Assert.That(progressErrors.Count > 0 ? progressErrors[0] : "", Does.Contain("XmlControl").And.Contain("column \"Note\"")
+                            .And.Contain("0x0001").And.Contain("XML cannot hold").And.Contain("Json"), string.Join(" | ", progressErrors));
+                        file.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+                    });
+                }
+                finally
+                {
+                    ClearRegistrations();
+                }
+            }
+        }
+        finally
+        {
+            cmd.CommandText = @"DROP TABLE IF EXISTS public.""XmlControl""";
+            cmd.ExecuteNonQuery();
+        }
+
+        static void ClearRegistrations()
+        {
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+        }
+    }
+
     [Test]
     [NonParallelizable]
     public void SchouldTongTableData()

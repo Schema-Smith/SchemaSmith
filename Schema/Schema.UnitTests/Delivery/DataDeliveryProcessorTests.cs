@@ -224,6 +224,42 @@ public class DataDeliveryProcessorTests
         });
     }
 
+    // XML cannot hold a control character or a lone half of a surrogate pair (which a Json file holds as its escape), so
+    // such a file is not converted: the run stops before anything is delivered, naming the column and the character, and
+    // says the level at which the Json is delivered as it is. A JSON reader would otherwise turn a lone half into U+FFFD.
+    [TestCase(@"[{""Id"": 1, ""Note"": ""a\u0001b""}]", 0x0001)]
+    [TestCase(@"[{""Id"": 1, ""Note"": ""a\ud800b""}]", 0xD800)]
+    public void DeliverTables_SqlServerJsonDelivery_BelowCompat130_AValueXmlCannotHold_StopsTheRunNamingIt(string content, int character)
+    {
+        _mockHelper.BuildMergeScript(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<bool>(),
+            Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<bool>(),
+            Arg.Any<int>(), Arg.Any<int>(), Arg.Any<string>())
+            .Returns(ci => $"MERGE INTO {ci.ArgAt<string>(2)}");
+        var processor = new DataDeliveryProcessor();
+        var tables = new List<IDeliverableTable>
+        {
+            new TestTable
+            {
+                Name = "Config", Schema = "dbo",
+                DataDeliveries = new List<DataDelivery> { new DataDelivery { MergeType = "Insert", ContentFile = "data.json" } }
+            }
+        };
+        var context = MakeContext(tables);
+        context.SqlServerCompatibilityLevel = 100;
+        context.ReadFileContent = _ => content;
+
+        Assert.Throws<InvalidOperationException>(() => processor.DeliverTables(context));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_executedScripts, Is.Empty, "nothing is delivered");
+            Assert.That(_logs, Has.Some.Contains("ERROR:").And.Contains("Config").And.Contains("column Note").And.Contains($"0x{character:X4}")
+                .And.Contains("XML cannot hold").And.Contains("compatibility level 100").And.Contains("130"), string.Join(" | ", _logs));
+            Assert.That(_logs, Has.None.Contains("Error reading content file"), "the file was read; it is the value XML cannot hold");
+        });
+    }
+
     [Test]
     public void DeliverTables_SqlServerBelowJsonCliff_XmlDelivery_StillDelivers()
     {

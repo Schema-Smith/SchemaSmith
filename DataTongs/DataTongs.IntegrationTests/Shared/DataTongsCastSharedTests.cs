@@ -181,13 +181,35 @@ public abstract class DataTongsCastSharedTests
         Exec($"INSERT INTO `{Table}` (`Id`, `Name`, `Description`) VALUES (1, 'Test Item 1', 'one'), (2, 'Test Item 2', NULL), (3, 'Test Item 3', 'three')");
     }
 
+    // XML cannot hold a control character, so an Xml cast stops the table, naming the column and the character, and says that
+    // Json carries it; nothing is written for the table.
+    [Test]
+    public void AnXmlCastOfAControlCharacter_StopsTheTable_NamingTheColumnAndCharacter()
+    {
+        Exec($"CREATE TABLE `{Table}` (`Id` INT NOT NULL PRIMARY KEY, `Note` VARCHAR(50) NULL)");
+        Exec($"INSERT INTO `{Table}` VALUES (1, 'plain'), (2, CONCAT('a', CHAR(1), 'b'))");
+
+        var (exitCode, _, progressErrors) = CastWith(outputScripts: true, lockTimeoutSeconds: null, encoding: "Xml");
+
+        var written = Directory.GetFiles(_outputDir, "*", SearchOption.AllDirectories).Select(Path.GetFileName).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(exitCode, Is.EqualTo(2));
+            Assert.That(progressErrors, Has.Count.EqualTo(1), string.Join(" | ", progressErrors));
+            Assert.That(progressErrors.FirstOrDefault(), Does.Contain(Table).And.Contain("column `Note`").And.Contain("0x0001")
+                .And.Contain("XML cannot hold").And.Contain("Json"), string.Join(" | ", progressErrors));
+            Assert.That(written, Is.Empty, "nothing is written for the table");
+        });
+    }
+
     private (int ExitCode, List<string> Errors) Cast(bool outputScripts)
     {
         var (exitCode, errors, _) = CastWith(outputScripts, lockTimeoutSeconds: null);
         return (exitCode, errors);
     }
 
-    private (int ExitCode, List<string> Errors, List<string> ProgressErrors) CastWith(bool outputScripts, string lockTimeoutSeconds)
+    private (int ExitCode, List<string> Errors, List<string> ProgressErrors) CastWith(bool outputScripts, string lockTimeoutSeconds,
+        string encoding = null)
     {
         var errors = new List<string>();
         var progressErrors = new List<string>();
@@ -216,6 +238,7 @@ public abstract class DataTongsCastSharedTests
             config["ContentPath"] = _outputDir;
             config["ScriptPath"] = _outputDir;
             config["Source:LockTimeoutSeconds"] = lockTimeoutSeconds;
+            if (encoding != null) config["ShouldCast:DeliveryEncoding"] = encoding;
             try
             {
                 var tongs = new global::DataTongs.DataTongs(Platform);

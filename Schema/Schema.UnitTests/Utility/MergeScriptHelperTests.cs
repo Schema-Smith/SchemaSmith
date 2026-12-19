@@ -147,6 +147,39 @@ public class MergeScriptHelperTests
             Is.EqualTo(@"[{""code"":""A001""},{""code"":""B002"",""qty"":""3""}]"));
     }
 
+    // XML 1.0 cannot hold a control character other than tab, line feed and carriage return, nor a lone half of a surrogate
+    // pair. The conversion names the column and the character rather than failing inside the XML writer, which names neither.
+    [TestCase(@"[{""code"":""A001"",""note"":""bell\u0007here""}]", "note", 0x07)]
+    [TestCase(@"[{""code"":""A001""},{""code"":""B002"",""note"":""x\u0001""}]", "note", 0x01)]
+    [TestCase(@"[{""doc"":{""inner"":""a\ud800b""}}]", "doc", 0xD800)]
+    [TestCase(@"[{""note"":""high \ud800 alone""}]", "note", 0xD800)]
+    [TestCase(@"[{""note"":""low \udc00 alone""}]", "note", 0xDC00)]
+    [TestCase(@"[{""note"":""\ud83d""}]", "note", 0xD83D)]
+    [TestCase(@"[{""note"":""\uffff""}]", "note", 0xFFFF)]
+    public void JsonPayloadToXml_AValueXmlCannotHold_NamesItsColumnAndCharacter(string json, string column, int character)
+    {
+        var e = Assert.Throws<XmlCannotHoldCharacterException>(() => MergeScriptHelper.JsonPayloadToXml(json));
+
+        Assert.That(e!.Column, Is.EqualTo(column));
+        Assert.That(e.Character, Is.EqualTo(character));
+        Assert.That(e.Message, Does.Contain(column).And.Contain($"0x{character:X4}"));
+    }
+
+    // Each lone half is told apart from what XML can hold: a real pair, an escaped backslash before "u" (the text "\ud800",
+    // not a half), and the white space XML keeps. A json column's document keeps a control character as its escape.
+    [TestCase(@"[{""note"":""smile \ud83d\ude00""}]", "smile \U0001F600")]
+    [TestCase(@"[{""note"":""path \\ud800 here""}]", @"path \ud800 here")]
+    [TestCase(@"[{""note"":""tab\tline\nfeed""}]", "tab\tline\nfeed")]
+    [TestCase(@"[{""note"":""last \ufffd""}]", "last \uFFFD")]
+    [TestCase(@"[{""doc"":{""inner"":""a\u001fb""}}]", @"{""inner"":""a\u001fb""}")]
+    public void JsonPayloadToXml_WhatXmlCanHold_IsConvertedAsItIs(string json, string expected)
+    {
+        var xml = MergeScriptHelper.JsonPayloadToXml(json);
+
+        var value = System.Xml.Linq.XElement.Parse(xml).Element("row")!.Element("c")!.Value;
+        Assert.That(value, Is.EqualTo(expected));
+    }
+
     #endregion
 
     #region MariaDB 10.2-10.5 chunked shred

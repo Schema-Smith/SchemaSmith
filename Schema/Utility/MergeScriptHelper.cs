@@ -202,10 +202,12 @@ public static class MergeScriptHelper
     // XElement/XDocument handle XML-metacharacter escaping — the mirror of JObject's JSON escaping above.
     // Public (unlike XmlPayloadToJson): DataTongs, in a separate project, calls this at extraction time —
     // the same cross-project visibility GetKeyColumns/BuildMergeScript already use below.
+    // A value XML cannot hold throws XmlCannotHoldCharacterException, naming the column and the character.
     public static string JsonPayloadToXml(string tableData)
     {
         if (string.IsNullOrWhiteSpace(tableData) || tableData == "null") return "";
-        var array = ParseKeepingDecimals(QuoteRowNumbers(tableData));
+        var (marked, loneHalves) = MarkLoneHalfEscapes(tableData);
+        var array = ParseKeepingDecimals(QuoteRowNumbers(marked));
         if (array.Count == 0) return "";
 
         var rows = new System.Xml.Linq.XElement("rows");
@@ -220,11 +222,68 @@ public static class MergeScriptHelper
                     : prop.Value.Type is JTokenType.Object or JTokenType.Array
                         ? prop.Value.ToString(Newtonsoft.Json.Formatting.None)
                         : prop.Value.ToString();
+                var refused = FirstCharacterXmlCannotHold(text);
+                if (refused >= 0)
+                    throw new XmlCannotHoldCharacterException(prop.Name, refused == LoneHalfMark && loneHalves.Count > 0 ? loneHalves.Dequeue() : refused);
                 row.Add(new System.Xml.Linq.XElement("c", new System.Xml.Linq.XAttribute("n", prop.Name), text));
             }
             rows.Add(row);
         }
         return rows.ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
+    }
+
+    private const char LoneHalfMark = '\uFFFF';
+
+    // A JSON reader turns the escape of a lone half of a surrogate pair into U+FFFD, which would change the value without a
+    // word. Each such escape becomes U+FFFF, which XML cannot hold either, so the value is refused with its column; the
+    // halves are kept, in order, so the refusal names the one that was there.
+    private static (string Json, Queue<int> LoneHalves) MarkLoneHalfEscapes(string json)
+    {
+        var halves = new Queue<int>();
+        if (!json.Contains("\\u", StringComparison.OrdinalIgnoreCase)) return (json, halves);
+        var sb = new StringBuilder(json.Length);
+        for (var i = 0; i < json.Length; i++)
+        {
+            if (json[i] != '\\' || i + 1 >= json.Length) { sb.Append(json[i]); continue; }
+            var unit = UnicodeEscapeAt(json, i);
+            if (unit < 0 || !char.IsSurrogate((char)unit))
+            {
+                sb.Append(json, i, 2);
+                i++;
+                continue;
+            }
+            var next = UnicodeEscapeAt(json, i + 6);
+            if (char.IsHighSurrogate((char)unit) && next >= 0 && char.IsLowSurrogate((char)next))
+            {
+                sb.Append(json, i, 12);
+                i += 11;
+                continue;
+            }
+            halves.Enqueue(unit);
+            sb.Append("\\uffff");
+            i += 5;
+        }
+        return (sb.ToString(), halves);
+    }
+
+    // The code unit of a \uXXXX escape starting at i, or -1.
+    private static int UnicodeEscapeAt(string text, int i) =>
+        i + 5 < text.Length && text[i] == '\\' && text[i + 1] is 'u' or 'U'
+        && int.TryParse(text.AsSpan(i + 2, 4), System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture, out var unit)
+            ? unit
+            : -1;
+
+    // XML 1.0's Char: tab, line feed, carriage return, U+0020-U+D7FF, U+E000-U+FFFD, and a whole surrogate pair.
+    private static int FirstCharacterXmlCannotHold(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (char.IsHighSurrogate(ch) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1])) { i++; continue; }
+            if (ch is '\t' or '\n' or '\r' || ch is >= '\u0020' and <= '\uD7FF' || ch is >= '\uE000' and <= '\uFFFD') continue;
+            return ch;
+        }
+        return -1;
     }
 
     // A number inside an object or array value is written back with the value's text (#567), so it is read as a decimal,

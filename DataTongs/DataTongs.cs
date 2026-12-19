@@ -552,14 +552,31 @@ public class DataTongs
         if (_platform.GetBasePlatform() == Platform.MySQL)
         {
             var json = GetTableDataJsonMySql(cmd, querySchema, tableName, orderColumns, table.Filter, table.SelectColumns, run.SourceIsMariaDb);
-            return (run.ExtractAsXml ? MergeScriptHelper.JsonPayloadToXml(json) : json, null);
+            return (run.ExtractAsXml ? ToDeliveryXml(json, tableSchema, tableName) : json, null);
         }
 
         var selectColumns = string.IsNullOrWhiteSpace(table.SelectColumns)
             ? GetSelectColumns(cmd, querySchema, tableName)
             : table.SelectColumns;
         var tableData = GetTableDataJson(cmd, selectColumns, tableSchema, tableName, orderColumns, table.Filter);
-        return (run.ExtractAsXml ? MergeScriptHelper.JsonPayloadToXml(tableData) : tableData, selectColumns);
+        return (run.ExtractAsXml ? ToDeliveryXml(tableData, tableSchema, tableName) : tableData, selectColumns);
+    }
+
+    // Worded as SQL Server's refusal is, so a table stops the same way on every engine.
+    private string ToDeliveryXml(string json, string tableSchema, string tableName)
+    {
+        try
+        {
+            return MergeScriptHelper.JsonPayloadToXml(json);
+        }
+        catch (XmlCannotHoldCharacterException e)
+        {
+            var quote = _platform.GetBasePlatform() == Platform.MySQL ? "`" : "\"";
+            var kind = e.Character < 0x20 ? "a control character" : char.IsSurrogate((char)e.Character) ? "a lone half of a surrogate pair" : "a character XML reserves";
+            throw new DataException($"column {quote}{Identifier.EscapeDelimited(e.Column, _platform)}{quote} of {FormatTableName(tableSchema, tableName)} holds "
+                                    + $"a character (0x{e.Character:X4}) that XML cannot hold ({kind}), so nothing was written for this table. "
+                                    + "Json content encoding (ShouldCast:DeliveryEncoding Json) carries it exactly.", e);
+        }
     }
 
     private void WriteMergeScript(IDbCommand cmd, TableConfig table, CastRun run, string querySchema, string tableName,
