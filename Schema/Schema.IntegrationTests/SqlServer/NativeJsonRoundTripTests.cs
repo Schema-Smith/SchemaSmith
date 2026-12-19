@@ -17,10 +17,9 @@ namespace Schema.IntegrationTests.SqlServer;
 // UNIQUEIDENTIFIER. If `json` comes back as something else, an extracted package silently stops being
 // the package that was deployed, and the next deploy sees drift forever.
 //
-// [Explicit] with no Category: the type is 2025-only and every CI engine job runs 2022. Point it at a
-// 2025 instance with the usual SmithySettings_SqlServer__* env vars. It Ignores below 2025 rather than
-// failing, so an explicit run against the wrong target says why.
-[Explicit("Requires SQL Server 2025 (major 17); run manually via the SmithySettings_SqlServer__* env vars.")]
+// The type is 2025-only: it runs on the 2025 leg and Ignores below 2025, saying why.
+[Category("SqlServer")]
+[Category("Integration")]
 [TestFixture]
 public class NativeJsonRoundTripTests
 {
