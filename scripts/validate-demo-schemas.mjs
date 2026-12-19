@@ -7,7 +7,9 @@
 // ~105 billed minutes to do ~16 minutes of work: more than the entire 10-leg integration matrix. The pairs were
 // never the expensive part; the per-job overhead was. Same coverage, one job, no per-pair job names.
 //
-// The pair list lives in validate-demo-schemas.json next to this script, so adding a package is a data edit.
+// The pairs are derived: every committed .json-schemas/*.schema under Demos/ is paired with its package's files through
+// the kind map in validate-demo-schemas.json, so a new package is checked without anyone adding it to a list. (A
+// hand-kept list once covered 99 of 2,809 schemas.)
 
 import { readFile, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -16,7 +18,7 @@ import process from 'node:process';
 import Ajv from 'ajv';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
-const pairsFile = path.join(import.meta.dirname, 'validate-demo-schemas.json');
+const kindsFile = path.join(import.meta.dirname, 'validate-demo-schemas.json');
 
 /** Turns a glob (**, *) into a RegExp anchored at the repo root. Only the two forms the pair list uses. */
 function globToRegExp(glob) {
@@ -63,12 +65,27 @@ function globRoot(glob) {
   return fixed.join('/');
 }
 
-const pairs = JSON.parse(await readFile(pairsFile, 'utf8'));
+const { kinds } = JSON.parse(await readFile(kindsFile, 'utf8'));
 const ajv = new Ajv({ strict: false, allErrors: true });
 
 let checked = 0;
 const failures = [];
-const emptyPatterns = [];
+const pairs = [];
+for (const file of await walk(path.join(repoRoot, 'Demos'))) {
+  const rel = path.relative(repoRoot, file).split(path.sep).join('/');
+  const at = rel.lastIndexOf('/.json-schemas/');
+  if (at < 0 || !rel.endsWith('.schema')) continue;
+  const pkg = rel.slice(0, at);
+  const kind = rel.slice(at + '/.json-schemas/'.length).split('.')[0];
+  if (!(kind in kinds)) {
+    failures.push(`${rel}: no glob in validate-demo-schemas.json reaches the '${kind}' kind, so its files go unchecked`);
+    continue;
+  }
+  pairs.push({ name: `${pkg}:${kind}`, kind, schema: rel, files: `${pkg}/${kinds[kind]}` });
+}
+// A package without events has nothing for its events schema to check. A kind whose glob matches nothing in ANY
+// package is the silent hole: a folder renamed, a glob mistyped.
+const kindsMatched = new Set();
 
 for (const pair of pairs) {
   const schemaPath = path.join(repoRoot, pair.schema);
@@ -99,7 +116,7 @@ for (const pair of pairs) {
 
   // A pattern that matches nothing is a silent hole -- the old matrix would report a green job for it too, but
   // here it is at least named.
-  if (candidates.length === 0) emptyPatterns.push(`${pair.name}: no files matched ${pair.files}`);
+  if (candidates.length > 0) kindsMatched.add(pair.kind);
 
   for (const file of candidates) {
     checked++;
@@ -118,8 +135,10 @@ for (const pair of pairs) {
   }
 }
 
-console.log(`validate-demo-schemas: ${pairs.length} schema/pattern pairs, ${checked} files checked`);
-for (const note of emptyPatterns) console.log(`  note: ${note}`);
+for (const kind of new Set(pairs.map(p => p.kind))) {
+  if (!kindsMatched.has(kind)) failures.push(`the '${kind}' glob (${kinds[kind]}) matched no file in any package`);
+}
+console.log(`validate-demo-schemas: ${pairs.length} schemas, ${checked} files checked`);
 
 if (failures.length > 0) {
   console.error(`\n${failures.length} validation failure(s):`);

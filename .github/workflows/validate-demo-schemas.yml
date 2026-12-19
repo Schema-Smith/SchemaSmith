@@ -1,12 +1,11 @@
 name: validate-demo-schemas
 
-# Every shipped package file is validated against its committed editor schema -- the same 105 schema/pattern
-# pairs as before, now in ONE job instead of a 105-entry matrix.
+# Every shipped package file is validated against its committed editor schema, in ONE job. The pairs are derived from
+# every committed .json-schemas folder under Demos/ through the kind map in scripts/validate-demo-schemas.json.
 #
 # WHY. Each matrix job averaged 9 seconds of actual work, but GitHub bills a job a full minute: ~105 billed
 # minutes to do ~16 minutes of work, which was more than the entire 10-leg integration matrix cost. The pairs
-# were never the expensive part; the per-job overhead was. Coverage is unchanged -- scripts/validate-demo-schemas.json
-# carries the same pairs, and adding a package is a data edit rather than 3 more YAML lines and another runner.
+# were never the expensive part; the per-job overhead was. A new package needs no edit at all.
 #
 # What changed besides the cost: failures are listed in this job's log (all of them, not one per job), and the
 # per-pair PR comments the old action posted are gone along with the 105 check rows.
