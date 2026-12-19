@@ -6,6 +6,10 @@ For full release details and download links, see [GitHub Releases](https://githu
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- **MySQL and MariaDB: a rebuild refuses a working copy that 2026.12.0 or earlier left — #865.** Such a copy (`<table>_SchemaSmithRebuild`, from a rebuild that stopped before its swap) carries no mark, so it can no longer be told from a table of your own and is no longer dropped: the rebuild of its table is refused with exit code `2`, and the log names the copy. Check that the copy is not a table of your own (a stopped rebuild's copy holds nothing the live table does not), drop it by hand (``DROP TABLE `your_database`.`orders_SchemaSmithRebuild`;``), and deploy again.
+
 ### Changed
 
 - **A preview or drift check no longer ends with "Successfully Quenched".** Each target that succeeds now closes with a line that says what the run did: `Successfully Previewed` for `--WhatIf`, `Successfully Checked for Drift` for `--Drift`. A deploy still ends `Successfully Quenched`. A script that matches the old line on preview or drift output needs the new one.
@@ -14,6 +18,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 ### Fixed
 
 - **`install.sh` piped to zsh installs the tools — #863.** It stopped after the checksum with "Bundle is missing SchemaQuench SchemaTongs DataTongs SchemaShears", exit code `1`, having installed nothing, because zsh does not split a variable into words. On a Mac without `sha256sum` it also failed the checksum, and on any Mac it then stopped on the ICU libraries a macOS bundle does not have, with "no matches found". Piping to `sh` or `bash` was not affected.
+- **MySQL and MariaDB: a rebuild no longer drops a table of your own named like its working copy — #865.** A table named `<table>_SchemaSmithRebuild` (`<table>` cut to its first 45 characters) that the package did not declare and no foreign key referenced was taken for the copy a stopped rebuild left, and dropped with its rows. A rebuild now marks its working copy with a table comment and drops a leftover only when it carries that mark; any other table under that name stops the rebuild, which changes nothing, as 2.8.0 did. The rebuilt table keeps its declared comment. SchemaTongs left such a table out of the package with a `WARNING`, taking it for the copy; it now extracts a table under that name unless it carries the rebuild's mark.
 - **A build from a Windows checkout agrees with the published tools on the helper stamp.** The stamp hashed the helper scripts with their line endings, so a build from a checkout with CRLF endings took the helpers a published build had installed for another version's, and replaced them; an account not allowed to replace them was refused. The stamp now reads every script with LF endings, as the published tools do — #870
 - **A clean deploy removes its targets' checkpoint files when no checkpoint directory is set.** With the default directory, every successful run left one file per target in the temp folder's `schemaquench-checkpoints`. A clean run now removes them, as it already did when a directory is set — #869
 - **A template with no table JSON names the tables it leaves.** Such a template runs no table step, so removing a package's last table file left that table in the database, exit `0`, with no word in the log. The run now warns once, naming each table this product deployed to that database that no template declares; the table is kept, because an empty `Tables` folder is also what a scripts-only package looks like. The reference had described this for MySQL and MariaDB only; it holds on every engine — #866

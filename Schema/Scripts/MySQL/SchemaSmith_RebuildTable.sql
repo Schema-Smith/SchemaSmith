@@ -59,7 +59,9 @@ DELIMITER //
 --     nothing else. The original is untouched under its own name with all of its rows, its inbound
 --     foreign keys, its indexes and its constraints. The next rebuild of the table drops the stranded
 --     shadow and says so (section 3): it never went live, so it holds nothing the original does not. A
---     deploy stopped here (Ctrl-C ends its session) must not leave the product unable to deploy.
+--     deploy stopped here (Ctrl-C ends its session) must not leave the product unable to deploy. The
+--     shadow is created with v_WorkingCopyComment as its comment, which is how section 3 tells it from a
+--     user's table that happens to have its name; the declared comment goes back on after the swap.
 --
 --   Step 2 (RENAME TABLE t TO t_old, t_shadow TO t) -- ATOMIC. It either happens or it does not.
 --
@@ -100,6 +102,7 @@ BEGIN
     DECLARE v_Probe INT DEFAULT 0;
     DECLARE v_Count INT DEFAULT 0;
     DECLARE v_ShadowCount INT DEFAULT 0;
+    DECLARE v_ShadowMarked INT DEFAULT 0;
     DECLARE v_OldCount INT DEFAULT 0;
     DECLARE v_ShadowColumnList LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_CopyColumnList LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -119,6 +122,10 @@ BEGIN
     DECLARE v_ReseedSql LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_SwapSql LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_DropOldSql LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_WorkingCopyComment VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    DECLARE v_DeclaredComment TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_RestoreCommentSql LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_MarkParkedSql LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_RowsBefore BIGINT DEFAULT 0;
     DECLARE v_RowsAfter BIGINT DEFAULT -1;
     DECLARE v_RowsFinal BIGINT DEFAULT -1;
@@ -340,7 +347,9 @@ BEGIN
     --
     -- A shadow stranded by a step-1 stop, with no parked old table beside it, is dropped and the rebuild
     -- goes on: the swap never happened, so the live table is the one in use and the shadow holds nothing it
-    -- does not. Anything else in the way is refused for an operator to inspect: a parked old table (it
+    -- does not. It is known by the comment this procedure gives it, naming this table: a table of the user's
+    -- own can have the name, and an unmarked one (a copy from a release that did not mark it included) is
+    -- never dropped. Anything else in the way is refused for an operator to inspect: a parked old table (it
     -- holds the pre-rebuild rows), a working name the package itself declares, or a shadow another table's
     -- foreign key references (nothing SchemaSmith built would be).
     -- ================================================================================================
@@ -350,15 +359,18 @@ BEGIN
     SET v_OldKey = SchemaSmith_IdentifierKey(v_OldRaw);
     SET v_ShadowQualified = CONCAT(SchemaSmith_SafeBacktickWrap(v_SchemaRaw), '.', SchemaSmith_SafeBacktickWrap(v_ShadowRaw));
     SET v_OldQualified = CONCAT(SchemaSmith_SafeBacktickWrap(v_SchemaRaw), '.', SchemaSmith_SafeBacktickWrap(v_OldRaw));
+    SET v_WorkingCopyComment = CONCAT('SchemaSmith rebuild working copy of ', v_TableRaw);
 
     SELECT COALESCE(SUM(SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_ShadowKey), 0),
-           COALESCE(SUM(SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_OldKey), 0)
-      INTO v_ShadowCount, v_OldCount
+           COALESCE(SUM(SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_OldKey), 0),
+           COALESCE(SUM(SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_ShadowKey
+                        AND CAST(ist.TABLE_COMMENT AS BINARY) = CAST(v_WorkingCopyComment AS BINARY)), 0)
+      INTO v_ShadowCount, v_OldCount, v_ShadowMarked
       FROM INFORMATION_SCHEMA.TABLES ist
      WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR ist.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(ist.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) IN (v_ShadowKey, v_OldKey);
 
-    IF v_ShadowCount > 0 AND v_OldCount = 0 THEN
+    IF v_ShadowCount > 0 AND v_OldCount = 0 AND v_ShadowMarked > 0 THEN
         SELECT COUNT(*) INTO v_Count FROM _SchemaSmith_Tables t WHERE t.TableKey = v_ShadowKey;
         IF v_Count = 0 THEN
             BEGIN
@@ -619,12 +631,12 @@ BEGIN
                CASE WHEN t.Encrypted = 1 AND VERSION() LIKE '%MariaDB%' THEN ' ENCRYPTED=YES' ELSE '' END,
                CASE WHEN t.Encrypted = 1 AND t.EncryptionKeyId IS NOT NULL AND VERSION() LIKE '%MariaDB%'
                     THEN CONCAT(' ENCRYPTION_KEY_ID=', t.EncryptionKeyId) ELSE '' END,
-               CASE WHEN t.Comment IS NOT NULL AND t.Comment != '' THEN CONCAT(' COMMENT=', QUOTE(t.Comment)) ELSE '' END,
                CASE WHEN t.Tablespace IS NOT NULL AND t.Tablespace != '' AND VERSION() NOT LIKE '%MariaDB%'
                     THEN CONCAT(' TABLESPACE ', t.Tablespace) ELSE '' END,
                CASE WHEN t.DataDirectory IS NOT NULL AND t.DataDirectory != '' THEN CONCAT(' DATA DIRECTORY=', QUOTE(t.DataDirectory)) ELSE '' END),
-           t.Tablespace IS NOT NULL AND t.Tablespace != '', t.DataDirectory IS NOT NULL AND t.DataDirectory != ''
-      INTO v_DeclaredOptions, v_OwnsTablespace, v_OwnsDataDirectory
+           t.Tablespace IS NOT NULL AND t.Tablespace != '', t.DataDirectory IS NOT NULL AND t.DataDirectory != '',
+           COALESCE(t.Comment, '')
+      INTO v_DeclaredOptions, v_OwnsTablespace, v_OwnsDataDirectory, v_DeclaredComment
       FROM _SchemaSmith_Tables t
      WHERE t.TableKey = v_TableKey
      LIMIT 1;
@@ -719,7 +731,7 @@ BEGIN
         CASE WHEN v_Collation IS NOT NULL AND TRIM(v_Collation) <> ''
              THEN CONCAT(' DEFAULT CHARACTER SET ', SUBSTRING_INDEX(v_Collation, '_', 1), ' COLLATE ', v_Collation)
              ELSE '' END,
-        v_KeptOptions, v_DeclaredOptions);
+        v_KeptOptions, v_DeclaredOptions, ' COMMENT=', QUOTE(v_WorkingCopyComment));
 
     SET v_CopySql = CASE WHEN v_CopyColumnList IS NULL THEN NULL
                          ELSE CONCAT('INSERT INTO ', v_ShadowQualified, ' (', v_CopyColumnList, ')',
@@ -746,6 +758,13 @@ BEGIN
                            v_ShadowQualified, ' TO ', v_Qualified);
 
     SET v_DropOldSql = CONCAT('DROP TABLE ', v_OldQualified);
+    -- After the swap the mark is on the live table. A stop before this statement leaves it there, harmlessly (only a
+    -- table under the shadow's name is ever dropped for it), and ModifiedTableQuench's comment pass corrects it.
+    SET v_RestoreCommentSql = CONCAT('ALTER TABLE ', v_Qualified, ' COMMENT=', QUOTE(v_DeclaredComment));
+    -- The table swapped out is marked too, first thing after the swap: a stop before it is dropped leaves it parked, and
+    -- the mark is what tells such a copy from a table of the user's own that has its name.
+    SET v_MarkParkedSql = CONCAT('ALTER TABLE ', v_OldQualified, ' COMMENT=',
+                                 QUOTE(CONCAT('SchemaSmith rebuild parked copy of ', v_TableRaw)));
 
     -- Inbound foreign keys: OTHER tables pointing AT this one, plus this table's own self-references.
     -- Enumerated HERE, before the swap, because after it the catalog no longer knows they ever pointed at
@@ -930,9 +949,11 @@ BEGIN
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_ReseedSql);
         END IF;
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_SwapSql);
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_MarkParkedSql);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), f.Stmt FROM _SchemaSmith_RebuildInboundFks f ORDER BY f.RowId;
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_DropOldSql);
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_RestoreCommentSql);
 
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
         VALUES (CONNECTION_ID(), 'table', v_TableRaw, 'wouldRebuild');
@@ -1087,6 +1108,11 @@ BEGIN
         EXECUTE stmt;
         DEALLOCATE PREPARE stmt;
 
+        SET @exec_sql = v_MarkParkedSql;
+        PREPARE stmt FROM @exec_sql;
+        EXECUTE stmt;
+        DEALLOCATE PREPARE stmt;
+
         -- Audited before the drops run, matching how the sibling MySQL quench passes record a fold of
         -- DDL they are about to issue. Past the swap the rebuild is committed regardless.
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -1112,6 +1138,11 @@ BEGIN
         DEALLOCATE PREPARE stmt;
         END;
         DO RELEASE_LOCK(@ss_rebuild_fk_lock);
+
+        SET @exec_sql = v_RestoreCommentSql;
+        PREPARE stmt FROM @exec_sql;
+        EXECUTE stmt;
+        DEALLOCATE PREPARE stmt;
 
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
         VALUES (CONNECTION_ID(), 'table', v_TableRaw, 'rebuilt');

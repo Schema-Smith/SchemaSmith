@@ -9,15 +9,18 @@ namespace SchemaTongs;
 /// <summary>
 /// MySQL and MariaDB: a table rebuild works through two tables named by the first 45 characters of the table's name and a
 /// suffix (SchemaSmith_RebuildTable): the shadow, filled before the swap, and the parked copy, the table as it was, after
-/// it. A rebuild stopped between leaves one of them. Which tables in a list are such leftovers, and of which table.
+/// it. A rebuild stopped between leaves one of them. Which tables in a list are such leftovers, and of which table. A shadow
+/// carries the comment the rebuild gives it, naming its table; a table with the name and not the comment is the user's (or a
+/// copy from a release that did not mark it).
 /// </summary>
 internal static class RebuildLeftovers
 {
     internal const string ShadowSuffix = "_SchemaSmithRebuild";
     internal const string ParkedSuffix = "_SchemaSmithOld";
+    internal const string ShadowCommentPrefix = "SchemaSmith rebuild working copy of ";
     private const int KeptLength = 45;
 
-    internal enum Kind { Shadow, Parked }
+    internal enum Kind { Shadow, Parked, UnmarkedShadow }
 
     /// <param name="BaseTable">The table whose rebuild names it, or null when no table does, or more than one could.</param>
     internal sealed record Leftover(string Name, Kind Kind, string BaseTable);
@@ -27,7 +30,9 @@ internal static class RebuildLeftovers
     /// rebuild names its working tables from the name the package declares, which under 2 may differ in case from the
     /// table's stored name.
     /// </param>
-    internal static IReadOnlyDictionary<string, Leftover> Find(IEnumerable<string> tableNames, bool namesIgnoreCase = false)
+    /// <param name="commentOf">A table's comment, by its name as listed.</param>
+    internal static IReadOnlyDictionary<string, Leftover> Find(IEnumerable<string> tableNames, Func<string, string> commentOf,
+        bool namesIgnoreCase = false)
     {
         var compare = namesIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var names = tableNames.ToList();
@@ -43,6 +48,17 @@ internal static class RebuildLeftovers
             var prefix = name[..^(kind == Kind.Shadow ? ShadowSuffix.Length : ParkedSuffix.Length)];
             if (prefix.Length == 0 || prefix.Length > KeptLength) continue;
             var bases = names.Where(t => !IsSuffixed(t) && WorkingPrefix(t).Equals(prefix, compare)).Take(2).ToList();
+            if (kind == Kind.Shadow)
+            {
+                var comment = commentOf(name) ?? "";
+                if (!comment.StartsWith(ShadowCommentPrefix, StringComparison.Ordinal))
+                {
+                    found[name] = new Leftover(name, Kind.UnmarkedShadow, bases.Count == 1 ? bases[0] : null);
+                    continue;
+                }
+                var named = comment[ShadowCommentPrefix.Length..];
+                bases = names.Where(t => !IsSuffixed(t) && t.Equals(named, compare) && WorkingPrefix(t).Equals(prefix, compare)).ToList();
+            }
             found[name] = new Leftover(name, kind.Value, bases.Count == 1 ? bases[0] : null);
         }
         return found;

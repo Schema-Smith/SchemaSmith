@@ -126,7 +126,7 @@ public abstract class RebuildLeftoverExtractionSharedTests
         Extract();
         const string kept = "{ \"Name\": \"p_SchemaSmithRebuild\", \"Columns\": [ ] }";
         File.WriteAllText(TableFile("p_SchemaSmithRebuild"), kept);
-        Run(Table("p_SchemaSmithRebuild"));
+        Run(Table("p_SchemaSmithRebuild") + " COMMENT='SchemaSmith rebuild working copy of p'");
 
         var warnings = Extract();
 
@@ -136,6 +136,27 @@ public abstract class RebuildLeftoverExtractionSharedTests
                 "warnings: " + string.Join(" | ", warnings));
             Assert.That(File.ReadAllText(TableFile("p_SchemaSmithRebuild")), Is.EqualTo(kept), "the leftover's file is left as it was");
             Assert.That(File.Exists(TableFile("p")), Is.True, "the table itself is extracted");
+        });
+    }
+
+    // A rebuild marks the copy it works in with a comment; a table with the name and without the comment is the user's own,
+    // or a copy a release that did not mark it left, and is extracted, with a warning that says which it may be.
+    [Test]
+    public void ATableNamedLikeAShadow_WithoutTheRebuildsComment_IsExtracted_AndNamed()
+    {
+        Run(Table("p_SchemaSmithRebuild") + " COMMENT='Orders awaiting a rebuild of the warehouse feed'");
+
+        var warnings = Extract();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(warnings, Has.Some.Contains($"{Listed("p_SchemaSmithRebuild")} is named like the copy a rebuild of p works in")
+                    .And.Contain("extracted as a table of its own").And.Contain("2026.12.0 or earlier"),
+                "warnings: " + string.Join(" | ", warnings));
+            Assert.That(TableFiles(), Is.EqualTo(new[] { "p", Listed("p_SchemaSmithRebuild") }.Order(StringComparer.Ordinal).ToArray()),
+                "both tables are extracted");
+            Assert.That(File.ReadAllText(TableFile(Listed("p_SchemaSmithRebuild"))), Does.Contain("Orders awaiting"),
+                "with its own comment");
         });
     }
 

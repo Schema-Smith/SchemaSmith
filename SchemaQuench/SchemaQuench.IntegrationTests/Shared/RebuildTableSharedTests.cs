@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
+using System.Linq;
 using MySqlConnector;
 using Schema.DataAccess;
 
@@ -756,13 +757,23 @@ CREATE TABLE `{table}_SchemaSmithOld` (`Id` INT NOT NULL);");
         return "[" + declared + "]";
     }
 
-    // The live table with two rows and the marker, and the shadow a stopped rebuild left (a row of its own, so a copy
-    // that took anything from it shows).
-    private void LiveTableAndStrandedShadow(IDbCommand cmd, string table) => Exec(cmd, $@"
+    // The comment a rebuild gives its working copy: what tells a copy it left from a table of the user's own.
+    private static string WorkingCopyComment(string table) => $"SchemaSmith rebuild working copy of {table}";
+
+    // The live table with two rows and the marker, and a table under the shadow's name (a row of its own, so a copy that
+    // took anything from it shows): by default the copy a stopped rebuild left, carrying its comment.
+    private void LiveTableAndStrandedShadow(IDbCommand cmd, string table, string? shadowComment = "")
+    {
+        var comment = shadowComment == "" ? WorkingCopyComment(table) : shadowComment;
+        Exec(cmd, $@"
 CREATE TABLE `{table}` (`Id` INT NOT NULL PRIMARY KEY, `Val` VARCHAR(50) NULL, KEY `{MarkerIndex}` (`Val`));
 INSERT INTO `{table}` (`Id`, `Val`) VALUES (1, 'one'), (2, 'two');
-CREATE TABLE `{table}_SchemaSmithRebuild` (`Id` INT NOT NULL PRIMARY KEY);
+CREATE TABLE `{table}_SchemaSmithRebuild` (`Id` INT NOT NULL PRIMARY KEY){(comment == null ? "" : $" COMMENT='{comment}'")};
 INSERT INTO `{table}_SchemaSmithRebuild` (`Id`) VALUES (99);");
+    }
+
+    private string TableComment(IDbCommand cmd, string table) => Strings(cmd,
+        $"SELECT TABLE_COMMENT FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{_mainDb}' AND TABLE_NAME = '{table}'").Single();
 
     [Test]
     public void Rebuild_ShadowStrandedBeforeTheSwap_IsDropped_AndTheRebuildCompletes()
@@ -844,11 +855,16 @@ INSERT INTO `{table}_SchemaSmithRebuild` (`Id`) VALUES (99);");
     [TestCase("parkedOld")]
     [TestCase("declared")]
     [TestCase("referenced")]
+    [TestCase("unmarked")]
+    [TestCase("markedForAnother")]
+    [TestCase("commented")]
     public void Rebuild_StrandedShadowThatMayNotBeSchemaSmiths_IsStillRefused(string why)
     {
-        // Only a shadow alone beside its live table is dropped. Beside a parked old table the state is not a stop before
-        // the swap; a name the package declares is the user's table; a table another one references was not built by a
-        // rebuild. Each keeps the refusal, and the leftover is left exactly as found.
+        // Only a copy carrying the comment a rebuild of this table gives it, alone beside its live table, is dropped.
+        // Beside a parked old table the state is not a stop before the swap; a name the package declares is the user's
+        // table; a table another one references was not built by a rebuild; a table without the comment, or with the
+        // comment of another table's rebuild, or a comment of its own, is the user's (or a copy from a release that did not
+        // mark it). Each keeps the refusal, and the table is left exactly as found.
         var table = $"RbStrandNo_{Uid()}";
         var child = $"{table}_child";
         using var conn = OpenMainDb();
@@ -856,7 +872,14 @@ INSERT INTO `{table}_SchemaSmithRebuild` (`Id`) VALUES (99);");
 
         try
         {
-            LiveTableAndStrandedShadow(cmd, table);
+            var shadowComment = why switch
+            {
+                "unmarked" => null,
+                "markedForAnother" => WorkingCopyComment(table + "x"),
+                "commented" => "Orders awaiting a rebuild of the warehouse feed",
+                _ => "",
+            };
+            LiveTableAndStrandedShadow(cmd, table, shadowComment);
             if (why == "parkedOld") Exec(cmd, $"CREATE TABLE `{table}_SchemaSmithOld` (`Id` INT NOT NULL)");
             if (why == "referenced")
                 Exec(cmd, $"CREATE TABLE `{child}` (`Pid` INT NULL, CONSTRAINT `fk_{Uid()}` FOREIGN KEY (`Pid`) REFERENCES `{table}_SchemaSmithRebuild` (`Id`))");
@@ -877,6 +900,127 @@ INSERT INTO `{table}_SchemaSmithRebuild` (`Id`) VALUES (99);");
         finally
         {
             Exec(cmd, $"DROP TABLE IF EXISTS `{child}`");
+            Exec(cmd, $"DROP TABLE IF EXISTS `{table}`, `{table}_SchemaSmithRebuild`, `{table}_SchemaSmithOld`");
+            ClearStatusLog(cmd);
+            conn.Close();
+        }
+    }
+
+    [Test]
+    public void Rebuild_TheCopyAStoppedRebuildLeaves_IsDroppedByTheNext()
+    {
+        // End to end: a rebuild whose copy fails (a declared NOT NULL column over a stored NULL) stops after creating its
+        // working copy. That copy, not one this test built, must be what the next rebuild recognises and drops.
+        var table = $"RbStop_{Uid()}";
+        using var conn = OpenMainDb();
+        using var cmd = conn.CreateCommand();
+
+        try
+        {
+            Exec(cmd, $@"
+CREATE TABLE `{table}` (`Id` INT NOT NULL PRIMARY KEY, `Val` VARCHAR(50) NULL, KEY `{MarkerIndex}` (`Val`));
+INSERT INTO `{table}` (`Id`, `Val`) VALUES (1, 'one'), (2, NULL);");
+            var notNull = "[{\"Name\": \"" + table + "\", \"Columns\": [{\"Name\": \"Val\", \"DataType\": \"VARCHAR(50)\", \"Nullable\": false}, "
+                          + "{\"Name\": \"Id\", \"DataType\": \"INT\", \"Nullable\": false}]}]";
+            Assert.Throws<MySqlException>(() => Rebuild(cmd, notNull, table));
+            Assert.That(TableCount(cmd, $"{table}_SchemaSmithRebuild"), Is.EqualTo(1),
+                "The failed copy must leave its working copy, or this test is not testing a stopped rebuild.");
+            ClearStatusLog(cmd);
+
+            try
+            {
+                Rebuild(cmd, TwoColumnJson(table), table);
+            }
+            catch (MySqlException e)
+            {
+                Assert.Fail($"The next rebuild refused the copy the stopped one left: {e.Message} The copy's comment is "
+                            + $"'{TableComment(cmd, $"{table}_SchemaSmithRebuild")}'; a parked copy exists: "
+                            + $"{TableCount(cmd, $"{table}_SchemaSmithOld") == 1}. Log: {StatusLog(cmd)}");
+            }
+
+            Assert.That(TableCount(cmd, $"{table}_SchemaSmithRebuild"), Is.EqualTo(0), "The next rebuild must drop the copy.");
+            Assert.That(MarkerIndexCount(cmd, table), Is.EqualTo(0), "And complete.");
+            Assert.That(Strings(cmd, $"SELECT CONCAT(`Id`, ':', COALESCE(`Val`, '<null>')) FROM `{table}` ORDER BY `Id`"),
+                Is.EqualTo(new List<string> { "1:one", "2:<null>" }), "With the rows whole.");
+        }
+        finally
+        {
+            Exec(cmd, $"DROP TABLE IF EXISTS `{table}`, `{table}_SchemaSmithRebuild`, `{table}_SchemaSmithOld`");
+            ClearStatusLog(cmd);
+            conn.Close();
+        }
+    }
+
+    [Test]
+    public void Rebuild_StoppedAfterTheSwap_LeavesTheParkedCopyMarkedAsSuch()
+    {
+        // A stop after the swap. On a plain table the rebuild writes its first audit row just after the swap, so another
+        // session's write lock on the audit table stops it there. A suite deploy that audits meanwhile waits two seconds.
+        var table = $"RbPark_{Uid()}";
+        using var conn = OpenMainDb();
+        using var cmd = conn.CreateCommand();
+        using var holder = OpenMainDb();
+        using var hold = holder.CreateCommand();
+
+        try
+        {
+            Exec(cmd, $@"
+CREATE TABLE `{table}` (`Id` INT NOT NULL PRIMARY KEY, `Val` VARCHAR(50) NULL);
+INSERT INTO `{table}` (`Id`, `Val`) VALUES (1, 'one'), (2, 'two');");
+            cmd.CommandText = $"CALL SchemaSmith_ParseTableJson({Lit(_mainDb)}, {Lit(TwoColumnJson(table))})";
+            cmd.ExecuteNonQuery();
+            Exec(cmd, "SET SESSION lock_wait_timeout = 2");
+            Exec(hold, "LOCK TABLES SchemaSmith_ChangeAudit WRITE");
+
+            cmd.CommandText = $"CALL SchemaSmith_RebuildTable({Lit(_mainDb)}, {Lit(table)}, 0)";
+            var ex = Assert.Throws<MySqlException>(() => cmd.ExecuteNonQuery());
+            Exec(hold, "UNLOCK TABLES");
+
+            Assert.That(ex!.Message, Does.Contain("Lock wait timeout"), "The stop must be the audit write after the swap.");
+            Assert.That(TableCount(cmd, $"{table}_SchemaSmithOld"), Is.EqualTo(1), "The swap must have parked the original.");
+            Assert.That(TableComment(cmd, $"{table}_SchemaSmithOld"), Is.EqualTo($"SchemaSmith rebuild parked copy of {table}"),
+                "The parked copy must carry the mark.");
+            Assert.That(Strings(cmd, $"SELECT CONCAT(`Id`, ':', `Val`) FROM `{table}` ORDER BY `Id`"),
+                Is.EqualTo(new List<string> { "1:one", "2:two" }), "And the live table is complete.");
+        }
+        finally
+        {
+            Exec(hold, "UNLOCK TABLES");
+            Exec(cmd, "SET SESSION lock_wait_timeout = DEFAULT");
+            Exec(cmd, $"DROP TABLE IF EXISTS `{table}`, `{table}_SchemaSmithRebuild`, `{table}_SchemaSmithOld`");
+            ClearStatusLog(cmd);
+            holder.Close();
+            conn.Close();
+        }
+    }
+
+    [TestCase(null)]
+    [TestCase("Orders, one row each")]
+    public void Rebuild_LeavesTheTableWithItsDeclaredComment(string? declared)
+    {
+        // The working copy's comment marks it only until the swap: the rebuilt table carries the comment the package
+        // declares (none when it declares none), so a user never sees the mark.
+        var table = $"RbCmt_{Uid()}";
+        using var conn = OpenMainDb();
+        using var cmd = conn.CreateCommand();
+
+        try
+        {
+            Exec(cmd, $@"
+CREATE TABLE `{table}` (`Id` INT NOT NULL PRIMARY KEY, `Val` VARCHAR(50) NULL, KEY `{MarkerIndex}` (`Val`)) COMMENT='before';
+INSERT INTO `{table}` (`Id`, `Val`) VALUES (1, 'one');");
+            var json = "[{\"Name\": \"" + table + "\"" + (declared == null ? "" : ", \"Comment\": \"" + declared + "\"")
+                       + ", \"Columns\": [{\"Name\": \"Id\", \"DataType\": \"INT\", \"Nullable\": false}, "
+                       + "{\"Name\": \"Val\", \"DataType\": \"VARCHAR(50)\", \"Nullable\": true}]}]";
+
+            Rebuild(cmd, json, table);
+
+            Assert.That(MarkerIndexCount(cmd, table), Is.EqualTo(0), "The rebuild must have run.");
+            Assert.That(TableComment(cmd, table), Is.EqualTo(declared ?? ""),
+                "The rebuilt table must carry the declared comment, not the working copy's.");
+        }
+        finally
+        {
             Exec(cmd, $"DROP TABLE IF EXISTS `{table}`, `{table}_SchemaSmithRebuild`, `{table}_SchemaSmithOld`");
             ClearStatusLog(cmd);
             conn.Close();

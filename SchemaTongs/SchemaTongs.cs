@@ -4310,17 +4310,18 @@ SELECT TABLE_NAME
         if (!triggers.Any(t => t.Table.EndsWith(RebuildLeftovers.ShadowSuffix, StringComparison.OrdinalIgnoreCase)
                                || t.Table.EndsWith(RebuildLeftovers.ParkedSuffix, StringComparison.OrdinalIgnoreCase))) return triggers;
         command.CommandText = $@"
-SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
+SELECT TABLE_NAME, TABLE_COMMENT FROM INFORMATION_SCHEMA.TABLES
  WHERE TABLE_SCHEMA = {MySqlLiteral(targetSchema)} AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')";
-        var tableNames = new List<string>();
+        var comments = new Dictionary<string, string>(StringComparer.Ordinal);
         using (var reader = command.ExecuteReader())
-            while (reader.Read()) tableNames.Add(reader.GetString(0));
-        var leftovers = RebuildLeftovers.Find(tableNames, NamesIgnoreCase(command));
+            while (reader.Read()) comments[reader.GetString(0)] = reader.IsDBNull(1) ? "" : reader.GetString(1);
+        var leftovers = RebuildLeftovers.Find(comments.Keys, name => comments.GetValueOrDefault(name), NamesIgnoreCase(command));
         var castPath = GetCastPath(ScriptObjectType.Triggers, "Triggers");
         var kept = new List<(string Name, string Table, string Timing, string[] Events, int Order)>();
         foreach (var trigger in triggers)
         {
-            if (!leftovers.TryGetValue(trigger.Table, out var leftover) || leftover.BaseTable == null)
+            if (!leftovers.TryGetValue(trigger.Table, out var leftover) || leftover.BaseTable == null
+                || leftover.Kind == RebuildLeftovers.Kind.UnmarkedShadow)
             {
                 kept.Add(trigger);
                 continue;
@@ -4331,6 +4332,20 @@ SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
                 : $"    Not extracted: trigger {trigger.Name} is on {trigger.Table}, the working table of a stopped rebuild of {leftover.BaseTable}. Any file it has in the package is left as it is.");
         }
         return kept;
+    }
+
+    // The comment of each listed table named like a rebuild's shadow: it tells the rebuild's own copy from a table of the
+    // user's own. Read only when such a name is listed.
+    private static Dictionary<string, string> ShadowNamedTableComments(IDbCommand command, string targetSchema, IEnumerable<string> tableNames)
+    {
+        var comments = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!tableNames.Any(t => t.EndsWith(RebuildLeftovers.ShadowSuffix, StringComparison.OrdinalIgnoreCase))) return comments;
+        command.CommandText = $@"
+SELECT TABLE_NAME, TABLE_COMMENT FROM INFORMATION_SCHEMA.TABLES
+ WHERE TABLE_SCHEMA = {MySqlLiteral(targetSchema)} AND LOWER(TABLE_NAME) LIKE '%\_schemasmithrebuild'";
+        using var reader = command.ExecuteReader();
+        while (reader.Read()) comments[reader.GetString(0)] = reader.IsDBNull(1) ? "" : reader.GetString(1);
+        return comments;
     }
 
     private void ScriptMySqlTriggers(IDbCommand command, string targetSchema)
@@ -4868,7 +4883,10 @@ SELECT TABLE_SCHEMA, TABLE_NAME
 
             // What a stopped rebuild left: not cast as a table of its own, and a key it still holds is cast at its table.
             var namesIgnoreCase = NamesIgnoreCase(command);
-            var leftovers = RebuildLeftovers.Find(tables.Select(t => MySqlReservedWords.Unquote(t.Table)), namesIgnoreCase);
+            var shadowComments = ShadowNamedTableComments(command, targetSchema,
+                tables.Select(t => MySqlReservedWords.Unquote(t.Table)));
+            var leftovers = RebuildLeftovers.Find(tables.Select(t => MySqlReservedWords.Unquote(t.Table)),
+                name => shadowComments.GetValueOrDefault(name), namesIgnoreCase);
 
             var extracted = new List<Table>();
             foreach (var (schema, table) in tables)
@@ -4876,7 +4894,13 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                 if (NotListedToCast(table, schema)) continue;
                 AttemptingObject(tableDir, schema, table);
 
-                if (leftovers.TryGetValue(MySqlReservedWords.Unquote(table), out var leftover))
+                if (leftovers.TryGetValue(MySqlReservedWords.Unquote(table), out var leftover)
+                    && leftover.Kind == RebuildLeftovers.Kind.UnmarkedShadow)
+                {
+                    if (leftover.BaseTable != null)
+                        _progressLog.Warn($"    {table} is named like the copy a rebuild of {leftover.BaseTable} works in, but does not carry the comment a rebuild gives that copy, so it is extracted as a table of its own. If it is a copy a rebuild by version 2026.12.0 or earlier left, drop it.");
+                }
+                else if (leftover != null)
                 {
                     if (leftover.BaseTable != null)
                     {
