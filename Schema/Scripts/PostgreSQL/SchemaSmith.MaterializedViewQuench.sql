@@ -14,7 +14,9 @@ CREATE OR REPLACE PROCEDURE "SchemaSmith"."MaterializedViewQuench"
    p_UpdateFillFactor BOOLEAN,
    p_TemplateName VARCHAR(256),
    p_SchemaName VARCHAR(256),
-   p_PreventDrop BOOLEAN)
+   p_DropViewsRemovedFromProduct BOOLEAN,
+   p_DropIndexesRemovedFromProduct BOOLEAN,
+   p_CaptureWouldDrop BOOLEAN)
   LANGUAGE plpgsql
   -- JIT off: see the measurement in SchemaSmith.TableQuench.sql. Every procedure carries this, not just
   -- the ones that look like entry points -- the product CALLs ModifiedTableQuench and its siblings
@@ -119,8 +121,9 @@ BEGIN
              WHERE p_SchemaName = '' OR schemaname = p_SchemaName
              OFFSET 0) mv
     WHERE (
-      -- View removed from product, unless PreventDrop keeps it (listed below). Strict on template_name (legacy '' rows excluded).
-      NOT p_PreventDrop AND
+      -- View removed from product, unless DropViewsRemovedFromProduct is off (listed below under PreventDrop). Strict on
+      -- template_name (legacy '' rows excluded).
+      p_DropViewsRemovedFromProduct AND
       -- p_SchemaName non-empty (schema-template iteration) further restricts to the
       -- iterations schema so other tenants views are never dropped.
       EXISTS (SELECT 1 FROM "SchemaSmith"."ProductOwnership" po
@@ -142,8 +145,9 @@ BEGIN
                        'definition', t."Definition", mv.definition))
     );
 
-  -- Under PreventDrop a view removed from the product is kept, and listed for the deployment summary.
-  IF p_PreventDrop THEN
+  -- With DropViewsRemovedFromProduct off a view removed from the product is kept; under PreventDrop it is listed for the
+  -- deployment summary.
+  IF p_CaptureWouldDrop AND NOT p_DropViewsRemovedFromProduct THEN
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
     SELECT pg_backend_pid(), 'materialized view', n.nspname || '.' || c.relname, 'dropSuppressed'
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -284,7 +288,7 @@ BEGIN
   IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
   -- Handle indexes
-  CALL "SchemaSmith"."MissingMaterializedViewIndexesQuench"(p_WhatIf, p_UpdateFillFactor, p_PreventDrop);
+  CALL "SchemaSmith"."MissingMaterializedViewIndexesQuench"(p_WhatIf, p_UpdateFillFactor, p_DropIndexesRemovedFromProduct, p_CaptureWouldDrop);
 
   -- Each declared index's description, by the same rules, once the index exists.
   RAISE NOTICE 'Fixup Materialized View Index Descriptions';

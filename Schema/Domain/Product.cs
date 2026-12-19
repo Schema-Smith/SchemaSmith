@@ -128,6 +128,10 @@ namespace Schema.Domain
                                       "even when the PruneObsoleteMigrationTracking setting is on. SchemaShears writes it into every patch.")]
         public bool? PruneObsoleteMigrationTracking { get; set; }
 
+        [JsonProperty(Order = 24)]
+        [SchemaProperty(Platforms = [Platform.SqlServer, Platform.PostgreSQL])]
+        public bool? DropViewsRemovedFromProduct { get; set; }
+
         [JsonIgnore]
         public List<ProductFolder> BeforeFolders => ScriptFolders?.FindAll(f => f.QuenchSlot == ProductQuenchSlot.Before) ?? [];
 

@@ -25,7 +25,7 @@ public class DatabaseQuenchDeadlockRetryTests
     {
         var product = new Product { Name = "P", Platform = Platform.SqlServer };
         var template = new Template { Name = "T" };
-        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, null);
+        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, null);
         quench.DeadlockRetryBaseMs = 0;   // no real sleeping in unit tests
         quench.ContentionRetryAttempts = 4;
         return quench;

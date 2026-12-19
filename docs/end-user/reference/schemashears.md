@@ -161,17 +161,16 @@ By default, SchemaShears suppresses all recognized drop categories. The emitted 
   "DropCheckConstraintsRemovedFromProduct": false,
   "DropExcludeConstraintsRemovedFromProduct": false,
   "DropStatisticsRemovedFromProduct": false,
+  "DropViewsRemovedFromProduct": false,
   "PruneObsoleteMigrationTracking": false
 }
 ```
 
-That is the PostgreSQL form. `DropExcludeConstraintsRemovedFromProduct` is written only for PostgreSQL products and `DropStatisticsRemovedFromProduct` only for SQL Server and PostgreSQL products, because those are the only engines that accept them -- stamping either one elsewhere would make the patch fail `--Validate`, and those engines have no such objects to drop anyway. `--Validate` on the patch exits 0; a foreign key into a table the patch omits is reported as an `SS-FK-002` warning, which here is expected -- the table is already on the target.
+That is the PostgreSQL form. `DropExcludeConstraintsRemovedFromProduct` is written only for PostgreSQL products, and `DropStatisticsRemovedFromProduct` and `DropViewsRemovedFromProduct` only for SQL Server and PostgreSQL products, because those are the only engines that accept them -- stamping either one elsewhere would make the patch fail `--Validate`, and those engines have no such objects to drop anyway. `--Validate` on the patch exits 0; a foreign key into a table the patch omits is reported as an `SS-FK-002` warning, which here is expected -- the table is already on the target.
 
 `PruneObsoleteMigrationTracking: false` is written into every patch, whatever `--AllowDrops` says: a patch carries only some of the product's migration scripts, and pruning the run-once record of every script it leaves out would make the next full deploy run them all again.
 
-This is the correct posture for a patch: deploy what's in scope, leave every other object in place -- with one exception.
-
-> **Indexed views (SQL Server) and materialized views (PostgreSQL) have no drop flag.** A patch that carries one of a template's indexed or materialized views drops the template's others, with the permissions granted on them. List every file in that template's `Indexed Views/` or `Materialized Views/` folder in the manifest, or none of them; the always-include file can name the folder. A patch that carries none leaves them alone. A view the target has and the source no longer declares is dropped when the patch carries the others.
+This is the correct posture for a patch: deploy what's in scope, leave every other object in place. A patch that carries some of a template's indexed views (SQL Server) or materialized views (PostgreSQL) leaves the template's others alone, with the permissions granted on them.
 
 ### Enforcement
 
@@ -198,6 +197,7 @@ Valid category names:
 | `CheckConstraints` | Drop check constraints absent from included tables |
 | `ExcludeConstraints` | Drop exclude constraints absent from included tables |
 | `Statistics` | Drop statistics absent from included tables |
+| `Views` | Drop indexed views (SQL Server) and materialized views (PostgreSQL) absent from an included template |
 
 Any category not listed in `--AllowDrops` continues to be suppressed.
 

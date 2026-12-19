@@ -123,6 +123,10 @@
         }
       },
       "additionalProperties": false
+    },
+    "DropViewsRemovedFromProduct": {
+      "type": "boolean",
+      "description": "SQL Server and PostgreSQL only."
     }
   },
   "additionalProperties": false,

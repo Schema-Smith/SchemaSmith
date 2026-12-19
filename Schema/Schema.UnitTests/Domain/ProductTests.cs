@@ -437,6 +437,14 @@ namespace Schema.UnitTests.Domain
                 """{ "Name": "P", "Platform": "SqlServer", "DropStatisticsRemovedFromProduct": true }""");
             Assert.That(product.DropStatisticsRemovedFromProduct, Is.True);
         }
+        [TestCase("""{ "Name": "P", "Platform": "SqlServer" }""", null)]
+        [TestCase("""{ "Name": "P", "Platform": "SqlServer", "DropViewsRemovedFromProduct": false }""", false)]
+        [TestCase("""{ "Name": "P", "Platform": "PostgreSQL", "DropViewsRemovedFromProduct": true }""", true)]
+        public void DropViewsRemovedFromProduct_ReadsAsDeclared(string json, bool? expected)
+        {
+            var product = Newtonsoft.Json.JsonConvert.DeserializeObject<Schema.Domain.Product>(json);
+            Assert.That(product.DropViewsRemovedFromProduct, Is.EqualTo(expected));
+        }
 
         [Test]
         public void DropIndexesRemovedFromProduct_AbsentInJson_IsNull()

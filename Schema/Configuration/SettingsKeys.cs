@@ -212,6 +212,7 @@ public static class SettingsKeys
     public const string DropExcludeConstraintsRemovedFromProduct = "DropExcludeConstraintsRemovedFromProduct";
     public const string DropStatisticsRemovedFromProduct = "DropStatisticsRemovedFromProduct";
     public const string DropIndexesRemovedFromProduct = "DropIndexesRemovedFromProduct";
+    public const string DropViewsRemovedFromProduct = "DropViewsRemovedFromProduct";
 
     /// <summary>
     /// MariaDB only, and one of the two Drop...RemovedFromProduct flags that default to FALSE

@@ -40,6 +40,7 @@ public class IndexedViewTemplateScopeTests(string encoding)
     private readonly string _root = Path.Join(Path.GetTempPath(), $"IvScope_{Guid.NewGuid():N}");
     private string _token = "";
     private bool _preventDrop;
+    private string _productFlags = "";
 
     private string Product => "IvScope_" + _token;
     private string Table(string name) => $"{name}_{_token}";
@@ -61,8 +62,14 @@ public class IndexedViewTemplateScopeTests(string encoding)
     }
 
     // A product and object names of the test's own: the tests share a database, and a product's removals reach all of it.
+    // NUnit runs every test on one fixture instance, so a run setting must not outlive the test that set it.
     [SetUp]
-    public void NewProduct() => _token = Guid.NewGuid().ToString("N")[..8];
+    public void NewProduct()
+    {
+        _token = Guid.NewGuid().ToString("N")[..8];
+        _preventDrop = false;
+        _productFlags = "";
+    }
 
     [Test]
     public void EachTemplateKeepsItsViews_WithTheirPermissions_WhenTheOtherDeploys()
@@ -259,6 +266,33 @@ public class IndexedViewTemplateScopeTests(string encoding)
         });
     }
 
+    // #841: a SchemaShears patch sets DropViewsRemovedFromProduct and DropIndexesRemovedFromProduct false in its
+    // Product.json, so a view it does not carry, and an index removed from a view it does, stay.
+    [Test]
+    public void WithTheProductsViewAndIndexDropsOff_ARemovedViewAndARemovedViewIndex_AreKept()
+    {
+        Deploy(new Template("Main", [Table("p_a")], [V("v_a", "p_a") with { SecondIndex = true }, V("v_gone", "p_a")]));
+        Assert.That(IdOf("v_gone"), Is.Not.Null, "setup");
+
+        _productFlags = "\"DropViewsRemovedFromProduct\": false, \"DropIndexesRemovedFromProduct\": false, ";
+        Deploy(new Template("Main", [Table("p_a")], [V("v_a", "p_a")]));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(IdOf("v_gone"), Is.Not.Null, "DropViewsRemovedFromProduct false keeps a view its template no longer declares");
+            Assert.That(HasIndex("v_gone", $"CIX_{Table("v_gone")}"), Is.True, "and keeps it indexed");
+            Assert.That(HasIndex("v_a", $"IX_{Table("v_a")}_n"), Is.True, "DropIndexesRemovedFromProduct false keeps an index removed from a declared view");
+        });
+
+        _productFlags = "";
+        Deploy(new Template("Main", [Table("p_a")], [V("v_a", "p_a")]));
+        Assert.Multiple(() =>
+        {
+            Assert.That(IdOf("v_gone"), Is.Null, "with the flags back to their default, the view goes");
+            Assert.That(HasIndex("v_a", $"IX_{Table("v_a")}_n"), Is.False, "and so does the index");
+        });
+    }
+
     private bool HasIndex(string view, string index) => Convert.ToInt32(Scalar(
         $"SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.{Table(view)}') AND name = N'{index}'")) == 1;
 
@@ -373,7 +407,7 @@ public class IndexedViewTemplateScopeTests(string encoding)
         }
         File.WriteAllText(Path.Join(package, "Product.json"),
             $$"""
-            { "Name": "{{Product}}", "Platform": "MSSQL", "ValidationScript": "SELECT 1",
+            { "Name": "{{Product}}", "Platform": "MSSQL", "ValidationScript": "SELECT 1", {{_productFlags}}
               "TemplateOrder": [{{string.Join(", ", layout.Select(t => $"\"{t.Name}\""))}}], "ScriptFolders": [] }
             """);
         return package;

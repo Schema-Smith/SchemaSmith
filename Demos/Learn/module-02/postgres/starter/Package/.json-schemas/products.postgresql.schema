@@ -127,6 +127,10 @@
     "PruneObsoleteMigrationTracking": {
       "type": "boolean",
       "description": "Optional. false keeps the run-once record of a migration script the package does not carry, even when the PruneObsoleteMigrationTracking setting is on. SchemaShears writes it into every patch."
+    },
+    "DropViewsRemovedFromProduct": {
+      "type": "boolean",
+      "description": "SQL Server and PostgreSQL only."
     }
   },
   "additionalProperties": false,

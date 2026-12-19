@@ -19,6 +19,7 @@
       "DropStatisticsRemovedFromProduct",
       "DropTablesRemovedFromProduct",
       "DropUnknownIndexes",
+      "DropViewsRemovedFromProduct",
       "ExitNonZeroOnWarning",
       "ExitZeroOnDowngrade",
       "FailureContextLines",

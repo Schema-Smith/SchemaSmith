@@ -1532,6 +1532,22 @@ Same explicit-false-sticky semantics as the other drop-control flags; a primary 
 
 ---
 
+## DropViewsRemovedFromProduct
+
+Controls whether SchemaQuench drops an **indexed view (SQL Server)** or **materialized view (PostgreSQL)** that its template deployed and no longer declares. Views are declared per template, so the pass runs for a template that still declares at least one view. MySQL and MariaDB have neither kind. Three tiers compose to produce the effective value, resolved environment → product → template.
+
+| Scope | Where to set | Default |
+|---|---|---|
+| Environment | `DropViewsRemovedFromProduct` in `SchemaQuench.settings.json` (or `SmithySettings_DropViewsRemovedFromProduct` environment variable) | `true` |
+| Product | `DropViewsRemovedFromProduct` in `Product.json` — **SQL Server and PostgreSQL packages only** | (inherit) |
+| Template | `DropViewsRemovedFromProduct` in `Template.json` — **SQL Server and PostgreSQL packages only** | (inherit) |
+
+Same explicit-false-sticky semantics as the other drop-control flags. Only removal by absence is gated: a declared view whose definition changed is still dropped and created again. With the flag off, a view the template no longer declares stays, with its indexes and the permissions on it, and the log names it. An index removed from a view the template still declares follows [DropIndexesRemovedFromProduct](#dropindexesremovedfromproduct), as an index removed from a table does. A [SchemaShears](schemashears.md#drop-suppression) patch sets this flag `false` unless `--AllowDrops` names `Views`, and [`PreventDrop`](#preventdrop) turns it off for the whole run.
+
+> **Note:** All tiers absent preserves existing behavior (default `true`).
+
+---
+
 ## DropUnknownIndexes
 
 Controls whether SchemaQuench drops indexes on managed tables that aren't defined in the schema package — *out-of-band* indexes SchemaSmith never created (distinct from [DropIndexesRemovedFromProduct](#dropindexesremovedfromproduct), which handles product-owned indexes removed from the definition). Three tiers compose to produce the effective value, resolved environment → product → template. Identical on all four engines — MySQL and MariaDB previously never dropped an out-of-band index and are now at parity with SQL Server and PostgreSQL.

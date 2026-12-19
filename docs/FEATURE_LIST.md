@@ -302,6 +302,7 @@ What a deploy may remove, and how it is stopped. Reference: [Configuration](end-
 | Drop removed check constraints | ✓ | ✓ | ✓ | ✓ | `DropCheckConstraintsRemovedFromProduct` |
 | Drop removed exclusion constraints | n/a | ✓ | n/a | n/a | `DropExcludeConstraintsRemovedFromProduct` |
 | Drop removed statistics | ✓ | ✓ | n/a | n/a | `DropStatisticsRemovedFromProduct` |
+| Drop removed indexed and materialized views | ✓ | ✓ | n/a | n/a | `DropViewsRemovedFromProduct` |
 | Drop removed events | n/a | n/a | ✓ | ✓ | `DropEventsRemovedFromProduct`; environment level only, off by default |
 | Drop removed periods | n/a | n/a | n/a | ✓ | `DropPeriodsRemovedFromProduct`; off by default |
 | Drop protection | ✓ | ✓ | ✓ | ✓ | `PreventDrop` on a table, or as a setting for the whole run |

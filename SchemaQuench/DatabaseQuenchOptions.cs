@@ -16,7 +16,8 @@ public sealed record DropPolicy(
     bool ExcludeConstraints = false,
     bool Statistics = false,
     bool Indexes = false,
-    bool UnknownIndexes = false)
+    bool UnknownIndexes = false,
+    bool Views = false)
 {
     public static DropPolicy None { get; } = new();
 }

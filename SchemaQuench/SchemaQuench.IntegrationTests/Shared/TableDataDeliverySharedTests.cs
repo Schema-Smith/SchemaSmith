@@ -838,7 +838,7 @@ public abstract class TableDataDeliverySharedTests
                 RegisterTargetConfig();
 
                 var product = new Product { Name = "TestProduct", Platform = Platform };
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, new FileCheckpointManager(checkpointDir));
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, new FileCheckpointManager(checkpointDir));
                 quench.Execute();
 
                 Assert.That(quench.QuenchSuccessful, Is.True);
@@ -931,7 +931,7 @@ public abstract class TableDataDeliverySharedTests
                 RegisterTargetConfig();
 
                 var product = new Product { Name = "TestProduct", Platform = Platform };
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, new FileCheckpointManager(checkpointDir));
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, new FileCheckpointManager(checkpointDir));
                 quench.Execute();
 
                 // "Continues" now means "delivers what it can, then fails the run" (#334):
@@ -998,7 +998,7 @@ public abstract class TableDataDeliverySharedTests
                 RegisterTargetConfig();
 
                 var product = new Product { Name = "TestProduct", Platform = Platform };
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, new FileCheckpointManager(checkpointDir));
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, new FileCheckpointManager(checkpointDir));
                 quench.Execute();
 
                 Assert.That(quench.QuenchSuccessful, Is.False, "a failed DataDelivery must fail the quench");
@@ -1128,7 +1128,7 @@ public abstract class TableDataDeliverySharedTests
 
                 // updateTables: true so ForeignKeyQuench runs after data delivery
                 var product = new Product { Name = "TestProduct", Platform = Platform };
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, new FileCheckpointManager(checkpointDir));
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, new FileCheckpointManager(checkpointDir));
                 quench.Execute();
 
                 Assert.That(quench.QuenchSuccessful, Is.True);
@@ -1327,7 +1327,7 @@ public abstract class TableDataDeliverySharedTests
                 RegisterTargetConfig();
 
                 var product = new Product { Name = "TestProduct", Platform = Platform };
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, WhatIf = whatIf, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, new FileCheckpointManager(checkpointDir));
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, WhatIf = whatIf, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, new FileCheckpointManager(checkpointDir));
                 quench.Execute();
 
                 Assert.That(quench.QuenchSuccessful, Is.False, "Should fail due to Insert/Update/Delete+CASCADE");
@@ -1396,7 +1396,7 @@ public abstract class TableDataDeliverySharedTests
                 RegisterTargetConfig();
 
                 var product = new Product { Name = "TestProduct", Platform = Platform };
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, new FileCheckpointManager(checkpointDir));
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, new FileCheckpointManager(checkpointDir));
                 quench.Execute();
 
                 Assert.That(quench.QuenchSuccessful, Is.True);
@@ -1454,7 +1454,7 @@ public abstract class TableDataDeliverySharedTests
                 LogFactory.Register("ProgressLog", progressLog);
 
                 var product = new Product { Name = "TestProduct", Platform = Platform };
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, new FileCheckpointManager(checkpointDir));
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, new FileCheckpointManager(checkpointDir));
                 quench.Execute();
 
                 Assert.That(quench.QuenchSuccessful, Is.True);
@@ -1524,7 +1524,7 @@ public abstract class TableDataDeliverySharedTests
                 RegisterTargetConfig();
 
                 var product = new Product { Name = "TestProduct", Platform = Platform };
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, new FileCheckpointManager(checkpointDir));
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, new FileCheckpointManager(checkpointDir));
                 quench.Execute();
 
                 Assert.That(quench.QuenchSuccessful, Is.True);
@@ -1605,7 +1605,7 @@ public abstract class TableDataDeliverySharedTests
                 RegisterTargetConfig();
 
                 var product = new Product { Name = "TestProduct", Platform = Platform };
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, new FileCheckpointManager(checkpointDir));
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = _testDb, SuppressKindling = true, UpdateTables = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, new FileCheckpointManager(checkpointDir));
                 quench.Execute();
 
                 Assert.That(quench.QuenchSuccessful, Is.True);

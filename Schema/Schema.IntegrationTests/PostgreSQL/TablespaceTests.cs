@@ -188,7 +188,7 @@ public class TablespaceTests
                 + Package("ts_idxonly", indexTablespace: "ss_no_such_ts") + "$ss$, false, false, false)"));
             var view = Assert.Catch(() => Exec2(cmd, "CALL \"SchemaSmith\".\"MaterializedViewQuench\"('TsTest', $ss$"
                 + "[{ \"Schema\": \"public\", \"Name\": \"ts_mv\", \"Definition\": \"SELECT 1 AS x\", \"Tablespace\": \"ss_no_such_ts\" }]"
-                + "$ss$, false, true)"));
+                + "$ss$, false, true, '', '', true, true, false)"));
 
             Assert.Multiple(() =>
             {

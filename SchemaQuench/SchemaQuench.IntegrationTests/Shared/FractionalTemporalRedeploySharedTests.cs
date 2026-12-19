@@ -93,7 +93,7 @@ public abstract class FractionalTemporalRedeploySharedTests
                     Indexes = { new Index { Name = "PRIMARY", PrimaryKey = true, Unique = true, IndexColumns = "id" } }
                 });
                 var product = new Product { Name = "FractionalTemporalProduct", Platform = Platform };
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = MainDb, SuppressKindling = true, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, new FileCheckpointManager(checkpointDir));
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = MainDb, SuppressKindling = true, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, new FileCheckpointManager(checkpointDir));
                 quench.Execute();
                 return quench.QuenchSuccessful;
             }

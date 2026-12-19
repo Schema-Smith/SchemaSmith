@@ -10,6 +10,10 @@ For full release details and download links, see [GitHub Releases](https://githu
 
 - **MySQL and MariaDB: a rebuild refuses a working copy that 2026.12.0 or earlier left — #865.** Such a copy (`<table>_SchemaSmithRebuild`, from a rebuild that stopped before its swap) carries no mark, so it can no longer be told from a table of your own and is no longer dropped: the rebuild of its table is refused with exit code `2`, and the log names the copy. Check that the copy is not a table of your own (a stopped rebuild's copy holds nothing the live table does not), drop it by hand (``DROP TABLE `your_database`.`orders_SchemaSmithRebuild`;``), and deploy again.
 
+### Added
+
+- **`DropViewsRemovedFromProduct` (SQL Server and PostgreSQL).** It decides whether a deploy drops an indexed view (SQL Server) or materialized view (PostgreSQL) its template deployed and no longer declares. Set it in the settings, the product or the template; it defaults to `true`, which drops as before. With it `false` the view stays, with its indexes and the permissions on it, and the log names it. SchemaShears sets it `false` in a patch unless `--AllowDrops` names the new `Views` category, and `PreventDrop` turns it off.
+
 ### Changed
 
 - **A preview or drift check no longer ends with "Successfully Quenched".** Each target that succeeds now closes with a line that says what the run did: `Successfully Previewed` for `--WhatIf`, `Successfully Checked for Drift` for `--Drift`. A deploy still ends `Successfully Quenched`. A script that matches the old line on preview or drift output needs the new one.
@@ -30,6 +34,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **The TenantCRM demo READMEs attach each switch value with `=`.** Their commands wrote `--Target:Server localhost` with a space, which SchemaQuench refuses as an unrecognized argument (exit code `2`).
 - **`PreventDrop` keeps indexed views, materialized views, edge constraints and domain checks — #840.** With the environment's `PreventDrop` on, a deploy dropped an indexed view (SQL Server) or materialized view (PostgreSQL) its template no longer declared while it declared another, an index removed from a view still declared, an edge constraint (SQL Server) and a `CHECK` on a domain type (PostgreSQL), and the `preventDrop` manifest did not list them. Each is now kept and listed. Row-level security policies remain the one deliberate exception.
 - **SQL Server: edge constraints follow `DropForeignKeysRemovedFromProduct` set in the settings, the product or the template — #840.** An edge constraint the package no longer declared was dropped unless its own table set the flag to `false`; set anywhere else, `false` kept foreign keys and still dropped edge constraints. They now follow the setting as foreign keys do.
+- **A SchemaShears patch no longer drops the indexed or materialized views it leaves out — #841.** A patch that carried some of a template's indexed views (SQL Server) or materialized views (PostgreSQL) dropped the template's others, with the permissions granted on them, because no drop setting covered views. A patch now sets `DropViewsRemovedFromProduct` to `false`, so the views it leaves out stay. An index removed from a view the package still declares now follows `DropIndexesRemovedFromProduct`, as an index on a table does; it was dropped whatever that setting said.
 
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 

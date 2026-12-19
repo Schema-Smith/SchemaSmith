@@ -83,7 +83,7 @@ public class ConstraintAttributeTests
     private void Deploy(string json, bool whatIf = false) =>
         Exec("CALL \"SchemaSmith\".\"TableQuench\"('" + Product + "', $ss$" + json + "$ss$, " + (whatIf ? "true" : "false") + ", false, false)");
 
-    private void DeployDomain(string json) => Exec("CALL \"SchemaSmith\".\"DomainTypeQuench\"('" + Product + "', $ss$" + json + "$ss$, false)");
+    private void DeployDomain(string json) => Exec("CALL \"SchemaSmith\".\"DomainTypeQuench\"('" + Product + "', $ss$" + json + "$ss$, false, false)");
 
     /// <param name="fk">Attribute keys appended to the foreign key, e.g. <c>, "Validated": false</c>.</param>
     /// <param name="ck">Attribute keys appended to the check constraint.</param>

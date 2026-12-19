@@ -39,7 +39,7 @@ public class DeployLockRetakeWaitTests
         var quench = new DatabaseQuench(product, new Template { Name = "T" }, new DatabaseQuenchOptions
         {
             Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false,
-            Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true)
+            Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true)
         }, null) { EndingSessionWait = wait };
         if (mainSession is { } main) quench.MainSessionId = main;
         var script = new SqlScript { Name = "a_follows_z.sql" };

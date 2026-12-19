@@ -19,7 +19,9 @@ CREATE PROCEDURE [SchemaSmith].[IndexedViewQuench]
     @UpdateFillFactor BIT = 0,
     @TemplateName NVARCHAR(256),
     @SchemaName NVARCHAR(256),
-    @PreventDrop BIT = 0
+    @DropViewsRemovedFromProduct BIT = 1,
+    @DropIndexesRemovedFromProduct BIT = 1,
+    @CaptureWouldDrop BIT = 0
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -179,11 +181,12 @@ BEGIN
     FETCH NEXT FROM remove_cursor INTO @objectId, @ivSchema, @ivName;
     WHILE @@FETCH_STATUS = 0
     BEGIN
-      IF @PreventDrop = 1
+      IF @DropViewsRemovedFromProduct = 0
       BEGIN
-        SET @msg = N'Indexed view ' + @ivSchema + N'.' + @ivName + N' removed from template, skipping drop (PreventDrop)';
+        SET @msg = N'Indexed view ' + @ivSchema + N'.' + @ivName + N' removed from template, skipping drop (DropViewsRemovedFromProduct is off)';
         EXEC [SchemaSmith].[PrintWithNoWait] @msg;
-        INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, 'indexedView', @ivSchema + '.' + @ivName, 'dropSuppressed');
+        IF @CaptureWouldDrop = 1
+          INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, 'indexedView', @ivSchema + '.' + @ivName, 'dropSuppressed');
       END
       ELSE
       BEGIN
@@ -509,14 +512,16 @@ BEGIN
                         IF @WhatIf = 1 EXEC [SchemaSmith].[PrintWithNoWait] @dropSql ELSE EXEC sp_executesql @dropSql;
                     END;
 
-                    -- Drop removed nonclustered indexes (in DB but not in spec); under PreventDrop keep and list them
-                    IF @PreventDrop = 1
+                    -- Drop removed nonclustered indexes (in DB but not in spec), unless DropIndexesRemovedFromProduct is off;
+                    -- then keep them, and list them under PreventDrop
+                    IF @DropIndexesRemovedFromProduct = 0
                     BEGIN
-                        INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-                        SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME(e.Name), 'dropSuppressed'
-                        FROM @ExistingIdx e
-                        WHERE e.IsClustered = 0
-                        AND NOT EXISTS (SELECT 1 FROM @DesiredIdx d WHERE d.Name = e.Name);
+                        IF @CaptureWouldDrop = 1
+                            INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+                            SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME(e.Name), 'dropSuppressed'
+                            FROM @ExistingIdx e
+                            WHERE e.IsClustered = 0
+                            AND NOT EXISTS (SELECT 1 FROM @DesiredIdx d WHERE d.Name = e.Name);
                         DELETE e FROM @ExistingIdx e
                         WHERE e.IsClustered = 0
                         AND NOT EXISTS (SELECT 1 FROM @DesiredIdx d WHERE d.Name = e.Name);

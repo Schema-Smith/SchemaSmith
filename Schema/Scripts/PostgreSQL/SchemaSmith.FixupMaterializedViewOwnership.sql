@@ -31,6 +31,7 @@ BEGIN
   -- Per-iteration scope (see FixupTableOwnership for rationale).
   -- The product's table rows sit beside its view rows, and a run may not have read the table declarations or may have
   -- kept a table the package no longer has. So a table's row goes only with the table, as FixupTableOwnership decides.
+  -- A view the run kept (DropViewsRemovedFromProduct off, or PreventDrop) keeps its row too, so a later run can drop it.
   RAISE NOTICE 'Remove Product Ownership for Obsolete Materialized Views';
   DELETE FROM "SchemaSmith"."ProductOwnership" po
     WHERE "ProductName" = p_ProductName
@@ -46,5 +47,5 @@ BEGIN
                         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                         WHERE n.nspname = po."Schema"
                           AND c.relname = po."TableName"
-                          AND c.relkind IN ('r', 'p'));
+                          AND c.relkind IN ('r', 'p', 'm'));
 END $$;

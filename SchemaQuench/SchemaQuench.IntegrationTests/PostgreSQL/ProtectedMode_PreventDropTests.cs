@@ -502,6 +502,76 @@ public class ProtectedMode_PreventDropTests
         }
     }
 
+    // #841: a SchemaShears patch sets DropViewsRemovedFromProduct and DropIndexesRemovedFromProduct false in its
+    // Product.json, so a materialized view it does not carry, and an index removed from one it does, stay.
+    [Test]
+    public void WithTheProductsViewAndIndexDropsOff_ARemovedMaterializedViewAndItsRemovedIndex_AreKept()
+    {
+        var tempDir = Path.Join(Path.GetTempPath(), $"ProtMode_MvFlags_{Guid.NewGuid():N}");
+
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetupSharedMocks();
+            CopyFixtureTo(tempDir);
+            var views = Path.Join(tempDir, "Templates", "Main", "Materialized Views");
+            Directory.CreateDirectory(views);
+            File.WriteAllText(Path.Join(views, "public.pm_keep.json"), MatView("pm_keep", secondIndex: true));
+            File.WriteAllText(Path.Join(views, "public.pm_gone.json"), MatView("pm_gone", secondIndex: false));
+            var productJson = Path.Join(tempDir, "Product.json");
+            var originalProduct = File.ReadAllText(productJson);
+
+            using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
+            conn.Open();
+            conn.ChangeDatabase(_mainDb);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = 300;
+            const string goneView = "SELECT COUNT(*) FROM pg_matviews WHERE schemaname = 'public' AND matviewname = 'pm_gone'";
+            const string removedIndex = "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'ix_pm_keep_notes'";
+
+            try
+            {
+                FactoryContainer.Resolve<IConfigurationRoot>()["SchemaPackagePath"] = tempDir;
+                RunSchemaQuench();
+                Assert.That(Count(cmd, goneView) + Count(cmd, removedIndex), Is.EqualTo(2), "Setup: pm_gone and the view index");
+
+                File.Delete(Path.Join(views, "public.pm_gone.json"));
+                File.WriteAllText(Path.Join(views, "public.pm_keep.json"), MatView("pm_keep", secondIndex: false));
+                var product = JObject.Parse(originalProduct);
+                product["DropViewsRemovedFromProduct"] = false;
+                product["DropIndexesRemovedFromProduct"] = false;
+                File.WriteAllText(productJson, product.ToString());
+                _environment.ClearReceivedCalls();
+                RunSchemaQuench();
+
+                _environment.DidNotReceive().Exit(Arg.Is<int>(code => code != 0));
+                Assert.Multiple(() =>
+                {
+                    Assert.That(Count(cmd, goneView), Is.EqualTo(1), "DropViewsRemovedFromProduct false keeps a materialized view its template no longer declares.");
+                    Assert.That(Count(cmd, removedIndex), Is.EqualTo(1), "DropIndexesRemovedFromProduct false keeps an index removed from a declared materialized view.");
+                });
+
+                File.WriteAllText(productJson, originalProduct);
+                RunSchemaQuench();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(Count(cmd, goneView), Is.EqualTo(0), "With the flags back to their default, the view goes.");
+                    Assert.That(Count(cmd, removedIndex), Is.EqualTo(0), "And so does the index.");
+                });
+            }
+            finally
+            {
+                cmd.CommandText = "DROP MATERIALIZED VIEW IF EXISTS public.pm_keep; DROP MATERIALIZED VIEW IF EXISTS public.pm_gone;";
+                cmd.ExecuteNonQuery();
+                DropTablesAndCleanup(cmd);
+                conn.Close();
+                FactoryContainer.Resolve<IConfigurationRoot>()["SchemaPackagePath"] = string.Empty;
+                Directory.Delete(tempDir, true);
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+            }
+        }
+    }
+
     private static string MatView(string name, bool secondIndex) =>
         "{ \"Schema\": \"public\", \"Name\": \"" + name + "\", \"Definition\": \"SELECT \\\"Id\\\" AS id, \\\"Notes\\\" AS notes FROM public.\\\"KeeperTable\\\"\","
         + " \"Indexes\": [ { \"Name\": \"ux_" + name + "_id\", \"Unique\": true, \"IndexColumns\": \"id\" }"

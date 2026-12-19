@@ -737,6 +737,8 @@ END $$;";
   true,
   '',
   '',
+  true,
+  true,
   false
 );";
         var retry = true;

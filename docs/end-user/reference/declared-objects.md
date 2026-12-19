@@ -286,6 +286,8 @@ Materialized views live in the `Materialized Views/` directory of each template.
 
 A materialized view that should be skipped for non-production environments is one `ShouldApplyExpression` away.
 
+A materialized view the template deployed and no longer declares is dropped, unless [`DropViewsRemovedFromProduct`](configuration.md#dropviewsremovedfromproduct) is off. An index removed from a materialized view the template still declares follows [`DropIndexesRemovedFromProduct`](configuration.md#dropindexesremovedfromproduct).
+
 ---
 
 ## Indexed View JSON Format (SQL Server)
@@ -320,6 +322,8 @@ Indexed views are defined as JSON files in the `Indexed Views/` directory of eac
   ]
 }
 ```
+
+An indexed view the template deployed and no longer declares is dropped, unless [`DropViewsRemovedFromProduct`](configuration.md#dropviewsremovedfromproduct) is off. An index removed from an indexed view the template still declares follows [`DropIndexesRemovedFromProduct`](configuration.md#dropindexesremovedfromproduct).
 
 ---
 

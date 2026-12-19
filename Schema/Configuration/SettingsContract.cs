@@ -68,7 +68,7 @@ public static class SettingsContract
             SettingsKeys.DropUnknownIndexes, SettingsKeys.DropColumnsRemovedFromProduct,
             SettingsKeys.DropForeignKeysRemovedFromProduct, SettingsKeys.DropCheckConstraintsRemovedFromProduct,
             SettingsKeys.DropExcludeConstraintsRemovedFromProduct, SettingsKeys.DropStatisticsRemovedFromProduct,
-            SettingsKeys.DropIndexesRemovedFromProduct, SettingsKeys.DropPeriodsRemovedFromProduct,
+            SettingsKeys.DropIndexesRemovedFromProduct, SettingsKeys.DropViewsRemovedFromProduct, SettingsKeys.DropPeriodsRemovedFromProduct,
             SettingsKeys.DropEventsRemovedFromProduct, SettingsKeys.DropSchemaBoundDependents,
             SettingsKeys.RebuildPolicyMode, SettingsKeys.RebuildPolicyThreshold,
             SettingsKeys.RebuildPolicyOnOrderMismatch, SettingsKeys.SystemVersioningAlterHistory,

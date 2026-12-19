@@ -124,6 +124,10 @@
       "type": "boolean",
       "description": "SQL Server only."
     },
+    "DropViewsRemovedFromProduct": {
+      "type": "boolean",
+      "description": "SQL Server and PostgreSQL only."
+    },
     "CdcFilegroup": {
       "type": "string",
       "maxLength": 128,

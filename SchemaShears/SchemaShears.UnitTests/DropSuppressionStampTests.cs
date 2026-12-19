@@ -94,6 +94,21 @@ public class DropSuppressionStampTests
         });
     }
 
+    // #841: a patch that carried some of a template's indexed or materialized views dropped the others.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Apply_StampsTheViewsFlagFalse_UnlessViewsAreAllowed(bool allowViews)
+    {
+        DropSuppressionStamp.Apply(_productJson, allowViews ? new[] { "Views" } : Array.Empty<string>());
+
+        var json = JObject.Parse(File.ReadAllText(_productJson));
+        if (allowViews)
+            Assert.That(json["DropViewsRemovedFromProduct"], Is.Null, "--AllowDrops Views leaves the views flag unstamped");
+        else
+            Assert.That(json["DropViewsRemovedFromProduct"]?.Value<bool>(), Is.False,
+                "a view the patch does not carry must not be dropped by a patch that suppresses all drops");
+    }
+
     [Test]
     public void Apply_PreservesExistingUnrelatedProperties()
     {
@@ -125,12 +140,12 @@ public class DropSuppressionStampTests
     // The stamp used to write every flag on every engine. DropExcludeConstraintsRemovedFromProduct is PostgreSQL
     // only and DropStatisticsRemovedFromProduct is SQL Server and PostgreSQL only, so a patch of any other
     // product failed --Validate with SS-JSON-001 before it ever reached a server.
-    [TestCase("SqlServer", false, true)]
-    [TestCase("PostgreSQL", true, true)]
-    [TestCase("MySQL", false, false)]
-    [TestCase("MariaDb", false, false)]
-    [TestCase("mysql", false, false)]
-    public void Apply_StampsOnlyTheFlagsTheProductsPlatformAccepts(string platform, bool expectExclude, bool expectStatistics)
+    [TestCase("SqlServer", false, true, true)]
+    [TestCase("PostgreSQL", true, true, true)]
+    [TestCase("MySQL", false, false, false)]
+    [TestCase("MariaDb", false, false, false)]
+    [TestCase("mysql", false, false, false)]
+    public void Apply_StampsOnlyTheFlagsTheProductsPlatformAccepts(string platform, bool expectExclude, bool expectStatistics, bool expectViews)
     {
         File.WriteAllText(_productJson, "{ \"Name\": \"Acme\", \"Platform\": \"" + platform + "\" }");
 
@@ -141,6 +156,7 @@ public class DropSuppressionStampTests
         {
             Assert.That(json["DropExcludeConstraintsRemovedFromProduct"] != null, Is.EqualTo(expectExclude), "exclude-constraint flag");
             Assert.That(json["DropStatisticsRemovedFromProduct"] != null, Is.EqualTo(expectStatistics), "statistics flag");
+            Assert.That(json["DropViewsRemovedFromProduct"] != null, Is.EqualTo(expectViews), "views flag");
             Assert.That(json["DropTablesRemovedFromProduct"]!.Value<bool>(), Is.False, "an every-engine flag is still stamped");
             Assert.That(json["DropCheckConstraintsRemovedFromProduct"]!.Value<bool>(), Is.False);
         });

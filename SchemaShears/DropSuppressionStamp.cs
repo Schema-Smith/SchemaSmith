@@ -27,6 +27,7 @@ public static class DropSuppressionStamp
             ["CheckConstraints"]   = ["DropCheckConstraintsRemovedFromProduct"],
             ["ExcludeConstraints"] = ["DropExcludeConstraintsRemovedFromProduct"],
             ["Statistics"]         = ["DropStatisticsRemovedFromProduct"],
+            ["Views"]              = ["DropViewsRemovedFromProduct"],
         };
 
     public static void Apply(string productJsonPath, IReadOnlyCollection<string> allowDrops)

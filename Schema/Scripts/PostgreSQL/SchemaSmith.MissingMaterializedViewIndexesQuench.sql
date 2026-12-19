@@ -7,7 +7,8 @@
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."MissingMaterializedViewIndexesQuench"
   (p_WhatIf BOOLEAN,
    p_UpdateFillFactor BOOLEAN,
-   p_PreventDrop BOOLEAN)
+   p_DropIndexesRemovedFromProduct BOOLEAN,
+   p_CaptureWouldDrop BOOLEAN)
   LANGUAGE plpgsql
   -- JIT off: see the measurement in SchemaSmith.TableQuench.sql. Every procedure carries this, not just
   -- the ones that look like entry points -- the product CALLs ModifiedTableQuench and its siblings
@@ -150,8 +151,9 @@ BEGIN
 
   RAISE NOTICE 'Materialized View Indexes - Drop Removed';
 
-  -- Drop indexes that exist in DB but not in definitions (for views that still exist); under PreventDrop keep and list them
-  IF p_PreventDrop THEN
+  -- Drop indexes that exist in DB but not in definitions (for views that still exist), unless DropIndexesRemovedFromProduct
+  -- is off; then keep them, and list them under PreventDrop
+  IF p_CaptureWouldDrop AND NOT p_DropIndexesRemovedFromProduct THEN
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
     SELECT pg_backend_pid(), 'index', n.nspname || '.' || c.relname || '.' || i.relname, 'dropSuppressed'
       FROM temp_materialized_views tv
@@ -175,7 +177,7 @@ BEGIN
     JOIN pg_index idx ON idx.indrelid = c.oid
     JOIN pg_class i ON i.oid = idx.indexrelid
     JOIN pg_namespace n ON n.oid = i.relnamespace
-    WHERE NOT p_PreventDrop
+    WHERE p_DropIndexesRemovedFromProduct
       AND NOT EXISTS (SELECT 1 FROM temp_mv_indexes t
                        WHERE t."ViewSchema" = tv."Schema" AND t."ViewName" = tv."Name" AND t."Name" = i.relname);
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);

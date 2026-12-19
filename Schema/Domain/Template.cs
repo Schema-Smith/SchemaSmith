@@ -221,6 +221,10 @@ namespace Schema.Domain
         [JsonProperty(Order = 24)]
         public RebuildPolicy RebuildPolicy { get; set; }
 
+        [JsonProperty(Order = 25)]
+        [SchemaProperty(Platforms = [Platform.SqlServer, Platform.PostgreSQL])]
+        public bool? DropViewsRemovedFromProduct { get; set; }
+
         [JsonIgnore]
         public Product Product { get; set; }
 

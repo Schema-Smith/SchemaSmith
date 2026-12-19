@@ -114,6 +114,7 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 | `DropExcludeConstraintsRemovedFromProduct` | bool | `true` | **PostgreSQL only.** Drop EXCLUDE constraints that exist in the database but no longer appear in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropExcludeConstraintsRemovedFromProduct](configuration.md#dropexcludeconstraintsremovedfromproduct). |
 | `DropStatisticsRemovedFromProduct` | bool | `true` | **SQL Server and PostgreSQL.** Drop user-created statistics objects that exist in the database but no longer appear in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropStatisticsRemovedFromProduct](configuration.md#dropstatisticsremovedfromproduct). |
 | `DropIndexesRemovedFromProduct` | bool | `true` | Drop a product-owned index (one SchemaSmith created and tracks) that no longer appears in the table JSON. Four-tier cascade, explicit-false-sticky. See [DropIndexesRemovedFromProduct](configuration.md#dropindexesremovedfromproduct). |
+| `DropViewsRemovedFromProduct` | bool | `true` | **SQL Server and PostgreSQL.** Drop an indexed or materialized view its template deployed and no longer declares. Three-tier cascade (env → product → template), explicit-false-sticky; an index removed from a declared view follows `DropIndexesRemovedFromProduct`. See [DropViewsRemovedFromProduct](configuration.md#dropviewsremovedfromproduct). |
 | `DropUnknownIndexes` | bool | `false` | Drop indexes on managed tables that aren't defined in the schema package -- out-of-band indexes SchemaSmith never created. Three-tier cascade (env → product → template), explicit-false-sticky. See [DropUnknownIndexes](configuration.md#dropunknownindexes). |
 | `DropSchemaBoundDependents` | bool | `false` | **SQL Server only.** Drop a `SCHEMABINDING` view or function that is blocking a column change, so the change can be applied and the module recreated afterwards. Three-tier cascade (env → product → template), explicit-false-sticky. See [DropSchemaBoundDependents](configuration.md#dropschemabounddependents). |
 | `DropPeriodsRemovedFromProduct` | bool | _(unset)_ | **MariaDB only.** `true` drops an application-time period that the package no longer declares. Unset, the period stays: this flag defaults off, unlike most of the family. A table's own `DropPeriodsRemovedFromProduct` overrides it. See [DropPeriodsRemovedFromProduct](configuration.md#dropperiodsremovedfromproduct). |
@@ -197,6 +198,7 @@ Every setting SchemaQuench reads. Apart from `Server`, `ConnectionProperties` an
   "DropExcludeConstraintsRemovedFromProduct": true,
   "DropStatisticsRemovedFromProduct": true,
   "DropIndexesRemovedFromProduct": true,
+  "DropViewsRemovedFromProduct": true,
   "DropUnknownIndexes": "",
   "DropSchemaBoundDependents": "",
   "DropPeriodsRemovedFromProduct": "",
@@ -228,7 +230,7 @@ Every setting SchemaQuench reads. Apart from `Server`, `ConnectionProperties` an
 
 `DropUnknownIndexes` and `DropSchemaBoundDependents` default to `false` but are shown as `""` on purpose. An explicit `false` at the environment tier is sticky: it locks the flag off for every product and template, so a product that turns it on is overruled. Leaving it unset lets them decide.
 
-Settings that apply to one engine or a subset: `Target:IntegratedSecurity`, `Target:SecondaryServers`, `Target:CompatEncoding`, `OnlineApplyMaxDuration` and `DropSchemaBoundDependents` are SQL Server only; `Target:Schemas` and `DropStatisticsRemovedFromProduct` apply on SQL Server and PostgreSQL; `DropExcludeConstraintsRemovedFromProduct` is PostgreSQL only; `DropEventsRemovedFromProduct` and `Target:DriftHelperDatabase` apply on MySQL and MariaDB; `DropPeriodsRemovedFromProduct` and `SystemVersioningAlterHistory` are MariaDB only. `VerboseLogging` has no effect on MySQL or MariaDB.
+Settings that apply to one engine or a subset: `Target:IntegratedSecurity`, `Target:SecondaryServers`, `Target:CompatEncoding`, `OnlineApplyMaxDuration` and `DropSchemaBoundDependents` are SQL Server only; `Target:Schemas`, `DropStatisticsRemovedFromProduct` and `DropViewsRemovedFromProduct` apply on SQL Server and PostgreSQL; `DropExcludeConstraintsRemovedFromProduct` is PostgreSQL only; `DropEventsRemovedFromProduct` and `Target:DriftHelperDatabase` apply on MySQL and MariaDB; `DropPeriodsRemovedFromProduct` and `SystemVersioningAlterHistory` are MariaDB only. `VerboseLogging` has no effect on MySQL or MariaDB.
 
 For environment variable mapping, see [Configuration Reference -- Environment Variables](configuration.md#environment-variables).
 

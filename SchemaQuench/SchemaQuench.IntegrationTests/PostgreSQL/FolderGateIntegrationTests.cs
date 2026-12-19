@@ -213,7 +213,7 @@ public class FolderGateIntegrationTests
         folder.Scripts.Add(new SqlScript { Name = "parity.sql" });
         template.ScriptFolders.Add(folder);
 
-        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true) }, null);
+        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, null);
         quench.PrepareIterationContent();
         quench.PrepareVersionScriptTokens(info.ServerComparable, info.CompatibilityLevel);
         quench.ApplyFolderGates(cmd);

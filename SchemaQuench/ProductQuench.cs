@@ -279,7 +279,8 @@ public class ProductQuench
     [
         SettingsKeys.DropTablesRemovedFromProduct, SettingsKeys.DropColumnsRemovedFromProduct, SettingsKeys.DropForeignKeysRemovedFromProduct,
         SettingsKeys.DropCheckConstraintsRemovedFromProduct, SettingsKeys.DropExcludeConstraintsRemovedFromProduct,
-        SettingsKeys.DropStatisticsRemovedFromProduct, SettingsKeys.DropIndexesRemovedFromProduct, SettingsKeys.DropPeriodsRemovedFromProduct,
+        SettingsKeys.DropStatisticsRemovedFromProduct, SettingsKeys.DropIndexesRemovedFromProduct, SettingsKeys.DropViewsRemovedFromProduct,
+        SettingsKeys.DropPeriodsRemovedFromProduct,
         SettingsKeys.DropEventsRemovedFromProduct, SettingsKeys.DropUnknownIndexes, SettingsKeys.DropSchemaBoundDependents
     ];
 
@@ -2523,6 +2524,9 @@ public class ProductQuench
         var dropRemovedIndexes = PolicyCascade.ResolveCascadedFlag(
             ConfigBool(_config, SettingsKeys.DropIndexesRemovedFromProduct), _product.DropIndexesRemovedFromProduct,
             template.DropIndexesRemovedFromProduct, defaultValue: true);
+        var dropRemovedViews = PolicyCascade.ResolveCascadedFlag(
+            ConfigBool(_config, SettingsKeys.DropViewsRemovedFromProduct), _product.DropViewsRemovedFromProduct,
+            template.DropViewsRemovedFromProduct, defaultValue: true);
         // Environment tier only. The table tier lives on MariaDbTable and is resolved inside the proc,
         // because putting it on the shared Table type would publish a MariaDB-only setting into the
         // SQL Server, PostgreSQL and MySQL schemas -- the exact leak MariaDbTable exists to prevent.
@@ -2540,7 +2544,7 @@ public class ProductQuench
         if (_protectedMode)
         {
             dropRemovedTables = dropRemovedColumns = dropRemovedForeignKeys = dropRemovedCheckConstraints = false;
-            dropRemovedExcludeConstraints = dropRemovedStatistics = dropRemovedIndexes = false;
+            dropRemovedExcludeConstraints = dropRemovedStatistics = dropRemovedIndexes = dropRemovedViews = false;
             dropUnknownIndexes = false;
             dropRemovedPeriods = false;
         }
@@ -2573,7 +2577,7 @@ public class ProductQuench
             ForceReKindle = _forceReKindle,
             Destructive = _destructive,
             Drops = new DropPolicy(dropRemovedTables, dropRemovedColumns, dropRemovedForeignKeys, dropRemovedCheckConstraints,
-                dropRemovedExcludeConstraints, dropRemovedStatistics, dropRemovedIndexes, dropUnknownIndexes),
+                dropRemovedExcludeConstraints, dropRemovedStatistics, dropRemovedIndexes, dropUnknownIndexes, dropRemovedViews),
         }, _checkpointing)
         {
             // Carry the override-origin signals through so EnsureSchemaExists can branch on

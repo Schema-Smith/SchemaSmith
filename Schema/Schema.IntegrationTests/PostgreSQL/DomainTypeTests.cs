@@ -102,7 +102,7 @@ public class DomainTypeTests
     private static void Deploy(IDbCommand cmd, string json, bool whatIf = false)
     {
         cmd.CommandText = "CALL \"SchemaSmith\".\"DomainTypeQuench\"('DomainTest', $ss$" + json + "$ss$, "
-                          + (whatIf ? "true" : "false") + ")";
+                          + (whatIf ? "true" : "false") + ", false)";
         cmd.ExecuteNonQuery();
     }
 

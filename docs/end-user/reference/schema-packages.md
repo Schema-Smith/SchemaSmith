@@ -34,6 +34,7 @@ The `Product.json` file sits at the root of the schema package and is the top-le
 | `DropCheckConstraintsRemovedFromProduct` | bool | omitted = inherit | No | Product tier for check constraints. See [DropCheckConstraintsRemovedFromProduct](configuration.md#dropcheckconstraintsremovedfromproduct). |
 | `DropExcludeConstraintsRemovedFromProduct` | bool | omitted = inherit | No | **PostgreSQL only.** Product tier for exclusion constraints. See [DropExcludeConstraintsRemovedFromProduct](configuration.md#dropexcludeconstraintsremovedfromproduct). |
 | `DropStatisticsRemovedFromProduct` | bool | omitted = inherit | No | **SQL Server and PostgreSQL.** Product tier for statistics. See [DropStatisticsRemovedFromProduct](configuration.md#dropstatisticsremovedfromproduct). |
+| `DropViewsRemovedFromProduct` | bool | omitted = inherit | No | **SQL Server and PostgreSQL.** Product tier for indexed and materialized views. See [DropViewsRemovedFromProduct](configuration.md#dropviewsremovedfromproduct). |
 | `DropIndexesRemovedFromProduct` | bool | omitted = inherit | No | Product tier for indexes the package once declared. See [DropIndexesRemovedFromProduct](configuration.md#dropindexesremovedfromproduct). |
 | `DropSchemaBoundDependents` | bool | omitted = inherit | No | **SQL Server only.** Product tier of the same [cascade](#drop-cascade), off when no level declares it: a column change a `SCHEMABINDING` module blocks drops the module and lets the after-tables pass recreate it from the package. See [DropSchemaBoundDependents](configuration.md#dropschemabounddependents). |
 | `PruneObsoleteMigrationTracking` | bool | omitted | No | `false` keeps the run-once record of a migration script the package does not carry, even when the [`PruneObsoleteMigrationTracking`](schemaquench.md#pruneobsoletemigrationtracking) setting is on. SchemaShears writes it into every patch. |
@@ -55,14 +56,14 @@ The `Product.json` file sits at the root of the schema package and is the top-le
 
 ### Drop cascade
 
-A drop-by-absence flag is a decision about data loss, so SchemaSmith lets the people closest to each object make it: the seven `Drop…RemovedFromProduct` flags for tables, columns, foreign keys, check constraints, exclude constraints, statistics and indexes, `DropUnknownIndexes` and `DropSchemaBoundDependents` can be declared at up to four levels -- the environment's [settings](configuration.md#droptablesremovedfromproduct), `Product.json`, `Template.json` and, for the table-scoped flags, the table file itself. The levels combine the same way for each of them:
+A drop-by-absence flag is a decision about data loss, so SchemaSmith lets the people closest to each object make it: the eight `Drop…RemovedFromProduct` flags for tables, columns, foreign keys, check constraints, exclude constraints, statistics, indexes and views, `DropUnknownIndexes` and `DropSchemaBoundDependents` can be declared at up to four levels -- the environment's [settings](configuration.md#droptablesremovedfromproduct), `Product.json`, `Template.json` and, for the table-scoped flags, the table file itself. The levels combine the same way for each of them:
 
 - A level that **omits** the flag changes nothing.
 - A level that declares **`false`** turns the drop off for everything beneath it, and no lower level can turn it back on.
 - A level that declares **`true`** turns it on, but only while no level above it has said `false`.
 - The **table-level** override can only turn a drop off for that table; it never re-enables one a higher level disabled.
 
-When no level declares one, the seven `Drop…RemovedFromProduct` flags are on and `DropUnknownIndexes` and `DropSchemaBoundDependents` are off. Two drop flags sit outside this cascade and are off unless set: `DropEventsRemovedFromProduct`, read only from the environment's settings, and MariaDB's `DropPeriodsRemovedFromProduct`, read from the environment's settings and the table file, where a table's own `true` or `false` replaces the environment's value for that table. With [`PreventDrop`](configuration.md#preventdrop) set in the environment, the seven flags, `DropUnknownIndexes`, `DropEventsRemovedFromProduct` and the environment's `DropPeriodsRemovedFromProduct` are forced off whatever the package says. `RebuildPolicy` does not cascade this way either: the nearest level that declares a policy wins whole, and a policy declared on a table does not pick up fields it omits from a higher level.
+When no level declares one, the eight `Drop…RemovedFromProduct` flags are on and `DropUnknownIndexes` and `DropSchemaBoundDependents` are off. Two drop flags sit outside this cascade and are off unless set: `DropEventsRemovedFromProduct`, read only from the environment's settings, and MariaDB's `DropPeriodsRemovedFromProduct`, read from the environment's settings and the table file, where a table's own `true` or `false` replaces the environment's value for that table. With [`PreventDrop`](configuration.md#preventdrop) set in the environment, the eight flags, `DropUnknownIndexes`, `DropEventsRemovedFromProduct` and the environment's `DropPeriodsRemovedFromProduct` are forced off whatever the package says. `RebuildPolicy` does not cascade this way either: the nearest level that declares a policy wins whole, and a policy declared on a table does not pick up fields it omits from a higher level.
 
 ### Example (SQL Server, Northwind demo)
 
@@ -150,6 +151,7 @@ Each template directory under `Templates/` must contain a `Template.json` file. 
 | `DropCheckConstraintsRemovedFromProduct` | bool | omitted = inherit | No | Template tier. See [DropCheckConstraintsRemovedFromProduct](configuration.md#dropcheckconstraintsremovedfromproduct). |
 | `DropExcludeConstraintsRemovedFromProduct` | bool | omitted = inherit | No | **PostgreSQL only.** Template tier. See [DropExcludeConstraintsRemovedFromProduct](configuration.md#dropexcludeconstraintsremovedfromproduct). |
 | `DropStatisticsRemovedFromProduct` | bool | omitted = inherit | No | **SQL Server and PostgreSQL.** Template tier. See [DropStatisticsRemovedFromProduct](configuration.md#dropstatisticsremovedfromproduct). |
+| `DropViewsRemovedFromProduct` | bool | omitted = inherit | No | **SQL Server and PostgreSQL.** Template tier. See [DropViewsRemovedFromProduct](configuration.md#dropviewsremovedfromproduct). |
 | `DropIndexesRemovedFromProduct` | bool | omitted = inherit | No | Template tier. See [DropIndexesRemovedFromProduct](configuration.md#dropindexesremovedfromproduct). |
 | `DropUnknownIndexes` | bool | omitted = inherit | No | Template tier of the [drop cascade](#drop-cascade) for indexes the package never declared. See [DropUnknownIndexes](configuration.md#dropunknownindexes). |
 | `DropSchemaBoundDependents` | bool | omitted = inherit | No | **SQL Server only.** Template tier. See [DropSchemaBoundDependents](configuration.md#dropschemabounddependents). |
@@ -309,7 +311,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 ### What SchemaSmith will and will not do
 
 - **Create it** when the script says so, on every target the template reaches.
-- **Never remove it.** Scripted objects are not dropped by absence — that applies only to tables, their components, and materialized views. Deleting the file stops SchemaSmith creating the extension; it does not uninstall one that is already there. That is deliberate: `DROP EXTENSION` cascades into every column, index, and constraint that depends on its types, which is not something a package edit should be able to do.
+- **Never remove it.** Scripted objects are not dropped by absence — that applies only to tables, their components, and indexed and materialized views. Deleting the file stops SchemaSmith creating the extension; it does not uninstall one that is already there. That is deliberate: `DROP EXTENSION` cascades into every column, index, and constraint that depends on its types, which is not something a package edit should be able to do.
 - **Never upgrade it.** Pin a version with `CREATE EXTENSION … VERSION '1.2'` if you need one. `ALTER EXTENSION … UPDATE` runs migration scripts written by the extension's author, so it belongs in a migration script you control, not in a schema deploy.
 
 ### Privileges
@@ -709,9 +711,10 @@ Not every setting means something on every engine, and a generated schema reflec
 | `CdcSupportsNetChanges` (template level) | SQL Server |
 | `DropExcludeConstraintsRemovedFromProduct` | PostgreSQL |
 | `DropStatisticsRemovedFromProduct` | SQL Server and PostgreSQL |
+| `DropViewsRemovedFromProduct` | SQL Server and PostgreSQL |
 | `UpdateFillFactor` (template level) | SQL Server and PostgreSQL |
 
-**In `products.*` and `templates.*`, a setting kept for more than one engine names them.** `DropStatisticsRemovedFromProduct` and template-level `UpdateFillFactor` both carry `"SQL Server and PostgreSQL only."`, in both files they appear in. Within these two shapes a note is reliable in one direction: no setting offered on every engine carries one, so a note does mean the setting is restricted. The reverse does not follow -- a restricted setting may simply have no description at all, as `ServerToQuench` does.
+**In `products.*` and `templates.*`, a setting kept for more than one engine names them.** `DropStatisticsRemovedFromProduct`, `DropViewsRemovedFromProduct` and template-level `UpdateFillFactor` all carry `"SQL Server and PostgreSQL only."`, in both files they appear in. Within these two shapes a note is reliable in one direction: no setting offered on every engine carries one, so a note does mean the setting is restricted. The reverse does not follow -- a restricted setting may simply have no description at all, as `ServerToQuench` does.
 
 **The table-level drop-control overrides are scoped the same way.** Each `Drop<Thing>RemovedFromProduct` property on a table overrides a value inherited from the template or product, and a table schema offers only the overrides that apply to its engine. `DropExcludeConstraintsRemovedFromProduct` appears only in `tables.postgresql.schema` and says `PostgreSQL only.`; `DropStatisticsRemovedFromProduct` appears only in `tables.sqlserver.schema` and `tables.postgresql.schema` and says `SQL Server and PostgreSQL only.` -- the same engines and the same note it carries in `products.*` and `templates.*`. MySQL and MariaDB have no separate statistics objects for it to act on.
 

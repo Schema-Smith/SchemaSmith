@@ -658,6 +658,14 @@ namespace Schema.UnitTests.Domain
                 """{ "Name": "T", "DropStatisticsRemovedFromProduct": true }""");
             Assert.That(template.DropStatisticsRemovedFromProduct, Is.True);
         }
+        [TestCase("""{ "Name": "T" }""", null)]
+        [TestCase("""{ "Name": "T", "DropViewsRemovedFromProduct": false }""", false)]
+        [TestCase("""{ "Name": "T", "DropViewsRemovedFromProduct": true }""", true)]
+        public void DropViewsRemovedFromProduct_ReadsAsDeclared(string json, bool? expected)
+        {
+            var template = Newtonsoft.Json.JsonConvert.DeserializeObject<Template>(json);
+            Assert.That(template.DropViewsRemovedFromProduct, Is.EqualTo(expected));
+        }
 
         [Test]
         public void DropIndexesRemovedFromProduct_AbsentInJson_IsNull()
