@@ -5,13 +5,16 @@
 -- ProductOwnership reads and writes are scoped to p_TemplateName, including the inline
 -- view-removed-from-product detection, so one template's prune pass never considers another
 -- template's materialized views.
+-- No parameter has a default: a call shaped for an older release must not match this signature (42725, see
+-- PostgreSqlSignatureCompatibilityTests).
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."MaterializedViewQuench"
   (p_ProductName VARCHAR(50),
    p_ViewDefinitions TEXT,
-   p_WhatIf BOOLEAN = FALSE,
-   p_UpdateFillFactor BOOLEAN = TRUE,
-   p_TemplateName VARCHAR(256) = '',
-   p_SchemaName VARCHAR(256) = '')
+   p_WhatIf BOOLEAN,
+   p_UpdateFillFactor BOOLEAN,
+   p_TemplateName VARCHAR(256),
+   p_SchemaName VARCHAR(256),
+   p_PreventDrop BOOLEAN)
   LANGUAGE plpgsql
   -- JIT off: see the measurement in SchemaSmith.TableQuench.sql. Every procedure carries this, not just
   -- the ones that look like entry points -- the product CALLs ModifiedTableQuench and its siblings
@@ -116,7 +119,8 @@ BEGIN
              WHERE p_SchemaName = '' OR schemaname = p_SchemaName
              OFFSET 0) mv
     WHERE (
-      -- View removed from product. Strict on template_name (legacy '' rows excluded).
+      -- View removed from product, unless PreventDrop keeps it (listed below). Strict on template_name (legacy '' rows excluded).
+      NOT p_PreventDrop AND
       -- p_SchemaName non-empty (schema-template iteration) further restricts to the
       -- iterations schema so other tenants views are never dropped.
       EXISTS (SELECT 1 FROM "SchemaSmith"."ProductOwnership" po
@@ -137,6 +141,19 @@ BEGIN
                  AND NOT "SchemaSmith"."ExpressionMapUnchanged"(t."Schema", t."Name", 'MATVIEW', t."Name",
                        'definition', t."Definition", mv.definition))
     );
+
+  -- Under PreventDrop a view removed from the product is kept, and listed for the deployment summary.
+  IF p_PreventDrop THEN
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
+    SELECT pg_backend_pid(), 'materialized view', n.nspname || '.' || c.relname, 'dropSuppressed'
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relkind = 'm' AND (p_SchemaName = '' OR n.nspname = p_SchemaName)
+       AND EXISTS (SELECT 1 FROM "SchemaSmith"."ProductOwnership" po
+                    WHERE po."Schema" = n.nspname AND po."TableName" = c.relname
+                      AND po."IndexName" IS NULL AND po."ProductName" = p_ProductName
+                      AND po.template_name = p_TemplateName)
+       AND NOT EXISTS (SELECT 1 FROM temp_materialized_views t WHERE t."Schema" = n.nspname AND t."Name" = c.relname);
+  END IF;
 
   -- What the drop takes with it and the package does not carry: the ACL, owner and comments of each view, put back
   -- after the create pass below.
@@ -267,7 +284,7 @@ BEGIN
   IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
   -- Handle indexes
-  CALL "SchemaSmith"."MissingMaterializedViewIndexesQuench"(p_WhatIf, p_UpdateFillFactor);
+  CALL "SchemaSmith"."MissingMaterializedViewIndexesQuench"(p_WhatIf, p_UpdateFillFactor, p_PreventDrop);
 
   -- Each declared index's description, by the same rules, once the index exists.
   RAISE NOTICE 'Fixup Materialized View Index Descriptions';

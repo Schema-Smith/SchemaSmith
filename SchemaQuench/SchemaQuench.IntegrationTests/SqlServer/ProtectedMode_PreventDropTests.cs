@@ -438,6 +438,81 @@ public class ProtectedMode_PreventDropTests
         return Convert.ToInt32(cmd.ExecuteScalar()) == 1;
     }
 
+    // #840: an edge constraint the package no longer declares is kept when the run may not drop removed foreign keys,
+    // whether PreventDrop says so (and the summary lists it) or the run's own DropForeignKeysRemovedFromProduct does.
+    [TestCase("PreventDrop", "true", true)]
+    [TestCase("DropForeignKeysRemovedFromProduct", "false", false)]
+    public void ARemovedEdgeConstraint_IsKept_WhenTheRunMayNotDropRemovedForeignKeys(string setting, string value, bool listed)
+    {
+        var tempDir = Path.Join(Path.GetTempPath(), $"ProtMode_Edge_{Guid.NewGuid():N}");
+
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetupSharedMocks();
+            CopyFixtureTo(tempDir);
+            var tables = Path.Join(tempDir, "Templates", "Main", "Tables");
+            File.WriteAllText(Path.Join(tables, "dbo.PmPerson.json"), GraphNode("PmPerson"));
+            File.WriteAllText(Path.Join(tables, "dbo.PmCity.json"), GraphNode("PmCity"));
+            File.WriteAllText(Path.Join(tables, "dbo.PmLivesIn.json"), GraphEdge(withConstraint: true));
+
+            using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+            conn.Open();
+            conn.ChangeDatabase(_mainDb);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = 300;
+            cmd.CommandText = "SELECT SchemaSmith.fn_ServerMajorVersion()";
+            if (Convert.ToInt32(cmd.ExecuteScalar()) < 15) Assert.Ignore("edge constraints are SQL Server 2019+");
+
+            try
+            {
+                FactoryContainer.Resolve<IConfigurationRoot>()["SchemaPackagePath"] = tempDir;
+                RunSchemaQuench();
+                Assert.That(EdgeConstraintExists(cmd), Is.True, "Setup: the edge constraint should exist.");
+
+                File.WriteAllText(Path.Join(tables, "dbo.PmLivesIn.json"), GraphEdge(withConstraint: false));
+                FactoryContainer.Resolve<IConfigurationRoot>()[setting] = value;
+                _environment.ClearReceivedCalls();
+                RunSchemaQuench();
+
+                _environment.DidNotReceive().Exit(2);
+                _environment.DidNotReceive().Exit(3);
+                Assert.That(EdgeConstraintExists(cmd), Is.True, $"With {setting} {value}, a removed edge constraint is kept.");
+                if (listed)
+                {
+                    var manifest = ReadWouldDropNames();
+                    Assert.That(manifest, Has.Some.Contains("EC_PmLivesIn"), $"The summary lists the kept edge constraint. Manifest: [{string.Join(", ", manifest)}]");
+                }
+            }
+            finally
+            {
+                FactoryContainer.Resolve<IConfigurationRoot>()[setting] = string.Empty;
+                cmd.CommandText = "DROP TABLE IF EXISTS [dbo].[PmLivesIn]; DROP TABLE IF EXISTS [dbo].[PmPerson]; DROP TABLE IF EXISTS [dbo].[PmCity];";
+                cmd.ExecuteNonQuery();
+                DropTablesAndCleanup(cmd);
+                conn.Close();
+                FactoryContainer.Resolve<IConfigurationRoot>()["SchemaPackagePath"] = string.Empty;
+                Directory.Delete(tempDir, true);
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+            }
+        }
+    }
+
+    private static string GraphNode(string name) =>
+        "{ \"Schema\": \"[dbo]\", \"Name\": \"[" + name + "]\", \"GraphType\": \"Node\", \"Columns\": [ { \"Name\": \"[Id]\", \"DataType\": \"INT\", \"Nullable\": false } ],"
+        + " \"Indexes\": [ { \"Name\": \"[PK_" + name + "]\", \"IndexColumns\": \"[Id]\", \"PrimaryKey\": true, \"Unique\": true, \"Clustered\": true } ] }";
+
+    private static string GraphEdge(bool withConstraint) =>
+        "{ \"Schema\": \"[dbo]\", \"Name\": \"[PmLivesIn]\", \"GraphType\": \"Edge\", \"Columns\": [ { \"Name\": \"[Since]\", \"DataType\": \"DATE\", \"Nullable\": true } ]"
+        + (withConstraint ? ", \"EdgeConstraints\": [ { \"Name\": \"[EC_PmLivesIn]\", \"Clauses\": [ { \"FromTable\": \"[dbo].[PmPerson]\", \"ToTable\": \"[dbo].[PmCity]\" } ], \"DeleteAction\": \"NO ACTION\" } ]" : "")
+        + " }";
+
+    private static bool EdgeConstraintExists(System.Data.IDbCommand cmd)
+    {
+        cmd.CommandText = "SELECT COUNT(*) FROM sys.edge_constraints WHERE name = 'EC_PmLivesIn' AND parent_object_id = OBJECT_ID('dbo.PmLivesIn')";
+        return Convert.ToInt32(cmd.ExecuteScalar()) == 1;
+    }
+
     private void SetupSharedMocks()
     {
         _progressLog.ClearReceivedCalls();

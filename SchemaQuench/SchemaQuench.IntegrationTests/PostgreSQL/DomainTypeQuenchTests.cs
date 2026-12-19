@@ -458,7 +458,7 @@ public class DomainTypeQuenchTests : BaseTableQuenchTests
             cmd.CommandText = $"""CREATE DOMAIN public."{domain}" AS VARCHAR(10) DEFAULT 'N'""";
             cmd.ExecuteNonQuery();
 
-            cmd.CommandText = $@"CALL ""SchemaSmith"".""DomainTypeQuench""('{_productName}', '{DomainWithDefault(domain, "'N'").Replace("'", "''")}', true);";
+            cmd.CommandText = $@"CALL ""SchemaSmith"".""DomainTypeQuench""('{_productName}', '{DomainWithDefault(domain, "'N'").Replace("'", "''")}', true, false);";
             cmd.ExecuteNonQuery();
 
             cmd.CommandText = $"""SELECT COUNT(*) FROM "SchemaSmith"."ChangeAudit" WHERE "SessionId" = pg_backend_pid() AND "ObjectName" LIKE '%{domain}'""";
@@ -495,7 +495,7 @@ public class DomainTypeQuenchTests : BaseTableQuenchTests
     private void RunDomainTypeQuench(IDbCommand cmd, string json)
     {
         cmd.CommandText =
-            $@"CALL ""SchemaSmith"".""DomainTypeQuench""('{_productName}', '{json.Replace("'", "''")}', false);";
+            $@"CALL ""SchemaSmith"".""DomainTypeQuench""('{_productName}', '{json.Replace("'", "''")}', false, false);";
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
 

@@ -9,6 +9,7 @@ using System.Linq;
 using System.Text;
 using log4net;
 using Microsoft.Extensions.Configuration;
+using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
 using Schema.DataAccess;
@@ -26,7 +27,7 @@ namespace SchemaQuench.IntegrationTests.SqlServer;
 [TestFixture("legacy")]
 public class IndexedViewTemplateScopeTests(string encoding)
 {
-    private sealed record View(string Name, string Table, string Filter = "");
+    private sealed record View(string Name, string Table, string Filter = "", bool SecondIndex = false);
     private sealed record Template(string Name, string[] Tables, View[] Views, bool PerSchema = false);
 
     private const string Reader = "iv_scope_reader";
@@ -38,6 +39,7 @@ public class IndexedViewTemplateScopeTests(string encoding)
     private readonly string _db = $"ivscope_{encoding}_{Guid.NewGuid():N}"[..28];
     private readonly string _root = Path.Join(Path.GetTempPath(), $"IvScope_{Guid.NewGuid():N}");
     private string _token = "";
+    private bool _preventDrop;
 
     private string Product => "IvScope_" + _token;
     private string Table(string name) => $"{name}_{_token}";
@@ -233,6 +235,39 @@ public class IndexedViewTemplateScopeTests(string encoding)
         });
     }
 
+    // #840: under the environment's PreventDrop, a view the template no longer declares (while it declares another) and an
+    // index removed from a view it still declares are kept, and the deployment summary lists both.
+    [Test]
+    public void UnderPreventDrop_ARemovedViewAndARemovedViewIndex_AreKept_AndListed()
+    {
+        Deploy(new Template("Main", [Table("p_a")], [V("v_a", "p_a") with { SecondIndex = true }, V("v_gone", "p_a")]));
+        Assert.That(IdOf("v_gone"), Is.Not.Null, "setup");
+        Assert.That(HasIndex("v_a", $"IX_{Table("v_a")}_n"), Is.True, "setup");
+
+        _preventDrop = true;
+        Deploy(new Template("Main", [Table("p_a")], [V("v_a", "p_a")]));
+
+        _environment.DidNotReceive().Exit(Arg.Is<int>(code => code != 0));
+        var manifest = WouldDropNames();
+        Assert.Multiple(() =>
+        {
+            Assert.That(IdOf("v_gone"), Is.Not.Null, "PreventDrop keeps a view its template no longer declares");
+            Assert.That(HasIndex("v_gone", $"CIX_{Table("v_gone")}"), Is.True, "and keeps it indexed");
+            Assert.That(HasIndex("v_a", $"IX_{Table("v_a")}_n"), Is.True, "PreventDrop keeps an index removed from a declared view");
+            Assert.That(manifest, Has.Some.Contains(Table("v_gone")), $"the summary lists the kept view: [{string.Join(", ", manifest)}]");
+            Assert.That(manifest, Has.Some.Contains($"IX_{Table("v_a")}_n"), $"the summary lists the kept index: [{string.Join(", ", manifest)}]");
+        });
+    }
+
+    private bool HasIndex(string view, string index) => Convert.ToInt32(Scalar(
+        $"SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.{Table(view)}') AND name = N'{index}'")) == 1;
+
+    private static string[] WouldDropNames()
+    {
+        var root = JObject.Parse(File.ReadAllText(Path.Join(ConfigHelper.ResolveLogPath(), "SchemaQuench - Summary.json")));
+        return (root["preventDrop"]?["wouldDrop"] as JArray)?.Select(e => e["objectName"]!.Value<string>()!).ToArray() ?? [];
+    }
+
     private void AssertUntouched(string after, params (string View, object? Id, string Template)[] views) => Assert.Multiple(() =>
     {
         foreach (var (view, id, template) in views)
@@ -302,6 +337,7 @@ public class IndexedViewTemplateScopeTests(string encoding)
             for (var i = 0; i < only.Length; i++) config[$"Target:Templates:{i}"] = only[i];
             var savedEncoding = config["Target:CompatEncoding"];
             config["Target:CompatEncoding"] = encoding;
+            config["PreventDrop"] = _preventDrop ? "true" : string.Empty;
             config["SchemaPackagePath"] = package;
             try
             {
@@ -312,6 +348,7 @@ public class IndexedViewTemplateScopeTests(string encoding)
             {
                 TemplateTargetsTestSupport.ClearTargetFilters(config);
                 config["Target:CompatEncoding"] = savedEncoding;
+                config["PreventDrop"] = string.Empty;
                 config["SchemaPackagePath"] = string.Empty;
                 LogFactory.Clear();
                 FactoryContainer.Unregister<IEnvironment>();
@@ -353,7 +390,7 @@ public class IndexedViewTemplateScopeTests(string encoding)
     private static string ViewJson(View view, bool perSchema) => $$"""
         { {{SchemaOf(perSchema)}}"Name": "[{{view.Name}}]",
           "Definition": "SELECT [code], COUNT_BIG(*) AS [n] FROM [{{(perSchema ? "{{SchemaName}}" : "dbo")}}].[{{view.Table}}]{{view.Filter}} GROUP BY [code]",
-          "Indexes": [ { "Name": "[CIX_{{view.Name}}]", "Unique": true, "Clustered": true, "IndexColumns": "[code]" } ] }
+          "Indexes": [ { "Name": "[CIX_{{view.Name}}]", "Unique": true, "Clustered": true, "IndexColumns": "[code]" }{{(view.SecondIndex ? $", {{ \"Name\": \"[IX_{view.Name}_n]\", \"IndexColumns\": \"[n]\" }}" : "")}} ] }
         """;
 
     private object? Scalar(string sql)

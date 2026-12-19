@@ -1913,7 +1913,7 @@ END CATCH";
         IF [{db}].SchemaSmith.fn_ServerMajorVersion() >= 15
           IF EXISTS (SELECT 1 FROM #EdgeConstraints WITH (NOLOCK))
                OR EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) JOIN [{db}].sys.objects o ON o.parent_object_id = OBJECT_ID(N'[{db}].' + t.[Schema] + N'.' + t.[Name]) WHERE o.[type] = 'EC')
-            EXEC [{db}].SchemaSmith.EdgeConstraintQuench @WhatIf = {SqlFlag(_whatIfOnly)}
+            EXEC [{db}].SchemaSmith.EdgeConstraintQuench @WhatIf = {SqlFlag(_whatIfOnly)}, @DropForeignKeysRemovedFromProduct = {SqlFlag(_dropRemovedForeignKeys)}, @CaptureWouldDrop = {SqlFlag(CaptureWouldDrop)}
           ELSE RAISERROR('Skipping edge constraints: none declared and none on a declared table', 10, 100) WITH NOWAIT
         IF EXISTS (SELECT 1 FROM #ForeignKeys WITH (NOLOCK) WHERE [Enforced] IS NOT NULL OR [Validated] IS NOT NULL)
              OR EXISTS (SELECT 1 FROM #CheckConstraints WITH (NOLOCK) WHERE [Enforced] IS NOT NULL OR [Validated] IS NOT NULL)
@@ -2373,7 +2373,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         SafeProgressLog("  Quenching materialized views");
 
         var updateFillFactor = _template.UpdateFillFactor.ToString().ToLowerInvariant();
-        tableCommand.CommandText = $@"CALL ""SchemaSmith"".""MaterializedViewQuench""('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(IterationMaterializedViewSchema)}', {SqlFlag(_whatIfOnly)}, {updateFillFactor}, '{EscapeSqlLiteral(_template.Name)}', '{EscapeSqlLiteral(_schemaName)}');";
+        tableCommand.CommandText = $@"CALL ""SchemaSmith"".""MaterializedViewQuench""('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(IterationMaterializedViewSchema)}', {SqlFlag(_whatIfOnly)}, {updateFillFactor}, '{EscapeSqlLiteral(_template.Name)}', '{EscapeSqlLiteral(_schemaName)}', {SqlFlag(CaptureWouldDrop)});";
 
         lock (MaterializedViewPhaseLock())
         {
@@ -2465,7 +2465,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
 
         SafeProgressLog("  Quenching domain types");
         tableCommand.CommandText =
-            $@"CALL ""SchemaSmith"".""DomainTypeQuench""('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(types)}', {SqlFlag(_whatIfOnly)});";
+            $@"CALL ""SchemaSmith"".""DomainTypeQuench""('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(types)}', {SqlFlag(_whatIfOnly)}, {SqlFlag(CaptureWouldDrop)});";
         _debugFileLocation = LogSqlScript(GetDebugFileName("Quench Domain Types"), tableCommand.CommandText);
         ExecuteNonQueryHandlingMessages(tableCommand, retryOnDeadlock: true);
         _debugFileLocation = "";
@@ -2553,7 +2553,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         // B5 fix: thread @TemplateName + @SchemaName so the existing-views lookup in the proc
         // is scoped to the iteration's schema. Regular templates pass @SchemaName = '' and the
         // proc falls through to today's all-schemas behavior.
-        tableCommand.CommandText = $@"EXEC [SchemaSmith].[IndexedViewQuench] @ProductName = '{EscapeSqlLiteral(_product.Name)}', @IndexedViewSchema = '{EscapeSqlLiteral(viewSchema)}', @WhatIf = {SqlFlag(_whatIfOnly)}, @UpdateFillFactor = {updateFillFactor}, @TemplateName = N'{EscapeSqlLiteral(_template.Name)}', @SchemaName = N'{EscapeSqlLiteral(_schemaName)}';";
+        tableCommand.CommandText = $@"EXEC [SchemaSmith].[IndexedViewQuench] @ProductName = '{EscapeSqlLiteral(_product.Name)}', @IndexedViewSchema = '{EscapeSqlLiteral(viewSchema)}', @WhatIf = {SqlFlag(_whatIfOnly)}, @UpdateFillFactor = {updateFillFactor}, @TemplateName = N'{EscapeSqlLiteral(_template.Name)}', @SchemaName = N'{EscapeSqlLiteral(_schemaName)}', @PreventDrop = {SqlFlag(CaptureWouldDrop)};";
 
         _debugFileLocation = LogSqlScript(GetDebugFileName("Quench Indexed Views"), tableCommand.CommandText);
         ExecuteNonQueryHandlingMessages(tableCommand, retryOnDeadlock: true);

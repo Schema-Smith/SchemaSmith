@@ -4,14 +4,17 @@ GO
 -- Edge constraints (#graph, SQL Server 2019): CONNECTION (node TO node, ...) ON DELETE action on an edge table.
 -- Runs after ForeignKeyQuench, once every node table a clause names exists. A constraint is compared by its clause
 -- set and action; a change is a drop and re-create (there is no ALTER), a declared one missing is created, and one
--- the package no longer declares is dropped under the table's DropForeignKeysRemovedFromProduct, as a foreign key is.
+-- the package no longer declares is dropped under DropForeignKeysRemovedFromProduct (the run's and the table's), as a
+-- foreign key is; under PreventDrop it is kept and listed.
 --
 -- sys.edge_constraints and sys.edge_constraint_clauses are 2019+, so the live read is a version-guarded dynamic
 -- statement into a temp table: this procedure is kindled on every tier, and a static reference would fail at CREATE
 -- time on an older binary. Below 2019 the live set is empty and DegradeUnsupportedFeatures has already emptied the
 -- declared one, so nothing happens.
 CREATE PROCEDURE SchemaSmith.EdgeConstraintQuench
-    @WhatIf BIT = 0
+    @WhatIf BIT = 0,
+    @DropForeignKeysRemovedFromProduct BIT = 1,
+    @CaptureWouldDrop BIT = 0
 AS
 BEGIN TRY
   DECLARE @v_SQL NVARCHAR(MAX) = ''
@@ -44,7 +47,7 @@ BEGIN TRY
     FROM #EdgeConstraintsCat c WITH (NOLOCK)
     LEFT JOIN #EdgeConstraints e WITH (NOLOCK) ON e.[Schema] = c.[Schema] AND e.[TableName] = c.[TableName] AND e.[ConstraintName] = c.[ConstraintName]
     JOIN #Tables t WITH (NOLOCK) ON t.[Schema] = c.[Schema] AND t.[Name] = c.[TableName]
-   WHERE (e.[ConstraintName] IS NULL AND ISNULL(t.[DropForeignKeysRemovedFromProduct], 1) = 1)
+   WHERE (e.[ConstraintName] IS NULL AND @DropForeignKeysRemovedFromProduct = 1 AND ISNULL(t.[DropForeignKeysRemovedFromProduct], 1) = 1)
       OR (e.[ConstraintName] IS NOT NULL AND (e.[DeleteAction] <> c.[DeleteAction] OR ISNULL(e.[ClauseSet], '') <> ISNULL(c.[ClauseSet], '')))
 
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping edge constraint ' + REPLACE(REPLACE(d.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(d.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(d.[ConstraintName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
@@ -57,6 +60,14 @@ BEGIN TRY
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
       SELECT @@SPID, 'edgeConstraint', d.[Schema] + '.' + d.[TableName] + '.' + d.[ConstraintName], 'wouldDrop'
         FROM #EdgeConstraintsToDrop d WITH (NOLOCK)
+
+  IF @CaptureWouldDrop = 1
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+      SELECT @@SPID, 'edgeConstraint', c.[Schema] + '.' + c.[TableName] + '.' + c.[ConstraintName], 'dropSuppressed'
+        FROM #EdgeConstraintsCat c WITH (NOLOCK)
+        JOIN #Tables t WITH (NOLOCK) ON t.[Schema] = c.[Schema] AND t.[Name] = c.[TableName]
+       WHERE ISNULL(t.[DropForeignKeysRemovedFromProduct], 1) = 1
+         AND NOT EXISTS (SELECT 1 FROM #EdgeConstraints e WITH (NOLOCK) WHERE e.[Schema] = c.[Schema] AND e.[TableName] = c.[TableName] AND e.[ConstraintName] = c.[ConstraintName])
 
   -- Create: declared and not live, or just dropped as changed.
   RAISERROR('Add Missing Edge Constraints', 10, 100) WITH NOWAIT

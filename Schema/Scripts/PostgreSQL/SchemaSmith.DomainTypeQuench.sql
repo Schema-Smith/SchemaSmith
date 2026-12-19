@@ -2,10 +2,13 @@
 -- Licensed for use and modification with SchemaSmith products only.
 -- Redistribution outside of SchemaSmith product usage is prohibited.
 
+-- No parameter has a default: a call shaped for an older release must not match this signature (42725, see
+-- PostgreSqlSignatureCompatibilityTests).
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."DomainTypeQuench"(
     p_ProductName VARCHAR(50),
     p_DomainTypes TEXT,
-    p_WhatIf BOOLEAN DEFAULT FALSE)
+    p_WhatIf BOOLEAN,
+    p_PreventDrop BOOLEAN)
     LANGUAGE plpgsql
   -- JIT off: see the measurement in SchemaSmith.TableQuench.sql. Every procedure carries this, not just
   -- the ones that look like entry points -- the product CALLs ModifiedTableQuench and its siblings
@@ -369,7 +372,18 @@ BEGIN
 
   -- A constraint the package no longer declares is DROPPED, which is the one place this type differs from
   -- the enum -- and safely so: it removes a rule, not data, and nothing depends on it.
+  -- Under PreventDrop it is kept, and listed for the deployment summary.
   RAISE NOTICE 'Drop Domain Constraints Removed From Product';
+  IF p_PreventDrop THEN
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
+    SELECT pg_backend_pid(), 'domain constraint', t."Schema" || '.' || t."Name" || '.' || c.conname, 'dropSuppressed'
+      FROM temp_domain_types t
+      JOIN pg_type ty ON ty.typname = t."Name" AND ty.typtype = 'd'
+      JOIN pg_namespace n ON n.oid = ty.typnamespace AND n.nspname = t."Schema"
+      JOIN pg_constraint c ON c.contypid = ty.oid AND c.contype = 'c'
+     WHERE NOT EXISTS (SELECT 1 FROM temp_domain_checks ck
+                        WHERE ck."Schema" = t."Schema" AND ck."Name" = t."Name" AND ck."ConstraintName" = c.conname);
+  END IF;
   SELECT STRING_AGG('RAISE NOTICE ''  Drop constraint % from domain type %.%'', ''' || REPLACE((c.conname)::TEXT, '''', '''''') || ''', ''' || REPLACE((t."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((t."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     'ALTER DOMAIN ' || "SchemaSmith"."QuoteName"(t."Schema") || '.' || "SchemaSmith"."QuoteName"(t."Name") || ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(c.conname) || ';' || CHR(10) ||
                     'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") ' ||
@@ -379,7 +393,8 @@ BEGIN
     JOIN pg_type ty ON ty.typname = t."Name" AND ty.typtype = 'd'
     JOIN pg_namespace n ON n.oid = ty.typnamespace AND n.nspname = t."Schema"
     JOIN pg_constraint c ON c.contypid = ty.oid AND c.contype = 'c'
-   WHERE NOT EXISTS (SELECT 1 FROM temp_domain_checks ck
+   WHERE NOT p_PreventDrop
+     AND NOT EXISTS (SELECT 1 FROM temp_domain_checks ck
                       WHERE ck."Schema" = t."Schema" AND ck."Name" = t."Name" AND ck."ConstraintName" = c.conname);
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
   IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;

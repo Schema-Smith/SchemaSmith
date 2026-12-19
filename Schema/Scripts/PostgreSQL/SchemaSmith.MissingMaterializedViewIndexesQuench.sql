@@ -2,9 +2,12 @@
 -- Licensed for use and modification with SchemaSmith products only.
 -- Redistribution outside of SchemaSmith product usage is prohibited.
 
+-- No parameter has a default: a call shaped for an older release must not match this signature (42725, see
+-- PostgreSqlSignatureCompatibilityTests).
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."MissingMaterializedViewIndexesQuench"
-  (p_WhatIf BOOLEAN = FALSE,
-   p_UpdateFillFactor BOOLEAN = TRUE)
+  (p_WhatIf BOOLEAN,
+   p_UpdateFillFactor BOOLEAN,
+   p_PreventDrop BOOLEAN)
   LANGUAGE plpgsql
   -- JIT off: see the measurement in SchemaSmith.TableQuench.sql. Every procedure carries this, not just
   -- the ones that look like entry points -- the product CALLs ModifiedTableQuench and its siblings
@@ -147,7 +150,20 @@ BEGIN
 
   RAISE NOTICE 'Materialized View Indexes - Drop Removed';
 
-  -- Drop indexes that exist in DB but not in definitions (for views that still exist)
+  -- Drop indexes that exist in DB but not in definitions (for views that still exist); under PreventDrop keep and list them
+  IF p_PreventDrop THEN
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
+    SELECT pg_backend_pid(), 'index', n.nspname || '.' || c.relname || '.' || i.relname, 'dropSuppressed'
+      FROM temp_materialized_views tv
+      JOIN pg_class c ON c.relname = tv."Name"
+                     AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = tv."Schema")
+                     AND c.relkind = 'm'
+      JOIN pg_index idx ON idx.indrelid = c.oid
+      JOIN pg_class i ON i.oid = idx.indexrelid
+      JOIN pg_namespace n ON n.oid = i.relnamespace
+     WHERE NOT EXISTS (SELECT 1 FROM temp_mv_indexes t
+                        WHERE t."ViewSchema" = tv."Schema" AND t."ViewName" = tv."Name" AND t."Name" = i.relname);
+  END IF;
   SELECT STRING_AGG('RAISE NOTICE ''  Dropping removed materialized view index %.%'', ''' || REPLACE((n.nspname)::TEXT, '''', '''''') || ''', ''' || REPLACE((i.relname)::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     'DROP INDEX IF EXISTS ' || "SchemaSmith"."QuoteName"(n.nspname) || '.' || "SchemaSmith"."QuoteName"(i.relname) || ';' || CHR(10) ||
                     'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''index'', ''' || REPLACE((n.nspname || '.' || c.relname || '.' || i.relname)::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
@@ -159,7 +175,8 @@ BEGIN
     JOIN pg_index idx ON idx.indrelid = c.oid
     JOIN pg_class i ON i.oid = idx.indexrelid
     JOIN pg_namespace n ON n.oid = i.relnamespace
-    WHERE NOT EXISTS (SELECT 1 FROM temp_mv_indexes t
+    WHERE NOT p_PreventDrop
+      AND NOT EXISTS (SELECT 1 FROM temp_mv_indexes t
                        WHERE t."ViewSchema" = tv."Schema" AND t."ViewName" = tv."Name" AND t."Name" = i.relname);
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
   IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;

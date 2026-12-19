@@ -426,6 +426,97 @@ public class ProtectedMode_PreventDropTests
         return (bool)cmd.ExecuteScalar()!;
     }
 
+    // #840: a materialized view the template no longer declares (while it declares another), an index removed from a
+    // materialized view still declared, and a CHECK removed from a domain type are kept under protection and listed.
+    [Test]
+    public void ProtectedMode_RemovedMaterializedViewViewIndexAndDomainCheck_NotDropped_ManifestLists_Exit0()
+    {
+        var tempDir = Path.Join(Path.GetTempPath(), $"ProtMode_MvDomain_{Guid.NewGuid():N}");
+
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetupSharedMocks();
+            CopyFixtureTo(tempDir);
+            var template = Path.Join(tempDir, "Templates", "Main");
+            var views = Path.Join(template, "Materialized Views");
+            var domains = Path.Join(template, "Domain Types");
+            Directory.CreateDirectory(views);
+            Directory.CreateDirectory(domains);
+            File.WriteAllText(Path.Join(views, "public.pm_keep.json"), MatView("pm_keep", secondIndex: true));
+            File.WriteAllText(Path.Join(views, "public.pm_gone.json"), MatView("pm_gone", secondIndex: false));
+            File.WriteAllText(Path.Join(domains, "public.pm_code.json"), Domain(secondCheck: true));
+
+            using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
+            conn.Open();
+            conn.ChangeDatabase(_mainDb);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = 300;
+
+            try
+            {
+                FactoryContainer.Resolve<IConfigurationRoot>()["SchemaPackagePath"] = tempDir;
+                RunSchemaQuench();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(Count(cmd, "SELECT COUNT(*) FROM pg_matviews WHERE schemaname = 'public' AND matviewname = 'pm_gone'"), Is.EqualTo(1), "Setup: pm_gone");
+                    Assert.That(Count(cmd, "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'ix_pm_keep_notes'"), Is.EqualTo(1), "Setup: the view index");
+                    Assert.That(Count(cmd, "SELECT COUNT(*) FROM pg_constraint WHERE conname = 'pm_code_short'"), Is.EqualTo(1), "Setup: the domain check");
+                });
+
+                File.Delete(Path.Join(views, "public.pm_gone.json"));
+                File.WriteAllText(Path.Join(views, "public.pm_keep.json"), MatView("pm_keep", secondIndex: false));
+                File.WriteAllText(Path.Join(domains, "public.pm_code.json"), Domain(secondCheck: false));
+
+                FactoryContainer.Resolve<IConfigurationRoot>()["PreventDrop"] = "true";
+                _environment.ClearReceivedCalls();
+                RunSchemaQuench();
+
+                _environment.DidNotReceive().Exit(2);
+                _environment.DidNotReceive().Exit(3);
+                var manifest = ReadWouldDropNames();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(Count(cmd, "SELECT COUNT(*) FROM pg_matviews WHERE schemaname = 'public' AND matviewname = 'pm_gone'"), Is.EqualTo(1),
+                        "A protected environment must not drop a materialized view for being absent from the template.");
+                    Assert.That(Count(cmd, "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'ix_pm_keep_notes'"), Is.EqualTo(1),
+                        "A protected environment must not drop an index removed from a declared materialized view.");
+                    Assert.That(Count(cmd, "SELECT COUNT(*) FROM pg_constraint WHERE conname = 'pm_code_short'"), Is.EqualTo(1),
+                        "A protected environment must not drop a CHECK removed from a domain type.");
+                    Assert.That(manifest, Has.Some.Contains("pm_gone"), $"The manifest lists the kept view. Manifest: [{string.Join(", ", manifest)}]");
+                    Assert.That(manifest, Has.Some.Contains("ix_pm_keep_notes"), $"The manifest lists the kept view index. Manifest: [{string.Join(", ", manifest)}]");
+                    Assert.That(manifest, Has.Some.Contains("pm_code_short"), $"The manifest lists the kept domain check. Manifest: [{string.Join(", ", manifest)}]");
+                });
+            }
+            finally
+            {
+                FactoryContainer.Resolve<IConfigurationRoot>()["PreventDrop"] = string.Empty;
+                cmd.CommandText = "DROP MATERIALIZED VIEW IF EXISTS public.pm_keep; DROP MATERIALIZED VIEW IF EXISTS public.pm_gone; DROP DOMAIN IF EXISTS public.pm_code;";
+                cmd.ExecuteNonQuery();
+                DropTablesAndCleanup(cmd);
+                conn.Close();
+                FactoryContainer.Resolve<IConfigurationRoot>()["SchemaPackagePath"] = string.Empty;
+                Directory.Delete(tempDir, true);
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+            }
+        }
+    }
+
+    private static string MatView(string name, bool secondIndex) =>
+        "{ \"Schema\": \"public\", \"Name\": \"" + name + "\", \"Definition\": \"SELECT \\\"Id\\\" AS id, \\\"Notes\\\" AS notes FROM public.\\\"KeeperTable\\\"\","
+        + " \"Indexes\": [ { \"Name\": \"ux_" + name + "_id\", \"Unique\": true, \"IndexColumns\": \"id\" }"
+        + (secondIndex ? ", { \"Name\": \"ix_" + name + "_notes\", \"IndexColumns\": \"notes\" }" : "") + " ] }";
+
+    private static string Domain(bool secondCheck) =>
+        "{ \"Schema\": \"public\", \"Name\": \"pm_code\", \"DataType\": \"VARCHAR(20)\", \"CheckConstraints\": [ { \"Name\": \"pm_code_not_blank\", \"Expression\": \"VALUE <> ''\" }"
+        + (secondCheck ? ", { \"Name\": \"pm_code_short\", \"Expression\": \"LENGTH(VALUE) < 10\" }" : "") + " ] }";
+
+    private static long Count(System.Data.IDbCommand cmd, string sql)
+    {
+        cmd.CommandText = sql;
+        return Convert.ToInt64(cmd.ExecuteScalar());
+    }
+
     private void SetupSharedMocks()
     {
         _progressLog.ClearReceivedCalls();

@@ -373,7 +373,7 @@ scripts.
 
 ### `preventDrop`
 
-`null` unless the environment-level [`PreventDrop`](configuration.md#preventdrop) is on. When it is, the run skips the drops by absence that `PreventDrop` covers, and this block is the receipt for what it withheld, so a protected environment can see what a full deploy would remove without removing it. [The drops it does not cover](configuration.md#what-preventdrop-does-not-cover) still happen and are not listed here.
+`null` unless the environment-level [`PreventDrop`](configuration.md#preventdrop) is on. When it is, the run skips the drops by absence that `PreventDrop` covers, and this block is the receipt for what it withheld, so a protected environment can see what a full deploy would remove without removing it. [The one exception](configuration.md#what-preventdrop-does-not-cover), a row-level security policy, is still dropped and is not listed here.
 
 ```jsonc
 "preventDrop": {

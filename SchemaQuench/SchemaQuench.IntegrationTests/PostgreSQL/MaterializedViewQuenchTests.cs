@@ -734,7 +734,10 @@ END $$;";
   '{productName ?? _productName}',
   '{viewDefinitionsJson.Replace("'", "''")}',
   {(whatIf ? "true" : "false")},
-  true
+  true,
+  '',
+  '',
+  false
 );";
         var retry = true;
         var tries = 0;

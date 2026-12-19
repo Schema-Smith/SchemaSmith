@@ -18,7 +18,8 @@ CREATE PROCEDURE [SchemaSmith].[IndexedViewQuench]
     @WhatIf BIT = 0,
     @UpdateFillFactor BIT = 0,
     @TemplateName NVARCHAR(256),
-    @SchemaName NVARCHAR(256)
+    @SchemaName NVARCHAR(256),
+    @PreventDrop BIT = 0
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -178,6 +179,14 @@ BEGIN
     FETCH NEXT FROM remove_cursor INTO @objectId, @ivSchema, @ivName;
     WHILE @@FETCH_STATUS = 0
     BEGIN
+      IF @PreventDrop = 1
+      BEGIN
+        SET @msg = N'Indexed view ' + @ivSchema + N'.' + @ivName + N' removed from template, skipping drop (PreventDrop)';
+        EXEC [SchemaSmith].[PrintWithNoWait] @msg;
+        INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, 'indexedView', @ivSchema + '.' + @ivName, 'dropSuppressed');
+      END
+      ELSE
+      BEGIN
         SET @msg = N'Dropping removed indexed view ' + @ivSchema + N'.' + @ivName;
         EXEC [SchemaSmith].[PrintWithNoWait] @msg;
         -- Drop nonclustered indexes first
@@ -196,6 +205,7 @@ BEGIN
         SET @sql = 'DROP VIEW ' + QUOTENAME(@ivSchema) + '.' + QUOTENAME(@ivName);
         IF @WhatIf = 1 EXEC [SchemaSmith].[PrintWithNoWait] @sql ELSE EXEC sp_executesql @sql;
         INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, 'indexedView', @ivSchema + '.' + @ivName, CASE WHEN @WhatIf = 1 THEN 'wouldDrop' ELSE 'dropped' END);
+      END;
 
         FETCH NEXT FROM remove_cursor INTO @objectId, @ivSchema, @ivName;
     END;
@@ -499,7 +509,18 @@ BEGIN
                         IF @WhatIf = 1 EXEC [SchemaSmith].[PrintWithNoWait] @dropSql ELSE EXEC sp_executesql @dropSql;
                     END;
 
-                    -- Drop removed nonclustered indexes (in DB but not in spec)
+                    -- Drop removed nonclustered indexes (in DB but not in spec); under PreventDrop keep and list them
+                    IF @PreventDrop = 1
+                    BEGIN
+                        INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+                        SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME(e.Name), 'dropSuppressed'
+                        FROM @ExistingIdx e
+                        WHERE e.IsClustered = 0
+                        AND NOT EXISTS (SELECT 1 FROM @DesiredIdx d WHERE d.Name = e.Name);
+                        DELETE e FROM @ExistingIdx e
+                        WHERE e.IsClustered = 0
+                        AND NOT EXISTS (SELECT 1 FROM @DesiredIdx d WHERE d.Name = e.Name);
+                    END;
                     SET @dropSql = NULL;
                     SELECT @dropSql = STRING_AGG(
                         'DROP INDEX ' + QUOTENAME(e.Name) + ' ON ' + QUOTENAME(@ivSchema) + '.' + QUOTENAME(@ivName), '; ')
