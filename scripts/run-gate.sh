@@ -30,6 +30,8 @@ for p in Schema/Schema.UnitTests SchemaQuench/SchemaQuench.UnitTests SchemaTongs
   [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
 done
 echo "TRX results: $results"
+# The PostgreSQL tests that need pgvector, which the demo server lacks: a leg of their own, with the PostgreSQL suite.
+case ",${GATE_ENGINES:-PostgreSQL}," in *,PostgreSQL,*) bash scripts/run-pgvector-leg.sh || status=1 ;; esac
 py=$(find_python) && "$py" scripts/suite-overhead.py "$results/nunit"
 # CI merges coverage from every leg, old engines included; this merges the demo engines' run. Report-only until the
 # difference between the two is measured, so a gap that only the old engines' code paths close cannot read as a red.

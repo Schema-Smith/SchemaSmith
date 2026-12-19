@@ -128,7 +128,9 @@ Every local gate except one runs on any machine with Docker, the .NET SDK, Pytho
 
 - **`scripts/run-gate.sh`** runs against the four engine stacks under `Demos/` (`docker compose up demoserver -d` in
   each engine's folder). The tests connect with each test project's `test.settings.json`, whose ports and logins
-  match the stacks' `.env` defaults.
+  match the stacks' `.env` defaults. With the PostgreSQL suite it also runs the tests that need the pgvector
+  extension, in a container of the official pgvector image that it starts and removes (`scripts/run-pgvector-leg.sh`),
+  and it collects coverage and prints CI's coverage thresholds beside it.
 - **The floor, Linux, `lower_case_table_names=1` and disposable-server sweeps** start their own throwaway containers
   and remove them when they finish. They take hours, not minutes, and need memory for one engine container at a time.
 - **The genuine-binary sweep** is maintainer-only: it needs licensed SQL Server 2008 R2-2016 installations, which no
