@@ -3,6 +3,11 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "MariaDB 13.1 and later: a script that drops a procedure or function is refused when its `DENY` cannot be read",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MySQL and MariaDB: a rebuild refuses a working copy that 2026.12.0 or earlier left",
       "packageFormat": false
     },

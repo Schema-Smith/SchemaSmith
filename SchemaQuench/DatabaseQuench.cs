@@ -4013,9 +4013,10 @@ ORDER BY po.ObjectName"
 
     private sealed class ReapplyFailedException(string message, Exception inner) : Exception(message, inner);
 
-    private void CaptureFailed(SqlScript script, string objectName, string what, string when, string consequence, Exception ex, bool inPlaceAvoidsIt)
+    private void CaptureFailed(SqlScript script, string objectName, string what, string when, string consequence, Exception ex, bool inPlaceAvoidsIt,
+        string remedy = null)
     {
-        var remedy = MissingHelper(ex) != null
+        remedy ??= MissingHelper(ex) != null
             ? $"SchemaSmith's helpers are not in {_databaseName}: deploy once with KindleTheForge on."
             : _product.Platform.GetBasePlatform() switch
             {
@@ -4025,7 +4026,7 @@ ORDER BY po.ObjectName"
             };
         var reason = $"Could not read the {what} on {objectName} {when} ({ex.Message.Trim()}), so the script was not run: {objectName} {consequence}.";
         // Only the grants are taken by a DROP; an in-place change still strips a SQL Server module's signatures.
-        var message = $"{reason} {remedy}" + (inPlaceAvoidsIt ? $" Or change the script so it alters {objectName} in place instead of dropping it." : "");
+        var message = $"{reason} {remedy}".TrimEnd() + (inPlaceAvoidsIt ? $" Or change the script so it alters {objectName} in place instead of dropping it." : "");
         // Running the script would take away what could not be read, so it is refused.
         script.HasBeenQuenched = false;
         // On SQL Server both reads run. When both fail, both reasons are said, a remedy they share once, and not the
@@ -4102,7 +4103,15 @@ ORDER BY po.ObjectName"
         }
         catch (System.Data.Common.DbException ex)
         {
-            CaptureFailed(script, ModuleAuditName(identity), "grants", "before its script dropped it", "would come back without them", ex, inPlaceAvoidsIt: true);
+            var name = ModuleAuditName(identity);
+            // MariaDB 13.1: the capture refuses when it cannot carry the routine's denies (SchemaSmith_CapturePermissions).
+            if (ex.Message.Contains("mysql.global_priv", StringComparison.Ordinal))
+                CaptureFailed(script, name, "denies", "before its script dropped it", "would come back without them", ex, inPlaceAvoidsIt: true,
+                    remedy: $"Grant SELECT on mysql.global_priv to the account that installed SchemaSmith's helpers in {_databaseName}; that table also holds every account's password hash, so grant it only where that is acceptable.");
+            else if (ex.Message.Contains("cannot put back", StringComparison.Ordinal))
+                CaptureFailed(script, name, "denies", "before its script dropped it", "would come back without them", ex, inPlaceAvoidsIt: true, remedy: "");
+            else
+                CaptureFailed(script, name, "grants", "before its script dropped it", "would come back without them", ex, inPlaceAvoidsIt: true);
             return null;
         }
     }
@@ -4895,7 +4904,9 @@ ORDER BY po.ObjectName"
             {
                 var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
                 var name = ModuleAuditName(identity);
-                SafeProgressLog($"    Would re-apply the grants on {name} after {script.LogPath}");
+                // A MariaDB deny is captured first, so the script's first line says whether there is one.
+                var what = capturedGrants.StartsWith("DENY ", StringComparison.Ordinal) ? "grants and denies" : "grants";
+                SafeProgressLog($"    Would re-apply the {what} on {name} after {script.LogPath}");
                 ChangeAudit?.Record(identity.Kind.ToString().ToLowerInvariant(), name, "wouldReapply", target: AuditTarget);
             }
             if (capturedSignatures is { } signatures)

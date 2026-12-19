@@ -33,7 +33,7 @@ reapply: BEGIN
         BEGIN
             DECLARE CONTINUE HANDLER FOR 1142 BEGIN END;
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-            VALUES (CONNECTION_ID(), CONCAT('  Would re-apply the grants on ', p_ObjectName));
+            VALUES (CONNECTION_ID(), CONCAT('  Would re-apply the ', IF(p_Script LIKE 'DENY %', 'grants and denies', 'grants'), ' on ', p_ObjectName));
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), p_Script);
             INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
             VALUES (CONNECTION_ID(), p_ObjectType, p_ObjectName, 'wouldReapply');
@@ -44,7 +44,7 @@ reapply: BEGIN
     BEGIN
         DECLARE CONTINUE HANDLER FOR 1142 BEGIN END;
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        VALUES (CONNECTION_ID(), CONCAT('  Re-applying the grants on ', p_ObjectName));
+        VALUES (CONNECTION_ID(), CONCAT('  Re-applying the ', IF(p_Script LIKE 'DENY %', 'grants and denies', 'grants'), ' on ', p_ObjectName));
     END;
     SET v_Rest = p_Script;
     WHILE v_Rest IS NOT NULL AND v_Rest <> '' DO
