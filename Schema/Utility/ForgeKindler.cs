@@ -1567,8 +1567,14 @@ public static class ForgeKindler
             sb.Append(ResolveKindleScript(s.FileName, platform, s.ReplaceParseJson, s.ReplaceTableDef, encoding,
                 serverMajorVersion, policy, xmlCompressionReadable, checkConstraintsReadable, callerRights));
 
+        return StampOf(sb.ToString());
+    }
+
+    // LF before hashing: a Windows checkout embeds the scripts with CRLF, a Linux one with LF, and released builds are LF.
+    internal static string StampOf(string resolvedScripts)
+    {
         using var sha = SHA256.Create();
-        var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()));
+        var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(resolvedScripts.Replace("\r\n", "\n", StringComparison.Ordinal)));
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 

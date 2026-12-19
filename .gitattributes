@@ -20,3 +20,7 @@ scripts/test-infra/encryption/** text eol=lf
 # DataDirectory test-infra files (Dockerfiles, my.cnf) are consumed by Docker/Linux containers the same
 # way -- a CRLF checkout breaks my.cnf parsing. Force LF.
 scripts/test-infra/datadir/** text eol=lf
+
+# The helper scripts are embedded and hashed into the kindle stamp: one text on every checkout, so a Windows build
+# embeds and deploys what a Linux build does.
+Schema/Scripts/** text eol=lf

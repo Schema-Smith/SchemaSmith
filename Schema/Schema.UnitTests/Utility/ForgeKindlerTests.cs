@@ -15,6 +15,19 @@ namespace Schema.UnitTests.Utility;
 
 public class ForgeKindlerTests
 {
+    // A Windows checkout can embed the helper scripts with CRLF and a Linux one with LF; one version must give one stamp,
+    // or the second build takes current helpers for another version's and replaces them (refused for a restricted account).
+    [Test]
+    public void TheKindleStamp_DoesNotDependOnTheScriptsLineEndings()
+    {
+        var lf = "CREATE PROCEDURE p AS\nSELECT 1\n";
+        Assert.Multiple(() =>
+        {
+            Assert.That(ForgeKindler.StampOf(lf.Replace("\n", "\r\n")), Is.EqualTo(ForgeKindler.StampOf(lf)), "CRLF and LF give one stamp");
+            Assert.That(ForgeKindler.StampOf("CREATE PROCEDURE p AS\nSELECT 2\n"), Is.Not.EqualTo(ForgeKindler.StampOf(lf)), "a changed script changes it");
+        });
+    }
+
     [Test]
     public void GetKindlingScriptNames_SqlServer_ReturnsExpectedScripts()
     {
@@ -1038,10 +1051,11 @@ public class ForgeKindlerTests
         foreach (var s in ForgeKindler.GetKindlingScripts(Platform.PostgreSQL))
             sb.Append(ForgeKindler.ResolveKindleScript(s.FileName, Platform.PostgreSQL, s.ReplaceParseJson, s.ReplaceTableDef));
         using var sha = SHA256.Create();
-        var expected = Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()))).ToLowerInvariant();
+        // With LF line endings whatever the checkout gave the build: the stamp a released (LF) build computes.
+        var expected = Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString().Replace("\r\n", "\n")))).ToLowerInvariant();
 
         Assert.That(ForgeKindler.ComputeKindleStamp(Platform.PostgreSQL), Is.EqualTo(expected),
-            "Stamp must be the hash of the resolved kindle scripts concatenated in kindle order.");
+            "Stamp must be the hash of the resolved kindle scripts concatenated in kindle order, with LF line endings.");
     }
 
     [Test]
