@@ -1,0 +1,6 @@
+# Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+# Test projects ship nothing, and their string literals reach the connection-string helpers as sources for
+# cs/insecure-sql-connection; CodeQL cannot leave one rule out of some paths, so the test projects are not scanned.
+paths-ignore:
+  - '**/*.UnitTests/**'
+  - '**/*.IntegrationTests/**'
