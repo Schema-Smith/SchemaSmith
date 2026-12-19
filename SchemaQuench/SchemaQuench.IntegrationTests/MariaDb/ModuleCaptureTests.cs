@@ -78,12 +78,9 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
     {
         RequireDeny();
         Exec($"DENY EXECUTE ON PROCEDURE `{MainDb}`.`{Procedure}` TO 'cap_user'@'%'");
-        Exec("CREATE USER IF NOT EXISTS 'cap_definer'@'%' IDENTIFIED BY 'Cap-definer-pw1!'");
         try
         {
-            Exec($"GRANT ALL ON `{MainDb}`.* TO 'cap_definer'@'%'");
-            Exec("GRANT SELECT ON mysql.procs_priv TO 'cap_definer'@'%'");
-            ReDefineTheCapture("'cap_definer'@'%'");
+            TheCaptureCannotReadDenies();
             WriteFile("Procedures", $"{Procedure}.sql", DroppingScript(303));
 
             var run = RunDrift("", NoKindle);
@@ -95,6 +92,31 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
                 Assert.That(run.Log, Has.Some.Contains("password hash"), "the remedy says what that table holds: " + run.Describe());
                 Assert.That(Definition(), Does.Contain("101").And.Not.Contain("303"), "the script did not run");
                 Assert.That(Denies(), Is.EquivalentTo(new[] { $"cap_user@%={Execute}" }), "and the deny is still there");
+            });
+        }
+        finally
+        {
+            Exec("DROP USER IF EXISTS 'cap_definer'@'%'");
+        }
+    }
+
+    // A routine that does not exist yet has no deny to lose, so its first deploy reads none and is not refused.
+    [Test]
+    public void AFirstDeployOfARoutine_IsNotRefused_WhenTheDeniesCannotBeRead()
+    {
+        RequireDeny();
+        Exec(DropProcedure);
+        try
+        {
+            TheCaptureCannotReadDenies();
+            WriteFile("Procedures", $"{Procedure}.sql", DroppingScript(707));
+
+            var run = RunDrift("", NoKindle);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
+                Assert.That(Definition(), Does.Contain("707"), "the routine was created");
             });
         }
         finally
@@ -163,6 +185,15 @@ public class ModuleCaptureTests : ModuleCaptureSharedTests
         var rows = new List<string>();
         while (reader.Read()) rows.Add(reader.GetString(0));
         return rows.ToArray();
+    }
+
+    // The capture re-created under an account that reads mysql.procs_priv but not mysql.global_priv.
+    private void TheCaptureCannotReadDenies()
+    {
+        Exec("CREATE USER IF NOT EXISTS 'cap_definer'@'%' IDENTIFIED BY 'Cap-definer-pw1!'");
+        Exec($"GRANT ALL ON `{MainDb}`.* TO 'cap_definer'@'%'");
+        Exec("GRANT SELECT ON mysql.procs_priv TO 'cap_definer'@'%'");
+        ReDefineTheCapture("'cap_definer'@'%'");
     }
 
     // Re-creates the capture under another definer; TearDown's forced re-kindle puts the real one back.

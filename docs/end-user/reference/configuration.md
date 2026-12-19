@@ -560,7 +560,7 @@ Boolean, default `false`. Also the `--WriteDebugSql` switch.
 
 #### `ArtifactPath`
 
-Directory where `WriteDebugSql` writes the files.
+Directory where `WriteDebugSql` writes the files. Unset, it is the current directory, not `LogPath`.
 
 ```json
 { "ArtifactPath": "C:\\deploy\\debug" }
