@@ -7,7 +7,10 @@
 
 1. Lint: the code-quality bot's most frequent patterns, in .cs lines added on the branch (working tree included).
 2. Copyright headers, as .github/workflows/copyright-header-check.yml checks them, over tracked and new files.
-3. Additional local checks: when this clone's git config sets schemasmith.pretestExtraChecks, that command runs from
+3. Demo schemas: every shipped package file against its committed editor schema, as the validate-demo-schemas workflow
+   checks them on a pull request (scripts/validate-demo-schemas.mjs; needs Node.js, and installs ajv as that workflow
+   does when it is missing). The product validates with .NET, which accepts patterns that editors (ECMA-262) reject.
+4. Additional local checks: when this clone's git config sets schemasmith.pretestExtraChecks, that command runs from
    the repository root, and it must pass too. Nothing in the repository sets it.
 
 Every check runs even after one fails, so one run reports everything. On a pass the script writes
@@ -16,6 +19,7 @@ gate scripts refuse to start, and the pre-push hook refuses a push, without a ma
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -166,6 +170,23 @@ def copyright_headers():
     return [f"{checked} files, all carry the header."], True
 
 
+def demo_schemas():
+    node = shutil.which("node")
+    if not node:
+        return ["node is not on PATH: install Node.js 22 or later; the validate-demo-schemas workflow runs this check "
+                "on every pull request."], False
+    if not os.path.exists(os.path.join(ROOT, "node_modules", "ajv", "package.json")):
+        npm = shutil.which("npm")
+        installed = npm and subprocess.run([npm, "install", "ajv@8", "--no-save", "--no-audit", "--no-fund"], cwd=ROOT,
+                                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if not installed or installed.returncode != 0:
+            return ["could not install ajv@8 with npm (run: npm install ajv@8 --no-save --no-audit --no-fund)."], False
+    done = subprocess.run([node, os.path.join("scripts", "validate-demo-schemas.mjs")], cwd=ROOT, capture_output=True,
+                          text=True, encoding="utf-8", errors="replace")
+    lines = (done.stdout + done.stderr).strip().splitlines() or ["no output."]
+    return (lines[-2:], True) if done.returncode == 0 else (lines, False)
+
+
 def extra_checks():
     command = git("config", "--get", "schemasmith.pretestExtraChecks").strip()
     if not command:
@@ -183,7 +204,8 @@ def main(argv):
         return 0 if ok else 1
 
     failed = []
-    for label, check in (("lint", lambda: lint(base)), ("copyright", copyright_headers), ("extra", extra_checks)):
+    for label, check in (("lint", lambda: lint(base)), ("copyright", copyright_headers),
+                         ("demo-schemas", demo_schemas), ("extra", extra_checks)):
         lines, ok = check()
         for line in lines:
             print(f"  [{label}] {line}")

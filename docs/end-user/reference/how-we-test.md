@@ -115,7 +115,9 @@ Each gate script records its pass in a ledger, against a hash of the inputs that
 only that engine's gates, unit tests reach the unit gate, and documentation reaches none. The hook refuses a push while
 any gate the branch's changes reach has not passed on what the push carries. Before any test sweep starts,
 `python3 scripts/pretest.py` must pass on the exact tree under test: in seconds it runs the lint for the code-quality
-patterns CI's review bot flags and the copyright-header check, then writes the marker every gate script looks for. A
+patterns CI's review bot flags, the copyright-header check, and the demo-schema check (every shipped package file
+against its committed editor schema, in Node.js as the pull request's workflow runs it, because an editor's regular
+expressions reject some patterns .NET accepts), then writes the marker every gate script looks for. A
 clone can add its own checks to it with `git config schemasmith.pretestExtraChecks "<command>"`; the command runs from
 the repository root, and the marker is written only when it passes too. A partial run, such as one engine or a test
 filter, records nothing.
