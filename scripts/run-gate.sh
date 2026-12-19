@@ -33,16 +33,14 @@ echo "TRX results: $results"
 # The PostgreSQL tests that need pgvector, which the demo server lacks: a leg of their own, with the PostgreSQL suite.
 case ",${GATE_ENGINES:-PostgreSQL}," in *,PostgreSQL,*) bash scripts/run-pgvector-leg.sh || status=1 ;; esac
 py=$(find_python) && "$py" scripts/suite-overhead.py "$results/nunit"
-# CI merges coverage from every leg, old engines included; this merges the demo engines' run. Report-only until the
-# difference between the two is measured, so a gap that only the old engines' code paths close cannot read as a red.
-if command -v reportgenerator >/dev/null 2>&1; then
-  reportgenerator "-reports:$results/**/coverage.cobertura.xml" "-targetdir:$results/coverage-merged" "-reporttypes:Cobertura" \
+# CI merges coverage from every leg, old engines included; the demo engines alone land a few tenths under it, well above
+# every threshold, so a full run enforces CI's thresholds. An engine-subset run lacks the other engines' paths: it reports.
+command -v reportgenerator >/dev/null 2>&1 \
+  && reportgenerator "-reports:$results/**/coverage.cobertura.xml" "-targetdir:$results/coverage-merged" "-reporttypes:Cobertura" \
     > "$results/reportgenerator.log" 2>&1 \
-    && "$py" scripts/check-coverage-thresholds.py "$results/coverage-merged/Cobertura.xml" --report-only \
-    || echo "Coverage: could not merge or read the coverage files (see $results/reportgenerator.log)."
-else
-  echo "Coverage: reportgenerator is not installed (dotnet tool install -g dotnet-reportgenerator-globaltool); CI's thresholds were not read."
-fi
+  || echo "Coverage: reportgenerator is missing or could not merge the coverage files (see $results/reportgenerator.log)."
+"$py" scripts/check-coverage-thresholds.py "$results/coverage-merged/Cobertura.xml" \
+  ${GATE_ENGINES:+--partial-engines "$GATE_ENGINES"} || status=1
 if [ $status -eq 0 ]; then
   engines=",${GATE_ENGINES:-SqlServer,PostgreSQL,MySQL,MariaDb},"
   gates=(unit)

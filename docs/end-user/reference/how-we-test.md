@@ -130,7 +130,9 @@ Every local gate except one runs on any machine with Docker, the .NET SDK, Pytho
   each engine's folder). The tests connect with each test project's `test.settings.json`, whose ports and logins
   match the stacks' `.env` defaults. With the PostgreSQL suite it also runs the tests that need the pgvector
   extension, in a container of the official pgvector image that it starts and removes (`scripts/run-pgvector-leg.sh`),
-  and it collects coverage and prints CI's coverage thresholds beside it.
+  It collects coverage and holds a full run to CI's coverage thresholds, so a run that would fail the Coverage Gate
+  fails here first (it needs ReportGenerator: `dotnet tool install -g dotnet-reportgenerator-globaltool`). A run
+  limited with `GATE_ENGINES` prints the thresholds without enforcing them, since the engines it skips cover code too.
 - **The floor, Linux, `lower_case_table_names=1` and disposable-server sweeps** start their own throwaway containers
   and remove them when they finish. They take hours, not minutes, and need memory for one engine container at a time.
 - **The genuine-binary sweep** is maintainer-only: it needs licensed SQL Server 2008 R2-2016 installations, which no
