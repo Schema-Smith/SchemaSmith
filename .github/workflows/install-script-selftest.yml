@@ -1,0 +1,26 @@
+name: Install Script Self-Test
+
+# Runs packaging/install/install.sh, piped as users pipe it, under sh, bash, dash and zsh against a fake release (no
+# network, nothing installed outside a temp folder). The release's install smoke runs the published script on real
+# runners; this tests the repository's copy before it is published.
+
+on:
+  pull_request:
+    paths: ['packaging/install/**', '.github/workflows/install-script-selftest.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the shells
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh dash
+
+      - name: install.sh under every shell
+        run: bash packaging/install/tests/run-tests.sh sh bash dash zsh

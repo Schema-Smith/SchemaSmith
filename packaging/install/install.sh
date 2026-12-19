@@ -1,5 +1,6 @@
 #!/bin/sh
-# SchemaSmith install script — POSIX sh, no bash-isms.
+# SchemaSmith install script — POSIX sh, no bash-isms. It also runs under zsh, which neither splits an unquoted
+# variable into words nor accepts a glob that matches nothing: write lists out, and give every glob a match.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Schema-Smith/SchemaSmith/main/packaging/install/install.sh | sh
@@ -15,7 +16,6 @@
 set -eu
 
 REPO="Schema-Smith/SchemaSmith"
-TOOLS="SchemaQuench SchemaTongs DataTongs SchemaShears"
 
 WORK=$(mktemp -d 2>/dev/null || mktemp -d -t schemasmith-install)
 trap 'rm -rf "$WORK"' EXIT INT TERM
@@ -71,7 +71,7 @@ need_cmd() {
 }
 
 # Picks sha256sum (Linux/coreutils) or shasum -a 256 (macOS/BSD).
-# Sets SHA256_CMD to the resolved command.
+# Sets SHA256_CMD to the resolved command's name, for the log; sha256_of runs it.
 detect_sha256_cmd() {
   if command -v sha256sum >/dev/null 2>&1; then
     SHA256_CMD="sha256sum"
@@ -79,6 +79,14 @@ detect_sha256_cmd() {
     SHA256_CMD="shasum -a 256"
   else
     fail "Neither sha256sum nor shasum is available. Install GNU coreutils ('apt install coreutils', 'brew install coreutils') or perl shasum."
+  fi
+}
+
+sha256_of() {
+  if [ "$SHA256_CMD" = "sha256sum" ]; then
+    sha256sum "$1"
+  else
+    shasum -a 256 "$1"
   fi
 }
 
@@ -143,7 +151,7 @@ verify_sha256() {
   if [ -z "$expected" ]; then
     fail "No SHA256 entry for ${bundle_name} in SHA256SUMS. The release manifest may be corrupted or stale."
   fi
-  actual=$(${SHA256_CMD} "$BUNDLE_PATH" | awk '{print $1}')
+  actual=$(sha256_of "$BUNDLE_PATH" | awk '{print $1}')
   if [ "$expected" != "$actual" ]; then
     fail "Checksum mismatch for ${bundle_name} (expected ${expected}, got ${actual}). Re-run; if persistent, file an issue."
   fi
@@ -159,7 +167,7 @@ extract_and_install() {
   tar -xzf "$BUNDLE_PATH" -C "$extract_dir" \
     || fail "Failed to extract ${bundle_name} — possibly a corrupt download."
 
-  for tool in $TOOLS; do
+  for tool in SchemaQuench SchemaTongs DataTongs SchemaShears; do
     src="${extract_dir}/${tool}"
     if [ ! -f "$src" ]; then
       fail "Bundle is missing ${tool}. Re-run; if persistent, file an issue."
@@ -177,9 +185,9 @@ extract_and_install() {
   # binaries in TARGET or every CLI invocation fails with
   # "Failed to load app-local ICU: libicudata.so.<ver>". macOS RIDs use
   # system libicu and ship no libicu*.so.* files, so this loop is a
-  # no-op on Darwin.
-  for lib in "${extract_dir}"/libicu*.so.*; do
-    [ -e "$lib" ] || continue
+  # no-op on Darwin. The glob is the whole folder, which always holds the tools, so zsh has a match to give.
+  for lib in "${extract_dir}"/*; do
+    case "${lib##*/}" in libicu*.so.*) ;; *) continue ;; esac
     install -m 0644 "$lib" "${TARGET}/${lib##*/}" \
       || fail "Cannot write ${TARGET}/${lib##*/}. Re-run with sudo, or set INSTALL_DIR=<writable path>."
     info "Installed ${TARGET}/${lib##*/}"
