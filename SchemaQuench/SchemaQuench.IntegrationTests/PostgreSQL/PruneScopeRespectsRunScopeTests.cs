@@ -14,6 +14,8 @@ using System.Data;
 using System.IO;
 using System.Linq;
 
+using SchemaQuench.IntegrationTests.Shared;
+
 namespace SchemaQuench.IntegrationTests.PostgreSQL;
 
 /// <summary>
@@ -22,6 +24,11 @@ namespace SchemaQuench.IntegrationTests.PostgreSQL;
 [Category("PostgreSQL")]
 public class PruneScopeRespectsRunScopeTests
 {
+    private readonly DeferredCleanup _cleanup = new();
+
+    [TearDown]
+    public void FailOnACleanupThatFailedAfterAPassingTest() => _cleanup.ThrowIfTestPassed();
+
     private const string ProductName = "SchemaTemplateProduct";
     private const string TenantBodyTemplate = "TenantBody";
 
@@ -179,7 +186,9 @@ CREATE TABLE IF NOT EXISTS public.schematemplate_tenants (name VARCHAR(128) NOT 
         conn.Close();
     }
 
-    private void DropTenantSchemas(IEnumerable<string> tenants)
+    private void DropTenantSchemas(IEnumerable<string> tenants) => _cleanup.Run("Dropping the tenant schemas", () => DropTenantSchemasNow(tenants));
+
+    private void DropTenantSchemasNow(IEnumerable<string> tenants)
     {
         using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
         conn.Open();

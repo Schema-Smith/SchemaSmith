@@ -12,6 +12,8 @@ using System.Collections.Generic;
 using System.Data;
 using System.IO;
 
+using SchemaQuench.IntegrationTests.Shared;
+
 namespace SchemaQuench.IntegrationTests.PostgreSQL;
 
 /// <summary>
@@ -31,6 +33,11 @@ namespace SchemaQuench.IntegrationTests.PostgreSQL;
 [Category("PostgreSQL")]
 public class FailureIsolationTests
 {
+    private readonly DeferredCleanup _cleanup = new();
+
+    [TearDown]
+    public void FailOnACleanupThatFailedAfterAPassingTest() => _cleanup.ThrowIfTestPassed();
+
     private const string FailureProductName = "SchemaTemplateFailureProduct";
     private const string DbFailureProductName = "SchemaTemplateDbFailureProduct";
 
@@ -418,7 +425,10 @@ $$;";
         conn.Close();
     }
 
-    private void DropTenantSchemas(IEnumerable<string> tenants, string productName)
+    private void DropTenantSchemas(IEnumerable<string> tenants, string productName) =>
+        _cleanup.Run("Dropping the tenant schemas", () => DropTenantSchemasNow(tenants, productName));
+
+    private void DropTenantSchemasNow(IEnumerable<string> tenants, string productName)
     {
         using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
         conn.Open();

@@ -15,6 +15,8 @@ using System.Data;
 using System.IO;
 using System.Linq;
 
+using SchemaQuench.IntegrationTests.Shared;
+
 namespace SchemaQuench.IntegrationTests.SqlServer;
 
 /// <summary>
@@ -32,6 +34,11 @@ namespace SchemaQuench.IntegrationTests.SqlServer;
 [Category("SqlServer")]
 public class SchemaTemplateHappyPathTests
 {
+    private readonly DeferredCleanup _cleanup = new();
+
+    [TearDown]
+    public void FailOnACleanupThatFailedAfterAPassingTest() => _cleanup.ThrowIfTestPassed();
+
     private const string ProductName = "SchemaTemplateProduct";
     private const string TenantBodyTemplate = "TenantBody";
     private const string SharedTemplate = "Shared";
@@ -1447,7 +1454,9 @@ IF OBJECT_ID('dbo.SchemaTemplateTenants', 'U') IS NULL
         conn.Close();
     }
 
-    private void DropTenantSchemas(IEnumerable<string> tenants)
+    private void DropTenantSchemas(IEnumerable<string> tenants) => _cleanup.Run("Dropping the tenant schemas", () => DropTenantSchemasNow(tenants));
+
+    private void DropTenantSchemasNow(IEnumerable<string> tenants)
     {
         using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
         conn.Open();
