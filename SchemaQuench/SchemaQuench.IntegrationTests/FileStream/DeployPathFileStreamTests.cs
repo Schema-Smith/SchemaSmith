@@ -56,6 +56,28 @@ public class DeployPathFileStreamTests
                           + $"FILEGROUP FsFg CONTAINS FILESTREAM DEFAULT (NAME = {db}_fs, FILENAME = '{dataPath}{db}Fs') "
                           + $"LOG ON (NAME = {db}_l, FILENAME = '{dataPath}{db}.ldf')";
         cmd.ExecuteNonQuery();
+        // Cleanup starts the moment the database exists: anything that throws before the deploy (the package, the
+        // settings) would otherwise leave it on the server.
+        try
+        {
+            Deploy(environment, progress, errors, conn, cmd, dir, db, whatIf);
+        }
+        finally
+        {
+            try
+            {
+                conn.ChangeDatabase("master");
+                Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(cmd, db);
+            }
+            catch (DbException e) { TestContext.Error.WriteLine($"Could not drop {db}, left on {Instance}: {e.Message}"); }
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+            catch (IOException) { /* a held log handle must not fail the test */ }
+        }
+    }
+
+    private static void Deploy(IEnvironment environment, ILog progress, ILog errors, IDbConnection conn, IDbCommand cmd,
+        string dir, string db, bool whatIf)
+    {
         WritePackage(dir, db);
 
         lock (FactoryContainer.SharedLockObject)
@@ -104,14 +126,6 @@ public class DeployPathFileStreamTests
                 foreach (var kv in saved) config[kv.Key] = kv.Value;
                 LogFactory.Clear();
                 FactoryContainer.Unregister<IEnvironment>();
-                try
-                {
-                    conn.ChangeDatabase("master");
-                    Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(cmd, db);
-                }
-                catch (DbException) { /* best-effort cleanup */ }
-                try { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
-                catch (IOException) { /* a held log handle must not fail the test */ }
             }
         }
     }
