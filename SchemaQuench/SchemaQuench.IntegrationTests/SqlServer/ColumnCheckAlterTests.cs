@@ -1,0 +1,139 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using Microsoft.Data.SqlClient;
+using NUnit.Framework;
+using Schema.Domain;
+using SchemaQuench.IntegrationTests.Shared;
+
+namespace SchemaQuench.IntegrationTests.SqlServer;
+
+/// <summary>
+/// SQL Server refuses ALTER COLUMN while a check is on the column, so a check there is dropped for the column's change.
+/// It is dropped, the column altered and the declared check added back in one transaction: stored rows the declared
+/// check refuses leave the column and its old check as they were. SQL Server only: the other engines change a column's
+/// type with its checks in place.
+/// </summary>
+[Category("SqlServer")]
+[Category("Integration")]
+[NonParallelizable]
+public class ColumnCheckAlterTests : ObjectScriptDeployFixture
+{
+    private const string Table = "cca_orders", Named = "ck_cca_orders_v";
+
+    protected override Platform Platform => Platform.SqlServer;
+    protected override string MainDb => FixtureSetup.MainDb;
+    protected override string MainConnectionString => TestConnection("master");
+    protected override string ConfigPrefix => "SqlServer";
+    protected override string ProductName => "ColumnCheckAlterProduct";
+
+    private string Qualified => $"[{MainDb}].[dbo].[{Table}]";
+
+    [SetUp]
+    [TearDown]
+    public void DropIt() => Exec($"IF OBJECT_ID(N'{Qualified}', N'U') IS NOT NULL DROP TABLE {Qualified}");
+
+    /// <param name="type">The column's type.</param>
+    /// <param name="named">The named check's expression, or null for none.</param>
+    /// <param name="column">The check written on the column, or null for none.</param>
+    private void WriteTable(string type, string named, string column)
+    {
+        var columnCheck = column == null ? "" : $", \"CheckExpression\": \"{column}\"";
+        var checks = named == null ? "" : $", \"CheckConstraints\": [ {{ \"Name\": \"[{Named}]\", \"Expression\": \"{named}\" }} ]";
+        WriteFile("Tables", Table + ".json", $$"""
+            { "Schema": "[dbo]", "Name": "[{{Table}}]",
+              "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false },
+                           { "Name": "[v]", "DataType": "{{type}}", "Nullable": false{{columnCheck}} } ],
+              "Indexes": [ { "Name": "[pk_{{Table}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ]{{checks}} }
+            """);
+    }
+
+    private void DeployedWithARow(string named, string column)
+    {
+        WritePackage("");
+        WriteTable("DECIMAL(9,2)", named, column);
+        Deploy();
+        Exec($"INSERT INTO {Qualified} (id, v) VALUES (1, 5.25)");
+    }
+
+    private long Precision() => Count($"SELECT precision FROM [{MainDb}].sys.columns WHERE [object_id] = OBJECT_ID(N'{Qualified}') AND [name] = 'v'");
+
+    private string Checks() => Scalar(
+        $"SELECT STUFF((SELECT ' ' + definition FROM [{MainDb}].sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'{Qualified}') ORDER BY definition FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')")?.ToString();
+
+    private bool Refused(string sql)
+    {
+        try { Exec(sql); return false; }
+        catch (SqlException) { return true; }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void AColumnChange_WithACheckTheRowsBreak_KeepsTheColumnAndTheOldCheck(bool named)
+    {
+        DeployedWithARow(named ? "[v] > 0" : null, named ? null : "[v] > 0");
+        WriteTable("DECIMAL(12,2)", named ? "[v] > 10" : null, named ? null : "[v] > 10");
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "the row breaks the declared check: " + string.Join(" | ", run.Log));
+            Assert.That(Precision(), Is.EqualTo(9), "the column is as it was");
+            Assert.That(Checks(), Is.EqualTo("([v]>(0))"), "and so is its check");
+            Assert.That(Refused($"INSERT INTO {Qualified} (id, v) VALUES (2, -1)"), Is.True, "which still refuses a row");
+        });
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void AColumnChange_WithACheckTheRowsFit_AltersTheColumnAndPutsTheDeclaredCheckOn(bool named)
+    {
+        DeployedWithARow(named ? "[v] > 0" : null, named ? null : "[v] > 0");
+        WriteTable("DECIMAL(12,2)", named ? "[v] > 1" : null, named ? null : "[v] > 1");
+
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Precision(), Is.EqualTo(12));
+            Assert.That(Checks(), Is.EqualTo("([v]>(1))"), "one check, as declared");
+            Assert.That(run.Log, Has.Some.Contains($"Altering the columns of [dbo].[{Table}] with their check constraints in one transaction"));
+        });
+    }
+
+    [Test]
+    public void AColumnChange_WithAnUnchangedCheck_PutsItBackBeforeTheScriptsBetweenTheSteps()
+    {
+        DeployedWithARow("[v] > 0", null);
+        WritePackage("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
+        WriteFile("Between", "needs-check.sql",
+            $"IF OBJECT_ID(N'dbo.{Named}', N'C') IS NULL RAISERROR('the check is missing between the table and key steps', 16, 1);");
+        WriteTable("DECIMAL(12,2)", "[v] > 0", null);
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Null, "the script between the steps finds the check: " + string.Join(" | ", run.Log));
+            Assert.That(Precision(), Is.EqualTo(12));
+            Assert.That(Checks(), Is.EqualTo("([v]>(0))"));
+            Assert.That(Deploy().Audit, Has.None.Matches<ChangeAuditRow>(r => r.ObjectType == "constraint"), "and the next deploy changes nothing");
+        });
+    }
+
+    [Test]
+    public void ThePreview_ShowsTheUnit_AndChangesNothing()
+    {
+        DeployedWithARow(null, "[v] > 0");
+        WriteTable("DECIMAL(12,2)", null, "[v] > 1");
+
+        var run = Deploy(whatIf: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Log, Has.Some.Contains($"Altering the columns of [dbo].[{Table}] with their check constraints in one transaction"));
+            Assert.That(Precision(), Is.EqualTo(9));
+            Assert.That(Checks(), Is.EqualTo("([v]>(0))"));
+        });
+    }
+}

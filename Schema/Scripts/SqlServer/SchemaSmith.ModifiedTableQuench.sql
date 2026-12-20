@@ -2531,7 +2531,10 @@ BEGIN TRY
   
   RAISERROR('Identify Check Constraints To Drop Based On Column Changes', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#ChecksToDropForChanges') IS NOT NULL DROP TABLE #ChecksToDropForChanges
-  SELECT cc.[Schema], cc.[TableName], CheckName = ck.[name]
+  SELECT cc.[Schema], cc.[TableName], CheckName = ck.[name] COLLATE DATABASE_DEFAULT,
+         [CheckColumn] = CASE WHEN ck.parent_column_id <> 0 THEN COL_NAME(ck.parent_object_id, ck.parent_column_id) END COLLATE DATABASE_DEFAULT,
+         [PlainAlter] = CAST(CASE WHEN cc.[MustDropAndRecreate] = 0 AND cc.[MustSwapColumn] = 0 AND cc.[DropOnly] = 0 THEN 1 ELSE 0 END AS BIT),
+         [InUnit] = CAST(0 AS BIT)
     INTO #ChecksToDropForChanges
     FROM sys.check_constraints ck
     JOIN #ColumnChanges cc WITH (NOLOCK) ON ck.[parent_object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]) 
@@ -2541,6 +2544,24 @@ BEGIN TRY
                                         AND NOT EXISTS (SELECT 1 FROM #SuppressedColumnDrops s WITH (NOLOCK)
                                                           WHERE s.[Schema] = cc.[Schema] AND s.[TableName] = cc.[TableName] AND s.[ColumnName] = cc.[ColumnName])  -- #358
 
+  -- A check on columns that are only altered waits for 'Alter Columns With The Check Constraints On Them', which drops it,
+  -- alters the columns and adds the declared check back in one transaction. One on a column that is swapped, dropped or
+  -- created again is dropped here, as is every check on a table with an online column change: the drop's schema lock
+  -- would make that change block the table for its whole length.
+  IF OBJECT_ID('tempdb..#CheckAlterTables') IS NOT NULL DROP TABLE #CheckAlterTables
+  SELECT DISTINCT fc.[Schema], fc.[TableName]
+    INTO #CheckAlterTables
+    FROM #ChecksToDropForChanges fc WITH (NOLOCK)
+   WHERE NOT EXISTS (SELECT 1 FROM #ChecksToDropForChanges f2 WITH (NOLOCK)
+                      WHERE f2.[Schema] = fc.[Schema] AND f2.[TableName] = fc.[TableName] AND f2.[CheckName] = fc.[CheckName] AND f2.[PlainAlter] = 0)
+     AND NOT EXISTS (SELECT 1 FROM #ColumnOnline co WITH (NOLOCK)
+                      WHERE co.[Schema] = fc.[Schema] AND co.[TableName] = fc.[TableName] AND co.[Form] = 'online')
+  UPDATE fc SET [InUnit] = 1
+    FROM #ChecksToDropForChanges fc
+   WHERE EXISTS (SELECT 1 FROM #CheckAlterTables t WITH (NOLOCK) WHERE t.[Schema] = fc.[Schema] AND t.[TableName] = fc.[TableName])
+     AND NOT EXISTS (SELECT 1 FROM #ChecksToDropForChanges f2 WITH (NOLOCK)
+                      WHERE f2.[Schema] = fc.[Schema] AND f2.[TableName] = fc.[TableName] AND f2.[CheckName] = fc.[CheckName] AND f2.[PlainAlter] = 0)
+
   RAISERROR('Drop Check Constraints Referencing Modified Columns', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping check constraint ' + REPLACE(REPLACE(fc.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(fc.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(fc.CheckName, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   -- The audit rides inside the guard: a check matched through two changed columns appears twice
@@ -2548,9 +2569,10 @@ BEGIN TRY
                                   'IF OBJECT_ID(N''' + REPLACE((fc.[Schema] + '.' + QUOTENAME(fc.CheckName)) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL BEGIN ALTER TABLE ' + fc.[Schema] + '.' + fc.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(fc.CheckName) + '; ' +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE((fc.[Schema] + '.' + fc.[TableName] + '.' + fc.CheckName) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped''); END' AS NVARCHAR(MAX))
                            FROM #ChecksToDropForChanges fc WITH (NOLOCK)
+                           WHERE fc.[InUnit] = 0
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
-  -- WhatIf twin of the embedded audit above; same source.
+  -- WhatIf twin of the embedded audit above and of the drop in the column pass; same source.
   IF @WhatIf = 1
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
       SELECT DISTINCT @@SPID, 'constraint', fc.[Schema] + '.' + fc.[TableName] + '.' + fc.CheckName, 'wouldDrop'
@@ -2855,8 +2877,8 @@ BEGIN TRY
     JOIN sys.check_constraints ck ON ck.[parent_object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name])
   
   -- A check whose definition changed is replaced by MissingIndexesAndConstraintsQuench, its drop and add in one
-  -- transaction, so rows the new definition refuses leave the old one in force. Only a check on a column whose
-  -- definition changes is dropped here (above), because ALTER COLUMN needs it gone.
+  -- transaction, so rows the new definition refuses leave the old one in force. A check on a column whose definition
+  -- changes is dropped by this procedure, because ALTER COLUMN needs it gone (above, or with the column's alter below).
 
   -- A check on a column that differs from the column's declared check, while another check there matches it, is not
   -- the column's check changed: it is left over (a named check that left the package) and only dropped.
@@ -2974,7 +2996,8 @@ BEGIN TRY
                               AND ec.[CheckName] = SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]))
 
   RAISERROR('Alter Modified Columns', 10, 100) WITH NOWAIT
-  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Altering Column ' + REPLACE(REPLACE(cc.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(cc.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(cc.[ColumnName], '''', ''''''), '%', '%%') +
+  IF OBJECT_ID('tempdb..#ColumnAlters') IS NOT NULL DROP TABLE #ColumnAlters
+  SELECT cc.[Schema], cc.[TableName], cc.[ColumnName], [Script] = CAST('RAISERROR(''  Altering Column ' + REPLACE(REPLACE(cc.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(cc.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(cc.[ColumnName], '''', ''''''), '%', '%%') +
                                   REPLACE(REPLACE((CASE WHEN co.[Form] = 'online' THEN ' (online)' WHEN co.[Form] = 'unavailable' THEN ' (offline: ' + co.[Reason] + ')' ELSE '' END) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   -- The options SQL Server wants off first, the definition when it changed, then the options to put on or
                                   -- back (#510): each its own ALTER COLUMN.
@@ -2986,13 +3009,78 @@ BEGIN TRY
                                   [OptionsAfter] +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, ''column'', N''' + REPLACE((cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ColumnName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'', ' +
                                   CASE WHEN co.[Form] IS NULL THEN 'NULL' ELSE '''' + co.[Form] + '''' END + ');' AS NVARCHAR(MAX))
+    INTO #ColumnAlters
                            FROM #ColumnChanges cc WITH (NOLOCK)
                            LEFT JOIN #ColumnOnline co WITH (NOLOCK) ON co.[Schema] = cc.[Schema] AND co.[TableName] = cc.[TableName] AND co.[ColumnName] = cc.[ColumnName]
                            WHERE [MustDropAndRecreate] = 0
                              AND [MustSwapColumn] = 0
                              AND [DropOnly] = 0
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + ca.[Script]
+                           FROM #ColumnAlters ca WITH (NOLOCK)
+                           WHERE NOT EXISTS (SELECT 1 FROM #CheckAlterTables t WITH (NOLOCK) WHERE t.[Schema] = ca.[Schema] AND t.[TableName] = ca.[TableName])
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+
+  -- A table whose checks were left for this step: the checks are dropped, its columns altered and the declared checks
+  -- added back in one transaction, so stored rows the new form refuses leave the old column and checks in force.
+  IF EXISTS (SELECT 1 FROM #CheckAlterTables WITH (NOLOCK))
+  BEGIN
+  RAISERROR('Alter Columns With The Check Constraints On Them', 10, 100) WITH NOWAIT
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Altering the columns of ' + REPLACE(REPLACE(t.[Schema] + '.' + t.[TableName], '''', ''''''), '%', '%%') + ' with their check constraints in one transaction'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+                                  'SET XACT_ABORT ON;' + CHAR(13) + CHAR(10) + 'BEGIN TRANSACTION;' +
+                                  ISNULL((SELECT CHAR(13) + CHAR(10) + 'IF OBJECT_ID(N''' + REPLACE((fc.[Schema] + '.' + QUOTENAME(fc.[CheckName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL BEGIN ALTER TABLE ' + fc.[Schema] + '.' + fc.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(fc.[CheckName]) + '; ' +
+                                                 'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE((fc.[Schema] + '.' + fc.[TableName] + '.' + fc.[CheckName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped''); END'
+                                            FROM (SELECT DISTINCT [Schema], [TableName], [CheckName] FROM #ChecksToDropForChanges WITH (NOLOCK) WHERE [InUnit] = 1) fc
+                                           WHERE fc.[Schema] = t.[Schema] AND fc.[TableName] = t.[TableName]
+                                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), '') +
+                                  ISNULL((SELECT CHAR(13) + CHAR(10) + ca.[Script]
+                                            FROM #ColumnAlters ca WITH (NOLOCK)
+                                           WHERE ca.[Schema] = t.[Schema] AND ca.[TableName] = t.[TableName]
+                                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), '') +
+                                  -- The named checks the package declares, as the indexes step creates them.
+                                  ISNULL((SELECT CHAR(13) + CHAR(10) + 'ALTER TABLE ' + ck.[Schema] + '.' + ck.[TableName] + CASE WHEN ISNULL(ck.[Validated], 1) = 0 THEN ' WITH NOCHECK' ELSE '' END + ' ADD CONSTRAINT ' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(ck.[ConstraintName])) +
+                                                 ' CHECK ' + CASE WHEN ISNULL(ck.[NotForReplication], 0) = 1 THEN 'NOT FOR REPLICATION ' ELSE '' END + '(' + ck.[Expression] + ');' + CHAR(13) + CHAR(10) +
+                                                 'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, ''constraint'', N''' + REPLACE((ck.[Schema] + '.' + ck.[TableName] + '.' + ck.[ConstraintName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'', ' +
+                                                 CASE WHEN EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = ck.[Schema] AND ot.[Name] = ck.[TableName] AND ot.[Mode] <> 'OFF') THEN '''notCovered''' ELSE 'NULL' END + ');'
+                                            FROM #CheckConstraints ck WITH (NOLOCK)
+                                           WHERE ck.[Schema] = t.[Schema] AND ck.[TableName] = t.[TableName]
+                                             AND EXISTS (SELECT 1 FROM #ChecksToDropForChanges fc WITH (NOLOCK)
+                                                          WHERE fc.[InUnit] = 1 AND fc.[Schema] = ck.[Schema] AND fc.[TableName] = ck.[TableName]
+                                                            AND fc.[CheckName] COLLATE DATABASE_DEFAULT = SchemaSmith.fn_StripBracketWrapping(ck.[ConstraintName]))
+                                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), '') +
+                                  -- The check each column declares, where a check written on that column was dropped.
+                                  ISNULL((SELECT CHAR(13) + CHAR(10) + 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ADD CHECK (' + c.[CheckExpression] + ');' + CHAR(13) + CHAR(10) +
+                                                 'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, ''constraint'', N''' + REPLACE((c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName] + ' (check)') COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'', ' +
+                                                 CASE WHEN EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = c.[Schema] AND ot.[Name] = c.[TableName] AND ot.[Mode] <> 'OFF') THEN '''notCovered''' ELSE 'NULL' END + ');'
+                                            FROM #Columns c WITH (NOLOCK)
+                                           WHERE c.[Schema] = t.[Schema] AND c.[TableName] = t.[TableName] AND RTRIM(ISNULL(c.[CheckExpression], '')) <> ''
+                                             AND EXISTS (SELECT 1 FROM #ChecksToDropForChanges fc WITH (NOLOCK)
+                                                          WHERE fc.[InUnit] = 1 AND fc.[Schema] = c.[Schema] AND fc.[TableName] = c.[TableName]
+                                                            AND fc.[CheckColumn] COLLATE DATABASE_DEFAULT = SchemaSmith.fn_StripBracketWrapping(c.[ColumnName])
+                                                            AND NOT EXISTS (SELECT 1 FROM #CheckConstraints ck WITH (NOLOCK)
+                                                                             WHERE ck.[Schema] = fc.[Schema] AND ck.[TableName] = fc.[TableName]
+                                                                               AND SchemaSmith.fn_StripBracketWrapping(ck.[ConstraintName]) = fc.[CheckName] COLLATE DATABASE_DEFAULT))
+                                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), '') +
+                                  CHAR(13) + CHAR(10) + 'COMMIT TRANSACTION;' AS NVARCHAR(MAX))
+                           FROM #CheckAlterTables t WITH (NOLOCK)
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+  -- WhatIf twin of a column's check added back above. A named check's is written by the indexes step, which reads this
+  -- step's 'wouldDrop' as missing.
+  IF @WhatIf = 1
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode)
+      SELECT @@SPID, 'constraint', c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName] + ' (check)', 'wouldCreate',
+             CASE WHEN EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = c.[Schema] AND ot.[Name] = c.[TableName] AND ot.[Mode] <> 'OFF') THEN 'notCovered' END
+        FROM #Columns c WITH (NOLOCK)
+        JOIN #CheckAlterTables t WITH (NOLOCK) ON t.[Schema] = c.[Schema] AND t.[TableName] = c.[TableName]
+       WHERE RTRIM(ISNULL(c.[CheckExpression], '')) <> ''
+         AND EXISTS (SELECT 1 FROM #ChecksToDropForChanges fc WITH (NOLOCK)
+                      WHERE fc.[InUnit] = 1 AND fc.[Schema] = c.[Schema] AND fc.[TableName] = c.[TableName]
+                        AND fc.[CheckColumn] COLLATE DATABASE_DEFAULT = SchemaSmith.fn_StripBracketWrapping(c.[ColumnName])
+                        AND NOT EXISTS (SELECT 1 FROM #CheckConstraints ck WITH (NOLOCK)
+                                         WHERE ck.[Schema] = fc.[Schema] AND ck.[TableName] = fc.[TableName]
+                                           AND SchemaSmith.fn_StripBracketWrapping(ck.[ConstraintName]) = fc.[CheckName] COLLATE DATABASE_DEFAULT))
+  END
 
   -- #363: WhatIf twin of the embedded 'column'/'modified' audit above; same predicate.
   IF @WhatIf = 1

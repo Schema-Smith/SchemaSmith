@@ -89,7 +89,7 @@ BEGIN TRY
     JOIN #Indexes i WITH (NOLOCK) ON SchemaSmith.fn_StripBracketWrapping(i.[Schema]) = p.[Schema] COLLATE DATABASE_DEFAULT
                                  AND SchemaSmith.fn_StripBracketWrapping(i.[TableName]) = p.[TableName] COLLATE DATABASE_DEFAULT
                                  AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = p.[IndexName] COLLATE DATABASE_DEFAULT
-    JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName]) AND si.[name] = p.[IndexName]
+    JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName]) AND si.[name] = p.[IndexName] COLLATE DATABASE_DEFAULT
     WHERE p.[SessionId] = CASE WHEN @WhatIf = 1 THEN @@SPID ELSE 0 END
   UPDATE ol SET [Form] = 'online', [Options] = 'ONLINE = ON'
     FROM #OnlineForms ol
