@@ -1112,6 +1112,141 @@ BEGIN TRY
     RAISERROR('OnlineApply is Require, and these column changes cannot run online: %s. Set the table''s OnlineApply to Prefer to make them with the plain statement.', 16, 1, @v_OnlineColumns)
   END
 
+  -- ALTER COLUMN needs the indexes and foreign keys on a column off, and the indexes step puts them back, so stored rows
+  -- the declared unique index or foreign key refuses under the column's new definition, or a NULL in a column declared
+  -- NOT NULL, left the table without the key. They are counted here, before anything is dropped, with the conversion and
+  -- collation the ALTER applies. Rows written between this read and the ALTER are not seen.
+  RAISERROR('Check Stored Rows Against The Keys On Changing Columns', 10, 100) WITH NOWAIT
+  IF OBJECT_ID('tempdb..#KeyColumnChanges') IS NOT NULL DROP TABLE #KeyColumnChanges
+  SELECT cc.[Schema], cc.[TableName], [ColumnName] = SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]),
+         [NewType] = CASE WHEN p.[CollateAt] > 0 THEN LEFT(b.[Def], p.[CollateAt] - 1) ELSE b.[Def] END,
+         [NewCollation] = CASE WHEN p.[CollateAt] > 0 THEN LTRIM(SUBSTRING(b.[Def], p.[CollateAt] + 9, 4000)) END,
+         [ToNotNull] = CAST(CASE WHEN n.[Script] LIKE '% NOT NULL'
+                                  AND COLUMNPROPERTY(OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]), SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]), 'AllowsNull') = 1
+                                 THEN 1 ELSE 0 END AS BIT)
+    INTO #KeyColumnChanges
+    FROM #ColumnChanges cc WITH (NOLOCK)
+    CROSS APPLY (SELECT [Script] = RTRIM(cc.[ColumnScript])) n
+    CROSS APPLY (SELECT [Def] = CASE WHEN n.[Script] LIKE '% NOT NULL' THEN LEFT(n.[Script], LEN(n.[Script]) - 9)
+                                     WHEN n.[Script] LIKE '% NULL' THEN LEFT(n.[Script], LEN(n.[Script]) - 5)
+                                     ELSE n.[Script] END) d
+    CROSS APPLY (SELECT [Def] = RTRIM(CASE WHEN d.[Def] LIKE '% SPARSE' THEN LEFT(d.[Def], LEN(d.[Def]) - 7) ELSE d.[Def] END)) b
+    CROSS APPLY (SELECT [CollateAt] = CHARINDEX(' COLLATE ', b.[Def])) p
+   WHERE cc.[DefinitionChanged] = 1 AND cc.[MustDropAndRecreate] = 0 AND cc.[MustSwapColumn] = 0 AND cc.[DropOnly] = 0
+     AND cc.[ColumnScript] NOT LIKE '% ENCRYPTED WITH %'
+
+  IF EXISTS (SELECT 1 FROM #KeyColumnChanges WITH (NOLOCK))
+  BEGIN
+    IF OBJECT_ID('tempdb..#KeyColumnLists') IS NOT NULL DROP TABLE #KeyColumnLists
+    -- Each declared unique index and foreign key that exists now, one row per key column, the parent's column beside the
+    -- child's for a foreign key. A key the deploy creates new has nothing to keep.
+    SELECT [Kind] = 'unique index', i.[Schema], i.[TableName], [KeyName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]),
+           [Ordinal] = s.[Ordinal], [ColumnName] = SchemaSmith.fn_StripBracketWrapping(RTRIM(CASE WHEN RTRIM(s.[value]) LIKE '% DESC' THEN LEFT(RTRIM(s.[value]), LEN(RTRIM(s.[value])) - 5)
+                                                                                                  WHEN RTRIM(s.[value]) LIKE '% ASC' THEN LEFT(RTRIM(s.[value]), LEN(RTRIM(s.[value])) - 4)
+                                                                                                  ELSE s.[value] END)),
+           [RelatedSchema] = CAST(NULL AS NVARCHAR(200)), [RelatedTable] = CAST(NULL AS NVARCHAR(200)), [RelatedColumn] = CAST(NULL AS NVARCHAR(MAX)),
+           [Filter] = NULLIF(RTRIM(ISNULL(i.[FilterExpression], '')), '')
+      INTO #KeyColumnLists
+      FROM #Indexes i WITH (NOLOCK)
+      CROSS APPLY SchemaSmith.fn_SplitList(i.[IndexColumns], ',') s
+     WHERE (i.[Unique] = 1 OR i.[PrimaryKey] = 1 OR i.[UniqueConstraint] = 1) AND ISNULL(i.[ColumnStore], 0) = 0
+       AND EXISTS (SELECT 1 FROM sys.indexes si WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName]) AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) COLLATE DATABASE_DEFAULT)
+    INSERT INTO #KeyColumnLists ([Kind], [Schema], [TableName], [KeyName], [Ordinal], [ColumnName], [RelatedSchema], [RelatedTable], [RelatedColumn], [Filter])
+      SELECT 'foreign key', f.[Schema], f.[TableName], SchemaSmith.fn_StripBracketWrapping(f.[KeyName]), c.[Ordinal], SchemaSmith.fn_StripBracketWrapping(c.[value]),
+             ISNULL(NULLIF(RTRIM(ISNULL(f.[RelatedTableSchema], '')), ''), f.[Schema]), f.[RelatedTable], SchemaSmith.fn_StripBracketWrapping(r.[value]), NULL
+        FROM #ForeignKeys f WITH (NOLOCK)
+        CROSS APPLY SchemaSmith.fn_SplitList(f.[Columns], ',') c
+        CROSS APPLY (SELECT rc.[value] FROM SchemaSmith.fn_SplitList(f.[RelatedColumns], ',') rc WHERE rc.[Ordinal] = c.[Ordinal]) r
+       WHERE ISNULL(f.[Enforced], 1) = 1 AND ISNULL(f.[Validated], 1) = 1
+         AND OBJECT_ID(f.[Schema] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(f.[KeyName])), 'F') IS NOT NULL
+
+    -- Only the keys a changing column belongs to, on either side.
+    DELETE k FROM #KeyColumnLists k
+     WHERE NOT EXISTS (SELECT 1 FROM #KeyColumnLists a WITH (NOLOCK)
+                        JOIN #KeyColumnChanges c WITH (NOLOCK)
+                          ON (c.[Schema] = a.[Schema] AND c.[TableName] = a.[TableName] AND c.[ColumnName] = a.[ColumnName] COLLATE DATABASE_DEFAULT)
+                          OR (a.[Kind] = 'foreign key' AND SchemaSmith.fn_StripBracketWrapping(c.[Schema]) = SchemaSmith.fn_StripBracketWrapping(a.[RelatedSchema])
+                              AND SchemaSmith.fn_StripBracketWrapping(c.[TableName]) = SchemaSmith.fn_StripBracketWrapping(a.[RelatedTable])
+                              AND c.[ColumnName] = a.[RelatedColumn] COLLATE DATABASE_DEFAULT)
+                       WHERE a.[Kind] = k.[Kind] AND a.[Schema] = k.[Schema] AND a.[TableName] = k.[TableName] AND a.[KeyName] = k.[KeyName])
+
+    IF OBJECT_ID('tempdb..#KeyRowChecks') IS NOT NULL DROP TABLE #KeyRowChecks
+    CREATE TABLE #KeyRowChecks ([RowId] INT IDENTITY(1, 1) PRIMARY KEY, [Subject] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT, [Finding] NVARCHAR(400) COLLATE DATABASE_DEFAULT, [Stmt] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT)
+
+    -- A NULL in a column declared NOT NULL fails the ALTER itself, after the keys on the column came off.
+    INSERT INTO #KeyRowChecks ([Subject], [Finding], [Stmt])
+      SELECT 'column ' + c.[Schema] + '.' + c.[TableName] + '.' + QUOTENAME(c.[ColumnName]) + ' as declared NOT NULL', ' hold NULL',
+             'SELECT @n = COUNT_BIG(*) FROM ' + c.[Schema] + '.' + c.[TableName] + ' WHERE ' + QUOTENAME(c.[ColumnName]) + ' IS NULL'
+        FROM #KeyColumnChanges c WITH (NOLOCK)
+       WHERE c.[ToNotNull] = 1
+         AND EXISTS (SELECT 1 FROM #KeyColumnLists k WITH (NOLOCK)
+                      WHERE k.[Schema] = c.[Schema] AND k.[TableName] = c.[TableName] AND k.[ColumnName] = c.[ColumnName] COLLATE DATABASE_DEFAULT)
+       ORDER BY c.[Schema], c.[TableName], c.[ColumnName]
+
+    -- A unique index: the key values repeated under the new definitions; NULLs group together, as the index counts them.
+    INSERT INTO #KeyRowChecks ([Subject], [Finding], [Stmt])
+      SELECT 'unique index ' + k.[Schema] + '.' + k.[TableName] + '.' + QUOTENAME(k.[KeyName]) + ' as declared', ' share a key value',
+             'SELECT @n = ISNULL(SUM(x.c), 0) FROM (SELECT COUNT_BIG(*) AS c FROM ' + k.[Schema] + '.' + k.[TableName] + ISNULL(' WHERE ' + MAX(k.[Filter]), '') +
+             ' GROUP BY ' + STUFF((SELECT ', ' + CASE WHEN c.[ColumnName] IS NULL THEN QUOTENAME(e.[ColumnName])
+                                                     ELSE 'CAST(' + QUOTENAME(e.[ColumnName]) + ' AS ' + c.[NewType] + ')' + ISNULL(' COLLATE ' + c.[NewCollation], '') END
+                                   FROM #KeyColumnLists e WITH (NOLOCK)
+                                   LEFT JOIN #KeyColumnChanges c WITH (NOLOCK) ON c.[Schema] = e.[Schema] AND c.[TableName] = e.[TableName] AND c.[ColumnName] = e.[ColumnName] COLLATE DATABASE_DEFAULT
+                                  WHERE e.[Kind] = k.[Kind] AND e.[Schema] = k.[Schema] AND e.[TableName] = k.[TableName] AND e.[KeyName] = k.[KeyName]
+                                  ORDER BY e.[Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') +
+             ' HAVING COUNT_BIG(*) > 1) x'
+        FROM #KeyColumnLists k WITH (NOLOCK)
+       WHERE k.[Kind] = 'unique index'
+       GROUP BY k.[Kind], k.[Schema], k.[TableName], k.[KeyName]
+       ORDER BY k.[Schema], k.[TableName], k.[KeyName]
+
+    -- A foreign key: child rows with no parent under the new definitions; a row with a NULL key column passes (MATCH SIMPLE).
+    INSERT INTO #KeyRowChecks ([Subject], [Finding], [Stmt])
+      SELECT 'foreign key ' + k.[Schema] + '.' + k.[TableName] + '.' + QUOTENAME(k.[KeyName]) + ' as declared',
+             ' have no matching row in ' + MAX(k.[RelatedSchema]) + '.' + MAX(k.[RelatedTable]),
+             'SELECT @n = COUNT_BIG(*) FROM ' + k.[Schema] + '.' + k.[TableName] + ' ch WHERE ' +
+             STUFF((SELECT ' AND ch.' + QUOTENAME(e.[ColumnName]) + ' IS NOT NULL'
+                      FROM #KeyColumnLists e WITH (NOLOCK)
+                     WHERE e.[Kind] = k.[Kind] AND e.[Schema] = k.[Schema] AND e.[TableName] = k.[TableName] AND e.[KeyName] = k.[KeyName]
+                     ORDER BY e.[Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 5, '') +
+             ' AND NOT EXISTS (SELECT 1 FROM ' + MAX(k.[RelatedSchema]) + '.' + MAX(k.[RelatedTable]) + ' pa WHERE ' +
+             STUFF((SELECT ' AND ' + CASE WHEN pc.[ColumnName] IS NULL THEN 'pa.' + QUOTENAME(e.[RelatedColumn])
+                                          ELSE 'CAST(pa.' + QUOTENAME(e.[RelatedColumn]) + ' AS ' + pc.[NewType] + ')' + ISNULL(' COLLATE ' + pc.[NewCollation], '') END +
+                                   ' = ' + CASE WHEN cc2.[ColumnName] IS NULL THEN 'ch.' + QUOTENAME(e.[ColumnName])
+                                                ELSE 'CAST(ch.' + QUOTENAME(e.[ColumnName]) + ' AS ' + cc2.[NewType] + ')' + ISNULL(' COLLATE ' + cc2.[NewCollation], '') END
+                      FROM #KeyColumnLists e WITH (NOLOCK)
+                      LEFT JOIN #KeyColumnChanges cc2 WITH (NOLOCK) ON cc2.[Schema] = e.[Schema] AND cc2.[TableName] = e.[TableName] AND cc2.[ColumnName] = e.[ColumnName] COLLATE DATABASE_DEFAULT
+                      LEFT JOIN #KeyColumnChanges pc WITH (NOLOCK) ON SchemaSmith.fn_StripBracketWrapping(pc.[Schema]) = SchemaSmith.fn_StripBracketWrapping(e.[RelatedSchema])
+                                                                  AND SchemaSmith.fn_StripBracketWrapping(pc.[TableName]) = SchemaSmith.fn_StripBracketWrapping(e.[RelatedTable])
+                                                                  AND pc.[ColumnName] = e.[RelatedColumn] COLLATE DATABASE_DEFAULT
+                     WHERE e.[Kind] = k.[Kind] AND e.[Schema] = k.[Schema] AND e.[TableName] = k.[TableName] AND e.[KeyName] = k.[KeyName]
+                     ORDER BY e.[Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 5, '') + ')'
+        FROM #KeyColumnLists k WITH (NOLOCK)
+       WHERE k.[Kind] = 'foreign key'
+       GROUP BY k.[Kind], k.[Schema], k.[TableName], k.[KeyName]
+       ORDER BY k.[Schema], k.[TableName], k.[KeyName]
+
+    DECLARE @v_KeyCheckId INT, @v_KeyCheckSubject NVARCHAR(MAX), @v_KeyCheckFinding NVARCHAR(400), @v_KeyCheckSql NVARCHAR(MAX), @v_KeyCheckRows BIGINT,
+            @v_KeyCheckMessage NVARCHAR(MAX), @v_KeyChecksRefused INT = 0
+    SELECT @v_KeyCheckId = MIN([RowId]) FROM #KeyRowChecks WITH (NOLOCK)
+    WHILE @v_KeyCheckId IS NOT NULL
+    BEGIN
+      SELECT @v_KeyCheckSubject = [Subject], @v_KeyCheckFinding = [Finding], @v_KeyCheckSql = [Stmt] FROM #KeyRowChecks WITH (NOLOCK) WHERE [RowId] = @v_KeyCheckId
+      SET @v_KeyCheckRows = 0
+      EXEC sp_executesql @v_KeyCheckSql, N'@n BIGINT OUTPUT', @n = @v_KeyCheckRows OUTPUT
+      IF @v_KeyCheckRows > 0
+      BEGIN
+        SET @v_KeyChecksRefused = @v_KeyChecksRefused + 1
+        SET @v_KeyCheckMessage = CASE WHEN @WhatIf = 1 THEN '  WARNING: Would refuse ' + @v_KeyCheckSubject
+                                              ELSE '  ' + UPPER(LEFT(@v_KeyCheckSubject, 1)) + SUBSTRING(@v_KeyCheckSubject, 2, 4000) END +
+                                         ': ' + CAST(@v_KeyCheckRows AS NVARCHAR(20)) + ' row(s)' + @v_KeyCheckFinding + '; the column and its keys stay as they are'
+        RAISERROR('%s', 10, 100, @v_KeyCheckMessage) WITH NOWAIT
+      END
+      SELECT @v_KeyCheckId = MIN([RowId]) FROM #KeyRowChecks WITH (NOLOCK) WHERE [RowId] > @v_KeyCheckId
+    END
+    IF @v_KeyChecksRefused > 0 AND @WhatIf = 0
+      RAISERROR('Stored rows break a changed column''s unique index, foreign key or NOT NULL; nothing was changed. The log above names each, with its row count.', 16, 1)
+  END
+
   RAISERROR('Check for SCHEMABINDING dependents blocking column changes', 10, 100) WITH NOWAIT
   -- SQL Server refuses ALTER COLUMN while a SCHEMABINDING module references the column, with error 4922
   -- ("one or more objects access this column") -- which names neither the module nor what to do about it.
