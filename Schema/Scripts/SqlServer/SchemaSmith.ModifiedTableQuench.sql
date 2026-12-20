@@ -2259,6 +2259,39 @@ BEGIN TRY
    WHERE EXISTS (SELECT * FROM #IndexesKeptForForeignKeys k WITH (NOLOCK)
                   WHERE k.[Schema] = di.[Schema] AND k.[TableName] = di.[TableName] AND k.[IndexName] = di.[IndexName])
 
+  -- A changed unique index or unique constraint is not dropped here. MissingIndexesAndConstraintsQuench drops it, with
+  -- the foreign keys on it, and creates the declared one in one transaction, so stored rows the new one refuses leave the
+  -- old one in force. Not a primary key, a clustered index (old or new), one whose columns change (ALTER COLUMN needs it
+  -- gone) or a full-text key index (full-text DDL cannot run in a transaction): those are dropped here as before. The
+  -- list is kept in SchemaSmith.PendingIndexSwaps, so a deploy resumed at the indexes step still replaces them.
+  RAISERROR('Defer Changed Unique Indexes', 10, 100) WITH NOWAIT
+  IF OBJECT_ID('tempdb..#DeferredIndexSwaps') IS NOT NULL DROP TABLE #DeferredIndexSwaps
+  SELECT DISTINCT [Schema] = SchemaSmith.fn_StripBracketWrapping(di.[Schema]), [TableName] = SchemaSmith.fn_StripBracketWrapping(di.[TableName]), di.[IndexName],
+         [LogName] = di.[Schema] + '.' + di.[TableName] + '.' + QUOTENAME(di.[IndexName])
+    INTO #DeferredIndexSwaps
+    FROM #IndexesToDrop di WITH (NOLOCK)
+    JOIN #IndexChanges ic WITH (NOLOCK) ON ic.[Schema] = di.[Schema] AND ic.[TableName] = di.[TableName]
+                                       AND SchemaSmith.fn_StripBracketWrapping(ic.[IndexName]) = di.[IndexName]
+    JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND si.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT
+    WHERE ic.[IsUnique] = 1 AND ic.[IsClustered] = 0 AND ic.[ColumnStore] = 0
+      AND di.[IsClustered] = 0 AND si.is_primary_key = 0 AND si.[type] = 2
+      AND NOT EXISTS (SELECT * FROM #IndexesToDropForColumnChanges cc WITH (NOLOCK)
+                       WHERE cc.[Schema] = di.[Schema] AND cc.[TableName] = di.[TableName] AND SchemaSmith.fn_StripBracketWrapping(cc.[IndexName]) = di.[IndexName])
+      AND NOT EXISTS (SELECT * FROM sys.fulltext_indexes fi WHERE fi.[object_id] = si.[object_id] AND fi.unique_index_id = si.index_id)
+  DELETE di FROM #IndexesToDrop di
+   WHERE EXISTS (SELECT * FROM #DeferredIndexSwaps ds WITH (NOLOCK)
+                  WHERE ds.[Schema] = SchemaSmith.fn_StripBracketWrapping(di.[Schema]) AND ds.[TableName] = SchemaSmith.fn_StripBracketWrapping(di.[TableName]) AND ds.[IndexName] = di.[IndexName])
+  DELETE p FROM SchemaSmith.PendingIndexSwaps p
+   WHERE p.[SessionId] = CASE WHEN @WhatIf = 1 THEN @@SPID ELSE 0 END
+     AND EXISTS (SELECT * FROM #Tables t WITH (NOLOCK)
+                  WHERE SchemaSmith.fn_StripBracketWrapping(t.[Schema]) = p.[Schema] COLLATE DATABASE_DEFAULT AND SchemaSmith.fn_StripBracketWrapping(t.[Name]) = p.[TableName] COLLATE DATABASE_DEFAULT)
+  INSERT SchemaSmith.PendingIndexSwaps ([SessionId], [Schema], [TableName], [IndexName])
+    SELECT CASE WHEN @WhatIf = 1 THEN @@SPID ELSE 0 END, ds.[Schema], ds.[TableName], ds.[IndexName] FROM #DeferredIndexSwaps ds WITH (NOLOCK)
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  ' + REPLACE(REPLACE(ds.[LogName], '''', ''''''), '%', '%%') + ' is unique: it is replaced in one transaction when it is recreated'', 10, 100) WITH NOWAIT;'
+                           FROM #DeferredIndexSwaps ds WITH (NOLOCK)
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_SQL IS NOT NULL EXEC(@v_SQL)
+
   -- Need to drop all the XML indexes if we're removing the clustered PK
   INSERT #IndexesToDrop ([Schema], [TableName], [IndexName], [IsConstraint], [IsUnique], [IsClustered])
     SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
@@ -2406,6 +2439,9 @@ BEGIN TRY
                                                                   AND ol.[IndexName] = ei.[xIndexName]
                            WHERE i.[UpdateFillFactor] = 1
                              AND ei.[FillFactor] <> i.[FillFactor]
+                             -- The indexes step replaces a deferred unique index with its declared fill factor.
+                             AND NOT EXISTS (SELECT * FROM #DeferredIndexSwaps ds WITH (NOLOCK)
+                                              WHERE ds.[Schema] = SchemaSmith.fn_StripBracketWrapping(i.[Schema]) AND ds.[TableName] = SchemaSmith.fn_StripBracketWrapping(i.[TableName]) AND ds.[IndexName] = ei.[xIndexName])
                              AND INDEXPROPERTY(OBJECT_ID(i.[Schema] + '.' + i.[TableName]), ei.[xIndexName], 'IndexID') IS NOT NULL
                              -- A preview leaves a modified index in place; the deploy has dropped it by now and rebuilds nothing.
                              AND (@WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
@@ -2710,54 +2746,9 @@ BEGIN TRY
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   
-  RAISERROR('Collect Existing Foreign Keys', 10, 100) WITH NOWAIT
-  IF OBJECT_ID('tempdb..#ExistingFKs') IS NOT NULL DROP TABLE #ExistingFKs
-  SELECT t.[Schema], [TableName] = t.[Name],
-         FKName = fk.[Name] COLLATE DATABASE_DEFAULT,
-         FKScript = '(' + STUFF((SELECT ',' + QUOTENAME(COL_NAME(fc.[parent_object_id], fc.parent_column_id))
-                             FROM sys.foreign_key_columns fc
-                             WHERE fk.[object_id] = fc.[constraint_object_id]
-                             ORDER BY fc.constraint_column_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '') + ')' +
-                    ' REFERENCES ' + QUOTENAME(OBJECT_SCHEMA_NAME(referenced_object_id)) + '.' + QUOTENAME(OBJECT_NAME(referenced_object_id)) + ' ' +
-                    '(' + STUFF((SELECT ',' + QUOTENAME(COL_NAME(fc.[referenced_object_id], fc.referenced_column_id))
-                             FROM sys.foreign_key_columns fc
-                             WHERE fk.[object_id] = fc.[constraint_object_id]
-                             ORDER BY fc.constraint_column_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '') + ')' +
-                    ' ON DELETE ' + REPLACE(fk.delete_referential_action_desc, '_', ' ') COLLATE DATABASE_DEFAULT +
-                    ' ON UPDATE ' + REPLACE(fk.update_referential_action_desc, '_', ' ') COLLATE DATABASE_DEFAULT +
-                    CASE WHEN fk.is_not_for_replication = 1 THEN ' NOT FOR REPLICATION' ELSE '' END
-    INTO #ExistingFKs
-    FROM #Tables t WITH (NOLOCK)
-    JOIN sys.foreign_keys fk ON fk.parent_object_id = OBJECT_ID(t.[Schema] + '.' + t.[Name]) 
-    WHERE t.NewTable = 0
+  -- A foreign key whose definition changed is replaced by ForeignKeyQuench, its drop and add in one transaction, so stored
+  -- rows the new key refuses leave the old one in force.
 
-  RAISERROR('Detect Foreign Key Changes', 10, 100) WITH NOWAIT
-  IF OBJECT_ID('tempdb..#FKChanges') IS NOT NULL DROP TABLE #FKChanges
-  SELECT ek.[Schema], ek.[TableName], ek.[FKName]
-    INTO #FKChanges
-    FROM #ExistingFKs ek WITH (NOLOCK)
-    JOIN #ForeignKeys fk WITH (NOLOCK) ON ek.[TableName] = fk.[TableName]
-                                      AND ek.[Schema] = fk.[Schema]
-                                      AND ek.[FKName] = SchemaSmith.fn_StripBracketWrapping(fk.[KeyName])
-    WHERE ek.FKScript <> '(' + [Columns] + ') REFERENCES ' + [RelatedTableSchema] + '.' + [RelatedTable] + ' (' + [RelatedColumns] + ')' +
-                         ' ON DELETE ' + [DeleteAction] +
-                         ' ON UPDATE ' + [UpdateAction] +
-                         -- An omitted NotForReplication is the live key's, so an older package never re-creates a key for it.
-                         CASE WHEN ISNULL(fk.[NotForReplication], CASE WHEN ek.FKScript LIKE '% NOT FOR REPLICATION' THEN 1 ELSE 0 END) = 1 THEN ' NOT FOR REPLICATION' ELSE '' END
-  
-  RAISERROR('Drop Modified Foreign Keys', 10, 100) WITH NOWAIT
-  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping Foreign Key ' + REPLACE(REPLACE(fc.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(fc.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(fc.[FKName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'IF OBJECT_ID(N''' + REPLACE((fc.[Schema] + '.' + QUOTENAME(fc.[FKName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL BEGIN ALTER TABLE ' + fc.[Schema] + '.' + fc.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(fc.[FKName]) + ';' +
-                                  ' INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''foreignKey'', N''' + REPLACE((fc.[Schema] + '.' + fc.[TableName] + '.' + fc.[FKName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped''); END' AS NVARCHAR(MAX))
-                           FROM #FKChanges fc WITH (NOLOCK)
-                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
-  -- WhatIf twin of the embedded 'foreignKey'/'dropped' audit above; same source.
-  IF @WhatIf = 1
-    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-      SELECT @@SPID, 'foreignKey', fc.[Schema] + '.' + fc.[TableName] + '.' + fc.[FKName], 'wouldDrop'
-        FROM #FKChanges fc WITH (NOLOCK)
-  
   RAISERROR('Collect Existing Statistics Definitions', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#ExistingStats') IS NOT NULL DROP TABLE #ExistingStats
   SELECT t.[Schema], [TableName] = t.[Name], [StatsName] = si.[Name] COLLATE DATABASE_DEFAULT,

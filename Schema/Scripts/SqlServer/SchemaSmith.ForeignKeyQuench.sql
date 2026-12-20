@@ -127,6 +127,59 @@ BEGIN TRY
         FROM #SchemaSmithFkToAdd f
         WHERE NOT (@v_RsOthersLive = 1 AND f.[OthersRecord] = 1)
 
+  -- A key whose definition changed is replaced here, not dropped by ModifiedTableQuench: the drop and the add run in one
+  -- transaction, so stored rows the new key refuses fail the deploy and leave the old key in force. Changes are found as
+  -- ModifiedTableQuench found them. After the add above, so that under WhatIf a key is previewed once.
+  RAISERROR('Replace Changed Foreign Keys', 10, 100) WITH NOWAIT
+  IF OBJECT_ID('tempdb..#SchemaSmithFkReplace') IS NOT NULL DROP TABLE #SchemaSmithFkReplace
+  SELECT f.[Schema], f.[TableName], f.[KeyName], [LiveName] = sf.[name] COLLATE DATABASE_DEFAULT, f.[Validated],
+         [Covered] = CAST(CASE WHEN EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = f.[Schema] AND t.[Name] = f.[TableName] AND t.[NewTable] = 0 AND COALESCE(t.[OnlineApply], @OnlineApply) <> 'OFF') THEN 0 ELSE 1 END AS BIT),
+         [AddSql] = CAST('ALTER TABLE ' + f.[Schema] + '.' + f.[TableName] + CASE WHEN ISNULL(f.[Validated], 1) = 0 THEN ' WITH NOCHECK' ELSE '' END + ' ADD CONSTRAINT ' + f.[KeyName] + ' FOREIGN KEY ' +
+                         '(' + f.[Columns] + ') REFERENCES ' + f.[RelatedTableSchema] + '.' + f.[RelatedTable] + ' (' + f.[RelatedColumns] + ')' +
+                         ' ON DELETE ' + f.[DeleteAction] + ' ON UPDATE ' + f.[UpdateAction] +
+                         CASE WHEN ISNULL(f.[NotForReplication], ek.[NotForReplication]) = 1 THEN ' NOT FOR REPLICATION' ELSE '' END + ';' AS NVARCHAR(MAX))
+    INTO #SchemaSmithFkReplace
+    FROM #ForeignKeys f WITH (NOLOCK)
+    JOIN sys.foreign_keys sf ON sf.[parent_object_id] = OBJECT_ID(f.[Schema] + '.' + f.[TableName])
+                            AND sf.[name] = SchemaSmith.fn_StripBracketWrapping(f.[KeyName])
+    CROSS APPLY (SELECT [NotForReplication] = CAST(sf.is_not_for_replication AS INT),
+                        [Script] = '(' + STUFF((SELECT ',' + QUOTENAME(COL_NAME(fc.[parent_object_id], fc.parent_column_id))
+                                                  FROM sys.foreign_key_columns fc WHERE fc.[constraint_object_id] = sf.[object_id]
+                                                  ORDER BY fc.constraint_column_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '') + ')' +
+                                   ' REFERENCES ' + QUOTENAME(OBJECT_SCHEMA_NAME(sf.referenced_object_id)) + '.' + QUOTENAME(OBJECT_NAME(sf.referenced_object_id)) + ' ' +
+                                   '(' + STUFF((SELECT ',' + QUOTENAME(COL_NAME(fc.[referenced_object_id], fc.referenced_column_id))
+                                                  FROM sys.foreign_key_columns fc WHERE fc.[constraint_object_id] = sf.[object_id]
+                                                  ORDER BY fc.constraint_column_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '') + ')' +
+                                   ' ON DELETE ' + REPLACE(sf.delete_referential_action_desc, '_', ' ') COLLATE DATABASE_DEFAULT +
+                                   ' ON UPDATE ' + REPLACE(sf.update_referential_action_desc, '_', ' ') COLLATE DATABASE_DEFAULT +
+                                   CASE WHEN sf.is_not_for_replication = 1 THEN ' NOT FOR REPLICATION' ELSE '' END) ek
+    WHERE ek.[Script] <> '(' + f.[Columns] + ') REFERENCES ' + f.[RelatedTableSchema] + '.' + f.[RelatedTable] + ' (' + f.[RelatedColumns] + ')' +
+                         ' ON DELETE ' + f.[DeleteAction] + ' ON UPDATE ' + f.[UpdateAction] +
+                         -- An omitted NotForReplication is the live key's, so an older package never re-creates a key for it.
+                         CASE WHEN ISNULL(f.[NotForReplication], ek.[NotForReplication]) = 1 THEN ' NOT FOR REPLICATION' ELSE '' END
+      -- Under WhatIf a key an earlier pass drops for another reason is still here, and is already previewed.
+      AND (@WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                       WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'foreignKey'
+                                         AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
+                                           = REPLACE(REPLACE(f.[Schema] + '.' + f.[TableName] + '.' + f.[KeyName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT))
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Replacing foreign key ' + REPLACE(REPLACE(r.[Schema] + '.' + r.[TableName] + '.' + r.[KeyName], '''', ''''''), '%', '%%') + ' in one transaction' + REPLACE(REPLACE(CASE WHEN r.[Covered] = 0 THEN ' (not covered by OnlineApply)' ELSE '' END, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+                                  'SET XACT_ABORT ON;' + CHAR(13) + CHAR(10) + 'BEGIN TRANSACTION;' + CHAR(13) + CHAR(10) +
+                                  'ALTER TABLE ' + r.[Schema] + '.' + r.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(r.[LiveName]) + ';' + CHAR(13) + CHAR(10) +
+                                  r.[AddSql] + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''foreignKey'', N''' + REPLACE((r.[Schema] + '.' + r.[TableName] + '.' + r.[KeyName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, ''foreignKey'', N''' + REPLACE((r.[Schema] + '.' + r.[TableName] + '.' + r.[KeyName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'', ' + CASE WHEN r.[Covered] = 0 THEN '''notCovered''' ELSE 'NULL' END + ');' + CHAR(13) + CHAR(10) +
+                                  'COMMIT TRANSACTION;' AS NVARCHAR(MAX))
+                           FROM #SchemaSmithFkReplace r
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE IF @v_SQL IS NOT NULL EXEC(@v_SQL)
+  IF @WhatIf = 1
+  BEGIN
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+      SELECT @@SPID, 'foreignKey', r.[Schema] + '.' + r.[TableName] + '.' + r.[KeyName], 'wouldDrop' FROM #SchemaSmithFkReplace r
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode)
+      SELECT @@SPID, 'foreignKey', r.[Schema] + '.' + r.[TableName] + '.' + r.[KeyName], 'wouldCreate', CASE WHEN r.[Covered] = 0 THEN 'notCovered' END FROM #SchemaSmithFkReplace r
+  END
+
   -- The inbound keys a table rebuild set aside (RebuildTable). A key back on its table -- declared and added above, or
   -- re-created by hand -- is done with; one whose table is gone cannot come back. Every other one is added again as it
   -- was captured: trusted or not, enabled or not. A key this run set aside comes from this session's own copy; any other

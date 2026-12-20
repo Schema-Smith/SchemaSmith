@@ -1,0 +1,36 @@
+{
+  "Schema": "[SchemaSmith]",
+  "Name": "[PendingIndexSwaps]",
+  "Columns": [
+    {
+      "Name": "[SessionId]",
+      "DataType": "INT",
+      "Nullable": false,
+      "Default": "0"
+    },
+    {
+      "Name": "[Schema]",
+      "DataType": "NVARCHAR(128)",
+      "Nullable": false
+    },
+    {
+      "Name": "[TableName]",
+      "DataType": "NVARCHAR(128)",
+      "Nullable": false
+    },
+    {
+      "Name": "[IndexName]",
+      "DataType": "NVARCHAR(128)",
+      "Nullable": false
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "[PK_PendingIndexSwaps]",
+      "PrimaryKey": true,
+      "Unique": true,
+      "Clustered": true,
+      "IndexColumns": "[SessionId],[Schema],[TableName],[IndexName]"
+    }
+  ]
+}
