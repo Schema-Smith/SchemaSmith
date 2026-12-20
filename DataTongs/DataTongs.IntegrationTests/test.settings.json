@@ -14,7 +14,7 @@
         "User": "TestUser",
         "Password": "aCa2d805-41E5@40c4!98e7#92F93zzxo176",
         "ConnectionProperties": {
-            "Trust Server Certificate": "True"
+            "Trust Server Certificate": "True", "Connection Idle Lifetime": "10", "Connection Pruning Interval": "5"
         }
     },
   "MySQL": {
