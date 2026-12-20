@@ -902,7 +902,7 @@ SchemaQuench does its comparing and changing from inside the target: the procedu
 
 **Where it lives.** On SQL Server and PostgreSQL, a schema named `SchemaSmith`, created on the first kindle if it is absent, holds everything. MySQL and MariaDB have no schema inside a database, so every object sits in the target database itself with a `SchemaSmith_` prefix. Nothing is installed outside the databases being deployed to and, because SchemaTongs kindles the same set before it extracts, the databases being extracted from (a read-only source is checked, not written). The admin database (`master`, `postgres`, `information_schema`) only ever runs your product scripts and discovery queries.
 
-**The tables.** Eight on SQL Server and PostgreSQL, nine on MySQL and MariaDB:
+**The tables.** Eight on SQL Server and PostgreSQL, ten on MySQL and MariaDB:
 
 | Table | What it holds |
 |---|---|
@@ -915,6 +915,7 @@ SchemaQuench does its comparing and changing from inside the target: the procedu
 | `DeploymentHistory` | One row per deployment of a template to the database: when, from what, by whom and how it ended. See [Deployment Record](#deployment-record). |
 | `RebuildSetAsideForeignKeys` | During a [table rebuild](configuration.md#rebuildpolicy), the foreign keys other tables hold against the table, set aside until the foreign-key pass puts them back. Empty between deployments. On SQL Server and PostgreSQL a deploy holds a shared lock from the rebuild until its foreign-key pass ends (SQL Server application lock `SchemaSmith_RebuildSetAside`; PostgreSQL advisory lock `hashtext('SchemaSmith:RebuildSetAside'), 0`), and another deploy leaves its rows to it while it does. The lock ends with the session, so a stopped deploy's rows are put back by the next one. |
 | `StatusMessages` (MySQL and MariaDB only) | The progress lines the procedures write as they go, since a procedure on these engines cannot print to the client. SchemaQuench reads them during a step and deletes its session's rows afterwards; anything older than an hour is cleared whenever kindling re-installs the routines. |
+| `PendingIndexSwaps` (MySQL and MariaDB only) | The changed indexes the table step leaves for the indexes step to replace in one statement: a unique index, and one a foreign key needs. Kept in a table so that a deploy resumed with `--ResumeQuench` between the two steps still replaces them. Empty once a deployment finishes. |
 
 On MySQL and MariaDB the names are `SchemaSmith_KindleStamp`, `SchemaSmith_CompletedMigrationScripts`, and so on; the quench steps also create session temporary tables with a `_SchemaSmith_` prefix, which exist only for the connection and are dropped as each work unit ends.
 

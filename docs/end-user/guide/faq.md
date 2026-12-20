@@ -226,7 +226,7 @@ Deploy the previous release's package. SchemaQuench computes the difference in t
 
 **Q:** What does SchemaSmith put in my database?
 
-Helper procedures and functions, and a small set of tracking tables -- eight on SQL Server and PostgreSQL, nine on MySQL and MariaDB. They record which migration scripts have run, what each object script last applied, what each deployment did, and similar state. On SQL Server and PostgreSQL they live in a schema named `SchemaSmith`; on MySQL and MariaDB, which have no schemas inside a database, they sit in the database with a `SchemaSmith_` prefix.
+Helper procedures and functions, and a small set of tracking tables -- eight on SQL Server and PostgreSQL, ten on MySQL and MariaDB. They record which migration scripts have run, what each object script last applied, what each deployment did, and similar state. On SQL Server and PostgreSQL they live in a schema named `SchemaSmith`; on MySQL and MariaDB, which have no schemas inside a database, they sit in the database with a `SchemaSmith_` prefix.
 
 They go into the databases you deploy to and, because SchemaTongs uses the same helpers, the databases you extract from. Nothing is installed anywhere else on the server. The comparing is done by those procedures inside the database, so a DBA can read every one of them with the engine's own tools. See [What SchemaSmith Installs](../reference/schemaquench.md#what-schemasmith-installs-in-your-database).
 
