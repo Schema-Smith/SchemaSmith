@@ -1091,6 +1091,37 @@ BEGIN TRY
    WHERE EXISTS (SELECT * FROM #IndexesKeptForForeignKeys k WITH (NOLOCK)
                   WHERE k.[Schema] = di.[Schema] AND k.[TableName] = di.[TableName] AND k.[IndexName] = di.[IndexName])
 
+  -- A changed unique index or unique constraint is not dropped here: the create pass below drops it and creates the
+  -- declared one in one transaction, so stored rows the new one refuses leave the old one in force. Not a primary key,
+  -- a clustered index (old or new) or a full-text key index (full-text DDL cannot run in a transaction). One a foreign
+  -- key uses was kept above. A user transaction refuses RESUMABLE, so a replace is built online at most.
+  RAISERROR('Defer Changed Unique Indexes', 10, 100) WITH NOWAIT
+  IF OBJECT_ID('tempdb..#SwapIndexes') IS NOT NULL DROP TABLE #SwapIndexes
+  SELECT DISTINCT di.[Schema], di.[TableName], di.[IndexName], [IsConstraint] = CAST(si.is_unique_constraint AS BIT)
+    INTO #SwapIndexes
+    FROM #IndexesToDrop di WITH (NOLOCK)
+    JOIN #IndexChanges ic WITH (NOLOCK) ON ic.[Schema] = di.[Schema] AND ic.[TableName] = di.[TableName]
+                                       AND SchemaSmith.fn_StripBracketWrapping(ic.[IndexName]) = di.[IndexName]
+    JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND si.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT
+    WHERE ic.[IsUnique] = 1 AND ic.[IsClustered] = 0 AND ic.[ColumnStore] = 0
+      AND di.[IsClustered] = 0 AND si.is_primary_key = 0 AND si.[type] = 2
+      AND NOT EXISTS (SELECT * FROM sys.fulltext_indexes fi WHERE fi.[object_id] = si.[object_id] AND fi.unique_index_id = si.index_id)
+  DELETE di FROM #IndexesToDrop di
+   WHERE EXISTS (SELECT * FROM #SwapIndexes sw WITH (NOLOCK) WHERE sw.[Schema] = di.[Schema] AND sw.[TableName] = di.[TableName] AND sw.[IndexName] = di.[IndexName])
+  UPDATE ol SET [Form] = 'online', [Options] = 'ONLINE = ON'
+    FROM #OnlineForms ol
+    JOIN #SwapIndexes sw WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = sw.[Schema] AND ol.[TableName] = sw.[TableName] AND ol.[IndexName] = sw.[IndexName]
+   WHERE ol.[Form] = 'resumable'
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  ' + REPLACE(REPLACE(sw.[Schema] + '.' + sw.[TableName] + '.' + QUOTENAME(sw.[IndexName]), '''', ''''''), '%', '%%') + ' is unique: it is replaced in one transaction when it is recreated'', 10, 100) WITH NOWAIT;'
+                           FROM #SwapIndexes sw WITH (NOLOCK)
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_SQL IS NOT NULL EXEC(@v_SQL)
+  -- WhatIf twin of the drop the replace makes; the create pass's twin previews the re-creation.
+  IF @WhatIf = 1
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+      SELECT @@SPID, CASE WHEN sw.[IsConstraint] = 1 THEN 'constraint' ELSE 'index' END, sw.[Schema] + '.' + sw.[TableName] + '.' + QUOTENAME(sw.[IndexName]), 'wouldDrop'
+        FROM #SwapIndexes sw WITH (NOLOCK)
+
   -- Need to drop all the XML indexes if we're removing the clustered PK
   INSERT #IndexesToDrop ([Schema], [TableName], [IndexName], [IsConstraint], [IsUnique], [IsClustered])
     SELECT [xSchema], [xTableName], [xIndexName], [IsConstraint] = 0, [IsUnique] = 0, [IsClustered] = 0
@@ -1398,7 +1429,14 @@ BEGIN TRY
   END
 
   RAISERROR('Add Missing Indexes', 10, 100) WITH NOWAIT
-  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  Creating ' + REPLACE(REPLACE(CASE WHEN i.PrimaryKey = 1 OR i.UniqueConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' ' + REPLACE(REPLACE(i.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[IndexName], '''', ''''''), '%', '%%') + REPLACE(CASE WHEN RTRIM(ISNULL(i.[VariantName], '')) <> '' THEN ' (variant: ' + REPLACE(RTRIM(i.[VariantName]), '''', '''''') + ')' ELSE '' END, '%', '%%') + REPLACE(REPLACE((CASE WHEN ol.[Form] = 'online' THEN ' (online)' WHEN ol.[Form] = 'resumable' THEN ' (online, resumable)' WHEN ol.[Form] = 'unavailable' THEN ' (offline: ' + ol.[Reason] + ')' ELSE '' END) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CASE WHEN sw.[IndexName] IS NOT NULL
+                                       THEN 'RAISERROR(''  Replacing ' + REPLACE(REPLACE(CASE WHEN sw.[IsConstraint] = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' ' + REPLACE(REPLACE(sw.[Schema] + '.' + sw.[TableName] + '.' + QUOTENAME(sw.[IndexName]), '''', ''''''), '%', '%%') + ' in one transaction'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+                                            'SET XACT_ABORT ON;' + CHAR(13) + CHAR(10) + 'BEGIN TRANSACTION;' + CHAR(13) + CHAR(10) +
+                                            CASE WHEN sw.[IsConstraint] = 1 THEN 'ALTER TABLE ' + i.[Schema] + '.' + i.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(sw.[IndexName]) + ';'
+                                                 ELSE 'DROP INDEX ' + QUOTENAME(sw.[IndexName]) + ' ON ' + i.[Schema] + '.' + i.[TableName] + ';' END + CHAR(13) + CHAR(10) +
+                                            'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, N''' + REPLACE(CASE WHEN sw.[IsConstraint] = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((sw.[Schema] + '.' + sw.[TableName] + '.' + QUOTENAME(sw.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' + CHAR(13) + CHAR(10)
+                                       ELSE '' END +
+'RAISERROR(''  Creating ' + REPLACE(REPLACE(CASE WHEN i.PrimaryKey = 1 OR i.UniqueConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' ' + REPLACE(REPLACE(i.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[IndexName], '''', ''''''), '%', '%%') + REPLACE(CASE WHEN RTRIM(ISNULL(i.[VariantName], '')) <> '' THEN ' (variant: ' + REPLACE(RTRIM(i.[VariantName]), '''', '''''') + ')' ELSE '' END, '%', '%%') + REPLACE(REPLACE((CASE WHEN ol.[Form] = 'online' THEN ' (online)' WHEN ol.[Form] = 'resumable' THEN ' (online, resumable)' WHEN ol.[Form] = 'unavailable' THEN ' (offline: ' + ol.[Reason] + ')' ELSE '' END) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   CASE WHEN i.PrimaryKey = 1 OR i.UniqueConstraint = 1
                                        THEN 'ALTER TABLE ' + i.[Schema] + '.' + i.[TableName] + ' ADD CONSTRAINT ' + i.[IndexName] +
                                             CASE WHEN i.PrimaryKey = 1 THEN ' PRIMARY KEY ' WHEN i.UniqueConstraint = 1 THEN ' UNIQUE ' END +
@@ -1461,14 +1499,17 @@ BEGIN TRY
                                             CASE WHEN i.[PartitionScheme] IS NOT NULL THEN ' ON ' + i.[PartitionScheme] + '(' + i.[PartitionColumn] + ')'
                                                  WHEN i.[FileGroup] IS NOT NULL THEN ' ON ' + i.[FileGroup] ELSE '' END
                                        END + ';' + CHAR(13) + CHAR(10) +
-                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, N''' + REPLACE(CASE WHEN i.PrimaryKey = 1 OR i.UniqueConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', ''' + REPLACE((i.[Schema] + '.' + i.[TableName] + '.' + i.[IndexName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'', ' + CASE WHEN ol.[Form] IS NULL THEN 'NULL' ELSE '''' + ol.[Form] + '''' END + ');'
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, N''' + REPLACE(CASE WHEN i.PrimaryKey = 1 OR i.UniqueConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', ''' + REPLACE((i.[Schema] + '.' + i.[TableName] + '.' + i.[IndexName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'', ' + CASE WHEN ol.[Form] IS NULL THEN 'NULL' ELSE '''' + ol.[Form] + '''' END + ');' +
+                                  CASE WHEN sw.[IndexName] IS NOT NULL THEN CHAR(13) + CHAR(10) + 'COMMIT TRANSACTION;' ELSE '' END
     FROM #Indexes i WITH (NOLOCK)
     LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = i.[Schema] AND ol.[TableName] = i.[TableName]
                                            AND ol.[IndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
-    WHERE NOT EXISTS (SELECT *
+    LEFT JOIN #SwapIndexes sw WITH (NOLOCK) ON sw.[Schema] = i.[Schema] AND sw.[TableName] = i.[TableName] AND sw.[IndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
+    WHERE (NOT EXISTS (SELECT *
                         FROM sys.indexes si
                         WHERE si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName])
                           AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))
+           OR sw.[IndexName] IS NOT NULL)
       -- Under WhatIf a paused build is still missing from sys.indexes, but the real run resumes it rather than creating it.
       AND NOT (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
                                         WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldCreate' AND a.ObjectType = 'index' AND a.Mode = 'resumable'

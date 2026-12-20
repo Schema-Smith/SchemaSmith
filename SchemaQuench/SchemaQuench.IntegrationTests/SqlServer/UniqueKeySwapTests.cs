@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Microsoft.Data.SqlClient;
@@ -148,7 +149,10 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
     }
 
     // An index-only template replaces a changed unique key by the same one-transaction unit. A key a foreign key uses is
-    // kept as it is there, so these tables have none.
+    // kept as it is there, so these tables have none. The legacy encoding runs the procedure's XML twin.
+    private static IReadOnlyDictionary<string, string> Encoding(bool legacy) =>
+        legacy ? new Dictionary<string, string> { ["Target:CompatEncoding"] = "legacy" } : null;
+
     private void IndexOnlyWithRows(string rows, string newKey)
     {
         DeployedWithRows("\"IndexColumns\": \"[a]\"", rows);
@@ -158,12 +162,13 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
         File.Delete(Path.Join(TemplateDir, "Tables", Child + ".json"));
     }
 
-    [Test]
-    public void AnIndexOnlyTemplate_AChangedUniqueKeyTheRowsBreak_KeepsTheOldKey()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AnIndexOnlyTemplate_AChangedUniqueKeyTheRowsBreak_KeepsTheOldKey(bool legacy)
     {
         IndexOnlyWithRows("(1, 1, 7), (2, 2, 7)", "\"IndexColumns\": \"[b]\"");
 
-        var run = Deploy(expectSuccess: false);
+        var run = Deploy(expectSuccess: false, settings: Encoding(legacy));
 
         Assert.Multiple(() =>
         {
@@ -173,12 +178,13 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
         });
     }
 
-    [Test]
-    public void AnIndexOnlyTemplate_AChangedUniqueKeyTheRowsFit_IsReplaced()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AnIndexOnlyTemplate_AChangedUniqueKeyTheRowsFit_IsReplaced(bool legacy)
     {
         IndexOnlyWithRows("(1, 1, 7), (2, 2, 8)", "\"IndexColumns\": \"[b]\"");
 
-        var run = Deploy();
+        var run = Deploy(settings: Encoding(legacy));
 
         Assert.Multiple(() =>
         {
