@@ -450,14 +450,17 @@ BEGIN
     CREATE TEMPORARY TABLE _SchemaSmith_ModifiedIndexes (
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         IndexName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        CopyRebuild TINYINT NOT NULL DEFAULT 0,
         PRIMARY KEY (TableName, IndexName)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-    -- Find indexes where the name matches but the definition is different
-    INSERT INTO _SchemaSmith_ModifiedIndexes (TableName, IndexName)
+    -- Find indexes where the name matches but the definition is different. A WITHOUT OVERLAPS-only change is marked for
+    -- ALGORITHM=COPY, which MariaDB needs to apply it in one ALTER (see ModifiedTableQuench).
+    INSERT INTO _SchemaSmith_ModifiedIndexes (TableName, IndexName, CopyRebuild)
     SELECT
         SchemaSmith_StripBacktickWrapping(i.TableName) AS TableName,
-        SchemaSmith_StripBacktickWrapping(i.IndexName) AS IndexName
+        SchemaSmith_StripBacktickWrapping(i.IndexName) AS IndexName,
+        VERSION() LIKE '%MariaDB%' AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1)
     FROM _SchemaSmith_Indexes i
     JOIN _SchemaSmith_IdxDetectSnap snap
         ON snap.TableKey = i.TableKey
@@ -505,20 +508,29 @@ BEGIN
           OR (CAST(COALESCE(snap.IndexComment, '') AS BINARY) != CAST(COALESCE(i.Comment, '') AS BINARY))
       );
 
-    -- Drop modified indexes (they'll be recreated later). One a foreign key needs cannot be dropped on its own (1553), so
-    -- it is listed instead and STEP 4 replaces it in one ALTER, which the engine checks against the key only once both
-    -- the drop and the add are done -- the same as ModifiedTableQuench.
+    -- Drop modified indexes (they'll be recreated later). Two kinds are listed instead and STEP 4 replaces them in one
+    -- ALTER, as ModifiedTableQuench does: one a foreign key needs, which cannot be dropped on its own (1553) and which the
+    -- engine checks against the key only once both the drop and the add are done; and a unique one, which rows can
+    -- refuse, so a refusal leaves the old index instead of none.
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DeferredIndexSwaps;
     CREATE TEMPORARY TABLE _SchemaSmith_DeferredIndexSwaps (
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         IndexName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        CopyRebuild TINYINT NOT NULL DEFAULT 0,
         PRIMARY KEY (TableName, IndexName)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    INSERT INTO _SchemaSmith_DeferredIndexSwaps (TableName, IndexName, CopyRebuild)
+    SELECT m.TableName, m.IndexName, m.CopyRebuild
+      FROM _SchemaSmith_ModifiedIndexes m
+      JOIN _SchemaSmith_Indexes i ON i.TableKey = SchemaSmith_IdentifierKey(m.TableName) AND i.IndexKey = SchemaSmith_NameKeyCI(m.IndexName)
+     WHERE i.IsUnique = 1;
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Drop and recreate modified indexes');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        SELECT CONNECTION_ID(), CONCAT('DROP INDEX `', SchemaSmith_EscapeBackticks(IndexName), '` ON `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '`')
-        FROM _SchemaSmith_ModifiedIndexes;
+        SELECT CONNECTION_ID(), CONCAT('DROP INDEX `', SchemaSmith_EscapeBackticks(m.IndexName), '` ON `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(m.TableName), '`')
+        FROM _SchemaSmith_ModifiedIndexes m
+        LEFT JOIN _SchemaSmith_DeferredIndexSwaps d ON d.TableName = m.TableName AND d.IndexName = m.IndexName
+        WHERE d.IndexName IS NULL;
 
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
         SELECT CONNECTION_ID(), 'index', CONCAT(TableName, '.', IndexName), 'wouldDrop'
@@ -538,7 +550,11 @@ BEGIN
                CONCAT('DROP INDEX `', SchemaSmith_EscapeBackticks(IndexName), '` ON `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '`'),
                CONCAT(TableName, '.', IndexName), TableName, IndexName,
                CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` DROP INDEX `', SchemaSmith_EscapeBackticks(IndexName), '`')
-        FROM _SchemaSmith_ModifiedIndexes;
+        FROM _SchemaSmith_ModifiedIndexes m
+        WHERE NOT EXISTS (SELECT 1 FROM _SchemaSmith_DeferredIndexSwaps d WHERE d.TableName = m.TableName AND d.IndexName = m.IndexName);
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT CONNECTION_ID(), CONCAT('    ', TableName, '.', IndexName, ' is unique: it is replaced in one statement when it is recreated')
+        FROM _SchemaSmith_DeferredIndexSwaps;
         UPDATE _SchemaSmith_IndexModStmts s
           JOIN _SchemaSmith_Tables t ON t.TableKey = SchemaSmith_IdentifierKey(s.TableName)
            SET s.OnlineMode = t.OnlineMode;
@@ -560,7 +576,8 @@ BEGIN
                 END IF;
             END;
             IF @ss_fk_needs_index = 1 THEN
-                INSERT INTO _SchemaSmith_DeferredIndexSwaps (TableName, IndexName) VALUES (@ss_tbl, @ss_idx);
+                INSERT INTO _SchemaSmith_DeferredIndexSwaps (TableName, IndexName, CopyRebuild)
+                SELECT TableName, IndexName, CopyRebuild FROM _SchemaSmith_ModifiedIndexes WHERE TableName = @ss_tbl AND IndexName = @ss_idx;
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                 VALUES (CONNECTION_ID(), CONCAT('    A foreign key needs ', @ss_auditname, ': it is replaced in one statement when it is recreated'));
             ELSE
@@ -991,9 +1008,10 @@ BEGIN
                       CASE WHEN i.Comment IS NOT NULL AND i.Comment != ''
                            THEN CONCAT(' COMMENT ', QUOTE(i.Comment), '')
                            ELSE '' END,
-                      CASE WHEN i.IsVisible = 0 AND SchemaSmith_SupportsInvisibleIndex() = 1 THEN SchemaSmith_IndexInvisibleClause() ELSE '' END),
+                      CASE WHEN i.IsVisible = 0 AND SchemaSmith_SupportsInvisibleIndex() = 1 THEN SchemaSmith_IndexInvisibleClause() ELSE '' END,
+                      IF(d.CopyRebuild = 1, ', ALGORITHM=COPY', '')),
                CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName)),
-               d.IndexName IS NOT NULL,
+               IF(d.CopyRebuild = 1, 2, d.IndexName IS NOT NULL),
                i.TableKey
         FROM _SchemaSmith_Indexes i
         LEFT JOIN _SchemaSmith_DeferredIndexSwaps d
@@ -1026,13 +1044,14 @@ BEGIN
                 -- Only a swap can raise this: its new definition no longer serves the key. The index is kept as it is,
                 -- and a later deploy changes it once the key no longer needs it.
                 DECLARE CONTINUE HANDLER FOR 1553 SET @ss_fk_needs_index := 1;
-                CALL SchemaSmith_ExecuteOnline(@exec_sql, @ss_online_mode, 0, 0, p_DatabaseName, SUBSTRING_INDEX(@ss_auditname, '.', 1), @ss_online_form);
+                -- One that names ALGORITHM=COPY (IsSwap 2) runs as written.
+                CALL SchemaSmith_ExecuteOnline(@exec_sql, IF(@ss_swap = 2, 'OFF', @ss_online_mode), 0, 0, p_DatabaseName, SUBSTRING_INDEX(@ss_auditname, '.', 1), @ss_online_form);
             END;
             IF @ss_fk_needs_index = 1 THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                 VALUES (CONNECTION_ID(), CONCAT('  WARNING: Kept index ', @ss_auditname, ' unchanged: a foreign key needs its current columns'));
             ELSE
-                IF @ss_swap = 1 THEN
+                IF @ss_swap >= 1 THEN
                     INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (CONNECTION_ID(), 'index', @ss_auditname, 'dropped', @ss_online_form);
                 END IF;
                 INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (CONNECTION_ID(), 'index', @ss_auditname, 'created', @ss_online_form);

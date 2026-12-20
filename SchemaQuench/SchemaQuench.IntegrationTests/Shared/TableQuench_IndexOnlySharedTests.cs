@@ -97,6 +97,27 @@ public abstract class TableQuench_IndexOnlySharedTests
     }
 
     [Test]
+    public void IndexOnlyQuench_AChangedUniqueKeyTheRowsBreak_IsRefused_AndTheOldKeyStays()
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = $"ALTER TABLE `{_testDb}`.`{_testTableName}` ADD UNIQUE INDEX `ux_keep` (`code`)";
+        command.ExecuteNonQuery();
+        command.CommandText = $"INSERT INTO `{_testDb}`.`{_testTableName}` (code, name) VALUES ('a', 'same'), ('b', 'same')";
+        command.ExecuteNonQuery();
+        var tableJson = $@"[{{ ""Name"": ""`{_testTableName}`"",
+            ""Indexes"": [ {{ ""Name"": ""`ux_keep`"", ""IndexColumns"": ""`name`"", ""Unique"": true, ""PrimaryKey"": false, ""IndexType"": ""BTREE"" }} ] }}]";
+        command.CommandText = $"CALL SchemaSmith_ParseTableJson('{_testDb}', '{tableJson.Replace("'", "''")}')";
+        TransientRetry.Run(() => command.ExecuteNonQuery());
+
+        command.CommandText = $"CALL SchemaSmith_IndexOnlyQuench('TestProduct', '{_testDb}', 0, 0, 1)";
+        Assert.That(() => command.ExecuteNonQuery(), Throws.InstanceOf<System.Data.Common.DbException>(), "two rows share the name, so the new key is refused");
+
+        command.CommandText = $@"SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) FROM INFORMATION_SCHEMA.STATISTICS
+            WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{_testTableName}' AND INDEX_NAME = 'ux_keep'";
+        Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo("code"), "the old key stays as it was");
+    }
+
+    [Test]
     public void IndexOnlyQuench_ShouldAddUniqueIndex()
     {
         // Arrange

@@ -173,6 +173,30 @@ public class TemporalKeyTests
     }
 
     [Test]
+    public void InAnIndexOnlyTemplate_DroppingTheFlag_RecreatesTheKeyAsAPlainUniqueKey()
+    {
+        if (!CatalogReportsIt) Assert.Ignore("the flag is compared where the catalog reports it: MariaDB 11.4+");
+        Deploy(Package(withoutOverlaps: true));
+
+        var json = Package(withoutOverlaps: false).Replace("'", "''");
+        Exec($"CALL SchemaSmith_ParseTableJson('{_db}', '{json}')");
+        Exec($"CALL SchemaSmith_IndexOnlyQuench('{Product}', '{_db}', 0, 0, 1)");
+
+        Assert.That(KeyLine(), Is.EqualTo($"UNIQUE KEY `{Key}` (`id`,`e`,`s`)"), "the index-only path changes the flag too");
+    }
+
+    [Test]
+    public void AddingTheFlag_RecreatesThePlainKeyAsATemporalOne()
+    {
+        if (!CatalogReportsIt) Assert.Ignore("the flag is compared where the catalog reports it: MariaDB 11.4+");
+        Deploy(Package(withoutOverlaps: false));
+
+        Deploy(Package(withoutOverlaps: true));
+
+        Assert.That(KeyLine(), Is.EqualTo($"UNIQUE KEY `{Key}` (`id`,`p` WITHOUT OVERLAPS)"), "the same columns, now over the period");
+    }
+
+    [Test]
     public void Below1053_TheKeyIsCreatedOverThePeriodsColumns_AndTheDowngradeIsRecorded()
     {
         if (HasWithoutOverlaps) Assert.Ignore("the degrade is for servers below MariaDB 10.5.3");

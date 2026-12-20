@@ -1,0 +1,31 @@
+{
+  "Name": "SchemaSmith_PendingIndexSwaps",
+  "Columns": [
+    {
+      "Name": "TableName",
+      "DataType": "VARCHAR(64)",
+      "Nullable": false,
+      "Collation": "utf8mb4_bin"
+    },
+    {
+      "Name": "IndexName",
+      "DataType": "VARCHAR(64)",
+      "Nullable": false,
+      "Collation": "utf8mb4_bin"
+    },
+    {
+      "Name": "CopyRebuild",
+      "DataType": "TINYINT",
+      "Nullable": false,
+      "Default": "0"
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "PRIMARY",
+      "PrimaryKey": true,
+      "Unique": true,
+      "IndexColumns": "TableName,IndexName"
+    }
+  ]
+}

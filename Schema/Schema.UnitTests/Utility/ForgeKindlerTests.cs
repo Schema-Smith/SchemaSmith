@@ -590,7 +590,8 @@ public class ForgeKindlerTests
         // +1 = SchemaSmith_SetAsideColumns (a set-aside key's stored column names, checked and quoted for its restore).
         // +1 = SchemaSmith_ObjectNames (every table, view, trigger and event by name, so an extraction can name what it cannot see).
         // +1 = SchemaSmith_RequireOwnDatabase (the routines that read with the installer's rights answer only for their own database).
-        Assert.That(mysql.Length, Is.EqualTo(124));
+        // +1 = Kindling_PendingIndexSwaps_Table (the indexes left for the indexes step, kept across a resume, #871).
+        Assert.That(mysql.Length, Is.EqualTo(125));
     }
 
     [Test]

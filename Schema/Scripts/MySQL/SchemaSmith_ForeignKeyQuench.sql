@@ -75,6 +75,8 @@ BEGIN
         ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         -- The package's table.key spelling, the name the create row below records.
         AuditName VARCHAR(300) COLLATE utf8mb4_bin NOT NULL,
+        -- Counts the rows the key as declared would refuse (see the check before the drops).
+        BreakingRowsSql TEXT,
         PRIMARY KEY (TableName, ConstraintName)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -146,11 +148,20 @@ BEGIN
     -- snapshots. The column join stays a LEFT JOIN so a constraint with no KEY_COLUMN_USAGE rows
     -- yields NULL and the comparison stays NULL (not flagged) -- the correlated-subquery behaviour.
     -- ConstraintName is the server's spelling: it is what the drop names, and it can differ from the package's.
-    INSERT INTO _SchemaSmith_ModifiedFKs (TableName, ConstraintName, AuditName)
+    -- A row with a NULL in any key column passes a key (MATCH SIMPLE), and so does a parent row with one; CONCAT is NULL
+    -- when any part is. The lists are the ones the create below writes, so the comparison is the engine's own.
+    INSERT INTO _SchemaSmith_ModifiedFKs (TableName, ConstraintName, AuditName, BreakingRowsSql)
     SELECT
         SchemaSmith_StripBacktickWrapping(f.TableName) AS TableName,
         e.ConstraintName AS ConstraintName,
-        CONCAT(SchemaSmith_StripBacktickWrapping(f.TableName), '.', SchemaSmith_StripBacktickWrapping(f.KeyName)) AS AuditName
+        CONCAT(SchemaSmith_StripBacktickWrapping(f.TableName), '.', SchemaSmith_StripBacktickWrapping(f.KeyName)) AS AuditName,
+        CONCAT('SELECT COUNT(*) INTO @ss_fk_breaking FROM `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', f.TableName,
+               ' WHERE CONCAT(', f.Columns, ') IS NOT NULL AND (', f.Columns, ') NOT IN (SELECT ', f.RelatedColumns, ' FROM ',
+               CASE WHEN f.RelatedTableSchema IS NOT NULL AND f.RelatedTableSchema != ''
+                    THEN CONCAT('`', SchemaSmith_EscapeBackticks(f.RelatedTableSchema), '`.')
+                    ELSE CONCAT('`', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.')
+               END,
+               f.RelatedTable, ' WHERE CONCAT(', f.RelatedColumns, ') IS NOT NULL)') AS BreakingRowsSql
     FROM _SchemaSmith_ForeignKeys f
     JOIN _SchemaSmith_ExistingFKs e
         ON e.TableKey = f.TableKey
@@ -178,6 +189,36 @@ BEGIN
         -- Or different referenced columns
         OR CAST(LOWER(c.RefColumns) AS BINARY) != CAST(LOWER(SchemaSmith_NormalizeIndexColumns(f.RelatedColumns)) AS BINARY)
     );
+
+    -- A key cannot be dropped and added under one name in one statement, and DDL is not transactional, so a key the rows
+    -- would refuse is found before anything is dropped: dropped first, the refused add left the table with no key at all.
+    -- Rows written between this read and the add can still refuse it.
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKBreakingChecks;
+    CREATE TEMPORARY TABLE _SchemaSmith_FKBreakingChecks (RowId INT AUTO_INCREMENT PRIMARY KEY, AuditName VARCHAR(300), Stmt TEXT)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    INSERT INTO _SchemaSmith_FKBreakingChecks (AuditName, Stmt)
+    SELECT AuditName, BreakingRowsSql FROM _SchemaSmith_ModifiedFKs ORDER BY AuditName;
+    SET @ss_fk_refused := 0;
+    SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKBreakingChecks) INTO @v_fkchk_id;
+    WHILE @v_fkchk_id IS NOT NULL DO
+        SELECT AuditName, Stmt INTO @ss_fk_audit, @exec_sql FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id;
+        SET @ss_fk_breaking := 0;
+        PREPARE stmt FROM @exec_sql;
+        EXECUTE stmt;
+        DEALLOCATE PREPARE stmt;
+        IF @ss_fk_breaking > 0 THEN
+            SET @ss_fk_refused := @ss_fk_refused + 1;
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse foreign key ', '  Foreign key '), @ss_fk_audit, ' as declared: ',
+                                            @ss_fk_breaking, ' row(s) have no matching row in the referenced table; the key as it is stays'));
+        END IF;
+        SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKBreakingChecks WHERE RowId > @v_fkchk_id) INTO @v_fkchk_id;
+    END WHILE;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKBreakingChecks;
+    IF @ss_fk_refused > 0 AND p_WhatIf = 0 THEN
+        -- Keep < 128 chars: MySQL refuses an over-long MESSAGE_TEXT.
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Stored rows break a changed foreign key; no key was changed. See the deploy log for the keys and counts.';
+    END IF;
 
     -- Drop modified FKs. A key ModifiedTableQuench already previewed as dropped is not counted twice.
     -- A table step names the key by the catalog's spellings, its table in lowercase on a server that folds names, and the

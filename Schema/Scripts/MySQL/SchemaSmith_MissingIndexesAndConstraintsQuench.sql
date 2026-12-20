@@ -165,13 +165,25 @@ BEGIN
     WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
       AND s.SEQ_IN_INDEX = 1;
 
-    -- A modified index a foreign key needs was left in place by ModifiedTableQuench and is replaced below in one ALTER,
-    -- so it counts as missing. The table exists only when ModifiedTableQuench ran in this session.
+    -- A modified index a foreign key needs, or a modified unique one, was left in place by ModifiedTableQuench and is
+    -- replaced below in one ALTER, so it counts as missing. A real run reads the list from SchemaSmith_PendingIndexSwaps,
+    -- which a run resumed after ModifiedTableQuench still has (#871); a preview has only this session's.
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_DeferredIndexSwaps (
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         IndexName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        CopyRebuild TINYINT NOT NULL DEFAULT 0,
         PRIMARY KEY (TableName, IndexName)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    IF p_WhatIf = 0 THEN
+        INSERT IGNORE INTO _SchemaSmith_DeferredIndexSwaps (TableName, IndexName, CopyRebuild)
+        SELECT p.TableName, p.IndexName, p.CopyRebuild
+          FROM SchemaSmith_PendingIndexSwaps p
+          JOIN _SchemaSmith_Tables t ON t.TableKey = SchemaSmith_IdentifierKey(p.TableName);
+    END IF;
+    -- One that is gone already (a script before this step dropped it) is created like any missing index.
+    DELETE d FROM _SchemaSmith_DeferredIndexSwaps d
+     WHERE NOT EXISTS (SELECT 1 FROM _SchemaSmith_IdxExistPostDrop s
+                        WHERE s.TableKey = SchemaSmith_IdentifierKey(d.TableName) AND s.IndexKey = SchemaSmith_NameKeyCI(d.IndexName));
     -- Both lists hold the package's spelling and this one the catalog's, which differ in case on a server that folds
     -- names, so they meet through the declared index's keys.
     DELETE s FROM _SchemaSmith_IdxExistPostDrop s
@@ -195,13 +207,17 @@ BEGIN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Create missing indexes');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT(
-                      'CREATE ',
+                      CASE WHEN d.IndexName IS NOT NULL
+                           THEN CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', i.TableName,
+                                       ' DROP INDEX ', i.IndexName, ', ADD ')
+                           ELSE 'CREATE ' END,
                       CASE WHEN UPPER(i.IndexType) = 'SPATIAL' THEN 'SPATIAL '
                            WHEN UPPER(i.IndexType) = 'VECTOR' THEN 'VECTOR '
                            WHEN i.IsUnique = 1 AND i.IsPrimaryKey = 0 THEN 'UNIQUE '
                            ELSE '' END,
                       'INDEX ', i.IndexName,
-                      ' ON `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', i.TableName,
+                      CASE WHEN d.IndexName IS NOT NULL THEN ''
+                           ELSE CONCAT(' ON `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', i.TableName) END,
                       ' (', i.EmitColumns, ')',
                       CASE WHEN UPPER(i.IndexType) = 'HASH' THEN ' USING HASH'
                            WHEN UPPER(i.IndexType) = 'BTREE' AND (SELECT UPPER(et.Engine) FROM _SchemaSmith_Tables et WHERE et.TableName = i.TableName LIMIT 1) = 'MEMORY' THEN ' USING BTREE' /* elsewhere BTREE is the default, and saying it blocks the SPATIAL or long-unique HASH the engine picks */
@@ -211,6 +227,9 @@ BEGIN
                            THEN CONCAT(' COMMENT ', QUOTE(i.Comment), '')
                            ELSE '' END)
         FROM _SchemaSmith_Indexes i
+        LEFT JOIN _SchemaSmith_DeferredIndexSwaps d
+               ON d.TableName = CONVERT(SchemaSmith_StripBacktickWrapping(i.TableName) USING utf8mb4) COLLATE utf8mb4_bin
+              AND d.IndexName = CONVERT(SchemaSmith_StripBacktickWrapping(i.IndexName) USING utf8mb4) COLLATE utf8mb4_bin
         WHERE i.IsPrimaryKey = 0
           -- Not already renamed
           AND NOT EXISTS (
@@ -279,10 +298,11 @@ BEGIN
                 CASE WHEN i.Comment IS NOT NULL AND i.Comment != ''
                      THEN CONCAT(' COMMENT ', QUOTE(i.Comment), '')
                      ELSE '' END,
-                CASE WHEN i.IsVisible = 0 AND SchemaSmith_SupportsInvisibleIndex() = 1 THEN SchemaSmith_IndexInvisibleClause() ELSE '' END
+                CASE WHEN i.IsVisible = 0 AND SchemaSmith_SupportsInvisibleIndex() = 1 THEN SchemaSmith_IndexInvisibleClause() ELSE '' END,
+                IF(d.CopyRebuild = 1, ', ALGORITHM=COPY', '')
             ),
             CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName)),
-            d.IndexName IS NOT NULL,
+            IF(d.CopyRebuild = 1, 2, d.IndexName IS NOT NULL),
             i.TableKey
         FROM _SchemaSmith_Indexes i
         LEFT JOIN _SchemaSmith_DeferredIndexSwaps d
@@ -338,13 +358,9 @@ BEGIN
                         RESIGNAL;
                     END IF;
                 END;
-                -- A swap (DROP INDEX, ADD in one ALTER) stays as written: its drop is the change, and the index is gone
-                -- in between either way.
-                IF @ss_swap = 1 THEN
-                    EXECUTE stmt;
-                ELSE
-                    CALL SchemaSmith_ExecuteOnline(@exec_sql, @ss_online_mode, 0, 1, p_DatabaseName, SUBSTRING_INDEX(@ss_auditname, '.', 1), @ss_online_form);
-                END IF;
+                -- A swap (DROP INDEX, ADD in one ALTER) takes the online forms as an ALTER TABLE; anything else as a CREATE
+                -- INDEX. One that names ALGORITHM=COPY (IsSwap 2) runs as written.
+                CALL SchemaSmith_ExecuteOnline(@exec_sql, IF(@ss_swap = 2, 'OFF', @ss_online_mode), 0, IF(@ss_swap >= 1, 0, 1), p_DatabaseName, SUBSTRING_INDEX(@ss_auditname, '.', 1), @ss_online_form);
             END;
             IF @ss_versioned = 1 THEN CALL SchemaSmith_KeepHistoryForNewVersionedTable(0); END IF;
             IF @ss_fk_needs_index = 1 THEN
@@ -352,7 +368,7 @@ BEGIN
                 VALUES (CONNECTION_ID(), CONCAT('  WARNING: Kept index ', @ss_auditname, ' unchanged: a foreign key needs its current columns'));
             ELSE
                 -- Object-change audit (#243 E5): after EXECUTE, before DEALLOCATE (crash-safe #337 point).
-                IF @ss_swap = 1 THEN
+                IF @ss_swap >= 1 THEN
                     INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (CONNECTION_ID(), 'index', @ss_auditname, 'dropped');
                 END IF;
                 INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (CONNECTION_ID(), 'index', @ss_auditname, 'created', @ss_online_form);
@@ -361,6 +377,9 @@ BEGIN
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_CreateIdxStmts WHERE RowId > @ss_id) INTO @ss_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CreateIdxStmts;
+        -- Every listed index was replaced, or kept with a warning where a key still needs its columns.
+        DELETE p FROM SchemaSmith_PendingIndexSwaps p
+          JOIN _SchemaSmith_Tables t ON t.TableKey = SchemaSmith_IdentifierKey(p.TableName);
     END IF;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DeferredIndexSwaps;
     -- An existing table's declared primary key, added or replaced now that the secondary indexes exist.
