@@ -10,9 +10,10 @@ CI_PSQL_IMAGE='postgres:16'
 export CI_PSQL_IMAGE
 
 # Each setup names the login it creates; called by hand without it, say which variable is missing.
+# It returns rather than using ${VAR:?}, which ends the whole calling shell: a sweep then stops without its summary.
 ci_require_test_login() {
-  : "${TEST_USER:?ci-steps-local.sh: set TEST_USER (the test login, TestUser in the sweeps) before calling a ci_*_setup function}"
-  : "${TEST_PASSWORD:?ci-steps-local.sh: set TEST_PASSWORD before calling a ci_*_setup function}"
+  [ -n "${TEST_USER:-}" ] || { echo "ci-steps-local.sh: set TEST_USER (the test login, TestUser in the sweeps) before calling a ci_*_setup function" >&2; return 1; }
+  [ -n "${TEST_PASSWORD:-}" ] || { echo "ci-steps-local.sh: set TEST_PASSWORD before calling a ci_*_setup function" >&2; return 1; }
 }
 
 # <docker network: "bridge" or "container:<name>"> <host> <port> <image>:<tag> [lctn1]

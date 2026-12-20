@@ -58,6 +58,8 @@ PASSWORD='SchemaSmith!Band2026'
 # server collation it sets (2025 runs case-sensitive). They were once `-latest` tags at the default collation, which
 # tested images and a collation no CI leg ran. Each band is port|image|collation.
 TEST_USER='TestUser'
+# The test login's password: the deploy below signs in as TestUser with it.
+TEST_PASSWORD="$PASSWORD"
 . scripts/ci-steps-local.sh
 . scripts/find-python.sh
 py=$(find_python) || exit 1
