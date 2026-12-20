@@ -230,4 +230,61 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
             Assert.That(Pending(), Is.Zero, "nothing left pending");
         });
     }
+
+    // OnlineApply: the declared index is built CONCURRENTLY under a scratch name after the keys step and swapped in.
+    private static readonly System.Collections.Generic.Dictionary<string, string> Online = new() { ["OnlineApply"] = "Prefer" };
+
+    private long ScratchIndexes() => Count("SELECT COUNT(*) FROM pg_class WHERE relkind = 'i' AND relname LIKE 'ss\\_swap\\_%'");
+
+    [Test]
+    public void Online_AChangedUniqueIndexTheRowsBreak_KeepsTheOldOne_AndLeavesNoScratchIndex()
+    {
+        ADeployWithRows();
+        Exec($"UPDATE public.{Uniq} SET b = 7");
+
+        WriteTables("", "", "b");
+        var run = Deploy(expectSuccess: false, settings: Online);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "two rows share b: " + string.Join(" | ", run.Log));
+            Assert.That(IndexDefinition(UniqueIndex), Does.Contain("(a)"), "the old index stays as it was");
+            Assert.That(ScratchIndexes(), Is.Zero, "the failed build's index is gone");
+        });
+    }
+
+    [Test]
+    public void Online_AChangedUniqueIndexTheRowsFit_IsSwappedIn()
+    {
+        ADeployWithRows();
+
+        WriteTables("", "", "b");
+        var run = Deploy(settings: Online);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(IndexDefinition(UniqueIndex), Does.Contain("CREATE UNIQUE INDEX ux_uks_uniq ON public.uks_uniq USING btree (b)"), "the declared index under its name");
+            Assert.That(run.Audit, Has.Some.Matches<ChangeAuditRow>(r => r.ObjectName == "public.uks_uniq.ux_uks_uniq" && r.Action == "created" && r.Mode == "online"), "built online");
+            Assert.That(ScratchIndexes(), Is.Zero, "no scratch index left");
+            Assert.That(Pending(), Is.Zero, "nothing left pending");
+            Assert.That(Deploy(settings: Online).Audit, Has.None.Matches<ChangeAuditRow>(r => r.ObjectType is "index" or "constraint"), "and the next deploy changes nothing");
+        });
+    }
+
+    [Test]
+    public void Online_AChangedUniqueConstraintAForeignKeyUses_IsSwappedIn_AndTheForeignKeyPutBack()
+    {
+        ADeployWithRows();
+
+        WriteTables("id", "", "a");
+        Deploy(settings: Online);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(IndexDefinition(ParentKey), Does.Contain("INCLUDE (id)"), "the unique constraint, as declared, under its name");
+            Assert.That(Count($"SELECT COUNT(*) FROM pg_constraint WHERE conrelid = 'public.{Parent}'::regclass AND conname = '{ParentKey}' AND contype = 'u'"), Is.EqualTo(1), "as a constraint");
+            Assert.That(DeleteAction(), Is.EqualTo("a"), "the foreign key on it is back");
+            Assert.That(ScratchIndexes(), Is.Zero, "no scratch index left");
+        });
+    }
 }

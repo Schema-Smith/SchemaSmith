@@ -145,11 +145,17 @@ BEGIN
   -- A changed index declared unique that ModifiedTableQuench left in place (SchemaSmith.PendingIndexSwaps) is dropped
   -- here, in this step's transaction, and built by the pass below: rows the declared one refuses roll the drop back with
   -- the build, so the old one stays. CASCADE takes the declared foreign keys on it, which ForeignKeyQuench adds back.
+  -- OnlineApply: the declared one is built CONCURRENTLY under a scratch name after this pass, and swapped in for the old
+  -- one in one statement batch; a build the rows refuse leaves the old one. A scratch index a stopped run left is
+  -- dropped first.
   RAISE NOTICE 'Replace Changed Unique Indexes';
   DROP TABLE IF EXISTS temp_swap_indexes;
   CREATE TEMPORARY TABLE temp_swap_indexes AS
     SELECT DISTINCT ps."Schema" AS "TableSchema", ps."TableName", ps."IndexName",
-           x."Name" IS NOT NULL OR COALESCE(ei."UniqueConstraint", FALSE) AS "IsConstraint"
+           x."Name" IS NOT NULL OR COALESCE(ei."UniqueConstraint", FALSE) AS "IsConstraint",
+           ti."Name" IS NOT NULL AND "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, ps."Schema", ps."TableName",
+             CASE WHEN ti."WithoutOverlaps" THEN 'withoutOverlaps' WHEN ti."UniqueConstraint" THEN 'constraint' ELSE 'index' END) IS NOT DISTINCT FROM 'online' AS "Online",
+           'ss_swap_' || LEFT(md5(ps."Schema" || '.' || ps."TableName" || '.' || ps."IndexName"), 16) AS "Scratch"
       FROM "SchemaSmith"."PendingIndexSwaps" ps
       LEFT JOIN temp_indexes ti ON ti."TableSchema" = ps."Schema" AND ti."TableName" = ps."TableName" AND ti."Name" = ps."IndexName"
       -- A changed exclusion constraint is recorded with them.
@@ -167,8 +173,17 @@ BEGIN
                     REPLACE((CASE WHEN sw."IsConstraint" THEN 'constraint' ELSE 'index' END)::TEXT, '''', '''''') || ''', ''' ||
                     REPLACE((sw."TableSchema" || '.' || sw."TableName" || '.' || sw."IndexName")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
     INTO sql_script
-    FROM temp_swap_indexes sw;
+    FROM temp_swap_indexes sw
+   WHERE NOT sw."Online";
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  IF NOT p_WhatIf THEN
+    SELECT STRING_AGG('CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Clearing a scratch index ' || sw."TableSchema" || '.' || sw."Scratch") || ', ' ||
+                      quote_literal('DROP INDEX CONCURRENTLY IF EXISTS ' || "SchemaSmith"."QuoteName"(sw."TableSchema") || '.' || "SchemaSmith"."QuoteName"(sw."Scratch") || ';') || ', NULL, NULL);', CHR(10))
+      INTO sql_script
+      FROM temp_swap_indexes sw
+     WHERE sw."Online";
+    CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, FALSE);
+  END IF;
   -- Under WhatIf the index is still there; the 'wouldDrop' row has the pass below print it as built, as the real run builds it.
   IF p_WhatIf THEN
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
@@ -184,9 +199,9 @@ BEGIN
                                   ELSE '' END)::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     CASE WHEN f."Form" = 'online' AND NOT p_WhatIf
                          THEN 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Building ' || CASE WHEN k."Kind" = 'index' THEN 'Index ' ELSE 'Constraint ' END || ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name" || ' concurrently') || ', ' ||
-                              quote_literal(o."Statement") || ', ' || quote_literal("SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."Name")) || ', ' ||
-                              quote_literal(o."FollowUp") || ');'
-                         WHEN f."Form" = 'online' THEN o."Statement" || CHR(10) || o."FollowUp"
+                              quote_literal(sv."Statement") || ', ' || quote_literal(sv."Cleanup") || ', ' ||
+                              quote_literal(sv."FollowUp") || ');'
+                         WHEN f."Form" = 'online' THEN sv."Statement" || CHR(10) || sv."FollowUp"
                          ELSE x."Statement" || CHR(10) ||
                               CASE WHEN f."Form" IS NULL
                                    THEN 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''' || REPLACE((CASE WHEN ti."UniqueConstraint" OR ti."PrimaryKey" THEN 'constraint' ELSE 'index' END)::TEXT, '''', '''''') || ''', ''' || REPLACE((ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name")::TEXT, '''', '''''') || ''', ''created'');'
@@ -194,6 +209,7 @@ BEGIN
                     END, CHR(10))
     INTO sql_script
     FROM temp_indexes ti
+    LEFT JOIN temp_swap_indexes sw ON sw."TableSchema" = ti."TableSchema" AND sw."TableName" = ti."TableName" AND sw."IndexName" = ti."Name" AND sw."Online"
     CROSS JOIN LATERAL (SELECT CASE WHEN ti."WithoutOverlaps" THEN 'withoutOverlaps' WHEN ti."UniqueConstraint" OR ti."PrimaryKey" THEN 'constraint' ELSE 'index' END AS "Kind") k
     CROSS JOIN LATERAL (SELECT "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, ti."TableSchema", ti."TableName", k."Kind") AS "Form") f
     CROSS JOIN LATERAL (SELECT CASE WHEN ti."UniqueConstraint" OR ti."PrimaryKey"
@@ -244,7 +260,24 @@ BEGIN
                                          CASE WHEN ti."InitiallyDeferred" THEN ' INITIALLY DEFERRED' ELSE '' END || ';' || CHR(10) END ||
                                'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''' ||
                                REPLACE((CASE WHEN k."Kind" = 'index' THEN 'index' ELSE 'constraint' END)::TEXT, '''', '''''') || ''', ''' || REPLACE((ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name")::TEXT, '''', '''''') || ''', ''created'', ''online'');' AS "FollowUp") o
-    WHERE NOT EXISTS (SELECT * 
+    -- An online replace (see the swap above): the build under the scratch name, and a follow-up that drops the old one and
+    -- puts the new one under the declared name, the constraint attached USING INDEX, which renames it.
+    CROSS JOIN LATERAL (SELECT CASE WHEN sw."IndexName" IS NULL THEN o."Statement"
+                                    ELSE 'CREATE UNIQUE INDEX CONCURRENTLY ' || "SchemaSmith"."QuoteName"(sw."Scratch") ||
+                                         SUBSTRING(o."Statement" FROM LENGTH('CREATE UNIQUE INDEX CONCURRENTLY ' || "SchemaSmith"."QuoteName"(ti."Name")) + 1) END AS "Statement",
+                               "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(COALESCE(sw."Scratch", ti."Name")) AS "Cleanup",
+                               CASE WHEN sw."IndexName" IS NULL THEN o."FollowUp"
+                                    ELSE CASE WHEN sw."IsConstraint"
+                                              THEN 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."TableName") || ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(ti."Name") || ' CASCADE;'
+                                              ELSE 'DROP INDEX ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."Name") || ' CASCADE;' END || CHR(10) ||
+                                         'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Mode", "ActionType") VALUES (pg_backend_pid(), ''' ||
+                                         CASE WHEN sw."IsConstraint" THEN 'constraint' ELSE 'index' END || ''', ''' ||
+                                         REPLACE(ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name", '''', '''''') || ''', ''online'', ''dropped'');' || CHR(10) ||
+                                         CASE WHEN k."Kind" = 'index'
+                                              THEN 'ALTER INDEX ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(sw."Scratch") || ' RENAME TO ' || "SchemaSmith"."QuoteName"(ti."Name") || ';' || CHR(10) || o."FollowUp"
+                                              ELSE REPLACE(o."FollowUp", ' USING INDEX ' || "SchemaSmith"."QuoteName"(ti."Name"), ' USING INDEX ' || "SchemaSmith"."QuoteName"(sw."Scratch")) END END AS "FollowUp") sv
+    WHERE sw."IndexName" IS NOT NULL
+       OR NOT EXISTS (SELECT * 
                         FROM pg_index idx
                         JOIN pg_class tc ON tc.oid = idx.indrelid
                                         AND tc.relkind IN ('r', 'p')

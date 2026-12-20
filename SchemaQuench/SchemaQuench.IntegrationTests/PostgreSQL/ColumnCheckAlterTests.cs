@@ -114,4 +114,62 @@ public class ColumnCheckAlterTests : ObjectScriptDeployFixture
             Assert.That(Checks(), Is.EqualTo("CHECK ((v > (0)::numeric))"));
         });
     }
+
+    // OnlineApply: the declared check goes back on NOT VALID with the column's change and is validated after that step.
+    private static readonly System.Collections.Generic.Dictionary<string, string> Online = new() { ["OnlineApply"] = "Prefer" };
+
+    private bool Validated() =>
+        (bool)Scalar($"SELECT bool_and(convalidated) FROM pg_constraint WHERE conrelid = 'public.{Table}'::regclass AND contype = 'c'");
+
+    [Test]
+    public void Online_AColumnChange_WithACheckTheRowsFit_PutsTheDeclaredCheckOnValidated()
+    {
+        DeployedWithARow(null, "v > 0");
+        WriteTable("NUMERIC(12,2)", null, "v > 1");
+
+        var run = Deploy(settings: Online);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ColumnType(), Is.EqualTo("numeric(12,2)"));
+            Assert.That(Checks(), Is.EqualTo("CHECK ((v > (1)::numeric))"), "one check, as declared");
+            Assert.That(Validated(), Is.True, "and validated");
+            Assert.That(run.Audit, Has.Some.Matches<ChangeAuditRow>(r => r.ObjectName == "public.cca_orders.CK_cca_orders_v" && r.Action == "created" && r.Mode == "online"));
+        });
+    }
+
+    [Test]
+    public void Online_AColumnChange_WithACheckTheRowsBreak_StopsAtTheValidation_WithTheDeclaredCheckInForce()
+    {
+        DeployedWithARow(null, "v > 0");
+        WriteTable("NUMERIC(12,2)", null, "v > 10");
+
+        var run = Deploy(expectSuccess: false, settings: Online);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "the row breaks the declared check: " + string.Join(" | ", run.Log));
+            Assert.That(Checks(), Is.EqualTo("CHECK ((v > (10)::numeric)) NOT VALID"), "the declared check, not validated");
+            Assert.That(Refused($"INSERT INTO public.{Table} (id, v) VALUES (2, 3)"), Is.True, "which refuses a new row it does not allow");
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AColumnChange_WithAChangedCheck_HasTheCheckOnBeforeTheScriptsBetweenTheSteps(bool online)
+    {
+        DeployedWithARow(null, "v > 0");
+        WritePackage("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
+        WriteFile("Between", "needs-check.sql",
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'CK_cca_orders_v') THEN RAISE EXCEPTION 'the check is missing between the table and key steps'; END IF; END $$;");
+        WriteTable("NUMERIC(12,2)", null, "v > 1");
+
+        var run = Deploy(expectSuccess: false, settings: online ? Online : null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Null, "the script between the steps finds the check: " + string.Join(" | ", run.Log));
+            Assert.That(Checks(), Is.EqualTo("CHECK ((v > (1)::numeric))"));
+        });
+    }
 }
