@@ -132,6 +132,7 @@ cleanup() {
   for f in "${FLOORS[@]}"; do docker rm -fv "${f%%:*}" >/dev/null 2>&1; done
 }
 trap cleanup EXIT
+TRX_DIR="TestResults/floor/$(date +%Y%m%d-%H%M%S)"
 
 # Assert the pinned set REACHES the ceiling, rather than spending a band on `latest`. Resolving it is
 # a version query, not a test run: if `latest` has moved to a major nothing here pins, that is the
@@ -139,7 +140,8 @@ trap cleanup EXIT
 # record a result nobody can reproduce.
 assert_latest_is_covered() {
   local img="$1" ver major
-  ver=$(docker run --rm "$img:latest" sh -c 'mysqld --version 2>/dev/null || mariadbd --version 2>/dev/null || postgres --version 2>/dev/null' 2>/dev/null | grep -oE "[0-9]+\.[0-9]+(\.[0-9]+)?" | head -1)
+  ss_require_images "$img:latest" || { FAILED=1; return; }
+  ver=$(docker run --pull never --rm "$img:latest" sh -c 'mysqld --version 2>/dev/null || mariadbd --version 2>/dev/null || postgres --version 2>/dev/null' 2>/dev/null | grep -oE "[0-9]+\.[0-9]+(\.[0-9]+)?" | head -1)
   if [ -z "$ver" ]; then
     echo "  !! could not resolve $img:latest -- treating as a FAILURE, an unresolved ceiling is the"
     echo "     exact condition this check exists to catch"
@@ -203,6 +205,7 @@ for f in "${FLOORS[@]}"; do
   echo ""
   echo "--- $image:$tag  (port $port, category $category) ---"
   docker rm -fv "$name" >/dev/null 2>&1
+  ss_require_images "$image:$tag" || { FAILED=1; echo "  NOT RUN"; continue; }
 
   # MySQL 8.0 and later outgrow 2 GB over the whole SchemaQuench suite: 8.0 latest is OOM-killed partway through the
   # next project, which then fails every test on a lost connection, and 8.0.22 stalls at the cap until kindling times
@@ -222,11 +225,11 @@ for f in "${FLOORS[@]}"; do
   case "$image" in postgres) MEM=6g ;; esac
 
   if [ "$image" = "postgres" ]; then
-    docker run -d --name "$name" --memory $MEM --memory-swap $MEM \
+    docker run --pull never -d --name "$name" --memory $MEM --memory-swap $MEM \
       -e POSTGRES_USER="$TEST_USER" -e POSTGRES_PASSWORD="$TEST_PASSWORD" -e POSTGRES_DB=TestMain \
       -p "$port:5432" "$image:$tag" >/dev/null
   else
-    docker run -d --name "$name" --memory $MEM --memory-swap $MEM \
+    docker run --pull never -d --name "$name" --memory $MEM --memory-swap $MEM \
       -e MYSQL_ROOT_PASSWORD="$TEST_PASSWORD" -e MYSQL_USER="$TEST_USER" \
       -e MYSQL_PASSWORD="$TEST_PASSWORD" -e MYSQL_DATABASE=TestMain \
       -p "$port:3306" "$image:$tag" >/dev/null
@@ -277,8 +280,10 @@ for f in "${FLOORS[@]}"; do
   esac
 
   for proj in "${PROJS[@]}"; do
+    # A TRX per band and project, so a passing band's counts and durations can be read afterwards too.
     out=$(env $PORT_ENV $SSL_ENV dotnet test "$proj" -c Debug --no-build \
-            --filter "TestCategory=$category" 2>&1)
+            --filter "TestCategory=$category" \
+            --results-directory "$TRX_DIR" --logger "trx;LogFileName=${name}-$(basename "$proj" .csproj).trx" 2>&1)
     rc=$?
     summary=$(echo "$out" | grep -aE '^(Passed!|Failed!)' | tail -1)
 
@@ -310,6 +315,7 @@ for f in "${FLOORS[@]}"; do
 done
 
 echo ""
+echo "TRX results: $TRX_DIR"
 if [ "$FAILED" = "0" ]; then
   echo "PASS: every version floor is green."
   echo "Run scripts/check-sweep-record.sh and the pre-push lint too -- this covers only the engine floors."

@@ -12,7 +12,9 @@ container=$1 host=$2 port=$3
 
 pg() {
   if [ -n "${CI_PSQL_IMAGE:-}" ]; then
-    docker run --rm --add-host host.docker.internal:host-gateway -e PGPASSWORD="$TEST_PASSWORD" "$CI_PSQL_IMAGE" \
+    . "$(dirname "${BASH_SOURCE[0]}")/require-images.sh"
+    ss_require_images "$CI_PSQL_IMAGE" || return 1
+    docker run --pull never --rm --add-host host.docker.internal:host-gateway -e PGPASSWORD="$TEST_PASSWORD" "$CI_PSQL_IMAGE" \
       psql -h "$host" -p "$port" -U "$TEST_USER" -d TestMain "$@"
   else
     PGPASSWORD="$TEST_PASSWORD" psql -h "$host" -p "$port" -U "$TEST_USER" -d TestMain "$@"

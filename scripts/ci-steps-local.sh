@@ -4,6 +4,7 @@
 #
 # The runner's clients are ubuntu-latest's: MySQL 8.0 (built against OpenSSL 3) and PostgreSQL 16. A client inside
 # the server container is not that client: MySQL 5.7's TLS 1.1 passed a grant there and failed CI's.
+. "$(dirname "${BASH_SOURCE[0]}")/require-images.sh"
 CI_MYSQL_CLIENT_IMAGE='mysql:8.0'
 CI_PSQL_IMAGE='postgres:16'
 export CI_PSQL_IMAGE
@@ -24,7 +25,8 @@ ci_mysql_family_setup() {
   scripts=$(cd scripts && (pwd -W 2>/dev/null || pwd))
   local hostmap=()
   [ "$net" = bridge ] && hostmap=(--add-host host.docker.internal:host-gateway)
-  MSYS_NO_PATHCONV=1 docker run --rm --network "$net" "${hostmap[@]}" \
+  ss_require_images "$CI_MYSQL_CLIENT_IMAGE" || return 1
+  MSYS_NO_PATHCONV=1 docker run --pull never --rm --network "$net" "${hostmap[@]}" \
     -e TEST_USER="$TEST_USER" -e TEST_PASSWORD="$TEST_PASSWORD" -v "$scripts:/ci:ro" \
     "$CI_MYSQL_CLIENT_IMAGE" bash /ci/ci-mysql-family-setup.sh "$@"
 }

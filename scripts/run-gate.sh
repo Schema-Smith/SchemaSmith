@@ -12,6 +12,7 @@ filter=()
 # Every run keeps a TRX per project, so a failure that does not reproduce alone still has its message and output.
 results="TestResults/gate/$(date +%Y%m%d-%H%M%S)"
 dotnet build SchemaSmith.sln -v q --nologo || exit 1
+mkdir -p "$results"
 status=0
 for p in Schema/Schema.UnitTests SchemaQuench/SchemaQuench.UnitTests SchemaTongs/SchemaTongs.UnitTests \
          DataTongs/DataTongs.UnitTests SchemaShears/SchemaShears.UnitTests \
@@ -20,14 +21,20 @@ for p in Schema/Schema.UnitTests SchemaQuench/SchemaQuench.UnitTests SchemaTongs
   n="$(basename "$p")"
   # NUnit's result XML as well (in $results/nunit): it times each fixture including its one-time setup and teardown.
   scope=(); case "$n" in *IntegrationTests) scope=("${filter[@]}") ;; esac
-  # Coverage as CI collects it, so the thresholds CI's coverage gate enforces can be read here before a push.
+  echo "-- $n: started $(date +%H:%M:%S)"
+  # Coverage as CI collects it, so the thresholds CI's coverage gate enforces can be read here before a push. The whole
+  # console output is kept beside the TRX; only the summary lines are shown.
   dotnet test "$p/$n.csproj" --no-build "${scope[@]}" --settings coverage.runsettings --collect "XPlat Code Coverage" \
     --results-directory "$results" --logger "trx;LogFileName=$n.trx" \
     -- NUnit.TestOutputXml=nunit NUnit.OutputXmlFolderMode=RelativeToResultDirectory 2>&1 \
-    | grep -E "^(Passed!|Failed!)|^  Failed |^(One|)TearDown (failed|:)"
+    | tee "$results/$n.console.log" | grep -E "^(Passed!|Failed!)|^  Failed |^(One|)TearDown (failed|:)"
   # The grep would otherwise decide the script's exit status, and a red run would read as green. A failed one-time
   # teardown (a test database left behind) exits non-zero under a "Passed!" summary, so its lines are shown too.
   [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
+  # A test skipped in a fixture's one-time setup is in NUnit's XML count and missing from the console's.
+  console_skips=$(grep -oE "Skipped: +[0-9]+" "$results/$n.console.log" | tail -n1 | grep -oE "[0-9]+")
+  xml_skips=$(grep -oE '<test-run [^>]*' "$results/nunit/$n.xml" 2>/dev/null | grep -oE ' skipped="[0-9]+"' | grep -oE "[0-9]+")
+  echo "-- $n: ended $(date +%H:%M:%S); skipped ${console_skips:-?} by the console, ${xml_skips:-?} by NUnit's XML"
 done
 echo "TRX results: $results"
 # The PostgreSQL tests that need pgvector, which the demo server lacks: a leg of their own, with the PostgreSQL suite.

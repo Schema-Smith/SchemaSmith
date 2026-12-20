@@ -114,7 +114,8 @@ for leg in "${legs[@]}"; do
   # 10g, as the floor sweep gives every MySQL and MariaDB band: MySQL 8.0 was killed for memory at 2g partway through the
   # suite, and a MySQL or MariaDB server keeps growing with the tables the suite opens (see run-floor-sweep.sh). CI's
   # service containers are not capped.
-  docker run -d --name "$engine" --memory 10g --memory-swap 10g "${dbenv[@]}" "$image" "${args[@]}" >/dev/null || { overall=1; continue; }
+  ss_require_images "$image" "$SDK_IMAGE" || { overall=1; continue; }
+  docker run --pull never -d --name "$engine" --memory 10g --memory-swap 10g "${dbenv[@]}" "$image" "${args[@]}" >/dev/null || { overall=1; continue; }
 
   # CI's own setup step, through CI's client, inside the engine's network namespace.
   if ! setup_out=$(ci_mysql_family_setup "container:$engine" 127.0.0.1 3306 "$image" ${args:+lctn1} 2>&1); then
@@ -126,7 +127,7 @@ for leg in "${legs[@]}"; do
   # MSYS_NO_PATHCONV keeps Git Bash from rewriting the container-side paths; pwd -W gives Docker a Windows path.
   host_work=$(cd "$work" && (pwd -W 2>/dev/null || pwd))
   host_out=$(cd "$out" && (pwd -W 2>/dev/null || pwd))
-  MSYS_NO_PATHCONV=1 docker run --rm --memory 6g --memory-swap 6g --network "container:$engine" "${envs[@]}" \
+  MSYS_NO_PATHCONV=1 docker run --pull never --rm --memory 6g --memory-swap 6g --network "container:$engine" "${envs[@]}" \
     -v "$host_work:/in:ro" -v "$host_out:/out" -v "$NUGET_VOLUME:/root/.nuget/packages" \
     "$SDK_IMAGE" bash /in/runner.sh "$category"
   rc=$?

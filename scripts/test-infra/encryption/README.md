@@ -11,7 +11,7 @@ cannot mount the required plugin config. So encryption integration tests run loc
   removed the plugin):
 
   ```bash
-  MSYS_NO_PATHCONV=1 docker run -d --name mysql-enc --memory 2g --memory-swap 2g -p 13499:3306 \
+  MSYS_NO_PATHCONV=1 docker run --pull never -d --name mysql-enc --memory 2g --memory-swap 2g -p 13499:3306 \
     -e MYSQL_ROOT_PASSWORD=... -e MYSQL_ROOT_HOST=% mysql:8.0 \
     --early-plugin-load=keyring_file.so --keyring_file_data=/var/lib/mysql-keyring/keyring
   ```

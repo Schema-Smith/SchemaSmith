@@ -13,8 +13,8 @@ port=15519
 cleanup() { docker rm -fv schemasmith-pgvector-leg >/dev/null 2>&1; }
 trap cleanup EXIT
 cleanup
-docker pull -q "$image" >/dev/null || { echo "pgvector leg: could not pull $image"; exit 1; }
-docker run -d --name schemasmith-pgvector-leg --memory 2g --memory-swap 2g \
+ss_require_images "$image" || exit 1
+docker run --pull never -d --name schemasmith-pgvector-leg --memory 2g --memory-swap 2g \
   -e POSTGRES_USER="$TEST_USER" -e POSTGRES_PASSWORD="$TEST_PASSWORD" -e POSTGRES_DB=TestMain \
   -p "$port:5432" "$image" >/dev/null || { echo "pgvector leg: could not start $image"; exit 1; }
 if ! setup=$(ci_postgres_setup schemasmith-pgvector-leg "$port" 2>&1); then

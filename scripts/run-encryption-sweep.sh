@@ -57,6 +57,8 @@ run_tests() {
 }
 
 echo "===== Encryption sweep (MariaDB and MySQL, local-only) ====="
+. scripts/require-images.sh
+ss_require_images $(ss_dockerfile_bases scripts/test-infra/encryption/mariadb) mysql:8.0 || exit 1
 echo "Building the MariaDB encryption image..."
 if ! docker build -q -t schemasmith-enc-mariadb:11.4 scripts/test-infra/encryption/mariadb >/dev/null 2>&1; then
   echo "FAIL: could not build the MariaDB encryption image."; exit 1
@@ -69,7 +71,7 @@ fi
 
 # ---- MariaDB ----
 docker rm -fv "$MARIADB_NAME" >/dev/null 2>&1
-docker run -d --name "$MARIADB_NAME" --memory 2g --memory-swap 2g \
+docker run --pull never -d --name "$MARIADB_NAME" --memory 2g --memory-swap 2g \
   -e MARIADB_ROOT_PASSWORD="$TEST_PASSWORD" -e MARIADB_USER="$TEST_USER" \
   -e MARIADB_PASSWORD="$TEST_PASSWORD" -e MARIADB_DATABASE=TestMain \
   -p "$MARIADB_PORT:3306" schemasmith-enc-mariadb:11.4 >/dev/null
@@ -92,7 +94,7 @@ fi
 
 # ---- MySQL ----
 docker rm -fv "$MYSQL_NAME" >/dev/null 2>&1
-docker run -d --name "$MYSQL_NAME" --memory 2g --memory-swap 2g \
+docker run --pull never -d --name "$MYSQL_NAME" --memory 2g --memory-swap 2g \
   -e MYSQL_ROOT_PASSWORD="$TEST_PASSWORD" -e MYSQL_ROOT_HOST=% -e MYSQL_USER="$TEST_USER" \
   -e MYSQL_PASSWORD="$TEST_PASSWORD" -e MYSQL_DATABASE=TestMain \
   -p "$MYSQL_PORT:3306" mysql:8.0 \
