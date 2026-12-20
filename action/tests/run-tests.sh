@@ -161,4 +161,31 @@ assert_eq "$(PATH="$CRLF_JQ:$PATH" pr_number "$EVENT")" "42" "the pull request n
 assert_eq "$(PATH="$CRLF_JQ:$PATH" pr_number /dev/null)" "" "no event: no number"
 rm -rf "${CRLF_JQ:?}" "$EVENT" "$MANY" "$VALUE"
 
+# The folder main downloads the tools into is removed when the step ends, after a run and after a failed download. The
+# script runs end to end with curl stubbed on PATH and TMPDIR pointed at an empty folder, where mktemp makes it.
+STUB="$(mktemp -d)"; RT="$(mktemp -d)"; PKGSRC="$(mktemp -d)"
+printf '#!/bin/sh\nexit 0\n' > "$PKGSRC/SchemaQuench"; chmod +x "$PKGSRC/SchemaQuench"
+tar -czf "$STUB/pkg.tar.gz" -C "$PKGSRC" SchemaQuench
+cat > "$STUB/curl" <<STUBEOF
+#!/usr/bin/env bash
+out=""; url=""
+while [ \$# -gt 0 ]; do case "\$1" in -o) out="\$2"; shift 2 ;; -H) shift 2 ;; -*) shift ;; *) url="\$1"; shift ;; esac; done
+case "\$url" in
+  *api.github.com*) cat "$DIR/fixtures/release.json" ;;
+  *) [ "\${SS_STUB_DOWNLOAD:-ok}" = "ok" ] || exit 22; cp "$STUB/pkg.tar.gz" "\$out" ;;
+esac
+STUBEOF
+chmod +x "$STUB/curl"
+run_main() { # $1 = ok or fail (the download) ; $2 = the TMPDIR to use ; prints main's exit code
+  ( export PATH="$STUB:$PATH" TMPDIR="$2" SS_STUB_DOWNLOAD="$1" RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_TEMP="$RT" \
+           GITHUB_OUTPUT="$RT/out" SS_MODE=validate SS_PRODUCT_PATH="$RT" SS_VERSION=v2.3.0 SS_STEP_SUMMARY=false
+    bash "$DIR/../schemasmith-deploy.sh" >/dev/null 2>&1; echo $? )
+}
+TMP_OK="$(mktemp -d)"; TMP_FAIL="$(mktemp -d)"
+assert_eq "$(run_main ok "$TMP_OK")" "0" "a run with the tools downloaded exits with the tool's code"
+assert_eq "$(ls -A "$TMP_OK")" "" "after a run, the download folder is gone"
+assert_eq "$(run_main fail "$TMP_FAIL")" "1" "a failed download exits 1"
+assert_eq "$(ls -A "$TMP_FAIL")" "" "after a failed download, the download folder is gone"
+rm -rf "${STUB:?}" "${RT:?}" "${PKGSRC:?}" "${TMP_OK:?}" "${TMP_FAIL:?}"
+
 echo "---"; [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

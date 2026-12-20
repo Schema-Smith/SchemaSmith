@@ -240,6 +240,10 @@ main() {
   [ -n "$url" ] || { echo "::error::no release asset for rid $rid (version $version)"; exit 1; }
 
   work="$(mktemp -d)"
+  # Removed however the step ends: each exit below would otherwise leave the download in the runner's temp folder. A
+  # global, because the trap runs after main's locals are gone.
+  ss_work_dir="$work"
+  trap 'rm -rf "${ss_work_dir:-}"' EXIT
   echo "Downloading $url"
   curl -sfL "$url" -o "$work/pkg" || { echo "::error::download failed: $url"; exit 1; }
   case "$url" in
