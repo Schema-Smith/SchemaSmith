@@ -142,6 +142,41 @@ BEGIN
     END IF;
   END IF;
 
+  -- A changed index declared unique that ModifiedTableQuench left in place (SchemaSmith.PendingIndexSwaps) is dropped
+  -- here, in this step's transaction, and built by the pass below: rows the declared one refuses roll the drop back with
+  -- the build, so the old one stays. CASCADE takes the declared foreign keys on it, which ForeignKeyQuench adds back.
+  RAISE NOTICE 'Replace Changed Unique Indexes';
+  DROP TABLE IF EXISTS temp_swap_indexes;
+  CREATE TEMPORARY TABLE temp_swap_indexes AS
+    SELECT DISTINCT ps."Schema" AS "TableSchema", ps."TableName", ps."IndexName",
+           x."Name" IS NOT NULL OR COALESCE(ei."UniqueConstraint", FALSE) AS "IsConstraint"
+      FROM "SchemaSmith"."PendingIndexSwaps" ps
+      LEFT JOIN temp_indexes ti ON ti."TableSchema" = ps."Schema" AND ti."TableName" = ps."TableName" AND ti."Name" = ps."IndexName"
+      -- A changed exclusion constraint is recorded with them.
+      LEFT JOIN temp_excludes x ON x."TableSchema" = ps."Schema" AND x."TableName" = ps."TableName" AND x."Name" = ps."IndexName"
+      LEFT JOIN temp_existing_indexes ei ON ei."TableSchema" = ps."Schema" AND ei."TableName" = ps."TableName" AND ei."IndexName" = ps."IndexName"
+     WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
+       AND (ti."Name" IS NOT NULL OR x."Name" IS NOT NULL)
+       AND to_regclass("SchemaSmith"."QuoteName"(ps."Schema") || '.' || "SchemaSmith"."QuoteName"(ps."IndexName")) IS NOT NULL;
+  SELECT STRING_AGG('RAISE NOTICE ''  Replacing % % in one transaction'', ''' || REPLACE((CASE WHEN sw."IsConstraint" THEN 'constraint' ELSE 'index' END)::TEXT, '''', '''''') || ''', ''' ||
+                    REPLACE((sw."TableSchema" || '.' || sw."TableName" || '.' || sw."IndexName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
+                    CASE WHEN sw."IsConstraint"
+                         THEN 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(sw."TableSchema") || '.' || "SchemaSmith"."QuoteName"(sw."TableName") || ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(sw."IndexName") || ' CASCADE;'
+                         ELSE 'DROP INDEX ' || "SchemaSmith"."QuoteName"(sw."TableSchema") || '.' || "SchemaSmith"."QuoteName"(sw."IndexName") || ' CASCADE;' END || CHR(10) ||
+                    'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''' ||
+                    REPLACE((CASE WHEN sw."IsConstraint" THEN 'constraint' ELSE 'index' END)::TEXT, '''', '''''') || ''', ''' ||
+                    REPLACE((sw."TableSchema" || '.' || sw."TableName" || '.' || sw."IndexName")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
+    INTO sql_script
+    FROM temp_swap_indexes sw;
+  CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  -- Under WhatIf the index is still there; the 'wouldDrop' row has the pass below print it as built, as the real run builds it.
+  IF p_WhatIf THEN
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
+      SELECT pg_backend_pid(), CASE WHEN sw."IsConstraint" THEN 'constraint' ELSE 'index' END,
+             sw."TableSchema" || '.' || sw."TableName" || '.' || sw."IndexName", 'wouldDrop'
+        FROM temp_swap_indexes sw;
+  END IF;
+
   RAISE NOTICE 'Add Missing Indexes'; -- Includes Primary Keys and Unique Constraints
   SELECT STRING_AGG('RAISE NOTICE ''  Add missing %.%.%'', ''' || REPLACE((CASE WHEN ti."UniqueConstraint" OR ti."PrimaryKey" THEN 'Constraint ' ELSE 'Index ' END || ti."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ti."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ti."Name" || CASE WHEN COALESCE(ti."VariantName", '') <> '' THEN ' (variant: ' || REPLACE(ti."VariantName", '''', '''''') || ')' ELSE '' END ||
                     CASE f."Form" WHEN 'online' THEN ' (online, after this pass)'
@@ -597,6 +632,62 @@ BEGIN
                UNION ALL SELECT "TableSchema", "TableName", "Name" FROM temp_fks WHERE NOT "Enforced") x);
   END IF;
 
+  -- A changed check is replaced by one ALTER TABLE that drops the old one and adds the declared one: PostgreSQL applies
+  -- it whole or not at all, so stored rows the new check refuses leave the old one in force. ModifiedTableQuench drops a
+  -- changed check only when a column it reads changes type. With OnlineApply the new check is added NOT VALID in the
+  -- same statement and validated after this pass, as a missing one is.
+  RAISE NOTICE 'Replace Changed Check Constraints';
+  DROP TABLE IF EXISTS temp_check_replace;
+  CREATE TEMPORARY TABLE temp_check_replace AS
+    SELECT tc."TableSchema", tc."TableName", tc."Name" AS "LiveName", tc."Name" AS "AuditName",
+           ' CHECK (' || tc."Expression" || ')' ||
+           CASE WHEN tc."NoInherit" THEN ' NO INHERIT' ELSE '' END ||
+           CASE WHEN NOT tc."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18 THEN ' NOT ENFORCED' ELSE '' END ||
+           CASE WHEN NOT tc."Validated" AND NOT (NOT tc."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18) THEN ' NOT VALID'
+                WHEN tc."Validated" AND tc."Enforced" AND "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, tc."TableSchema", tc."TableName", 'check') = 'online' THEN ' NOT VALID'
+                ELSE '' END AS "Definition",
+           tc."Validated" AND tc."Enforced" AND "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, tc."TableSchema", tc."TableName", 'check') = 'online' AS "Online"
+      FROM temp_checks tc
+      JOIN pg_constraint con ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(tc."TableSchema") || '.' || "SchemaSmith"."QuoteName"(tc."TableName"))
+                            AND con.contype = 'c' AND con.conname = tc."Name"
+     WHERE COALESCE(con.connoinherit, FALSE) <> tc."NoInherit"
+        OR (tc."EnforcedDeclared" IS NOT NULL AND "SchemaSmith"."ConstraintEnforced"(con.oid) <> (tc."Enforced" OR "SchemaSmith"."ServerVersionNum"() < 18))
+        OR ("SchemaSmith"."CheckPredicate"(con.oid) <> tc."Expression"
+            AND NOT "SchemaSmith"."ExpressionMapUnchanged"(tc."TableSchema", tc."TableName", 'CHECK', tc."Name",
+                      'expression', tc."Expression", "SchemaSmith"."CheckPredicate"(con.oid)));
+  INSERT INTO temp_check_replace
+    SELECT col."TableSchema", col."TableName", con.conname, col."TableSchema" || '.' || col."TableName" || '.' || con.conname,
+           ' CHECK (' || col."CheckExpression" || ')' ||
+           CASE WHEN "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, col."TableSchema", col."TableName", 'check') = 'online' THEN ' NOT VALID' ELSE '' END,
+           "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, col."TableSchema", col."TableName", 'check') = 'online'
+      FROM temp_columns col
+      JOIN pg_constraint con ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(col."TableSchema") || '.' || "SchemaSmith"."QuoteName"(col."TableName"))
+                            AND con.contype = 'c' AND con.conname = 'CK_' || col."TableName" || '_' || col."Name"
+     WHERE NULLIF(col."CheckExpression", '') IS NOT NULL
+       AND "SchemaSmith"."CheckPredicate"(con.oid) <> col."CheckExpression"
+       AND NOT "SchemaSmith"."ExpressionMapUnchanged"(col."TableSchema", col."TableName", 'CHECK', con.conname,
+                 'expression', col."CheckExpression", "SchemaSmith"."CheckPredicate"(con.oid));
+  UPDATE temp_check_replace SET "AuditName" = "TableSchema" || '.' || "TableName" || '.' || "LiveName";
+  -- Under WhatIf, a check ModifiedTableQuench drops for a column's type change ('wouldDrop') is printed there.
+  DELETE FROM temp_check_replace r
+   WHERE p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                               WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
+                                 AND a."ObjectName" = r."AuditName");
+  SELECT STRING_AGG('RAISE NOTICE ''  Replacing check constraint % in one statement'', ''' || REPLACE(r."AuditName", '''', '''''') || ''';' || CHR(10) ||
+                    'ALTER TABLE ' || "SchemaSmith"."QuoteName"(r."TableSchema") || '.' || "SchemaSmith"."QuoteName"(r."TableName") ||
+                    ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."LiveName") || ', ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."LiveName") || r."Definition" || ';' || CHR(10) ||
+                    CASE WHEN r."Online" AND p_WhatIf THEN v."Validate" || CHR(10)
+                         WHEN r."Online" THEN 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating constraint ' || r."AuditName") || ', ' || quote_literal(v."Validate") || ', NULL, NULL);' || CHR(10)
+                         ELSE '' END ||
+                    'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' || REPLACE(r."AuditName", '''', '''''') || ''', ''dropped'');' || CHR(10) ||
+                    -- Mode comes before ActionType so the row ends in a quoted value, which a preview's printed script leaves out.
+                    'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Mode", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' || REPLACE(r."AuditName", '''', '''''') || ''', ' ||
+                    COALESCE(quote_literal("SchemaSmith"."OnlineApplyForm"(p_OnlineApply, r."TableSchema", r."TableName", 'check')), 'NULL') || ', ''created'');', CHR(10))
+    INTO sql_script
+    FROM temp_check_replace r
+    CROSS JOIN LATERAL (SELECT 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(r."TableSchema") || '.' || "SchemaSmith"."QuoteName"(r."TableName") ||
+                               ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."LiveName") || ';' AS "Validate") v;
+  CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
   RAISE NOTICE 'Add Missing Check Constraints';
   SELECT STRING_AGG('RAISE NOTICE ''  Add missing check constraint %.%.%'', ''' || REPLACE((tc."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."Name" || CASE WHEN COALESCE(tc."VariantName", '') <> '' THEN ' (variant: ' || REPLACE(tc."VariantName", '''', '''''') || ')' ELSE '' END ||
                     CASE WHEN v."Online" THEN ' (online, validated after this pass)' ELSE '' END)::TEXT, '''', '''''') || ''';' || CHR(10) ||
@@ -633,7 +724,9 @@ BEGIN
        -- Under WhatIf a changed object was not really dropped, so it is printed as created too, as the real run re-creates it.
        OR (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                                  WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
-                                   AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name"));
+                                   AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name"
+                                   -- Printed already by ModifiedTableQuench, which puts back a check it drops for a column's type change.
+                                   AND NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" w WHERE w."SessionId" = pg_backend_pid() AND w."ActionType" = 'wouldCreate' AND w."ObjectType" = 'constraint' AND w."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name")));
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   -- #363: WhatIf twin of the embedded check-constraint 'created' audit above; same predicate.
@@ -653,7 +746,9 @@ BEGIN
            -- Under WhatIf a modified check was not really dropped, but the real run re-creates it.
            OR EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                        WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
-                         AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name");
+                         AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name"
+                         -- Printed already by ModifiedTableQuench, which puts back a check it drops for a column's type change.
+                         AND NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" w WHERE w."SessionId" = pg_backend_pid() AND w."ActionType" = 'wouldCreate' AND w."ObjectType" = 'constraint' AND w."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name"));
   END IF;
 
   -- Column-level checks get a deterministic name (CK_<table>_<column>) so create-idempotency
@@ -689,7 +784,9 @@ BEGIN
            -- Under WhatIf a changed object was not really dropped, so it is printed as created too, as the real run re-creates it.
            OR (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                                      WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
-                                       AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.CK_' || tc."TableName" || '_' || tc."Name")));
+                                       AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.CK_' || tc."TableName" || '_' || tc."Name"
+                                       -- Printed already by ModifiedTableQuench, which puts back a check it drops for a column's type change.
+                                       AND NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" w WHERE w."SessionId" = pg_backend_pid() AND w."ActionType" = 'wouldCreate' AND w."ObjectType" = 'constraint' AND w."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.CK_' || tc."TableName" || '_' || tc."Name"))));
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   -- #363: WhatIf twin of the embedded column-check 'created' audit above; same predicate.
@@ -710,8 +807,25 @@ BEGIN
                -- Under WhatIf a modified column check was not really dropped, but the real run re-creates it.
                OR EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                            WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
-                             AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.CK_' || tc."TableName" || '_' || tc."Name"));
+                             AND a."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.CK_' || tc."TableName" || '_' || tc."Name"
+                             -- Printed already by ModifiedTableQuench, which puts back a check it drops for a column's type change.
+                             AND NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" w WHERE w."SessionId" = pg_backend_pid() AND w."ActionType" = 'wouldCreate' AND w."ObjectType" = 'constraint' AND w."ObjectName" = tc."TableSchema" || '.' || tc."TableName" || '.CK_' || tc."TableName" || '_' || tc."Name")));
   END IF;
+
+  -- WhatIf twins of the check replaces, written after the add passes, which read 'wouldDrop' as missing.
+  IF p_WhatIf THEN
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
+      SELECT pg_backend_pid(), 'constraint', r."AuditName", 'wouldDrop' FROM temp_check_replace r;
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode")
+      SELECT pg_backend_pid(), 'constraint', r."AuditName", 'wouldCreate', "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, r."TableSchema", r."TableName", 'check')
+        FROM temp_check_replace r;
+  END IF;
+
+  -- The replaces this deploy left for this step are done, or previewed.
+  DELETE FROM "SchemaSmith"."PendingIndexSwaps" ps
+   USING temp_tables tt
+   WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
+     AND ps."Schema" = tt."Schema" AND ps."TableName" = tt."Name";
 
 END
 $$;

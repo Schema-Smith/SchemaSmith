@@ -1028,6 +1028,7 @@ public static class ForgeKindler
                 new("Kindling_CompletedMigrationScripts_Table.sql", ReplaceTableDef: true),
                 new("Kindling_ChangeAudit_Table.sql", ReplaceTableDef: true),
                 new("Kindling_RebuildSetAsideForeignKeys_Table.sql", ReplaceTableDef: true),
+                new("Kindling_PendingIndexSwaps_Table.sql", ReplaceTableDef: true),
                 new("Kindling_DeploymentHistory_Table.sql", ReplaceTableDef: true),
                 // #242: authored-vs-canonical expression mapping, so a re-read of an engine-rewritten
                 // expression stops reading as a change. Kindled like the other bootstrap tables.

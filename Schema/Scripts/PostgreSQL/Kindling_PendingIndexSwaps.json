@@ -1,0 +1,35 @@
+{
+  "Schema": "SchemaSmith",
+  "Name": "PendingIndexSwaps",
+  "Columns": [
+    {
+      "Name": "SessionId",
+      "DataType": "INT",
+      "Nullable": false,
+      "Default": "0"
+    },
+    {
+      "Name": "Schema",
+      "DataType": "VARCHAR(63)",
+      "Nullable": false
+    },
+    {
+      "Name": "TableName",
+      "DataType": "VARCHAR(63)",
+      "Nullable": false
+    },
+    {
+      "Name": "IndexName",
+      "DataType": "VARCHAR(63)",
+      "Nullable": false
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "PK_PendingIndexSwaps",
+      "PrimaryKey": true,
+      "Unique": true,
+      "IndexColumns": "\"SessionId\",\"Schema\",\"TableName\",\"IndexName\""
+    }
+  ]
+}

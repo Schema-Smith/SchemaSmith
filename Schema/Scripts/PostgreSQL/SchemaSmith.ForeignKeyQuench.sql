@@ -57,6 +57,57 @@ BEGIN
     "ParentSchema" TEXT NOT NULL, "ParentTable" TEXT NOT NULL, "Definition" TEXT NOT NULL, "WasTrusted" BOOLEAN NOT NULL,
     PRIMARY KEY ("ChildSchema", "ChildTable", "KeyName"));
 
+  -- A changed key is dropped here, in this step's transaction, and added again by the pass below: rows the declared key
+  -- refuses roll the drop back with the add, so the old key stays. ModifiedTableQuench drops it earlier only when a
+  -- column it reads changes type.
+  RAISE NOTICE 'Replace Changed Foreign Keys';
+  DROP TABLE IF EXISTS pg_temp.temp_fk_to_replace;
+  CREATE TEMPORARY TABLE temp_fk_to_replace AS
+    SELECT fk."TableSchema", fk."TableName", fk."Name"
+      FROM temp_fks fk
+      JOIN pg_catalog.pg_constraint con ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(fk."TableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."TableName"))
+                                       AND con.contype = 'f' AND con.conname = fk."Name" AND con.conparentid = 0
+      JOIN pg_catalog.pg_class frel ON frel.oid = con.confrelid
+      JOIN pg_catalog.pg_namespace fnsp ON fnsp.oid = frel.relnamespace
+      CROSS JOIN LATERAL (SELECT (SELECT STRING_AGG(a.attname, ',' ORDER BY idx)
+                                    FROM pg_attribute a
+                                    CROSS JOIN LATERAL UNNEST(con.conkey) WITH ORDINALITY AS u(element, idx)
+                                   WHERE a.attrelid = con.conrelid AND a.attnum = element) AS "Columns",
+                                 (SELECT STRING_AGG(a.attname, ',' ORDER BY idx)
+                                    FROM pg_attribute a
+                                    CROSS JOIN LATERAL UNNEST(con.confkey) WITH ORDINALITY AS u(element, idx)
+                                   WHERE a.attrelid = frel.oid AND a.attnum = element) AS "RelatedColumns",
+                                 CASE con.confdeltype WHEN 'a' THEN '' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'r' THEN 'RESTRICT' WHEN 'd' THEN 'SET DEFAULT' END AS "DeleteAction",
+                                 CASE con.confupdtype WHEN 'a' THEN '' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'r' THEN 'RESTRICT' WHEN 'd' THEN 'SET DEFAULT' END AS "UpdateAction",
+                                 "SchemaSmith"."ForeignKeySetNullColumns"(con.oid) AS "SetNullColumns",
+                                 CASE con.confmatchtype WHEN 'f' THEN 'FULL' WHEN 'p' THEN 'PARTIAL' ELSE 'SIMPLE' END AS "MatchType") ek
+     -- The comparison ModifiedTableQuench's foreign key passes make.
+     WHERE NOT (ek."Columns" = "SchemaSmith"."BareColumnList"(fk."Columns")
+                AND fnsp.nspname = fk."RelatedTableSchema"
+                AND frel.relname = fk."RelatedTable"
+                AND ek."RelatedColumns" = "SchemaSmith"."BareColumnList"(fk."RelatedColumns")
+                AND ek."DeleteAction" = fk."DeleteAction"
+                AND ek."UpdateAction" = fk."UpdateAction"
+                AND COALESCE(ek."SetNullColumns", '') = COALESCE("SchemaSmith"."BareColumnList"(fk."SetNullColumns"), '')
+                AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType" COLLATE "C"), ''), 'SIMPLE'));
+  SELECT STRING_AGG('RAISE NOTICE ''  Replacing foreign key % in one transaction'', ''' || REPLACE((r."TableSchema" || '.' || r."TableName" || '.' || r."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
+                    'ALTER TABLE ' || "SchemaSmith"."QuoteName"(r."TableSchema") || '.' || "SchemaSmith"."QuoteName"(r."TableName") || ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."Name") || ';' || CHR(10) ||
+                    'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''foreignKey'', ''' ||
+                    REPLACE((r."TableSchema" || '.' || r."TableName" || '.' || r."Name")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
+    INTO sql_script
+    FROM temp_fk_to_replace r;
+  CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  -- Under WhatIf the key is still there; the 'wouldDrop' row has the pass below print it as added, as the real run adds it.
+  IF p_WhatIf THEN
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
+      SELECT pg_backend_pid(), 'foreignKey', r."TableSchema" || '.' || r."TableName" || '.' || r."Name", 'wouldDrop'
+        FROM temp_fk_to_replace r
+       WHERE NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                          WHERE a."SessionId" = pg_backend_pid() AND a."ObjectType" = 'foreignKey' AND a."ActionType" = 'wouldDrop'
+                            AND a."ObjectName" = r."TableSchema" || '.' || r."TableName" || '.' || r."Name");
+  END IF;
+  DROP TABLE IF EXISTS pg_temp.temp_fk_to_replace;
+
   RAISE NOTICE 'Add Missing Foreign Keys';
   -- A declared key that is missing because another deploy's rebuild set it aside, while that deploy is still running, is
   -- that deploy's to put back, as it was: it is not added here, and the restore below names it as waiting. The keys to add
@@ -163,7 +214,8 @@ BEGIN
                                'ALTER TABLE ' || "SchemaSmith"."QuoteName"(fk."TableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."TableName") ||
                                ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(fk."Name") || ';' AS "Validate"
                           FROM (SELECT "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, fk."TableSchema", fk."TableName", 'foreignKey') AS "Form") f) v
-    WHERE fk."Missing" AND NOT (v_OthersLive AND fk."OthersRecord");
+    -- A preview also prints a changed key, which is still there ('wouldDrop'), as the real run adds it again.
+    WHERE NOT (v_OthersLive AND fk."OthersRecord");
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   -- #363: WhatIf twin of the embedded 'foreignKey'/'created' audit above; same predicate.

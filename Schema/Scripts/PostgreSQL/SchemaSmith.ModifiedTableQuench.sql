@@ -798,6 +798,18 @@ BEGIN
                                 AND ek."KeyName" = fk2."Name")
             AND COALESCE(tt."DropForeignKeysRemovedFromProduct", TRUE);
     END IF;
+    -- A changed key is replaced by ForeignKeyQuench in its own transaction, so rows the declared key refuses leave the old
+    -- one in force. It is dropped here only when one of its columns changes type, which the old key may not allow.
+    DROP TABLE IF EXISTS temp_type_changing_fks;
+    CREATE TEMPORARY TABLE temp_type_changing_fks AS
+      SELECT DISTINCT ec."TableSchema", ec."TableName", con.conname AS "KeyName"
+        FROM temp_existing_columns ec
+        JOIN temp_columns c ON c."TableSchema" = ec."TableSchema" AND c."TableName" = ec."TableName" AND c."Name" = ec."ColumnName"
+        JOIN pg_attribute att ON att.attrelid = to_regclass("SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName"))
+                             AND att.attname = ec."ColumnName"
+        JOIN pg_constraint con ON con.conrelid = att.attrelid AND con.contype = 'f' AND att.attnum = ANY (con.conkey)
+       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
+
     RAISE NOTICE 'Drop Modified or Removed Foreign Keys';
     SELECT STRING_AGG('RAISE NOTICE ''  Foreign Key %.%.% no longer in product'', ''' || REPLACE((ek."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ek."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ek."KeyName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ek."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ek."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ek."KeyName") || ' CASCADE;' || CHR(10) ||
@@ -822,12 +834,14 @@ BEGIN
         -- Split modified vs removed: a same-named FK whose definition changed is dropped
         -- unconditionally (the create-missing pass recreates it); a FK whose name is gone
         -- from the product is a by-absence removal, gated by the cascade flag.
-        AND (EXISTS (SELECT 1
-                       FROM temp_fks fk2
-                       WHERE ek."TableSchema" = fk2."TableSchema"
-                         AND ek."TableName" = fk2."TableName"
-                         AND ek."KeyName" = fk2."Name")
-             OR (p_DropForeignKeysRemovedFromProduct AND COALESCE(tt."DropForeignKeysRemovedFromProduct", TRUE)))
+        AND (EXISTS (SELECT 1 FROM temp_type_changing_fks tc
+                       WHERE tc."TableSchema" = ek."TableSchema" AND tc."TableName" = ek."TableName" AND tc."KeyName" = ek."KeyName")
+             OR (NOT EXISTS (SELECT 1
+                               FROM temp_fks fk2
+                               WHERE ek."TableSchema" = fk2."TableSchema"
+                                 AND ek."TableName" = fk2."TableName"
+                                 AND ek."KeyName" = fk2."Name")
+                 AND p_DropForeignKeysRemovedFromProduct AND COALESCE(tt."DropForeignKeysRemovedFromProduct", TRUE)))
         -- WhatIf drops nothing, so a key the inbound pass would drop is still here; preview it once.
         AND (NOT p_WhatIf OR NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                                           WHERE a."SessionId" = pg_backend_pid() AND a."ObjectType" = 'foreignKey' AND a."ActionType" = 'wouldDrop'
@@ -865,12 +879,14 @@ BEGIN
                                 AND ek."UpdateAction" = fk."UpdateAction"
                                 AND COALESCE(ek."SetNullColumns", '') = COALESCE("SchemaSmith"."BareColumnList"(fk."SetNullColumns"), '')
                                 AND ek."MatchType" = COALESCE(NULLIF(UPPER(fk."MatchType" COLLATE "C"), ''), 'SIMPLE'))
-            AND (EXISTS (SELECT 1
-                           FROM temp_fks fk2
-                           WHERE ek."TableSchema" = fk2."TableSchema"
-                             AND ek."TableName" = fk2."TableName"
-                             AND ek."KeyName" = fk2."Name")
-                 OR (p_DropForeignKeysRemovedFromProduct AND COALESCE(tt."DropForeignKeysRemovedFromProduct", TRUE)))
+            AND (EXISTS (SELECT 1 FROM temp_type_changing_fks tc
+                           WHERE tc."TableSchema" = ek."TableSchema" AND tc."TableName" = ek."TableName" AND tc."KeyName" = ek."KeyName")
+                 OR (NOT EXISTS (SELECT 1
+                                   FROM temp_fks fk2
+                                   WHERE ek."TableSchema" = fk2."TableSchema"
+                                     AND ek."TableName" = fk2."TableName"
+                                     AND ek."KeyName" = fk2."Name")
+                     AND p_DropForeignKeysRemovedFromProduct AND COALESCE(tt."DropForeignKeysRemovedFromProduct", TRUE)))
         -- WhatIf drops nothing, so a key the inbound pass would drop is still here; preview it once.
         AND (NOT p_WhatIf OR NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                                           WHERE a."SessionId" = pg_backend_pid() AND a."ObjectType" = 'foreignKey' AND a."ActionType" = 'wouldDrop'
@@ -952,6 +968,19 @@ BEGIN
                                 AND ec."CheckName" = c2."Name")
             AND COALESCE(tt."DropCheckConstraintsRemovedFromProduct", TRUE);
     END IF;
+    -- A changed check is replaced by MissingIndexesAndConstraintsQuench in one statement, so stored rows the new one
+    -- refuses leave the old one in force. It is dropped here only when a column it reads changes type: ALTER COLUMN TYPE
+    -- would check the old expression against the new type.
+    DROP TABLE IF EXISTS temp_type_changing_checks;
+    CREATE TEMPORARY TABLE temp_type_changing_checks AS
+      SELECT DISTINCT ec."TableSchema", ec."TableName", con.conname AS "CheckName"
+        FROM temp_existing_columns ec
+        JOIN temp_columns c ON c."TableSchema" = ec."TableSchema" AND c."TableName" = ec."TableName" AND c."Name" = ec."ColumnName"
+        JOIN pg_attribute att ON att.attrelid = to_regclass("SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName"))
+                             AND att.attname = ec."ColumnName"
+        JOIN pg_constraint con ON con.conrelid = att.attrelid AND con.contype = 'c' AND att.attnum = ANY (con.conkey)
+       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
+
     RAISE NOTICE 'Drop Modified or Removed Check Constraints';
     SELECT STRING_AGG('RAISE NOTICE ''  Check Constraint %.%.% modified or no longer in product'', ''' || REPLACE((ec."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."CheckName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."CheckName") || ' CASCADE;' || CHR(10) ||
@@ -985,12 +1014,14 @@ BEGIN
         -- Split modified vs removed: a same-named check whose expression changed is dropped
         -- unconditionally (the create pass re-adds it); a check whose name is gone from the
         -- product is a by-absence removal, gated by the cascade flag.
-        AND (EXISTS (SELECT 1
-                       FROM temp_checks c2
-                       WHERE ec."TableSchema" = c2."TableSchema"
-                         AND ec."TableName" = c2."TableName"
-                         AND ec."CheckName" = c2."Name")
-             OR (p_DropCheckConstraintsRemovedFromProduct AND COALESCE(tt."DropCheckConstraintsRemovedFromProduct", TRUE)));
+        AND (EXISTS (SELECT 1 FROM temp_type_changing_checks tc
+                       WHERE tc."TableSchema" = ec."TableSchema" AND tc."TableName" = ec."TableName" AND tc."CheckName" = ec."CheckName")
+             OR (NOT EXISTS (SELECT 1
+                               FROM temp_checks c2
+                               WHERE ec."TableSchema" = c2."TableSchema"
+                                 AND ec."TableName" = c2."TableName"
+                                 AND ec."CheckName" = c2."Name")
+                 AND p_DropCheckConstraintsRemovedFromProduct AND COALESCE(tt."DropCheckConstraintsRemovedFromProduct", TRUE)));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
     -- #363: WhatIf twin of the embedded 'constraint'/'dropped' (check) audit above; same predicate.
@@ -1015,12 +1046,14 @@ BEGIN
                                 AND col."TableName" = ec."TableName"
                                 AND NULLIF(col."CheckExpression", '') IS NOT NULL
                                 AND ec."CheckName" = 'CK_' || col."TableName" || '_' || col."Name")
-            AND (EXISTS (SELECT 1
-                           FROM temp_checks c2
-                           WHERE ec."TableSchema" = c2."TableSchema"
-                             AND ec."TableName" = c2."TableName"
-                             AND ec."CheckName" = c2."Name")
-                 OR (p_DropCheckConstraintsRemovedFromProduct AND COALESCE(tt."DropCheckConstraintsRemovedFromProduct", TRUE)));
+            AND (EXISTS (SELECT 1 FROM temp_type_changing_checks tc
+                           WHERE tc."TableSchema" = ec."TableSchema" AND tc."TableName" = ec."TableName" AND tc."CheckName" = ec."CheckName")
+                 OR (NOT EXISTS (SELECT 1
+                                   FROM temp_checks c2
+                                   WHERE ec."TableSchema" = c2."TableSchema"
+                                     AND ec."TableName" = c2."TableName"
+                                     AND ec."CheckName" = c2."Name")
+                     AND p_DropCheckConstraintsRemovedFromProduct AND COALESCE(tt."DropCheckConstraintsRemovedFromProduct", TRUE)));
     END IF;
 
     RAISE NOTICE 'Drop Modified Column Check Constraints';
@@ -1042,7 +1075,10 @@ BEGIN
         -- (starts_with(tag, 'a') comes back as starts_with(tag, 'a'::text)). Ask what was actually applied
         -- before calling it a change.
         AND NOT "SchemaSmith"."ExpressionMapUnchanged"(ec."TableSchema", ec."TableName", 'CHECK', ec."CheckName",
-              'expression', col."CheckExpression", ec."Expression");
+              'expression', col."CheckExpression", ec."Expression")
+        -- Otherwise MissingIndexesAndConstraintsQuench replaces it in one statement.
+        AND EXISTS (SELECT 1 FROM temp_type_changing_checks tc
+                     WHERE tc."TableSchema" = ec."TableSchema" AND tc."TableName" = ec."TableName" AND tc."CheckName" = ec."CheckName");
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
     IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
@@ -1129,6 +1165,39 @@ BEGIN
                                 AND ec."ExcludeName" = c2."Name")
             AND COALESCE(tt."DropExcludeConstraintsRemovedFromProduct", TRUE);
     END IF;
+    -- A changed exclusion constraint is replaced by MissingIndexesAndConstraintsQuench, dropped and added in that step's
+    -- transaction, so rows the declared one refuses leave the old one in force; it is recorded with the unique indexes
+    -- that step replaces (SchemaSmith.PendingIndexSwaps) below. It is dropped here only when a column it reads changes type.
+    DROP TABLE IF EXISTS temp_type_changing_excludes;
+    CREATE TEMPORARY TABLE temp_type_changing_excludes AS
+      SELECT DISTINCT ec."TableSchema", ec."TableName", con.conname AS "ExcludeName"
+        FROM temp_existing_columns ec
+        JOIN temp_columns c ON c."TableSchema" = ec."TableSchema" AND c."TableName" = ec."TableName" AND c."Name" = ec."ColumnName"
+        JOIN pg_attribute att ON att.attrelid = to_regclass("SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName"))
+                             AND att.attname = ec."ColumnName"
+        JOIN pg_constraint con ON con.conrelid = att.attrelid AND con.contype = 'x' AND att.attnum = ANY (con.conkey)
+       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
+    DROP TABLE IF EXISTS temp_changed_excludes;
+    CREATE TEMPORARY TABLE temp_changed_excludes AS
+      SELECT ec."TableSchema", ec."TableName", ec."ExcludeName"
+        FROM temp_existing_excludes ec
+       WHERE EXISTS (SELECT 1 FROM temp_excludes c2
+                      WHERE c2."TableSchema" = ec."TableSchema" AND c2."TableName" = ec."TableName" AND c2."Name" = ec."ExcludeName")
+         AND NOT EXISTS (SELECT 1 FROM temp_type_changing_excludes tc
+                          WHERE tc."TableSchema" = ec."TableSchema" AND tc."TableName" = ec."TableName" AND tc."ExcludeName" = ec."ExcludeName")
+         AND NOT EXISTS (SELECT 1
+                          FROM temp_excludes c
+                          WHERE ec."TableSchema" = c."TableSchema"
+                            AND ec."TableName" = c."TableName"
+                            AND ec."ExcludeName" = c."Name"
+                            AND (ec."AccessMethod" = c."AccessMethod" OR c."AccessMethod" = '')
+                            AND ec."ExcludeColumns" = "SchemaSmith"."ExcludeKeysDeclared"(c."TableSchema", c."TableName", c."AccessMethod", c."ExcludeColumns")
+                            AND ec."IncludeColumns" = "SchemaSmith"."NormalizeIndexColumnList"(c."IncludeColumns")
+                            AND ec."StorageParameters" = c."StorageParameters"
+                            AND ec."FilterExpression" = c."FilterExpression"
+                            AND ec."Deferrable" = c."Deferrable"
+                            AND ec."InitiallyDeferred" = c."InitiallyDeferred");
+
     RAISE NOTICE 'Drop Modified or Removed Exclude Constraints';
     SELECT STRING_AGG('RAISE NOTICE ''  Exclude Constraint %.%.% modified or no longer in product'', ''' || REPLACE((ec."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."ExcludeName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ec."ExcludeName") || ' CASCADE;' || CHR(10) ||
@@ -1152,12 +1221,14 @@ BEGIN
         -- Split modified vs removed: a same-named exclude constraint whose definition changed is
         -- dropped unconditionally (the create pass re-adds it); one whose name is gone from the
         -- product is a by-absence removal, gated by the cascade flag + per-table tightening.
-        AND (EXISTS (SELECT 1
-                       FROM temp_excludes c2
-                       WHERE ec."TableSchema" = c2."TableSchema"
-                         AND ec."TableName" = c2."TableName"
-                         AND ec."ExcludeName" = c2."Name")
-             OR (p_DropExcludeConstraintsRemovedFromProduct AND COALESCE(tt."DropExcludeConstraintsRemovedFromProduct", TRUE)));
+        AND (EXISTS (SELECT 1 FROM temp_type_changing_excludes tc
+                      WHERE tc."TableSchema" = ec."TableSchema" AND tc."TableName" = ec."TableName" AND tc."ExcludeName" = ec."ExcludeName")
+             OR (NOT EXISTS (SELECT 1
+                               FROM temp_excludes c2
+                               WHERE ec."TableSchema" = c2."TableSchema"
+                                 AND ec."TableName" = c2."TableName"
+                                 AND ec."ExcludeName" = c2."Name")
+                 AND p_DropExcludeConstraintsRemovedFromProduct AND COALESCE(tt."DropExcludeConstraintsRemovedFromProduct", TRUE)));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
     IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
@@ -1370,6 +1441,30 @@ BEGIN
       WHERE k."TableSchema" = ti."TableSchema" AND k."TableName" = ti."TableName" AND k."IndexName" = ti."IndexName";
     DROP TABLE IF EXISTS temp_indexes_kept_for_fks;
 
+    -- A changed index declared unique is replaced by MissingIndexesAndConstraintsQuench, dropped and built in that step's
+    -- transaction, so rows the declared one refuses leave the old one in force. It is recorded in a table, not the session,
+    -- because a resumed deploy starts at that step. A primary key and an online build keep the drop here.
+    DELETE FROM "SchemaSmith"."PendingIndexSwaps" ps
+     USING temp_tables tt
+     WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
+       AND ps."Schema" = tt."Schema" AND ps."TableName" = tt."Name";
+    INSERT INTO "SchemaSmith"."PendingIndexSwaps" ("SessionId", "Schema", "TableName", "IndexName")
+      SELECT DISTINCT CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END, d."TableSchema", d."TableName", d."IndexName"
+        FROM temp_indexes_to_drop d
+        JOIN temp_existing_indexes ei ON ei."TableSchema" = d."TableSchema" AND ei."TableName" = d."TableName" AND ei."IndexName" = d."IndexName"
+        JOIN temp_indexes i ON i."TableSchema" = d."TableSchema" AND i."TableName" = d."TableName" AND i."Name" = d."IndexName"
+       WHERE ei."Valid" AND NOT ei."PrimaryKey"
+         AND (COALESCE(i."Unique", FALSE) OR COALESCE(i."UniqueConstraint", FALSE)) AND NOT COALESCE(i."PrimaryKey", FALSE)
+         AND "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, d."TableSchema", d."TableName",
+               CASE WHEN i."WithoutOverlaps" THEN 'withoutOverlaps' WHEN i."UniqueConstraint" THEN 'constraint' ELSE 'index' END) IS DISTINCT FROM 'online';
+    INSERT INTO "SchemaSmith"."PendingIndexSwaps" ("SessionId", "Schema", "TableName", "IndexName")
+      SELECT DISTINCT CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END, x."TableSchema", x."TableName", x."ExcludeName"
+        FROM temp_changed_excludes x;
+    DELETE FROM temp_indexes_to_drop d
+     USING "SchemaSmith"."PendingIndexSwaps" ps
+     WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
+       AND ps."Schema" = d."TableSchema" AND ps."TableName" = d."TableName" AND ps."IndexName" = d."IndexName";
+
     -- Name the invalid ones: the drop below reads like any other, and the reason is the engine's, not the package's.
     SELECT STRING_AGG('RAISE WARNING ''  WARNING: ' || REPLACE(ti."TableSchema" || '.' || ti."TableName" || '.' || ti."IndexName", '''', '''''') ||
                       ' is marked invalid by the engine (a CREATE INDEX CONCURRENTLY that did not finish); it is dropped and the declared index created'';', CHR(10))
@@ -1487,6 +1582,10 @@ BEGIN
         -- enumerated in advance, so allow-listing the AMs verified to accept fillfactor fails safe
         -- (skip the ALTER) instead of failing loud (PostgreSQL's "unrecognized parameter" error).
         AND COALESCE(ti."AccessMethod", 'btree') IN ('btree', 'gist', 'hash', 'spgist')
+        -- An index left for the keys step to replace is built there with the declared fill factor.
+        AND NOT EXISTS (SELECT 1 FROM "SchemaSmith"."PendingIndexSwaps" ps
+                         WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
+                           AND ps."Schema" = ti."TableSchema" AND ps."TableName" = ti."TableName" AND ps."IndexName" = ti."Name")
         -- A preview leaves a modified index in place; the deploy has dropped it by now and the add pass builds it new.
         AND NOT (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                                        WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop'
@@ -2212,6 +2311,49 @@ BEGIN
       CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
       IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
     END;
+
+    -- A changed check on a column whose type changed was dropped before the change; the declared one goes back on here, in
+    -- this step's transaction, so stored rows it refuses roll back the column's change with it and leave the old check.
+    -- An online check is added NOT VALID by MissingIndexesAndConstraintsQuench and validated after it, as a missing one is.
+    RAISE NOTICE 'Put Back Check Constraints On Columns That Changed Type';
+    DROP TABLE IF EXISTS temp_checks_put_back;
+    CREATE TEMPORARY TABLE temp_checks_put_back AS
+      SELECT tc."TableSchema", tc."TableName", tc."Name",
+             ' CHECK (' || tc."Expression" || ')' ||
+             CASE WHEN tc."NoInherit" THEN ' NO INHERIT' ELSE '' END ||
+             CASE WHEN NOT tc."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18 THEN ' NOT ENFORCED' ELSE '' END ||
+             CASE WHEN NOT tc."Validated" AND NOT (NOT tc."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18) THEN ' NOT VALID' ELSE '' END AS "Definition"
+        FROM temp_checks tc
+        JOIN temp_type_changing_checks x ON x."TableSchema" = tc."TableSchema" AND x."TableName" = tc."TableName" AND x."CheckName" = tc."Name"
+       WHERE "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, tc."TableSchema", tc."TableName", 'check') IS DISTINCT FROM 'online'
+      UNION ALL
+      SELECT col."TableSchema", col."TableName", 'CK_' || col."TableName" || '_' || col."Name", ' CHECK (' || col."CheckExpression" || ')'
+        FROM temp_columns col
+        JOIN temp_type_changing_checks x ON x."TableSchema" = col."TableSchema" AND x."TableName" = col."TableName" AND x."CheckName" = 'CK_' || col."TableName" || '_' || col."Name"
+       WHERE NULLIF(col."CheckExpression", '') IS NOT NULL
+         AND "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, col."TableSchema", col."TableName", 'check') IS DISTINCT FROM 'online';
+    -- Dropped above: gone now, or under WhatIf recorded as 'wouldDrop'.
+    DELETE FROM temp_checks_put_back pb
+     WHERE EXISTS (SELECT 1 FROM pg_constraint con
+                    WHERE con.conrelid = to_regclass("SchemaSmith"."QuoteName"(pb."TableSchema") || '.' || "SchemaSmith"."QuoteName"(pb."TableName"))
+                      AND con.contype = 'c' AND con.conname = pb."Name")
+       AND NOT (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                                      WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
+                                        AND a."ObjectName" = pb."TableSchema" || '.' || pb."TableName" || '.' || pb."Name"));
+    SELECT STRING_AGG('RAISE NOTICE ''  Put back check constraint %'', ''' || REPLACE((pb."TableSchema" || '.' || pb."TableName" || '.' || pb."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
+                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(pb."TableSchema") || '.' || "SchemaSmith"."QuoteName"(pb."TableName") ||
+                      ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(pb."Name") || pb."Definition" || ';' || CHR(10) ||
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' ||
+                      REPLACE((pb."TableSchema" || '.' || pb."TableName" || '.' || pb."Name")::TEXT, '''', '''''') || ''', ''created'');', CHR(10))
+      INTO sql_script
+      FROM temp_checks_put_back pb;
+    CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+    -- Under WhatIf the 'wouldCreate' row also tells MissingIndexesAndConstraintsQuench the check is printed already.
+    IF p_WhatIf THEN
+      INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
+        SELECT pg_backend_pid(), 'constraint', pb."TableSchema" || '.' || pb."TableName" || '.' || pb."Name", 'wouldCreate'
+          FROM temp_checks_put_back pb;
+    END IF;
 
     RAISE NOTICE 'Fixup Table Attributes';
     SELECT STRING_AGG('RAISE NOTICE ''  Fixing up attributes for %.%'', ''' || REPLACE((t."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((t."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||

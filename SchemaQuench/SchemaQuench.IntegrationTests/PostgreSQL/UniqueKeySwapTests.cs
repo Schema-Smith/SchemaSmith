@@ -1,0 +1,233 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using System;
+using System.IO;
+using NUnit.Framework;
+using Schema.Domain;
+using SchemaQuench.IntegrationTests.Shared;
+
+namespace SchemaQuench.IntegrationTests.PostgreSQL;
+
+/// <summary>
+/// A changed unique key is dropped and built in the keys step's transaction, and a changed foreign key in the foreign key
+/// step's, so a refusal keeps the old one. The modified-tables step records the unique keys it leaves for the keys step
+/// in a table, so a deploy resumed between the two still replaces them.
+/// </summary>
+[Category("PostgreSQL")]
+[Category("Integration")]
+[NonParallelizable]
+public class UniqueKeySwapTests : ObjectScriptDeployFixture
+{
+    private const string Parent = "uks_parent", Child = "uks_child", Uniq = "uks_uniq", Excl = "uks_excl";
+    private const string ParentKey = "uq_uks_parent_code", ForeignKey = "fk_uks_child_parent", UniqueIndex = "ux_uks_uniq";
+    private const string Folders = """{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""";
+    private string _checkpointDir = "";
+
+    protected override Platform Platform => Platform.PostgreSQL;
+    protected override string MainDb => FixtureSetup.MainDb;
+    protected override string MainConnectionString => TestConnection("postgres");
+    protected override string ConfigPrefix => "PostgreSQL";
+    protected override string ProductName => "UniqueKeySwapProduct";
+
+    [SetUp]
+    public void StartClean()
+    {
+        DropThem();
+        _checkpointDir = Path.Join(Path.GetTempPath(), $"Checkpoint_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_checkpointDir);
+    }
+
+    [TearDown]
+    public void DropThem()
+    {
+        Exec($"DROP TABLE IF EXISTS public.{Child}, public.{Parent}, public.{Uniq}, public.{Excl}");
+        Exec("""DELETE FROM "SchemaSmith"."PendingIndexSwaps" WHERE "TableName" LIKE 'uks\_%'""");
+        if (Directory.Exists(_checkpointDir)) Directory.Delete(_checkpointDir, true);
+    }
+
+    private void WriteTables(string parentInclude, string deleteAction, string uniqueColumns)
+    {
+        WriteFile("Tables", Parent + ".json", $$"""
+            { "Name": "{{Parent}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "code", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "{{Parent}}_pkey", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" },
+                           { "Name": "{{ParentKey}}", "UniqueConstraint": true, "Unique": true, "IndexColumns": "code", "IncludeColumns": "{{parentInclude}}" } ] }
+            """);
+        WriteFile("Tables", Child + ".json", $$"""
+            { "Name": "{{Child}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "pcode", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ { "Name": "{{Child}}_pkey", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ForeignKeys": [ { "Name": "{{ForeignKey}}", "Columns": "pcode", "RelatedTable": "{{Parent}}", "RelatedColumns": "code", "DeleteAction": "{{deleteAction}}" } ] }
+            """);
+        WriteFile("Tables", Uniq + ".json", $$"""
+            { "Name": "{{Uniq}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "a", "DataType": "INT", "Nullable": false },
+                           { "Name": "b", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "{{Uniq}}_pkey", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" },
+                           { "Name": "{{UniqueIndex}}", "Unique": true, "IndexColumns": "{{uniqueColumns}}" } ] }
+            """);
+    }
+
+    private void ADeployWithRows()
+    {
+        WritePackage(Folders, "Between");
+        WriteTables("", "", "a");
+        Deploy();
+        Exec($"INSERT INTO public.{Parent} (id, code) VALUES (1, 10), (2, 20)");
+        Exec($"INSERT INTO public.{Child} (id, pcode) VALUES (1, 10)");
+        Exec($"INSERT INTO public.{Uniq} (id, a, b) VALUES (1, 1, 1), (2, 2, 2)");
+    }
+
+    private string IndexDefinition(string index) =>
+        Scalar($"SELECT pg_get_indexdef(to_regclass('public.{index}'))")?.ToString() ?? "";
+
+    private string DeleteAction() =>
+        Scalar($"SELECT confdeltype::text FROM pg_constraint WHERE conrelid = 'public.{Child}'::regclass AND conname = '{ForeignKey}'")?.ToString() ?? "";
+
+    private long Pending() => Count("""SELECT COUNT(*) FROM "SchemaSmith"."PendingIndexSwaps" WHERE "TableName" LIKE 'uks\_%'""");
+
+    [Test]
+    public void AChangedUniqueConstraintAForeignKeyUses_IsReplaced_AndTheForeignKeyPutBack()
+    {
+        ADeployWithRows();
+
+        WriteTables("id", "", "a");
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(IndexDefinition(ParentKey), Does.Contain("INCLUDE (id)"), "the unique constraint, as declared");
+            Assert.That(DeleteAction(), Is.EqualTo("a"), "the foreign key on it is back");
+            Assert.That(run.Log, Has.Some.Contains("Replacing constraint public.uks_parent.uq_uks_parent_code in one transaction"), string.Join("\n", run.Log));
+            Assert.That(Pending(), Is.Zero, "nothing left pending");
+        });
+    }
+
+    [Test]
+    public void AResumedDeploy_ReplacesTheUniqueKeyTheStoppedRunLeftForTheKeysStep()
+    {
+        ADeployWithRows();
+
+        WriteTables("", "", "b");
+        WriteFile("Between", "stop.sql", "SELECT * FROM uks_no_such_table;");
+        var stopped = Deploy(expectSuccess: false, checkpointDir: _checkpointDir);
+        Assert.That(stopped.Failure, Is.Not.Null, "the between script stops the first run: " + string.Join(" | ", stopped.Log));
+        Assert.That(IndexDefinition(UniqueIndex), Does.Contain("(a)"), "the stopped run left the unique index for the keys step");
+        Assert.That(Pending(), Is.EqualTo(1), "and recorded it");
+
+        WriteFile("Between", "stop.sql", "SELECT 1;");
+        Deploy(checkpointDir: _checkpointDir, resume: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(IndexDefinition(UniqueIndex), Does.Contain("(b)"), "the unique index, as declared");
+            Assert.That(Pending(), Is.Zero, "nothing left pending");
+        });
+    }
+
+    [Test]
+    public void ThePreview_ShowsTheReplaces_ChangesNothing_AndLeavesNothingPending()
+    {
+        ADeployWithRows();
+
+        WriteTables("", "CASCADE", "b");
+        var run = Deploy(whatIf: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Log, Has.Some.Contains("DROP INDEX \"public\".\"ux_uks_uniq\" CASCADE"), string.Join("\n", run.Log));
+            Assert.That(run.Log, Has.Some.Contains("CREATE UNIQUE INDEX \"ux_uks_uniq\""), "and the build after it");
+            Assert.That(run.Log, Has.Some.Contains("DROP CONSTRAINT \"fk_uks_child_parent\";"), "the foreign key's drop");
+            Assert.That(run.Log, Has.Some.Contains("ADD CONSTRAINT \"fk_uks_child_parent\""), string.Join("\n", run.Log));
+            Assert.That(IndexDefinition(UniqueIndex), Does.Contain("(a)"), "the preview changed nothing");
+            Assert.That(DeleteAction(), Is.EqualTo("a"), "the preview left the foreign key");
+            Assert.That(Pending(), Is.Zero, "nothing left pending");
+        });
+    }
+
+    // An index-only template drops and builds the changed index in one procedure, which is one transaction.
+    private void AnIndexOnlyTemplateWithRows(int secondB)
+    {
+        WritePackage(Folders, "Between");
+        WriteTables("", "", "a");
+        Deploy();
+        Exec($"INSERT INTO public.{Uniq} (id, a, b) VALUES (1, 1, 7), (2, 2, {secondB})");
+        WritePackageWith(", \"IndexOnlyTableQuenches\": true", Folders, "Between");
+        WriteTables("", "", "b");
+    }
+
+    [Test]
+    public void AnIndexOnlyTemplate_AChangedUniqueKeyTheRowsBreak_KeepsTheOldKey()
+    {
+        AnIndexOnlyTemplateWithRows(7);
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "two rows share b: " + string.Join(" | ", run.Log));
+            Assert.That(IndexDefinition(UniqueIndex), Does.Contain("(a)"), "the old key stays as it was");
+        });
+    }
+
+    [Test]
+    public void AnIndexOnlyTemplate_AChangedUniqueKeyTheRowsFit_IsReplaced()
+    {
+        AnIndexOnlyTemplateWithRows(8);
+
+        Deploy();
+
+        Assert.That(IndexDefinition(UniqueIndex), Does.Contain("(b)"), "the key as declared");
+    }
+
+    private void WriteExclusion(string filter) =>
+        WriteFile("Tables", Excl + ".json", $$"""
+            { "Name": "{{Excl}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "code", "DataType": "INT", "Nullable": false },
+                           { "Name": "active", "DataType": "BOOLEAN", "Nullable": false } ],
+              "Indexes": [ { "Name": "{{Excl}}_pkey", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ExcludeConstraints": [ { "Name": "ex_uks_excl", "AccessMethod": "btree", "ExcludeColumns": [ { "Column": "code", "Operator": "=" } ], "FilterExpression": "{{filter}}" } ] }
+            """);
+
+    private string ExclusionDefinition() =>
+        Scalar($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'public.{Excl}'::regclass AND conname = 'ex_uks_excl'")?.ToString() ?? "";
+
+    private void AnExclusionWithRows(int secondCode)
+    {
+        WritePackage(Folders, "Between");
+        WriteExclusion("active");
+        Deploy();
+        Exec($"INSERT INTO public.{Excl} (id, code, active) VALUES (1, 5, false), (2, {secondCode}, false)");
+        WriteExclusion("");
+    }
+
+    [Test]
+    public void AChangedExclusionConstraintTheRowsBreak_KeepsTheOldOne()
+    {
+        AnExclusionWithRows(5);
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "two rows share code 5: " + string.Join(" | ", run.Log));
+            Assert.That(ExclusionDefinition(), Does.Contain("WHERE (active)"), "the old constraint stays as it was");
+            Assert.That(Pending(), Is.EqualTo(1), "and stays recorded for the next run");
+        });
+    }
+
+    [Test]
+    public void AChangedExclusionConstraintTheRowsFit_IsReplaced()
+    {
+        AnExclusionWithRows(6);
+
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ExclusionDefinition(), Does.Not.Contain("WHERE"), "the constraint as declared: " + ExclusionDefinition());
+            Assert.That(run.Log, Has.Some.Contains("Replacing constraint public.uks_excl.ex_uks_excl in one transaction"), string.Join("\n", run.Log));
+            Assert.That(Pending(), Is.Zero, "nothing left pending");
+        });
+    }
+}
