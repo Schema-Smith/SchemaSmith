@@ -45,7 +45,7 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
         if (Directory.Exists(_checkpointDir)) Directory.Delete(_checkpointDir, true);
     }
 
-    private void WriteTables(string parentInclude, string deleteAction, string uniqueColumns)
+    private void WriteTables(string parentInclude, string deleteAction, string uniqueColumns, string uniqPrimaryKey = "id")
     {
         WriteFile("Tables", Parent + ".json", $$"""
             { "Name": "{{Parent}}",
@@ -63,7 +63,7 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
             { "Name": "{{Uniq}}",
               "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "a", "DataType": "INT", "Nullable": false },
                            { "Name": "b", "DataType": "INT", "Nullable": false } ],
-              "Indexes": [ { "Name": "{{Uniq}}_pkey", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" },
+              "Indexes": [ { "Name": "{{Uniq}}_pkey", "PrimaryKey": true, "Unique": true, "IndexColumns": "{{uniqPrimaryKey}}" },
                            { "Name": "{{UniqueIndex}}", "Unique": true, "IndexColumns": "{{uniqueColumns}}" } ] }
             """);
     }
@@ -285,6 +285,52 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
             Assert.That(Count($"SELECT COUNT(*) FROM pg_constraint WHERE conrelid = 'public.{Parent}'::regclass AND conname = '{ParentKey}' AND contype = 'u'"), Is.EqualTo(1), "as a constraint");
             Assert.That(DeleteAction(), Is.EqualTo("a"), "the foreign key on it is back");
             Assert.That(ScratchIndexes(), Is.Zero, "no scratch index left");
+        });
+    }
+
+    private string PrimaryKeyDefinition() => IndexDefinition(Uniq + "_pkey");
+
+    private bool DuplicateIdRefused()
+    {
+        try { Exec($"INSERT INTO public.{Uniq} (id, a, b) VALUES (1, 90, 90)"); return false; }
+        catch (Npgsql.PostgresException e) when (e.SqlState == "23505") { return true; }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AChangedPrimaryKeyTheRowsBreak_KeepsTheOldOne(bool online)
+    {
+        ADeployWithRows();
+        Exec($"UPDATE public.{Uniq} SET b = 7");
+
+        WriteTables("", "", "a", "b");
+        var run = Deploy(expectSuccess: false, settings: online ? Online : null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "two rows share b: " + string.Join(" | ", run.Log));
+            Assert.That(PrimaryKeyDefinition(), Does.Contain("(id)"), "the old primary key stays as it was");
+            Assert.That(DuplicateIdRefused(), Is.True, "and still refuses a duplicate id");
+            Assert.That(ScratchIndexes(), Is.Zero, "no scratch index left");
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AChangedPrimaryKeyTheRowsFit_IsReplaced(bool online)
+    {
+        ADeployWithRows();
+
+        WriteTables("", "", "a", "b");
+        Deploy(settings: online ? Online : null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PrimaryKeyDefinition(), Does.Contain("CREATE UNIQUE INDEX uks_uniq_pkey ON public.uks_uniq USING btree (b)"), "the declared primary key under its name");
+            Assert.That(Count($"SELECT COUNT(*) FROM pg_constraint WHERE conrelid = 'public.{Uniq}'::regclass AND contype = 'p'"), Is.EqualTo(1), "as the primary key");
+            Assert.That(ScratchIndexes(), Is.Zero, "no scratch index left");
+            Assert.That(Pending(), Is.Zero, "nothing left pending");
+            Assert.That(Deploy(settings: online ? Online : null).Audit, Has.None.Matches<ChangeAuditRow>(r => r.ObjectType is "index" or "constraint"), "and the next deploy changes nothing");
         });
     }
 }

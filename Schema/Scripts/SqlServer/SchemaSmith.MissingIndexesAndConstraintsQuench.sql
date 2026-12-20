@@ -76,14 +76,20 @@ BEGIN TRY
   IF EXISTS (SELECT 1 FROM #Tables WITH (NOLOCK) WHERE [IsTemporal] = 1) EXEC SchemaSmith.PeriodColumnQuench @WhatIf
   ELSE RAISERROR('Skipping period columns: no table is declared temporal', 10, 100) WITH NOWAIT
 
-  -- The changed unique indexes ModifiedTableQuench left in place (SchemaSmith.PendingIndexSwaps). Each is dropped, with
-  -- the foreign keys on it, and created as declared in one transaction by the pass below, so stored rows the new one
-  -- refuses leave the old one in force; ForeignKeyQuench puts the keys back. One a script before this step dropped is
-  -- created there as a missing one. A user transaction refuses RESUMABLE, so a replace is built online at most.
+  -- The changed unique indexes and primary keys ModifiedTableQuench left in place (SchemaSmith.PendingIndexSwaps). A
+  -- table's are dropped, with the foreign keys on them, and created as declared in one transaction by the pass below, so
+  -- stored rows a new one refuses leave the old ones in force; ForeignKeyQuench puts the keys back. One transaction per
+  -- table, drops first, because the clustered index can move from one to another. A clustered one takes the table's
+  -- XML, spatial and JSON (type 9) indexes with it, which the passes after this one create. One a script before this
+  -- step dropped is created there as a missing one. A user transaction refuses RESUMABLE, so a replace is built online
+  -- at most.
   RAISERROR('Collect Changed Unique Indexes To Replace', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#SwapIndexes') IS NOT NULL DROP TABLE #SwapIndexes
   SELECT i.[Schema], i.[TableName], [IndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]),
-         [IsConstraint] = CAST(si.is_unique_constraint AS BIT), [ObjectId] = si.[object_id], [IndexId] = si.index_id
+         [IsConstraint] = CAST(CASE WHEN si.is_unique_constraint = 1 OR si.is_primary_key = 1 THEN 1 ELSE 0 END AS BIT),
+         [ObjectId] = si.[object_id], [IndexId] = si.index_id, [WasClustered] = CAST(CASE WHEN si.[type] = 1 THEN 1 ELSE 0 END AS BIT),
+         [Seq] = ROW_NUMBER() OVER (PARTITION BY i.[Schema], i.[TableName] ORDER BY CASE WHEN i.[Clustered] = 1 THEN 0 ELSE 1 END, i.[IndexName]),
+         [Cnt] = COUNT(*) OVER (PARTITION BY i.[Schema], i.[TableName])
     INTO #SwapIndexes
     FROM SchemaSmith.PendingIndexSwaps p
     JOIN #Indexes i WITH (NOLOCK) ON SchemaSmith.fn_StripBracketWrapping(i.[Schema]) = p.[Schema] COLLATE DATABASE_DEFAULT
@@ -106,21 +112,45 @@ BEGIN TRY
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
       SELECT @@SPID, CASE WHEN sw.[IsConstraint] = 1 THEN 'constraint' ELSE 'index' END, sw.[Schema] + '.' + sw.[TableName] + '.' + QUOTENAME(sw.[IndexName]), 'wouldDrop'
         FROM #SwapIndexes sw WITH (NOLOCK)
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+      SELECT DISTINCT @@SPID, CASE WHEN xi.[type] = 3 THEN 'xmlIndex' ELSE 'index' END, sw.[Schema] + '.' + sw.[TableName] + '.' + QUOTENAME(xi.[name]), 'wouldDrop'
+        FROM #SwapIndexes sw WITH (NOLOCK)
+        JOIN sys.indexes xi ON xi.[object_id] = sw.[ObjectId] AND xi.[type] IN (3, 4, 9)
+       WHERE sw.[WasClustered] = 1
   END
 
   RAISERROR('Add Missing Indexes', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) +
-                                  CASE WHEN sw.[IndexName] IS NOT NULL
-                                       THEN 'RAISERROR(''  Replacing ' + REPLACE(REPLACE(CASE WHEN sw.[IsConstraint] = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' ' + REPLACE(REPLACE(sw.[Schema] + '.' + sw.[TableName] + '.' + QUOTENAME(sw.[IndexName]), '''', ''''''), '%', '%%') + ' in one transaction'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+                                  CASE WHEN sw.[Seq] = 1
+                                       THEN (SELECT 'RAISERROR(''  Replacing ' + REPLACE(REPLACE(CASE WHEN a.[IsConstraint] = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' ' + REPLACE(REPLACE(a.[Schema] + '.' + a.[TableName] + '.' + QUOTENAME(a.[IndexName]), '''', ''''''), '%', '%%') + ' in one transaction'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10)
+                                               FROM #SwapIndexes a WITH (NOLOCK)
+                                              WHERE a.[Schema] = sw.[Schema] AND a.[TableName] = sw.[TableName]
+                                              ORDER BY a.[Seq]
+                                                FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)') +
                                             'SET XACT_ABORT ON;' + CHAR(13) + CHAR(10) + 'BEGIN TRANSACTION;' + CHAR(13) + CHAR(10) +
                                             ISNULL((SELECT 'ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + '.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + ' DROP CONSTRAINT ' + QUOTENAME(fk.[name]) + ';' + CHAR(13) + CHAR(10) +
                                                            'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''foreignKey'', N''' + REPLACE((QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + '.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + '.' + QUOTENAME(fk.[name])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' + CHAR(13) + CHAR(10)
                                                       FROM sys.foreign_keys fk
-                                                     WHERE fk.referenced_object_id = sw.[ObjectId] AND fk.key_index_id = sw.[IndexId]
+                                                      JOIN #SwapIndexes a WITH (NOLOCK) ON fk.referenced_object_id = a.[ObjectId] AND fk.key_index_id = a.[IndexId]
+                                                     WHERE a.[Schema] = sw.[Schema] AND a.[TableName] = sw.[TableName]
                                                        FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), '') +
-                                            CASE WHEN sw.[IsConstraint] = 1 THEN 'ALTER TABLE ' + i.[Schema] + '.' + i.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(sw.[IndexName]) + ';'
-                                                 ELSE 'DROP INDEX ' + QUOTENAME(sw.[IndexName]) + ' ON ' + i.[Schema] + '.' + i.[TableName] + ';' END + CHAR(13) + CHAR(10) +
-                                            'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, N''' + REPLACE(CASE WHEN sw.[IsConstraint] = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((sw.[Schema] + '.' + sw.[TableName] + '.' + QUOTENAME(sw.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' + CHAR(13) + CHAR(10)
+                                            -- Secondary XML indexes before the primary they need.
+                                            ISNULL((SELECT 'DROP INDEX ' + QUOTENAME(xi.[name]) + ' ON ' + sw.[Schema] + '.' + sw.[TableName] + ';' + CHAR(13) + CHAR(10) +
+                                                           'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, N''' + REPLACE(CASE WHEN xi.[type] = 3 THEN 'xmlIndex' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((sw.[Schema] + '.' + sw.[TableName] + '.' + QUOTENAME(xi.[name])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' + CHAR(13) + CHAR(10)
+                                                      FROM sys.indexes xi
+                                                      LEFT JOIN sys.xml_indexes x ON x.[object_id] = xi.[object_id] AND x.index_id = xi.index_id
+                                                     WHERE xi.[object_id] = sw.[ObjectId] AND xi.[type] IN (3, 4, 9)
+                                                       AND EXISTS (SELECT 1 FROM #SwapIndexes a WITH (NOLOCK) WHERE a.[ObjectId] = sw.[ObjectId] AND a.[WasClustered] = 1)
+                                                     ORDER BY CASE WHEN x.secondary_type IS NOT NULL THEN 0 ELSE 1 END, xi.[name]
+                                                       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), '') +
+                                            -- Nonclustered first: dropping the clustered one before them would rebuild each.
+                                            (SELECT CASE WHEN a.[IsConstraint] = 1 THEN 'ALTER TABLE ' + a.[Schema] + '.' + a.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(a.[IndexName]) + ';'
+                                                         ELSE 'DROP INDEX ' + QUOTENAME(a.[IndexName]) + ' ON ' + a.[Schema] + '.' + a.[TableName] + ';' END + CHAR(13) + CHAR(10) +
+                                                    'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, N''' + REPLACE(CASE WHEN a.[IsConstraint] = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((a.[Schema] + '.' + a.[TableName] + '.' + QUOTENAME(a.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' + CHAR(13) + CHAR(10)
+                                               FROM #SwapIndexes a WITH (NOLOCK)
+                                              WHERE a.[Schema] = sw.[Schema] AND a.[TableName] = sw.[TableName]
+                                              ORDER BY a.[WasClustered], a.[IndexName]
+                                                FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
                                        ELSE '' END +
                                   'RAISERROR(''  Creating ' + REPLACE(REPLACE(CASE WHEN i.PrimaryKey = 1 OR i.UniqueConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' ' + REPLACE(REPLACE(i.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[IndexName], '''', ''''''), '%', '%%') + REPLACE(CASE WHEN RTRIM(ISNULL(i.[VariantName], '')) <> '' THEN ' (variant: ' + REPLACE(RTRIM(i.[VariantName]), '''', '''''') + ')' ELSE '' END, '%', '%%') + REPLACE(REPLACE((CASE WHEN ol.[Form] = 'online' THEN ' (online)' WHEN ol.[Form] = 'resumable' THEN ' (online, resumable)' WHEN ol.[Form] = 'unavailable' THEN ' (offline: ' + ol.[Reason] + ')' ELSE '' END) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   CASE WHEN i.PrimaryKey = 1 OR i.UniqueConstraint = 1
@@ -196,7 +226,7 @@ BEGIN TRY
                                                  WHEN i.[FileGroup] IS NOT NULL THEN ' ON ' + i.[FileGroup] ELSE '' END
                                        END + ';' + CHAR(13) + CHAR(10) +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, N''' + REPLACE(CASE WHEN i.PrimaryKey = 1 OR i.UniqueConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((i.[Schema] + '.' + i.[TableName] + '.' + i.[IndexName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'', ' + CASE WHEN ol.[Form] IS NULL THEN 'NULL' ELSE '''' + ol.[Form] + '''' END + ');' +
-                                  CASE WHEN sw.[IndexName] IS NOT NULL THEN CHAR(13) + CHAR(10) + 'COMMIT TRANSACTION;' ELSE '' END
+                                  CASE WHEN sw.[Seq] = sw.[Cnt] THEN CHAR(13) + CHAR(10) + 'COMMIT TRANSACTION;' ELSE '' END
     FROM #Indexes i WITH (NOLOCK)
     -- A clustered index is the table's storage, so it is created with the table's XML compression: left to inherit it,
     -- the key came out uncompressed on SQL Server 2022 CU26 and the fixup then had to rebuild the table.
@@ -217,7 +247,8 @@ BEGIN TRY
       AND NOT (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
                                         WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldCreate' AND a.ObjectType = 'index' AND a.Mode = 'resumable'
                                           AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))))
-    ORDER BY i.[Schema], i.[TableName], CASE WHEN i.[Clustered] =  1 THEN 0 ELSE 1 END, i.[IndexName]
+    -- A table's replaces run together, first, inside its transaction.
+    ORDER BY i.[Schema], i.[TableName], CASE WHEN sw.[IndexName] IS NOT NULL THEN 0 ELSE 1 END, sw.[Seq], CASE WHEN i.[Clustered] =  1 THEN 0 ELSE 1 END, i.[IndexName]
     FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 

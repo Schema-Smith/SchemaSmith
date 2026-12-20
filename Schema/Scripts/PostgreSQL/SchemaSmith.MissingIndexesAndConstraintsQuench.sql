@@ -152,9 +152,9 @@ BEGIN
   DROP TABLE IF EXISTS temp_swap_indexes;
   CREATE TEMPORARY TABLE temp_swap_indexes AS
     SELECT DISTINCT ps."Schema" AS "TableSchema", ps."TableName", ps."IndexName",
-           x."Name" IS NOT NULL OR COALESCE(ei."UniqueConstraint", FALSE) AS "IsConstraint",
+           x."Name" IS NOT NULL OR COALESCE(ei."UniqueConstraint", FALSE) OR COALESCE(ei."PrimaryKey", FALSE) AS "IsConstraint",
            ti."Name" IS NOT NULL AND "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, ps."Schema", ps."TableName",
-             CASE WHEN ti."WithoutOverlaps" THEN 'withoutOverlaps' WHEN ti."UniqueConstraint" THEN 'constraint' ELSE 'index' END) IS NOT DISTINCT FROM 'online' AS "Online",
+             CASE WHEN ti."WithoutOverlaps" THEN 'withoutOverlaps' WHEN ti."UniqueConstraint" OR ti."PrimaryKey" THEN 'constraint' ELSE 'index' END) IS NOT DISTINCT FROM 'online' AS "Online",
            'ss_swap_' || LEFT(md5(ps."Schema" || '.' || ps."TableName" || '.' || ps."IndexName"), 16) AS "Scratch"
       FROM "SchemaSmith"."PendingIndexSwaps" ps
       LEFT JOIN temp_indexes ti ON ti."TableSchema" = ps."Schema" AND ti."TableName" = ps."TableName" AND ti."Name" = ps."IndexName"

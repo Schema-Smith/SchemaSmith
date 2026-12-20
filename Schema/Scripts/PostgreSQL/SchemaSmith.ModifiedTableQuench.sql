@@ -1444,7 +1444,7 @@ BEGIN
     -- A changed index declared unique is replaced by MissingIndexesAndConstraintsQuench, dropped and built in that step's
     -- transaction, so rows the declared one refuses leave the old one in force. It is recorded in a table, not the session,
     -- because a resumed deploy starts at that step; an online one is built there under a scratch name and swapped in. A
-    -- primary key keeps the drop here.
+    -- primary key is replaced the same way: the table never has two, and never none.
     DELETE FROM "SchemaSmith"."PendingIndexSwaps" ps
      USING temp_tables tt
      WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
@@ -1454,8 +1454,8 @@ BEGIN
         FROM temp_indexes_to_drop d
         JOIN temp_existing_indexes ei ON ei."TableSchema" = d."TableSchema" AND ei."TableName" = d."TableName" AND ei."IndexName" = d."IndexName"
         JOIN temp_indexes i ON i."TableSchema" = d."TableSchema" AND i."TableName" = d."TableName" AND i."Name" = d."IndexName"
-       WHERE ei."Valid" AND NOT ei."PrimaryKey"
-         AND (COALESCE(i."Unique", FALSE) OR COALESCE(i."UniqueConstraint", FALSE)) AND NOT COALESCE(i."PrimaryKey", FALSE);
+       WHERE ei."Valid"
+         AND (COALESCE(i."Unique", FALSE) OR COALESCE(i."UniqueConstraint", FALSE) OR COALESCE(i."PrimaryKey", FALSE));
     INSERT INTO "SchemaSmith"."PendingIndexSwaps" ("SessionId", "Schema", "TableName", "IndexName")
       SELECT DISTINCT CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END, x."TableSchema", x."TableName", x."ExcludeName"
         FROM temp_changed_excludes x;

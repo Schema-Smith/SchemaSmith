@@ -2259,11 +2259,12 @@ BEGIN TRY
    WHERE EXISTS (SELECT * FROM #IndexesKeptForForeignKeys k WITH (NOLOCK)
                   WHERE k.[Schema] = di.[Schema] AND k.[TableName] = di.[TableName] AND k.[IndexName] = di.[IndexName])
 
-  -- A changed unique index or unique constraint is not dropped here. MissingIndexesAndConstraintsQuench drops it, with
-  -- the foreign keys on it, and creates the declared one in one transaction, so stored rows the new one refuses leave the
-  -- old one in force. Not a primary key, a clustered index (old or new), one whose columns change (ALTER COLUMN needs it
-  -- gone) or a full-text key index (full-text DDL cannot run in a transaction): those are dropped here as before. The
-  -- list is kept in SchemaSmith.PendingIndexSwaps, so a deploy resumed at the indexes step still replaces them.
+  -- A changed unique index, unique constraint or primary key is not dropped here. MissingIndexesAndConstraintsQuench
+  -- drops it, with the foreign keys on it (and a clustered one's XML and spatial indexes), and creates the declared one
+  -- in one transaction per table, so stored rows the new one refuses leave the old one in force. Not a columnstore index,
+  -- one whose columns change (ALTER COLUMN needs it gone) or a full-text key index (full-text DDL cannot run in a
+  -- transaction): those are dropped here as before. The list is kept in SchemaSmith.PendingIndexSwaps, so a deploy
+  -- resumed at the indexes step still replaces them.
   RAISERROR('Defer Changed Unique Indexes', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#DeferredIndexSwaps') IS NOT NULL DROP TABLE #DeferredIndexSwaps
   SELECT DISTINCT [Schema] = SchemaSmith.fn_StripBracketWrapping(di.[Schema]), [TableName] = SchemaSmith.fn_StripBracketWrapping(di.[TableName]), di.[IndexName],
@@ -2273,8 +2274,7 @@ BEGIN TRY
     JOIN #IndexChanges ic WITH (NOLOCK) ON ic.[Schema] = di.[Schema] AND ic.[TableName] = di.[TableName]
                                        AND SchemaSmith.fn_StripBracketWrapping(ic.[IndexName]) = di.[IndexName]
     JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND si.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT
-    WHERE ic.[IsUnique] = 1 AND ic.[IsClustered] = 0 AND ic.[ColumnStore] = 0
-      AND di.[IsClustered] = 0 AND si.is_primary_key = 0 AND si.[type] = 2
+    WHERE (ic.[IsUnique] = 1 OR si.is_primary_key = 1) AND ic.[ColumnStore] = 0 AND si.[type] IN (1, 2)
       AND NOT EXISTS (SELECT * FROM #IndexesToDropForColumnChanges cc WITH (NOLOCK)
                        WHERE cc.[Schema] = di.[Schema] AND cc.[TableName] = di.[TableName] AND SchemaSmith.fn_StripBracketWrapping(cc.[IndexName]) = di.[IndexName])
       AND NOT EXISTS (SELECT * FROM sys.fulltext_indexes fi WHERE fi.[object_id] = si.[object_id] AND fi.unique_index_id = si.index_id)
