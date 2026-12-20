@@ -45,8 +45,8 @@ BEGIN
     -- exact point-in-time state each pass must see relative to THIS proc's own earlier mutations:
     --   * _SchemaSmith_IdxExistPostDrop -- taken after ModifiedTableQuench's index-rename and modified-index
     --     drops so STEP 3 sees a dropped modified index as MISSING and recreates it.
-    --   * _SchemaSmith_ChkExist -- built after the STEP 3.5 / by-absence check drops for the STEP 4/4.5
-    --     create passes, then REBUILT post-create for STEP 7 ownership.
+    --   * _SchemaSmith_ChkExist -- built after the by-absence check drops for the STEP 4 create pass
+    --     (which also replaces the checks STEP 3.5 found modified), then REBUILT post-create for STEP 7 ownership.
     --   * _SchemaSmith_IdxExistFinal + the STEP 7 _SchemaSmith_ChkExist rebuild -- post-create, so STEP 7
     --     writes ownership only for objects that actually landed.
     -- In WhatIf mode nothing is mutated, so every snapshot reflects the unchanged catalog -- identical to
@@ -367,13 +367,11 @@ BEGIN
     CALL SchemaSmith_ConvergePrimaryKeys(p_DatabaseName, p_WhatIf);
 
     -- =========================================================================
-    -- STEP 3.5: Drop modified check constraints (table-level AND column-level)
+    -- STEP 3.5: Find modified check constraints
     -- =========================================================================
-    -- MySQL has no DDL to change a CHECK expression in place, so a constraint whose live
-    -- expression no longer matches the desired one is dropped here and re-created by the
-    -- create passes below (STEP 4 for table-level, STEP 4.5 for column-level). This closes
-    -- the Bug 2 gap (a modified TABLE-level check used to drift silently) and gives parity
-    -- with SQL Server / PostgreSQL, which both drop-then-recreate a changed check.
+    -- MySQL has no DDL to change a CHECK expression in place. A check whose live expression no longer
+    -- matches is replaced by STEP 4 in one ALTER that drops the old and adds the new: rows that break the
+    -- new one refuse the whole statement, and the old check stays (a separate drop left the table with none).
     --
     -- Comparison uses SchemaSmith_NormalizeCheckExpression on BOTH sides so an unchanged
     -- check is NOT phantom-dropped: MySQL reformats CHECK_CLAUSE on storage (adds an outer
@@ -382,7 +380,10 @@ BEGIN
     CREATE TEMPORARY TABLE _SchemaSmith_ModifiedChecks (
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
-        PRIMARY KEY (TableName, ConstraintName)
+        TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        ConstraintKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        PRIMARY KEY (TableName, ConstraintName),
+        KEY ix_key (TableKey, ConstraintKey)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- Table-level checks: live CHECK_CLAUSE differs from the desired _SchemaSmith_CheckConstraints.Expression.
@@ -397,10 +398,11 @@ BEGIN
     SET @v_mcDbCi = CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_general_ci;
     SET @v_mcDbKey = SchemaSmith_IdentifierKey(p_DatabaseName);
     IF SchemaSmith_SupportsCheckConstraints() = 1 THEN
-        SET @v_mcSql1 = CONCAT('INSERT IGNORE INTO _SchemaSmith_ModifiedChecks (TableName, ConstraintName)
+        SET @v_mcSql1 = CONCAT('INSERT IGNORE INTO _SchemaSmith_ModifiedChecks (TableName, ConstraintName, TableKey, ConstraintKey)
 SELECT
     SchemaSmith_StripBacktickWrapping(c.TableName) AS TableName,
-    SchemaSmith_StripBacktickWrapping(c.ConstraintName) AS ConstraintName
+    SchemaSmith_StripBacktickWrapping(c.ConstraintName) AS ConstraintName,
+    c.TableKey, c.ConstraintKey
 FROM _SchemaSmith_CheckConstraints c
 JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     ON tc.TABLE_SCHEMA = @v_mcDbCi AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = @v_mcDbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(@v_mcDbKey USING utf8mb3)) */
@@ -428,42 +430,12 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
     END IF;
 
 
+    -- WhatIf twin of the 'constraint'/'dropped' audit STEP 4 writes when it replaces one.
     IF p_WhatIf = 1 THEN
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Drop modified check constraints');
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ', SchemaSmith_DropCheckClause(), ' `', SchemaSmith_EscapeBackticks(ConstraintName), '`')
-        FROM _SchemaSmith_ModifiedChecks;
-        -- WhatIf twin of the 'constraint'/'dropped' audit in the ELSE branch; same source.
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
         SELECT CONNECTION_ID(), 'constraint', CONCAT(TableName, '.', ConstraintName), 'wouldDrop'
         FROM _SchemaSmith_ModifiedChecks;
-    ELSE
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Drop modified check constraints');
-
-        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DropModChkStmts;
-        CREATE TEMPORARY TABLE _SchemaSmith_DropModChkStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT, AuditName TEXT)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        INSERT INTO _SchemaSmith_DropModChkStmts (LogMsg, Stmt, AuditName)
-        SELECT
-            CONCAT('  Drop modified check constraint: ', TableName, '.', ConstraintName),
-            CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ', SchemaSmith_DropCheckClause(), ' `', SchemaSmith_EscapeBackticks(ConstraintName), '`'),
-            CONCAT(TableName, '.', ConstraintName)
-        FROM _SchemaSmith_ModifiedChecks;
-
-        SELECT (SELECT MIN(RowId) FROM _SchemaSmith_DropModChkStmts) INTO @ss_id;
-        WHILE @ss_id IS NOT NULL DO
-            SELECT LogMsg, Stmt, AuditName INTO @ss_log, @exec_sql, @ss_auditname FROM _SchemaSmith_DropModChkStmts WHERE RowId = @ss_id;
-            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @ss_log);
-            PREPARE stmt FROM @exec_sql;
-            EXECUTE stmt;
-            DEALLOCATE PREPARE stmt;
-            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (CONNECTION_ID(), 'constraint', @ss_auditname, 'dropped');
-            SELECT (SELECT MIN(RowId) FROM _SchemaSmith_DropModChkStmts WHERE RowId > @ss_id) INTO @ss_id;
-        END WHILE;
-        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DropModChkStmts;
     END IF;
-
-    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ModifiedChecks;
 
     -- =========================================================================
     -- No-drop protection tier (#270): capture check constraints that WOULD have been dropped by
@@ -642,9 +614,8 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
     END IF;
 
     -- =========================================================================
-    -- CHECK-constraint existence snapshot: taken HERE, after STEP 3.5's modified-check drops and the
-    -- by-absence drops, so a just-dropped check is correctly seen as MISSING by the STEP 4 / STEP 4.5
-    -- create passes and recreated -- the same reason STEP 3 snapshots after the index drops. In WhatIf
+    -- CHECK-constraint existence snapshot: taken HERE, after the by-absence drops, so the STEP 4 create
+    -- pass sees what is missing; a modified check is still here, and STEP 4 replaces it. In WhatIf
     -- mode nothing was dropped, so this reflects the unchanged catalog, matching the live reads it
     -- replaces. One row per CHECK constraint. STEP 7 (ownership) REBUILDS this same table post-create,
     -- so the create passes here see the pre-create state and the ownership pass sees the post-create state.
@@ -747,10 +718,13 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Create missing check constraints');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
+                      IF(m.TableKey IS NULL, '', CONCAT(' ', SchemaSmith_DropCheckClause(), ' `', SchemaSmith_EscapeBackticks(m.ConstraintName), '`,')),
                       ' ADD CONSTRAINT ', c.ConstraintName,
                       ' CHECK (', c.Expression, ')', IF(c.Enforced = 0 AND VERSION() NOT LIKE '%MariaDB%', ' NOT ENFORCED', ''))
         FROM _SchemaSmith_CheckConstraints c
-        WHERE NOT EXISTS (
+        LEFT JOIN _SchemaSmith_ModifiedChecks m ON m.TableKey = c.TableKey AND m.ConstraintKey = c.ConstraintKey
+        WHERE m.TableKey IS NOT NULL
+           OR NOT EXISTS (
             SELECT 1 FROM _SchemaSmith_ChkExist tc
             WHERE tc.TableKey = c.TableKey
               AND tc.ConstraintKey = c.ConstraintKey
@@ -760,7 +734,9 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
         SELECT CONNECTION_ID(), 'constraint', CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ConstraintName)), 'wouldCreate'
         FROM _SchemaSmith_CheckConstraints c
-        WHERE NOT EXISTS (
+        LEFT JOIN _SchemaSmith_ModifiedChecks m ON m.TableKey = c.TableKey AND m.ConstraintKey = c.ConstraintKey
+        WHERE m.TableKey IS NOT NULL
+           OR NOT EXISTS (
             SELECT 1 FROM _SchemaSmith_ChkExist tc
             WHERE tc.TableKey = c.TableKey
               AND tc.ConstraintKey = c.ConstraintKey
@@ -769,24 +745,29 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Create missing check constraints');
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CreateChkStmts;
-        CREATE TEMPORARY TABLE _SchemaSmith_CreateChkStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT, AuditName TEXT)
+        CREATE TEMPORARY TABLE _SchemaSmith_CreateChkStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT, AuditName TEXT, Replaces TINYINT NOT NULL)
             ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        -- Detection reads the pre-create snapshot _SchemaSmith_ChkExist (taken after STEP 3.5's drops)
-        -- so a just-dropped modified table check (STEP 3.5) is correctly seen as missing here and recreated.
-        INSERT INTO _SchemaSmith_CreateChkStmts (LogMsg, Stmt, AuditName)
+        -- A missing check (not in the pre-create snapshot) is created; a modified one (STEP 3.5) is replaced.
+        INSERT INTO _SchemaSmith_CreateChkStmts (LogMsg, Stmt, AuditName, Replaces)
         SELECT
-            CONCAT('  Create check constraint: ', c.TableName, '.', c.ConstraintName,
+            CONCAT(IF(m.TableKey IS NULL, '  Create check constraint: ', '  Drop modified check constraint: '), c.TableName, '.', c.ConstraintName,
+                IF(m.TableKey IS NULL, '', ', and create it as declared, in one statement'),
                 CASE WHEN COALESCE(c.VariantName, '') <> '' THEN CONCAT(' (variant: ', c.VariantName, ')') ELSE '' END),
             CONCAT(
                 'ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
+                -- A modified check is dropped in the same statement, so rows that break the new one leave the old one.
+                IF(m.TableKey IS NULL, '', CONCAT(' ', SchemaSmith_DropCheckClause(), ' `', SchemaSmith_EscapeBackticks(m.ConstraintName), '`,')),
                 ' ADD CONSTRAINT ', c.ConstraintName,
                 ' CHECK (', c.Expression, ')',
                 -- NOT ENFORCED is part of the definition (MySQL 8.0.16+, the CHECK gate itself); a change re-creates.
                 IF(c.Enforced = 0 AND VERSION() NOT LIKE '%MariaDB%', ' NOT ENFORCED', '')
             ),
-            CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ConstraintName))
+            CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ConstraintName)),
+            m.TableKey IS NOT NULL
         FROM _SchemaSmith_CheckConstraints c
-        WHERE NOT EXISTS (
+        LEFT JOIN _SchemaSmith_ModifiedChecks m ON m.TableKey = c.TableKey AND m.ConstraintKey = c.ConstraintKey
+        WHERE m.TableKey IS NOT NULL
+           OR NOT EXISTS (
             SELECT 1 FROM _SchemaSmith_ChkExist tc
             WHERE tc.TableKey = c.TableKey
               AND tc.ConstraintKey = c.ConstraintKey
@@ -794,17 +775,21 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
 
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_CreateChkStmts) INTO @ss_id;
         WHILE @ss_id IS NOT NULL DO
-            SELECT LogMsg, Stmt, AuditName INTO @ss_log, @exec_sql, @ss_auditname FROM _SchemaSmith_CreateChkStmts WHERE RowId = @ss_id;
+            SELECT LogMsg, Stmt, AuditName, Replaces INTO @ss_log, @exec_sql, @ss_auditname, @ss_replaces FROM _SchemaSmith_CreateChkStmts WHERE RowId = @ss_id;
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @ss_log);
             PREPARE stmt FROM @exec_sql;
             EXECUTE stmt;
             -- Object-change audit (#243 E5): after EXECUTE, before DEALLOCATE (crash-safe #337 point).
+            IF @ss_replaces = 1 THEN
+                INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (CONNECTION_ID(), 'constraint', @ss_auditname, 'dropped');
+            END IF;
             INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (CONNECTION_ID(), 'constraint', @ss_auditname, 'created');
             DEALLOCATE PREPARE stmt;
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_CreateChkStmts WHERE RowId > @ss_id) INTO @ss_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CreateChkStmts;
     END IF;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ModifiedChecks;
 
     -- =========================================================================
     -- STEP 7: Update ProductOwnership for managed objects
