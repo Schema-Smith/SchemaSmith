@@ -270,8 +270,8 @@ BEGIN
                                     ELSE CASE WHEN sw."IsConstraint"
                                               THEN 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."TableName") || ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(ti."Name") || ' CASCADE;'
                                               ELSE 'DROP INDEX ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."Name") || ' CASCADE;' END || CHR(10) ||
-                                         'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Mode", "ActionType") VALUES (pg_backend_pid(), ''' ||
-                                         CASE WHEN sw."IsConstraint" THEN 'constraint' ELSE 'index' END || ''', ''' ||
+                                         'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Mode", "ActionType") VALUES (pg_backend_pid(), ' ||
+                                         CASE WHEN sw."IsConstraint" THEN '''constraint''' ELSE '''index''' END || ', ''' ||
                                          REPLACE(ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name", '''', '''''') || ''', ''online'', ''dropped'');' || CHR(10) ||
                                          CASE WHEN k."Kind" = 'index'
                                               THEN 'ALTER INDEX ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(sw."Scratch") || ' RENAME TO ' || "SchemaSmith"."QuoteName"(ti."Name") || ';' || CHR(10) || o."FollowUp"
