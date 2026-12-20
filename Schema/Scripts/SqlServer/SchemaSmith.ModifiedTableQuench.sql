@@ -1135,7 +1135,24 @@ BEGIN TRY
    WHERE cc.[DefinitionChanged] = 1 AND cc.[MustDropAndRecreate] = 0 AND cc.[MustSwapColumn] = 0 AND cc.[DropOnly] = 0
      AND cc.[ColumnScript] NOT LIKE '% ENCRYPTED WITH %'
 
-  IF EXISTS (SELECT 1 FROM #KeyColumnChanges WITH (NOLOCK))
+  -- A full-text index's key index is dropped and created outside any transaction (full-text DDL refuses one), so a
+  -- changed one is checked the same way, when its declared key columns differ from the live ones.
+  IF OBJECT_ID('tempdb..#FullTextKeyChanges') IS NOT NULL DROP TABLE #FullTextKeyChanges
+  SELECT i.[Schema], i.[TableName], [KeyName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
+    INTO #FullTextKeyChanges
+    FROM #Indexes i WITH (NOLOCK)
+    JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName]) AND si.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) COLLATE DATABASE_DEFAULT
+    JOIN sys.fulltext_indexes fi ON fi.[object_id] = si.[object_id] AND fi.unique_index_id = si.index_id
+   WHERE (i.[Unique] = 1 OR i.[PrimaryKey] = 1 OR i.[UniqueConstraint] = 1)
+     AND ISNULL(STUFF((SELECT ',' + SchemaSmith.fn_StripBracketWrapping(RTRIM(CASE WHEN RTRIM(s.[value]) LIKE '% DESC' THEN LEFT(RTRIM(s.[value]), LEN(RTRIM(s.[value])) - 5)
+                                                                                    WHEN RTRIM(s.[value]) LIKE '% ASC' THEN LEFT(RTRIM(s.[value]), LEN(RTRIM(s.[value])) - 4)
+                                                                                    ELSE s.[value] END))
+                         FROM SchemaSmith.fn_SplitList(i.[IndexColumns], ',') s ORDER BY s.[Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, ''), '')
+         <> ISNULL(STUFF((SELECT ',' + COL_NAME(ic.[object_id], ic.column_id)
+                            FROM sys.index_columns ic WHERE ic.[object_id] = si.[object_id] AND ic.index_id = si.index_id AND ic.key_ordinal > 0
+                           ORDER BY ic.key_ordinal FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '') COLLATE DATABASE_DEFAULT, '')
+
+  IF EXISTS (SELECT 1 FROM #KeyColumnChanges WITH (NOLOCK)) OR EXISTS (SELECT 1 FROM #FullTextKeyChanges WITH (NOLOCK))
   BEGIN
     IF OBJECT_ID('tempdb..#KeyColumnLists') IS NOT NULL DROP TABLE #KeyColumnLists
     -- Each declared unique index and foreign key that exists now, one row per key column, the parent's column beside the
@@ -1160,9 +1177,11 @@ BEGIN TRY
        WHERE ISNULL(f.[Enforced], 1) = 1 AND ISNULL(f.[Validated], 1) = 1
          AND OBJECT_ID(f.[Schema] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(f.[KeyName])), 'F') IS NOT NULL
 
-    -- Only the keys a changing column belongs to, on either side.
+    -- Only the keys a changing column belongs to, on either side, and the changed full-text key indexes.
     DELETE k FROM #KeyColumnLists k
-     WHERE NOT EXISTS (SELECT 1 FROM #KeyColumnLists a WITH (NOLOCK)
+     WHERE NOT EXISTS (SELECT 1 FROM #FullTextKeyChanges f WITH (NOLOCK)
+                        WHERE k.[Kind] = 'unique index' AND f.[Schema] = k.[Schema] AND f.[TableName] = k.[TableName] AND f.[KeyName] = k.[KeyName])
+       AND NOT EXISTS (SELECT 1 FROM #KeyColumnLists a WITH (NOLOCK)
                         JOIN #KeyColumnChanges c WITH (NOLOCK)
                           ON (c.[Schema] = a.[Schema] AND c.[TableName] = a.[TableName] AND c.[ColumnName] = a.[ColumnName] COLLATE DATABASE_DEFAULT)
                           OR (a.[Kind] = 'foreign key' AND SchemaSmith.fn_StripBracketWrapping(c.[Schema]) = SchemaSmith.fn_StripBracketWrapping(a.[RelatedSchema])
@@ -1244,7 +1263,7 @@ BEGIN TRY
       SELECT @v_KeyCheckId = MIN([RowId]) FROM #KeyRowChecks WITH (NOLOCK) WHERE [RowId] > @v_KeyCheckId
     END
     IF @v_KeyChecksRefused > 0 AND @WhatIf = 0
-      RAISERROR('Stored rows break a changed column''s unique index, foreign key or NOT NULL; nothing was changed. The log above names each, with its row count.', 16, 1)
+      RAISERROR('Stored rows break a unique index, foreign key or NOT NULL as declared; nothing was changed. The log above names each, with its row count.', 16, 1)
   END
 
   RAISERROR('Check for SCHEMABINDING dependents blocking column changes', 10, 100) WITH NOWAIT

@@ -1222,6 +1222,45 @@ BEGIN TRY
     IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
   END
 
+  -- A full-text index's key index is dropped and created outside any transaction (full-text DDL refuses one), so a
+  -- changed one whose declared key the stored rows repeat stops the deploy here, before anything is dropped.
+  RAISERROR('Check Stored Rows Against Changed FullText Key Indexes', 10, 100) WITH NOWAIT
+  IF OBJECT_ID('tempdb..#FullTextKeyChecks') IS NOT NULL DROP TABLE #FullTextKeyChecks
+  SELECT [RowId] = IDENTITY(INT, 1, 1),
+         [Subject] = CAST('unique index ' + i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(id.[IndexName]) + ' as declared' AS NVARCHAR(MAX)),
+         [Stmt] = CAST('SELECT @n = ISNULL(SUM(x.c), 0) FROM (SELECT COUNT_BIG(*) AS c FROM ' + i.[Schema] + '.' + i.[TableName] +
+                       ISNULL(' WHERE ' + NULLIF(RTRIM(ISNULL(i.[FilterExpression], '')), ''), '') + ' GROUP BY ' +
+                       STUFF((SELECT ', ' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(RTRIM(CASE WHEN RTRIM(s.[value]) LIKE '% DESC' THEN LEFT(RTRIM(s.[value]), LEN(RTRIM(s.[value])) - 5)
+                                                                                              WHEN RTRIM(s.[value]) LIKE '% ASC' THEN LEFT(RTRIM(s.[value]), LEN(RTRIM(s.[value])) - 4)
+                                                                                              ELSE s.[value] END)))
+                                FROM SchemaSmith.fn_SplitList(i.[IndexColumns], ',') s ORDER BY s.[Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') +
+                       ' HAVING COUNT_BIG(*) > 1) x' AS NVARCHAR(MAX))
+    INTO #FullTextKeyChecks
+    FROM #IndexesToDrop id WITH (NOLOCK)
+    JOIN #ExistingFullTextIndexes ef WITH (NOLOCK) ON id.[Schema] = ef.[Schema] AND id.[TableName] = ef.[TableName]
+                                                  AND id.[IndexName] = SchemaSmith.fn_StripBracketWrapping(ef.[KeyIndex])
+    JOIN #Indexes i WITH (NOLOCK) ON i.[Schema] = id.[Schema] AND i.[TableName] = id.[TableName]
+                                 AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = id.[IndexName] AND i.[Unique] = 1 AND i.[ColumnStore] = 0
+   WHERE EXISTS (SELECT 1 FROM sys.indexes si WHERE si.[object_id] = OBJECT_ID(id.[Schema] + '.' + id.[TableName]) AND si.[name] = id.[IndexName] COLLATE DATABASE_DEFAULT)
+  DECLARE @v_FtKeyId INT, @v_FtKeySubject NVARCHAR(MAX), @v_FtKeySql NVARCHAR(MAX), @v_FtKeyRows BIGINT, @v_FtKeyMessage NVARCHAR(MAX), @v_FtKeysRefused INT = 0
+  SELECT @v_FtKeyId = MIN([RowId]) FROM #FullTextKeyChecks WITH (NOLOCK)
+  WHILE @v_FtKeyId IS NOT NULL
+  BEGIN
+    SELECT @v_FtKeySubject = [Subject], @v_FtKeySql = [Stmt] FROM #FullTextKeyChecks WITH (NOLOCK) WHERE [RowId] = @v_FtKeyId
+    SET @v_FtKeyRows = 0
+    EXEC sp_executesql @v_FtKeySql, N'@n BIGINT OUTPUT', @n = @v_FtKeyRows OUTPUT
+    IF @v_FtKeyRows > 0
+    BEGIN
+      SET @v_FtKeysRefused = @v_FtKeysRefused + 1
+      SET @v_FtKeyMessage = CASE WHEN @WhatIf = 1 THEN '  WARNING: Would refuse ' + @v_FtKeySubject ELSE '  Unique index' + SUBSTRING(@v_FtKeySubject, 13, 4000) END +
+                            ': ' + CAST(@v_FtKeyRows AS NVARCHAR(20)) + ' row(s) share a key value; the full-text index and its key stay as they are'
+      RAISERROR('%s', 10, 100, @v_FtKeyMessage) WITH NOWAIT
+    END
+    SELECT @v_FtKeyId = MIN([RowId]) FROM #FullTextKeyChecks WITH (NOLOCK) WHERE [RowId] > @v_FtKeyId
+  END
+  IF @v_FtKeysRefused > 0 AND @WhatIf = 0
+    RAISERROR('Stored rows break a unique index as declared; nothing was changed. The log above names each, with its row count.', 16, 1)
+
   RAISERROR('Drop FullText Indexes Referencing Unique Indexes That Will Be Dropped', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping fulltext index on ' + REPLACE(REPLACE(ef.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ef.[TableName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'DROP FULLTEXT INDEX ON ' + ef.[Schema] + '.' + ef.[TableName] + ';' + CHAR(13) + CHAR(10) +

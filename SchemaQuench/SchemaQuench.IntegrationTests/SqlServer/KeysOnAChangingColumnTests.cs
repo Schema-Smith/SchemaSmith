@@ -242,4 +242,91 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
             Assert.That(IndexExists($"ux_{Parent}_u"), Is.True);
         });
     }
+
+    // A full-text index's key index cannot be replaced in a transaction (full-text DDL refuses one), so a changed key
+    // index is checked the same way before anything is dropped: rows that repeat a value of the declared key stop the
+    // deploy with the full-text index and its key as they were.
+    private const string FtTable = "kcc_ft";
+
+    private void WriteFullTextTable(string keyColumns)
+    {
+        WriteFile("Tables", FtTable + ".json", $$"""
+            { "Schema": "[dbo]", "Name": "[{{FtTable}}]",
+              "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false }, { "Name": "[code]", "DataType": "INT", "Nullable": false },
+                           { "Name": "[body]", "DataType": "NVARCHAR(200)", "Nullable": true } ],
+              "Indexes": [ { "Name": "[pk_{{FtTable}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" },
+                           { "Name": "[ux_{{FtTable}}_key]", "Unique": true, "IndexColumns": "{{keyColumns}}" } ],
+              "FullTextIndex": { "FullTextCatalog": "[FT_Catalog]", "KeyIndex": "[ux_{{FtTable}}_key]", "ChangeTracking": "OFF", "Columns": "[body]" } }
+            """);
+    }
+
+    private string FullTextKey() => Scalar(
+        $"SELECT i.[name] + ':' + STUFF((SELECT ',' + COL_NAME(ic.[object_id], ic.column_id) FROM [{MainDb}].sys.index_columns ic " +
+        $"WHERE ic.[object_id] = i.[object_id] AND ic.index_id = i.index_id AND ic.is_included_column = 0 ORDER BY ic.key_ordinal FOR XML PATH('')), 1, 1, '') " +
+        $"FROM [{MainDb}].sys.fulltext_indexes fi JOIN [{MainDb}].sys.indexes i ON i.[object_id] = fi.[object_id] AND i.index_id = fi.unique_index_id " +
+        $"WHERE fi.[object_id] = OBJECT_ID(N'{Qualified(FtTable)}')")?.ToString();
+
+    // Index-only templates run the procedure's twins; the legacy encoding runs the XML one.
+    [TestCase("full", false)]
+    [TestCase("full", true)]
+    [TestCase("indexOnly", false)]
+    [TestCase("indexOnly", true)]
+    [TestCase("indexOnlyLegacy", false)]
+    public void AFullTextKeyIndex_ChangedToAKeyTheRowsRepeat_KeepsItAndTheFullTextIndex(string template, bool rowsFit)
+    {
+        if (Count("SELECT CAST(FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') AS INT)") != 1) Assert.Ignore("full-text search is not installed");
+        Exec($"IF OBJECT_ID(N'{Qualified(FtTable)}', N'U') IS NOT NULL DROP TABLE {Qualified(FtTable)}");
+        try
+        {
+            WritePackage("");
+            WriteFullTextTable("[id]");
+            Deploy();
+            Exec($"INSERT INTO {Qualified(FtTable)} (id, code, body) VALUES (1, 7, N'one'), (2, {(rowsFit ? 8 : 7)}, N'two')");
+
+            if (template != "full") WritePackageWith(", \"IndexOnlyTableQuenches\": true", "");
+            WriteFullTextTable("[code]");
+            var settings = template == "indexOnlyLegacy" ? new Dictionary<string, string> { ["Target:CompatEncoding"] = "legacy" } : null;
+            var run = Deploy(expectSuccess: rowsFit, settings: settings);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(run.Failure is null, Is.EqualTo(rowsFit), Log(run));
+                Assert.That(FullTextKey(), Is.EqualTo(rowsFit ? $"ux_{FtTable}_key:code" : $"ux_{FtTable}_key:id"), "the full-text index on its key");
+                if (!rowsFit)
+                    Assert.That(run.Log, Has.Some.Contains($"[ux_{FtTable}_key] as declared: 2 row(s)"), Log(run));
+            });
+        }
+        finally
+        {
+            Exec($"IF OBJECT_ID(N'{Qualified(FtTable)}', N'U') IS NOT NULL DROP TABLE {Qualified(FtTable)}");
+        }
+    }
+
+    [Test]
+    public void ThePreview_OfAnIndexOnlyFullTextKeyChange_WarnsOfTheRefusal_AndChangesNothing()
+    {
+        if (Count("SELECT CAST(FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') AS INT)") != 1) Assert.Ignore("full-text search is not installed");
+        Exec($"IF OBJECT_ID(N'{Qualified(FtTable)}', N'U') IS NOT NULL DROP TABLE {Qualified(FtTable)}");
+        try
+        {
+            WritePackage("");
+            WriteFullTextTable("[id]");
+            Deploy();
+            Exec($"INSERT INTO {Qualified(FtTable)} (id, code, body) VALUES (1, 7, N'one'), (2, 7, N'two')");
+
+            WritePackageWith(", \"IndexOnlyTableQuenches\": true", "");
+            WriteFullTextTable("[code]");
+            var run = Deploy(whatIf: true);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(run.Log, Has.Some.Contains($"Would refuse unique index [dbo].[{FtTable}].[ux_{FtTable}_key] as declared: 2 row(s)"), Log(run));
+                Assert.That(FullTextKey(), Is.EqualTo($"ux_{FtTable}_key:id"), "nothing changed");
+            });
+        }
+        finally
+        {
+            Exec($"IF OBJECT_ID(N'{Qualified(FtTable)}', N'U') IS NOT NULL DROP TABLE {Qualified(FtTable)}");
+        }
+    }
 }
