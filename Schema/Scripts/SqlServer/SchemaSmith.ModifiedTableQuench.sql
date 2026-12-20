@@ -2863,57 +2863,46 @@ BEGIN TRY
     FROM #Tables t WITH (NOLOCK)
     JOIN sys.check_constraints ck ON ck.[parent_object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name])
   
-  RAISERROR('Detect Column Level Check Constraint Changes', 10, 100) WITH NOWAIT
-  IF OBJECT_ID('tempdb..#CheckChanges') IS NOT NULL DROP TABLE #CheckChanges
-  SELECT ec.[Schema], ec.[TableName], ec.[CheckName]
-    INTO #CheckChanges
+  -- A check whose definition changed is replaced by MissingIndexesAndConstraintsQuench, its drop and add in one
+  -- transaction, so rows the new definition refuses leave the old one in force. Only a check on a column whose
+  -- definition changes is dropped here (above), because ALTER COLUMN needs it gone.
+
+  -- A check on a column that differs from the column's declared check, while another check there matches it, is not
+  -- the column's check changed: it is left over (a named check that left the package) and only dropped.
+  RAISERROR('Drop Leftover Column Check Constraints', 10, 100) WITH NOWAIT
+  IF OBJECT_ID('tempdb..#LeftoverColumnChecks') IS NOT NULL DROP TABLE #LeftoverColumnChecks
+  SELECT DISTINCT ec.[Schema], ec.[TableName], ec.[CheckName]
+    INTO #LeftoverColumnChecks
     FROM #ExistingCheckConstraints ec WITH (NOLOCK)
     JOIN #Columns c WITH (NOLOCK) ON ec.[Schema] = c.[Schema]
                                  AND ec.[TableName] = c.[TableName]
                                  AND ec.[CheckColumn] = SchemaSmith.fn_StripBracketWrapping(c.[ColumnName])
-    WHERE ec.[CheckColumn] IS NOT NULL
-      AND ISNULL(c.[CheckExpression], '') <> ''
-      AND ec.[CheckDefinition] <> SchemaSmith.fn_NormalizeCheckExpression(ISNULL(c.[CheckExpression], ''))
-      -- #242: the texts differ, but they always differ once the engine has rewritten the expression. Ask what
-      -- was actually applied before calling it a change.
+    WHERE ISNULL(c.[CheckExpression], '') <> ''
+      AND ec.[CheckDefinition] <> SchemaSmith.fn_NormalizeCheckExpression(c.[CheckExpression])
       AND SchemaSmith.fn_ExpressionMapUnchanged(ec.[Schema], ec.[TableName], 'CHECK', ec.[CheckName],
             'expression', c.[CheckExpression], ec.[LiveDefinition]) = 0
-      AND NOT EXISTS (SELECT *
-                        FROM #CheckConstraints cc WITH (NOLOCK)
-                        WHERE ec.[Schema] = cc.[Schema]
-                          AND ec.[TableName] = cc.[TableName]
-                          AND ec.[CheckName] = SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]))
-
-  RAISERROR('Detect Table Level Check Constraint Changes', 10, 100) WITH NOWAIT
-  INSERT #CheckChanges ([Schema], [TableName], [CheckName])
-    SELECT ec.[Schema], ec.[TableName], ec.[CheckName]
-      FROM #ExistingCheckConstraints ec WITH (NOLOCK)
-      JOIN #CheckConstraints cc WITH (NOLOCK) ON ec.[Schema] = cc.[Schema]
-                                             AND ec.[TableName] = cc.[TableName]
-                                             AND ec.[CheckName] = SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName])
-      WHERE (ec.[CheckDefinition] <> SchemaSmith.fn_NormalizeCheckExpression(cc.[Expression])
-             AND SchemaSmith.fn_ExpressionMapUnchanged(ec.[Schema], ec.[TableName], 'CHECK', ec.[CheckName],
-                   'expression', cc.[Expression], ec.[LiveDefinition]) = 0)
-         -- NOT FOR REPLICATION is create-time state: a declared change is a drop and re-create; an omitted one is left.
-         OR ec.[NotForReplication] <> cc.[NotForReplication]
-  
-  RAISERROR('Drop Modified Check Constraints', 10, 100) WITH NOWAIT
-  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping check constraint ' + REPLACE(REPLACE(cc.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(cc.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(cc.[CheckName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  -- The audit rides inside the guard: a check matched through two changed columns appears twice
-                                  -- here, and only the pass that actually drops it may count it.
-                                  'IF OBJECT_ID(N''' + REPLACE((cc.[Schema] + '.' + QUOTENAME(cc.[CheckName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL BEGIN ALTER TABLE ' + cc.[Schema] + '.' + cc.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(cc.[CheckName]) + '; ' +
-                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE((cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[CheckName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped''); END' AS NVARCHAR(MAX))
-                           FROM #CheckChanges cc WITH (NOLOCK)
+      AND NOT EXISTS (SELECT * FROM #CheckConstraints cc WITH (NOLOCK)
+                       WHERE ec.[Schema] = cc.[Schema] AND ec.[TableName] = cc.[TableName]
+                         AND ec.[CheckName] = SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]))
+      AND EXISTS (SELECT * FROM #ExistingCheckConstraints ec2 WITH (NOLOCK)
+                   WHERE ec2.[Schema] = ec.[Schema] AND ec2.[TableName] = ec.[TableName]
+                     AND ec2.[CheckColumn] = ec.[CheckColumn] AND ec2.[CheckName] <> ec.[CheckName]
+                     AND (ec2.[CheckDefinition] = SchemaSmith.fn_NormalizeCheckExpression(c.[CheckExpression])
+                          OR SchemaSmith.fn_ExpressionMapUnchanged(ec2.[Schema], ec2.[TableName], 'CHECK', ec2.[CheckName],
+                               'expression', c.[CheckExpression], ec2.[LiveDefinition]) = 1))
+      AND NOT EXISTS (SELECT * FROM #ChecksToDropForChanges fc WITH (NOLOCK)
+                       WHERE fc.[Schema] = ec.[Schema] AND fc.[TableName] = ec.[TableName] AND fc.[CheckName] = ec.[CheckName])
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping check constraint ' + REPLACE(REPLACE(lc.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(lc.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(lc.[CheckName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+                                  'ALTER TABLE ' + lc.[Schema] + '.' + lc.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(lc.[CheckName]) + '; ' +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE((lc.[Schema] + '.' + lc.[TableName] + '.' + lc.[CheckName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX))
+                           FROM #LeftoverColumnChecks lc WITH (NOLOCK)
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
   -- WhatIf twin of the embedded audit above; same source.
   IF @WhatIf = 1
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-      SELECT DISTINCT @@SPID, 'constraint', cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[CheckName], 'wouldDrop'
-        FROM #CheckChanges cc WITH (NOLOCK)
-       -- In a real run the earlier pass has already dropped these; under WhatIf nothing was, so do not count twice.
-       WHERE NOT EXISTS (SELECT 1 FROM #ChecksToDropForChanges fc WITH (NOLOCK)
-                          WHERE fc.[Schema] = cc.[Schema] AND fc.[TableName] = cc.[TableName] AND fc.CheckName = cc.[CheckName])
+      SELECT @@SPID, 'constraint', lc.[Schema] + '.' + lc.[TableName] + '.' + lc.[CheckName], 'wouldDrop'
+        FROM #LeftoverColumnChecks lc WITH (NOLOCK)
 
   -- No-drop protection tier (#270): when protected mode is active the caller forces
   -- @DropCheckConstraintsRemovedFromProduct to 0 so the drop block below never runs. Record the

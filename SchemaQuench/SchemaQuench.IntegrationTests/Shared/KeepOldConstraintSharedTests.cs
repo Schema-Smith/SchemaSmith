@@ -37,6 +37,9 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
 
     protected virtual string PrimaryKeyName(string table) => "pk_" + table;
 
+    // How the deploy's audit names an object of a table.
+    protected virtual string Audited(string table, string name) => $"{table}.{name}";
+
     private void IgnoreUnlessChecksAreSupported()
     {
         if (CheckSupportIgnoreReason != null) Assert.Ignore(CheckSupportIgnoreReason);
@@ -118,8 +121,8 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
             Assert.That(CheckCount(Table, Check), Is.EqualTo(1));
             Assert.That(Refuses(2, 1), Is.True, "the new check refuses 1, which the old one allowed");
             Assert.That(Refuses(3, 2), Is.False);
-            Assert.That(run.DescribeAudit(), Does.Contain($"{Table}.{Check} dropped"));
-            Assert.That(run.DescribeAudit(), Does.Contain($"{Table}.{Check} created"));
+            Assert.That(run.DescribeAudit(), Does.Contain($"{Audited(Table, Check)} dropped"));
+            Assert.That(run.DescribeAudit(), Does.Contain($"{Audited(Table, Check)} created"));
         });
     }
 

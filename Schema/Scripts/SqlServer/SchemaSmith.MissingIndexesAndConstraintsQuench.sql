@@ -473,6 +473,68 @@ BEGIN TRY
                            WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'constraint'
                              AND a.ObjectName = c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName] + ' (default)'))
 
+  -- A check whose definition changed is replaced here, not dropped by ModifiedTableQuench: the drop and the add run in
+  -- one transaction with XACT_ABORT on, so rows the new definition refuses leave the old check in force and the deploy
+  -- fails with the engine's error. Changes are found as ModifiedTableQuench found them. A check on a changing column was
+  -- dropped there already (ALTER COLUMN needs it gone) and is added below as a missing one.
+  RAISERROR('Replace Changed Check Constraints', 10, 100) WITH NOWAIT
+  IF OBJECT_ID('tempdb..#CheckReplace') IS NOT NULL DROP TABLE #CheckReplace
+  SELECT cc.[Schema], cc.[TableName], [LiveName] = ck.[name] COLLATE DATABASE_DEFAULT,
+         [DropAudit] = CAST(cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ConstraintName] AS NVARCHAR(4000)),
+         [CreateAudit] = CAST(cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ConstraintName] AS NVARCHAR(4000)),
+         [AddSql] = CAST('ALTER TABLE ' + cc.[Schema] + '.' + cc.[TableName] + CASE WHEN ISNULL(cc.[Validated], 1) = 0 THEN ' WITH NOCHECK' ELSE '' END + ' ADD CONSTRAINT ' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName])) +
+                         ' CHECK ' + CASE WHEN ISNULL(cc.[NotForReplication], 0) = 1 THEN 'NOT FOR REPLICATION ' ELSE '' END + '(' + cc.[Expression] + ');' AS NVARCHAR(MAX))
+    INTO #CheckReplace
+    FROM #CheckConstraints cc WITH (NOLOCK)
+    JOIN sys.check_constraints ck ON ck.[parent_object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName])
+                                 AND ck.[name] = SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName])
+    WHERE (SchemaSmith.fn_NormalizeCheckExpression(ck.[definition]) <> SchemaSmith.fn_NormalizeCheckExpression(cc.[Expression])
+           AND SchemaSmith.fn_ExpressionMapUnchanged(cc.[Schema], cc.[TableName], 'CHECK', ck.[name], 'expression', cc.[Expression], ck.[definition]) = 0)
+       -- NOT FOR REPLICATION is create-time state: a declared change is a replace; an omitted one is left.
+       OR ck.is_not_for_replication <> cc.[NotForReplication]
+  INSERT #CheckReplace ([Schema], [TableName], [LiveName], [DropAudit], [CreateAudit], [AddSql])
+    SELECT c.[Schema], c.[TableName], ck.[name] COLLATE DATABASE_DEFAULT,
+           c.[Schema] + '.' + c.[TableName] + '.' + ck.[name] COLLATE DATABASE_DEFAULT,
+           c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName] + ' (check)',
+           'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ADD CHECK (' + c.[CheckExpression] + ');'
+      FROM #Columns c WITH (NOLOCK)
+      JOIN sys.check_constraints ck ON ck.[parent_object_id] = OBJECT_ID(c.[Schema] + '.' + c.[TableName])
+                                   AND ck.parent_column_id <> 0
+                                   AND COL_NAME(ck.parent_object_id, ck.parent_column_id) = SchemaSmith.fn_StripBracketWrapping(c.[ColumnName])
+      WHERE RTRIM(ISNULL(c.[CheckExpression], '')) <> ''
+        AND SchemaSmith.fn_NormalizeCheckExpression(ck.[definition]) <> SchemaSmith.fn_NormalizeCheckExpression(c.[CheckExpression])
+        AND SchemaSmith.fn_ExpressionMapUnchanged(c.[Schema], c.[TableName], 'CHECK', ck.[name], 'expression', c.[CheckExpression], ck.[definition]) = 0
+        AND NOT EXISTS (SELECT * FROM #CheckConstraints cc WITH (NOLOCK)
+                         WHERE cc.[Schema] = c.[Schema] AND cc.[TableName] = c.[TableName]
+                           AND SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]) = ck.[name] COLLATE DATABASE_DEFAULT)
+        -- Another check on the column already matches: this one is left over, and ModifiedTableQuench drops it.
+        AND NOT EXISTS (SELECT * FROM sys.check_constraints ck2
+                         WHERE ck2.[parent_object_id] = ck.[parent_object_id] AND ck2.parent_column_id = ck.parent_column_id
+                           AND ck2.[object_id] <> ck.[object_id]
+                           AND (SchemaSmith.fn_NormalizeCheckExpression(ck2.[definition]) = SchemaSmith.fn_NormalizeCheckExpression(c.[CheckExpression])
+                                OR SchemaSmith.fn_ExpressionMapUnchanged(c.[Schema], c.[TableName], 'CHECK', ck2.[name], 'expression', c.[CheckExpression], ck2.[definition]) = 1))
+  -- Under WhatIf a check on a changing column is still there; ModifiedTableQuench has previewed its drop, and the add
+  -- below previews its re-creation.
+  IF @WhatIf = 1
+    DELETE r FROM #CheckReplace r
+     WHERE EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                    WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'constraint'
+                      AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') = REPLACE(REPLACE(r.[Schema] + '.' + r.[TableName] + '.' + r.[LiveName], '[', ''), ']', ''))
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Replacing check constraint ' + REPLACE(REPLACE(r.[DropAudit], '''', ''''''), '%', '%%') + ' in one transaction'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+                                  'SET XACT_ABORT ON;' + CHAR(13) + CHAR(10) + 'BEGIN TRANSACTION;' + CHAR(13) + CHAR(10) +
+                                  'ALTER TABLE ' + r.[Schema] + '.' + r.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(r.[LiveName]) + ';' + CHAR(13) + CHAR(10) +
+                                  r.[AddSql] + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE(r.[DropAudit], '''', '''''') + ''', ''dropped'');' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, ''constraint'', N''' + REPLACE(r.[CreateAudit], '''', '''''') + ''', ''created'', ' +
+                                  CASE WHEN EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = r.[Schema] AND ot.[Name] = r.[TableName] AND ot.[Mode] <> 'OFF') THEN '''notCovered''' ELSE 'NULL' END + ');' + CHAR(13) + CHAR(10) +
+                                  'COMMIT TRANSACTION;' AS NVARCHAR(MAX))
+                           FROM #CheckReplace r WITH (NOLOCK)
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL
+  -- A refusal rolls the drop back with the add. Inside this procedure's TRY the engine already dooms the transaction;
+  -- XACT_ABORT makes that hold for any error and any caller. A SET inside EXEC lasts only for that batch.
+  ELSE IF @v_SQL IS NOT NULL EXEC(@v_SQL)
+
   RAISERROR('Add Missing Check Constraints', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Adding check constraint ' + REPLACE(REPLACE(cc.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(cc.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(cc.[ConstraintName], '''', ''''''), '%', '%%') + REPLACE(CASE WHEN RTRIM(ISNULL(cc.[VariantName], '')) <> '' THEN ' (variant: ' + REPLACE(RTRIM(cc.[VariantName]), '''', '''''') + ')' ELSE '' END, '%', '%%') +
                                   REPLACE(REPLACE(CASE WHEN EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = cc.[Schema] AND ot.[Name] = cc.[TableName] AND ot.[Mode] <> 'OFF') THEN ' (not covered by OnlineApply)' ELSE '' END, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
@@ -507,6 +569,17 @@ BEGIN TRY
                        WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'constraint'
                          AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '')
                            = REPLACE(REPLACE(cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ConstraintName], '[', ''), ']', ''))
+
+  -- WhatIf audits of the replaces above, written after the missing-check pass, which reads 'wouldDrop' as missing.
+  IF @WhatIf = 1
+  BEGIN
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+      SELECT @@SPID, 'constraint', r.[DropAudit], 'wouldDrop' FROM #CheckReplace r WITH (NOLOCK)
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode)
+      SELECT @@SPID, 'constraint', r.[CreateAudit], 'wouldCreate',
+             CASE WHEN EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = r.[Schema] AND ot.[Name] = r.[TableName] AND ot.[Mode] <> 'OFF') THEN 'notCovered' END
+        FROM #CheckReplace r WITH (NOLOCK)
+  END
 
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Adding check constrain to column ' + REPLACE(REPLACE(c.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(c.[ColumnName], '''', ''''''), '%', '%%') +
                                   REPLACE(REPLACE(CASE WHEN EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = c.[Schema] AND ot.[Name] = c.[TableName] AND ot.[Mode] <> 'OFF') THEN ' (not covered by OnlineApply)' ELSE '' END, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
