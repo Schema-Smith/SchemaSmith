@@ -1122,8 +1122,8 @@ BEGIN TRY
              ORDER BY a.[Seq]
                FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)') +
            'SET XACT_ABORT ON;' + CHAR(13) + CHAR(10) + 'BEGIN TRANSACTION;' + CHAR(13) + CHAR(10) +
-           ISNULL((SELECT 'DROP INDEX ' + QUOTENAME(xi.[name]) + ' ON ' + sw.[Schema] + '.' + sw.[TableName] + ';' + CHAR(13) + CHAR(10) +
-                          'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, N''' + REPLACE(CASE WHEN xi.[type] = 3 THEN 'xmlIndex' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((sw.[Schema] + '.' + sw.[TableName] + '.' + QUOTENAME(xi.[name])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' + CHAR(13) + CHAR(10)
+           ISNULL((SELECT 'IF EXISTS (SELECT 1 FROM sys.indexes WHERE [object_id] = OBJECT_ID(N''' + REPLACE((sw.[Schema] + '.' + sw.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') AND [name] = N''' + REPLACE(xi.[name] COLLATE DATABASE_DEFAULT, '''', '''''') + ''')' + CHAR(13) + CHAR(10) + 'BEGIN' + CHAR(13) + CHAR(10) + 'DROP INDEX ' + QUOTENAME(xi.[name]) + ' ON ' + sw.[Schema] + '.' + sw.[TableName] + ';' + CHAR(13) + CHAR(10) +
+                          'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, N''' + REPLACE(CASE WHEN xi.[type] = 3 THEN 'xmlIndex' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((sw.[Schema] + '.' + sw.[TableName] + '.' + QUOTENAME(xi.[name])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' + CHAR(13) + CHAR(10) + 'END' + CHAR(13) + CHAR(10)
                      FROM sys.indexes xi
                      LEFT JOIN sys.xml_indexes x ON x.[object_id] = xi.[object_id] AND x.index_id = xi.index_id
                     WHERE xi.[object_id] = OBJECT_ID(sw.[Schema] + '.' + sw.[TableName]) AND xi.[type] IN (3, 4, 9)
@@ -1211,6 +1211,9 @@ BEGIN TRY
     WHERE EXISTS (SELECT * FROM #IndexesToDrop di WITH (NOLOCK)
                     JOIN sys.indexes si ON si.[object_id] = st.[object_id] AND si.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT AND si.is_primary_key = 1
                    WHERE di.[Schema] = t.[Schema] AND di.[TableName] = t.[Name])
+               OR EXISTS (SELECT * FROM #SwapIndexes ds WITH (NOLOCK)
+                   JOIN sys.indexes si ON si.[object_id] = st.[object_id] AND si.[name] = ds.[IndexName] COLLATE DATABASE_DEFAULT AND si.is_primary_key = 1
+                   WHERE ds.[Schema] = t.[Schema] AND ds.[TableName] = t.[Name])
        OR (EXISTS (SELECT * FROM #Indexes i WITH (NOLOCK)
                     WHERE i.[Schema] = t.[Schema] AND i.[TableName] = t.[Name] AND i.[Clustered] = 1
                       AND NOT EXISTS (SELECT * FROM sys.indexes x WHERE x.[object_id] = st.[object_id] AND x.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) COLLATE DATABASE_DEFAULT))

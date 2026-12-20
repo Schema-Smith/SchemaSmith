@@ -271,6 +271,18 @@ public class TableQuench_SpatialIndexTests : BaseTableQuenchTests
     }
 
     [Test]
+    public void AFullDeploy_ChangingASpatialIndexAndTheClusteredKeyTogether_PutsBothInPlace()
+    {
+        const string table = "SpatialWithKey";
+        WithTables(cmd =>
+        {
+            RunTableQuenchProc(cmd, Json(table, GeometryGrid.Replace("\"CellsPerObject\": 64", "\"CellsPerObject\": 16")));
+            RunTableQuenchProc(cmd, Json(table, GeometryGrid, "[Id],[Region]"));
+            Assert.That(Shape(cmd, table), Is.EqualTo("SX_Shape:GEOMETRY_GRID:500:LOW:64:80"), "the changed spatial index, over the new clustered key");
+        }, table);
+    }
+
+    [Test]
     public void ASpatialIndexThePackageNeverDeclared_IsDroppedOnlyWhenUnknownIndexesAreDropped()
     {
         const string table = "SpatialUnknown";

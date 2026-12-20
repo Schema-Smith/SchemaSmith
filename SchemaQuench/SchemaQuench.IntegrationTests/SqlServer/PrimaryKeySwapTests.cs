@@ -164,6 +164,26 @@ public class PrimaryKeySwapTests : ObjectScriptDeployFixture
         });
     }
 
+    // The replace takes a clustered key's XML index off inside its transaction; one a script before the step already
+    // dropped is created as missing, not dropped a second time.
+    [Test]
+    public void AScriptBeforeTheStepDroppedTheXmlIndex_TheClusteredKeyIsStillReplaced()
+    {
+        DeployedWithRows(("[id]", true), ("[a]", false), xmlIndex: true);
+        Exec($"UPDATE {Qualified(Table)} SET code = id");
+
+        WritePackage("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
+        WriteFile("Between", "dropxml.sql", $"IF EXISTS (SELECT 1 FROM sys.xml_indexes WHERE [name] = '{XmlIndex}') DROP INDEX [{XmlIndex}] ON dbo.{Table};");
+        WriteTables(("[code]", true), ("[a]", false), xmlIndex: true);
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Shape(PrimaryKey), Is.EqualTo("clustered:code"), string.Join(" | ", run.Log));
+            Assert.That(XmlIndexCount(), Is.EqualTo(1), "the XML index is back");
+        });
+    }
+
     [Test]
     public void ThePreview_ShowsTheReplace_AndChangesNothing()
     {

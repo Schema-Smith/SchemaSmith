@@ -2346,6 +2346,9 @@ BEGIN TRY
       AND (EXISTS (SELECT * FROM #IndexesToDrop di WITH (NOLOCK)
                      JOIN sys.indexes si ON si.[object_id] = st.[object_id] AND si.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT AND si.is_primary_key = 1
                     WHERE di.[Schema] = t.[Schema] AND di.[TableName] = t.[Name])
+                OR EXISTS (SELECT * FROM #DeferredIndexSwaps ds WITH (NOLOCK)
+                    JOIN sys.indexes si ON si.[object_id] = st.[object_id] AND si.[name] = ds.[IndexName] COLLATE DATABASE_DEFAULT AND si.is_primary_key = 1
+                    WHERE ds.[Schema] = SchemaSmith.fn_StripBracketWrapping(t.[Schema]) AND ds.[TableName] = SchemaSmith.fn_StripBracketWrapping(t.[Name]))
            OR (EXISTS (SELECT * FROM #Indexes i WITH (NOLOCK)
                         WHERE i.[Schema] = t.[Schema] AND i.[TableName] = t.[Name] AND i.[Clustered] = 1
                           AND NOT EXISTS (SELECT * FROM sys.indexes x WHERE x.[object_id] = st.[object_id] AND x.[name] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) COLLATE DATABASE_DEFAULT))
