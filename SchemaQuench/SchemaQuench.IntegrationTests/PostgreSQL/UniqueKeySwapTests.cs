@@ -288,6 +288,74 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
         });
     }
 
+    private bool OrphanRefused()
+    {
+        try { Exec($"INSERT INTO public.{Child} (id, pcode) VALUES (99, 99)"); return false; }
+        catch (Npgsql.PostgresException e) when (e.SqlState == "23503") { return true; }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AReplacedKey_AFailureBeforeTheForeignKeyStep_LeavesTheForeignKeyOnIt(bool online)
+    {
+        WritePackage(Folders + """, { "FolderPath": "After", "QuenchSlot": "AfterTablesScripts" }""", "Between", "After");
+        WriteTables("", "", "a");
+        Deploy(settings: online ? Online : null);
+        Exec($"INSERT INTO public.{Parent} (id, code) VALUES (1, 10)");
+        Exec($"INSERT INTO public.{Child} (id, pcode) VALUES (1, 10)");
+
+        WriteTables("id", "", "a");
+        WriteFile("After", "stop.sql", "SELECT * FROM uks_no_such_table;");
+        var run = Deploy(expectSuccess: false, settings: online ? Online : null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "the after-tables script stops the run: " + string.Join(" | ", run.Log));
+            Assert.That(IndexDefinition(ParentKey), Does.Contain("INCLUDE (id)"), "the unique constraint was replaced");
+            Assert.That(DeleteAction(), Is.EqualTo("a"), "the foreign key on it is in force");
+            Assert.That(OrphanRefused(), Is.True, "and refuses an orphan");
+            Assert.That(Scalar($"SELECT convalidated FROM pg_constraint WHERE conname = '{ForeignKey}'"), Is.True, "validated, as it was");
+        });
+    }
+
+    private void WriteMovingKey(string keyColumn)
+    {
+        WriteFile("Tables", Parent + ".json", $$"""
+            { "Name": "{{Parent}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "code", "DataType": "INT", "Nullable": false },
+                           { "Name": "alt", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "{{Parent}}_pkey", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" },
+                           { "Name": "{{ParentKey}}", "UniqueConstraint": true, "Unique": true, "IndexColumns": "{{keyColumn}}" } ] }
+            """);
+        WriteFile("Tables", Child + ".json", $$"""
+            { "Name": "{{Child}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "pcode", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ { "Name": "{{Child}}_pkey", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ForeignKeys": [ { "Name": "{{ForeignKey}}", "Columns": "pcode", "RelatedTable": "{{Parent}}", "RelatedColumns": "{{keyColumn}}" } ] }
+            """);
+    }
+
+    [Test]
+    public void AKeyMovedToOtherColumns_WithItsForeignKey_IsReplaced()
+    {
+        WritePackage(Folders, "Between");
+        WriteMovingKey("code");
+        Deploy();
+        Exec($"INSERT INTO public.{Parent} (id, code, alt) VALUES (1, 10, 100)");
+        Exec($"INSERT INTO public.{Child} (id, pcode) VALUES (1, 10)");
+
+        Exec($"UPDATE public.{Parent} SET alt = 10");
+        WriteMovingKey("alt");
+        Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(IndexDefinition(ParentKey), Does.Contain("(alt)"), "the unique constraint, on its new column");
+            Assert.That(Scalar($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = '{ForeignKey}'")?.ToString(),
+                        Does.Contain("REFERENCES uks_parent(alt)"), "and the foreign key with it");
+        });
+    }
+
     private string PrimaryKeyDefinition() => IndexDefinition(Uniq + "_pkey");
 
     private bool DuplicateIdRefused()

@@ -144,7 +144,8 @@ BEGIN
 
   -- A changed index declared unique that ModifiedTableQuench left in place (SchemaSmith.PendingIndexSwaps) is dropped
   -- here, in this step's transaction, and built by the pass below: rows the declared one refuses roll the drop back with
-  -- the build, so the old one stays. CASCADE takes the declared foreign keys on it, which ForeignKeyQuench adds back.
+  -- the build, so the old one stays. CASCADE takes the foreign keys on it: each one whose columns the new key covers is
+  -- put back as it was in the same transaction (online, in the follow-up), and ForeignKeyQuench adds the rest.
   -- OnlineApply: the declared one is built CONCURRENTLY under a scratch name after this pass, and swapped in for the old
   -- one in one statement batch; a build the rows refuse leaves the old one. A scratch index a stopped run left is
   -- dropped first.
@@ -179,6 +180,37 @@ BEGIN
        AND NOT EXISTS (SELECT 1 FROM temp_indexes t2
                         WHERE t2."TableSchema" = ps."Schema" AND t2."TableName" = ps."TableName" AND t2."Name" = ps."IndexName")
        AND to_regclass("SchemaSmith"."QuoteName"(ps."Schema") || '.' || "SchemaSmith"."QuoteName"(ti."Name")) IS NULL;
+  -- The foreign keys on each replaced key, put back after it (temp_swap_after) when a unique key on the same columns,
+  -- not partial and not deferrable, is there to take them, so a failure before the foreign-key step leaves them in force.
+  -- Online, a key comes back NOT VALID in the follow-up and is validated after this pass, under VALIDATE's weaker lock.
+  DROP TABLE IF EXISTS temp_swap_put_back;
+  CREATE TEMPORARY TABLE temp_swap_put_back AS
+    SELECT s."TableSchema", s."TableName", s."OldName", s."Online", fk.conname::TEXT AS "Name", fk.convalidated AS "Validated",
+           fk.conrelid::BIGINT AS "ChildOid", c."Child", cn.nspname || '.' || cc.relname || '.' || fk.conname AS "Label",
+           format($f$DO $ss_put_back$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = %s AND conname = %L)
+     AND EXISTS (SELECT 1 FROM pg_index i
+                  WHERE i.indrelid = %s AND i.indisunique AND i.indimmediate AND i.indpred IS NULL AND i.indexprs IS NULL
+                    AND (SELECT array_agg(a ORDER BY a) FROM unnest((i.indkey::int2[])[0:i.indnkeyatts - 1]) a) = %L::int2[]) THEN
+    RAISE NOTICE '  Putting back foreign key %%', %L;
+    EXECUTE %L;
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), 'foreignKey', %L, 'created');
+  END IF;
+END $ss_put_back$;$f$,
+                  fk.conrelid::BIGINT, fk.conname, fk.confrelid::BIGINT, (SELECT array_agg(k ORDER BY k) FROM unnest(fk.confkey) k)::TEXT,
+                  cn.nspname || '.' || cc.relname || '.' || fk.conname,
+                  'ALTER TABLE ' || c."Child" || ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(fk.conname) || ' ' || pg_get_constraintdef(fk.oid) ||
+                  CASE WHEN s."Online" AND fk.convalidated THEN ' NOT VALID' ELSE '' END || ';',
+                  cn.nspname || '.' || cc.relname || '.' || fk.conname) AS "Script"
+      FROM (SELECT sw."TableSchema", sw."TableName", sw."IndexName" AS "OldName", sw."Online" FROM temp_swap_indexes sw
+            UNION ALL
+            SELECT spk."TableSchema", spk."TableName", spk."OldName", spk."Online" FROM temp_swap_primary_keys spk) s
+      JOIN pg_constraint fk ON fk.contype = 'f' AND fk.conparentid = 0
+                           AND fk.conindid = to_regclass("SchemaSmith"."QuoteName"(s."TableSchema") || '.' || "SchemaSmith"."QuoteName"(s."OldName"))
+      JOIN pg_class cc ON cc.oid = fk.conrelid
+      JOIN pg_namespace cn ON cn.oid = cc.relnamespace
+      CROSS JOIN LATERAL (SELECT "SchemaSmith"."QuoteName"(cn.nspname) || '.' || "SchemaSmith"."QuoteName"(cc.relname) AS "Child") c;
   -- What the swap puts back after it, in its transaction. A column of the old primary key that the package makes nullable
   -- drops NOT NULL once that key is gone (ModifiedTableQuench leaves it). The replica identity and the clustering an old
   -- index carried go with it when it is dropped: they are set on the new one where the package declares them, or where it
@@ -199,7 +231,10 @@ BEGIN
            CASE WHEN COALESCE(ti."Clustered", FALSE)
                 THEN 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(s."TableSchema") || '.' || "SchemaSmith"."QuoteName"(s."TableName") ||
                      ' CLUSTER ON ' || "SchemaSmith"."QuoteName"(s."NewName") || ';' || CHR(10)
-                ELSE '' END AS "Statements"
+                ELSE '' END ||
+           COALESCE((SELECT STRING_AGG(pb."Script", CHR(10) ORDER BY pb."Label") || CHR(10)
+                       FROM temp_swap_put_back pb
+                      WHERE pb."TableSchema" = s."TableSchema" AND pb."TableName" = s."TableName" AND pb."OldName" = s."OldName"), '') AS "Statements"
       FROM (SELECT sw."TableSchema", sw."TableName", sw."IndexName" AS "OldName", sw."IndexName" AS "NewName" FROM temp_swap_indexes sw
             UNION ALL
             SELECT spk."TableSchema", spk."TableName", spk."OldName", spk."NewName" FROM temp_swap_primary_keys spk) s
@@ -350,6 +385,22 @@ BEGIN
                                    AND a."ObjectType" IN ('index', 'constraint')
                                    AND a."ObjectName" = ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name"));
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+
+  -- A foreign key an online replace puts back NOT VALID is validated after the build and its follow-up.
+  IF NOT p_WhatIf THEN
+    SELECT STRING_AGG('CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating foreign key ' || pb."Label") || ', ' ||
+                      quote_literal(format($f$DO $ss_validate$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = %s AND conname = %L AND NOT convalidated) THEN
+    EXECUTE %L;
+  END IF;
+END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" || ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(pb."Name") || ';')) ||
+                      ', NULL, NULL);', CHR(10) ORDER BY pb."Label")
+      INTO sql_script
+      FROM temp_swap_put_back pb
+     WHERE pb."Online" AND pb."Validated";
+    CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, FALSE);
+  END IF;
 
   -- #363: WhatIf twin of the embedded 'index'/'constraint' 'created' audit above; same predicate.
   IF p_WhatIf THEN
