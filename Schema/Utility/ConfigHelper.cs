@@ -2,10 +2,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using log4net;
 using log4net.Appender;
 using log4net.Config;
@@ -19,16 +21,37 @@ namespace Schema.Utility;
 
 public static class ConfigHelper
 {
+    /// <summary>
+    /// Empty when this run writes the usual log names; <c>.&lt;process id&gt;</c> when another run writing to the same log
+    /// folder holds them, so the two runs' logs and archives stay apart.
+    /// </summary>
+    public static string LogSuffix { get; internal set; } = "";
+
     public static void ConfigureLog4Net()
     {
         var logRepository = LogManager.GetRepository(Assembly.GetEntryAssembly() ?? Assembly.GetCallingAssembly());
-        GlobalContext.Properties["LogPath"] = ResolveLogPath();
+        var logPath = ResolveLogPath();
+        GlobalContext.Properties["LogPath"] = logPath;
         // Closes the appenders a previous configuration opened. A tool configures once per process, but a test
         // process runs Main many times, and the old file appenders kept the log files locked against the new ones.
         logRepository.ResetConfiguration();
+        string configText = null;
         try
         {
-            using var configStream = ResourceLoader.Load("Log4Net.config").ToStream();
+            configText = ResourceLoader.Load("Log4Net.config");
+        }
+        catch (FileLoadException)
+        {
+            // Not embedded: the default configuration below.
+        }
+
+        var logFiles = ConfiguredLogFiles(configText, logPath);
+        RemoveLogsOfEndedRuns(logFiles);
+        LogSuffix = logFiles.Any(f => IsHeldByAnotherProcess(f + ".log")) ? "." + Environment.ProcessId.ToString(CultureInfo.InvariantCulture) : "";
+        GlobalContext.Properties["LogSuffix"] = LogSuffix;
+        try
+        {
+            using var configStream = configText.ToStream();
             XmlConfigurator.Configure(logRepository, configStream);
         }
         catch
@@ -43,6 +66,64 @@ public static class ConfigHelper
 
         // A reconfiguration once the settings are loaded (a test process runs Main many times) keeps the run's format.
         ApplyLogFormat(logRepository, FactoryContainer.Resolve<IConfigurationRoot>(), null);
+
+        if (LogSuffix.Length > 0)
+            LogManager.GetLogger(logRepository.Name, "ProgressLog")
+                .Info($"Another run is writing its logs in {logPath}; this run's logs there end in {LogSuffix}.log.");
+    }
+
+    // The log files the configuration names, without the run suffix: "<LogPath>/SchemaQuench - Progress" and the rest.
+    private static List<string> ConfiguredLogFiles(string configText, string logPath) =>
+        configText == null
+            ? []
+            : Regex.Matches(configText, @"%property\{LogPath\}/(?<name>[^""%]+)%property\{LogSuffix\}\.log")
+                .Select(m => Path.Join(logPath, m.Groups["name"].Value)).Distinct().ToList();
+
+    // Linux and macOS let a held file be deleted and opened again; .NET's FileShare.None takes an advisory lock there that
+    // another .NET process's open log refuses, so this answers the same on every platform.
+    private static bool IsHeldByAnotherProcess(string path)
+    {
+        if (!File.Exists(path)) return false;
+        try
+        {
+            using var _ = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None);
+            return false;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Not ours to write: log4net will say so, as before.
+            return false;
+        }
+    }
+
+    // A run that took a suffix leaves its logs behind once archived; one whose process has ended no longer holds them.
+    private static void RemoveLogsOfEndedRuns(List<string> logFiles)
+    {
+        foreach (var logFile in logFiles)
+        {
+            var directory = Path.GetDirectoryName(logFile);
+            if (directory == null || !Directory.Exists(directory)) continue;
+            foreach (var path in Directory.GetFiles(directory, Path.GetFileName(logFile) + ".*.log", SearchOption.TopDirectoryOnly))
+            {
+                if (!Regex.IsMatch(Path.GetFileName(path), @"\.\d+\.log$") || IsHeldByAnotherProcess(path)) continue;
+                try
+                {
+                    File.Delete(path);
+                }
+                catch (IOException)
+                {
+                    // Still held: that run is still going.
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Left as it is.
+                }
+            }
+        }
     }
 
     /// <summary>

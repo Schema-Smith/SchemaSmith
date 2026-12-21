@@ -2,6 +2,8 @@
 
 using System;
 using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 using Schema.Configuration;
 using Schema.Isolators;
@@ -53,8 +55,10 @@ public static class LogBackup
                 directory.CreateDirectory(backupDir);
                 try
                 {
-                    foreach (var logFile in directory.GetFiles(cwd, $"{appName} - *.log", SearchOption.TopDirectoryOnly))
-                        file.Copy(logFile, Path.Join(backupDir, Path.GetFileName(logFile)));
+                    // Only this run's logs: another run writing to the same folder at once has its own names.
+                    foreach (var logFile in directory.GetFiles(cwd, $"{appName} - *.log", SearchOption.TopDirectoryOnly)
+                                 .Where(f => IsThisRunsLog(Path.GetFileName(f))))
+                        file.Copy(logFile, Path.Join(backupDir, ArchivedName(Path.GetFileName(logFile))));
 
                     // Deployment summary report (#243, E4e): archive the always-on Summary.json/.md
                     // alongside the run's logs. Harmless on tools that never write them (SchemaTongs,
@@ -90,6 +94,16 @@ public static class LogBackup
             EnvironmentWrapper.GetFromFactory().Exit(exitCode == 0 ? 4 : exitCode);
         }
     }
+
+    // A suffixed name (".1234.log") is that run's; the usual name is the run's that took no suffix.
+    private static bool IsThisRunsLog(string name) =>
+        ConfigHelper.LogSuffix.Length > 0
+            ? name.EndsWith(ConfigHelper.LogSuffix + ".log", StringComparison.Ordinal)
+            : !Regex.IsMatch(name, @"\.\d+\.log$");
+
+    // In the archive a run's logs take the usual names, so every archive reads the same.
+    private static string ArchivedName(string name) =>
+        ConfigHelper.LogSuffix.Length > 0 ? name[..^(ConfigHelper.LogSuffix.Length + 4)] + ".log" : name;
 
     /// <summary>
     /// Ends a run that failed for a reason the user can fix: the message on the console, the detail in the error log,

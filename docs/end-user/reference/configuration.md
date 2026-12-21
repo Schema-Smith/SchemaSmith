@@ -437,6 +437,11 @@ The **error log** receives only error-level entries (such as SQL execution error
 
 Both log files are overwritten at the start of each run. Previous runs are preserved through the backup rotation described below.
 
+Two runs can share a log directory: two deployments started at once from one install, or two jobs on one CI agent. When
+another run still has the usual files open, the second run writes its own instead, with its process id before `.log`
+(`SchemaQuench - Progress.12345.log`), and its first progress line says so. Its archive below holds only its own logs,
+under the usual names. A later run removes such files once no run has them open.
+
 ### Console output
 
 The console is a live mirror of the progress log, not a separate channel. Watching the console while a quench runs lets you follow startup, per-object progress, and completion in real time without tailing a file. Log4Net colorizes the console stream by level -- informational entries in green, warnings in yellow, errors in red -- so trouble catches your eye the moment it appears. The colours go when the output is redirected (a CI agent, `docker logs`), so a warning line also starts with `WARNING: ` and an error line with `ERROR: `, on the console and in the progress log; every other line is unchanged. Search for those two words to find each line `--ExitNonZeroOnWarning` counts.
@@ -511,7 +516,7 @@ When a tool finishes (whether successfully or after an error), it backs up its l
 
 1. Determines the log directory (`--LogPath` value, or the executable directory if not specified).
 2. Creates a numbered subdirectory: `<ToolName>.0001`. If that directory already exists, it increments: `.0002`, `.0003`, and so on.
-3. Copies all files matching `<ToolName> - *.log` into the new subdirectory. SchemaQuench's deployment summary (`SchemaQuench - Summary.json` and `SchemaQuench - Summary.md`) is copied with them when it is in the log directory, which is where it is written unless `--report` sends it elsewhere.
+3. Copies this run's log files (`<ToolName> - *.log`) into the new subdirectory, never those of another run writing to the same directory at the same time. SchemaQuench's deployment summary (`SchemaQuench - Summary.json` and `SchemaQuench - Summary.md`) is copied with them when it is in the log directory, which is where it is written unless `--report` sends it elsewhere.
 
 The base log files in the log directory are **not deleted** after backup. Each run overwrites the base files and writes a copy into a new numbered subdirectory. This preserves the history of every run while keeping the base files current with the latest.
 

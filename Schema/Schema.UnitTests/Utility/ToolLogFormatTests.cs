@@ -57,6 +57,7 @@ public class ToolLogFormatTests
 
         Directory.CreateDirectory(_logDir);
         GlobalContext.Properties["LogPath"] = _logDir;
+        GlobalContext.Properties["LogSuffix"] = "";
         var repository = (Hierarchy)LogManager.CreateRepository($"{tool}-{Guid.NewGuid():N}");
         XmlConfigurator.Configure(repository, new FileInfo(configFile));
         RunContext.Start(tool);
@@ -103,6 +104,7 @@ public class ToolLogFormatTests
         var configFile = Path.Join(RepoRoot(), tool, "Log4Net.config");
         Directory.CreateDirectory(_logDir);
         GlobalContext.Properties["LogPath"] = _logDir;
+        GlobalContext.Properties["LogSuffix"] = "";
         var repository = (Hierarchy)LogManager.CreateRepository($"{tool}-{Guid.NewGuid():N}");
         XmlConfigurator.Configure(repository, new FileInfo(configFile));
         var stdout = new StringWriter();
@@ -149,6 +151,7 @@ public class ToolLogFormatTests
         var loggers = XDocument.Load(configFile).Descendants("logger").Select(l => (string)l.Attribute("name")).ToList();
         Directory.CreateDirectory(_logDir);
         GlobalContext.Properties["LogPath"] = _logDir;
+        GlobalContext.Properties["LogSuffix"] = "";
         var repository = (Hierarchy)LogManager.CreateRepository($"{tool}-{Guid.NewGuid():N}");
         XmlConfigurator.Configure(repository, new FileInfo(configFile));
         var stdout = new StringWriter();

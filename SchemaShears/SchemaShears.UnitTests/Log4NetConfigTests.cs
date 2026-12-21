@@ -20,8 +20,8 @@ public class Log4NetConfigTests
         using var reader = new StreamReader(stream);
         var content = reader.ReadToEnd();
 
-        Assert.That(content, Does.Contain("SchemaShears - Progress.log"));
-        Assert.That(content, Does.Contain("SchemaShears - Errors.log"));
+        Assert.That(content, Does.Contain("SchemaShears - Progress%property{LogSuffix}.log"));
+        Assert.That(content, Does.Contain("SchemaShears - Errors%property{LogSuffix}.log"));
         Assert.That(content, Does.Not.Contain("DataTongs"),
             "log4net config must not reference another tool's name (copy/paste artifact)");
     }
