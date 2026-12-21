@@ -66,11 +66,9 @@ UPDATE [dbo].[{table}] SET [Code] = 2 WHERE [Id] = 1;" + (rowsFit ? "" : $" UPDA
 
             cmd.CommandText = $"SELECT STRING_AGG(COL_NAME(ic.[object_id], ic.column_id), ',') FROM sys.index_columns ic JOIN sys.indexes i ON i.[object_id] = ic.[object_id] AND i.index_id = ic.index_id WHERE i.[object_id] = OBJECT_ID('dbo.{table}') AND i.is_primary_key = 1";
             Assert.That(cmd.ExecuteScalar()?.ToString(), Is.EqualTo(rowsFit ? "Code" : "Id"), rowsFit ? "the key has its new shape" : "the old key stays");
-            if (rowsFit)
-            {
-                cmd.CommandText = $"SELECT OBJECT_NAME(history_table_id) FROM sys.tables WHERE [object_id] = OBJECT_ID('dbo.{table}') AND temporal_type = 2";
-                Assert.That(cmd.ExecuteScalar()?.ToString(), Is.EqualTo($"{table}_History"), "versioning is back on, against the same history table");
-            }
+            cmd.CommandText = $"SELECT OBJECT_NAME(history_table_id) FROM sys.tables WHERE [object_id] = OBJECT_ID('dbo.{table}') AND temporal_type = 2";
+            Assert.That(cmd.ExecuteScalar()?.ToString(), Is.EqualTo($"{table}_History"),
+                rowsFit ? "versioning is back on, against the same history table" : "a refused replace leaves versioning on");
             cmd.CommandText = $"SELECT COUNT(*) FROM [dbo].[{table}_History]";
             Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(rowsFit ? 1 : 2), "the history rows survived");
         }

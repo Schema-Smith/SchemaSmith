@@ -378,6 +378,8 @@ BEGIN TRY
   SET NOCOUNT OFF
 END TRY
 BEGIN CATCH
+  -- A unit opened under XACT_ABORT may leave its transaction doomed; nothing below can run until it is rolled back.
+  IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
   -- SchemaQuench runs the pass again after a deadlock or a lock timeout, the number or its text (DeadlockClassifier). The
   -- deploy's records are still its own until that retry ends the pass, so the lock stays; SchemaQuench releases it when
   -- the work unit ends if the retries run out. Any other error ends the pass, and the lock goes with it.

@@ -1876,5 +1876,28 @@ BEGIN TRY
   SET NOCOUNT OFF
 END TRY
 BEGIN CATCH
-  THROW
+  -- A unit opened under XACT_ABORT may leave its transaction doomed; nothing below can run until it is rolled back.
+  IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+  -- Versioning suspended for a key's replace goes back on, so a refusal does not leave the table keeping no history.
+  IF @WhatIf = 0
+  BEGIN
+    DECLARE @v_ResumeVersioning NVARCHAR(MAX) =
+      (SELECT 'BEGIN TRY ALTER TABLE ' + QUOTENAME(SCHEMA_NAME(o.[schema_id])) + '.' + QUOTENAME(o.[name]) +
+              ' SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = ' + CAST(ep.[value] AS NVARCHAR(600)) + ', DATA_CONSISTENCY_CHECK = ON)); ' +
+              'EXEC sys.sp_dropextendedproperty N''SchemaSmith_SuspendedHistory'', N''SCHEMA'', N''' + REPLACE(SCHEMA_NAME(o.[schema_id]), '''', '''''') +
+              ''', N''TABLE'', N''' + REPLACE(o.[name], '''', '''''') + '''; END TRY BEGIN CATCH SET @m = ERROR_MESSAGE(); ' +
+              'RAISERROR(''  WARNING: Could not resume system versioning on %s: %s'', 10, 100, N''' +
+              REPLACE(QUOTENAME(SCHEMA_NAME(o.[schema_id])) + '.' + QUOTENAME(o.[name]), '''', '''''') + ''', @m) WITH NOWAIT; END CATCH' + CHAR(13) + CHAR(10)
+         FROM sys.objects o
+         JOIN sys.extended_properties ep ON ep.class = 1 AND ep.major_id = o.[object_id] AND ep.minor_id = 0 AND ep.[name] = N'SchemaSmith_SuspendedHistory'
+        WHERE o.[type] = 'U' AND OBJECTPROPERTY(o.[object_id], 'TableTemporalType') = 0
+        ORDER BY o.[object_id]
+        FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
+    BEGIN TRY
+      IF @v_ResumeVersioning IS NOT NULL EXEC(N'DECLARE @m NVARCHAR(2048);' + @v_ResumeVersioning)
+    END TRY
+    BEGIN CATCH
+    END CATCH
+  END
+  ;THROW
 END CATCH

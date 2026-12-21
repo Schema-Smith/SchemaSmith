@@ -30,7 +30,12 @@ public class ColumnCheckAlterTests : ObjectScriptDeployFixture
 
     [SetUp]
     [TearDown]
-    public void DropIt() => Exec($"IF OBJECT_ID(N'{Qualified}', N'U') IS NOT NULL DROP TABLE {Qualified}");
+    public void DropIt()
+    {
+        Exec("IF OBJECT_ID(N'dbo.cca_filter') IS NOT NULL DROP SECURITY POLICY [dbo].[cca_filter]");
+        Exec("DROP FUNCTION IF EXISTS [dbo].[fn_cca_pred]");
+        Exec($"IF OBJECT_ID(N'{Qualified}', N'U') IS NOT NULL DROP TABLE {Qualified}");
+    }
 
     /// <param name="type">The column's type.</param>
     /// <param name="named">The named check's expression, or null for none.</param>
@@ -134,6 +139,28 @@ public class ColumnCheckAlterTests : ObjectScriptDeployFixture
             Assert.That(run.Log, Has.Some.Contains($"Altering the columns of [dbo].[{Table}] with their check constraints in one transaction"));
             Assert.That(Precision(), Is.EqualTo(9));
             Assert.That(Checks(), Is.EqualTo("([v]>(0))"));
+        });
+    }
+
+    // A schema-bound policy reading the column is taken off for the column's change and put back afterwards; a refused
+    // unit must still put it back, or the table loses its row filter for good.
+    [Test]
+    public void AColumnChange_WithACheckTheRowsBreak_UnderARowFilterPolicy_KeepsThePolicy()
+    {
+        DeployedWithARow("[v] > 0", null);
+        Exec("EXEC(N'CREATE FUNCTION dbo.fn_cca_pred(@v DECIMAL(12,2)) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS ok WHERE @v >= 0')");
+        Exec("EXEC(N'CREATE SECURITY POLICY dbo.cca_filter ADD FILTER PREDICATE dbo.fn_cca_pred(v) ON dbo.cca_orders WITH (STATE = ON, SCHEMABINDING = ON)')");
+        WriteTable("DECIMAL(12,2)", "[v] > 10", null);
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "the row breaks the declared check: " + string.Join(" | ", run.Log));
+            Assert.That(Precision(), Is.EqualTo(9), "the column is as it was");
+            Assert.That(Checks(), Is.EqualTo("([v]>(0))"), "and so is its check");
+            Assert.That(Count("SELECT COUNT(*) FROM sys.security_policies WHERE [name] = 'cca_filter' AND is_enabled = 1"), Is.EqualTo(1),
+                "the row filter is back: " + string.Join(" | ", run.Log));
         });
     }
 }
