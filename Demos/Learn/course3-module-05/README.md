@@ -328,13 +328,3 @@ deployed state. Re-deploying `v1` to each environment also converges back to kno
 > procedures. Go back to an earlier Course 3 module afterwards and its package converges anyway: the
 > registry is marked `PreventDrop`, so a package that doesn't declare it leaves it alone rather than
 > feeding it to the very hook it records for. Reset only if you want a genuinely clean slate.
-
-After a cert pass, remove disposable build/run output before you're done — a cert pass isn't done until
-disposable output is gone:
-
-```bash
-# from course3-module-05
-git clean -fdX
-# or, more targeted:
-rm -rf _certcli publish-* **/checkpoints
-```
