@@ -612,7 +612,8 @@ BEGIN TRY
          [DropAudit] = CAST(cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ConstraintName] AS NVARCHAR(4000)),
          [CreateAudit] = CAST(cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ConstraintName] AS NVARCHAR(4000)),
          [AddSql] = CAST('ALTER TABLE ' + cc.[Schema] + '.' + cc.[TableName] + CASE WHEN ISNULL(cc.[Validated], 1) = 0 THEN ' WITH NOCHECK' ELSE '' END + ' ADD CONSTRAINT ' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName])) +
-                         ' CHECK ' + CASE WHEN ISNULL(cc.[NotForReplication], 0) = 1 THEN 'NOT FOR REPLICATION ' ELSE '' END + '(' + cc.[Expression] + ');' AS NVARCHAR(MAX))
+                         ' CHECK ' + CASE WHEN ISNULL(cc.[NotForReplication], 0) = 1 THEN 'NOT FOR REPLICATION ' ELSE '' END + '(' + cc.[Expression] + ');' AS NVARCHAR(MAX)),
+         [Seq] = 0
     INTO #CheckReplace
     FROM #CheckConstraints cc WITH (NOLOCK)
     JOIN sys.check_constraints ck ON ck.[parent_object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName])
@@ -621,11 +622,11 @@ BEGIN TRY
            AND SchemaSmith.fn_ExpressionMapUnchanged(cc.[Schema], cc.[TableName], 'CHECK', ck.[name], 'expression', cc.[Expression], ck.[definition]) = 0)
        -- NOT FOR REPLICATION is create-time state: a declared change is a replace; an omitted one is left.
        OR ck.is_not_for_replication <> cc.[NotForReplication]
-  INSERT #CheckReplace ([Schema], [TableName], [LiveName], [DropAudit], [CreateAudit], [AddSql])
+  INSERT #CheckReplace ([Schema], [TableName], [LiveName], [DropAudit], [CreateAudit], [AddSql], [Seq])
     SELECT c.[Schema], c.[TableName], ck.[name] COLLATE DATABASE_DEFAULT,
            c.[Schema] + '.' + c.[TableName] + '.' + ck.[name] COLLATE DATABASE_DEFAULT,
            c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName] + ' (check)',
-           'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ADD CHECK (' + c.[CheckExpression] + ');'
+           'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ADD CHECK (' + c.[CheckExpression] + ');', 1
       FROM #Columns c WITH (NOLOCK)
       JOIN sys.check_constraints ck ON ck.[parent_object_id] = OBJECT_ID(c.[Schema] + '.' + c.[TableName])
                                    AND ck.parent_column_id <> 0
@@ -642,6 +643,12 @@ BEGIN TRY
                            AND ck2.[object_id] <> ck.[object_id]
                            AND (SchemaSmith.fn_NormalizeCheckExpression(ck2.[definition]) = SchemaSmith.fn_NormalizeCheckExpression(c.[CheckExpression])
                                 OR SchemaSmith.fn_ExpressionMapUnchanged(c.[Schema], c.[TableName], 'CHECK', ck2.[name], 'expression', c.[CheckExpression], ck2.[definition]) = 1))
+  -- Several live checks on one column, none of them the declared one: the first is replaced by it and the others are
+  -- only dropped, after every add, so the declared check is added once and a refusal stops before they go.
+  ;WITH n AS (SELECT r.[Seq], [Nth] = ROW_NUMBER() OVER (PARTITION BY r.[CreateAudit] ORDER BY r.[LiveName])
+                FROM #CheckReplace r WHERE r.[Seq] > 0)
+  UPDATE n SET [Seq] = [Nth]
+  UPDATE #CheckReplace SET [AddSql] = '', [CreateAudit] = NULL WHERE [Seq] > 1
   -- Under WhatIf a check on a changing column is still there; ModifiedTableQuench has previewed its drop, and the add
   -- below previews its re-creation.
   IF @WhatIf = 1
@@ -654,10 +661,12 @@ BEGIN TRY
                                   'ALTER TABLE ' + r.[Schema] + '.' + r.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(r.[LiveName]) + ';' + CHAR(13) + CHAR(10) +
                                   r.[AddSql] + CHAR(13) + CHAR(10) +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE(r.[DropAudit], '''', '''''') + ''', ''dropped'');' + CHAR(13) + CHAR(10) +
-                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, ''constraint'', N''' + REPLACE(r.[CreateAudit], '''', '''''') + ''', ''created'', ' +
-                                  CASE WHEN EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = r.[Schema] AND ot.[Name] = r.[TableName] AND ot.[Mode] <> 'OFF') THEN '''notCovered''' ELSE 'NULL' END + ');' + CHAR(13) + CHAR(10) +
+                                  CASE WHEN r.[CreateAudit] IS NULL THEN ''
+                                       ELSE 'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, ''constraint'', N''' + REPLACE(r.[CreateAudit], '''', '''''') + ''', ''created'', ' +
+                                            CASE WHEN EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = r.[Schema] AND ot.[Name] = r.[TableName] AND ot.[Mode] <> 'OFF') THEN '''notCovered''' ELSE 'NULL' END + ');' + CHAR(13) + CHAR(10) END +
                                   'COMMIT TRANSACTION;' AS NVARCHAR(MAX))
                            FROM #CheckReplace r WITH (NOLOCK)
+                           ORDER BY r.[Seq], r.[LiveName]
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL
   -- A refusal rolls the drop back with the add. Inside this procedure's TRY the engine already dooms the transaction;

@@ -140,13 +140,14 @@ TRX_DIR="TestResults/floor/$(date +%Y%m%d-%H%M%S)"
 # record a result nobody can reproduce.
 assert_latest_is_covered() {
   local img="$1" ver major
-  ss_require_images "$img:latest" || { FAILED=1; return; }
-  # The version is read from the local copy, so a copy older than the registry's would hide a moved ceiling.
-  ss_latest_is_current "$img:latest" || { FAILED=1; return; }
-  ver=$(docker run --pull never --rm "$img:latest" sh -c 'mysqld --version 2>/dev/null || mariadbd --version 2>/dev/null || postgres --version 2>/dev/null' 2>/dev/null | grep -oE "[0-9]+\.[0-9]+(\.[0-9]+)?" | head -1)
+  # The registry's latest, not a local copy: the scripts pull nothing, so a local copy can be older than the ceiling.
+  # This read of the registry's manifest and image config is the sweep's only network step; no layer is fetched, and
+  # every band below runs its local image with --pull never.
+  ver=$(ss_registry_version "$img:latest")
   if [ -z "$ver" ]; then
-    echo "  !! could not resolve $img:latest -- treating as a FAILURE, an unresolved ceiling is the"
-    echo "     exact condition this check exists to catch"
+    echo "  !! could not ask the registry which $img:latest it serves, so the ceiling is unknown -- a FAILURE."
+    echo "     Check this machine reaches Docker Hub (docker buildx imagetools inspect $img:latest) and run the sweep"
+    echo "     again; there is no switch to skip the check."
     FAILED=1; return
   fi
   major="${ver%%.*}"

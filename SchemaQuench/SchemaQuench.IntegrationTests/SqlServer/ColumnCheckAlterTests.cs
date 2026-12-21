@@ -72,6 +72,20 @@ public class ColumnCheckAlterTests : ObjectScriptDeployFixture
         catch (SqlException) { return true; }
     }
 
+    // Two unnamed checks on the column, neither the declared one: the column ends with the declared check once.
+    [Test]
+    public void AChangedColumnCheck_WithTwoUnnamedChecksOnTheColumn_IsAddedOnce()
+    {
+        DeployedWithARow(null, "[v] > 0");
+        Exec($"ALTER TABLE {Qualified} ADD CHECK ([v] > -5)");
+        Assert.That(Count($"SELECT COUNT(*) FROM [{MainDb}].sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'{Qualified}') AND parent_column_id <> 0"), Is.EqualTo(2), "two checks on the column: " + Checks());
+
+        WriteTable("DECIMAL(9,2)", null, "[v] > -10");
+        Deploy();
+
+        Assert.That(Checks(), Is.EqualTo("([v]>(-10))"), "the declared check, once");
+    }
+
     [TestCase(true)]
     [TestCase(false)]
     public void AColumnChange_WithACheckTheRowsBreak_KeepsTheColumnAndTheOldCheck(bool named)

@@ -25,20 +25,10 @@ ss_dockerfile_bases() {
                                if (toupper($(i + 1)) == "AS") stage[$(i + 2)] = 1 }' "$1/Dockerfile"
 }
 
-# <image:tag> : returns 1 when the local copy of a moving tag is not the one the registry serves now, or the registry
-# cannot be asked, naming the local copy's date. Reads the registry's manifest; pulls nothing.
-ss_latest_is_current() {
-  local img="$1" remote local_digests created
-  created=$(docker image inspect "$img" --format '{{.Created}}' 2>/dev/null | cut -c1-10)
-  remote=$(timeout 60 docker buildx imagetools inspect "$img" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
-  if [ -z "$remote" ]; then
-    echo "  !! could not ask the registry which $img it serves now; the local copy is from $created" >&2
-    return 1
-  fi
-  local_digests=$(docker image inspect "$img" --format '{{range .RepoDigests}}{{.}} {{end}}' 2>/dev/null)
-  case " $local_digests" in
-    *"@$remote "*) return 0 ;;
-  esac
-  echo "  !! $img has moved in the registry since the local copy ($created): ask for a pull of $img" >&2
-  return 1
+# <image:tag> : the engine version the registry serves under a tag now, from its image config (PG_VERSION, MYSQL_VERSION,
+# MARIADB_VERSION), so a moving tag is read as it is today with no pull and no local copy. Prints nothing when the
+# registry cannot be asked.
+ss_registry_version() {
+  timeout 60 docker buildx imagetools inspect "$1" --format '{{range (index .Image "linux/amd64").Config.Env}}{{println .}}{{end}}' 2>/dev/null \
+    | grep -E '^(PG|MYSQL|MARIADB)_VERSION=' | head -1 | sed -E 's/^[A-Z_]+=([0-9]+:)?//' | grep -oE '^[0-9]+(\.[0-9]+)+'
 }

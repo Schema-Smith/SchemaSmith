@@ -52,22 +52,21 @@ public class ScriptsPullNoImageTests
     public void NoScript_PullsAnImage() =>
         Assert.That(Offenders(DockerPull), Is.Empty, "the scripts pull nothing: check with ss_require_images instead");
 
-    // The floor sweep reads the ceiling's version from the local copy of each `latest`, so it first asks the registry
-    // whether that copy is still the one served; a stale copy would report a moved ceiling as covered.
+    // The scripts pull nothing, so a local copy of `latest` can be older than the ceiling: the floor sweep reads the
+    // ceiling's version from the registry's image config, never from a local copy.
     [Test]
-    public void TheCeilingCheck_AsksTheRegistryWhetherTheLocalLatestIsCurrent_BeforeReadingItsVersion()
+    public void TheCeilingCheck_ReadsEachLatestFromTheRegistry_NotFromALocalCopy()
     {
         var sweep = File.ReadAllText(Path.Join(RepoSources.Root, "scripts", "run-floor-sweep.sh"));
         var start = sweep.IndexOf("assert_latest_is_covered() {", StringComparison.Ordinal);
         Assert.That(start, Is.GreaterThanOrEqualTo(0), "the floor sweep's ceiling check");
         var body = sweep[start..sweep.IndexOf("\n}", start, StringComparison.Ordinal)];
-        var check = body.IndexOf("ss_latest_is_current \"$img:latest\"", StringComparison.Ordinal);
         Assert.Multiple(() =>
         {
-            Assert.That(check, Is.GreaterThanOrEqualTo(0), body);
-            Assert.That(check, Is.LessThan(body.IndexOf("docker run", StringComparison.Ordinal)), "before the version is read");
+            Assert.That(body, Does.Contain("ver=$(ss_registry_version \"$img:latest\")"), body);
+            Assert.That(body, Does.Not.Contain("docker run").And.Not.Contain("ss_require_images"), "no local copy of latest is read or needed");
             Assert.That(File.ReadAllText(Path.Join(RepoSources.Root, "scripts", "require-images.sh")),
-                        Does.Contain("ss_latest_is_current() {").And.Contain("docker buildx imagetools inspect"), "it asks the registry's manifest");
+                        Does.Contain("ss_registry_version() {").And.Contain("docker buildx imagetools inspect"), "it asks the registry's image config");
         });
     }
 
