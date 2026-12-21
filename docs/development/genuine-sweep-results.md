@@ -675,3 +675,16 @@ The 2017 and 2019 failures were all in the tests (ledger tables, a resumable CRE
 | SchemaTongs extraction, SQL Server 2014 (major 12) @ 14332 | Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 3 s - SchemaTongs.IntegrationTests.dll (net10.0) | 1 passed / 0 skipped |
 | SQL Server 2016 (major 13) @ 14333 | Passed!  - Failed:     0, Passed:    24, Skipped:     7, Total:    31, Duration: 2 m 11 s - Schema.IntegrationTests.dll (net10.0) | 24 passed / 7 skipped |
 | SchemaTongs extraction, SQL Server 2016 (major 13) @ 14333 | Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 3 s - SchemaTongs.IntegrationTests.dll (net10.0) | 1 passed / 0 skipped |
+
+## 2026-12-21T21:42:57Z - commit 480672537
+
+| Target | Result | Expected |
+|---|---|---|
+| SQL Server 2008 R2 (major 10) @ 14330 | Passed!  - Failed:     0, Passed:    25, Skipped:     6, Total:    31, Duration: 1 m 33 s - Schema.IntegrationTests.dll (net10.0) | 25 passed / 6 skipped |
+| SchemaTongs extraction, SQL Server 2008 R2 (major 10) @ 14330 | Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 2 s - SchemaTongs.IntegrationTests.dll (net10.0) | 1 passed / 0 skipped |
+| SQL Server 2012 (major 11) @ 14331 | Passed!  - Failed:     0, Passed:    25, Skipped:     6, Total:    31, Duration: 2 m 2 s - Schema.IntegrationTests.dll (net10.0) | 25 passed / 6 skipped |
+| SchemaTongs extraction, SQL Server 2012 (major 11) @ 14331 | Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 2 s - SchemaTongs.IntegrationTests.dll (net10.0) | 1 passed / 0 skipped |
+| SQL Server 2014 (major 12) @ 14332 | Passed!  - Failed:     0, Passed:    25, Skipped:     6, Total:    31, Duration: 2 m 12 s - Schema.IntegrationTests.dll (net10.0) | 25 passed / 6 skipped |
+| SchemaTongs extraction, SQL Server 2014 (major 12) @ 14332 | Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 3 s - SchemaTongs.IntegrationTests.dll (net10.0) | 1 passed / 0 skipped |
+| SQL Server 2016 (major 13) @ 14333 | Passed!  - Failed:     0, Passed:    24, Skipped:     7, Total:    31, Duration: 2 m 10 s - Schema.IntegrationTests.dll (net10.0) | 24 passed / 7 skipped |
+| SchemaTongs extraction, SQL Server 2016 (major 13) @ 14333 | Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 2 s - SchemaTongs.IntegrationTests.dll (net10.0) | 1 passed / 0 skipped |
