@@ -42,8 +42,10 @@ watches the server for it), then start the second:
 # from course3-module-08/<engine>
 schemaquench --ConfigFile:deploy.settings.json > first-deploy.log 2>&1 &
 ../wait-for-backfill.sh
-schemaquench --ConfigFile:deploy.settings.json        # exit 2
+schemaquench --ConfigFile:deploy.settings.json --LogPath:./second-run        # exit 2
 ```
+
+The second run gets its own log folder: each run writes its logs and its archive in the log folder, and two runs at once need two folders.
 
 The second deploy connects, gets as far as the database, and stops:
 
@@ -68,8 +70,10 @@ The first deploy is still in its backfill. Preview the same package against the 
 
 ```bash
 # from course3-module-08/<engine>
-schemaquench --ConfigFile:deploy.settings.json --WhatIf
+schemaquench --ConfigFile:deploy.settings.json --WhatIf --LogPath:./second-run
 ```
+
+It runs while the first deploy is still writing its logs, so it takes the second run's log folder too.
 
 Exit code `0`. `--WhatIf` and `--Drift` change nothing, so they take no lock: a pipeline can preview a target while a
 deploy is running there.
@@ -155,7 +159,7 @@ Count `MigrationLog` once more and it still holds one row:
 ../lab-sql.sh postgres postgres "DROP DATABASE IF EXISTS orders_twodeploys"
 ../lab-sql.sh mysql mysql "DROP DATABASE IF EXISTS orders_twodeploys"
 ../lab-sql.sh mariadb mysql "DROP DATABASE IF EXISTS orders_twodeploys"
-rm -f */first-deploy.log
+rm -rf */first-deploy.log */second-run
 ```
 
 ## The principle
