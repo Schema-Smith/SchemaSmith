@@ -24,7 +24,9 @@ cd "$(dirname "$0")/.." || exit 1
 #       * OldBinaryStatementTests runs its five tests on EVERY instance: the statements a deploy runs after the first
 #         apply (an existing table changed, the destructive-change gate, the index-only ingest, a set-aside foreign key)
 #         and the two lock statements sent from C#.
-#     Expected shape: 22 passed / 6 skipped on 14330-14332, 21 passed / 7 skipped on 14333.
+#       * OldBinaryKeyPreCheckTests runs its three tests on EVERY instance: the check before a column change refuses a
+#         change that stored values or a foreign key's other side would break, before anything changes.
+#     Expected shape: 25 passed / 6 skipped on 14330-14332, 24 passed / 7 skipped on 14333.
 #     SchemaTongs.IntegrationTests/GenuineOldBinary is wired the same way: one extraction of every object type.
 #  2. SchemaQuench's GenuineSql2008EmitGuardCert HARDCODES 127.0.0.1,14330 for its own work, but it
 #     lives in the SqlServer namespace whose [SetUpFixture] provisions Always Encrypted keys. Point
@@ -69,7 +71,7 @@ for port in 14330 14331 14332 14333; do
   summary="$(grep -E "^(Passed!|Failed!)" "/tmp/ss-sweep-$port.log" | head -1 | sed "s/ - Duration.*//")"
   # A fixture's one-time teardown error fails the run under a "Passed!" summary; the record must show it.
   [ "$rc" -ne 0 ] && summary="FAILED (exit $rc): ${summary:-NO RESULT}"
-  expected="22 passed / 6 skipped"; [ "$port" = "14333" ] && expected="21 passed / 7 skipped"
+  expected="25 passed / 6 skipped"; [ "$port" = "14333" ] && expected="24 passed / 7 skipped"
   # Only the counts above are a pass: a failed test, a run that selected nothing and a test that stopped running all miss them.
   case "$rc:$summary" in
     "0:Passed!"*" Failed: "*" 0, Passed: "*" ${expected%% *}, Skipped: "*" $(echo "$expected" | awk '{print $4}'), Total: "*) ;;
