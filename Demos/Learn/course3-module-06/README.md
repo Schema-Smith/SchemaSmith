@@ -123,7 +123,7 @@ CREATE INDEX `IX_Customer_Email` ON `ordersservice_prod`.`Customer` (Email)
 From 2026.12.0 the preview also flags the drop by name, because it removes data:
 
 ```
-WARNING: Destructive change: column dbo.Customer.Phone dropped (about 2 rows). Name it in AcceptDestructive to record it as intended.
+WARNING: [localhost,11433].[ordersservice_prod] Destructive change: column dbo.Customer.Phone dropped (about 2 rows). Name it in AcceptDestructive to record it as intended.
 ```
 
 That's SQL Server; MySQL and MariaDB name it `ordersservice_prod.Customer.Phone`. The row count is the catalog's
