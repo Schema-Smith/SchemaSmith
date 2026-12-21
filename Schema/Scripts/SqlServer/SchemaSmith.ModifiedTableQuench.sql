@@ -59,7 +59,8 @@ BEGIN TRY
   IF OBJECT_ID('tempdb..#OnlineForms') IS NOT NULL DROP TABLE #OnlineForms
   CREATE TABLE #OnlineForms ([Kind] VARCHAR(16) COLLATE DATABASE_DEFAULT, [Schema] NVARCHAR(500) COLLATE DATABASE_DEFAULT, [TableName] NVARCHAR(500) COLLATE DATABASE_DEFAULT,
                              [IndexName] NVARCHAR(500) COLLATE DATABASE_DEFAULT, [Mode] VARCHAR(7) COLLATE DATABASE_DEFAULT,
-                             [Form] VARCHAR(12) COLLATE DATABASE_DEFAULT, [Options] NVARCHAR(200) COLLATE DATABASE_DEFAULT, [Reason] NVARCHAR(400) COLLATE DATABASE_DEFAULT)
+                             [Form] VARCHAR(12) COLLATE DATABASE_DEFAULT, [Options] NVARCHAR(200) COLLATE DATABASE_DEFAULT, [Reason] NVARCHAR(400) COLLATE DATABASE_DEFAULT,
+                             [Replaced] BIT NOT NULL DEFAULT 0)
   IF EXISTS (SELECT 1 FROM #OnlineTables WITH (NOLOCK) WHERE [Mode] <> 'OFF') EXEC SchemaSmith.StageOnlineForms @OnlineApplyMaxDuration = @OnlineApplyMaxDuration
 
   EXEC SchemaSmith.ResolvePausedIndexBuilds @OnlineApplyMaxDuration = @OnlineApplyMaxDuration, @WhatIf = @WhatIf
@@ -2563,6 +2564,13 @@ BEGIN TRY
                   WHERE SchemaSmith.fn_StripBracketWrapping(t.[Schema]) = p.[Schema] COLLATE DATABASE_DEFAULT AND SchemaSmith.fn_StripBracketWrapping(t.[Name]) = p.[TableName] COLLATE DATABASE_DEFAULT)
   INSERT SchemaSmith.PendingIndexSwaps ([SessionId], [Schema], [TableName], [IndexName])
     SELECT CASE WHEN @WhatIf = 1 THEN @@SPID ELSE 0 END, ds.[Schema], ds.[TableName], ds.[IndexName] FROM #DeferredIndexSwaps ds WITH (NOLOCK)
+  -- A replace is not online whatever the build's options: the drop of the old key holds the table to the end of its
+  -- transaction. It is built with the plain statement and recorded so, and REQUIRE refuses it (RefuseUnmetOnlineRequire).
+  UPDATE ol SET [Form] = 'unavailable', [Options] = '', [Reason] = 'a changed unique key is replaced in one transaction with the drop of the old one, which holds the table', [Replaced] = 1
+    FROM #OnlineForms ol
+    JOIN #DeferredIndexSwaps ds WITH (NOLOCK) ON ol.[Kind] = 'index' AND SchemaSmith.fn_StripBracketWrapping(ol.[Schema]) = ds.[Schema]
+                                       AND SchemaSmith.fn_StripBracketWrapping(ol.[TableName]) = ds.[TableName] AND ol.[IndexName] = ds.[IndexName]
+   WHERE ol.[Mode] <> 'OFF'
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  ' + REPLACE(REPLACE(ds.[LogName], '''', ''''''), '%', '%%') + ' is unique: it is replaced in one transaction when it is recreated'', 10, 100) WITH NOWAIT;'
                            FROM #DeferredIndexSwaps ds WITH (NOLOCK)
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')

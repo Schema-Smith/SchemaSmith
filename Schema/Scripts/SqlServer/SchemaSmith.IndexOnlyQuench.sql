@@ -422,7 +422,8 @@ BEGIN TRY
   IF OBJECT_ID('tempdb..#OnlineForms') IS NOT NULL DROP TABLE #OnlineForms
   CREATE TABLE #OnlineForms ([Kind] VARCHAR(16) COLLATE DATABASE_DEFAULT, [Schema] NVARCHAR(500) COLLATE DATABASE_DEFAULT, [TableName] NVARCHAR(500) COLLATE DATABASE_DEFAULT,
                              [IndexName] NVARCHAR(500) COLLATE DATABASE_DEFAULT, [Mode] VARCHAR(7) COLLATE DATABASE_DEFAULT,
-                             [Form] VARCHAR(12) COLLATE DATABASE_DEFAULT, [Options] NVARCHAR(200) COLLATE DATABASE_DEFAULT, [Reason] NVARCHAR(400) COLLATE DATABASE_DEFAULT)
+                             [Form] VARCHAR(12) COLLATE DATABASE_DEFAULT, [Options] NVARCHAR(200) COLLATE DATABASE_DEFAULT, [Reason] NVARCHAR(400) COLLATE DATABASE_DEFAULT,
+                             [Replaced] BIT NOT NULL DEFAULT 0)
   IF EXISTS (SELECT 1 FROM #OnlineTables WITH (NOLOCK) WHERE [Mode] <> 'OFF') EXEC SchemaSmith.StageOnlineForms @OnlineApplyMaxDuration = @OnlineApplyMaxDuration
   EXEC SchemaSmith.ResolvePausedIndexBuilds @OnlineApplyMaxDuration = @OnlineApplyMaxDuration, @WhatIf = @WhatIf
 
@@ -1116,7 +1117,7 @@ BEGIN TRY
   -- A changed unique index, unique constraint or primary key is not dropped here: the create pass below drops it and
   -- creates the declared one in one transaction per table, so stored rows a new one refuses leave the old ones in force.
   -- Not a columnstore index or a full-text key index (full-text DDL cannot run in a transaction). One a foreign key uses
-  -- was kept above. A user transaction refuses RESUMABLE, so a replace is built online at most.
+  -- was kept above. The drop holds the table to COMMIT, so a replace is built with the plain statement.
   RAISERROR('Defer Changed Unique Indexes', 10, 100) WITH NOWAIT
   DROP TABLE IF EXISTS #SwapIndexes
   SELECT di.[Schema], di.[TableName], di.[IndexName],
@@ -1161,10 +1162,12 @@ BEGIN TRY
                FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
     FROM #SwapIndexes sw
    WHERE sw.[Seq] = 1
-  UPDATE ol SET [Form] = 'online', [Options] = 'ONLINE = ON'
+  -- A replace is not online whatever the build's options: the drop of the old key holds the table to the end of its
+  -- transaction. It is built with the plain statement and recorded so, and REQUIRE refuses it (RefuseUnmetOnlineRequire).
+  UPDATE ol SET [Form] = 'unavailable', [Options] = '', [Reason] = 'a changed unique key is replaced in one transaction with the drop of the old one, which holds the table', [Replaced] = 1
     FROM #OnlineForms ol
     JOIN #SwapIndexes sw WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = sw.[Schema] AND ol.[TableName] = sw.[TableName] AND ol.[IndexName] = sw.[IndexName]
-   WHERE ol.[Form] = 'resumable'
+   WHERE ol.[Mode] <> 'OFF'
   SELECT @v_SQL = STRING_AGG(CAST('RAISERROR(''  ' + REPLACE(REPLACE(sw.[Schema] + '.' + sw.[TableName] + '.' + QUOTENAME(sw.[IndexName]), '''', ''''''), '%', '%%') + ' is unique: it is replaced in one transaction when it is recreated'', 10, 100) WITH NOWAIT;' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
     FROM #SwapIndexes sw WITH (NOLOCK)
   IF @v_SQL IS NOT NULL EXEC(@v_SQL)

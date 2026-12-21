@@ -526,6 +526,47 @@ public class TableQuench_OnlineApplyTests : BaseTableQuenchTests
         });
     }
 
+    // A changed unique key is replaced in one transaction that drops the old one, which holds the table to the end, so it
+    // is not online whatever the build's options: Prefer replaces it with the plain statement and says why, Require refuses.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Prefer_AChangedUniqueKey_IsReplacedPlain_AndRecordedSo(bool indexOnly)
+    {
+        var t = Unique("OnSwap");
+        WithTable(t, (conn, cmd) =>
+        {
+            string Version(string keys) => Json(t, Pk(t) + "," + $$"""{ "Name": "[UQ_{{t}}]", "UniqueConstraint": true, "Unique": true, "IndexColumns": "{{keys}}" }""");
+            Quench(cmd, Version("[W]"));
+            ClearAudit(cmd);
+            var log = Printed(conn, cmd, Version("[W],[V]"), "PREFER", indexOnly: indexOnly, whatIf: false);
+            Assert.Multiple(() =>
+            {
+                Assert.That(Audits(cmd, t), Does.Contain($"[dbo].[{t}].[UQ_{t}]|created|unavailable"), string.Join("\n", Audits(cmd, t)));
+                Assert.That(log, Does.Contain($"[UQ_{t}] (offline: a changed unique key is replaced in one transaction"), log);
+                Assert.That(log.Split('\n').Any(l => l.Contains($"ADD CONSTRAINT [UQ_{t}]") && l.Contains("ONLINE = ON")), Is.False, log);
+                Assert.That(Keys(cmd, t, $"UQ_{t}"), Is.EqualTo("W,V"));
+            });
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Require_RefusesAChangedUniqueKey_BeforeItIsReplaced(bool indexOnly)
+    {
+        var t = Unique("OnReqSwap");
+        WithTable(t, (_, cmd) =>
+        {
+            string Version(string keys) => Json(t, Pk(t) + "," + $$"""{ "Name": "[UQ_{{t}}]", "UniqueConstraint": true, "Unique": true, "IndexColumns": "{{keys}}" }""");
+            Quench(cmd, Version("[W]"));
+            var ex = Assert.Catch(() => Quench(cmd, Version("[W],[V]"), "REQUIRE", indexOnly: indexOnly));
+            Assert.Multiple(() =>
+            {
+                Assert.That(ex?.Message, Does.Contain("cannot be built online").And.Contain($"[UQ_{t}] (a changed unique key is replaced in one transaction"));
+                Assert.That(Keys(cmd, t, $"UQ_{t}"), Is.EqualTo("W"), "the key as it was");
+            });
+        });
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public void Prefer_DropsAChangedClusteredIndexOnline_AndBuildsItAgainOnline(bool indexOnly)

@@ -83,8 +83,8 @@ BEGIN TRY
   -- creates the rest. One transaction per
   -- table, drops first, because the clustered index can move from one to another. A clustered one takes the table's
   -- XML, spatial and JSON (type 9) indexes with it, which the passes after this one create. One a script before this
-  -- step dropped is created there as a missing one. A user transaction refuses RESUMABLE, so a replace is built online
-  -- at most.
+  -- step dropped is created there as a missing one. The drop holds the table to COMMIT, so a replace is built with the
+  -- plain statement under OnlineApply too.
   RAISERROR('Collect Changed Unique Indexes To Replace', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#SwapIndexes') IS NOT NULL DROP TABLE #SwapIndexes
   SELECT i.[Schema], i.[TableName], [IndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName]),
@@ -106,10 +106,12 @@ BEGIN TRY
                                  AND SchemaSmith.fn_StripBracketWrapping(i.[IndexName]) = p.[IndexName] COLLATE DATABASE_DEFAULT
     JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(i.[Schema] + '.' + i.[TableName]) AND si.[name] = p.[IndexName] COLLATE DATABASE_DEFAULT
     WHERE p.[SessionId] = CASE WHEN @WhatIf = 1 THEN @@SPID ELSE 0 END
-  UPDATE ol SET [Form] = 'online', [Options] = 'ONLINE = ON'
+  -- A replace is not online whatever the build's options: the drop of the old key holds the table to the end of its
+  -- transaction. It is built with the plain statement and recorded so, and REQUIRE refuses it (RefuseUnmetOnlineRequire).
+  UPDATE ol SET [Form] = 'unavailable', [Options] = '', [Reason] = 'a changed unique key is replaced in one transaction with the drop of the old one, which holds the table'
     FROM #OnlineForms ol
     JOIN #SwapIndexes sw WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = sw.[Schema] AND ol.[TableName] = sw.[TableName] AND ol.[IndexName] = sw.[IndexName]
-   WHERE ol.[Form] = 'resumable'
+   WHERE ol.[Mode] <> 'OFF'
   -- WhatIf twin of the drops the replace makes; the create pass and its twin below then preview the re-creation, and
   -- ForeignKeyQuench the keys.
   IF @WhatIf = 1
