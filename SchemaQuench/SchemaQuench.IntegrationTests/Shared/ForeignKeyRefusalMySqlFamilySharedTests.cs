@@ -224,11 +224,13 @@ public abstract class ForeignKeyRefusalMySqlFamilySharedTests : ObjectScriptDepl
 
         // Red before: the key was dropped and its add failed (no index on b), so the child had no key.
         var run = Deploy(expectSuccess: false);
+        // A server that requires a whole primary or unique key (MySQL 8.4's setting) says that instead.
+        var why = NonStandardKeyIgnoreReason == null ? "has no primary or unique key on exactly (`b`)" : "has no index that begins with (`b`)";
 
         Assert.Multiple(() =>
         {
             Assert.That(run.Failure, Is.Not.Null, "the key cannot be added, so the deploy fails" + Why(run));
-            Assert.That(run.Log.Any(l => l != null && l.Contains($"{C}.{CKey} as declared") && l.Contains("has no index that begins with")), Is.True,
+            Assert.That(run.Log.Any(l => l != null && l.Contains($"{C}.{CKey} as declared") && l.Contains(why)), Is.True,
                 "the log says why" + Why(run));
             Assert.That(ForeignKeyCount(C, CKey), Is.EqualTo(1), "the child keeps its key");
             Assert.That(ReferencedColumn(C, CKey), Is.EqualTo("a"), "as it was");
