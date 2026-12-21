@@ -50,6 +50,9 @@ DECLARE
   kept_undeclared TEXT;
   rebuild_target RECORD;
   undeclared_dependents TEXT;
+  fk_check RECORD;
+  fk_rows BIGINT;
+  fk_refused INT = 0;
 BEGIN
     -- A table another template of the product declares here is still in the product (#753). Every pass below that drops,
     -- reports or audits a table for leaving the product reads temp_product_ownership, so it is left out here.
@@ -810,6 +813,36 @@ BEGIN
         JOIN pg_constraint con ON con.conrelid = att.attrelid AND con.contype = 'f' AND att.attnum = ANY (con.conkey)
        WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
 
+    -- Such a key is added again by ForeignKeyQuench in a later transaction, so rows the declared key refuses would leave
+    -- the table with neither. They are counted first, both sides cast to the column's declared type, and refuse the run
+    -- before anything in this step changes; a preview warns. Rows written after this read can still refuse the key.
+    FOR fk_check IN
+      SELECT fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name" AS "AuditName",
+             'SELECT COUNT(*) FROM ' || "SchemaSmith"."QuoteName"(fk."TableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."TableName") || ' c WHERE ' ||
+             STRING_AGG('c.' || "SchemaSmith"."QuoteName"(k.col) || ' IS NOT NULL', ' AND ' ORDER BY k.ord) ||
+             ' AND NOT EXISTS (SELECT 1 FROM ' || "SchemaSmith"."QuoteName"(fk."RelatedTableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."RelatedTable") || ' p WHERE ' ||
+             STRING_AGG('CAST(c.' || "SchemaSmith"."QuoteName"(k.col) || ' AS ' || col."DataType" || ') = CAST(p.' || "SchemaSmith"."QuoteName"(k.rel) || ' AS ' || col."DataType" || ')',
+                        ' AND ' ORDER BY k.ord) || ')' AS "Sql"
+        FROM temp_fks fk
+        JOIN temp_type_changing_fks tc ON tc."TableSchema" = fk."TableSchema" AND tc."TableName" = fk."TableName" AND tc."KeyName" = fk."Name"
+        CROSS JOIN LATERAL (SELECT TRIM(a.col) AS col, TRIM(r.rel) AS rel, a.ord
+                              FROM UNNEST(string_to_array("SchemaSmith"."BareColumnList"(fk."Columns"), ',')) WITH ORDINALITY a(col, ord)
+                              JOIN UNNEST(string_to_array("SchemaSmith"."BareColumnList"(fk."RelatedColumns"), ',')) WITH ORDINALITY r(rel, ord) ON r.ord = a.ord) k
+        JOIN temp_columns col ON col."TableSchema" = fk."TableSchema" AND col."TableName" = fk."TableName" AND col."Name" = k.col
+       GROUP BY fk."TableSchema", fk."TableName", fk."Name", fk."RelatedTableSchema", fk."RelatedTable"
+    LOOP
+      EXECUTE fk_check."Sql" INTO fk_rows;
+      IF fk_rows > 0 THEN
+        fk_refused = fk_refused + 1;
+        RAISE NOTICE '%', CASE WHEN p_WhatIf THEN '  WARNING: Would refuse foreign key ' ELSE '  Refused: foreign key ' END || fk_check."AuditName" ||
+                          ' as declared: ' || fk_rows || ' row(s) would have no matching row in the referenced table once its columns change type' ||
+                          CASE WHEN p_WhatIf THEN '' ELSE '; nothing was changed' END;
+      END IF;
+    END LOOP;
+    IF fk_refused > 0 AND NOT p_WhatIf THEN
+      RAISE EXCEPTION 'Stored rows break a changed foreign key on a column changing type; nothing in this step was changed. See the deploy log for the keys and counts.';
+    END IF;
+
     RAISE NOTICE 'Drop Modified or Removed Foreign Keys';
     SELECT STRING_AGG('RAISE NOTICE ''  Foreign Key %.%.% no longer in product'', ''' || REPLACE((ek."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ek."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ek."KeyName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ek."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ek."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ek."KeyName") || ' CASCADE;' || CHR(10) ||
@@ -1455,7 +1488,33 @@ BEGIN
         JOIN temp_existing_indexes ei ON ei."TableSchema" = d."TableSchema" AND ei."TableName" = d."TableName" AND ei."IndexName" = d."IndexName"
         JOIN temp_indexes i ON i."TableSchema" = d."TableSchema" AND i."TableName" = d."TableName" AND i."Name" = d."IndexName"
        WHERE ei."Valid"
-         AND (COALESCE(i."Unique", FALSE) OR COALESCE(i."UniqueConstraint", FALSE) OR COALESCE(i."PrimaryKey", FALSE));
+         AND (COALESCE(i."Unique", FALSE) OR COALESCE(i."UniqueConstraint", FALSE) OR COALESCE(i."PrimaryKey", FALSE))
+         -- One that reads a column whose type or collation changes is dropped here, as a changed foreign key or exclusion
+         -- constraint is: the column's change rebuilds the old index, and its operator class or predicate may not fit the
+         -- new type.
+         AND NOT EXISTS (SELECT 1
+                           FROM temp_existing_columns tec
+                           JOIN temp_columns tcol ON tcol."TableSchema" = tec."TableSchema" AND tcol."TableName" = tec."TableName" AND tcol."Name" = tec."ColumnName"
+                           JOIN pg_index xi ON xi.indexrelid = to_regclass("SchemaSmith"."QuoteName"(d."TableSchema") || '.' || "SchemaSmith"."QuoteName"(d."IndexName"))
+                           JOIN pg_attribute xa ON xa.attrelid = xi.indrelid AND xa.attname = tec."ColumnName"
+                          WHERE tec."TableSchema" = d."TableSchema" AND tec."TableName" = d."TableName"
+                            AND (xa.attnum = ANY (xi.indkey)
+                                 OR EXISTS (SELECT 1 FROM pg_depend dp
+                                             WHERE dp.classid = 'pg_class'::regclass AND dp.objid = xi.indexrelid
+                                               AND dp.refclassid = 'pg_class'::regclass AND dp.refobjid = xi.indrelid AND dp.refobjsubid = xa.attnum))
+                            AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(tcol."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(tec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+                                 OR COALESCE(tcol."Collation", '') != COALESCE(tec."Collation", '')));
+    -- A primary key the package declares under another name (a different key, not a rename) is replaced the same way: the
+    -- keys step drops it in the transaction that adds the declared one, rather than this step dropping it first.
+    INSERT INTO "SchemaSmith"."PendingIndexSwaps" ("SessionId", "Schema", "TableName", "IndexName")
+      SELECT DISTINCT CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END, d."TableSchema", d."TableName", d."IndexName"
+        FROM temp_indexes_to_drop d
+        JOIN temp_existing_indexes ei ON ei."TableSchema" = d."TableSchema" AND ei."TableName" = d."TableName" AND ei."IndexName" = d."IndexName"
+       WHERE ei."Valid" AND ei."PrimaryKey"
+         AND NOT EXISTS (SELECT 1 FROM temp_indexes i
+                          WHERE i."TableSchema" = d."TableSchema" AND i."TableName" = d."TableName" AND i."Name" = d."IndexName")
+         AND EXISTS (SELECT 1 FROM temp_indexes i
+                      WHERE i."TableSchema" = d."TableSchema" AND i."TableName" = d."TableName" AND COALESCE(i."PrimaryKey", FALSE));
     INSERT INTO "SchemaSmith"."PendingIndexSwaps" ("SessionId", "Schema", "TableName", "IndexName")
       SELECT DISTINCT CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END, x."TableSchema", x."TableName", x."ExcludeName"
         FROM temp_changed_excludes x;
@@ -2096,6 +2155,16 @@ BEGIN
                            ELSE '' END ||
                       CASE WHEN c."Nullable" != ec."Nullable"
                            THEN CASE WHEN c."Nullable"
+                                          -- A column of a primary key the keys step replaces cannot drop NOT NULL while that key
+                                          -- stands; the keys step drops it after the swap, in the same transaction.
+                                          AND EXISTS (SELECT 1 FROM "SchemaSmith"."PendingIndexSwaps" ps
+                                                        JOIN pg_index pk ON pk.indexrelid = to_regclass("SchemaSmith"."QuoteName"(ps."Schema") || '.' || "SchemaSmith"."QuoteName"(ps."IndexName"))
+                                                                        AND pk.indisprimary
+                                                        JOIN pg_attribute pa ON pa.attrelid = pk.indrelid AND pa.attnum = ANY (pk.indkey)
+                                                       WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
+                                                         AND ps."Schema" = c."TableSchema" AND ps."TableName" = c."TableName" AND pa.attname = c."Name")
+                                     THEN ''
+                                     WHEN c."Nullable"
                                      THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' DROP NOT NULL,'
                                      ELSE ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET NOT NULL,' END
                            ELSE '' END ||

@@ -63,7 +63,14 @@ BEGIN
   RAISE NOTICE 'Replace Changed Foreign Keys';
   DROP TABLE IF EXISTS pg_temp.temp_fk_to_replace;
   CREATE TEMPORARY TABLE temp_fk_to_replace AS
-    SELECT fk."TableSchema", fk."TableName", fk."Name"
+    SELECT fk."TableSchema", fk."TableName", fk."Name",
+           -- Online needs a validation to defer, as the add below does: a key declared not validated or not enforced is not.
+           "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, fk."TableSchema", fk."TableName", 'foreignKey') IS NOT DISTINCT FROM 'online'
+             AND COALESCE(fk."ValidatedDeclared", TRUE) AND COALESCE(fk."Enforced", TRUE) AS "Online",
+           'ss_swapf_' || LEFT(md5(fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name"), 16) AS "Scratch",
+           obj_description(con.oid, 'pg_constraint') AS "Comment",
+           fk."Columns", fk."RelatedTableSchema", fk."RelatedTable", fk."RelatedColumns", fk."MatchType", fk."DeleteAction",
+           fk."SetNullColumns", fk."UpdateAction", fk."Deferrable", fk."InitiallyDeferred"
       FROM temp_fks fk
       JOIN pg_catalog.pg_constraint con ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(fk."TableSchema") || '.' || "SchemaSmith"."QuoteName"(fk."TableName"))
                                        AND con.contype = 'f' AND con.conname = fk."Name" AND con.conparentid = 0
@@ -95,18 +102,63 @@ BEGIN
                     'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''foreignKey'', ''' ||
                     REPLACE((r."TableSchema" || '.' || r."TableName" || '.' || r."Name")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
     INTO sql_script
-    FROM temp_fk_to_replace r;
+    FROM temp_fk_to_replace r
+   WHERE NOT r."Online";
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
   -- Under WhatIf the key is still there; the 'wouldDrop' row has the pass below print it as added, as the real run adds it.
   IF p_WhatIf THEN
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
       SELECT pg_backend_pid(), 'foreignKey', r."TableSchema" || '.' || r."TableName" || '.' || r."Name", 'wouldDrop'
         FROM temp_fk_to_replace r
-       WHERE NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+       WHERE NOT r."Online"
+         AND NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                           WHERE a."SessionId" = pg_backend_pid() AND a."ObjectType" = 'foreignKey' AND a."ActionType" = 'wouldDrop'
                             AND a."ObjectName" = r."TableSchema" || '.' || r."TableName" || '.' || r."Name");
   END IF;
-  DROP TABLE IF EXISTS pg_temp.temp_fk_to_replace;
+
+  -- A scratch key a stopped online replace left behind, that no replace below reuses.
+  SELECT STRING_AGG('ALTER TABLE ' || "SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name") ||
+                    ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(con.conname) || ';', CHR(10))
+    INTO sql_script
+    FROM temp_tables tt
+    JOIN pg_catalog.pg_constraint con ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name"))
+                                     AND con.contype = 'f' AND con.conname LIKE 'ss\_swapf\_%' AND con.conparentid = 0
+   WHERE NOT EXISTS (SELECT 1 FROM temp_fk_to_replace r
+                      WHERE r."Online" AND r."TableSchema" = tt."Schema" AND r."TableName" = tt."Name" AND r."Scratch" = con.conname);
+  CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  -- OnlineApply: the declared key is added NOT VALID under a scratch name beside the old one, validated after this pass, and
+  -- swapped in by a follow-up that drops the old one and renames it, in one batch. Rows the declared key refuses stop the
+  -- validation, and the old key stays in force. The old key's comment is carried to the new one.
+  SELECT STRING_AGG('RAISE NOTICE ''  Replacing foreign key % (online: added under a scratch name, validated after this pass, then swapped in)'', ''' ||
+                    REPLACE((r."TableSchema" || '.' || r."TableName" || '.' || r."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
+                    'ALTER TABLE ' || v."Table" || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(r."Scratch") || ';' || CHR(10) ||
+                    'ALTER TABLE ' || v."Table" || ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."Scratch") || ' FOREIGN KEY (' || "SchemaSmith"."QuoteColumnList"(r."Columns") || ')' ||
+                    ' REFERENCES ' || "SchemaSmith"."QuoteName"(r."RelatedTableSchema") || '.' || "SchemaSmith"."QuoteName"(r."RelatedTable") || ' (' || "SchemaSmith"."QuoteColumnList"(r."RelatedColumns") || ')' ||
+                    CASE WHEN NULLIF(r."MatchType", '') IS NOT NULL THEN ' MATCH ' || r."MatchType" ELSE '' END ||
+                    CASE WHEN NULLIF(r."DeleteAction", '') IS NOT NULL THEN ' ON DELETE ' || r."DeleteAction" ELSE '' END ||
+                    CASE WHEN r."DeleteAction" IN ('SET NULL', 'SET DEFAULT') AND NULLIF(r."SetNullColumns", '') IS NOT NULL THEN ' (' || "SchemaSmith"."QuoteColumnList"(r."SetNullColumns") || ')' ELSE '' END ||
+                    CASE WHEN NULLIF(r."UpdateAction", '') IS NOT NULL THEN ' ON UPDATE ' || r."UpdateAction" ELSE '' END ||
+                    CASE WHEN r."Deferrable" THEN ' DEFERRABLE' ELSE '' END ||
+                    CASE WHEN r."InitiallyDeferred" THEN ' INITIALLY DEFERRED' ELSE '' END || ' NOT VALID;' || CHR(10) ||
+                    CASE WHEN r."Comment" IS NOT NULL
+                         THEN 'COMMENT ON CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."Scratch") || ' ON ' || v."Table" || ' IS ' || quote_literal(r."Comment") || ';' || CHR(10)
+                         ELSE '' END ||
+                    CASE WHEN p_WhatIf THEN v."Validate" || CHR(10) || v."FollowUp"
+                         ELSE 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating foreign key ' || r."TableSchema" || '.' || r."TableName" || '.' || r."Name") || ', ' ||
+                              quote_literal(v."Validate") || ', NULL, ' || quote_literal(v."FollowUp") || ');' END, CHR(10))
+    INTO sql_script
+    FROM temp_fk_to_replace r
+    CROSS JOIN LATERAL (SELECT "SchemaSmith"."QuoteName"(r."TableSchema") || '.' || "SchemaSmith"."QuoteName"(r."TableName") AS "Table") n
+    CROSS JOIN LATERAL (SELECT n."Table",
+                               'ALTER TABLE ' || n."Table" || ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."Scratch") || ';' AS "Validate",
+                               'ALTER TABLE ' || n."Table" || ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."Name") || ';' || CHR(10) ||
+                               'ALTER TABLE ' || n."Table" || ' RENAME CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."Scratch") || ' TO ' || "SchemaSmith"."QuoteName"(r."Name") || ';' || CHR(10) ||
+                               'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''foreignKey'', ' ||
+                               quote_literal(r."TableSchema" || '.' || r."TableName" || '.' || r."Name") || ', ''dropped'', ''online'');' || CHR(10) ||
+                               'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''foreignKey'', ' ||
+                               quote_literal(r."TableSchema" || '.' || r."TableName" || '.' || r."Name") || ', ''created'', ''online'');' AS "FollowUp") v
+   WHERE r."Online";
+  CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   RAISE NOTICE 'Add Missing Foreign Keys';
   -- A declared key that is missing because another deploy's rebuild set it aside, while that deploy is still running, is
@@ -231,7 +283,14 @@ BEGIN
              CASE WHEN fk."StrongerWarning" IS NOT NULL THEN 'restoredStrongerThanRecorded' END
         FROM pg_temp.temp_fk_to_add fk
         WHERE NOT (v_OthersLive AND fk."OthersRecord");
+    -- The online replaces, written after the add pass, which reads 'wouldDrop' as a key to add.
+    INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode")
+      SELECT pg_backend_pid(), 'foreignKey', r."TableSchema" || '.' || r."TableName" || '.' || r."Name", a."Action", 'online'
+        FROM pg_temp.temp_fk_to_replace r
+        CROSS JOIN (VALUES ('wouldDrop'), ('wouldCreate')) a("Action")
+       WHERE r."Online";
   END IF;
+  DROP TABLE IF EXISTS pg_temp.temp_fk_to_replace;
 
   -- The inbound keys a table rebuild set aside (RebuildTable). A key back on its table -- declared and added above, or
   -- re-created by hand -- is done with; one whose table is gone cannot come back. Every other one is added again, NOT

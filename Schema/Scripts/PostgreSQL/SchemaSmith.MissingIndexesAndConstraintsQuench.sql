@@ -164,6 +164,48 @@ BEGIN
      WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
        AND (ti."Name" IS NOT NULL OR x."Name" IS NOT NULL)
        AND to_regclass("SchemaSmith"."QuoteName"(ps."Schema") || '.' || "SchemaSmith"."QuoteName"(ps."IndexName")) IS NOT NULL;
+  -- A primary key the package declares under another name: the old one is dropped in the transaction that adds the
+  -- declared one (online, in the follow-up that attaches it), so rows the declared one refuses leave the old one.
+  DROP TABLE IF EXISTS temp_swap_primary_keys;
+  CREATE TEMPORARY TABLE temp_swap_primary_keys AS
+    SELECT DISTINCT ps."Schema" AS "TableSchema", ps."TableName", ps."IndexName" AS "OldName", ti."Name" AS "NewName",
+           "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, ps."Schema", ps."TableName",
+             CASE WHEN COALESCE(ti."WithoutOverlaps", FALSE) THEN 'withoutOverlaps' ELSE 'constraint' END) IS NOT DISTINCT FROM 'online' AS "Online"
+      FROM "SchemaSmith"."PendingIndexSwaps" ps
+      JOIN pg_index li ON li.indexrelid = to_regclass("SchemaSmith"."QuoteName"(ps."Schema") || '.' || "SchemaSmith"."QuoteName"(ps."IndexName"))
+                      AND li.indisprimary
+      JOIN temp_indexes ti ON ti."TableSchema" = ps."Schema" AND ti."TableName" = ps."TableName" AND COALESCE(ti."PrimaryKey", FALSE) AND ti."Name" <> ps."IndexName"
+     WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
+       AND NOT EXISTS (SELECT 1 FROM temp_indexes t2
+                        WHERE t2."TableSchema" = ps."Schema" AND t2."TableName" = ps."TableName" AND t2."Name" = ps."IndexName")
+       AND to_regclass("SchemaSmith"."QuoteName"(ps."Schema") || '.' || "SchemaSmith"."QuoteName"(ti."Name")) IS NULL;
+  -- What the swap puts back after it, in its transaction. A column of the old primary key that the package makes nullable
+  -- drops NOT NULL once that key is gone (ModifiedTableQuench leaves it). The replica identity and the clustering an old
+  -- index carried go with it when it is dropped: they are set on the new one where the package declares them, or where it
+  -- leaves the replica identity alone and the old index held it.
+  DROP TABLE IF EXISTS temp_swap_after;
+  CREATE TEMPORARY TABLE temp_swap_after AS
+    SELECT s."TableSchema", s."TableName", s."OldName",
+           COALESCE((SELECT STRING_AGG('ALTER TABLE ' || "SchemaSmith"."QuoteName"(s."TableSchema") || '.' || "SchemaSmith"."QuoteName"(s."TableName") ||
+                                       ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(a.attname) || ' DROP NOT NULL;', CHR(10) ORDER BY a.attnum) || CHR(10)
+                       FROM pg_attribute a
+                       JOIN temp_columns col ON col."TableSchema" = s."TableSchema" AND col."TableName" = s."TableName" AND col."Name" = a.attname AND col."Nullable"
+                      WHERE li.indisprimary AND a.attrelid = li.indrelid AND a.attnum = ANY (li.indkey) AND a.attnotnull AND NOT a.attisdropped), '') ||
+           CASE WHEN (tt."ReplicaIdentity" = 'INDEX' AND tt."ReplicaIdentityIndex" = s."NewName")
+                     OR (COALESCE(tt."ReplicaIdentity", '') = '' AND li.indisreplident AND s."NewName" = s."OldName")
+                THEN 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(s."TableSchema") || '.' || "SchemaSmith"."QuoteName"(s."TableName") ||
+                     ' REPLICA IDENTITY USING INDEX ' || "SchemaSmith"."QuoteName"(s."NewName") || ';' || CHR(10)
+                ELSE '' END ||
+           CASE WHEN COALESCE(ti."Clustered", FALSE)
+                THEN 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(s."TableSchema") || '.' || "SchemaSmith"."QuoteName"(s."TableName") ||
+                     ' CLUSTER ON ' || "SchemaSmith"."QuoteName"(s."NewName") || ';' || CHR(10)
+                ELSE '' END AS "Statements"
+      FROM (SELECT sw."TableSchema", sw."TableName", sw."IndexName" AS "OldName", sw."IndexName" AS "NewName" FROM temp_swap_indexes sw
+            UNION ALL
+            SELECT spk."TableSchema", spk."TableName", spk."OldName", spk."NewName" FROM temp_swap_primary_keys spk) s
+      JOIN pg_index li ON li.indexrelid = to_regclass("SchemaSmith"."QuoteName"(s."TableSchema") || '.' || "SchemaSmith"."QuoteName"(s."OldName"))
+      LEFT JOIN temp_tables tt ON tt."Schema" = s."TableSchema" AND tt."Name" = s."TableName"
+      LEFT JOIN temp_indexes ti ON ti."TableSchema" = s."TableSchema" AND ti."TableName" = s."TableName" AND ti."Name" = s."NewName";
   SELECT STRING_AGG('RAISE NOTICE ''  Replacing % % in one transaction'', ''' || REPLACE((CASE WHEN sw."IsConstraint" THEN 'constraint' ELSE 'index' END)::TEXT, '''', '''''') || ''', ''' ||
                     REPLACE((sw."TableSchema" || '.' || sw."TableName" || '.' || sw."IndexName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     CASE WHEN sw."IsConstraint"
@@ -173,8 +215,9 @@ BEGIN
                     REPLACE((CASE WHEN sw."IsConstraint" THEN 'constraint' ELSE 'index' END)::TEXT, '''', '''''') || ''', ''' ||
                     REPLACE((sw."TableSchema" || '.' || sw."TableName" || '.' || sw."IndexName")::TEXT, '''', '''''') || ''', ''dropped'');', CHR(10))
     INTO sql_script
-    FROM temp_swap_indexes sw
-   WHERE NOT sw."Online";
+    FROM (SELECT sw."TableSchema", sw."TableName", sw."IndexName", sw."IsConstraint" FROM temp_swap_indexes sw WHERE NOT sw."Online"
+          UNION ALL
+          SELECT spk."TableSchema", spk."TableName", spk."OldName", TRUE FROM temp_swap_primary_keys spk WHERE NOT spk."Online") sw;
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
   IF NOT p_WhatIf THEN
     SELECT STRING_AGG('CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Clearing a scratch index ' || sw."TableSchema" || '.' || sw."Scratch") || ', ' ||
@@ -189,7 +232,10 @@ BEGIN
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
       SELECT pg_backend_pid(), CASE WHEN sw."IsConstraint" THEN 'constraint' ELSE 'index' END,
              sw."TableSchema" || '.' || sw."TableName" || '.' || sw."IndexName", 'wouldDrop'
-        FROM temp_swap_indexes sw;
+        FROM temp_swap_indexes sw
+      UNION ALL
+      SELECT pg_backend_pid(), 'constraint', spk."TableSchema" || '.' || spk."TableName" || '.' || spk."OldName", 'wouldDrop'
+        FROM temp_swap_primary_keys spk;
   END IF;
 
   RAISE NOTICE 'Add Missing Indexes'; -- Includes Primary Keys and Unique Constraints
@@ -210,6 +256,8 @@ BEGIN
     INTO sql_script
     FROM temp_indexes ti
     LEFT JOIN temp_swap_indexes sw ON sw."TableSchema" = ti."TableSchema" AND sw."TableName" = ti."TableName" AND sw."IndexName" = ti."Name" AND sw."Online"
+    LEFT JOIN temp_swap_primary_keys spk ON spk."TableSchema" = ti."TableSchema" AND spk."TableName" = ti."TableName" AND spk."NewName" = ti."Name" AND spk."Online"
+    LEFT JOIN temp_swap_after sa ON sa."TableSchema" = ti."TableSchema" AND sa."TableName" = ti."TableName" AND sa."OldName" = COALESCE(sw."IndexName", spk."OldName")
     CROSS JOIN LATERAL (SELECT CASE WHEN ti."WithoutOverlaps" THEN 'withoutOverlaps' WHEN ti."UniqueConstraint" OR ti."PrimaryKey" THEN 'constraint' ELSE 'index' END AS "Kind") k
     CROSS JOIN LATERAL (SELECT "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, ti."TableSchema", ti."TableName", k."Kind") AS "Form") f
     CROSS JOIN LATERAL (SELECT CASE WHEN ti."UniqueConstraint" OR ti."PrimaryKey"
@@ -266,6 +314,11 @@ BEGIN
                                     ELSE 'CREATE UNIQUE INDEX CONCURRENTLY ' || "SchemaSmith"."QuoteName"(sw."Scratch") ||
                                          SUBSTRING(o."Statement" FROM LENGTH('CREATE UNIQUE INDEX CONCURRENTLY ' || "SchemaSmith"."QuoteName"(ti."Name")) + 1) END AS "Statement",
                                "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(COALESCE(sw."Scratch", ti."Name")) AS "Cleanup",
+                               -- A primary key declared under another name: the old one goes in the follow-up that attaches the new.
+                               CASE WHEN spk."OldName" IS NULL THEN ''
+                                    ELSE 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."TableName") || ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(spk."OldName") || ' CASCADE;' || CHR(10) ||
+                                         'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Mode", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' ||
+                                         REPLACE(ti."TableSchema" || '.' || ti."TableName" || '.' || spk."OldName", '''', '''''') || ''', ''online'', ''dropped'');' || CHR(10) END ||
                                CASE WHEN sw."IndexName" IS NULL THEN o."FollowUp"
                                     ELSE CASE WHEN sw."IsConstraint"
                                               THEN 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."TableName") || ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(ti."Name") || ' CASCADE;'
@@ -275,7 +328,13 @@ BEGIN
                                          REPLACE(ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name", '''', '''''') || ''', ''online'', ''dropped'');' || CHR(10) ||
                                          CASE WHEN k."Kind" = 'index'
                                               THEN 'ALTER INDEX ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(sw."Scratch") || ' RENAME TO ' || "SchemaSmith"."QuoteName"(ti."Name") || ';' || CHR(10) || o."FollowUp"
-                                              ELSE REPLACE(o."FollowUp", ' USING INDEX ' || "SchemaSmith"."QuoteName"(ti."Name"), ' USING INDEX ' || "SchemaSmith"."QuoteName"(sw."Scratch")) END END AS "FollowUp") sv
+                                              ELSE REPLACE(o."FollowUp", ' USING INDEX ' || "SchemaSmith"."QuoteName"(ti."Name"), ' USING INDEX ' || "SchemaSmith"."QuoteName"(sw."Scratch")) END END ||
+                               COALESCE(CHR(10) || NULLIF(sa."Statements", ''), '') ||
+                               -- The swap's record goes with the swap: a build or follow-up that fails leaves it for the next run.
+                               CASE WHEN COALESCE(sw."IndexName", spk."OldName") IS NOT NULL AND NOT p_WhatIf
+                                    THEN CHR(10) || 'DELETE FROM "SchemaSmith"."PendingIndexSwaps" WHERE "SessionId" = 0 AND "Schema" = ' || quote_literal(ti."TableSchema") ||
+                                         ' AND "TableName" = ' || quote_literal(ti."TableName") || ' AND "IndexName" = ' || quote_literal(COALESCE(sw."IndexName", spk."OldName")) || ';'
+                                    ELSE '' END AS "FollowUp") sv
     WHERE sw."IndexName" IS NOT NULL
        OR NOT EXISTS (SELECT * 
                         FROM pg_index idx
@@ -314,6 +373,17 @@ BEGIN
                                        AND a."ObjectType" IN ('index', 'constraint')
                                        AND a."ObjectName" = ti."TableSchema" || '.' || ti."TableName" || '.' || ti."Name"));
   END IF;
+
+  -- The swaps above that ran in this transaction; an online one carries these in its follow-up.
+  SELECT STRING_AGG(sa."Statements", CHR(10))
+    INTO sql_script
+    FROM temp_swap_after sa
+   WHERE sa."Statements" <> ''
+     AND (EXISTS (SELECT 1 FROM temp_swap_indexes sw
+                   WHERE NOT sw."Online" AND sw."TableSchema" = sa."TableSchema" AND sw."TableName" = sa."TableName" AND sw."IndexName" = sa."OldName")
+          OR EXISTS (SELECT 1 FROM temp_swap_primary_keys spk
+                      WHERE NOT spk."Online" AND spk."TableSchema" = sa."TableSchema" AND spk."TableName" = sa."TableName" AND spk."OldName" = sa."OldName"));
+  CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   RAISE NOTICE 'Fixup Table Cluster';
   SELECT STRING_AGG('RAISE NOTICE ''  Fixing up attributes for %.%'', ''' || REPLACE((t."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((t."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
@@ -667,8 +737,7 @@ BEGIN
 
   -- A changed check is replaced by one ALTER TABLE that drops the old one and adds the declared one: PostgreSQL applies
   -- it whole or not at all, so stored rows the new check refuses leave the old one in force. ModifiedTableQuench drops a
-  -- changed check only when a column it reads changes type. With OnlineApply the new check is added NOT VALID in the
-  -- same statement and validated after this pass, as a missing one is.
+  -- changed check only when a column it reads changes type. With OnlineApply it is swapped in after a validation (below).
   RAISE NOTICE 'Replace Changed Check Constraints';
   DROP TABLE IF EXISTS temp_check_replace;
   CREATE TEMPORARY TABLE temp_check_replace AS
@@ -706,20 +775,50 @@ BEGIN
    WHERE p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                                WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
                                  AND a."ObjectName" = r."AuditName");
+  -- A scratch check a stopped online replace left behind, that no replace below reuses.
+  SELECT STRING_AGG('ALTER TABLE ' || "SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name") ||
+                    ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(con.conname) || ';', CHR(10))
+    INTO sql_script
+    FROM temp_tables tt
+    JOIN pg_constraint con ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name"))
+                          AND con.contype = 'c' AND con.conname LIKE 'ss\_swapc\_%'
+   WHERE NOT EXISTS (SELECT 1 FROM temp_check_replace r
+                      WHERE r."Online" AND r."TableSchema" = tt."Schema" AND r."TableName" = tt."Name"
+                        AND con.conname = 'ss_swapc_' || LEFT(md5(r."TableSchema" || '.' || r."TableName" || '.' || r."LiveName"), 16));
+  CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  -- OnlineApply: the declared check is added NOT VALID under a scratch name beside the old one, validated after this pass,
+  -- and swapped in by a follow-up that drops the old one and renames it, in one batch. Rows the declared check refuses
+  -- stop the validation, and the old check stays in force.
   SELECT STRING_AGG('RAISE NOTICE ''  Replacing check constraint % in one statement'', ''' || REPLACE(r."AuditName", '''', '''''') || ''';' || CHR(10) ||
                     'ALTER TABLE ' || "SchemaSmith"."QuoteName"(r."TableSchema") || '.' || "SchemaSmith"."QuoteName"(r."TableName") ||
                     ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."LiveName") || ', ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."LiveName") || r."Definition" || ';' || CHR(10) ||
-                    CASE WHEN r."Online" AND p_WhatIf THEN v."Validate" || CHR(10)
-                         WHEN r."Online" THEN 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating constraint ' || r."AuditName") || ', ' || quote_literal(v."Validate") || ', NULL, NULL);' || CHR(10)
-                         ELSE '' END ||
                     'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' || REPLACE(r."AuditName", '''', '''''') || ''', ''dropped'');' || CHR(10) ||
                     -- Mode comes before ActionType so the row ends in a quoted value, which a preview's printed script leaves out.
                     'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Mode", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' || REPLACE(r."AuditName", '''', '''''') || ''', ' ||
                     COALESCE(quote_literal("SchemaSmith"."OnlineApplyForm"(p_OnlineApply, r."TableSchema", r."TableName", 'check')), 'NULL') || ', ''created'');', CHR(10))
     INTO sql_script
     FROM temp_check_replace r
-    CROSS JOIN LATERAL (SELECT 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(r."TableSchema") || '.' || "SchemaSmith"."QuoteName"(r."TableName") ||
-                               ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."LiveName") || ';' AS "Validate") v;
+   WHERE NOT COALESCE(r."Online", FALSE);
+  CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  SELECT STRING_AGG('RAISE NOTICE ''  Replacing check constraint % (online: added under a scratch name, validated after this pass, then swapped in)'', ''' || REPLACE(r."AuditName", '''', '''''') || ''';' || CHR(10) ||
+                    'ALTER TABLE ' || v."Table" || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(v."Scratch") ||
+                    ', ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(v."Scratch") || r."Definition" || ';' || CHR(10) ||
+                    CASE WHEN p_WhatIf THEN v."Validate" || CHR(10) || v."FollowUp"
+                         ELSE 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating constraint ' || r."AuditName") || ', ' || quote_literal(v."Validate") || ', NULL, ' ||
+                              quote_literal(v."FollowUp") || ');' END, CHR(10))
+    INTO sql_script
+    FROM temp_check_replace r
+    CROSS JOIN LATERAL (SELECT "SchemaSmith"."QuoteName"(r."TableSchema") || '.' || "SchemaSmith"."QuoteName"(r."TableName") AS "Table",
+                               'ss_swapc_' || LEFT(md5(r."TableSchema" || '.' || r."TableName" || '.' || r."LiveName"), 16) AS "Scratch") n
+    CROSS JOIN LATERAL (SELECT n."Table", n."Scratch",
+                               'ALTER TABLE ' || n."Table" || ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(n."Scratch") || ';' AS "Validate",
+                               'ALTER TABLE ' || n."Table" || ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."LiveName") || ';' || CHR(10) ||
+                               'ALTER TABLE ' || n."Table" || ' RENAME CONSTRAINT ' || "SchemaSmith"."QuoteName"(n."Scratch") || ' TO ' || "SchemaSmith"."QuoteName"(r."LiveName") || ';' || CHR(10) ||
+                               'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''constraint'', ' ||
+                               quote_literal(r."AuditName") || ', ''dropped'', ''online'');' || CHR(10) ||
+                               'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''constraint'', ' ||
+                               quote_literal(r."AuditName") || ', ''created'', ''online'');' AS "FollowUp") v
+   WHERE COALESCE(r."Online", FALSE);
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
   RAISE NOTICE 'Add Missing Check Constraints';
   SELECT STRING_AGG('RAISE NOTICE ''  Add missing check constraint %.%.%'', ''' || REPLACE((tc."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."Name" || CASE WHEN COALESCE(tc."VariantName", '') <> '' THEN ' (variant: ' || REPLACE(tc."VariantName", '''', '''''') || ')' ELSE '' END ||
@@ -854,11 +953,17 @@ BEGIN
         FROM temp_check_replace r;
   END IF;
 
-  -- The replaces this deploy left for this step are done, or previewed.
+  -- The replaces this deploy left for this step are done, or previewed. An online one is queued, and its follow-up clears
+  -- its own record, so a deploy resumed after a build or follow-up that failed still replaces it.
   DELETE FROM "SchemaSmith"."PendingIndexSwaps" ps
    USING temp_tables tt
    WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
-     AND ps."Schema" = tt."Schema" AND ps."TableName" = tt."Name";
+     AND ps."Schema" = tt."Schema" AND ps."TableName" = tt."Name"
+     AND (p_WhatIf
+          OR (NOT EXISTS (SELECT 1 FROM temp_swap_indexes sw
+                           WHERE sw."Online" AND sw."TableSchema" = ps."Schema" AND sw."TableName" = ps."TableName" AND sw."IndexName" = ps."IndexName")
+              AND NOT EXISTS (SELECT 1 FROM temp_swap_primary_keys spk
+                               WHERE spk."Online" AND spk."TableSchema" = ps."Schema" AND spk."TableName" = ps."TableName" AND spk."OldName" = ps."IndexName")));
 
 END
 $$;
