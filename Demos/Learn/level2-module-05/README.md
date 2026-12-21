@@ -130,8 +130,8 @@ SQL Server:
 ```
 Casting data for: dbo.IsoCurrency
   Extracted 5 row(s) from dbo.IsoCurrency.
-  Writing contents to : ./cast\dbo.IsoCurrency.tabledata
-  Writing merge script to : ./cast\Populate dbo.IsoCurrency.sql
+  Writing contents to : .\cast\dbo.IsoCurrency.tabledata
+  Writing merge script to : .\cast\Populate dbo.IsoCurrency.sql
 ```
 
 PostgreSQL:
@@ -139,8 +139,8 @@ PostgreSQL:
 ```
 Casting data for: public.isocurrency
   Extracted 5 row(s) from public.isocurrency.
-  Writing contents to : ./cast\public.isocurrency.tabledata
-  Writing merge script to : ./cast\Populate public.isocurrency.sql
+  Writing contents to : .\cast\public.isocurrency.tabledata
+  Writing merge script to : .\cast\Populate public.isocurrency.sql
 ```
 
 MySQL and MariaDB:
@@ -148,9 +148,11 @@ MySQL and MariaDB:
 ```
 Casting data for: IsoCurrency
   Extracted 5 row(s) from IsoCurrency.
-  Writing contents to : ./cast\IsoCurrency.tabledata
-  Writing merge script to : ./cast\Populate IsoCurrency.sql
+  Writing contents to : .\cast\IsoCurrency.tabledata
+  Writing merge script to : .\cast\Populate IsoCurrency.sql
 ```
+
+That's Windows; on Linux and macOS the paths read `./cast/`.
 
 Look in the generated `cast/` folder. Two artifacts, and the difference matters (SQL Server names
 shown):
