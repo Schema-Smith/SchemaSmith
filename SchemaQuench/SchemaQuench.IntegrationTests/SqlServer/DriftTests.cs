@@ -79,7 +79,7 @@ public class DriftTests : DriftSharedTests
         var legacy = new System.Collections.Generic.Dictionary<string, string> { ["Target:CompatEncoding"] = "legacy" };
         try
         {
-            Deploy(settings: legacy);
+            Deploy(settings: legacy, keepLegacyHelpers: true);
             WriteFile("Tables", TableFileName(Table), TableJson(Table, "a", "b", "c"));
             var deploy = RunDrift("", new System.Collections.Generic.Dictionary<string, string>(legacy) { ["KindleTheForge"] = "false" });
             Assert.Multiple(() =>

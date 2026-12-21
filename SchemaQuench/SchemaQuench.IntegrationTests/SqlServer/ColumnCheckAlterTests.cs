@@ -40,12 +40,13 @@ public class ColumnCheckAlterTests : ObjectScriptDeployFixture
     /// <param name="type">The column's type.</param>
     /// <param name="named">The named check's expression, or null for none.</param>
     /// <param name="column">The check written on the column, or null for none.</param>
-    private void WriteTable(string type, string named, string column)
+    /// <param name="online">OnlineApply Prefer on the table.</param>
+    private void WriteTable(string type, string named, string column, bool online = false)
     {
         var columnCheck = column == null ? "" : $", \"CheckExpression\": \"{column}\"";
         var checks = named == null ? "" : $", \"CheckConstraints\": [ {{ \"Name\": \"[{Named}]\", \"Expression\": \"{named}\" }} ]";
         WriteFile("Tables", Table + ".json", $$"""
-            { "Schema": "[dbo]", "Name": "[{{Table}}]",
+            { "Schema": "[dbo]", "Name": "[{{Table}}]",{{(online ? " \"OnlineApply\": \"Prefer\"," : "")}}
               "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false },
                            { "Name": "[v]", "DataType": "{{type}}", "Nullable": false{{columnCheck}} } ],
               "Indexes": [ { "Name": "[pk_{{Table}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ]{{checks}} }
@@ -86,6 +87,44 @@ public class ColumnCheckAlterTests : ObjectScriptDeployFixture
             Assert.That(Precision(), Is.EqualTo(9), "the column is as it was");
             Assert.That(Checks(), Is.EqualTo("([v]>(0))"), "and so is its check");
             Assert.That(Refused($"INSERT INTO {Qualified} (id, v) VALUES (2, -1)"), Is.True, "which still refuses a row");
+        });
+    }
+
+    // An online column change runs outside the step's transaction, so the declared check cannot go back in one with it:
+    // rows it refuses must stop the change before anything is dropped.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Online_AColumnChange_WithACheckTheRowsBreak_KeepsTheColumnAndTheOldCheck(bool named)
+    {
+        DeployedWithARow(named ? "[v] > 0" : null, named ? null : "[v] > 0");
+        WriteTable("DECIMAL(12,2)", named ? "[v] > 10" : null, named ? null : "[v] > 10", online: true);
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "the row breaks the declared check: " + string.Join(" | ", run.Log));
+            Assert.That(run.Log, Has.Some.Contains((named ? $"Check constraint [dbo].[{Table}].[{Named}]" : $"Check on column [dbo].[{Table}].[v]") +
+                                                   " as declared: 1 row(s) break it"), "the log names the check and the count");
+            Assert.That(Precision(), Is.EqualTo(9), "the column is as it was");
+            Assert.That(Checks(), Is.EqualTo("([v]>(0))"), "and so is its check");
+            Assert.That(Refused($"INSERT INTO {Qualified} (id, v) VALUES (2, -1)"), Is.True, "which still refuses a row");
+        });
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Online_AColumnChange_WithACheckTheRowsFit_AltersTheColumnAndPutsTheDeclaredCheckOn(bool named)
+    {
+        DeployedWithARow(named ? "[v] > 0" : null, named ? null : "[v] > 0");
+        WriteTable("DECIMAL(12,2)", named ? "[v] > 1" : null, named ? null : "[v] > 1", online: true);
+
+        Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Precision(), Is.EqualTo(12));
+            Assert.That(Checks(), Is.EqualTo("([v]>(1))"), "one check, as declared");
         });
     }
 

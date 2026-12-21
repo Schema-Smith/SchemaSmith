@@ -39,7 +39,8 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
 
     /// <summary>The declared column definitions; each test changes one and leaves the rest as deployed.</summary>
     private sealed record Shape(string UCollation = CaseSensitive, string DType = "DATETIME2", bool NNullable = true,
-                                string KCollation = CaseInsensitive, string RType = "INT", bool RNullable = true, string RRelated = "[id]");
+                                string KCollation = CaseInsensitive, string RType = "INT", bool RNullable = true, string RRelated = "[id]",
+                                string NType = "INT", string ChildKCollation = null, bool KeepUndeclaredKeys = false);
 
     private void WriteTables(Shape s)
     {
@@ -48,7 +49,7 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
               "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false },
                            { "Name": "[u]", "DataType": "VARCHAR(10)", "Collation": "{{s.UCollation}}", "Nullable": true },
                            { "Name": "[d]", "DataType": "{{s.DType}}", "Nullable": true },
-                           { "Name": "[n]", "DataType": "INT", "Nullable": {{(s.NNullable ? "true" : "false")}} },
+                           { "Name": "[n]", "DataType": "{{s.NType}}", "Nullable": {{(s.NNullable ? "true" : "false")}} },
                            { "Name": "[k]", "DataType": "VARCHAR(10)", "Collation": "{{s.KCollation}}", "Nullable": false },
                            { "Name": "[big]", "DataType": "BIGINT", "Nullable": true } ],
               "Indexes": [ { "Name": "[pk_{{Parent}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" },
@@ -59,9 +60,9 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
                            { "Name": "[ux_{{Parent}}_big]", "Unique": true, "IndexColumns": "[big]" } ] }
             """);
         WriteFile("Tables", Child + ".json", $$"""
-            { "Schema": "[dbo]", "Name": "[{{Child}}]",
+            { "Schema": "[dbo]", "Name": "[{{Child}}]",{{(s.KeepUndeclaredKeys ? " \"DropForeignKeysRemovedFromProduct\": false," : "")}}
               "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false },
-                           { "Name": "[pk]", "DataType": "VARCHAR(10)", "Collation": "{{s.KCollation}}", "Nullable": true },
+                           { "Name": "[pk]", "DataType": "VARCHAR(10)", "Collation": "{{s.ChildKCollation ?? s.KCollation}}", "Nullable": true },
                            { "Name": "[r]", "DataType": "{{s.RType}}", "Nullable": {{(s.RNullable ? "true" : "false")}} } ],
               "Indexes": [ { "Name": "[pk_{{Child}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ],
               "ForeignKeys": [ { "Name": "[fk_{{Child}}_p]", "Columns": "[pk]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[{{Parent}}]", "RelatedColumns": "[k]" },
@@ -71,10 +72,10 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
 
     // Parent rows: u 'a'/'A' (distinct only case-sensitively), d two times on one day, n NULL/1, k 'A'/'B', big 100/200.
     // Child rows: pk 'a' (matches 'A' only case-insensitively) with r 1, and a row with both NULL.
-    private void Deployed(string childRows = "(1, 'a', 1), (2, NULL, NULL)")
+    private void Deployed(string childRows = "(1, 'a', 1), (2, NULL, NULL)", Shape shape = null)
     {
         WritePackage("");
-        WriteTables(new Shape());
+        WriteTables(shape ?? new Shape());
         Deploy();
         Exec($"INSERT INTO {Qualified(Parent)} (id, u, d, n, k, big) VALUES (1, 'a', '2026-01-01T10:00:00', NULL, 'A', 100), (2, 'A', '2026-01-01T11:00:00', 1, 'B', 200)");
         Exec($"INSERT INTO {Qualified(Child)} (id, pk, r) VALUES {childRows}");
@@ -201,6 +202,131 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
             Assert.That(run.Log, Has.Some.Contains($"[{Child}].[r] as declared NOT NULL: 1 row(s)"), Log(run));
             Assert.That(ColumnType(Child, "r"), Is.EqualTo("int NULL"), "the column as it was");
             Assert.That(ForeignKeyExists($"fk_{Child}_r"), Is.True, "and the key");
+        });
+    }
+
+    // SQL Server refuses a foreign key whose two sides differ in type (1778) or collation (1757), so a referenced column
+    // that changes while the referencing one does not cannot get its keys back: no row breaks them, the add does.
+    [Test]
+    public void AForeignKey_TheReferencedColumnChangesTypeAndTheReferencingOneDoesNot_KeepsTheColumnAndTheKey()
+    {
+        Deployed(shape: new Shape(RRelated: "[n]"));
+
+        WriteTables(new Shape(RRelated: "[n]", NType: "BIGINT"));
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "an int key cannot reference a bigint column: " + Log(run));
+            Assert.That(run.Log, Has.Some.Contains($"[fk_{Child}_r] as declared"), Log(run));
+            Assert.That(ColumnType(Parent, "n"), Is.EqualTo("int NULL"), "the column as it was");
+            Assert.That(ForeignKeyExists($"fk_{Child}_r"), Is.True, "and the key");
+            Assert.That(Refused($"INSERT INTO {Qualified(Child)} (id, r) VALUES (3, 9)"), Is.True, "which still refuses an orphan");
+        });
+    }
+
+    [Test]
+    public void AForeignKey_TheReferencedColumnChangesCollationAndTheReferencingOneDoesNot_KeepsTheColumnAndTheKey()
+    {
+        Deployed("(1, 'A', 1), (2, NULL, NULL)");
+
+        WriteTables(new Shape(KCollation: CaseSensitive, ChildKCollation: CaseInsensitive));
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "the key's two sides would differ in collation: " + Log(run));
+            Assert.That(run.Log, Has.Some.Contains($"[fk_{Child}_p] as declared"), Log(run));
+            Assert.That(ColumnType(Parent, "k"), Is.EqualTo($"varchar {CaseInsensitive} NOT NULL"), "the column as it was");
+            Assert.That(ForeignKeyExists($"fk_{Child}_p"), Is.True, "and the key");
+        });
+    }
+
+    private string ComputedTable(string collation) =>
+        "{ \"Schema\": \"[dbo]\", \"Name\": \"[" + Parent + "]\", " +
+        "\"Columns\": [ { \"Name\": \"[id]\", \"DataType\": \"INT\", \"Nullable\": false }, " +
+        "{ \"Name\": \"[u]\", \"DataType\": \"VARCHAR(10)\", \"Collation\": \"" + collation + "\", \"Nullable\": true }, " +
+        "{ \"Name\": \"[cu]\", \"DataType\": \"VARCHAR(10)\", \"Nullable\": true, \"ComputedExpression\": \"[u] + ''\", \"Persisted\": true } ], " +
+        "\"Indexes\": [ { \"Name\": \"[pk_" + Parent + "]\", \"PrimaryKey\": true, \"Unique\": true, \"Clustered\": true, \"IndexColumns\": \"[id]\" }, " +
+        "{ \"Name\": \"[ux_" + Parent + "_cu]\", \"Unique\": true, \"IndexColumns\": \"[cu]\" } ] }";
+
+    [Test]
+    public void AUniqueIndexOnAComputedColumn_TheChangeMakesItsValuesRepeat_KeepsTheColumnAndTheIndex()
+    {
+        WritePackage("");
+        WriteFile("Tables", Parent + ".json", ComputedTable(CaseSensitive));
+        Deploy();
+        Exec($"INSERT INTO {Qualified(Parent)} (id, u) VALUES (1, 'a'), (2, 'A')");
+
+        WriteFile("Tables", Parent + ".json", ComputedTable(CaseInsensitive));
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "'a' and 'A' repeat case-insensitively: " + Log(run));
+            Assert.That(run.Log, Has.Some.Contains($"[ux_{Parent}_cu] as declared"), Log(run));
+            Assert.That(ColumnType(Parent, "u"), Is.EqualTo($"varchar {CaseSensitive} NULL"), "the column as it was");
+            Assert.That(IndexExists($"ux_{Parent}_cu"), Is.True, "and the index");
+        });
+    }
+
+    // A foreign key the package does not declare, on a table that keeps such keys, still has to come off for its column's
+    // change; it goes back on after.
+    [Test]
+    public void AnUndeclaredForeignKeyOnAChangingColumn_IsPutBack()
+    {
+        Deployed("(1, 'A', 1), (2, NULL, 1)", new Shape(KeepUndeclaredKeys: true));
+        Exec($"ALTER TABLE {Qualified(Child)} ADD CONSTRAINT [fk_{Child}_hand] FOREIGN KEY ([r]) REFERENCES {Qualified(Parent)} ([n])");
+
+        WriteTables(new Shape(RNullable: false, KeepUndeclaredKeys: true));
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ColumnType(Child, "r"), Is.EqualTo("int NOT NULL"), "the change is made: " + Log(run));
+            Assert.That(ForeignKeyExists($"fk_{Child}_hand"), Is.True, "and the key it had to take off is back");
+            Assert.That(Count($"SELECT COUNT(*) FROM [{MainDb}].sys.foreign_keys WHERE [name] = 'fk_{Child}_hand' AND is_not_trusted = 0"), Is.EqualTo(1),
+                "trusted, as it was");
+        });
+    }
+
+    // A kept key that could not come back is refused by name before anything changes, as a declared one is.
+    [Test]
+    public void AnUndeclaredForeignKeyThatCouldNotComeBack_KeepsTheColumnAndTheKey()
+    {
+        Deployed(shape: new Shape(KeepUndeclaredKeys: true));
+        Exec($"ALTER TABLE {Qualified(Child)} ADD CONSTRAINT [fk_{Child}_hand] FOREIGN KEY ([r]) REFERENCES {Qualified(Parent)} ([n])");
+
+        WriteTables(new Shape(NType: "BIGINT", KeepUndeclaredKeys: true));
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "an int key cannot reference a bigint column: " + Log(run));
+            Assert.That(run.Log, Has.Some.Contains($"[fk_{Child}_hand] as declared"), Log(run));
+            Assert.That(ColumnType(Parent, "n"), Is.EqualTo("int NULL"), "the column as it was");
+            Assert.That(ForeignKeyExists($"fk_{Child}_hand"), Is.True, "and the key");
+            Assert.That(Count($"SELECT COUNT(*) FROM [{MainDb}].SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = 'fk_{Child}_hand'"), Is.EqualTo(0),
+                "with nothing recorded to put back");
+        });
+    }
+
+    // On a table that drops the keys the package does not declare (the default), such a key is dropped, not put back.
+    [Test]
+    public void AnUndeclaredForeignKeyOnAChangingColumn_OnATableThatDropsThem_IsDroppedAndNotPutBack()
+    {
+        Deployed("(1, 'A', 1), (2, NULL, 1)");
+        Exec($"ALTER TABLE {Qualified(Child)} ADD CONSTRAINT [fk_{Child}_hand] FOREIGN KEY ([r]) REFERENCES {Qualified(Parent)} ([n])");
+
+        WriteTables(new Shape(RNullable: false));
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ColumnType(Child, "r"), Is.EqualTo("int NOT NULL"), "the change is made: " + Log(run));
+            Assert.That(ForeignKeyExists($"fk_{Child}_hand"), Is.False, "the undeclared key is dropped");
+            Assert.That(Count($"SELECT COUNT(*) FROM [{MainDb}].SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = 'fk_{Child}_hand'"), Is.EqualTo(0),
+                "and nothing waits to put it back");
         });
     }
 

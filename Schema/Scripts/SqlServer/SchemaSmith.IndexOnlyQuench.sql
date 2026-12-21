@@ -1474,10 +1474,14 @@ BEGIN TRY
     FROM #MissingClusteredIndexTables mct WITH (NOLOCK)
     JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(mct.[Schema] + '.' + mct.[TableName])
                                      AND si.[type] IN (1, 5)
+    -- A changed key replaced in one transaction gives up the slot there, before the new clustered index is created;
+    -- dropped here, a refused replace left the table without it.
+    WHERE NOT EXISTS (SELECT 1 FROM #SwapIndexes sw WITH (NOLOCK)
+                       WHERE sw.[Schema] = mct.[Schema] AND sw.[TableName] = mct.[TableName] AND sw.[IndexName] = si.[name] COLLATE DATABASE_DEFAULT)
     -- A preview drops nothing, so a clustered index an earlier pass would drop is still here; count it once.
-    WHERE @WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
-                                      WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
-                                        AND a.ObjectName = mct.[Schema] + '.' + mct.[TableName] + '.' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT))
+      AND (@WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                       WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
+                                         AND a.ObjectName = mct.[Schema] + '.' + mct.[TableName] + '.' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT)))
   IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
 
   -- Filegroup placement (#filegroups): a NEW index declaring a filegroup name that does not exist on this

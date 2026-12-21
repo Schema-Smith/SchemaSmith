@@ -1153,6 +1153,7 @@ BEGIN TRY
                            ORDER BY ic.key_ordinal FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '') COLLATE DATABASE_DEFAULT, '')
 
   IF EXISTS (SELECT 1 FROM #KeyColumnChanges WITH (NOLOCK)) OR EXISTS (SELECT 1 FROM #FullTextKeyChanges WITH (NOLOCK))
+     OR EXISTS (SELECT 1 FROM #ColumnOnline WITH (NOLOCK) WHERE [Form] = 'online')
   BEGIN
     IF OBJECT_ID('tempdb..#KeyColumnLists') IS NOT NULL DROP TABLE #KeyColumnLists
     -- Each declared unique index and foreign key that exists now, one row per key column, the parent's column beside the
@@ -1176,11 +1177,46 @@ BEGIN TRY
         CROSS APPLY (SELECT rc.[value] FROM SchemaSmith.fn_SplitList(f.[RelatedColumns], ',') rc WHERE rc.[Ordinal] = c.[Ordinal]) r
        WHERE ISNULL(f.[Enforced], 1) = 1 AND ISNULL(f.[Validated], 1) = 1
          AND OBJECT_ID(f.[Schema] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(f.[KeyName])), 'F') IS NOT NULL
+    -- A trusted key the package does not declare, which this run keeps: the column change takes it off and the foreign-key
+    -- step puts it back, so the same rows and shapes have to fit it. One on a table that drops such keys, or on a table this
+    -- deploy drops, is gone by then.
+    INSERT INTO #KeyColumnLists ([Kind], [Schema], [TableName], [KeyName], [Ordinal], [ColumnName], [RelatedSchema], [RelatedTable], [RelatedColumn], [Filter])
+      SELECT 'foreign key', QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)), QUOTENAME(OBJECT_NAME(fk.parent_object_id)), fk.[name] COLLATE DATABASE_DEFAULT,
+             fkc.constraint_column_id, COL_NAME(fkc.parent_object_id, fkc.parent_column_id) COLLATE DATABASE_DEFAULT,
+             QUOTENAME(OBJECT_SCHEMA_NAME(fk.referenced_object_id)), QUOTENAME(OBJECT_NAME(fk.referenced_object_id)),
+             COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) COLLATE DATABASE_DEFAULT, NULL
+        FROM sys.foreign_keys fk
+        JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.[object_id]
+       WHERE fk.is_not_trusted = 0 AND fk.is_disabled = 0
+         AND EXISTS (SELECT 1 FROM #KeyColumnChanges c WITH (NOLOCK)
+                      JOIN sys.foreign_key_columns x ON x.constraint_object_id = fk.[object_id]
+                     WHERE (OBJECT_ID(c.[Schema] + '.' + c.[TableName]) = x.parent_object_id AND c.[ColumnName] = COL_NAME(x.parent_object_id, x.parent_column_id) COLLATE DATABASE_DEFAULT)
+                        OR (OBJECT_ID(c.[Schema] + '.' + c.[TableName]) = x.referenced_object_id AND c.[ColumnName] = COL_NAME(x.referenced_object_id, x.referenced_column_id) COLLATE DATABASE_DEFAULT))
+         AND NOT EXISTS (SELECT 1 FROM #ForeignKeys f WITH (NOLOCK)
+                          WHERE SchemaSmith.fn_StripBracketWrapping(f.[Schema]) = OBJECT_SCHEMA_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT
+                            AND SchemaSmith.fn_StripBracketWrapping(f.[TableName]) = OBJECT_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT
+                            AND SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) = fk.[name] COLLATE DATABASE_DEFAULT)
+         AND NOT EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK)
+                          WHERE OBJECT_ID(t.[Schema] + '.' + t.[Name]) = fk.parent_object_id
+                            AND @DropForeignKeysRemovedFromProduct = 1 AND ISNULL(t.[DropForeignKeysRemovedFromProduct], 1) = 1)
+         AND NOT EXISTS (SELECT 1 FROM #TablesRemovedFromProduct r WITH (NOLOCK) WHERE OBJECT_ID(r.[Schema] + '.' + r.[TableName]) = fk.parent_object_id)
+
+    -- A computed column over a changing column takes the change too: a unique index on it is checked with the computed
+    -- expression read over the changed columns.
+    IF OBJECT_ID('tempdb..#ComputedOnChanging') IS NOT NULL DROP TABLE #ComputedOnChanging
+    SELECT DISTINCT c.[Schema], c.[TableName], [ColumnName] = cc.[name] COLLATE DATABASE_DEFAULT, [Definition] = cc.[definition] COLLATE DATABASE_DEFAULT
+      INTO #ComputedOnChanging
+      FROM #KeyColumnChanges c WITH (NOLOCK)
+      JOIN sys.computed_columns cc ON cc.[object_id] = OBJECT_ID(c.[Schema] + '.' + c.[TableName])
+     WHERE cc.[definition] LIKE '%' + REPLACE(REPLACE(REPLACE(QUOTENAME(c.[ColumnName]), '[', '[[]'), '%', '[%]'), '_', '[_]') + '%'
 
     -- Only the keys a changing column belongs to, on either side, and the changed full-text key indexes.
     DELETE k FROM #KeyColumnLists k
      WHERE NOT EXISTS (SELECT 1 FROM #FullTextKeyChanges f WITH (NOLOCK)
                         WHERE k.[Kind] = 'unique index' AND f.[Schema] = k.[Schema] AND f.[TableName] = k.[TableName] AND f.[KeyName] = k.[KeyName])
+       AND NOT EXISTS (SELECT 1 FROM #KeyColumnLists a WITH (NOLOCK)
+                        JOIN #ComputedOnChanging cp WITH (NOLOCK) ON cp.[Schema] = a.[Schema] AND cp.[TableName] = a.[TableName] AND cp.[ColumnName] = a.[ColumnName] COLLATE DATABASE_DEFAULT
+                       WHERE a.[Kind] = 'unique index' AND a.[Kind] = k.[Kind] AND a.[Schema] = k.[Schema] AND a.[TableName] = k.[TableName] AND a.[KeyName] = k.[KeyName])
        AND NOT EXISTS (SELECT 1 FROM #KeyColumnLists a WITH (NOLOCK)
                         JOIN #KeyColumnChanges c WITH (NOLOCK)
                           ON (c.[Schema] = a.[Schema] AND c.[TableName] = a.[TableName] AND c.[ColumnName] = a.[ColumnName] COLLATE DATABASE_DEFAULT)
@@ -1190,7 +1226,8 @@ BEGIN TRY
                        WHERE a.[Kind] = k.[Kind] AND a.[Schema] = k.[Schema] AND a.[TableName] = k.[TableName] AND a.[KeyName] = k.[KeyName])
 
     IF OBJECT_ID('tempdb..#KeyRowChecks') IS NOT NULL DROP TABLE #KeyRowChecks
-    CREATE TABLE #KeyRowChecks ([RowId] INT IDENTITY(1, 1) PRIMARY KEY, [Subject] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT, [Finding] NVARCHAR(400) COLLATE DATABASE_DEFAULT, [Stmt] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT)
+    CREATE TABLE #KeyRowChecks ([RowId] INT IDENTITY(1, 1) PRIMARY KEY, [Subject] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT, [Finding] NVARCHAR(400) COLLATE DATABASE_DEFAULT, [Stmt] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT,
+                                [Shape] BIT NOT NULL DEFAULT 0)
 
     -- A NULL in a column declared NOT NULL fails the ALTER itself, after the keys on the column came off.
     INSERT INTO #KeyRowChecks ([Subject], [Finding], [Stmt])
@@ -1215,6 +1252,35 @@ BEGIN TRY
              ' HAVING COUNT_BIG(*) > 1) x'
         FROM #KeyColumnLists k WITH (NOLOCK)
        WHERE k.[Kind] = 'unique index'
+         AND NOT EXISTS (SELECT 1 FROM #KeyColumnLists a WITH (NOLOCK)
+                          JOIN #ComputedOnChanging cp WITH (NOLOCK) ON cp.[Schema] = a.[Schema] AND cp.[TableName] = a.[TableName] AND cp.[ColumnName] = a.[ColumnName] COLLATE DATABASE_DEFAULT
+                         WHERE a.[Kind] = k.[Kind] AND a.[Schema] = k.[Schema] AND a.[TableName] = k.[TableName] AND a.[KeyName] = k.[KeyName])
+       GROUP BY k.[Kind], k.[Schema], k.[TableName], k.[KeyName]
+       ORDER BY k.[Schema], k.[TableName], k.[KeyName]
+
+    -- One over a computed column that reads a changing column: the table's stored columns as the change leaves them, the
+    -- computed expression read over those.
+    INSERT INTO #KeyRowChecks ([Subject], [Finding], [Stmt])
+      SELECT 'unique index ' + k.[Schema] + '.' + k.[TableName] + '.' + QUOTENAME(k.[KeyName]) + ' as declared', ' share a key value',
+             'SELECT @n = ISNULL(SUM(x.c), 0) FROM (SELECT COUNT_BIG(*) AS c FROM (SELECT ' +
+             STUFF((SELECT ', ' + CASE WHEN c.[ColumnName] IS NULL THEN QUOTENAME(sc.[name])
+                                       ELSE 'CAST(' + QUOTENAME(sc.[name]) + ' AS ' + c.[NewType] + ')' + ISNULL(' COLLATE ' + c.[NewCollation], '') + ' AS ' + QUOTENAME(sc.[name]) END
+                      FROM sys.columns sc
+                      LEFT JOIN #KeyColumnChanges c WITH (NOLOCK) ON c.[Schema] = k.[Schema] AND c.[TableName] = k.[TableName] AND c.[ColumnName] = sc.[name] COLLATE DATABASE_DEFAULT
+                     WHERE sc.[object_id] = OBJECT_ID(k.[Schema] + '.' + k.[TableName]) AND sc.is_computed = 0
+                     ORDER BY sc.column_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') +
+             ' FROM ' + k.[Schema] + '.' + k.[TableName] + ') s' + ISNULL(' WHERE ' + MAX(k.[Filter]), '') +
+             ' GROUP BY ' + STUFF((SELECT ', ' + ISNULL(cp.[Definition], QUOTENAME(e.[ColumnName]))
+                                   FROM #KeyColumnLists e WITH (NOLOCK)
+                                   LEFT JOIN #ComputedOnChanging cp WITH (NOLOCK) ON cp.[Schema] = e.[Schema] AND cp.[TableName] = e.[TableName] AND cp.[ColumnName] = e.[ColumnName] COLLATE DATABASE_DEFAULT
+                                  WHERE e.[Kind] = k.[Kind] AND e.[Schema] = k.[Schema] AND e.[TableName] = k.[TableName] AND e.[KeyName] = k.[KeyName]
+                                  ORDER BY e.[Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') +
+             ' HAVING COUNT_BIG(*) > 1) x'
+        FROM #KeyColumnLists k WITH (NOLOCK)
+       WHERE k.[Kind] = 'unique index'
+         AND EXISTS (SELECT 1 FROM #KeyColumnLists a WITH (NOLOCK)
+                      JOIN #ComputedOnChanging cp WITH (NOLOCK) ON cp.[Schema] = a.[Schema] AND cp.[TableName] = a.[TableName] AND cp.[ColumnName] = a.[ColumnName] COLLATE DATABASE_DEFAULT
+                     WHERE a.[Kind] = k.[Kind] AND a.[Schema] = k.[Schema] AND a.[TableName] = k.[TableName] AND a.[KeyName] = k.[KeyName])
        GROUP BY k.[Kind], k.[Schema], k.[TableName], k.[KeyName]
        ORDER BY k.[Schema], k.[TableName], k.[KeyName]
 
@@ -1244,12 +1310,67 @@ BEGIN TRY
        GROUP BY k.[Kind], k.[Schema], k.[TableName], k.[KeyName]
        ORDER BY k.[Schema], k.[TableName], k.[KeyName]
 
+    -- A foreign key whose sides would differ in type, length or collation once the columns change: SQL Server refuses to
+    -- put it back (1778, 1753, 1757) though no row breaks it. A zero-row SELECT INTO gives each side's final type to compare.
+    INSERT INTO #KeyRowChecks ([Subject], [Finding], [Stmt], [Shape])
+      SELECT 'foreign key ' + k.[Schema] + '.' + k.[TableName] + '.' + QUOTENAME(k.[KeyName]) + ' as declared',
+             ': its columns would differ in type or collation from the ones they reference in ' + MAX(k.[RelatedSchema]) + '.' + MAX(k.[RelatedTable]) + ', which SQL Server refuses',
+             'SELECT TOP (0) ' +
+             STUFF((SELECT ', ' + CASE WHEN pc.[ColumnName] IS NULL THEN 'pa.' + QUOTENAME(e.[RelatedColumn])
+                                       ELSE 'CAST(pa.' + QUOTENAME(e.[RelatedColumn]) + ' AS ' + pc.[NewType] + ')' +
+                                            CASE WHEN pc.[NewCollation] IS NOT NULL THEN ' COLLATE ' + pc.[NewCollation]
+                                                 WHEN pc.[NewType] LIKE '%CHAR%' THEN ' COLLATE DATABASE_DEFAULT' ELSE '' END END +
+                                  ' AS [p' + CAST(e.[Ordinal] AS NVARCHAR(10)) + '], ' +
+                                  CASE WHEN cc2.[ColumnName] IS NULL THEN 'ch.' + QUOTENAME(e.[ColumnName])
+                                       ELSE 'CAST(ch.' + QUOTENAME(e.[ColumnName]) + ' AS ' + cc2.[NewType] + ')' +
+                                            CASE WHEN cc2.[NewCollation] IS NOT NULL THEN ' COLLATE ' + cc2.[NewCollation]
+                                                 WHEN cc2.[NewType] LIKE '%CHAR%' THEN ' COLLATE DATABASE_DEFAULT' ELSE '' END END +
+                                  ' AS [c' + CAST(e.[Ordinal] AS NVARCHAR(10)) + ']'
+                      FROM #KeyColumnLists e WITH (NOLOCK)
+                      LEFT JOIN #KeyColumnChanges cc2 WITH (NOLOCK) ON cc2.[Schema] = e.[Schema] AND cc2.[TableName] = e.[TableName] AND cc2.[ColumnName] = e.[ColumnName] COLLATE DATABASE_DEFAULT
+                      LEFT JOIN #KeyColumnChanges pc WITH (NOLOCK) ON SchemaSmith.fn_StripBracketWrapping(pc.[Schema]) = SchemaSmith.fn_StripBracketWrapping(e.[RelatedSchema])
+                                                                  AND SchemaSmith.fn_StripBracketWrapping(pc.[TableName]) = SchemaSmith.fn_StripBracketWrapping(e.[RelatedTable])
+                                                                  AND pc.[ColumnName] = e.[RelatedColumn] COLLATE DATABASE_DEFAULT
+                     WHERE e.[Kind] = k.[Kind] AND e.[Schema] = k.[Schema] AND e.[TableName] = k.[TableName] AND e.[KeyName] = k.[KeyName]
+                     ORDER BY e.[Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') +
+             ' INTO #ss_fk_shape FROM ' + MAX(k.[RelatedSchema]) + '.' + MAX(k.[RelatedTable]) + ' pa CROSS JOIN ' + k.[Schema] + '.' + k.[TableName] + ' ch; ' +
+             'SELECT @n = COUNT_BIG(*) FROM tempdb.sys.columns p JOIN tempdb.sys.columns c ON c.[object_id] = p.[object_id] AND c.[name] = ''c'' + SUBSTRING(p.[name], 2, 10) ' +
+             'WHERE p.[object_id] = OBJECT_ID(''tempdb..#ss_fk_shape'') AND p.[name] LIKE ''p%'' ' +
+             'AND (p.user_type_id <> c.user_type_id OR p.max_length <> c.max_length OR p.[precision] <> c.[precision] OR p.scale <> c.scale ' +
+             'OR ISNULL(p.collation_name, '''') <> ISNULL(c.collation_name, '''')); DROP TABLE #ss_fk_shape', 1
+        FROM #KeyColumnLists k WITH (NOLOCK)
+       WHERE k.[Kind] = 'foreign key'
+       GROUP BY k.[Kind], k.[Schema], k.[TableName], k.[KeyName]
+       ORDER BY k.[Schema], k.[TableName], k.[KeyName]
+
+    -- A check on a column that changes online is dropped before the change and the declared one added after it, outside
+    -- any transaction (an online change cannot share one without blocking the table), so rows the declared check refuses
+    -- would leave neither. It is read here over the stored values; a row it leaves unknown (NULL) passes, as a check does.
+    INSERT INTO #KeyRowChecks ([Subject], [Finding], [Stmt])
+      SELECT 'check constraint ' + ck.[Schema] + '.' + ck.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(ck.[ConstraintName])) + ' as declared', ' break it',
+             'SELECT @n = COUNT_BIG(*) FROM ' + ck.[Schema] + '.' + ck.[TableName] + ' WHERE NOT (' + ck.[Expression] + ')'
+        FROM #CheckConstraints ck WITH (NOLOCK)
+       WHERE ISNULL(ck.[Validated], 1) = 1
+         AND EXISTS (SELECT 1 FROM #ColumnOnline co WITH (NOLOCK)
+                      WHERE co.[Schema] = ck.[Schema] AND co.[TableName] = ck.[TableName] AND co.[Form] = 'online'
+                        AND ck.[Expression] LIKE '%' + REPLACE(REPLACE(REPLACE(SchemaSmith.fn_StripBracketWrapping(co.[ColumnName]), '[', '[[]'), '%', '[%]'), '_', '[_]') + '%')
+       ORDER BY ck.[Schema], ck.[TableName], ck.[ConstraintName]
+    INSERT INTO #KeyRowChecks ([Subject], [Finding], [Stmt])
+      SELECT 'check on column ' + c.[Schema] + '.' + c.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(c.[ColumnName])) + ' as declared', ' break it',
+             'SELECT @n = COUNT_BIG(*) FROM ' + c.[Schema] + '.' + c.[TableName] + ' WHERE NOT (' + c.[CheckExpression] + ')'
+        FROM #Columns c WITH (NOLOCK)
+       WHERE RTRIM(ISNULL(c.[CheckExpression], '')) <> ''
+         AND EXISTS (SELECT 1 FROM #ColumnOnline co WITH (NOLOCK)
+                      WHERE co.[Schema] = c.[Schema] AND co.[TableName] = c.[TableName] AND co.[Form] = 'online'
+                        AND SchemaSmith.fn_StripBracketWrapping(co.[ColumnName]) = SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]))
+       ORDER BY c.[Schema], c.[TableName], c.[ColumnName]
+
     DECLARE @v_KeyCheckId INT, @v_KeyCheckSubject NVARCHAR(MAX), @v_KeyCheckFinding NVARCHAR(400), @v_KeyCheckSql NVARCHAR(MAX), @v_KeyCheckRows BIGINT,
-            @v_KeyCheckMessage NVARCHAR(MAX), @v_KeyChecksRefused INT = 0
+            @v_KeyCheckMessage NVARCHAR(MAX), @v_KeyChecksRefused INT = 0, @v_KeyCheckShape BIT
     SELECT @v_KeyCheckId = MIN([RowId]) FROM #KeyRowChecks WITH (NOLOCK)
     WHILE @v_KeyCheckId IS NOT NULL
     BEGIN
-      SELECT @v_KeyCheckSubject = [Subject], @v_KeyCheckFinding = [Finding], @v_KeyCheckSql = [Stmt] FROM #KeyRowChecks WITH (NOLOCK) WHERE [RowId] = @v_KeyCheckId
+      SELECT @v_KeyCheckSubject = [Subject], @v_KeyCheckFinding = [Finding], @v_KeyCheckSql = [Stmt], @v_KeyCheckShape = [Shape] FROM #KeyRowChecks WITH (NOLOCK) WHERE [RowId] = @v_KeyCheckId
       SET @v_KeyCheckRows = 0
       EXEC sp_executesql @v_KeyCheckSql, N'@n BIGINT OUTPUT', @n = @v_KeyCheckRows OUTPUT
       IF @v_KeyCheckRows > 0
@@ -1257,13 +1378,14 @@ BEGIN TRY
         SET @v_KeyChecksRefused = @v_KeyChecksRefused + 1
         SET @v_KeyCheckMessage = CASE WHEN @WhatIf = 1 THEN '  WARNING: Would refuse ' + @v_KeyCheckSubject
                                               ELSE '  ' + UPPER(LEFT(@v_KeyCheckSubject, 1)) + SUBSTRING(@v_KeyCheckSubject, 2, 4000) END +
-                                         ': ' + CAST(@v_KeyCheckRows AS NVARCHAR(20)) + ' row(s)' + @v_KeyCheckFinding + '; the column and its keys stay as they are'
+                                         CASE WHEN @v_KeyCheckShape = 1 THEN '' ELSE ': ' + CAST(@v_KeyCheckRows AS NVARCHAR(20)) + ' row(s)' END +
+                                         @v_KeyCheckFinding + '; the column, its keys and its checks stay as they are'
         RAISERROR('%s', 10, 100, @v_KeyCheckMessage) WITH NOWAIT
       END
       SELECT @v_KeyCheckId = MIN([RowId]) FROM #KeyRowChecks WITH (NOLOCK) WHERE [RowId] > @v_KeyCheckId
     END
     IF @v_KeyChecksRefused > 0 AND @WhatIf = 0
-      RAISERROR('Stored rows break a unique index, foreign key or NOT NULL as declared; nothing was changed. The log above names each, with its row count.', 16, 1)
+      RAISERROR('Stored rows or column types break a unique index, foreign key, check or NOT NULL as declared; nothing was changed. The log above names each.', 16, 1)
   END
 
   RAISERROR('Check for SCHEMABINDING dependents blocking column changes', 10, 100) WITH NOWAIT
@@ -2654,6 +2776,66 @@ BEGIN TRY
                       AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
                         = REPLACE(REPLACE(df.[Schema] + '.' + df.[TableName] + '.' + df.[FKName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT)
 
+  -- A key the package does not declare that the column change takes off would otherwise not come back. It is recorded
+  -- with the keys a table rebuild sets aside, under the same lock, and ForeignKeyQuench puts it back as it was. Those the
+  -- run does not keep (on a table it dropped, or one that drops such keys) were dropped in the steps above.
+  IF @WhatIf = 0
+  BEGIN
+    IF OBJECT_ID('tempdb..#ChangeSetAsideKeys') IS NOT NULL DROP TABLE #ChangeSetAsideKeys
+    SELECT DISTINCT [ChildSchema] = OBJECT_SCHEMA_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT, [ChildTable] = OBJECT_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT,
+           [KeyName] = fk.[name] COLLATE DATABASE_DEFAULT,
+           [ParentSchema] = OBJECT_SCHEMA_NAME(fk.referenced_object_id) COLLATE DATABASE_DEFAULT, [ParentTable] = OBJECT_NAME(fk.referenced_object_id) COLLATE DATABASE_DEFAULT,
+           [ChildColumnNames] = CAST((SELECT fkc.constraint_column_id AS [@i], COL_NAME(fkc.parent_object_id, fkc.parent_column_id) AS [text()]
+                                        FROM sys.foreign_key_columns fkc WHERE fkc.constraint_object_id = fk.[object_id]
+                                       ORDER BY fkc.constraint_column_id FOR XML PATH('c')) AS NVARCHAR(MAX)),
+           [ReferencedColumnNames] = CAST((SELECT fkc.constraint_column_id AS [@i], COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) AS [text()]
+                                             FROM sys.foreign_key_columns fkc WHERE fkc.constraint_object_id = fk.[object_id]
+                                            ORDER BY fkc.constraint_column_id FOR XML PATH('c')) AS NVARCHAR(MAX)),
+           [DeleteAction] = CAST(REPLACE(fk.delete_referential_action_desc, '_', ' ') AS NVARCHAR(60)) COLLATE DATABASE_DEFAULT,
+           [UpdateAction] = CAST(REPLACE(fk.update_referential_action_desc, '_', ' ') AS NVARCHAR(60)) COLLATE DATABASE_DEFAULT,
+           [NotForReplication] = CAST(fk.is_not_for_replication AS BIT),
+           [WasTrusted] = CAST(CASE WHEN fk.is_not_trusted = 1 THEN 0 ELSE 1 END AS BIT),
+           [WasEnabled] = CAST(CASE WHEN fk.is_disabled = 1 THEN 0 ELSE 1 END AS BIT)
+      INTO #ChangeSetAsideKeys
+      FROM #FKsToDropForChanges df WITH (NOLOCK)
+      JOIN sys.foreign_keys fk ON fk.[name] = df.[FKName] COLLATE DATABASE_DEFAULT
+                              AND (fk.parent_object_id = OBJECT_ID(df.[Schema] + '.' + df.[TableName]) OR fk.referenced_object_id = OBJECT_ID(df.[Schema] + '.' + df.[TableName]))
+     WHERE NOT EXISTS (SELECT 1 FROM #ForeignKeys f WITH (NOLOCK)
+                        WHERE SchemaSmith.fn_StripBracketWrapping(f.[Schema]) = OBJECT_SCHEMA_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT
+                          AND SchemaSmith.fn_StripBracketWrapping(f.[TableName]) = OBJECT_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT
+                          AND SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) = fk.[name] COLLATE DATABASE_DEFAULT)
+    IF EXISTS (SELECT 1 FROM #ChangeSetAsideKeys)
+    BEGIN
+      IF APPLOCK_MODE('public', N'SchemaSmith_RebuildSetAside', 'Session') = 'NoLock'
+      BEGIN
+        DECLARE @v_ChangeSetAsideLock INT
+        EXEC @v_ChangeSetAsideLock = sp_getapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockMode = 'Shared', @LockOwner = 'Session'
+        IF @v_ChangeSetAsideLock < 0
+        BEGIN
+          RAISERROR('The column changes stopped before their keys came off: they waited for another deploy in this database that was putting back foreign keys a table rebuild had set aside, until the lock timeout ran out. Run again once that deploy finishes.', 16, 1)
+          RETURN
+        END
+      END
+      DELETE s FROM SchemaSmith.RebuildSetAsideForeignKeys s
+       WHERE EXISTS (SELECT 1 FROM #ChangeSetAsideKeys k WHERE k.[ChildSchema] = s.[ChildSchema] AND k.[ChildTable] = s.[ChildTable] AND k.[KeyName] = s.[KeyName])
+      INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames],
+                                                          [ReferencedColumnNames], [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled], [Declared])
+        SELECT [ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames],
+               [ReferencedColumnNames], [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled], 0
+          FROM #ChangeSetAsideKeys
+      IF OBJECT_ID('tempdb..#SchemaSmithSetAsideThisRun') IS NOT NULL
+      BEGIN
+        DELETE m FROM #SchemaSmithSetAsideThisRun m
+         WHERE EXISTS (SELECT 1 FROM #ChangeSetAsideKeys k WHERE k.[ChildSchema] = m.[ChildSchema] AND k.[ChildTable] = m.[ChildTable] AND k.[KeyName] = m.[KeyName])
+        INSERT INTO #SchemaSmithSetAsideThisRun ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames],
+                                                 [ReferencedColumnNames], [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled])
+          SELECT [ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames],
+                 [ReferencedColumnNames], [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled]
+            FROM #ChangeSetAsideKeys
+      END
+    END
+  END
+
   RAISERROR('Drop Foreign Keys Referencing Modified Columns', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping foreign Key ' + REPLACE(REPLACE(df.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(df.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(df.[FKName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'IF OBJECT_ID(N''' + REPLACE((df.[Schema] + '.' + QUOTENAME(df.[FKName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL ALTER TABLE ' + df.[Schema] + '.' + df.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(df.[FKName]) + ';' + CHAR(13) + CHAR(10) +
@@ -3386,10 +3568,15 @@ BEGIN TRY
                            FROM #MissingClusteredIndexTables mct WITH (NOLOCK)
                            JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(mct.[Schema] + '.' + mct.[TableName])
                                                             AND si.[type] IN (1, 5)
+                           -- A changed key the indexes step replaces gives up the slot inside its own transaction, before
+                           -- the new clustered index is created there; dropped here, a refused replace left the table without it.
+                           WHERE NOT EXISTS (SELECT 1 FROM #DeferredIndexSwaps ds WITH (NOLOCK)
+                                              WHERE ds.[Schema] = SchemaSmith.fn_StripBracketWrapping(mct.[Schema]) AND ds.[TableName] = SchemaSmith.fn_StripBracketWrapping(mct.[TableName])
+                                                AND ds.[IndexName] = si.[name] COLLATE DATABASE_DEFAULT)
                            -- A preview drops nothing, so a clustered index an earlier pass would drop is still here; count it once.
-                           WHERE @WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                             AND (@WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
                                                              WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
-                                                               AND a.ObjectName = mct.[Schema] + '.' + mct.[TableName] + '.' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT))
+                                                               AND a.ObjectName = mct.[Schema] + '.' + mct.[TableName] + '.' + QUOTENAME(si.[Name] COLLATE DATABASE_DEFAULT)))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   

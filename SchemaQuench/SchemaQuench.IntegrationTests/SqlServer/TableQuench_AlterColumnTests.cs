@@ -838,6 +838,8 @@ CREATE INDEX IDX_Dependency ON dbo.AlterColumnWithIndexFilter (Column1) WHERE Co
 --TableQuench_ShouldAlterColumnWithForeignKey
 CREATE TABLE dbo.AlterColumnWithFK (Column1 INT NOT NULL, Column2 INT, CONSTRAINT PK_AlterColumnWithFK PRIMARY KEY (Column1))
 CREATE UNIQUE INDEX UQ_Colum2 ON dbo.AlterColumnWithFK (Column2)
+-- The referencing table is in the package and changes its column too: a hand-made key on a table outside it would have
+-- to come back after the change, and an INT key cannot reference a BIGINT column, so that deploy is refused.
 CREATE TABLE dbo.AlterColumnWithFKRef (Column1 INT NOT NULL, Column2 INT, CONSTRAINT PK_AlterColumnWithFKRef PRIMARY KEY (Column1))
 ALTER TABLE dbo.AlterColumnWithFK ADD CONSTRAINT FK_AlterColumnWithFK_SelfRef FOREIGN KEY (Column2) REFERENCES dbo.AlterColumnWithFK (Column1)
 ALTER TABLE dbo.AlterColumnWithFKRef ADD CONSTRAINT FK_AlterColumnWithFK_Referenced FOREIGN KEY (Column2) REFERENCES dbo.AlterColumnWithFK (Column2)
@@ -1284,6 +1286,23 @@ CREATE TABLE dbo.ModifyColmnDataMasking (Column1 VARCHAR(100) MASKED WITH (FUNCT
                       "Nullable": false
                     }
                 ]
+            },
+            {
+                "Schema": "[dbo]",
+                "Name": "[AlterColumnWithFKRef]",
+                "Columns": [
+                    {
+                      "Name": "[Column1]",
+                      "DataType": "INT",
+                      "Nullable": false
+                    },
+                    {
+                      "Name": "[Column2]",
+                      "DataType": "BIGINT",
+                      "Nullable": true
+                    }
+                ],
+                "Indexes": [{"Name": "[PK_AlterColumnWithFKRef]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Column1]"}]
             },
             {
                 "Schema": "[dbo]",

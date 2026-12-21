@@ -1159,7 +1159,10 @@ system-versioned, memory-optimized, has change tracking or merge replication, or
 
 Everything else runs as written, under `Require` too. A check constraint or foreign key added to an existing table
 scans it to check the rows, and SQL Server has no online form for either: its log line ends
-`(not covered by OnlineApply)` and its summary row's `mode` is `notCovered`.
+`(not covered by OnlineApply)` and its summary row's `mode` is `notCovered`. A check on a column that changes online is
+dropped before the change and put back after it, outside a transaction, because an online change cannot share one without
+blocking the table. So the deploy first counts the stored rows each declared check on that column would refuse. If any
+row fails, the deploy stops with exit code `2` before anything is changed, and the log names each check with its count.
 
 ### OnlineApplyMaxDuration
 

@@ -909,7 +909,9 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
 
         Assert.Multiple(() =>
         {
-            Assert.That(ex!.Message, Does.Contain($"{r.Token}_FK").And.Contain("the referenced columns to keep their current definition"),
+            // The column-change check finds it first, before the rebuild is chosen; the rebuild's own refusal covers a key
+            // whose referenced columns lose their declared key.
+            Assert.That(ex!.Message, Does.Contain($"[{r.Token}_FK] as declared").And.Contain("which SQL Server refuses"),
                 "an INT key cannot reference a BIGINT column, so the key could not be put back");
             Assert.That(r.Scalar($"SELECT OBJECT_ID('dbo.{r.Parent}')"), Is.EqualTo(before), "the table was not rebuilt");
             Assert.That(r.Scalar($"SELECT COUNT(*) FROM dbo.[{r.Parent}]"), Is.EqualTo("2"));
