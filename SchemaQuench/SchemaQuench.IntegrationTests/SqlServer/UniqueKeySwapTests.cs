@@ -22,6 +22,7 @@ namespace SchemaQuench.IntegrationTests.SqlServer;
 public class UniqueKeySwapTests : ObjectScriptDeployFixture
 {
     private const string Parent = "uks_parent", Child = "uks_child", UniqueKey = "ux_uks_parent", Key = "fk_uks_child_parent";
+    private const string Late = "uks_zlate";
     private const string Folders = """{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""";
     private string _checkpointDir = "";
 
@@ -44,14 +45,14 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
     [TearDown]
     public void DropThem()
     {
-        foreach (var t in new[] { Child, Parent })
+        foreach (var t in new[] { Child, Late, Parent })
             Exec($"IF OBJECT_ID(N'{Qualified(t)}', N'U') IS NOT NULL DROP TABLE {Qualified(t)}");
         Exec($"DELETE FROM [{MainDb}].SchemaSmith.PendingIndexSwaps WHERE [TableName] = N'{Parent}'");
         if (Directory.Exists(_checkpointDir)) Directory.Delete(_checkpointDir, true);
     }
 
     /// <param name="key">The unique key's columns and options, as the index's JSON after its name.</param>
-    private void WriteTables(string key)
+    private void WriteTables(string key, string related = "[a]")
     {
         WriteFile("Tables", Parent + ".json", $$"""
             { "Schema": "[dbo]", "Name": "[{{Parent}}]",
@@ -64,7 +65,7 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
             { "Schema": "[dbo]", "Name": "[{{Child}}]",
               "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false }, { "Name": "[pa]", "DataType": "INT", "Nullable": true } ],
               "Indexes": [ { "Name": "[pk_{{Child}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ],
-              "ForeignKeys": [ { "Name": "[{{Key}}]", "Columns": "[pa]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[{{Parent}}]", "RelatedColumns": "[a]" } ] }
+              "ForeignKeys": [ { "Name": "[{{Key}}]", "Columns": "[pa]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[{{Parent}}]", "RelatedColumns": "{{related}}" } ] }
             """);
     }
 
@@ -129,6 +130,61 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
             Assert.That(Refused($"INSERT INTO {Qualified(Child)} (id, pa) VALUES (2, 99)"), Is.True, "and enforced");
             Assert.That(run.Log, Has.Some.Contains($"Replacing index [dbo].[{Parent}].[{UniqueKey}] in one transaction"));
             Assert.That(PendingRows(), Is.Zero, "the replaced key leaves nothing pending");
+        });
+    }
+
+    // The replace commits with its table; a later failure in the same step (here a new unique index on another table
+    // over repeated values) must not leave the tables that reference the replaced key without their foreign keys.
+    private void WriteLateTable(bool withIndex) => WriteFile("Tables", Late + ".json", $$"""
+        { "Schema": "[dbo]", "Name": "[{{Late}}]",
+          "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false }, { "Name": "[v]", "DataType": "INT", "Nullable": false } ],
+          "Indexes": [ { "Name": "[pk_{{Late}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" }{{(withIndex ? $", {{ \"Name\": \"[ux_{Late}_v]\", \"Unique\": true, \"IndexColumns\": \"[v]\" }}" : "")}} ] }
+        """);
+
+    [Test]
+    public void AReplacedKey_ALaterFailureInTheStep_LeavesTheForeignKeysOnIt()
+    {
+        DeployedWithRows("\"IndexColumns\": \"[a]\"", "(1, 1, 7), (2, 2, 8)");
+        WriteLateTable(withIndex: false);
+        Deploy();
+        Exec($"INSERT INTO {Qualified(Late)} (id, v) VALUES (1, 5), (2, 5)");
+
+        WriteTables("\"IndexColumns\": \"[a]\", \"IncludeColumns\": \"[b]\"");
+        WriteLateTable(withIndex: true);
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "the late unique index meets repeated values: " + string.Join(" | ", run.Log));
+            Assert.That(ForeignKeyCount(), Is.EqualTo(1), "the declared foreign key on the replaced key is in force");
+            Assert.That(Refused($"INSERT INTO {Qualified(Child)} (id, pa) VALUES (2, 99)"), Is.True, "and refuses an orphan");
+        });
+
+        Exec($"DELETE FROM {Qualified(Late)} WHERE id = 2");
+        Deploy();
+        Assert.Multiple(() =>
+        {
+            Assert.That(KeyShape(), Is.EqualTo("index:a,+b"), "the next run makes the change");
+            Assert.That(ForeignKeyCount(), Is.EqualTo(1));
+        });
+    }
+
+    // A key that moves to other columns takes its foreign key with it: the old one cannot come back on the new key, so the
+    // foreign-key step creates the declared one.
+    [Test]
+    public void AKeyMovedToOtherColumns_WithItsForeignKey_IsReplaced()
+    {
+        DeployedWithRows("\"IndexColumns\": \"[a]\"", "(1, 1, 7), (2, 2, 8)");
+        Exec($"UPDATE {Qualified(Child)} SET pa = NULL");
+        WriteTables("\"IndexColumns\": \"[b]\"", related: "[b]");
+
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(KeyShape(), Is.EqualTo("index:b"), "the key as declared: " + string.Join(" | ", run.Log));
+            Assert.That(Count($"SELECT COUNT(*) FROM [{MainDb}].sys.foreign_key_columns fkc JOIN [{MainDb}].sys.foreign_keys fk ON fk.[object_id] = fkc.constraint_object_id " +
+                              $"WHERE fk.[name] = '{Key}' AND COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) = 'b'"), Is.EqualTo(1), "and the foreign key on its new column");
         });
     }
 

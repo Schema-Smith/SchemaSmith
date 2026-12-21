@@ -78,7 +78,9 @@ BEGIN TRY
 
   -- The changed unique indexes and primary keys ModifiedTableQuench left in place (SchemaSmith.PendingIndexSwaps). A
   -- table's are dropped, with the foreign keys on them, and created as declared in one transaction by the pass below, so
-  -- stored rows a new one refuses leave the old ones in force; ForeignKeyQuench puts the keys back. One transaction per
+  -- stored rows a new one refuses leave the old ones in force. A foreign key whose columns the new key still covers is
+  -- put back as it was in that transaction, so a later failure in this step leaves no table without it; ForeignKeyQuench
+  -- creates the rest. One transaction per
   -- table, drops first, because the clustered index can move from one to another. A clustered one takes the table's
   -- XML, spatial and JSON (type 9) indexes with it, which the passes after this one create. One a script before this
   -- step dropped is created there as a missing one. A user transaction refuses RESUMABLE, so a replace is built online
@@ -89,7 +91,14 @@ BEGIN TRY
          [IsConstraint] = CAST(CASE WHEN si.is_unique_constraint = 1 OR si.is_primary_key = 1 THEN 1 ELSE 0 END AS BIT),
          [ObjectId] = si.[object_id], [IndexId] = si.index_id, [WasClustered] = CAST(CASE WHEN si.[type] = 1 THEN 1 ELSE 0 END AS BIT),
          [Seq] = ROW_NUMBER() OVER (PARTITION BY i.[Schema], i.[TableName] ORDER BY CASE WHEN i.[Clustered] = 1 THEN 0 ELSE 1 END, i.[IndexName]),
-         [Cnt] = COUNT(*) OVER (PARTITION BY i.[Schema], i.[TableName])
+         [Cnt] = COUNT(*) OVER (PARTITION BY i.[Schema], i.[TableName]),
+         [NewKeyColumns] = CAST(ISNULL(STUFF((SELECT ',' + c.[Name]
+                                                FROM SchemaSmith.fn_SplitList(i.[IndexColumns], ',') s
+                                                CROSS APPLY (SELECT [Value] = LTRIM(RTRIM(s.[value]))) v
+                                                CROSS APPLY (SELECT [Name] = SchemaSmith.fn_StripBracketWrapping(RTRIM(CASE WHEN v.[Value] LIKE '% DESC' THEN LEFT(v.[Value], LEN(v.[Value]) - 5)
+                                                                                                                            WHEN v.[Value] LIKE '% ASC' THEN LEFT(v.[Value], LEN(v.[Value]) - 4)
+                                                                                                                            ELSE v.[Value] END))) c
+                                               ORDER BY c.[Name] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, ''), '') AS NVARCHAR(MAX)) COLLATE DATABASE_DEFAULT
     INTO #SwapIndexes
     FROM SchemaSmith.PendingIndexSwaps p
     JOIN #Indexes i WITH (NOLOCK) ON SchemaSmith.fn_StripBracketWrapping(i.[Schema]) = p.[Schema] COLLATE DATABASE_DEFAULT
@@ -118,6 +127,36 @@ BEGIN TRY
         JOIN sys.indexes xi ON xi.[object_id] = sw.[ObjectId] AND xi.[type] IN (3, 4, 9)
        WHERE sw.[WasClustered] = 1
   END
+
+  IF OBJECT_ID('tempdb..#SwapKeysPutBack') IS NOT NULL DROP TABLE #SwapKeysPutBack
+  SELECT a.[Schema], a.[TableName], [KeyId] = fk.[object_id],
+         [Label] = CAST(QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + '.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + '.' + QUOTENAME(fk.[name]) AS NVARCHAR(800)) COLLATE DATABASE_DEFAULT,
+         [Script] = CAST('ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + '.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) +
+                         ' WITH ' + CASE WHEN fk.is_not_trusted = 1 THEN 'NOCHECK' ELSE 'CHECK' END + ' ADD CONSTRAINT ' + QUOTENAME(fk.[name]) + ' FOREIGN KEY (' +
+                         STUFF((SELECT ', ' + QUOTENAME(COL_NAME(fkc.parent_object_id, fkc.parent_column_id))
+                                  FROM sys.foreign_key_columns fkc WHERE fkc.constraint_object_id = fk.[object_id]
+                                 ORDER BY fkc.constraint_column_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') +
+                         ') REFERENCES ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.referenced_object_id)) + '.' + QUOTENAME(OBJECT_NAME(fk.referenced_object_id)) + ' (' +
+                         STUFF((SELECT ', ' + QUOTENAME(COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id))
+                                  FROM sys.foreign_key_columns fkc WHERE fkc.constraint_object_id = fk.[object_id]
+                                 ORDER BY fkc.constraint_column_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '') +
+                         ') ON DELETE ' + REPLACE(fk.delete_referential_action_desc, '_', ' ') + ' ON UPDATE ' + REPLACE(fk.update_referential_action_desc, '_', ' ') +
+                         CASE WHEN fk.is_not_for_replication = 1 THEN ' NOT FOR REPLICATION' ELSE '' END + ';' + CHAR(13) + CHAR(10) +
+                         CASE WHEN fk.is_disabled = 1
+                              THEN 'ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + '.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) +
+                                   ' NOCHECK CONSTRAINT ' + QUOTENAME(fk.[name]) + ';' + CHAR(13) + CHAR(10)
+                              ELSE '' END AS NVARCHAR(MAX)) COLLATE DATABASE_DEFAULT
+    INTO #SwapKeysPutBack
+    FROM #SwapIndexes a WITH (NOLOCK)
+    JOIN sys.foreign_keys fk ON fk.referenced_object_id = a.[ObjectId] AND fk.key_index_id = a.[IndexId]
+   WHERE a.[NewKeyColumns] = ISNULL(STUFF((SELECT ',' + COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id)
+                                             FROM sys.foreign_key_columns fkc WHERE fkc.constraint_object_id = fk.[object_id]
+                                            ORDER BY COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id)
+                                              FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, ''), '') COLLATE DATABASE_DEFAULT
+  IF @WhatIf = 1
+    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+      SELECT @@SPID, 'foreignKey', pb.[Label], 'wouldCreate'
+        FROM #SwapKeysPutBack pb WITH (NOLOCK)
 
   RAISERROR('Add Missing Indexes', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) +
@@ -226,7 +265,16 @@ BEGIN TRY
                                                  WHEN i.[FileGroup] IS NOT NULL THEN ' ON ' + i.[FileGroup] ELSE '' END
                                        END + ';' + CHAR(13) + CHAR(10) +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, N''' + REPLACE(CASE WHEN i.PrimaryKey = 1 OR i.UniqueConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((i.[Schema] + '.' + i.[TableName] + '.' + i.[IndexName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'', ' + CASE WHEN ol.[Form] IS NULL THEN 'NULL' ELSE '''' + ol.[Form] + '''' END + ');' +
-                                  CASE WHEN sw.[Seq] = sw.[Cnt] THEN CHAR(13) + CHAR(10) + 'COMMIT TRANSACTION;' ELSE '' END
+                                  CASE WHEN sw.[Seq] = sw.[Cnt]
+                                       THEN ISNULL((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  Putting back foreign key ' + REPLACE(REPLACE(pb.[Label], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' +
+                                                           CHAR(13) + CHAR(10) + pb.[Script] +
+                                                           'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''foreignKey'', N''' + REPLACE(pb.[Label], '''', '''''') + ''', ''created'');'
+                                                      FROM #SwapKeysPutBack pb WITH (NOLOCK)
+                                                     WHERE pb.[Schema] = sw.[Schema] AND pb.[TableName] = sw.[TableName]
+                                                     ORDER BY pb.[Label]
+                                                       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), '') +
+                                            CHAR(13) + CHAR(10) + 'COMMIT TRANSACTION;'
+                                       ELSE '' END
     FROM #Indexes i WITH (NOLOCK)
     -- A clustered index is the table's storage, so it is created with the table's XML compression: left to inherit it,
     -- the key came out uncompressed on SQL Server 2022 CU26 and the fixup then had to rebuild the table.
