@@ -1190,7 +1190,9 @@ finished, each on its own. The progress log marks each one `(online, after this 
 
 A column change runs as written, under `Require` too: PostgreSQL has no lower-lock form for it, and a type change such as
 `integer` to `bigint` rewrites the table under `ACCESS EXCLUSIVE`. Its log line ends `(not covered by OnlineApply)` and
-its summary rows' `mode` is `notCovered`.
+its summary rows' `mode` is `notCovered`. A check constraint on a column whose type changes goes back on validated in that
+same step, under the lock the rewrite already holds, so stored rows it refuses roll the column's change back and leave the
+old check in force.
 
 A changed index is still dropped inside its step and built again after it, so the table is without that index between
 the two. A concurrent build that fails (a unique index over duplicate rows, a lock that timed out) leaves an invalid
@@ -1201,7 +1203,12 @@ invalid and builds it. With `OnlineApply` set, set [`Target:LockTimeoutSeconds`]
 build blocked behind a long transaction gives up instead of holding up the deploy. A validation the rows fail fails the deploy as a plain add would, and leaves the constraint `NOT VALID`: new rows are checked,
 the ones already there are not. That deploy is the only one that reports it. A later one validates the constraint only
 where the package declares `Validated` true for it; otherwise it succeeds and leaves it as it is, even while the rows that
-break it are still there. Correct the rows and run `ALTER TABLE … VALIDATE CONSTRAINT …`. A `Require` refusal rolls back the step it stops. `OnlineApplyMaxDuration` does not
+break it are still there. Correct the rows and run `ALTER TABLE … VALIDATE CONSTRAINT …`. A changed check constraint or
+foreign key is added `NOT VALID` under a temporary name beside the old one, validated, and only then put in the old one's
+place; when the rows refuse it, the deploy fails, the temporary one is removed and the old one stays as it was. The
+temporary name is `ss_swapc_` (a check) or `ss_swapf_` (a foreign key) followed by sixteen hexadecimal digits; a later
+deploy removes a `NOT VALID` constraint of that exact form that a stopped run left on a table in the package, and no
+other. A `Require` refusal rolls back the step it stops. `OnlineApplyMaxDuration` does not
 apply to PostgreSQL.
 
 ### MySQL and MariaDB

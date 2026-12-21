@@ -2380,10 +2380,10 @@ BEGIN
       IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
     END;
 
-    -- A changed check on a column whose type changed was dropped before the change; the declared one goes back on here, in
-    -- this step's transaction, so stored rows it refuses roll back the column's change with it and leave the old check.
-    -- OnlineApply: added NOT VALID here and validated after this pass, as a missing one is in the keys step, so the column
-    -- is never without it.
+    -- A changed check on a column whose type changed was dropped before the change; the declared one goes back on here,
+    -- validated in this step's transaction, so stored rows it refuses roll back the column's change with it and leave the
+    -- old check. OnlineApply too: the type change already holds the table for its rewrite, and a NOT VALID add validated
+    -- after the pass would leave the column with neither check when the rows refuse it.
     RAISE NOTICE 'Put Back Check Constraints On Columns That Changed Type';
     DROP TABLE IF EXISTS temp_checks_put_back;
     CREATE TEMPORARY TABLE temp_checks_put_back AS
@@ -2391,18 +2391,13 @@ BEGIN
              ' CHECK (' || tc."Expression" || ')' ||
              CASE WHEN tc."NoInherit" THEN ' NO INHERIT' ELSE '' END ||
              CASE WHEN NOT tc."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18 THEN ' NOT ENFORCED' ELSE '' END ||
-             CASE WHEN NOT tc."Validated" AND NOT (NOT tc."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18) THEN ' NOT VALID'
-                  WHEN tc."Validated" AND tc."Enforced" AND v."Online" THEN ' NOT VALID' ELSE '' END AS "Definition",
-             tc."Validated" AND tc."Enforced" AND v."Online" AS "Online"
+             CASE WHEN NOT tc."Validated" AND NOT (NOT tc."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18) THEN ' NOT VALID' ELSE '' END AS "Definition"
         FROM temp_checks tc
         JOIN temp_type_changing_checks x ON x."TableSchema" = tc."TableSchema" AND x."TableName" = tc."TableName" AND x."CheckName" = tc."Name"
-        CROSS JOIN LATERAL (SELECT "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, tc."TableSchema", tc."TableName", 'check') IS NOT DISTINCT FROM 'online' AS "Online") v
       UNION ALL
-      SELECT col."TableSchema", col."TableName", 'CK_' || col."TableName" || '_' || col."Name",
-             ' CHECK (' || col."CheckExpression" || ')' || CASE WHEN v."Online" THEN ' NOT VALID' ELSE '' END, v."Online"
+      SELECT col."TableSchema", col."TableName", 'CK_' || col."TableName" || '_' || col."Name", ' CHECK (' || col."CheckExpression" || ')'
         FROM temp_columns col
         JOIN temp_type_changing_checks x ON x."TableSchema" = col."TableSchema" AND x."TableName" = col."TableName" AND x."CheckName" = 'CK_' || col."TableName" || '_' || col."Name"
-        CROSS JOIN LATERAL (SELECT "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, col."TableSchema", col."TableName", 'check') IS NOT DISTINCT FROM 'online' AS "Online") v
        WHERE NULLIF(col."CheckExpression", '') IS NOT NULL;
     -- Dropped above: gone now, or under WhatIf recorded as 'wouldDrop'.
     DELETE FROM temp_checks_put_back pb
@@ -2415,23 +2410,15 @@ BEGIN
     SELECT STRING_AGG('RAISE NOTICE ''  Put back check constraint %'', ''' || REPLACE((pb."TableSchema" || '.' || pb."TableName" || '.' || pb."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       'ALTER TABLE ' || "SchemaSmith"."QuoteName"(pb."TableSchema") || '.' || "SchemaSmith"."QuoteName"(pb."TableName") ||
                       ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(pb."Name") || pb."Definition" || ';' || CHR(10) ||
-                      CASE WHEN pb."Online" AND p_WhatIf THEN v."Validate" || CHR(10)
-                           WHEN pb."Online" THEN 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating constraint ' || pb."TableSchema" || '.' || pb."TableName" || '.' || pb."Name") || ', ' ||
-                                                 quote_literal(v."Validate") || ', NULL, NULL);' || CHR(10)
-                           ELSE '' END ||
-                      -- Mode comes before ActionType so the row ends in a quoted value, which a preview's printed script leaves out.
-                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Mode", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' ||
-                      REPLACE((pb."TableSchema" || '.' || pb."TableName" || '.' || pb."Name")::TEXT, '''', '''''') || ''', ' ||
-                      CASE WHEN pb."Online" THEN '''online''' ELSE 'NULL' END || ', ''created'');', CHR(10))
+                      'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' ||
+                      REPLACE((pb."TableSchema" || '.' || pb."TableName" || '.' || pb."Name")::TEXT, '''', '''''') || ''', ''created'');', CHR(10))
       INTO sql_script
-      FROM temp_checks_put_back pb
-      CROSS JOIN LATERAL (SELECT 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(pb."TableSchema") || '.' || "SchemaSmith"."QuoteName"(pb."TableName") ||
-                                 ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(pb."Name") || ';' AS "Validate") v;
+      FROM temp_checks_put_back pb;
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
     -- Under WhatIf the 'wouldCreate' row also tells MissingIndexesAndConstraintsQuench the check is printed already.
     IF p_WhatIf THEN
       INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Mode", "ActionType")
-        SELECT pg_backend_pid(), 'constraint', pb."TableSchema" || '.' || pb."TableName" || '.' || pb."Name", CASE WHEN pb."Online" THEN 'online' END, 'wouldCreate'
+        SELECT pg_backend_pid(), 'constraint', pb."TableSchema" || '.' || pb."TableName" || '.' || pb."Name", NULL, 'wouldCreate'
           FROM temp_checks_put_back pb;
     END IF;
 

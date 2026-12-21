@@ -775,13 +775,14 @@ BEGIN
    WHERE p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                                WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
                                  AND a."ObjectName" = r."AuditName");
-  -- A scratch check a stopped online replace left behind, that no replace below reuses.
+  -- A scratch check a stopped online replace left behind, that no replace below reuses. Only a name this tool makes (the
+  -- prefix and sixteen hex digits) and only while NOT VALID: a scratch that validates is renamed in the same batch.
   SELECT STRING_AGG('ALTER TABLE ' || "SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name") ||
                     ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(con.conname) || ';', CHR(10))
     INTO sql_script
     FROM temp_tables tt
     JOIN pg_constraint con ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name"))
-                          AND con.contype = 'c' AND con.conname LIKE 'ss\_swapc\_%'
+                          AND con.contype = 'c' AND con.conname ~ '^ss_swapc_[0-9a-f]{16}$' AND NOT con.convalidated
    WHERE NOT EXISTS (SELECT 1 FROM temp_check_replace r
                       WHERE r."Online" AND r."TableSchema" = tt."Schema" AND r."TableName" = tt."Name"
                         AND con.conname = 'ss_swapc_' || LEFT(md5(r."TableSchema" || '.' || r."TableName" || '.' || r."LiveName"), 16));
@@ -804,8 +805,9 @@ BEGIN
                     'ALTER TABLE ' || v."Table" || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(v."Scratch") ||
                     ', ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(v."Scratch") || r."Definition" || ';' || CHR(10) ||
                     CASE WHEN p_WhatIf THEN v."Validate" || CHR(10) || v."FollowUp"
-                         ELSE 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating constraint ' || r."AuditName") || ', ' || quote_literal(v."Validate") || ', NULL, ' ||
-                              quote_literal(v."FollowUp") || ');' END, CHR(10))
+                         ELSE 'CALL "SchemaSmith"."DeferOnlineWorkWithUndo"(' || quote_literal('Validating constraint ' || r."AuditName") || ', ' || quote_literal(v."Validate") || ', ' ||
+                              quote_literal(v."FollowUp") || ', ' ||
+                              quote_literal('ALTER TABLE ' || v."Table" || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(v."Scratch") || ';') || ');' END, CHR(10))
     INTO sql_script
     FROM temp_check_replace r
     CROSS JOIN LATERAL (SELECT "SchemaSmith"."QuoteName"(r."TableSchema") || '.' || "SchemaSmith"."QuoteName"(r."TableName") AS "Table",

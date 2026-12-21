@@ -12,6 +12,9 @@ namespace Schema.UnitTests.DataAccess;
 public class PostgreSqlOnlineWorkTests
 {
     private sealed class BuildFailedException() : DbException("could not create unique index");
+    private sealed class UndoFailedException() : DbException("lock timeout");
+
+    private const string Undo = "ALTER TABLE \"public\".\"t\" DROP CONSTRAINT IF EXISTS \"ss_swapc_0123456789abcdef\";";
 
     private const string Build = "CREATE INDEX CONCURRENTLY \"ix\" ON \"public\".\"t\" (a);";
     private const string Cleanup = "\"public\".\"ix\"";
@@ -19,7 +22,8 @@ public class PostgreSqlOnlineWorkTests
     private const string DropInvalid = "DROP INDEX CONCURRENTLY IF EXISTS \"public\".\"ix\"";
 
     // A command whose queue holds one build, and which fails that build the given number of times.
-    private static (IDbCommand Command, List<string> Executed) Queue(int failures, string cleanup = Cleanup, bool leavesInvalidIndex = true)
+    private static (IDbCommand Command, List<string> Executed) Queue(int failures, string cleanup = Cleanup, bool leavesInvalidIndex = true,
+                                                                    string onFailure = null, bool undoFails = false)
     {
         var command = Substitute.For<IDbCommand>();
         command.Parameters.Returns(Substitute.For<IDataParameterCollection>());
@@ -32,6 +36,8 @@ public class PostgreSqlOnlineWorkTests
         reader.GetString(2).Returns(cleanup);
         reader.IsDBNull(3).Returns(false);
         reader.GetString(3).Returns(FollowUp);
+        reader.IsDBNull(4).Returns(onFailure == null);
+        reader.GetString(4).Returns(onFailure);
         command.ExecuteReader().Returns(reader);
 
         var executed = new List<string>();
@@ -40,6 +46,7 @@ public class PostgreSqlOnlineWorkTests
         {
             executed.Add(command.CommandText);
             if (command.CommandText == Build && left-- > 0) throw new BuildFailedException();
+            if (undoFails && command.CommandText == onFailure) throw new UndoFailedException();
         });
         return (command, executed);
     }
@@ -97,5 +104,34 @@ public class PostgreSqlOnlineWorkTests
 
         command.DidNotReceive().ExecuteNonQuery();
         command.DidNotReceive().ExecuteReader();
+    }
+
+    [Test]
+    public void AStatementThatFailsForGood_RunsItsUndo_ThenFailsTheDeploy_WithNoFollowUp()
+    {
+        var (command, executed) = Queue(failures: 1, cleanup: null, onFailure: Undo);
+
+        Assert.Throws<BuildFailedException>(() => PostgreSqlOnlineWork.Run(command, _ => { }, _ => { }));
+        Assert.That(executed, Is.EqualTo(new[] { Build, Undo }), "the scratch it added is taken away, and the old one is not dropped");
+    }
+
+    [Test]
+    public void AnUndoThatFailsToo_IsLogged_AndTheStatementsOwnFailureIsReported()
+    {
+        var (command, _) = Queue(failures: 1, cleanup: null, onFailure: Undo, undoFails: true);
+        var log = new List<string>();
+
+        Assert.Throws<BuildFailedException>(() => PostgreSqlOnlineWork.Run(command, log.Add, _ => { }));
+        Assert.That(log, Has.Some.Contains("Could not take away what the failed step added (lock timeout)"));
+    }
+
+    [Test]
+    public void AStatementThatSucceeds_DoesNotRunItsUndo()
+    {
+        var (command, executed) = Queue(failures: 0, cleanup: null, onFailure: Undo);
+
+        PostgreSqlOnlineWork.Run(command, _ => { }, _ => { });
+
+        Assert.That(executed, Is.EqualTo(new[] { Build, FollowUp, "DROP TABLE IF EXISTS pg_temp.temp_deferred_online_work" }));
     }
 }

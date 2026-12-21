@@ -14,7 +14,8 @@ namespace Schema.DataAccess;
 /// same session once the procedure has returned: each statement alone, then its follow-up. A build that fails leaves
 /// its index behind, invalid, so that index is dropped and the build tried once more; a second failure is the deploy's,
 /// with the invalid index dropped first so the next deploy starts clean. A build that fails without leaving an invalid
-/// index (the name is taken by a valid index on another table) fails at once, and that index is left alone.
+/// index (the name is taken by a valid index on another table) fails at once, and that index is left alone. A statement
+/// that fails for good runs its OnFailure first, which takes away the scratch check or key a refused validation leaves.
 /// </summary>
 /// <remarks>
 /// Public because whoever calls a table procedure with OnlineApply on must run the queue afterwards on the same session,
@@ -23,7 +24,7 @@ namespace Schema.DataAccess;
 /// </remarks>
 public static class PostgreSqlOnlineWork
 {
-    internal sealed record Item(string Description, string Statement, string CleanupIndex, string FollowUp);
+    internal sealed record Item(string Description, string Statement, string CleanupIndex, string FollowUp, string OnFailure);
 
     private const string QueueTable = "pg_temp.temp_deferred_online_work";
 
@@ -45,11 +46,12 @@ public static class PostgreSqlOnlineWork
         if (!Convert.ToBoolean(command.ExecuteScalar(), CultureInfo.InvariantCulture))
             return items;
 
-        command.CommandText = $"SELECT \"Description\", \"Statement\", \"CleanupIndex\", \"FollowUp\" FROM {QueueTable} ORDER BY \"Seq\"";
+        command.CommandText = $"SELECT \"Description\", \"Statement\", \"CleanupIndex\", \"FollowUp\", \"OnFailure\" FROM {QueueTable} ORDER BY \"Seq\"";
         using var reader = command.ExecuteReader();
         while (reader.Read())
             items.Add(new Item(reader.GetString(0), reader.GetString(1),
-                reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3)));
+                reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4)));
         return items;
     }
 
@@ -57,6 +59,25 @@ public static class PostgreSqlOnlineWork
     {
         log($"    {item.Description}");
         logStatement(item.Statement);
+        try
+        {
+            RunStatement(command, item, log);
+        }
+        catch (DbException) when (!string.IsNullOrWhiteSpace(item.OnFailure))
+        {
+            TryUndo(command, item.OnFailure, log, logStatement);
+            throw;
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.FollowUp))
+        {
+            logStatement(item.FollowUp);
+            Execute(command, item.FollowUp);
+        }
+    }
+
+    private static void RunStatement(IDbCommand command, Item item, Action<string> log)
+    {
         try
         {
             Execute(command, item.Statement);
@@ -77,11 +98,20 @@ public static class PostgreSqlOnlineWork
                 throw;
             }
         }
+    }
 
-        if (!string.IsNullOrWhiteSpace(item.FollowUp))
+    // The statement's own failure is what the deploy reports; an undo that fails too is logged, and the next deploy's keys
+    // step drops a scratch constraint it finds.
+    private static void TryUndo(IDbCommand command, string undo, Action<string> log, Action<string> logStatement)
+    {
+        logStatement(undo);
+        try
         {
-            logStatement(item.FollowUp);
-            Execute(command, item.FollowUp);
+            Execute(command, undo);
+        }
+        catch (DbException e)
+        {
+            log($"    Could not take away what the failed step added ({e.Message.Split('\n')[0].Trim()}); the next deploy does");
         }
     }
 

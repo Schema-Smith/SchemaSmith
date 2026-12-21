@@ -117,12 +117,14 @@ BEGIN
   END IF;
 
   -- A scratch key a stopped online replace left behind, that no replace below reuses.
+  -- Only a name this tool makes (the prefix and sixteen hex digits) and only while NOT VALID: a scratch that validates is
+  -- renamed in the same batch.
   SELECT STRING_AGG('ALTER TABLE ' || "SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name") ||
                     ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(con.conname) || ';', CHR(10))
     INTO sql_script
     FROM temp_tables tt
     JOIN pg_catalog.pg_constraint con ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name"))
-                                     AND con.contype = 'f' AND con.conname LIKE 'ss\_swapf\_%' AND con.conparentid = 0
+                                     AND con.contype = 'f' AND con.conname ~ '^ss_swapf_[0-9a-f]{16}$' AND NOT con.convalidated AND con.conparentid = 0
    WHERE NOT EXISTS (SELECT 1 FROM temp_fk_to_replace r
                       WHERE r."Online" AND r."TableSchema" = tt."Schema" AND r."TableName" = tt."Name" AND r."Scratch" = con.conname);
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
@@ -144,8 +146,9 @@ BEGIN
                          THEN 'COMMENT ON CONSTRAINT ' || "SchemaSmith"."QuoteName"(r."Scratch") || ' ON ' || v."Table" || ' IS ' || quote_literal(r."Comment") || ';' || CHR(10)
                          ELSE '' END ||
                     CASE WHEN p_WhatIf THEN v."Validate" || CHR(10) || v."FollowUp"
-                         ELSE 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating foreign key ' || r."TableSchema" || '.' || r."TableName" || '.' || r."Name") || ', ' ||
-                              quote_literal(v."Validate") || ', NULL, ' || quote_literal(v."FollowUp") || ');' END, CHR(10))
+                         ELSE 'CALL "SchemaSmith"."DeferOnlineWorkWithUndo"(' || quote_literal('Validating foreign key ' || r."TableSchema" || '.' || r."TableName" || '.' || r."Name") || ', ' ||
+                              quote_literal(v."Validate") || ', ' || quote_literal(v."FollowUp") || ', ' ||
+                              quote_literal('ALTER TABLE ' || v."Table" || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(r."Scratch") || ';') || ');' END, CHR(10))
     INTO sql_script
     FROM temp_fk_to_replace r
     CROSS JOIN LATERAL (SELECT "SchemaSmith"."QuoteName"(r."TableSchema") || '.' || "SchemaSmith"."QuoteName"(r."TableName") AS "Table") n

@@ -115,7 +115,8 @@ public class ColumnCheckAlterTests : ObjectScriptDeployFixture
         });
     }
 
-    // OnlineApply: the declared check goes back on NOT VALID with the column's change and is validated after that step.
+    // OnlineApply: the type change holds the table for its rewrite anyway, so the declared check goes back on validated in
+    // the same transaction, as without OnlineApply.
     private static readonly System.Collections.Generic.Dictionary<string, string> Online = new() { ["OnlineApply"] = "Prefer" };
 
     private bool Validated() =>
@@ -134,12 +135,15 @@ public class ColumnCheckAlterTests : ObjectScriptDeployFixture
             Assert.That(ColumnType(), Is.EqualTo("numeric(12,2)"));
             Assert.That(Checks(), Is.EqualTo("CHECK ((v > (1)::numeric))"), "one check, as declared");
             Assert.That(Validated(), Is.True, "and validated");
-            Assert.That(run.Audit, Has.Some.Matches<ChangeAuditRow>(r => r.ObjectName == "public.cca_orders.CK_cca_orders_v" && r.Action == "created" && r.Mode == "online"));
+            Assert.That(run.Audit, Has.Some.Matches<ChangeAuditRow>(r => r.ObjectName == "public.cca_orders.CK_cca_orders_v" && r.Action == "created" && r.Mode == null),
+                "not recorded as online: it was validated under the rewrite's lock");
         });
     }
 
+    // red before: the declared check went on NOT VALID and its validation after the step failed, so the column had changed
+    // and the old check was gone.
     [Test]
-    public void Online_AColumnChange_WithACheckTheRowsBreak_StopsAtTheValidation_WithTheDeclaredCheckInForce()
+    public void Online_AColumnChange_WithACheckTheRowsBreak_KeepsTheColumnAndTheOldCheck()
     {
         DeployedWithARow(null, "v > 0");
         WriteTable("NUMERIC(12,2)", null, "v > 10");
@@ -149,8 +153,10 @@ public class ColumnCheckAlterTests : ObjectScriptDeployFixture
         Assert.Multiple(() =>
         {
             Assert.That(run.Failure, Is.Not.Null, "the row breaks the declared check: " + string.Join(" | ", run.Log));
-            Assert.That(Checks(), Is.EqualTo("CHECK ((v > (10)::numeric)) NOT VALID"), "the declared check, not validated");
-            Assert.That(Refused($"INSERT INTO public.{Table} (id, v) VALUES (2, 3)"), Is.True, "which refuses a new row it does not allow");
+            Assert.That(ColumnType(), Is.EqualTo("numeric(9,2)"), "the column is as it was");
+            Assert.That(Checks(), Is.EqualTo("CHECK ((v > (0)::numeric))"), "and so is its check");
+            Assert.That(Refused($"INSERT INTO public.{Table} (id, v) VALUES (2, -1)"), Is.True, "which still refuses a row");
+            Assert.That(Refused($"INSERT INTO public.{Table} (id, v) VALUES (3, 3)"), Is.False, "and only the old rule holds");
         });
     }
 

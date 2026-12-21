@@ -264,6 +264,8 @@ public class KeepOldConstraintFollowUpTests : ObjectScriptDeployFixture
             Assert.That(run.Failure, Is.Not.Null, "a stored row has b = 0: " + string.Join(" | ", run.Log));
             Assert.That(ConstraintDefinition("kof_ck", "ck_kof_ck"), Is.EqualTo("CHECK ((a > 0))"), "the old check stays");
             Assert.That(Refused("INSERT INTO public.kof_ck (id, a, b) VALUES (2, -1, 5)", "23514"), Is.True, "and still refuses a = -1");
+            Assert.That(ScratchObjects(), Is.Zero, "no scratch check is left");
+            Assert.That(Refused("INSERT INTO public.kof_ck (id, a, b) VALUES (3, 5, -1)", "23514"), Is.False, "so a row the old check allows goes in");
         });
     }
 
@@ -323,6 +325,8 @@ public class KeepOldConstraintFollowUpTests : ObjectScriptDeployFixture
             Assert.That(run.Failure, Is.Not.Null, "the child's pid 1 is no k: " + string.Join(" | ", run.Log));
             Assert.That(ConstraintDefinition("kof_fk_child", "fk_kof_fk_child"), Does.Contain("REFERENCES kof_fk_parent(id)"), "the old key stays");
             Assert.That(Refused("INSERT INTO public.kof_fk_child (id, pid) VALUES (2, 100)", "23503"), Is.True, "and still refuses a pid that is no id");
+            Assert.That(ScratchObjects(), Is.Zero, "no scratch key is left");
+            Assert.That(Refused("INSERT INTO public.kof_fk_child (id, pid) VALUES (3, 1)", "23503"), Is.False, "so a pid the old key allows goes in");
         });
     }
 
@@ -495,6 +499,31 @@ public class KeepOldConstraintFollowUpTests : ObjectScriptDeployFixture
         {
             Assert.That(ConstraintDefinition("kof_fk_child", "fk_kof_fk_child"), Does.Contain("REFERENCES kof_fk_parent(k)"), string.Join(" | ", run.Log));
             Assert.That(ChildKeyType(), Is.EqualTo("bigint"));
+        });
+    }
+
+    // A run stopped before the validation leaves the scratch check (the failed run stands in for a stop); the resumed
+    // deploy reuses it when the rows fit and takes it away when they refuse it again.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Online_ACheckReplaceThatStops_TheResumedDeployLeavesNoScratch(bool rowsFitOnResume)
+    {
+        WritePackage(Folders, "Between");
+        WriteCheckTable("a > 0");
+        Deploy();
+        Exec("INSERT INTO public.kof_ck (id, a, b) VALUES (1, 1, 0)");
+
+        WriteCheckTable("b > 0");
+        var stopped = Deploy(expectSuccess: false, settings: Online, checkpointDir: _checkpointDir);
+        Assert.That(stopped.Failure, Is.Not.Null, "a stored row has b = 0: " + string.Join(" | ", stopped.Log));
+
+        if (rowsFitOnResume) Exec("UPDATE public.kof_ck SET b = 1 WHERE id = 1");
+        var resumed = Deploy(expectSuccess: rowsFitOnResume, settings: Online, checkpointDir: _checkpointDir, resume: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ScratchObjects(), Is.Zero, "no scratch check is left: " + string.Join(" | ", resumed.Log));
+            Assert.That(ConstraintDefinition("kof_ck", "ck_kof_ck"), Is.EqualTo(rowsFitOnResume ? "CHECK ((b > 0))" : "CHECK ((a > 0))"));
         });
     }
 }
