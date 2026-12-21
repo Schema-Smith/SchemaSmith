@@ -52,6 +52,25 @@ public class ScriptsPullNoImageTests
     public void NoScript_PullsAnImage() =>
         Assert.That(Offenders(DockerPull), Is.Empty, "the scripts pull nothing: check with ss_require_images instead");
 
+    // The floor sweep reads the ceiling's version from the local copy of each `latest`, so it first asks the registry
+    // whether that copy is still the one served; a stale copy would report a moved ceiling as covered.
+    [Test]
+    public void TheCeilingCheck_AsksTheRegistryWhetherTheLocalLatestIsCurrent_BeforeReadingItsVersion()
+    {
+        var sweep = File.ReadAllText(Path.Join(RepoSources.Root, "scripts", "run-floor-sweep.sh"));
+        var start = sweep.IndexOf("assert_latest_is_covered() {", StringComparison.Ordinal);
+        Assert.That(start, Is.GreaterThanOrEqualTo(0), "the floor sweep's ceiling check");
+        var body = sweep[start..sweep.IndexOf("\n}", start, StringComparison.Ordinal)];
+        var check = body.IndexOf("ss_latest_is_current \"$img:latest\"", StringComparison.Ordinal);
+        Assert.Multiple(() =>
+        {
+            Assert.That(check, Is.GreaterThanOrEqualTo(0), body);
+            Assert.That(check, Is.LessThan(body.IndexOf("docker run", StringComparison.Ordinal)), "before the version is read");
+            Assert.That(File.ReadAllText(Path.Join(RepoSources.Root, "scripts", "require-images.sh")),
+                        Does.Contain("ss_latest_is_current() {").And.Contain("docker buildx imagetools inspect"), "it asks the registry's manifest");
+        });
+    }
+
     [Test]
     public void EveryDockerBuild_ChecksItsBaseImagesFirst()
     {

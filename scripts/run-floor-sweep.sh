@@ -141,6 +141,8 @@ TRX_DIR="TestResults/floor/$(date +%Y%m%d-%H%M%S)"
 assert_latest_is_covered() {
   local img="$1" ver major
   ss_require_images "$img:latest" || { FAILED=1; return; }
+  # The version is read from the local copy, so a copy older than the registry's would hide a moved ceiling.
+  ss_latest_is_current "$img:latest" || { FAILED=1; return; }
   ver=$(docker run --pull never --rm "$img:latest" sh -c 'mysqld --version 2>/dev/null || mariadbd --version 2>/dev/null || postgres --version 2>/dev/null' 2>/dev/null | grep -oE "[0-9]+\.[0-9]+(\.[0-9]+)?" | head -1)
   if [ -z "$ver" ]; then
     echo "  !! could not resolve $img:latest -- treating as a FAILURE, an unresolved ceiling is the"
