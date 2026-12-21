@@ -60,6 +60,22 @@ BEGIN
     DECLARE v_SavedChecks INT DEFAULT 1;
     DECLARE v_SaLock VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
+    -- The check before the drops, one changed key at a time, and what it refused.
+    DECLARE v_FkRefused INT DEFAULT 0;
+    DECLARE v_FkStrict TINYINT DEFAULT 0;
+    DECLARE v_FkReady INT DEFAULT 0;
+    DECLARE v_FkHeld INT DEFAULT 0;
+    DECLARE v_FkTableName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    DECLARE v_FkConstraintName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    DECLARE v_FkRefSchemaCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+    DECLARE v_FkRefTableCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+    DECLARE v_FkRefSchemaKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    DECLARE v_FkRefTableKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    DECLARE v_FkRefColumns TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    -- A failure in the creates, held until the keys a table rebuild set aside are back (STEP 2b).
+    DECLARE v_FkFailErrno INT DEFAULT 0;
+    DECLARE v_FkFailError VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_Done = TRUE;
 
     SET SESSION group_concat_max_len = 1000000;
@@ -77,6 +93,18 @@ BEGIN
         AuditName VARCHAR(300) COLLATE utf8mb4_bin NOT NULL,
         -- Counts the rows the key as declared would refuse (see the check before the drops).
         BreakingRowsSql TEXT,
+        -- The referenced table and columns as declared, for the check that the table has an index the key can use.
+        RefSchema VARCHAR(128) COLLATE utf8mb4_bin,
+        RefTable VARCHAR(128) COLLATE utf8mb4_bin,
+        RefSchemaKey VARCHAR(260) COLLATE utf8mb4_bin,
+        RefTableKey VARCHAR(260) COLLATE utf8mb4_bin,
+        RefColumns TEXT COLLATE utf8mb4_bin,
+        -- The live key as it stands, put back if the index swap it waits for is refused.
+        OldKeySql TEXT,
+        Refused TINYINT NOT NULL DEFAULT 0,
+        -- The swap of the referenced table's index that the index step held back for a foreign key on its old columns.
+        HeldTableKey VARCHAR(260) COLLATE utf8mb4_bin,
+        HeldIndexKey VARCHAR(260) COLLATE utf8mb4_bin,
         PRIMARY KEY (TableName, ConstraintName)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -119,6 +147,7 @@ BEGIN
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         ReferencedTable VARCHAR(128),
+        ReferencedSchema VARCHAR(128),
         DeleteRule VARCHAR(64),
         UpdateRule VARCHAR(64),
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
@@ -129,9 +158,9 @@ BEGIN
         KEY ix_key (TableKey, ConstraintKey)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-    INSERT INTO _SchemaSmith_ExistingFKs (TableName, ConstraintName, ReferencedTable, DeleteRule, UpdateRule,
+    INSERT INTO _SchemaSmith_ExistingFKs (TableName, ConstraintName, ReferencedTable, ReferencedSchema, DeleteRule, UpdateRule,
                                           TableKey, ConstraintKey, ReferencedTableKey, ReferencedSchemaKey)
-    SELECT tc.TABLE_NAME, tc.CONSTRAINT_NAME, rc.REFERENCED_TABLE_NAME, rc.DELETE_RULE, rc.UPDATE_RULE,
+    SELECT tc.TABLE_NAME, tc.CONSTRAINT_NAME, rc.REFERENCED_TABLE_NAME, rc.UNIQUE_CONSTRAINT_SCHEMA, rc.DELETE_RULE, rc.UPDATE_RULE,
            SchemaSmith_IdentifierKey(tc.TABLE_NAME), SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME),
            SchemaSmith_IdentifierKey(rc.REFERENCED_TABLE_NAME),
            -- The referenced table's database: the unique key it references lives in it.
@@ -150,7 +179,8 @@ BEGIN
     -- ConstraintName is the server's spelling: it is what the drop names, and it can differ from the package's.
     -- A row with a NULL in any key column passes a key (MATCH SIMPLE), and so does a parent row with one; CONCAT is NULL
     -- when any part is. The lists are the ones the create below writes, so the comparison is the engine's own.
-    INSERT INTO _SchemaSmith_ModifiedFKs (TableName, ConstraintName, AuditName, BreakingRowsSql)
+    INSERT INTO _SchemaSmith_ModifiedFKs (TableName, ConstraintName, AuditName, BreakingRowsSql,
+                                          RefSchema, RefTable, RefSchemaKey, RefTableKey, RefColumns, OldKeySql)
     SELECT
         SchemaSmith_StripBacktickWrapping(f.TableName) AS TableName,
         e.ConstraintName AS ConstraintName,
@@ -161,7 +191,18 @@ BEGIN
                     THEN CONCAT('`', SchemaSmith_EscapeBackticks(f.RelatedTableSchema), '`.')
                     ELSE CONCAT('`', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.')
                END,
-               f.RelatedTable, ' WHERE CONCAT(', f.RelatedColumns, ') IS NOT NULL)') AS BreakingRowsSql
+               f.RelatedTable, ' WHERE CONCAT(', f.RelatedColumns, ') IS NOT NULL)') AS BreakingRowsSql,
+        IF(IFNULL(CHAR_LENGTH(TRIM(f.RelatedTableSchema)), 0) = 0, CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_bin,
+           CONVERT(SchemaSmith_StripBacktickWrapping(f.RelatedTableSchema) USING utf8mb4) COLLATE utf8mb4_bin) AS RefSchema,
+        CONVERT(SchemaSmith_StripBacktickWrapping(f.RelatedTable) USING utf8mb4) COLLATE utf8mb4_bin AS RefTable,
+        IF(IFNULL(CHAR_LENGTH(TRIM(f.RelatedTableSchema)), 0) = 0, SchemaSmith_IdentifierKey(p_DatabaseName),
+           SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(f.RelatedTableSchema))) AS RefSchemaKey,
+        f.RelatedTableKey AS RefTableKey,
+        CONVERT(SchemaSmith_NormalizeIndexColumns(f.RelatedColumns) USING utf8mb4) COLLATE utf8mb4_bin AS RefColumns,
+        CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(e.TableName),
+               '` ADD CONSTRAINT `', SchemaSmith_EscapeBackticks(e.ConstraintName), '` FOREIGN KEY (', c.FkColumns, ') REFERENCES `',
+               SchemaSmith_EscapeBackticks(e.ReferencedSchema), '`.`', SchemaSmith_EscapeBackticks(e.ReferencedTable), '` (', c.RefColumns,
+               ') ON DELETE ', e.DeleteRule, ' ON UPDATE ', e.UpdateRule) AS OldKeySql
     FROM _SchemaSmith_ForeignKeys f
     JOIN _SchemaSmith_ExistingFKs e
         ON e.TableKey = f.TableKey
@@ -190,34 +231,128 @@ BEGIN
         OR CAST(LOWER(c.RefColumns) AS BINARY) != CAST(LOWER(SchemaSmith_NormalizeIndexColumns(f.RelatedColumns)) AS BINARY)
     );
 
-    -- A key cannot be dropped and added under one name in one statement, and DDL is not transactional, so a key the rows
-    -- would refuse is found before anything is dropped: dropped first, the refused add left the table with no key at all.
-    -- Rows written between this read and the add can still refuse it.
+    -- A key cannot be dropped and added under one name in one statement, and DDL is not transactional, so what would refuse
+    -- the key as declared is found before anything is dropped: dropped first, the refused add left the table with no key.
+    -- Two things refuse it: rows with no matching row in the referenced table, and (on a real run, after the index step)
+    -- a referenced table with no index the key can use. A refused key keeps its old form and the rest of the run goes on,
+    -- so the keys a table rebuild set aside still come back (STEP 2b); the run fails after that, naming it. Rows written
+    -- between this read and the add can still refuse it.
+    -- Filled by MissingIndexesAndConstraintsQuench in this session; empty otherwise.
+    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_HeldIndexSwaps (
+        RowId INT AUTO_INCREMENT PRIMARY KEY,
+        DbKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        IndexKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        AuditName TEXT,
+        Stmt TEXT,
+        IsSwap TINYINT NOT NULL DEFAULT 1,
+        OnlineMode VARCHAR(8) NOT NULL DEFAULT 'OFF',
+        Announced TINYINT NOT NULL DEFAULT 0,
+        KEY ix_held (TableKey, IndexKey)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    -- MySQL 8.4 takes a key only on a whole primary or unique key while restrict_fk_on_non_standard_key is on. The setting is
+    -- named only inside a prepared statement: a server without it would refuse to create this procedure.
+    SET @ss_fk_strict := 0;
+    IF p_WhatIf = 0 AND VERSION() NOT LIKE '%MariaDB%' THEN
+        BEGIN
+            DECLARE EXIT HANDLER FOR SQLEXCEPTION SET @ss_fk_strict := 0;
+            PREPARE ss_fk_strict_stmt FROM 'SET @ss_fk_strict := @@SESSION.restrict_fk_on_non_standard_key';
+            EXECUTE ss_fk_strict_stmt;
+            DEALLOCATE PREPARE ss_fk_strict_stmt;
+        END;
+    END IF;
+    SET v_FkStrict = IF(COALESCE(@ss_fk_strict, 0) = 1, 1, 0);
+
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKBreakingChecks;
-    CREATE TEMPORARY TABLE _SchemaSmith_FKBreakingChecks (RowId INT AUTO_INCREMENT PRIMARY KEY, AuditName VARCHAR(300), Stmt TEXT)
+    CREATE TEMPORARY TABLE _SchemaSmith_FKBreakingChecks (RowId INT AUTO_INCREMENT PRIMARY KEY, AuditName VARCHAR(300), Stmt TEXT,
+                                                          TableName VARCHAR(128) COLLATE utf8mb4_bin, ConstraintName VARCHAR(128) COLLATE utf8mb4_bin,
+                                                          RefSchema VARCHAR(128) COLLATE utf8mb4_bin, RefTable VARCHAR(128) COLLATE utf8mb4_bin,
+                                                          RefSchemaKey VARCHAR(260) COLLATE utf8mb4_bin, RefTableKey VARCHAR(260) COLLATE utf8mb4_bin,
+                                                          RefColumns TEXT COLLATE utf8mb4_bin)
         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-    INSERT INTO _SchemaSmith_FKBreakingChecks (AuditName, Stmt)
-    SELECT AuditName, BreakingRowsSql FROM _SchemaSmith_ModifiedFKs ORDER BY AuditName;
+    INSERT INTO _SchemaSmith_FKBreakingChecks (AuditName, Stmt, TableName, ConstraintName, RefSchema, RefTable, RefSchemaKey, RefTableKey, RefColumns)
+    SELECT AuditName, BreakingRowsSql, TableName, ConstraintName, RefSchema, RefTable, RefSchemaKey, RefTableKey, RefColumns
+      FROM _SchemaSmith_ModifiedFKs ORDER BY AuditName;
     SET @ss_fk_refused := 0;
     SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKBreakingChecks) INTO @v_fkchk_id;
     WHILE @v_fkchk_id IS NOT NULL DO
         SELECT AuditName, Stmt INTO @ss_fk_audit, @exec_sql FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id;
+        SET v_FkTableName = (SELECT TableName FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id);
+        SET v_FkConstraintName = (SELECT ConstraintName FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id);
         SET @ss_fk_breaking := 0;
         PREPARE stmt FROM @exec_sql;
         EXECUTE stmt;
         DEALLOCATE PREPARE stmt;
         IF @ss_fk_breaking > 0 THEN
             SET @ss_fk_refused := @ss_fk_refused + 1;
+            UPDATE _SchemaSmith_ModifiedFKs SET Refused = 1 WHERE TableName = v_FkTableName AND ConstraintName = v_FkConstraintName;
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse foreign key ', '  Foreign key '), @ss_fk_audit, ' as declared: ',
                                             @ss_fk_breaking, ' row(s) have no matching row in the referenced table; the key as it is stays'));
+        ELSEIF p_WhatIf = 0 THEN
+            -- Under WhatIf the index step changed nothing, so the referenced table's indexes are not yet what this run makes them.
+            SET v_FkRefSchemaCi = (SELECT RefSchema FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id);
+            SET v_FkRefTableCi = (SELECT RefTable FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id);
+            SET v_FkRefSchemaKey = (SELECT RefSchemaKey FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id);
+            SET v_FkRefTableKey = (SELECT RefTableKey FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id);
+            SET v_FkRefColumns = (SELECT RefColumns FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id);
+            -- What the engine needs: an index whose leading columns are the referenced ones in order (a prefix or an
+            -- expression part serves no key), or under the 8.4 setting a primary or unique key on exactly those columns.
+            SET v_FkReady = (SELECT COUNT(*)
+                               FROM (SELECT GROUP_CONCAT(IFNULL(CONCAT('`', SchemaSmith_EscapeBackticks(s.COLUMN_NAME), '`', IF(s.SUB_PART IS NULL, '', '(prefix)')), '(expression)')
+                                                         ORDER BY s.SEQ_IN_INDEX SEPARATOR ',') AS Cols,
+                                            MAX(s.NON_UNIQUE) AS NonUnique
+                                       FROM INFORMATION_SCHEMA.STATISTICS s
+                                      WHERE s.TABLE_NAME = v_FkRefTableCi
+                                        AND s.TABLE_SCHEMA = v_FkRefSchemaCi AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_FkRefSchemaKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_FkRefSchemaKey USING utf8mb3)) */
+                                        AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = v_FkRefTableKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(v_FkRefTableKey USING utf8mb3)) */
+                                        AND s.INDEX_TYPE NOT IN ('FULLTEXT', 'SPATIAL')
+                                      GROUP BY s.INDEX_NAME) x
+                              WHERE IF(v_FkStrict = 1,
+                                       x.NonUnique = 0 AND CAST(LOWER(x.Cols) AS BINARY) = CAST(LOWER(v_FkRefColumns) AS BINARY),
+                                       CAST(LEFT(CONCAT(LOWER(x.Cols), ','), CHAR_LENGTH(v_FkRefColumns) + 1) AS BINARY) = CAST(CONCAT(LOWER(v_FkRefColumns), ',') AS BINARY)));
+            IF v_FkReady = 0 THEN
+                -- The index step can have held back the swap that builds it: a foreign key on the old columns stopped it (1553),
+                -- and when that key is this one, the swap can run once its old form is dropped below.
+                SET v_FkHeld = (SELECT COUNT(*) FROM _SchemaSmith_HeldIndexSwaps h
+                                  JOIN _SchemaSmith_Indexes i ON i.TableKey = h.TableKey AND i.IndexKey = h.IndexKey
+                                 WHERE h.DbKey = v_DbKey AND v_FkRefSchemaKey = v_DbKey AND h.TableKey = v_FkRefTableKey
+                                   AND IF(v_FkStrict = 1,
+                                          i.IsUnique = 1 AND CAST(LOWER(SchemaSmith_NormalizeIndexColumns(i.CompareColumns)) AS BINARY) = CAST(LOWER(v_FkRefColumns) AS BINARY),
+                                          CAST(LEFT(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(i.CompareColumns)), ','), CHAR_LENGTH(v_FkRefColumns) + 1) AS BINARY)
+                                              = CAST(CONCAT(LOWER(v_FkRefColumns), ',') AS BINARY)));
+                IF v_FkHeld > 0 THEN
+                    UPDATE _SchemaSmith_ModifiedFKs
+                       SET HeldTableKey = v_FkRefTableKey,
+                           HeldIndexKey = (SELECT MIN(h.IndexKey) FROM _SchemaSmith_HeldIndexSwaps h
+                                             JOIN _SchemaSmith_Indexes i ON i.TableKey = h.TableKey AND i.IndexKey = h.IndexKey
+                                            WHERE h.DbKey = v_DbKey AND h.TableKey = v_FkRefTableKey
+                                              AND IF(v_FkStrict = 1,
+                                                     i.IsUnique = 1 AND CAST(LOWER(SchemaSmith_NormalizeIndexColumns(i.CompareColumns)) AS BINARY) = CAST(LOWER(v_FkRefColumns) AS BINARY),
+                                                     CAST(LEFT(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(i.CompareColumns)), ','), CHAR_LENGTH(v_FkRefColumns) + 1) AS BINARY)
+                                                         = CAST(CONCAT(LOWER(v_FkRefColumns), ',') AS BINARY)))
+                     WHERE TableName = v_FkTableName AND ConstraintName = v_FkConstraintName;
+                ELSE
+                    SET @ss_fk_refused := @ss_fk_refused + 1;
+                    UPDATE _SchemaSmith_ModifiedFKs SET Refused = 1 WHERE TableName = v_FkTableName AND ConstraintName = v_FkConstraintName;
+                    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                    VALUES (CONNECTION_ID(), CONCAT('  Foreign key ', CONVERT(@ss_fk_audit USING utf8mb4) COLLATE utf8mb4_unicode_ci, ' as declared: ',
+                                                    CONVERT(v_FkRefSchemaCi USING utf8mb4) COLLATE utf8mb4_unicode_ci, '.',
+                                                    CONVERT(v_FkRefTableCi USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                                                    IF(v_FkStrict = 1, ' has no primary or unique key on exactly (', ' has no index that begins with ('),
+                                                    CONVERT(v_FkRefColumns USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                                                    IF(v_FkStrict = 1, '), which this server requires while restrict_fk_on_non_standard_key is on', ')'),
+                                                    '; the key as it is stays'));
+                END IF;
+            END IF;
         END IF;
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKBreakingChecks WHERE RowId > @v_fkchk_id) INTO @v_fkchk_id;
     END WHILE;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKBreakingChecks;
-    IF @ss_fk_refused > 0 AND p_WhatIf = 0 THEN
-        -- Keep < 128 chars: MySQL refuses an over-long MESSAGE_TEXT.
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Stored rows break a changed foreign key; no key was changed. See the deploy log for the keys and counts.';
+    SET v_FkRefused = @ss_fk_refused;
+    IF v_FkRefused > 0 AND p_WhatIf = 0 THEN
+        -- A refused key is neither dropped nor counted as changed.
+        DELETE FROM _SchemaSmith_ModifiedFKs WHERE Refused = 1;
     END IF;
 
     -- Drop modified FKs. A key ModifiedTableQuench already previewed as dropped is not counted twice.
@@ -325,7 +460,105 @@ BEGIN
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKModStmts WHERE RowId > @v_fkmod_id) INTO @v_fkmod_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKModStmts;
+
+        -- A swap the index step held back because a foreign key needed the old columns, where that key is one changed here:
+        -- its old form is gone now, so the swap runs. The swap is one statement, so a refused one (rows the new index
+        -- forbids, or another key still on the old columns) leaves the old index, and each key that waited for it goes back
+        -- as it was, with checks off as it stood over its rows, and is counted with the refusals.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKHeldRuns;
+        CREATE TEMPORARY TABLE _SchemaSmith_FKHeldRuns (RowId INT AUTO_INCREMENT PRIMARY KEY, TableKey VARCHAR(260) COLLATE utf8mb4_bin,
+                                                        IndexKey VARCHAR(260) COLLATE utf8mb4_bin, AuditName TEXT, Stmt TEXT, IsSwap TINYINT, OnlineMode VARCHAR(8))
+            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        INSERT INTO _SchemaSmith_FKHeldRuns (TableKey, IndexKey, AuditName, Stmt, IsSwap, OnlineMode)
+        SELECT h.TableKey, h.IndexKey, h.AuditName, h.Stmt, h.IsSwap, h.OnlineMode
+          FROM _SchemaSmith_HeldIndexSwaps h
+         WHERE h.DbKey = v_DbKey
+           AND EXISTS (SELECT 1 FROM _SchemaSmith_ModifiedFKs m WHERE m.HeldTableKey = h.TableKey AND m.HeldIndexKey = h.IndexKey);
+        SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKHeldRuns) INTO @v_fkheld_id;
+        WHILE @v_fkheld_id IS NOT NULL DO
+            SELECT TableKey, IndexKey, AuditName, Stmt, IsSwap, OnlineMode
+              INTO @ss_held_table, @ss_held_index, @ss_auditname, @exec_sql, @ss_swap, @ss_online_mode
+              FROM _SchemaSmith_FKHeldRuns WHERE RowId = @v_fkheld_id;
+            SET @ss_online_form := NULL;
+            SET v_FkFailErrno = 0;
+            SET v_FkFailError = NULL;
+            BEGIN
+                DECLARE EXIT HANDLER FOR SQLEXCEPTION
+                    GET DIAGNOSTICS CONDITION 1 v_FkFailErrno = MYSQL_ERRNO, v_FkFailError = MESSAGE_TEXT;
+                CALL SchemaSmith_ExecuteOnline(@exec_sql, @ss_online_mode, 0, IF(@ss_swap = 2, 2, 0), p_DatabaseName, SUBSTRING_INDEX(@ss_auditname, '.', 1), @ss_online_form);
+            END;
+            IF v_FkFailErrno = 0 THEN
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('  Replaced index ', @ss_auditname, ' once the changed foreign key that needed its old columns was dropped'));
+                INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (CONNECTION_ID(), 'index', @ss_auditname, 'dropped');
+                INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (CONNECTION_ID(), 'index', @ss_auditname, 'created', @ss_online_form);
+                DELETE FROM _SchemaSmith_HeldIndexSwaps WHERE DbKey = v_DbKey AND TableKey = @ss_held_table AND IndexKey = @ss_held_index;
+            ELSE
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('  WARNING: Kept index ', @ss_auditname, ' unchanged: ',
+                                                IF(v_FkFailErrno = 1553, 'a foreign key needs its current columns',
+                                                   CONCAT('its replacement was refused (', COALESCE(v_FkFailError, ''), ')'))));
+                UPDATE _SchemaSmith_HeldIndexSwaps SET Announced = 1 WHERE DbKey = v_DbKey AND TableKey = @ss_held_table AND IndexKey = @ss_held_index;
+                DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKPutBack;
+                CREATE TEMPORARY TABLE _SchemaSmith_FKPutBack (RowId INT AUTO_INCREMENT PRIMARY KEY, AuditName VARCHAR(300), Stmt TEXT,
+                                                               TableName VARCHAR(128) COLLATE utf8mb4_bin, ConstraintName VARCHAR(128) COLLATE utf8mb4_bin)
+                    ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+                INSERT INTO _SchemaSmith_FKPutBack (AuditName, Stmt, TableName, ConstraintName)
+                SELECT AuditName, OldKeySql, TableName, ConstraintName FROM _SchemaSmith_ModifiedFKs
+                 WHERE HeldTableKey = @ss_held_table AND HeldIndexKey = @ss_held_index;
+                SET v_SavedChecks = @@SESSION.foreign_key_checks;
+                SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKPutBack) INTO @v_fkback_id;
+                WHILE @v_fkback_id IS NOT NULL DO
+                    SELECT AuditName, Stmt, TableName, ConstraintName INTO @ss_fk_audit, @exec_sql, @ss_back_table, @ss_back_key
+                      FROM _SchemaSmith_FKPutBack WHERE RowId = @v_fkback_id;
+                    SET @ss_back_error := NULL;
+                    IF @exec_sql IS NULL THEN
+                        SET @ss_back_error := 'its definition could not be read';
+                    ELSE
+                        BEGIN
+                            DECLARE EXIT HANDLER FOR SQLEXCEPTION
+                            BEGIN
+                                GET DIAGNOSTICS CONDITION 1 @ss_back_error = MESSAGE_TEXT;
+                                SET SESSION foreign_key_checks = v_SavedChecks;
+                            END;
+                            SET SESSION foreign_key_checks = 0;
+                            PREPARE stmt FROM @exec_sql;
+                            EXECUTE stmt;
+                            DEALLOCATE PREPARE stmt;
+                            SET SESSION foreign_key_checks = v_SavedChecks;
+                        END;
+                    END IF;
+                    SET @ss_fk_refused := @ss_fk_refused + 1;
+                    SET v_FkRefused = v_FkRefused + 1;
+                    IF @ss_back_error IS NULL THEN
+                        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                        VALUES (CONNECTION_ID(), CONCAT('  Foreign key ', @ss_fk_audit, ' as declared needs index ', @ss_auditname,
+                                                        ' as declared, which was not built; the key is back as it was'));
+                        -- Not dropped after all, so not reported as dropped.
+                        DELETE FROM SchemaSmith_ChangeAudit
+                         WHERE SessionId = CONNECTION_ID() AND ObjectType = 'foreignKey' AND ActionType = 'dropped'
+                           AND CONVERT(LOWER(ObjectName) USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(LOWER(@ss_fk_audit) USING utf8mb4) COLLATE utf8mb4_bin;
+                    ELSE
+                        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                        VALUES (CONNECTION_ID(), CONCAT('  WARNING: Foreign key ', @ss_fk_audit, ' was dropped and could not be put back (', @ss_back_error,
+                                                        '). To restore it as it was, run: ', COALESCE(@exec_sql, '(unknown)')));
+                    END IF;
+                    SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKPutBack WHERE RowId > @v_fkback_id) INTO @v_fkback_id;
+                END WHILE;
+                DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKPutBack;
+            END IF;
+            SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKHeldRuns WHERE RowId > @v_fkheld_id) INTO @v_fkheld_id;
+        END WHILE;
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKHeldRuns;
+        SET v_FkFailErrno = 0;
+        SET v_FkFailError = NULL;
     END IF;
+    -- A held swap no changed key here was waiting for stays held, with the warning the index step left to this step.
+    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+    SELECT CONNECTION_ID(), CONCAT('  WARNING: Kept index ', AuditName, ' unchanged: a foreign key needs its current columns')
+      FROM _SchemaSmith_HeldIndexSwaps
+     WHERE DbKey = v_DbKey AND Announced = 0;
+    DELETE FROM _SchemaSmith_HeldIndexSwaps WHERE DbKey = v_DbKey;
 
     -- =========================================================================
     -- STEP 2: Create missing foreign keys
@@ -446,14 +679,30 @@ BEGIN
         )
         GROUP BY f.TableName;
 
-        SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKCreateStmts) INTO @v_fkcreate_id;
-        WHILE @v_fkcreate_id IS NOT NULL DO
-            SELECT Stmt INTO @exec_sql FROM _SchemaSmith_FKCreateStmts WHERE RowId = @v_fkcreate_id;
-            PREPARE stmt FROM @exec_sql;
-            EXECUTE stmt;
-            DEALLOCATE PREPARE stmt;
-            SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKCreateStmts WHERE RowId > @v_fkcreate_id) INTO @v_fkcreate_id;
-        END WHILE;
+        -- A failed create stops the creates, but the keys a table rebuild set aside still come back (STEP 2b) before the run
+        -- fails with it. With none set aside, the error goes up as it is. (Read before: a statement that reads a table inside
+        -- the handler would clear the error RESIGNAL passes on.)
+        SELECT (SELECT COUNT(*) FROM SchemaSmith_RebuildSetAsideForeignKeys) INTO @ss_fk_any_set_aside;
+        create_missing: BEGIN
+            DECLARE EXIT HANDLER FOR SQLEXCEPTION
+            BEGIN
+                GET DIAGNOSTICS CONDITION 1 v_FkFailErrno = MYSQL_ERRNO, v_FkFailError = MESSAGE_TEXT;
+                IF @ss_fk_any_set_aside = 0 THEN
+                    RESIGNAL;
+                END IF;
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('  Creating foreign keys failed: ', COALESCE(v_FkFailError, ''),
+                                                '. The keys a table rebuild set aside are restored before the run stops.'));
+            END;
+            SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKCreateStmts) INTO @v_fkcreate_id;
+            WHILE @v_fkcreate_id IS NOT NULL DO
+                SELECT Stmt INTO @exec_sql FROM _SchemaSmith_FKCreateStmts WHERE RowId = @v_fkcreate_id;
+                PREPARE stmt FROM @exec_sql;
+                EXECUTE stmt;
+                DEALLOCATE PREPARE stmt;
+                SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKCreateStmts WHERE RowId > @v_fkcreate_id) INTO @v_fkcreate_id;
+            END WHILE;
+        END create_missing;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKCreateStmts;
 
         -- A declared key a table rebuild set aside is added on its own: another deploy's STEP 2b can restore it between
@@ -515,11 +764,17 @@ BEGIN
                          WHERE SessionId = CONNECTION_ID() AND ObjectType = 'foreignKey' AND ActionType = 'created'
                            AND CONVERT(ObjectName USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(@v_fkone_audit USING utf8mb4) COLLATE utf8mb4_unicode_ci;
                     ELSE
-                        -- SIGNAL carries 128 characters; the deploy log keeps the whole error.
+                        -- Raised after STEP 2b, which puts this key back as it was from its record (the old form, over the
+                        -- rows it had), so the declaration the rows refuse does not cost the table its key.
                         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                         VALUES (CONNECTION_ID(), CONCAT('  ', @v_fkone_audit, ' failed: ', v_OneError));
-                        SET @ss_msg = LEFT(v_OneError, 128);
-                        SIGNAL SQLSTATE 'HY000' SET MESSAGE_TEXT = @ss_msg, MYSQL_ERRNO = v_OneErrno;
+                        DELETE FROM SchemaSmith_ChangeAudit
+                         WHERE SessionId = CONNECTION_ID() AND ObjectType = 'foreignKey' AND ActionType = 'created'
+                           AND CONVERT(ObjectName USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(@v_fkone_audit USING utf8mb4) COLLATE utf8mb4_unicode_ci;
+                        IF v_FkFailErrno = 0 THEN
+                            SET v_FkFailErrno = v_OneErrno;
+                            SET v_FkFailError = v_OneError;
+                        END IF;
                     END IF;
                 END IF;
             END;
@@ -744,6 +999,17 @@ BEGIN
             SET @ss_msg = LEFT(CONCAT('Foreign keys set aside by a table rebuild could not be restored: ', v_SaFailed), 128);
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
         END IF;
+    END IF;
+
+    -- What STEP 2 held back, now that the keys a table rebuild set aside are back. SIGNAL carries 128 characters; the deploy
+    -- log keeps the whole error.
+    IF v_FkFailErrno <> 0 THEN
+        SET @ss_msg = LEFT(v_FkFailError, 128);
+        SIGNAL SQLSTATE 'HY000' SET MESSAGE_TEXT = @ss_msg, MYSQL_ERRNO = v_FkFailErrno;
+    END IF;
+    IF v_FkRefused > 0 AND p_WhatIf = 0 THEN
+        -- Keep < 128 chars: MySQL refuses an over-long MESSAGE_TEXT.
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A changed foreign key was refused and kept as it is. See the deploy log for the keys and why.';
     END IF;
 
     -- =========================================================================

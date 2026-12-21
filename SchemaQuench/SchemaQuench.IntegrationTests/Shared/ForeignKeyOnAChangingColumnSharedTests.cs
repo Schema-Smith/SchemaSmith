@@ -1,0 +1,217 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using NUnit.Framework;
+
+namespace SchemaQuench.IntegrationTests.Shared;
+
+// MySQL and MariaDB refuse to change a column a foreign key uses, so the deploy drops the key, changes the column and puts
+// the key back afterwards. Rows that no longer match under the new definitions stop the deploy before the key is dropped.
+public abstract class ForeignKeyOnAChangingColumnSharedTests : ObjectScriptDeployFixture
+{
+    protected const string Parent = "fcc_parent", Child = "fcc_child", TextKey = "fk_fcc_child_k", NumberKey = "fk_fcc_child_d";
+    private const string CaseInsensitive = "utf8mb4_general_ci", Binary = "utf8mb4_bin";
+
+    private string Qualified(string name) => $"`{MainDb}`.`{name}`";
+
+    [SetUp]
+    [TearDown]
+    public void DropTables() => TransientRetry.Run(() =>
+    {
+        Exec($"DROP TABLE IF EXISTS {Qualified(Child)}");
+        Exec($"DROP TABLE IF EXISTS {Qualified(Parent)}");
+    });
+
+    private void WriteTables(string collation = CaseInsensitive, string number = "DECIMAL(6,2)", string text = "VARCHAR(10)", bool childTextNullable = true, string childCollation = null)
+    {
+        WriteFile("Tables", Parent + ".json", $$"""
+            { "Name": "{{Parent}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false },
+                           { "Name": "k", "DataType": "{{text}}", "Collation": "{{collation}}", "Nullable": false },
+                           { "Name": "d", "DataType": "{{number}}", "Nullable": false } ],
+              "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" },
+                           { "Name": "uq_fcc_parent_k", "Unique": true, "IndexColumns": "k" },
+                           { "Name": "uq_fcc_parent_d", "Unique": true, "IndexColumns": "d" } ] }
+            """);
+        WriteFile("Tables", Child + ".json", $$"""
+            { "Name": "{{Child}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false },
+                           { "Name": "k", "DataType": "{{text}}", "Collation": "{{childCollation ?? collation}}", "Nullable": {{(childTextNullable ? "true" : "false")}} },
+                           { "Name": "d", "DataType": "{{number}}", "Nullable": true } ],
+              "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ForeignKeys": [ { "Name": "{{TextKey}}", "Columns": "k", "RelatedTable": "{{Parent}}", "RelatedColumns": "k" },
+                               { "Name": "{{NumberKey}}", "Columns": "d", "RelatedTable": "{{Parent}}", "RelatedColumns": "d" } ] }
+            """);
+    }
+
+    private void Deployed(string childKey)
+    {
+        WritePackage("");
+        WriteTables();
+        Deploy();
+        Exec($"INSERT INTO {Qualified(Parent)} (id, k, d) VALUES (1, 'A', 1.24), (2, 'B', 2.50)");
+        Exec($"INSERT INTO {Qualified(Child)} (id, k, d) VALUES (1, {childKey}, 1.24), (2, NULL, NULL)");
+    }
+
+    private string Collation(string table) => Scalar(
+        $"SELECT COLLATION_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{table}' AND COLUMN_NAME = 'k'")?.ToString();
+
+    private string NumberType(string table) => Scalar(
+        $"SELECT COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{table}' AND COLUMN_NAME = 'd'")?.ToString();
+
+    private string TextType(string table) => Scalar(
+        $"SELECT COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{table}' AND COLUMN_NAME = 'k'")?.ToString();
+
+    private long ForeignKeyCount(string key) => Count(
+        $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{Child}' AND CONSTRAINT_NAME = '{key}' AND CONSTRAINT_TYPE = 'FOREIGN KEY'");
+
+    private static string Log(DeployResult run) => string.Join(" | ", run.Log);
+
+    [Test]
+    public void ACollationChangeTheRowsNoLongerMatch_IsRefused_AndTheKeyAndColumnsStay()
+    {
+        Deployed("'a'");
+        WriteTables(collation: Binary);
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "'a' matches 'A' only case-insensitively: " + Log(run));
+            Assert.That(run.Log, Has.Some.Contains($"{TextKey}` as declared: 1 row(s)"), Log(run));
+            Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1), "the key stays");
+            Assert.That(ForeignKeyCount(NumberKey), Is.EqualTo(1), "the other key on the table stays too");
+            Assert.That(Collation(Parent), Is.EqualTo(CaseInsensitive));
+            Assert.That(Collation(Child), Is.EqualTo(CaseInsensitive));
+        });
+    }
+
+    [Test]
+    public void ACollationChangeTheRowsStillMatch_IsMade_AndTheKeyIsBack()
+    {
+        Deployed("'A'");
+        WriteTables(collation: Binary);
+
+        Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Collation(Parent), Is.EqualTo(Binary));
+            Assert.That(Collation(Child), Is.EqualTo(Binary));
+            Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1));
+            Assert.That(ForeignKeyCount(NumberKey), Is.EqualTo(1));
+        });
+    }
+
+    // Both sides of a DECIMAL key change together, so the rows keep matching; but 1.24 and 1.21 both round to 1.2, which
+    // the parent's unique key refuses, and the column change fails after the key came off.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ANumberTypeChange_ThatTheParentsUniqueKeyRefuses_KeepsTheForeignKey(bool fits)
+    {
+        Deployed("'A'");
+        if (!fits) Exec($"INSERT INTO {Qualified(Parent)} (id, k, d) VALUES (3, 'C', 1.21)");
+        WriteTables(number: "DECIMAL(6,1)");
+
+        var run = Deploy(expectSuccess: fits);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure is null, Is.EqualTo(fits), Log(run));
+            Assert.That(ForeignKeyCount(NumberKey), Is.EqualTo(1), "the key on d is in place");
+            Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1), "the key on k is in place");
+            Assert.That(NumberType(Parent), Is.EqualTo(fits ? "decimal(6,1)" : "decimal(6,2)"));
+            if (!fits)
+                Assert.That(run.Log, Has.Some.Contains("uq_fcc_parent_d` as declared: 2 row(s)"), Log(run));
+        });
+    }
+
+    [Test]
+    public void ThePreview_WarnsOfTheRefusal_AndChangesNothing()
+    {
+        Deployed("'a'");
+        WriteTables(collation: Binary);
+
+        var run = Deploy(whatIf: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Log, Has.Some.Contains($"Would refuse foreign key `{Child}`.`{TextKey}` as declared: 1 row(s)"), Log(run));
+            Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1));
+            Assert.That(Collation(Child), Is.EqualTo(CaseInsensitive));
+        });
+    }
+
+    // Other changes a strict sql_mode refuses for the rows stored, each of which once failed after the keys came off.
+    [TestCase("notnull", "column `fcc_child`.`k` as declared: 1 row(s) hold NULL")]
+    [TestCase("toolong", "column `fcc_child`.`k` as declared: a stored value does not fit VARCHAR(5)")]
+    [TestCase("range", "column `fcc_child`.`d` as declared: a stored value does not fit DECIMAL(3,1)")]
+    public void AColumnChangeTheRowsRefuse_IsRefusedBeforeAnyKeyComesOff(string kind, string reason)
+    {
+        Deployed("'A'");
+        if (kind == "toolong")
+        {
+            Exec($"INSERT INTO {Qualified(Parent)} (id, k, d) VALUES (3, 'ABCDEFG', 3.00)");
+            Exec($"INSERT INTO {Qualified(Child)} (id, k, d) VALUES (3, 'ABCDEFG', 3.00)");
+        }
+        if (kind == "range")
+        {
+            Exec($"INSERT INTO {Qualified(Parent)} (id, k, d) VALUES (3, 'C', 1234.56)");
+            Exec($"INSERT INTO {Qualified(Child)} (id, k, d) VALUES (3, 'C', 1234.56)");
+        }
+        switch (kind)
+        {
+            case "notnull": WriteTables(collation: Binary, childTextNullable: false); break;
+            case "toolong": WriteTables(text: "VARCHAR(5)"); break;
+            default: WriteTables(number: "DECIMAL(3,1)"); break;
+        }
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, Log(run));
+            Assert.That(run.Log, Has.Some.Contains(reason), Log(run));
+            Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1), "the key on k stays");
+            Assert.That(ForeignKeyCount(NumberKey), Is.EqualTo(1), "the key on d stays");
+            Assert.That(Collation(Child), Is.EqualTo(CaseInsensitive), "nothing was changed");
+            Assert.That(TextType(Child), Is.EqualTo("varchar(10)"));
+            Assert.That(NumberType(Child), Is.EqualTo("decimal(6,2)"));
+        });
+    }
+
+    // A narrower DECIMAL that only rounds the stored values is made: the engine warns and goes on.
+    [Test]
+    public void ANumberNarrowingThatOnlyRounds_IsMade_AndBothKeysAreBack()
+    {
+        Deployed("'A'");
+        WriteTables(number: "DECIMAL(5,1)");
+
+        Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(NumberType(Child), Is.EqualTo("decimal(5,1)"));
+            Assert.That(NumberType(Parent), Is.EqualTo("decimal(5,1)"));
+            Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1));
+            Assert.That(ForeignKeyCount(NumberKey), Is.EqualTo(1));
+        });
+    }
+
+    // Only the referencing side's collation changes: the engine refuses the key whatever the rows (3780).
+    [Test]
+    public void ACollationChangeOnOneSideOnly_IsRefused_AndTheKeyStays()
+    {
+        Deployed("'A'");
+        WriteTables(childCollation: Binary);
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, Log(run));
+            Assert.That(run.Log, Has.Some.Contains($"`{Child}`.`k` would be {Binary} and `{Parent}`.`k` {CaseInsensitive}"), Log(run));
+            Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1), "the key stays");
+            Assert.That(Collation(Child), Is.EqualTo(CaseInsensitive), "nothing was changed");
+        });
+    }
+}

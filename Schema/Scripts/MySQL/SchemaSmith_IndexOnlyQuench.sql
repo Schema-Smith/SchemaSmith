@@ -451,16 +451,24 @@ BEGIN
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         IndexName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         CopyRebuild TINYINT NOT NULL DEFAULT 0,
+        RespellOnly TINYINT NOT NULL DEFAULT 0,
         PRIMARY KEY (TableName, IndexName)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- Find indexes where the name matches but the definition is different. A WITHOUT OVERLAPS-only change is marked for
-    -- ALGORITHM=COPY, which MariaDB needs to apply it in one ALTER (see ModifiedTableQuench).
-    INSERT INTO _SchemaSmith_ModifiedIndexes (TableName, IndexName, CopyRebuild)
+    -- ALGORITHM=COPY, which MariaDB needs to apply it in one ALTER (see ModifiedTableQuench), under the same test as the
+    -- detection below.
+    INSERT INTO _SchemaSmith_ModifiedIndexes (TableName, IndexName, CopyRebuild, RespellOnly)
     SELECT
         SchemaSmith_StripBacktickWrapping(i.TableName) AS TableName,
         SchemaSmith_StripBacktickWrapping(i.IndexName) AS IndexName,
-        VERSION() LIKE '%MariaDB%' AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1)
+        VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 AND SchemaSmith_SupportsWithoutOverlaps() = 1
+            AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1),
+        -- Respelled by case over the same columns, uniqueness and WITHOUT OVERLAPS: no stored row can refuse the new one.
+        CAST(snap.IndexName AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(i.IndexName) AS BINARY)
+            AND CAST(SchemaSmith_NormalizeIndexColumns(i.CompareColumns) AS BINARY) = CAST(snap.NormColumns AS BINARY)
+            AND i.IsUnique = (snap.NonUnique = 0)
+            AND (snap.WithoutOverlaps = 1) = (i.WithoutOverlaps = 1)
     FROM _SchemaSmith_Indexes i
     JOIN _SchemaSmith_IdxDetectSnap snap
         ON snap.TableKey = i.TableKey
@@ -523,7 +531,11 @@ BEGIN
     SELECT m.TableName, m.IndexName, m.CopyRebuild
       FROM _SchemaSmith_ModifiedIndexes m
       JOIN _SchemaSmith_Indexes i ON i.TableKey = SchemaSmith_IdentifierKey(m.TableName) AND i.IndexKey = SchemaSmith_NameKeyCI(m.IndexName)
-     WHERE i.IsUnique = 1;
+     WHERE i.IsUnique = 1
+       -- The one-statement swap keeps the old spelling on the patches SchemaSmith_CaseRespellKeepsOldSpelling names, so a
+       -- case-only respelling is dropped and re-created instead; one whose definition changes too swaps under the old
+       -- spelling first, and the next deploy respells it.
+       AND NOT (m.RespellOnly = 1 AND SchemaSmith_CaseRespellKeepsOldSpelling() = 1);
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Drop and recreate modified indexes');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -1044,8 +1056,9 @@ BEGIN
                 -- Only a swap can raise this: its new definition no longer serves the key. The index is kept as it is,
                 -- and a later deploy changes it once the key no longer needs it.
                 DECLARE CONTINUE HANDLER FOR 1553 SET @ss_fk_needs_index := 1;
-                -- One that names ALGORITHM=COPY (IsSwap 2) runs as written.
-                CALL SchemaSmith_ExecuteOnline(@exec_sql, IF(@ss_swap = 2, 'OFF', @ss_online_mode), 0, 0, p_DatabaseName, SUBSTRING_INDEX(@ss_auditname, '.', 1), @ss_online_form);
+                -- One that names ALGORITHM=COPY (IsSwap 2) is online only as a copy that takes no lock, and under Require is
+                -- refused when the engine cannot do that.
+                CALL SchemaSmith_ExecuteOnline(@exec_sql, @ss_online_mode, 0, IF(@ss_swap = 2, 2, 0), p_DatabaseName, SUBSTRING_INDEX(@ss_auditname, '.', 1), @ss_online_form);
             END;
             IF @ss_fk_needs_index = 1 THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)

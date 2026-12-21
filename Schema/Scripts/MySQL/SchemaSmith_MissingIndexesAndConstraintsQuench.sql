@@ -269,12 +269,28 @@ BEGIN
         -- Versioned: 1 for a system-versioned table created in this run (its index work runs under KEEP, which has no
         -- history to protect there), 2 for an existing one (KEEP only if the environment asks; a refusal names it).
         CREATE TEMPORARY TABLE _SchemaSmith_CreateIdxStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT, AuditName TEXT, IsSwap TINYINT,
-                                                            TableKey VARCHAR(260) COLLATE utf8mb4_bin, Versioned TINYINT NOT NULL DEFAULT 0,
+                                                            TableKey VARCHAR(260) COLLATE utf8mb4_bin, IndexKey VARCHAR(260) COLLATE utf8mb4_bin,
+                                                            Versioned TINYINT NOT NULL DEFAULT 0,
                                                             OnlineMode VARCHAR(8) NOT NULL DEFAULT 'OFF')
             ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        -- A swap a foreign key on the old columns stops (1553) is kept here for the foreign-key step: when that key is one
+        -- the package changes, the swap can run there once the key's old form is dropped. ForeignKeyQuench reads and clears it.
+        CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_HeldIndexSwaps (
+            RowId INT AUTO_INCREMENT PRIMARY KEY,
+            DbKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+            TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+            IndexKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+            AuditName TEXT,
+            Stmt TEXT,
+            IsSwap TINYINT NOT NULL DEFAULT 1,
+            OnlineMode VARCHAR(8) NOT NULL DEFAULT 'OFF',
+            Announced TINYINT NOT NULL DEFAULT 0,
+            KEY ix_held (TableKey, IndexKey)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        DELETE FROM _SchemaSmith_HeldIndexSwaps WHERE DbKey = v_DbKey;
         -- Detection reads the post-drop snapshot _SchemaSmith_IdxExistPostDrop (taken after ModifiedTableQuench's
         -- modified-index drops) so a just-dropped modified index is correctly seen as missing here and recreated.
-        INSERT INTO _SchemaSmith_CreateIdxStmts (LogMsg, Stmt, AuditName, IsSwap, TableKey)
+        INSERT INTO _SchemaSmith_CreateIdxStmts (LogMsg, Stmt, AuditName, IsSwap, TableKey, IndexKey)
         SELECT
             CONCAT('  Create index: ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName),
                 CASE WHEN COALESCE(i.VariantName, '') <> '' THEN CONCAT(' (variant: ', i.VariantName, ')') ELSE '' END),
@@ -303,7 +319,7 @@ BEGIN
             ),
             CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName)),
             IF(d.CopyRebuild = 1, 2, d.IndexName IS NOT NULL),
-            i.TableKey
+            i.TableKey, i.IndexKey
         FROM _SchemaSmith_Indexes i
         LEFT JOIN _SchemaSmith_DeferredIndexSwaps d
                ON d.TableName = CONVERT(SchemaSmith_StripBacktickWrapping(i.TableName) USING utf8mb4) COLLATE utf8mb4_bin
@@ -333,7 +349,8 @@ BEGIN
 
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_CreateIdxStmts) INTO @ss_id;
         WHILE @ss_id IS NOT NULL DO
-            SELECT LogMsg, Stmt, AuditName, IsSwap, Versioned, OnlineMode INTO @ss_log, @exec_sql, @ss_auditname, @ss_swap, @ss_versioned, @ss_online_mode
+            SELECT LogMsg, Stmt, AuditName, IsSwap, Versioned, OnlineMode, TableKey, IndexKey
+              INTO @ss_log, @exec_sql, @ss_auditname, @ss_swap, @ss_versioned, @ss_online_mode, @ss_idx_table, @ss_idx_key
               FROM _SchemaSmith_CreateIdxStmts WHERE RowId = @ss_id;
             SET @ss_online_form = NULL;
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @ss_log);
@@ -359,13 +376,32 @@ BEGIN
                     END IF;
                 END;
                 -- A swap (DROP INDEX, ADD in one ALTER) takes the online forms as an ALTER TABLE; anything else as a CREATE
-                -- INDEX. One that names ALGORITHM=COPY (IsSwap 2) runs as written.
-                CALL SchemaSmith_ExecuteOnline(@exec_sql, IF(@ss_swap = 2, 'OFF', @ss_online_mode), 0, IF(@ss_swap >= 1, 0, 1), p_DatabaseName, SUBSTRING_INDEX(@ss_auditname, '.', 1), @ss_online_form);
+                -- INDEX. One that names ALGORITHM=COPY (IsSwap 2) is online only as a copy that takes no lock, and under
+                -- Require is refused when the engine cannot do that.
+                CALL SchemaSmith_ExecuteOnline(@exec_sql, @ss_online_mode, 0, CASE WHEN @ss_swap = 2 THEN 2 WHEN @ss_swap = 1 THEN 0 ELSE 1 END,
+                                               p_DatabaseName, SUBSTRING_INDEX(@ss_auditname, '.', 1), @ss_online_form);
             END;
             IF @ss_versioned = 1 THEN CALL SchemaSmith_KeepHistoryForNewVersionedTable(0); END IF;
             IF @ss_fk_needs_index = 1 THEN
-                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-                VALUES (CONNECTION_ID(), CONCAT('  WARNING: Kept index ', @ss_auditname, ' unchanged: a foreign key needs its current columns'));
+                -- When a key the package declares wants the index as declared, that key is changing, and the foreign-key
+                -- step runs the swap once it has dropped the key's old form; it gives the warning if the swap stays held.
+                SELECT (SELECT COUNT(*) FROM _SchemaSmith_ForeignKeys f
+                                          JOIN _SchemaSmith_Indexes i ON i.TableKey = @ss_idx_table AND i.IndexKey = @ss_idx_key
+                                         WHERE f.RelatedTableKey = @ss_idx_table
+                                           AND IF(IFNULL(CHAR_LENGTH(TRIM(f.RelatedTableSchema)), 0) = 0, v_DbKey,
+                                                  SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(f.RelatedTableSchema))) = v_DbKey
+                                           AND CAST(LEFT(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(i.CompareColumns)), ','),
+                                                         CHAR_LENGTH(SchemaSmith_NormalizeIndexColumns(f.RelatedColumns)) + 1) AS BINARY)
+                                               = CAST(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(f.RelatedColumns)), ',') AS BINARY)) INTO @ss_held_wanted;
+                INSERT INTO _SchemaSmith_HeldIndexSwaps (DbKey, TableKey, IndexKey, AuditName, Stmt, IsSwap, OnlineMode, Announced)
+                VALUES (v_DbKey, @ss_idx_table, @ss_idx_key, @ss_auditname, @exec_sql, @ss_swap, @ss_online_mode, IF(@ss_held_wanted > 0, 0, 1));
+                IF @ss_held_wanted = 0 THEN
+                    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                    VALUES (CONNECTION_ID(), CONCAT('  WARNING: Kept index ', @ss_auditname, ' unchanged: a foreign key needs its current columns'));
+                ELSE
+                    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                    VALUES (CONNECTION_ID(), CONCAT('  Index ', @ss_auditname, ' waits for the foreign-key step: a foreign key needs its current columns'));
+                END IF;
             ELSE
                 -- Object-change audit (#243 E5): after EXECUTE, before DEALLOCATE (crash-safe #337 point).
                 IF @ss_swap >= 1 THEN

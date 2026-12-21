@@ -11,7 +11,9 @@ DELIMITER //
 -- then ALGORITHM=INPLACE, LOCK=NONE, and the engine decides: it refuses a form it cannot honour (1845, 1846, and on
 -- MySQL 4092 once the table's instant row versions are spent), and the refusal moves to the next form. PREFER ends
 -- with the statement as written; REQUIRE refuses, naming the statement. p_Form says what ran: 'instant', 'online',
--- 'unavailable', or NULL under OFF. p_CreateIndexForm marks a CREATE INDEX, whose options take no commas.
+-- 'unavailable', or NULL under OFF. p_CreateIndexForm marks a CREATE INDEX, whose options take no commas; 2 marks an
+-- ALTER TABLE that already names ALGORITHM=COPY because the engine applies it no other way, so the only online form is
+-- that copy with LOCK=NONE (MariaDB 11.2+), and Require refuses it where that is not available.
 -- The parameters name their character set: undeclared, they take the database's, and a latin1 database cannot hold a
 -- statement that names a table or column in another script.
 CREATE PROCEDURE `SchemaSmith_ExecuteOnline`(IN p_Sql LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
@@ -38,6 +40,9 @@ BEGIN
         EXECUTE ss_online_stmt;
         DEALLOCATE PREPARE ss_online_stmt;
     ELSE
+        IF p_CreateIndexForm = 2 THEN
+            SET v_reason = 'the engine applies this change only by copying the table';
+        END IF;
         IF p_TryInstant = 1 AND p_CreateIndexForm = 0
            AND ((v_maria = 1 AND SchemaSmith_ServerVersionNum() >= 1003) OR (v_maria = 0 AND SchemaSmith_ServerVersionPatchNum() >= 80012)) THEN
             instant_form: BEGIN
@@ -85,7 +90,7 @@ BEGIN
             END IF;
         END IF;
 
-        IF p_Form IS NULL THEN
+        IF p_Form IS NULL AND p_CreateIndexForm <> 2 THEN
             online_form: BEGIN
                 DECLARE EXIT HANDLER FOR SQLEXCEPTION
                 BEGIN
@@ -113,7 +118,7 @@ BEGIN
                         RESIGNAL;
                     END IF;
                 END;
-                SET @ss_online_sql = CONCAT(p_Sql, v_sep, 'ALGORITHM=COPY', v_sep, 'LOCK=NONE');
+                SET @ss_online_sql = CONCAT(p_Sql, IF(p_CreateIndexForm = 2, '', CONCAT(v_sep, 'ALGORITHM=COPY')), v_sep, 'LOCK=NONE');
                 PREPARE ss_online_stmt FROM @ss_online_sql;
                 EXECUTE ss_online_stmt;
                 DEALLOCATE PREPARE ss_online_stmt;

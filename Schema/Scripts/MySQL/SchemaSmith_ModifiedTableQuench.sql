@@ -833,6 +833,282 @@ BEGIN
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Check destructive changes');
     CALL SchemaSmith_DestructiveChangeGate(p_ProductName, p_DatabaseName, p_WhatIf, p_DropTablesRemovedFromProduct, p_DropColumnsRemovedFromProduct);
 
+    -- A key on a column whose type or collation changes comes off at STEP 2.9 and goes back in the foreign-key step, and DDL
+    -- is not transactional: a change the rows then refuse (a unique key the new type or collation makes duplicate), or a
+    -- key they no longer satisfy (a row with no match under the new collation, or two sides left with different
+    -- collations), left the table without the key. Each is found here, before any table is changed, and refuses the run;
+    -- a preview warns. Rows written after this read can still refuse the change.
+    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Check keys on changing columns');
+    -- Before the rebuilds, so every table's live columns are read (the quench snapshot needs the rebuild election).
+    CALL SchemaSmith_SnapshotCatalogColumns(p_DatabaseName);
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkColNew;
+    CREATE TEMPORARY TABLE _SchemaSmith_FkColNew (
+        TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        ColumnKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        Changing TINYINT NOT NULL DEFAULT 0,
+        NewColl VARCHAR(64) COLLATE utf8mb4_bin DEFAULT NULL,
+        NewCs VARCHAR(64) COLLATE utf8mb4_bin DEFAULT NULL,
+        -- The column's value under its declared definition; CHAR(1) stands for the table alias.
+        NewExpr TEXT COLLATE utf8mb4_bin,
+        TableName VARCHAR(128) COLLATE utf8mb4_bin,
+        ColumnName VARCHAR(128) COLLATE utf8mb4_bin,
+        -- Turns NOT NULL here; and, when the declared type or character set can refuse a stored value, the definition to
+        -- try each value in.
+        NotNullNew TINYINT NOT NULL DEFAULT 0,
+        FitType TEXT COLLATE utf8mb4_bin,
+        PRIMARY KEY (TableKey, ColumnKey)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    -- The routines run under the sql_mode they were created with, and the column change under it too: only a strict one
+    -- refuses a value that does not fit, or a NULL in a column turning NOT NULL. Without one they are converted, which
+    -- the destructive-change gate above reports.
+    SET @ss_fkc_strict := IF(@@SESSION.sql_mode LIKE '%STRICT_TRANS_TABLES%' OR @@SESSION.sql_mode LIKE '%STRICT_ALL_TABLES%', 1, 0);
+    INSERT INTO _SchemaSmith_FkColNew (TableKey, ColumnKey, Changing, NewColl, NewCs, NewExpr, TableName, ColumnName, NotNullNew, FitType)
+    SELECT x.TableKey, x.ColumnKey, x.Changing, x.NewColl, coll.CHARACTER_SET_NAME,
+           IF(x.NewColl IS NOT NULL AND coll.CHARACTER_SET_NAME IS NOT NULL,
+              CONCAT('CONVERT(', x.Typed, ' USING ', coll.CHARACTER_SET_NAME, ') COLLATE ', x.NewColl), x.Typed),
+           x.TableName, x.ColumnName, @ss_fkc_strict = 1 AND x.NotNullNew = 1,
+           IF(@ss_fkc_strict = 1 AND (x.TypeRisk = 1 OR x.CharsetChange = 1),
+              CONCAT(x.DeclaredType, IF(x.NewColl IS NOT NULL AND coll.CHARACTER_SET_NAME IS NOT NULL,
+                                        CONCAT(' CHARACTER SET ', coll.CHARACTER_SET_NAME, ' COLLATE ', x.NewColl), '')),
+              NULL)
+      FROM (SELECT c.TableKey, c.ColumnKey, isc.TABLE_NAME AS TableName, isc.COLUMN_NAME AS ColumnName, TRIM(c.DataType) AS DeclaredType,
+                   c.IsNullable = 0 AND isc.IS_NULLABLE = 'YES' AS NotNullNew,
+                   SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
+                       AND SchemaSmith_ColumnChangeLoss(isc.COLUMN_TYPE, c.CompareDataType, 1) <> 0 AS TypeRisk,
+                   c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != '' AND isc.CHARACTER_SET_NAME IS NOT NULL
+                       AND CAST(IF(LOWER(TRIM(isc.CHARACTER_SET_NAME)) = 'utf8', 'utf8mb3', LOWER(TRIM(isc.CHARACTER_SET_NAME))) AS BINARY)
+                           != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY)
+                   OR (c.Collation IS NOT NULL AND isc.CHARACTER_SET_NAME IS NOT NULL
+                       AND CAST(LOWER(SUBSTRING_INDEX(TRIM(c.Collation), '_', 1)) AS BINARY)
+                           != CAST(LOWER(SUBSTRING_INDEX(isc.COLLATION_NAME, '_', 1)) AS BINARY)) AS CharsetChange,
+                   ((c.Collation IS NOT NULL AND isc.COLLATION_NAME != c.Collation)
+                    OR (c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != '' AND isc.CHARACTER_SET_NAME IS NOT NULL
+                        AND CAST(IF(LOWER(TRIM(isc.CHARACTER_SET_NAME)) = 'utf8', 'utf8mb3', LOWER(TRIM(isc.CHARACTER_SET_NAME))) AS BINARY)
+                            != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
+                    OR SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1) AS Changing,
+                   -- A character column keeps its collation unless one, or another character set, is declared.
+                   IF(LOWER(TRIM(c.DataType)) REGEXP '^(var)?char|^(tiny|medium|long)?text|^enum|^set',
+                      COALESCE(c.Collation,
+                               IF(c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != ''
+                                  AND CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY)
+                                      != CAST(IF(LOWER(TRIM(COALESCE(isc.CHARACTER_SET_NAME, ''))) = 'utf8', 'utf8mb3', LOWER(TRIM(COALESCE(isc.CHARACTER_SET_NAME, '')))) AS BINARY),
+                                  (SELECT cs.DEFAULT_COLLATE_NAME FROM INFORMATION_SCHEMA.CHARACTER_SETS cs
+                                    WHERE cs.CHARACTER_SET_NAME = IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet)))),
+                                  isc.COLLATION_NAME)),
+                      NULL) AS NewColl,
+                   -- Only a type that can make two stored values equal is cast: a narrower DECIMAL rounds, a coarser time
+                   -- truncates. A value another type refuses is found by the conversion test below.
+                   CASE WHEN SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 0
+                        THEN CONCAT(CHAR(1), '.`', SchemaSmith_EscapeBackticks(isc.COLUMN_NAME), '`')
+                        WHEN LOWER(TRIM(c.DataType)) REGEXP '^(decimal|numeric|dec|fixed)' AND LOCATE('(', c.DataType) > 0
+                        THEN CONCAT('CAST(', CHAR(1), '.`', SchemaSmith_EscapeBackticks(isc.COLUMN_NAME), '` AS DECIMAL',
+                                    REPLACE(SUBSTRING_INDEX(SUBSTRING(TRIM(c.DataType), LOCATE('(', TRIM(c.DataType))), ')', 1), ' ', ''), '))')
+                        WHEN LOWER(TRIM(c.DataType)) REGEXP '^(datetime|timestamp)'
+                        THEN CONCAT('CAST(', CHAR(1), '.`', SchemaSmith_EscapeBackticks(isc.COLUMN_NAME), '` AS DATETIME',
+                                    IF(LOCATE('(', c.DataType) > 0, REPLACE(SUBSTRING_INDEX(SUBSTRING(TRIM(c.DataType), LOCATE('(', TRIM(c.DataType))), ')', 1), ' ', ''), ''),
+                                    IF(LOCATE('(', c.DataType) > 0, ')', ''), ')')
+                        WHEN LOWER(TRIM(c.DataType)) REGEXP '^time'
+                        THEN CONCAT('CAST(', CHAR(1), '.`', SchemaSmith_EscapeBackticks(isc.COLUMN_NAME), '` AS TIME',
+                                    IF(LOCATE('(', c.DataType) > 0, REPLACE(SUBSTRING_INDEX(SUBSTRING(TRIM(c.DataType), LOCATE('(', TRIM(c.DataType))), ')', 1), ' ', ''), ''),
+                                    IF(LOCATE('(', c.DataType) > 0, ')', ''), ')')
+                        WHEN LOWER(TRIM(c.DataType)) REGEXP '^date'
+                        THEN CONCAT('CAST(', CHAR(1), '.`', SchemaSmith_EscapeBackticks(isc.COLUMN_NAME), '` AS DATE)')
+                        ELSE CONCAT(CHAR(1), '.`', SchemaSmith_EscapeBackticks(isc.COLUMN_NAME), '`') END AS Typed
+              FROM _SchemaSmith_Columns c
+              JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey
+             WHERE c.NewColumn = 0 AND COALESCE(c.GeneratedExpression, '') = '') x
+      LEFT JOIN INFORMATION_SCHEMA.COLLATIONS coll ON coll.COLLATION_NAME = x.NewColl;
+    SET @ss_fkc_refused := 0;
+    IF EXISTS (SELECT 1 FROM _SchemaSmith_FkColNew WHERE Changing = 1) THEN
+    -- A temporary table is opened once per statement, so the referenced side reads a copy.
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkColNewRef;
+    CREATE TEMPORARY TABLE _SchemaSmith_FkColNewRef (PRIMARY KEY (TableKey, ColumnKey)) ENGINE=InnoDB
+        SELECT * FROM _SchemaSmith_FkColNew;
+
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkChangePairs;
+    CREATE TEMPORARY TABLE _SchemaSmith_FkChangePairs (
+        RowId INT AUTO_INCREMENT PRIMARY KEY,
+        TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        Ord INT NOT NULL,
+        ColumnName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        RefSchema VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        RefTable VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        RefColumn VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        ChildExpr TEXT COLLATE utf8mb4_bin,
+        ParentExpr TEXT COLLATE utf8mb4_bin,
+        ChildColl VARCHAR(64) COLLATE utf8mb4_bin,
+        ChildCs VARCHAR(64) COLLATE utf8mb4_bin,
+        ParentColl VARCHAR(64) COLLATE utf8mb4_bin,
+        Changing TINYINT NOT NULL DEFAULT 0
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    INSERT INTO _SchemaSmith_FkChangePairs (TableName, ConstraintName, Ord, ColumnName, RefSchema, RefTable, RefColumn,
+                                            ChildExpr, ParentExpr, ChildColl, ChildCs, ParentColl, Changing)
+    SELECT kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION, kcu.COLUMN_NAME,
+           kcu.REFERENCED_TABLE_SCHEMA, kcu.REFERENCED_TABLE_NAME, kcu.REFERENCED_COLUMN_NAME,
+           COALESCE(cn.NewExpr, CONCAT(CHAR(1), '.`', SchemaSmith_EscapeBackticks(kcu.COLUMN_NAME), '`')),
+           COALESCE(pn.NewExpr, CONCAT(CHAR(1), '.`', SchemaSmith_EscapeBackticks(kcu.REFERENCED_COLUMN_NAME), '`')),
+           cn.NewColl, cn.NewCs, pn.NewColl,
+           COALESCE(cn.Changing, 0) = 1 OR COALESCE(pn.Changing, 0) = 1
+      FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+      LEFT JOIN _SchemaSmith_FkColNew cn
+             ON cn.TableKey = SchemaSmith_IdentifierKey(kcu.TABLE_NAME) AND cn.ColumnKey = SchemaSmith_NameKeyCI(kcu.COLUMN_NAME)
+      LEFT JOIN _SchemaSmith_FkColNewRef pn
+             ON CAST(kcu.REFERENCED_TABLE_SCHEMA AS BINARY) = CAST(kcu.TABLE_SCHEMA AS BINARY)
+            AND pn.TableKey = SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) AND pn.ColumnKey = SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME)
+     WHERE kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+       AND kcu.REFERENCED_TABLE_NAME IS NOT NULL;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkChangeKeys;
+    CREATE TEMPORARY TABLE _SchemaSmith_FkChangeKeys (
+        TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        PRIMARY KEY (TableName, ConstraintName)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    INSERT IGNORE INTO _SchemaSmith_FkChangeKeys (TableName, ConstraintName)
+    SELECT TableName, ConstraintName FROM _SchemaSmith_FkChangePairs WHERE Changing = 1;
+    -- The tables those keys join: a change one of them refuses fails after the key came off.
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkChangeTables;
+    CREATE TEMPORARY TABLE _SchemaSmith_FkChangeTables (
+        TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    INSERT IGNORE INTO _SchemaSmith_FkChangeTables (TableName)
+    SELECT p.TableName FROM _SchemaSmith_FkChangePairs p JOIN _SchemaSmith_FkChangeKeys k ON k.TableName = p.TableName AND k.ConstraintName = p.ConstraintName;
+    INSERT IGNORE INTO _SchemaSmith_FkChangeTables (TableName)
+    SELECT p.RefTable FROM _SchemaSmith_FkChangePairs p JOIN _SchemaSmith_FkChangeKeys k ON k.TableName = p.TableName AND k.ConstraintName = p.ConstraintName
+     WHERE CAST(p.RefSchema AS BINARY) = CAST(CONVERT(v_DbCi USING utf8mb4) AS BINARY);
+
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkChangeChecks;
+    CREATE TEMPORARY TABLE _SchemaSmith_FkChangeChecks (RowId INT AUTO_INCREMENT PRIMARY KEY, Kind VARCHAR(12), Label TEXT, Detail TEXT, Stmt TEXT, CountStmt TEXT)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    -- Rows with no matching row once both sides are as declared, compared under the referencing column's collation.
+    INSERT INTO _SchemaSmith_FkChangeChecks (Kind, Label, Stmt)
+    SELECT 'orphans', CONCAT('foreign key `', p.TableName, '`.`', p.ConstraintName, '`'),
+           CONCAT('SELECT COUNT(*) INTO @ss_fkc_count FROM `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_bin, '`.`', SchemaSmith_EscapeBackticks(p.TableName), '` c WHERE ',
+                  GROUP_CONCAT(CONCAT('c.`', SchemaSmith_EscapeBackticks(p.ColumnName), '` IS NOT NULL') ORDER BY p.Ord SEPARATOR ' AND '),
+                  ' AND NOT EXISTS (SELECT 1 FROM `', SchemaSmith_EscapeBackticks(MAX(p.RefSchema)), '`.`', SchemaSmith_EscapeBackticks(MAX(p.RefTable)), '` p WHERE ',
+                  GROUP_CONCAT(CONCAT(REPLACE(p.ChildExpr, CHAR(1), 'c'), ' = ',
+                                      IF(p.ChildColl IS NOT NULL AND p.ChildCs IS NOT NULL,
+                                         CONCAT('CONVERT(', REPLACE(p.ParentExpr, CHAR(1), 'p'), ' USING ', p.ChildCs, ') COLLATE ', p.ChildColl),
+                                         REPLACE(p.ParentExpr, CHAR(1), 'p')))
+                               ORDER BY p.Ord SEPARATOR ' AND '), ')')
+      FROM _SchemaSmith_FkChangePairs p
+      JOIN _SchemaSmith_FkChangeKeys k ON k.TableName = p.TableName AND k.ConstraintName = p.ConstraintName
+     GROUP BY p.TableName, p.ConstraintName;
+    -- Two sides left with different collations: the engine refuses the key whatever the rows (3780).
+    INSERT INTO _SchemaSmith_FkChangeChecks (Kind, Label, Detail, Stmt)
+    SELECT 'collation', CONCAT('foreign key `', p.TableName, '`.`', p.ConstraintName, '`'),
+           CONCAT('`', p.TableName, '`.`', p.ColumnName, '` would be ', p.ChildColl, ' and `', p.RefTable, '`.`', p.RefColumn, '` ', p.ParentColl),
+           'SET @ss_fkc_count := 1'
+      FROM _SchemaSmith_FkChangePairs p
+      JOIN _SchemaSmith_FkChangeKeys k ON k.TableName = p.TableName AND k.ConstraintName = p.ConstraintName
+     WHERE p.ChildColl IS NOT NULL AND p.ParentColl IS NOT NULL AND CAST(p.ChildColl AS BINARY) <> CAST(p.ParentColl AS BINARY);
+    -- Rows a unique key on those tables would hold twice once its columns are as declared: the column change fails.
+    IF EXISTS (SELECT 1 FROM _SchemaSmith_FkChangeTables) THEN
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkChangeUniques;
+    CREATE TEMPORARY TABLE _SchemaSmith_FkChangeUniques (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci AS
+    SELECT CONVERT(s.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_bin AS TableName, CONVERT(s.INDEX_NAME USING utf8mb4) COLLATE utf8mb4_bin AS IndexName,
+           s.SEQ_IN_INDEX AS Seq, CONVERT(s.COLUMN_NAME USING utf8mb4) COLLATE utf8mb4_bin AS ColumnName, s.SUB_PART AS SubPart
+      FROM INFORMATION_SCHEMA.STATISTICS s
+      JOIN _SchemaSmith_FkChangeTables t ON CAST(t.TableName AS BINARY) = CAST(CONVERT(s.TABLE_NAME USING utf8mb4) AS BINARY)
+     WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+       AND s.NON_UNIQUE = 0;
+    INSERT INTO _SchemaSmith_FkChangeChecks (Kind, Label, Stmt)
+    SELECT 'unique', CONCAT('unique index `', u.TableName, '`.`', u.IndexName, '`'),
+           CONCAT('SELECT COALESCE(SUM(n), 0) INTO @ss_fkc_count FROM (SELECT COUNT(*) AS n FROM `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_bin, '`.`',
+                  SchemaSmith_EscapeBackticks(u.TableName), '` a WHERE ',
+                  GROUP_CONCAT(CONCAT('a.`', SchemaSmith_EscapeBackticks(u.ColumnName), '` IS NOT NULL') ORDER BY u.Seq SEPARATOR ' AND '),
+                  ' GROUP BY ',
+                  GROUP_CONCAT(IF(u.SubPart IS NULL, REPLACE(COALESCE(n.NewExpr, CONCAT(CHAR(1), '.`', SchemaSmith_EscapeBackticks(u.ColumnName), '`')), CHAR(1), 'a'),
+                                  CONCAT('LEFT(', REPLACE(COALESCE(n.NewExpr, CONCAT(CHAR(1), '.`', SchemaSmith_EscapeBackticks(u.ColumnName), '`')), CHAR(1), 'a'), ', ', u.SubPart, ')'))
+                               ORDER BY u.Seq SEPARATOR ', '),
+                  ' HAVING COUNT(*) > 1) x')
+      FROM _SchemaSmith_FkChangeUniques u
+      LEFT JOIN _SchemaSmith_FkColNew n ON n.TableKey = SchemaSmith_IdentifierKey(u.TableName) AND n.ColumnKey = SchemaSmith_NameKeyCI(u.ColumnName)
+     GROUP BY u.TableName, u.IndexName
+    -- An expression part (no column) is left to the engine; a key with no changing column cannot newly refuse a row.
+    HAVING COUNT(u.ColumnName) = COUNT(*) AND MAX(COALESCE(n.Changing, 0)) = 1;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkChangeUniques;
+    -- A column on those tables that turns NOT NULL over a NULL, or whose declared type or character set refuses a stored
+    -- value, fails the change the same way. Each value is tried in a scratch column of the declared definition, so the
+    -- engine's own conversion decides.
+    INSERT INTO _SchemaSmith_FkChangeChecks (Kind, Label, Stmt)
+    SELECT 'nulls', CONCAT('column `', n.TableName, '`.`', n.ColumnName, '`'),
+           CONCAT('SELECT COUNT(*) INTO @ss_fkc_count FROM `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_bin, '`.`',
+                  SchemaSmith_EscapeBackticks(n.TableName), '` WHERE `', SchemaSmith_EscapeBackticks(n.ColumnName), '` IS NULL')
+      FROM _SchemaSmith_FkColNew n
+      JOIN _SchemaSmith_FkChangeTables t ON SchemaSmith_IdentifierKey(t.TableName) = n.TableKey
+     WHERE n.NotNullNew = 1;
+    INSERT INTO _SchemaSmith_FkChangeChecks (Kind, Label, Detail, Stmt, CountStmt)
+    SELECT 'fit', CONCAT('column `', n.TableName, '`.`', n.ColumnName, '`'), n.FitType,
+           CONCAT('INSERT INTO _SchemaSmith_FkFit (v) SELECT `', SchemaSmith_EscapeBackticks(n.ColumnName), '` FROM `',
+                  SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_bin, '`.`', SchemaSmith_EscapeBackticks(n.TableName),
+                  '` WHERE `', SchemaSmith_EscapeBackticks(n.ColumnName), '` IS NOT NULL'),
+           CONCAT('SELECT COUNT(*) INTO @ss_fkc_want FROM `',
+                  SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_bin, '`.`', SchemaSmith_EscapeBackticks(n.TableName),
+                  '` WHERE `', SchemaSmith_EscapeBackticks(n.ColumnName), '` IS NOT NULL')
+      FROM _SchemaSmith_FkColNew n
+      JOIN _SchemaSmith_FkChangeTables t ON SchemaSmith_IdentifierKey(t.TableName) = n.TableKey
+     WHERE n.FitType IS NOT NULL;
+    END IF;
+
+    SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FkChangeChecks) INTO @ss_fkc_id;
+    WHILE @ss_fkc_id IS NOT NULL DO
+        SELECT Kind, Label, Detail, Stmt, CountStmt INTO @ss_fkc_kind, @ss_fkc_label, @ss_fkc_detail, @exec_sql, @ss_fkc_count_sql
+          FROM _SchemaSmith_FkChangeChecks WHERE RowId = @ss_fkc_id;
+        SET @ss_fkc_count := 0;
+        IF @ss_fkc_kind = 'fit' THEN
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkFit;
+            SET @ss_fkc_ddl := CONCAT('CREATE TEMPORARY TABLE _SchemaSmith_FkFit (RowId INT AUTO_INCREMENT PRIMARY KEY, v ', @ss_fkc_detail, ' NULL) ENGINE=InnoDB');
+            PREPARE stmt FROM @ss_fkc_ddl;
+            EXECUTE stmt;
+            DEALLOCATE PREPARE stmt;
+            -- A strict mode refuses a cut string as 1265 under SQLSTATE 01000, which no SQLEXCEPTION handler sees, and a
+            -- rounding warns with the same number and goes on: the insert failed if it left rows out. (MySQL adds 1751
+            -- after the error and clears the conditions at the handler's first SET, so the engine's text is not quoted.)
+            BEGIN
+                DECLARE CONTINUE HANDLER FOR SQLEXCEPTION, SQLWARNING BEGIN END;
+                PREPARE stmt FROM @exec_sql;
+                EXECUTE stmt;
+                DEALLOCATE PREPARE stmt;
+            END;
+            PREPARE stmt FROM @ss_fkc_count_sql;
+            EXECUTE stmt;
+            DEALLOCATE PREPARE stmt;
+            IF (SELECT COUNT(*) FROM _SchemaSmith_FkFit) < @ss_fkc_want THEN
+                SET @ss_fkc_count := 1;
+            END IF;
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkFit;
+        ELSE
+            PREPARE stmt FROM @exec_sql;
+            EXECUTE stmt;
+            DEALLOCATE PREPARE stmt;
+        END IF;
+        IF @ss_fkc_count > 0 THEN
+            SET @ss_fkc_refused := @ss_fkc_refused + 1;
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse ', '  Refused: '), @ss_fkc_label, ' as declared: ',
+                                            CASE @ss_fkc_kind
+                                                 WHEN 'orphans' THEN CONCAT(@ss_fkc_count, ' row(s) would have no matching row in the referenced table')
+                                                 WHEN 'unique' THEN CONCAT(@ss_fkc_count, ' row(s) would share a value once its columns change')
+                                                 WHEN 'nulls' THEN CONCAT(@ss_fkc_count, ' row(s) hold NULL, which NOT NULL refuses')
+                                                 WHEN 'fit' THEN CONCAT('a stored value does not fit ', @ss_fkc_detail)
+                                                 ELSE CONCAT(@ss_fkc_detail, ', and the two sides of a key must match') END,
+                                            IF(p_WhatIf = 1, '', '; nothing was changed')));
+        END IF;
+        SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FkChangeChecks WHERE RowId > @ss_fkc_id) INTO @ss_fkc_id;
+    END WHILE;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkChangeChecks;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkChangeTables;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkChangeKeys;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkChangePairs;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkColNewRef;
+    END IF;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkColNew;
+    IF @ss_fkc_refused > 0 AND p_WhatIf = 0 THEN
+        -- Keep < 128 chars: MySQL refuses an over-long MESSAGE_TEXT.
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A key on a changing column would be lost; nothing was changed. See the deploy log for the keys and why.';
+    END IF;
+
     -- =======================
     -- STEP 2.95: THE REBUILD DECISION POINT
     -- =======================
@@ -4406,17 +4682,26 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         IndexName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         CopyRebuild TINYINT NOT NULL DEFAULT 0,
+        RespellOnly TINYINT NOT NULL DEFAULT 0,
         PRIMARY KEY (TableName, IndexName)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- Find indexes where the name matches but the definition is different
     -- MariaDB (11.4.13 measured) applies nothing when one ALTER drops a unique key and adds it again with only WITHOUT
-    -- OVERLAPS changed, either way; ALGORITHM=COPY applies it, so such a key is marked for its swap.
-    INSERT INTO _SchemaSmith_ModifiedIndexes (TableName, IndexName, CopyRebuild)
+    -- OVERLAPS changed, either way; ALGORITHM=COPY applies it, so such a key is marked for its swap. The test is the one the
+    -- detection below uses: below 11.4 the catalog does not say whether a key is WITHOUT OVERLAPS, so the flag read there is
+    -- always 0 and a declared temporal key changed for another reason would be copied for nothing.
+    INSERT INTO _SchemaSmith_ModifiedIndexes (TableName, IndexName, CopyRebuild, RespellOnly)
     SELECT
         SchemaSmith_StripBacktickWrapping(i.TableName) AS TableName,
         SchemaSmith_StripBacktickWrapping(i.IndexName) AS IndexName,
-        VERSION() LIKE '%MariaDB%' AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1)
+        VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 AND SchemaSmith_SupportsWithoutOverlaps() = 1
+            AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1),
+        -- Respelled by case over the same columns, uniqueness and WITHOUT OVERLAPS: no stored row can refuse the new one.
+        CAST(snap.IndexName AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(i.IndexName) AS BINARY)
+            AND CAST(SchemaSmith_NormalizeIndexColumns(i.CompareColumns) AS BINARY) = CAST(snap.NormColumns AS BINARY)
+            AND i.IsUnique = (snap.NonUnique = 0)
+            AND (snap.WithoutOverlaps = 1) = (i.WithoutOverlaps = 1)
     FROM _SchemaSmith_Indexes i
     JOIN _SchemaSmith_IdxDetectSnap snap
         ON snap.TableKey = i.TableKey
@@ -4480,7 +4765,11 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     SELECT m.TableName, m.IndexName, m.CopyRebuild
       FROM _SchemaSmith_ModifiedIndexes m
       JOIN _SchemaSmith_Indexes i ON i.TableKey = SchemaSmith_IdentifierKey(m.TableName) AND i.IndexKey = SchemaSmith_NameKeyCI(m.IndexName)
-     WHERE i.IsUnique = 1;
+     WHERE i.IsUnique = 1
+       -- The one-statement swap keeps the old spelling on the patches SchemaSmith_CaseRespellKeepsOldSpelling names, so a
+       -- case-only respelling is dropped and re-created instead; one whose definition changes too swaps under the old
+       -- spelling first, and the next deploy respells it.
+       AND NOT (m.RespellOnly = 1 AND SchemaSmith_CaseRespellKeepsOldSpelling() = 1);
     IF p_WhatIf = 0 THEN
         -- What an earlier run of these tables left is decided again here.
         DELETE p FROM SchemaSmith_PendingIndexSwaps p
