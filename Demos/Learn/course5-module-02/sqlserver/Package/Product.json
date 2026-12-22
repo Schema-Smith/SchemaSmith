@@ -1,7 +1,6 @@
 {
   "$schema": ".json-schemas/products.sqlserver.schema",
   "Name": "Shop",
-  "ValidationScript": "SELECT CAST(CASE WHEN EXISTS(SELECT * FROM master.sys.databases WHERE [Name] = '{{MainDb}}') THEN 1 ELSE 0 END AS BIT)",
   "TemplateOrder": [
     "Main"
   ],
@@ -9,6 +8,5 @@
     "MainDb": "shop_from_liquibase"
   },
   "ScriptFolders": [],
-  "AfterBranchNameMask": "",
   "Platform": "SqlServer"
 }
