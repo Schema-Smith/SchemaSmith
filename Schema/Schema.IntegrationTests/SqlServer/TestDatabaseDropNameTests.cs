@@ -5,6 +5,7 @@ using NUnit.Framework;
 namespace Schema.IntegrationTests.SqlServer;
 
 [TestFixture]
+[Category("SqlServer")]
 public class TestDatabaseDropNameTests
 {
     [TestCase("DeployCdc_ebae287d0b86")]

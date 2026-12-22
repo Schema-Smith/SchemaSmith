@@ -14,6 +14,8 @@ results="TestResults/gate/$(date +%Y%m%d-%H%M%S)"
 dotnet build SchemaSmith.sln -v q --nologo || exit 1
 mkdir -p "$results"
 status=0
+# The gate map trusts a reading of the test sources; here, with the binaries built, NUnit checks that reading.
+bash scripts/check-gate-listings.sh "$results/listings" || status=1
 for p in Schema/Schema.UnitTests SchemaQuench/SchemaQuench.UnitTests SchemaTongs/SchemaTongs.UnitTests \
          DataTongs/DataTongs.UnitTests SchemaShears/SchemaShears.UnitTests \
          Schema/Schema.IntegrationTests DataTongs/DataTongs.IntegrationTests \
