@@ -44,6 +44,7 @@ public class TurkishCollationDeployTests(IngestEncoding encoding) : ObjectScript
     [OneTimeTearDown]
     public void DropTheDatabase()
     {
+        Connection.Close();
         using var connection = new Microsoft.Data.SqlClient.SqlConnection(TestConnection("master"));
         connection.Open();
         using var command = connection.CreateCommand();

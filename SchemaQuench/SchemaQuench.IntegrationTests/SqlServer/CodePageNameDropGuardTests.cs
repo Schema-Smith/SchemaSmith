@@ -44,6 +44,7 @@ public class CodePageNameDropGuardTests(string collation, bool folds) : ObjectSc
     [OneTimeTearDown]
     public void DropTheDatabase()
     {
+        Connection.Close();
         using var connection = new Microsoft.Data.SqlClient.SqlConnection(TestConnection("master"));
         connection.Open();
         using var command = connection.CreateCommand();

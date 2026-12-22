@@ -46,6 +46,7 @@ public class AccentedNameDeployTests(IngestEncoding encoding) : ObjectScriptDepl
     [OneTimeTearDown]
     public void DropTheDatabase()
     {
+        Connection.Close();
         using var connection = new Microsoft.Data.SqlClient.SqlConnection(TestConnection("master"));
         connection.Open();
         using var command = connection.CreateCommand();
