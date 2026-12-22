@@ -52,10 +52,10 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
     }
 
     /// <param name="key">The unique key's columns and options, as the index's JSON after its name.</param>
-    private void WriteTables(string key, string related = "[a]")
+    private void WriteTables(string key, string related = "[a]", string online = null)
     {
         WriteFile("Tables", Parent + ".json", $$"""
-            { "Schema": "[dbo]", "Name": "[{{Parent}}]",
+            { "Schema": "[dbo]", "Name": "[{{Parent}}]",{{(online == null ? "" : $" \"OnlineApply\": \"{online}\",")}}
               "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false }, { "Name": "[a]", "DataType": "INT", "Nullable": false },
                            { "Name": "[b]", "DataType": "INT", "Nullable": false } ],
               "Indexes": [ { "Name": "[pk_{{Parent}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" },
@@ -209,12 +209,12 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
     private static IReadOnlyDictionary<string, string> Encoding(bool legacy) =>
         legacy ? new Dictionary<string, string> { ["Target:CompatEncoding"] = "legacy" } : null;
 
-    private void IndexOnlyWithRows(string rows, string newKey)
+    private void IndexOnlyWithRows(string rows, string newKey, string online = null)
     {
         DeployedWithRows("\"IndexColumns\": \"[a]\"", rows);
         Exec($"DROP TABLE {Qualified(Child)}");
         WritePackageWith(", \"IndexOnlyTableQuenches\": true", Folders, "Between");
-        WriteTables(newKey);
+        WriteTables(newKey, online: online);
         File.Delete(Path.Join(TemplateDir, "Tables", Child + ".json"));
     }
 
@@ -246,6 +246,65 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
         {
             Assert.That(KeyShape(), Is.EqualTo("index:b"), "the key as declared");
             Assert.That(run.Log, Has.Some.Contains($"Replacing index [dbo].[{Parent}].[{UniqueKey}] in one transaction"));
+        });
+    }
+
+    // A replace holds the table to the end of its transaction, so it is not online: Prefer builds it plain and says why,
+    // Require refuses it before anything changes. The legacy encoding runs the XML twin.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AnIndexOnlyTemplate_PreferOnline_AChangedUniqueKey_IsReplacedPlain_AndSaysWhy(bool legacy)
+    {
+        IndexOnlyWithRows("(1, 1, 7), (2, 2, 8)", "\"IndexColumns\": \"[b]\"", online: "Prefer");
+
+        var run = Deploy(settings: Encoding(legacy));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(KeyShape(), Is.EqualTo("index:b"), "the key as declared");
+            Assert.That(run.Log, Has.Some.Contains($"[{UniqueKey}] (offline: a changed unique key is replaced in one transaction"), string.Join(" | ", run.Log));
+            Assert.That(run.Log, Has.None.Contains("ONLINE = ON"), "built with the plain statement");
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AnIndexOnlyTemplate_RequireOnline_AChangedUniqueKey_IsRefusedBeforeItIsReplaced(bool legacy)
+    {
+        IndexOnlyWithRows("(1, 1, 7), (2, 2, 8)", "\"IndexColumns\": \"[b]\"", online: "Require");
+
+        var run = Deploy(expectSuccess: false, settings: Encoding(legacy));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, string.Join(" | ", run.Log));
+            Assert.That(string.Join(" | ", run.Log) + run.Failure, Does.Contain("cannot be built online").And.Contain($"[{UniqueKey}] (a changed unique key is replaced in one transaction"));
+            Assert.That(KeyShape(), Is.EqualTo("index:a"), "the key as it was");
+        });
+    }
+
+    [Test]
+    public void ARefusedReplace_StaysPending_AndTheResumedDeployReplacesTheKeyOnceTheRowsFit()
+    {
+        DeployedWithRows("\"IndexColumns\": \"[a]\"", "(1, 1, 1), (2, 2, 1)");
+        WriteTables("\"IndexColumns\": \"[b]\"", related: "[b]");
+
+        var refused = Deploy(expectSuccess: false, checkpointDir: _checkpointDir);
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Failure, Is.Not.Null, "two rows share b: " + string.Join(" | ", refused.Log));
+            Assert.That(KeyShape(), Is.EqualTo("index:a"), "the old key stays");
+            Assert.That(PendingRows(), Is.EqualTo(1), "the refused replace is still owed");
+        });
+
+        Exec($"UPDATE {Qualified(Parent)} SET b = 2 WHERE id = 2");
+        Deploy(checkpointDir: _checkpointDir, resume: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(KeyShape(), Is.EqualTo("index:b"), "the resumed run replaced the key as declared");
+            Assert.That(ForeignKeyCount(), Is.EqualTo(1));
+            Assert.That(PendingRows(), Is.Zero);
         });
     }
 

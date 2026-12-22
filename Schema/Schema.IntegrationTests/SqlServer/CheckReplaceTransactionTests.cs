@@ -93,10 +93,17 @@ public class CheckReplaceTransactionTests
         var before = Definitions();
         Assert.That(before, Is.EqualTo("Qty:([Qty]>=(0)),Price:([Price]>(0))"), "the first deploy creates both checks");
 
-        Assert.Throws<SqlException>(() => Deploy(Package(namedCheck, columnCheck)), "the stored row refuses the new definition");
+        var refusal = Assert.Throws<SqlException>(() => Deploy(Package(namedCheck, columnCheck)), "the stored row refuses the new definition");
 
+        // @@TRANCOUNT read after the batch is 0 either way: the engine rolls back a doomed transaction at the batch's end.
+        // A CATCH that leaves it doomed adds 266 (transaction count mismatch) and 3998 (rolled back at batch end).
+        var numbers = new System.Collections.Generic.List<int>();
+        foreach (SqlError e in refusal!.Errors) numbers.Add(e.Number);
         Assert.Multiple(() =>
         {
+            Assert.That(refusal.Message, Does.Contain("Msg 547"), "the engine's refusal reaches the caller");
+            Assert.That(numbers, Has.None.EqualTo(266).And.None.EqualTo(3998), "the refusal rolled its transaction back in the CATCH: " + refusal.Message);
+            Assert.That(refusal.Message, Does.Not.Contain("Msg 266").And.Not.Contain("Msg 3998"), "no transaction-count noise in the refusal");
             Assert.That(Str("SELECT @@TRANCOUNT"), Is.EqualTo("0"), "the refused replace rolled back its transaction instead of leaving it open");
             Assert.That(Definitions(), Is.EqualTo(before), "both checks stay as they were");
         });

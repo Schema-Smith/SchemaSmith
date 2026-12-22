@@ -356,6 +356,36 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
         });
     }
 
+    [Test]
+    public void ARefusedReplace_StaysPending_AndTheResumedDeployReplacesTheKeyOnceTheRowsFit()
+    {
+        WritePackage(Folders, "Between");
+        WriteMovingKey("code");
+        Deploy();
+        Exec($"INSERT INTO public.{Parent} (id, code, alt) VALUES (1, 10, 100), (2, 20, 100)");
+        Exec($"INSERT INTO public.{Child} (id, pcode) VALUES (1, 10)");
+
+        WriteMovingKey("alt");
+        var refused = Deploy(expectSuccess: false, checkpointDir: _checkpointDir);
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Failure, Is.Not.Null, "two rows share alt: " + string.Join(" | ", refused.Log));
+            Assert.That(IndexDefinition(ParentKey), Does.Contain("(code)"), "the old key stays");
+            Assert.That(Pending(), Is.EqualTo(1), "the refused replace is still owed");
+        });
+
+        Exec($"UPDATE public.{Parent} SET alt = code");
+        Deploy(checkpointDir: _checkpointDir, resume: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(IndexDefinition(ParentKey), Does.Contain("(alt)"), "the resumed run replaced the key as declared");
+            Assert.That(Scalar($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = '{ForeignKey}'")?.ToString(),
+                        Does.Contain("REFERENCES uks_parent(alt)"), "and the foreign key with it");
+            Assert.That(Pending(), Is.Zero);
+        });
+    }
+
     private string PrimaryKeyDefinition() => IndexDefinition(Uniq + "_pkey");
 
     private bool DuplicateIdRefused()

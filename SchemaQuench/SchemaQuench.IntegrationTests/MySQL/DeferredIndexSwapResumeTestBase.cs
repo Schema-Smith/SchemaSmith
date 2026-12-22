@@ -55,6 +55,35 @@ public abstract class DeferredIndexSwapResumeTestBase : ObjectScriptDeployFixtur
     private string Columns(string table, string index) =>
         Scalar($"SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{table}' AND INDEX_NAME = '{index}'")?.ToString();
 
+    private long Pending() => Convert.ToInt64(Scalar($"SELECT COUNT(*) FROM `{MainDb}`.SchemaSmith_PendingIndexSwaps WHERE TableName LIKE '%{Uniq}%'"));
+
+    [Test]
+    public void ARefusedReplace_StaysPending_AndTheResumedDeployReplacesTheIndexOnceTheRowsFit()
+    {
+        WritePackage(Folders, "Between");
+        WriteTables("pid", "a");
+        Deploy();
+        Exec($"INSERT INTO `{MainDb}`.`{Uniq}` (id, a, b) VALUES (1, 1, 7), (2, 2, 7)");
+
+        WriteTables("pid", "b");
+        var refused = Deploy(expectSuccess: false, checkpointDir: _checkpointDir);
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Failure, Is.Not.Null, "two rows share b: " + string.Join(" | ", refused.Log));
+            Assert.That(Columns(Uniq, UniqueKey), Is.EqualTo("a"), "the old index stays");
+            Assert.That(Pending(), Is.EqualTo(1), "the refused replace is still owed");
+        });
+
+        Exec($"UPDATE `{MainDb}`.`{Uniq}` SET b = 8 WHERE id = 2");
+        Deploy(checkpointDir: _checkpointDir, resume: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Columns(Uniq, UniqueKey), Is.EqualTo("b"), "the resumed run replaced the index as declared");
+            Assert.That(Pending(), Is.Zero);
+        });
+    }
+
     [Test]
     public void AResumedDeploy_ReplacesTheIndexesTheStoppedRunLeftForTheIndexesStep()
     {

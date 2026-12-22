@@ -13,6 +13,7 @@ public class ForeignKeyRefusalTests : ForeignKeyRefusalMySqlFamilySharedTests
 {
     protected override Platform Platform => Platform.MariaDb;
     protected override string MainDb => FixtureSetup.MainDb;
+    protected override string SecondaryDb => FixtureSetup.SecondaryDb;
     protected override string MainConnectionString => FixtureSetup.GetMainDbConnectionString();
     protected override string ConfigPrefix => "MariaDB";
     protected override string ProductName => "ForeignKeyRefusalProduct";

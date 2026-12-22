@@ -166,6 +166,135 @@ public abstract class ForeignKeyRefusalMySqlFamilySharedTests : ObjectScriptDepl
         });
     }
 
+    // ----- Which rows break a changed key -----
+
+    private const string MParent = "fkr_mp", MChild = "fkr_mc", MKey = "fk_fkr_mc", Self = "fkr_self", SelfKey = "fk_fkr_self";
+    private const string XParent = "fkr_xp", XChild = "fkr_xc", XKey = "fk_fkr_xc";
+
+    protected abstract string SecondaryDb { get; }
+
+    [TearDown]
+    public void DropTheRowTables() => TransientRetry.Run(() =>
+    {
+        foreach (var t in new[] { MChild, MParent, Self, XChild })
+            Exec($"DROP TABLE IF EXISTS {Q(t)}");
+        Exec($"DROP TABLE IF EXISTS `{SecondaryDb}`.`{XParent}`");
+    });
+
+    private void WriteTwoColumnKey(string related)
+    {
+        WriteFile("Tables", MParent + ".json", $$"""
+            { "Name": "{{MParent}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "a", "DataType": "INT", "Nullable": false },
+                           { "Name": "b", "DataType": "INT", "Nullable": false }, { "Name": "c", "DataType": "INT", "Nullable": true },
+                           { "Name": "d", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" },
+                           { "Name": "ux_fkr_mp_ab", "Unique": true, "IndexColumns": "a, b" }, { "Name": "ux_fkr_mp_cd", "Unique": true, "IndexColumns": "c, d" } ] }
+            """);
+        WriteFile("Tables", MChild + ".json", $$"""
+            { "Name": "{{MChild}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "x", "DataType": "INT", "Nullable": true },
+                           { "Name": "y", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ForeignKeys": [ { "Name": "{{MKey}}", "Columns": "x, y", "RelatedTable": "{{MParent}}", "RelatedColumns": "{{related}}" } ] }
+            """);
+    }
+
+    // MATCH SIMPLE: a child row with a NULL in a key column passes whatever the parent holds, and a parent row with a NULL
+    // matches nothing. A child (7, NULL) is unlike every parent pair, and a parent (NULL, 8) turns (8, 8) NOT IN to unknown.
+    [Test]
+    public void AChangedTwoColumnKey_ChildRowsWithANullPass_AndAParentRowWithANullDoesNotHideAnOrphan()
+    {
+        WritePackage("");
+        WriteTwoColumnKey("a, b");
+        Deploy();
+        Exec($"INSERT INTO {Q(MParent)} (id, a, b, c, d) VALUES (1, 8, 8, 2, 2), (2, 9, 9, NULL, 8), (3, 5, 5, 5, 5)");
+        Exec($"INSERT INTO {Q(MChild)} (id, x, y) VALUES (1, 7, NULL), (2, 5, 5), (3, 8, 8)");
+        WriteTwoColumnKey("c, d");
+
+        var refused = Deploy(expectSuccess: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Failure, Is.Not.Null, "(8, 8) has no parent in (c, d)" + Why(refused));
+            Assert.That(ReferencedColumn(MChild, MKey), Is.EqualTo("a,b"), "the old key stays");
+        });
+
+        Exec($"DELETE FROM {Q(MChild)} WHERE id = 3");
+        var run = Deploy();
+        Assert.Multiple(() =>
+        {
+            Assert.That(ReferencedColumn(MChild, MKey), Is.EqualTo("c,d"), "(7, NULL) does not hold the key back" + Why(run));
+            Assert.That(Refused($"INSERT INTO {Q(MChild)} (id, x, y) VALUES (4, 8, 8)"), Is.True, "the new key is in force");
+        });
+    }
+
+    [Test]
+    public void AChangedKeyToAParentInAnotherDatabase_IsRefusedForAnOrphan_AndMadeOnceTheRowsFit()
+    {
+        Exec($"CREATE TABLE `{SecondaryDb}`.`{XParent}` (id INT NOT NULL PRIMARY KEY, k INT NOT NULL, UNIQUE KEY ux_fkr_xp_k (k))");
+        Exec($"INSERT INTO `{SecondaryDb}`.`{XParent}` (id, k) VALUES (1, 100), (2, 200)");
+        void WriteChild(string related) => WriteFile("Tables", XChild + ".json", $$"""
+            { "Name": "{{XChild}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "pid", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ForeignKeys": [ { "Name": "{{XKey}}", "Columns": "pid", "RelatedTableSchema": "{{SecondaryDb}}", "RelatedTable": "{{XParent}}", "RelatedColumns": "{{related}}" } ] }
+            """);
+        WritePackage("");
+        WriteChild("id");
+        Deploy();
+        Exec($"INSERT INTO {Q(XChild)} (id, pid) VALUES (1, 1)");
+        Exec($"INSERT INTO `{MainDb}`.`{XChild}` (id, pid) VALUES (2, NULL)");
+        WriteChild("k");
+
+        var refused = Deploy(expectSuccess: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Failure, Is.Not.Null, "pid 1 is no parent's k" + Why(refused));
+            Assert.That(ReferencedColumn(XChild, XKey), Is.EqualTo("id"), "the old key stays");
+        });
+
+        Exec($"UPDATE `{SecondaryDb}`.`{XParent}` SET k = 1 WHERE id = 1");
+        var run = Deploy();
+        Assert.Multiple(() =>
+        {
+            Assert.That(ReferencedColumn(XChild, XKey), Is.EqualTo("k"), "the key to the other database, as declared" + Why(run));
+            Assert.That(Refused($"INSERT INTO {Q(XChild)} (id, pid) VALUES (3, 999)"), Is.True, "in force");
+        });
+    }
+
+    [Test]
+    public void AChangedSelfReferencingKey_IsRefusedForAnOrphan_AndMadeOnceTheRowsFit()
+    {
+        void WriteSelf(string related) => WriteFile("Tables", Self + ".json", $$"""
+            { "Name": "{{Self}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "mgr", "DataType": "INT", "Nullable": true },
+                           { "Name": "code", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" },
+                           { "Name": "ux_fkr_self_code", "Unique": true, "IndexColumns": "code" } ],
+              "ForeignKeys": [ { "Name": "{{SelfKey}}", "Columns": "mgr", "RelatedTable": "{{Self}}", "RelatedColumns": "{{related}}" } ] }
+            """);
+        WritePackage("");
+        WriteSelf("id");
+        Deploy();
+        Exec($"INSERT INTO {Q(Self)} (id, mgr, code) VALUES (1, NULL, 100), (2, 1, 200)");
+        WriteSelf("code");
+
+        var refused = Deploy(expectSuccess: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Failure, Is.Not.Null, "mgr 1 is no row's code" + Why(refused));
+            Assert.That(ReferencedColumn(Self, SelfKey), Is.EqualTo("id"), "the old key stays");
+        });
+
+        Exec($"UPDATE {Q(Self)} SET code = 1 WHERE id = 1");
+        var run = Deploy();
+        Assert.Multiple(() =>
+        {
+            Assert.That(ReferencedColumn(Self, SelfKey), Is.EqualTo("code"), "the key, as declared" + Why(run));
+            Assert.That(Refused($"INSERT INTO {Q(Self)} (id, mgr, code) VALUES (3, 999, 300)"), Is.True, "in force");
+        });
+    }
+
     // ----- What the referenced table needs -----
 
     private void WriteP(string uniqueColumn, string nonUniqueColumn = null)
