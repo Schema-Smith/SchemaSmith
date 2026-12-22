@@ -112,10 +112,8 @@ public class FixtureSetup
             config["Target:Port"] = port;
             config["Target:User"] = user;
             config["Target:Password"] = password;
-            foreach (var prop in mariaProps)
-                config[$"Target:ConnectionProperties:{prop.Key}"] = prop.Value;
             // Product-side connections the quench opens per target DB are non-pooled too (same ceiling reason).
-            config["Target:ConnectionProperties:Pooling"] = "false";
+            SharedTargetConnectionProperties.Replace(config, new Dictionary<string, string>(mariaProps) { ["Pooling"] = "false" });
             config["ScriptTokens:MainDB"] = _integrationMainDb;
             config["ScriptTokens:SecondaryDB"] = _integrationSecondaryDb;
         }

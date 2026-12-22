@@ -3,6 +3,7 @@
 using System.Data.Common;
 using System.Globalization;
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.Data;
 using Microsoft.Extensions.Configuration;
@@ -150,8 +151,11 @@ public class FixtureSetup
     internal static void ApplyTargetConfig(IConfigurationRoot config)
     {
         if (_targetConfig == null) return;
-        foreach (var kv in _targetConfig)
+        const string prefix = SharedTargetConnectionProperties.Section + ":";
+        foreach (var kv in _targetConfig.Where(kv => !kv.Key.StartsWith(prefix, StringComparison.Ordinal)))
             config[kv.Key] = kv.Value;
+        SharedTargetConnectionProperties.Replace(config, _targetConfig.Where(kv => kv.Key.StartsWith(prefix, StringComparison.Ordinal))
+                                                                      .ToDictionary(kv => kv.Key[prefix.Length..], kv => kv.Value));
     }
 
     private void CreateTestDatabases()
