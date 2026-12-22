@@ -82,6 +82,7 @@ public class SchemaTemplateResumeTests
 
             var config = FactoryContainer.Resolve<IConfigurationRoot>();
             config["SchemaPackagePath"] = TestHelper.GetTestProductPath("PostgreSQL", ProductName);
+            var savedCheckpointDirectory = config["CheckpointDirectory"];
             config["CheckpointDirectory"] = _checkpointDir;
 
             try
@@ -145,7 +146,7 @@ KindleForge
             }
             finally
             {
-                config["CheckpointDirectory"] = null;
+                config["CheckpointDirectory"] = savedCheckpointDirectory;
                 DropTenantSchemas(DefaultTenants);
                 LogFactory.Clear();
                 FactoryContainer.Unregister<IEnvironment>();

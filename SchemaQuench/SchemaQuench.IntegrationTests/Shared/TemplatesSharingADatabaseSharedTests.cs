@@ -118,7 +118,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
     {
         Deploy("v1", ("Main", ["p_a"]));
 
-        var folder = Path.Join(Path.GetTempPath(), "schemaquench-checkpoints");
+        var folder = Schema.Checkpointing.FileCheckpointManager.DefaultDirectory;
         var left = Directory.Exists(folder) ? Directory.GetFiles(folder, $"{ProductName}.*{Db}*") : [];
         Assert.That(left, Is.Empty, "a clean run removes its own targets' checkpoints");
     }

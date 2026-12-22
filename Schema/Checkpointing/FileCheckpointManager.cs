@@ -33,7 +33,7 @@ public class FileCheckpointManager : ICheckpointing
 
     public Guid? ResumedRunId { get; private set; }
 
-    public FileCheckpointManager() : this(GetDefaultCheckpointDirectory()) { }
+    public FileCheckpointManager() : this(DefaultDirectory) { }
 
     public FileCheckpointManager(string checkpointDirectory)
         : this(checkpointDirectory, CommandLineParser.ContainsSwitch("ResumeQuench")) { }
@@ -49,8 +49,11 @@ public class FileCheckpointManager : ICheckpointing
     public static ICheckpointing GetFromFactory()
         => FactoryContainer.ResolveOrCreate<ICheckpointing, FileCheckpointManager>();
 
-    private static string GetDefaultCheckpointDirectory()
-        => Path.Combine(Path.GetTempPath(), "schemaquench-checkpoints");
+    /// <summary>Set by the integration suites for their run, so their deploys never write to the machine's folder.</summary>
+    internal static string DefaultDirectoryOverride { get; set; }
+
+    internal static string DefaultDirectory
+        => DefaultDirectoryOverride ?? Path.Join(Path.GetTempPath(), "schemaquench-checkpoints");
 
     public void Track(TrackingScope scope, string stepName, Action work)
     {

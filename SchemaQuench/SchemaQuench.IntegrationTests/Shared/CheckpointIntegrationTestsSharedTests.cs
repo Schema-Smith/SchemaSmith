@@ -36,6 +36,7 @@ public abstract class CheckpointIntegrationTestsSharedTests
     private ILog _progressLog = null!;
     private IEnvironment _environment = null!;
     private string _checkpointDir = null!;
+    private string _savedCheckpointDirectory;
     private string _connectionString = null!;
     private string _mainDb = null!;
     private string _server = null!;
@@ -56,6 +57,7 @@ public abstract class CheckpointIntegrationTestsSharedTests
     public void SetUp()
     {
         _checkpointDir = Path.Combine(Path.GetTempPath(), $"SchemaQuench_Checkpoint_Test_{Guid.NewGuid():N}");
+        _savedCheckpointDirectory = FactoryContainer.Resolve<IConfigurationRoot>()?["CheckpointDirectory"];
 
         _errorLog.ClearReceivedCalls();
         _progressLog.ClearReceivedCalls();
@@ -69,7 +71,7 @@ public abstract class CheckpointIntegrationTestsSharedTests
         // setting that names it, would otherwise be taken up by a later fixture's deploy.
         FactoryContainer.Unregister<Schema.Checkpointing.ICheckpointing>();
         if (FactoryContainer.Resolve<IConfigurationRoot>() is { } config && config["CheckpointDirectory"] == _checkpointDir)
-            config["CheckpointDirectory"] = null;
+            config["CheckpointDirectory"] = _savedCheckpointDirectory;
         try
         {
             if (Directory.Exists(_checkpointDir))

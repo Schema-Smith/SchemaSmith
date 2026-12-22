@@ -27,6 +27,7 @@ public class CheckpointIntegrationTests
     private readonly string _mainDb;
     private readonly string _server;
     private string _checkpointDir;
+    private string _savedCheckpointDirectory;
 
     public CheckpointIntegrationTests()
     {
@@ -41,6 +42,7 @@ public class CheckpointIntegrationTests
     public void SetUp()
     {
         _checkpointDir = Path.Combine(Path.GetTempPath(), $"SchemaQuench_Checkpoint_Test_{Guid.NewGuid():N}");
+        _savedCheckpointDirectory = FactoryContainer.Resolve<IConfigurationRoot>()?["CheckpointDirectory"];
         Directory.CreateDirectory(_checkpointDir);
     }
 
@@ -51,7 +53,7 @@ public class CheckpointIntegrationTests
         // setting that names it, would otherwise be taken up by a later fixture's deploy.
         FactoryContainer.Unregister<Schema.Checkpointing.ICheckpointing>();
         if (FactoryContainer.Resolve<IConfigurationRoot>() is { } config && config["CheckpointDirectory"] == _checkpointDir)
-            config["CheckpointDirectory"] = null;
+            config["CheckpointDirectory"] = _savedCheckpointDirectory;
         try
         {
             if (Directory.Exists(_checkpointDir))

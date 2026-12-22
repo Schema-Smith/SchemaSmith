@@ -350,7 +350,7 @@ public class FileCheckpointManagerTests
     public void DefaultConstructor_UsesTempDirectory()
     {
         var product = $"TestProduct_{Guid.NewGuid():N}";
-        var folder = Path.Join(Path.GetTempPath(), "schemaquench-checkpoints");
+        var folder = FileCheckpointManager.DefaultDirectory;
         var mgr = new FileCheckpointManager();
         try
         {
@@ -364,6 +364,35 @@ public class FileCheckpointManagerTests
             foreach (var file in Directory.GetFiles(folder, $"{product}.*")) File.Delete(file);
         }
         Assert.That(Directory.GetFiles(folder, $"{product}.*"), Is.Empty);
+    }
+
+    // The integration suites set the override for their whole run, so a deploy that names no checkpoint folder writes to
+    // the run's own folder and leaves nothing in the machine's for a later --ResumeQuench to take up.
+    [Test]
+    public void WhileTheDefaultFolderIsOverridden_TheDefaultManagerWritesThere_AndClearingItRestoresTheMachineFolder()
+    {
+        var product = $"TestProduct_{Guid.NewGuid():N}";
+        var folder = Path.Join(Path.GetTempPath(), $"checkpoint-override-{Guid.NewGuid():N}");
+        var machine = Path.Join(Path.GetTempPath(), "schemaquench-checkpoints");
+        var saved = FileCheckpointManager.DefaultDirectoryOverride;
+        FileCheckpointManager.DefaultDirectoryOverride = folder;
+        try
+        {
+            new FileCheckpointManager().Track(new TrackingScope { ProductName = product, TemplateName = "Main", Server = "s", DatabaseName = "d" }, "Step1", () => { });
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(FileCheckpointManager.DefaultDirectory, Is.EqualTo(folder));
+                Assert.That(Directory.GetFiles(folder, $"{product}.*.checkpoint"), Has.Length.EqualTo(1));
+                Assert.That(Directory.Exists(machine) ? Directory.GetFiles(machine, $"{product}.*") : [], Is.Empty);
+            });
+        }
+        finally
+        {
+            FileCheckpointManager.DefaultDirectoryOverride = saved;
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        }
+        Assert.That(FileCheckpointManager.DefaultDirectory, Is.EqualTo(saved ?? machine));
     }
 
     [Test]
