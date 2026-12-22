@@ -34,6 +34,12 @@ set -u
 
 RECORD="docs/development/genuine-sweep-results.md"
 SWEEP_SHA="$(git rev-parse --short HEAD)"
+# The record names a commit, so the sweep runs only on a tree that is that commit.
+if [ -n "$(git status --porcelain)" ]; then
+  echo "!! uncommitted changes: the record would name $SWEEP_SHA for a tree that is not it. Commit, then run the sweep again." >&2
+  git status --short >&2
+  exit 2
+fi
 SWEEP_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 SWEEP_ROWS=""
 PASSWORD='SchemaSmith!Band2026'
