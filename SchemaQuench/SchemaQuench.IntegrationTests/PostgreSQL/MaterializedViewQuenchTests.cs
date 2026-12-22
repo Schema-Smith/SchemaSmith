@@ -503,6 +503,42 @@ SELECT c.oid FROM pg_class c
         conn.Close();
     }
 
+    // The ownership row outlived a view dropped by hand and refused the next product to declare the name.
+    [Test]
+    public void AViewDroppedByHand_IsFreeForAnotherProduct()
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_adminConnectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mvTestDb);
+        using var cmd = conn.CreateCommand();
+        const string other = "MvQuenchOther";
+        const string views = "SELECT COUNT(*) FROM pg_matviews WHERE schemaname = 'public' AND matviewname = 'mv_test'";
+
+        EnsureViewExists(cmd);
+        try
+        {
+            cmd.CommandText = "DROP MATERIALIZED VIEW public.mv_test";
+            cmd.ExecuteNonQuery();
+
+            var said = new System.Collections.Generic.List<string>();
+            ((Npgsql.NpgsqlConnection)conn).Notice += (_, e) => said.Add(e.Notice.MessageText);
+            RunMaterializedViewQuench(cmd, ViewDefinitionWithIndex(), whatIf: true, productName: other);
+            Assert.That(string.Join("\n", said), Does.Contain($"public.mv_test no longer exists: creating it clears the ownership record of product [{_productName}]"));
+            RunMaterializedViewQuench(cmd, ViewDefinitionWithIndex(), productName: other);
+
+            cmd.CommandText = views;
+            Assert.That((long)cmd.ExecuteScalar()!, Is.EqualTo(1), "the second product's view is created");
+            cmd.CommandText = @"SELECT DISTINCT ""ProductName"" FROM ""SchemaSmith"".""ProductOwnership"" WHERE ""TableName"" = 'mv_test' AND ""IndexName"" IS NULL";
+            Assert.That(cmd.ExecuteScalar()?.ToString(), Is.EqualTo(other), "and recorded as its own");
+        }
+        finally
+        {
+            cmd.CommandText = @"DROP MATERIALIZED VIEW IF EXISTS public.mv_test; DELETE FROM ""SchemaSmith"".""ProductOwnership"" WHERE ""TableName"" = 'mv_test'";
+            cmd.ExecuteNonQuery();
+        }
+        conn.Close();
+    }
+
     [Test]
     public void TableQuench_DropRemovedTables_DoesNotDropMaterializedViews()
     {

@@ -439,6 +439,44 @@ EXEC('ALTER DATABASE [{_db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' 
         conn.Close();
     }
 
+    // The ownership row is beside the table, not on it, so it outlived a table dropped by hand and refused the next product.
+    [Test]
+    public void MemoryOptimizedTable_DroppedByHand_IsFreeForAnotherProduct()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var productA = $"MOGoneA_{uid}";
+        var productB = $"MOGoneB_{uid}";
+        var mo = $"MOGone_{uid}";
+        var disk = $$"""[ { "Schema": "[dbo]", "Name": "[{{mo}}]", "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false } ] } ]""";
+
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+
+        try
+        {
+            RunTableQuenchProc(cmd, WithMemoryOptimizedTable(mo, "SCHEMA_AND_DATA", bucketCount: 1024), productName: productA);
+            cmd.CommandText = $"DROP TABLE [dbo].[{mo}]";
+            cmd.ExecuteNonQuery();
+
+            var said = new System.Collections.Generic.List<string>();
+            conn.InfoMessage += (_, e) => said.Add(e.Message);
+            // As a disk table: its own mark is an extended property, so a row left behind would refuse the second deploy.
+            RunTableQuenchProc(cmd, disk, productName: productB);
+            Assert.That(string.Join("\n", said), Does.Contain($"[{mo}] no longer exists: creating it clears the ownership record of product [{productA}]"));
+            RunTableQuenchProc(cmd, disk, productName: productB);
+
+            cmd.CommandText = $"SELECT COUNT(*) FROM SchemaSmith.ProductOwnership WHERE [TableName] = '{mo}'";
+            Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.Zero, "the dropped table's row is gone");
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{mo}]; DELETE FROM SchemaSmith.ProductOwnership WHERE [TableName] = '{mo}';";
+            cmd.ExecuteNonQuery();
+        }
+        conn.Close();
+    }
+
     [Test]
     public void ChangingBucketCountOnADeployedMemoryOptimizedTable_IsRefused()
     {

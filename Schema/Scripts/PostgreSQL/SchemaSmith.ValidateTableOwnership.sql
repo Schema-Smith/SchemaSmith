@@ -21,6 +21,7 @@ AS $$
 DECLARE
   sql_script TEXT = '';
   missing_tablespaces TEXT;
+  gone RECORD;
 BEGIN
     -- #571: a declared tablespace that does not exist failed mid-deploy with the engine's 42704. Refused here, before any
     -- DDL and on every path that deploys tables, naming what declares it, as SQL Server refuses a missing filegroup.
@@ -35,6 +36,7 @@ BEGIN
       RAISE EXCEPTION 'Tablespace not found: %. Create it, or remove Tablespace from the declaration.', missing_tablespaces;
     END IF;
 
+    -- A row whose table is gone (dropped by hand) refuses nothing: MissingTableAndColumnQuench clears it ahead of the create.
     RAISE NOTICE 'Validate Table Ownership';
     SELECT STRING_AGG('RAISE NOTICE ''  Table %.% owned by different product. [%] <> [%]'', ''' || REPLACE((tp."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tp."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tp."ProductName")::TEXT, '''', '''''') || ''', ''' || REPLACE((p_ProductName)::TEXT, '''', '''''') || ''';', CHR(10))
       INTO sql_script
@@ -46,7 +48,20 @@ BEGIN
                                                    OR (COALESCE(t."OldName", '') <> '' AND tp."TableName" = t."OldName"
                                                        AND NOT EXISTS (SELECT 1 FROM information_schema.tables it WHERE it.table_schema = t."Schema" AND it.table_name = t."Name")))
                                               AND tp."IndexName" IS NULL -- table level ownership
-      WHERE tp."ProductName" <> p_ProductName;
+      WHERE tp."ProductName" <> p_ProductName
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname = tp."Schema" AND c.relname = tp."TableName" AND c.relkind IN ('r', 'p', 'v', 'm', 'f'));
+    FOR gone IN
+      SELECT DISTINCT tp."Schema", tp."TableName", tp."ProductName"
+        FROM temp_tables t
+        JOIN "SchemaSmith"."ProductOwnership" tp ON tp."Schema" = t."Schema" AND tp."TableName" = t."Name" AND tp."IndexName" IS NULL
+       WHERE tp."ProductName" <> p_ProductName
+         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                          WHERE n.nspname = tp."Schema" AND c.relname = tp."TableName" AND c.relkind IN ('r', 'p', 'v', 'm', 'f'))
+       ORDER BY 1, 2, 3
+    LOOP
+      RAISE NOTICE '  Table %.% no longer exists: creating it clears the ownership record of product [%]', gone."Schema", gone."TableName", gone."ProductName";
+    END LOOP;
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
     IF EXISTS (SELECT 1
@@ -55,7 +70,9 @@ BEGIN
                                                   AND (tp."TableName" = t."Name"
                                                    OR (COALESCE(t."OldName", '') <> '' AND tp."TableName" = t."OldName"
                                                        AND NOT EXISTS (SELECT 1 FROM information_schema.tables it WHERE it.table_schema = t."Schema" AND it.table_name = t."Name")))
-                 WHERE tp."ProductName" <> p_ProductName) THEN
+                 WHERE tp."ProductName" <> p_ProductName
+                   AND EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                                WHERE n.nspname = tp."Schema" AND c.relname = tp."TableName" AND c.relkind IN ('r', 'p', 'v', 'm', 'f'))) THEN
         RAISE EXCEPTION 'One or more tables in this quench are already owned by another product';
     END IF;
 

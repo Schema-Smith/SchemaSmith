@@ -4,7 +4,8 @@
 
 -- Refuses a run that declares a table another product owns. Called before MissingTableAndColumnQuench, which renames
 -- and adds columns, so a refusal leaves the owner's table as it was. A table's owner is its ProductName extended
--- property, or the ProductOwnership row a memory-optimized table carries in its place.
+-- property, or the ProductOwnership row a memory-optimized table carries in its place. A row whose table is gone (dropped
+-- by hand) refuses nothing: MissingTableAndColumnQuench clears it ahead of the create.
 IF OBJECT_ID('SchemaSmith.ValidateTableOwnership', 'P') IS NOT NULL DROP PROCEDURE SchemaSmith.ValidateTableOwnership
 GO
 CREATE PROCEDURE SchemaSmith.ValidateTableOwnership
@@ -36,8 +37,19 @@ BEGIN
                    FROM SchemaSmith.ProductOwnership po
                    WHERE po.[IndexName] = ''
                      AND po.[Schema] COLLATE DATABASE_DEFAULT = t.[Schema]
-                     AND QUOTENAME(po.[TableName]) COLLATE DATABASE_DEFAULT = tgt.[Name]) o
+                     AND QUOTENAME(po.[TableName]) COLLATE DATABASE_DEFAULT = tgt.[Name]
+                     AND OBJECT_ID(t.[Schema] + '.' + tgt.[Name]) IS NOT NULL) o
     WHERE o.[Owner] <> @ProductName
+
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Table ' + REPLACE(REPLACE((t.[Schema] + '.' + t.[Name]) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') + ' no longer exists: creating it clears the ownership record of product [' + REPLACE(REPLACE(po.[ProductName] COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') + ']'', 10, 100) WITH NOWAIT;' AS NVARCHAR(MAX))
+                           FROM #Tables t WITH (NOLOCK)
+                           JOIN SchemaSmith.ProductOwnership po ON po.[Schema] COLLATE DATABASE_DEFAULT = t.[Schema]
+                                                               AND QUOTENAME(po.[TableName]) COLLATE DATABASE_DEFAULT = t.[Name]
+                           WHERE po.[IndexName] = ''
+                             AND po.[ProductName] COLLATE DATABASE_DEFAULT <> @ProductName
+                             AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_SQL IS NOT NULL EXEC(@v_SQL)
 
   IF NOT EXISTS (SELECT * FROM #ForeignOwners) RETURN
 

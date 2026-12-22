@@ -59,9 +59,7 @@ public class StaleOwnershipRenameTests : BaseTableQuenchTests
 
     // A table the product owned is dropped by hand, a later deploy creates it again without the index it once had, and an
     // index of that old name is then added by hand. The rows the dropped table left must not make the next deploy drop
-    // that index, which the package does not declare. Nothing here clears them on purpose: the deploy that re-creates the
-    // table already prunes them (FixupIndexOwnership drops index rows on a declared table that it does not declare).
-    // This keeps that true.
+    // that index, which the package does not declare: the deploy that re-creates the table clears them first.
     [Test]
     public void ShouldKeepAHandAddedIndexOnATableRecreatedAfterAHandDrop()
     {

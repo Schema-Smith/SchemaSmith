@@ -140,6 +140,27 @@ BEGIN
     END IF;
   END IF;
   
+  -- A declared table that does not exist is created below, so any ownership row under its name, whichever product wrote
+  -- it, describes a table that is gone (one dropped by hand). Left, it kept the new table and its indexes the other
+  -- product's. After the restore hook, so a table it brought back keeps its rows; the working set is cleared too.
+  IF NOT p_WhatIf THEN
+    DROP TABLE IF EXISTS temp_absent_tables;
+    CREATE TEMPORARY TABLE temp_absent_tables AS
+      SELECT t."Schema", t."Name"
+        FROM temp_tables t
+       WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                          WHERE n.nspname = t."Schema" AND c.relname = t."Name" AND c.relkind IN ('r', 'p', 'v', 'm', 'f'));
+    DELETE FROM "SchemaSmith"."ProductOwnership" po
+      USING temp_absent_tables a
+     WHERE po."Schema" = a."Schema" AND po."TableName" = a."Name";
+    IF to_regclass('pg_temp.temp_product_ownership') IS NOT NULL THEN
+      DELETE FROM temp_product_ownership tp
+        USING temp_absent_tables a
+       WHERE tp."Schema" = a."Schema" AND tp."TableName" = a."Name";
+    END IF;
+    DROP TABLE temp_absent_tables;
+  END IF;
+
   -- The columns this run creates, with their tables. Each is created with its declared default, so
   -- ModifiedTableQuench need not compare that default with the text PostgreSQL stores for it on this run;
   -- ExpressionMapRecord records the pair at the end of it.

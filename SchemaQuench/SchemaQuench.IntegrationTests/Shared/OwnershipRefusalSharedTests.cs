@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Linq;
 using NUnit.Framework;
 
 namespace SchemaQuench.IntegrationTests.Shared;
@@ -29,6 +30,12 @@ public abstract class OwnershipRefusalSharedTests : ObjectScriptDeployFixture
     /// <summary>Removes both products' ownership rows, where the engine keeps them outside the table.</summary>
     protected abstract void ClearOwnership(string first, string second);
 
+    /// <summary>False where a table carries its own mark, which goes with it.</summary>
+    protected virtual bool OwnershipIsBesideTheTable => true;
+
+    /// <summary>How many indexes of this name the probe table has.</summary>
+    protected abstract long IndexCount(string index);
+
     /// <summary>An index over an expression that reads the column, as a JSON index entry, where the engine drops one ahead of a column rename.</summary>
     protected virtual string ExpressionIndex(string column) => "";
 
@@ -52,7 +59,7 @@ public abstract class OwnershipRefusalSharedTests : ObjectScriptDeployFixture
         WriteFile("Tables", $"{name}.json", $$"""
             { "Name": "{{Quote(name)}}",{{(oldName == null ? "" : $" \"OldName\": \"{Quote(oldName)}\",")}}
               "Columns": [ { "Name": "{{Quote("id")}}", "DataType": "INT", "Nullable": false }{{columns}} ],
-              "Indexes": [ { "Name": "{{Quote("ix_id")}}", "IndexColumns": "{{Quote("id")}}" }{{indexes}} ] }
+              "Indexes": [ { "Name": "{{Quote($"ix_{name}")}}", "IndexColumns": "{{Quote("id")}}" }{{indexes}} ] }
             """);
     }
 
@@ -104,5 +111,54 @@ public abstract class OwnershipRefusalSharedTests : ObjectScriptDeployFixture
             Assert.That(TableCount(Table), Is.EqualTo(1), "the owner's table keeps its name");
             Assert.That(TableCount(Renamed), Is.Zero, "the refused rename is not applied");
         });
+    }
+
+    // Where ownership is a row beside the table rather than a mark on it, the row outlived a table dropped by hand, and
+    // the next product to declare the name was refused for a table nobody had.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ATableItsOwnerDeployedAndSomeoneDroppedByHand_IsFreeForAnotherProduct(bool declaredAsARename)
+    {
+        var extra = $$""", { "Name": "{{Quote("ix_extra")}}", "IndexColumns": "{{Quote("id")}}" }""";
+        WriteTable(Owner, "", extra);
+        Deploy();
+        Exec($"DROP TABLE {Quote(Table)}");
+
+        WriteTable(Intruder, "", extra, Table, declaredAsARename ? Renamed : null);
+        var preview = Deploy(whatIf: true);
+        Assert.That(TableCount(Table), Is.Zero, "precondition: the preview created nothing");
+        var deploy = Deploy();
+        const string clears = "no longer exists: creating it clears the ownership record of product [" + Owner + "]";
+        Assert.That(preview.Log.Count(l => l != null && l.Contains(clears)), Is.EqualTo(OwnershipIsBesideTheTable ? 1 : 0), "the preview says whose record the deploy clears");
+        Assert.That(deploy.Log.Count(l => l != null && l.Contains(clears)), Is.EqualTo(OwnershipIsBesideTheTable ? 1 : 0), "and so does the deploy");
+        Assert.That(TableCount(Table), Is.EqualTo(1), "the second product's table is created");
+        Assert.That(IndexCount("ix_extra"), Is.EqualTo(1), "precondition: with its index");
+
+        // The index is the second product's too: removed from its package, it goes.
+        WriteTable(Intruder, "", "");
+        Deploy();
+        Assert.That(IndexCount("ix_extra"), Is.Zero, "the index was still recorded as the first product's");
+
+        // And the first product, whose package no longer has the table, leaves it alone.
+        WriteTable(Owner, "", "", Renamed);
+        Deploy();
+        Assert.That(TableCount(Table), Is.EqualTo(1), "the first product dropped the second product's table");
+
+        // It is guarded again.
+        WriteTable(Owner, "", "");
+        Assert.That(Deploy(expectSuccess: false).Log, Has.Some.Contains("owned by"), "the first product is now the one refused");
+    }
+
+    [Test]
+    public void ATableDeclaredAsARenameOfOneSomeoneDroppedByHand_IsCreatedForAnotherProduct()
+    {
+        WriteTable(Owner, "", "");
+        Deploy();
+        Exec($"DROP TABLE {Quote(Table)}");
+
+        WriteTable(Intruder, "", "", Renamed, Table);
+        Deploy();
+
+        Assert.That(TableCount(Renamed), Is.EqualTo(1), "the old name's owner no longer has a table to protect");
     }
 }

@@ -93,6 +93,15 @@ BEGIN
 
   -- Validate ownership
   CALL "SchemaSmith"."ValidateMaterializedViewOwnership"(p_ProductName, p_WhatIf, p_TemplateName);
+  -- A declared view that does not exist is created below, so any ownership row under its name, whichever product wrote it,
+  -- describes one that is gone (dropped by hand). Left, it would claim the new view.
+  IF NOT p_WhatIf THEN
+    DELETE FROM "SchemaSmith"."ProductOwnership" po
+      USING temp_materialized_views t
+     WHERE po."Schema" = t."Schema" AND po."TableName" = t."Name"
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                        WHERE n.nspname = t."Schema" AND c.relname = t."Name" AND c.relkind IN ('r', 'p', 'v', 'm', 'f'));
+  END IF;
   -- (ValidateMaterializedViewOwnership does not own temp_product_ownership; the inline
   -- drop-detection below is what enforces per-template/per-schema scope.)
 

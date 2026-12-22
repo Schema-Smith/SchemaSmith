@@ -634,6 +634,14 @@ BEGIN TRY
       AND COLUMNPROPERTY(OBJECT_ID([Schema] + '.' + [TableName], 'U'),
                          SchemaSmith.fn_StripBracketWrapping([ColumnName]), 'ColumnId') IS NOT NULL
 
+  -- A table still new here is created below, so a ProductOwnership row under its name (a memory-optimized table's),
+  -- whichever product wrote it, describes a table that is gone. Left, it would claim the new table.
+  IF @WhatIf = 0
+    DELETE po
+      FROM SchemaSmith.ProductOwnership po
+      JOIN #Tables t WITH (NOLOCK) ON t.[Schema] COLLATE DATABASE_DEFAULT = po.[Schema] COLLATE DATABASE_DEFAULT
+                                  AND t.[Name] COLLATE DATABASE_DEFAULT = QUOTENAME(po.[TableName]) COLLATE DATABASE_DEFAULT
+      WHERE t.NewTable = 1
 
 
   -- TEXTIMAGE_ON is REJECTED by SQL Server (error 1709) on a table with no large-object column, and that

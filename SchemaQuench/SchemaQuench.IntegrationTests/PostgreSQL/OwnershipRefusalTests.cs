@@ -18,6 +18,9 @@ public class OwnershipRefusalTests : OwnershipRefusalSharedTests
     protected override string Quote(string name) => name;
     protected override string TableSchema => "public";
 
+    protected override long IndexCount(string index) => Count(
+        $"SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'ownership_refusal_probe' AND indexname = '{index}'");
+
     protected override void ClearOwnership(string first, string second) =>
         Exec($"DELETE FROM \"SchemaSmith\".\"ProductOwnership\" WHERE \"ProductName\" IN ('{first}', '{second}')");
 }
