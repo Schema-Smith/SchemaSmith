@@ -51,6 +51,32 @@ public static class TestDatabaseDrop
             catch (SqlException) { /* in use by a live run; leave it */ }
         }
     }
+
+    /// <summary>
+    /// A plain drop, tried first, takes about 0.1 s where forcing single-user takes 3 to 5 s after a deploy: ROLLBACK
+    /// IMMEDIATE waits for SQL Server's own Query Store flush that the deploy's queries left running, and a plain drop does
+    /// not. A full-text task can still hold the database, and then the drop waits about 20 s before refusing, so it gets a
+    /// few seconds and the forced drop takes over. A CDC database always takes the forced path, which removes its jobs.
+    /// </summary>
+    private static void TryPlainDrop(IDbCommand master, string name, string literal)
+    {
+        var timeout = master.CommandTimeout;
+        try
+        {
+            master.CommandTimeout = 3;
+            master.CommandText = $"IF EXISTS (SELECT 1 FROM sys.databases WHERE [name] = N'{literal}' AND is_cdc_enabled = 0) DROP DATABASE [{name}];";
+            master.ExecuteNonQuery();
+        }
+        catch (SqlException)
+        {
+            // In use or timed out: the forced drop below handles it.
+        }
+        finally
+        {
+            master.CommandTimeout = timeout;
+        }
+    }
+
     public static void Drop(IDbCommand master, string database)
     {
         SqlConnection.ClearAllPools();
@@ -59,6 +85,7 @@ public static class TestDatabaseDrop
         if (master.CommandTimeout is > 0 and < 300) master.CommandTimeout = 300;
         var name = database.Replace("]", "]]");
         var literal = database.Replace("'", "''");
+        TryPlainDrop(master, name, literal);
         var sql = $@"
 IF DB_ID(N'{literal}') IS NOT NULL
 BEGIN
