@@ -104,6 +104,7 @@ for e in "${engine_list[@]}"; do
     echo "$e already holds databases named like test databases; drop them or let their run finish first:"; echo "$found"
     exit 1
   fi
+  echo "$e: $(wc -l < "$results/databases-before-$e.txt") databases, none named like a test database"
 done
 
 for p in "${units[@]}"; do
@@ -151,7 +152,7 @@ run_group() {
     grep -E '^\s+Failed [A-Za-z]|^(One|)TearDown (failed|:)' "$results/$n.${names[$i]}.console.log" | sed "s/^/    /"
   done
   pids=()
-  echo "  group wall $((SECONDS - started)) s"
+  echo "  group wall $((SECONDS - started)) s; results folder $(du -sh "$results" | cut -f1) on disk with this group's copies"
 }
 
 for p in "${integration[@]}"; do
@@ -192,7 +193,7 @@ for e in "${engine_list[@]}"; do
   if [ -n "$left" ]; then echo "$e: this run left these databases:"; echo "$left"; status=1; fi
 done
 rm -rf "$results/bin" "$results/tmp"
-echo "Results: $results"
+echo "Results: $results ($(du -sh "$results" | cut -f1) on disk after the copies were deleted)"
 
 if [ $status -eq 0 ] && [ "${SUITE_RECORD_LEDGER:-0}" = 1 ]; then
   gates=(unit)
