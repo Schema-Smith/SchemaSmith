@@ -57,7 +57,12 @@ public class IndexedViewTemplateScopeTests(string encoding)
     [OneTimeTearDown]
     public void DropDatabase()
     {
-        try { Exec("master", $"IF DB_ID('{_db}') IS NOT NULL BEGIN ALTER DATABASE [{_db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_db}]; END"); }
+        try
+        {
+            using var conn = Open("master");
+            using var cmd = conn.CreateCommand();
+            Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(cmd, _db);
+        }
         finally { if (Directory.Exists(_root)) Directory.Delete(_root, true); }
     }
 
