@@ -20,6 +20,7 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
 {
     private const string Parent = "uks_parent", Child = "uks_child", Uniq = "uks_uniq", Excl = "uks_excl";
     private const string ParentKey = "uq_uks_parent_code", ForeignKey = "fk_uks_child_parent", UniqueIndex = "ux_uks_uniq";
+    private const string Outside = "uks_outside", OutsideKey = "fk_uks_outside_parent";
     private const string Folders = """{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""";
     private string _checkpointDir = "";
 
@@ -40,7 +41,7 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
     [TearDown]
     public void DropThem()
     {
-        Exec($"DROP TABLE IF EXISTS public.{Child}, public.{Parent}, public.{Uniq}, public.{Excl}");
+        Exec($"DROP TABLE IF EXISTS public.{Outside}, public.{Child}, public.{Parent}, public.{Uniq}, public.{Excl}");
         Exec("""DELETE FROM "SchemaSmith"."PendingIndexSwaps" WHERE "TableName" LIKE 'uks\_%'""");
         if (Directory.Exists(_checkpointDir)) Directory.Delete(_checkpointDir, true);
     }
@@ -371,6 +372,9 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
         {
             Assert.That(refused.Failure, Is.Not.Null, "two rows share alt: " + string.Join(" | ", refused.Log));
             Assert.That(IndexDefinition(ParentKey), Does.Contain("(code)"), "the old key stays");
+            Assert.That(Scalar($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = '{ForeignKey}'")?.ToString(),
+                        Does.Contain("REFERENCES uks_parent(code)"), "the foreign key on it stays too");
+            Assert.That(OrphanRefused(), Is.True, "and refuses an orphan");
             Assert.That(Pending(), Is.EqualTo(1), "the refused replace is still owed");
         });
 
@@ -384,6 +388,36 @@ public class UniqueKeySwapTests : ObjectScriptDeployFixture
                         Does.Contain("REFERENCES uks_parent(alt)"), "and the foreign key with it");
             Assert.That(Pending(), Is.Zero);
         });
+    }
+
+    [Test]
+    public void AKeyAForeignKeyOutsideThePackageReferences_ChangedWhereTheRowsBreakTheNewOne_KeepsTheKeyAndTheForeignKey()
+    {
+        WritePackage(Folders, "Between");
+        WriteMovingKey("code");
+        Deploy();
+        Exec($"CREATE TABLE public.{Outside} (id INT PRIMARY KEY, pcode INT CONSTRAINT {OutsideKey} REFERENCES public.{Parent} (code))");
+        Exec($"INSERT INTO public.{Parent} (id, code, alt) VALUES (1, 10, 100), (2, 20, 100)");
+        Exec($"INSERT INTO public.{Outside} (id, pcode) VALUES (1, 10)");
+
+        WriteMovingKey("alt");
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(IndexDefinition(ParentKey), Does.Contain("(code)"), "the key the outside foreign key needs stays: " + string.Join(" | ", run.Log));
+            Assert.That(Scalar($"SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = '{OutsideKey}'")?.ToString(),
+                        Does.Contain("REFERENCES uks_parent(code)"), "the foreign key outside the package is still there");
+            Assert.That(OutsideOrphanRefused(), Is.True, "and refuses an orphan");
+            Assert.That(run.Log, Has.Some.Contains($"Kept public.{Parent}.{ParentKey} as it is: foreign key public.{Outside}.{OutsideKey} references it"),
+                        "the declared change the deploy did not apply is named");
+        });
+    }
+
+    private bool OutsideOrphanRefused()
+    {
+        try { Exec($"INSERT INTO public.{Outside} (id, pcode) VALUES (99, 99)"); return false; }
+        catch (Npgsql.PostgresException e) when (e.SqlState == "23503") { return true; }
     }
 
     private string PrimaryKeyDefinition() => IndexDefinition(Uniq + "_pkey");
