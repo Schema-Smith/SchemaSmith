@@ -14,6 +14,11 @@ public class TrackingScope
     public string ProductName { get; set; }
     public string TemplateName { get; set; }
     public string Server { get; set; }
+
+    /// <summary>The port the connection used when the settings supplied one; null otherwise. Two engines on one host are
+    /// two servers, so it is part of where the checkpoint is kept.</summary>
+    public string Port { get; set; }
+
     public string DatabaseName { get; set; }
 
     /// <summary>

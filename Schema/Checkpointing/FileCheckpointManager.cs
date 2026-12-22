@@ -76,7 +76,7 @@ public class FileCheckpointManager : ICheckpointing
     {
         foreach (var checkpoint in _dbCheckpoints.Where(kv => kv.Key.StartsWith(productName + "|", StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Value).ToList())
         {
-            var filePath = GetDatabaseCheckpointPath(checkpoint.ProductName, checkpoint.TemplateName, checkpoint.Server, checkpoint.DatabaseName, checkpoint.SchemaName);
+            var filePath = GetDatabaseCheckpointPath(checkpoint.ProductName, checkpoint.TemplateName, ServerSegment(checkpoint.Server, checkpoint.Port), checkpoint.DatabaseName, checkpoint.SchemaName);
             try { FileWrapper.GetFromFactory().Delete(filePath); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -143,7 +143,7 @@ public class FileCheckpointManager : ICheckpointing
     {
         if (!IsDatabaseScope(scope)) return DatabaseCheckpointSummary.Empty;
 
-        var filePath = GetDatabaseCheckpointPath(scope.ProductName, scope.TemplateName, scope.Server, scope.DatabaseName, scope.SchemaName);
+        var filePath = GetDatabaseCheckpointPath(scope.ProductName, scope.TemplateName, ServerSegment(scope.Server, scope.Port), scope.DatabaseName, scope.SchemaName);
         if (!FileWrapper.GetFromFactory().Exists(filePath)) return DatabaseCheckpointSummary.Empty;
 
         var checkpoint = GetOrLoadDatabaseCheckpoint(scope);
@@ -158,8 +158,9 @@ public class FileCheckpointManager : ICheckpointing
 
     #region Database Checkpoint I/O
 
-    // Written by 2026.12.0 and later. A preview from 2026.12.0 on records nothing, so a file carrying this line was written by a real run.
-    private const string CurrentFormatLine = "# Format: 2";
+    // A file carrying this line was written by a run that stopped before it finished: a run that finishes removes its files,
+    // and a preview records nothing. Earlier formats were left by finished runs (2026.12.0) or by previews (2.8 and earlier).
+    public const string CurrentFormatLine = "# Format: 3";
 
     private DatabaseCheckpoint GetOrLoadDatabaseCheckpoint(TrackingScope scope)
     {
@@ -170,7 +171,7 @@ public class FileCheckpointManager : ICheckpointing
 
     private DatabaseCheckpoint LoadDatabaseCheckpoint(TrackingScope scope)
     {
-        var filePath = GetDatabaseCheckpointPath(scope.ProductName, scope.TemplateName, scope.Server, scope.DatabaseName, scope.SchemaName);
+        var filePath = GetDatabaseCheckpointPath(scope.ProductName, scope.TemplateName, ServerSegment(scope.Server, scope.Port), scope.DatabaseName, scope.SchemaName);
         var exists = FileWrapper.GetFromFactory().Exists(filePath);
         // A run that is not resuming starts this target fresh, so a resume after it fails cannot take up an older run's steps.
         if (exists && !_adoptExisting)
@@ -179,6 +180,24 @@ public class FileCheckpointManager : ICheckpointing
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+        string content = null;
+        if (exists && _adoptExisting)
+        {
+            try { content = FileWrapper.GetFromFactory().ReadAllText(filePath); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            if (content == null) exists = false;
+            else if (!content.Contains(CurrentFormatLine))
+            {
+                LogFactory.GetLogger("ProgressLog").Warn(
+                    $"[{scope.DatabaseName}] not resumed: {filePath} was written by an earlier SchemaQuench, which also left the file "
+                    + "of a run that finished, so this database is deployed in full.");
+                try { FileWrapper.GetFromFactory().Delete(filePath); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                exists = false;
+            }
+        }
         if (exists && _adoptExisting) ResumedAny = true;
         if (!_adoptExisting || !exists)
             return new DatabaseCheckpoint
@@ -186,22 +205,16 @@ public class FileCheckpointManager : ICheckpointing
                 ProductName = scope.ProductName,
                 TemplateName = scope.TemplateName,
                 Server = scope.Server,
+                Port = scope.Port,
                 DatabaseName = scope.DatabaseName,
                 SchemaName = scope.SchemaName ?? ""
             };
 
         try
         {
-            var content = FileWrapper.GetFromFactory().ReadAllText(filePath);
             var checkpoint = ParseDatabaseCheckpoint(content, scope.ProductName, scope.TemplateName, scope.Server, scope.DatabaseName, scope.SchemaName);
+            checkpoint.Port = scope.Port;
             ResumedRunId ??= checkpoint.RunId;
-            // TRANSITIONAL (checkpoints from 2.8 or earlier may carry --WhatIf steps, A16): until 2026.12.0 a preview recorded steps it never
-            // applied. Such a file is still honoured, so a real resume across the upgrade keeps its progress, but the resume
-            // says so. Roadmap: delete the release after 2026.12.0, when no checkpoint written before it can still be on disk.
-            if (!content.Contains(CurrentFormatLine) && checkpoint.CompletedSteps.Count > 0)
-                LogFactory.GetLogger("ProgressLog").Warn(
-                    $"Resuming [{scope.DatabaseName}] from a checkpoint written by SchemaQuench 2.8 or earlier; if it was left by a --WhatIf run, "
-                    + "delete it and run without --ResumeQuench.");
             return checkpoint;
         }
         catch
@@ -211,6 +224,7 @@ public class FileCheckpointManager : ICheckpointing
                 ProductName = scope.ProductName,
                 TemplateName = scope.TemplateName,
                 Server = scope.Server,
+                Port = scope.Port,
                 DatabaseName = scope.DatabaseName,
                 SchemaName = scope.SchemaName ?? ""
             };
@@ -219,7 +233,7 @@ public class FileCheckpointManager : ICheckpointing
 
     private void SaveDatabaseCheckpoint(DatabaseCheckpoint checkpoint)
     {
-        var filePath = GetDatabaseCheckpointPath(checkpoint.ProductName, checkpoint.TemplateName, checkpoint.Server, checkpoint.DatabaseName, checkpoint.SchemaName);
+        var filePath = GetDatabaseCheckpointPath(checkpoint.ProductName, checkpoint.TemplateName, ServerSegment(checkpoint.Server, checkpoint.Port), checkpoint.DatabaseName, checkpoint.SchemaName);
         checkpoint.RunId = _runId ?? checkpoint.RunId;
         WriteFileThreadSafe(filePath, FormatDatabaseCheckpoint(checkpoint));
     }
@@ -238,6 +252,9 @@ public class FileCheckpointManager : ICheckpointing
         }
         catch { }
     }
+
+    // With no port set the name stays as before, so a file an earlier run left is still found.
+    public static string ServerSegment(string server, string port) => string.IsNullOrEmpty(port) ? server : $"{server},{port}";
 
     private string GetDatabaseCheckpointPath(string productName, string templateName, string server, string databaseName, string schemaName)
     {

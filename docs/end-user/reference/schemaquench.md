@@ -1930,11 +1930,11 @@ By default, checkpoints live in `%TEMP%/schemaquench-checkpoints` (or the platfo
 
 The same value can be set in `SchemaQuench.settings.json` via the `CheckpointDirectory` key. The CLI switch wins if both are present.
 
-Checkpoint files are named by product, template, server and database, not by run, so two runs at the same time that share those names write to the same files. Only `--ResumeQuench` reads them, so that never changes what a run does -- but if you may need to resume one of two concurrent runs, give each its own `CheckpointDirectory`.
+Checkpoint files are named by product, template, server (with its port, when `Target:Port` sets one) and database, not by run, so two runs at the same time that share those names write to the same files. Only `--ResumeQuench` reads them, so that never changes what a run does -- but if you may need to resume one of two concurrent runs, give each its own `CheckpointDirectory`.
 
 ### Checkpoint scopes
 
-Progress is recorded per database: one checkpoint file per `{product, template, server, database}` combination. A
+Progress is recorded per database: one checkpoint file per `{product, template, server and port, database}` combination. A
 resumed run enters every template again and each database continues from its own file. Product-level `Before` and
 `After` scripts are not checkpointed, so a resumed run runs them again, as every deployment does.
 
@@ -1971,7 +1971,7 @@ Resume is for finishing the run that failed, with the fix confined to what faile
 
 A `--WhatIf` run does not touch the checkpoint files: it records no progress, and it neither reads nor removes the files a failed deploy left. So a deploy that fails can be previewed and then resumed with `--ResumeQuench`, and the resume continues where the deploy stopped. Combined with `--WhatIf`, `--ResumeQuench` is ignored and says so: the preview covers the whole deploy.
 
-A checkpoint written by SchemaQuench 2.8 or earlier may have been left by a preview, which then recorded steps it never applied. Such a file is still honoured, so a resume across the upgrade keeps its progress, but the resume warns once per database; if the file came from a preview, delete it and run without `--ResumeQuench`.
+A resume takes up only a checkpoint written by this release or a later one. An earlier SchemaQuench could leave a file nothing should resume -- 2026.12.0 left the file of a run that finished, and 2.8 and earlier one a preview wrote -- so a `--ResumeQuench` that finds such a file sets it aside, says so in the log naming the file, and deploys that database in full, as a run without the switch does.
 
 ### Automatic cleanup after success
 

@@ -137,6 +137,7 @@ Template:Main
 
             var product = Product.Load();
             var dbCheckpointContent = $@"# SchemaQuench Database Checkpoint
+{Schema.Checkpointing.FileCheckpointManager.CurrentFormatLine}
 # Product: {product.Name}
 # Template: Main
 # Server: {_server}
@@ -162,7 +163,7 @@ KindleForge
 ";
             var dbCheckpointPath = Path.Combine(_checkpointDir,
                 // Slice 2: filename now includes a 5th segment for SchemaName (empty for regular templates).
-                $"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(_server)}.{FileNameEncoder.Encode(_mainDb)}.{FileNameEncoder.Encode("")}.checkpoint");
+                $"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(_mainDb)}.{FileNameEncoder.Encode("")}.checkpoint");
             File.WriteAllText(dbCheckpointPath, dbCheckpointContent);
 
             RunSchemaQuench();
@@ -201,6 +202,7 @@ KindleForge
             // Pre-fix, this would cause the next run's `ModifiedTables` step to crash on
             // `Invalid object name '#Tables'`.
             var dbCheckpointContent = $@"# SchemaQuench Database Checkpoint
+{Schema.Checkpointing.FileCheckpointManager.CurrentFormatLine}
 # Product: {product.Name}
 # Template: Main
 # Server: {_server}
@@ -227,7 +229,7 @@ MissingTablesAndColumns
 ";
             var dbCheckpointPath = Path.Combine(_checkpointDir,
                 // Slice 2: filename includes a 5th segment for SchemaName (empty for regular templates).
-                $"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(_server)}.{FileNameEncoder.Encode(_mainDb)}.{FileNameEncoder.Encode("")}.checkpoint");
+                $"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(_mainDb)}.{FileNameEncoder.Encode("")}.checkpoint");
             File.WriteAllText(dbCheckpointPath, dbCheckpointContent);
 
             RunSchemaQuench();
@@ -293,7 +295,7 @@ MissingTablesAndColumns
 
             var product = Product.Load();
             string CheckpointPath(string database) => Path.Join(_checkpointDir,
-                $"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(_server)}.{FileNameEncoder.Encode(database)}.{FileNameEncoder.Encode("")}.checkpoint");
+                $"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(database)}.{FileNameEncoder.Encode("")}.checkpoint");
             var otherTarget = CheckpointPath("OtherTenantOfThisProduct");
             const string otherContent = "# SchemaQuench Database Checkpoint seeded for another target";
             File.WriteAllText(otherTarget, otherContent);
@@ -348,6 +350,7 @@ MissingTablesAndColumns
                 // Seed a database checkpoint claiming KindleForge already completed — same shape
                 // as ShouldResumeFromDatabaseCheckpoint: a prior quench ran and checkpointed it.
                 var dbCheckpointContent = $@"# SchemaQuench Database Checkpoint
+{Schema.Checkpointing.FileCheckpointManager.CurrentFormatLine}
 # Product: {product.Name}
 # Template: Main
 # Server: {_server}
@@ -372,7 +375,7 @@ KindleForge
 [After Scripts]
 ";
                 var dbCheckpointPath = Path.Combine(_checkpointDir,
-                    Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(_server)}.{FileNameEncoder.Encode(_mainDb)}.{FileNameEncoder.Encode("")}.checkpoint"));
+                    Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(_mainDb)}.{FileNameEncoder.Encode("")}.checkpoint"));
                 File.WriteAllText(dbCheckpointPath, dbCheckpointContent);
 
                 // Simulate an out-of-band reset: drop the helper proc + kindle stamp WITHOUT
@@ -428,6 +431,7 @@ KindleForge
             var product = Product.Load();
             var seededRunId = Guid.NewGuid();
             var dbCheckpointContent = $@"# SchemaQuench Database Checkpoint
+{Schema.Checkpointing.FileCheckpointManager.CurrentFormatLine}
 # Product: {product.Name}
 # Template: Main
 # Server: {_server}
@@ -454,7 +458,7 @@ ModifiedTables
 [After Scripts]
 ";
             var dbCheckpointPath = Path.Join(_checkpointDir,
-                Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(_server)}.{FileNameEncoder.Encode(_mainDb)}.{FileNameEncoder.Encode("")}.checkpoint"));
+                Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(_mainDb)}.{FileNameEncoder.Encode("")}.checkpoint"));
             Directory.CreateDirectory(_checkpointDir);
             File.WriteAllText(dbCheckpointPath, dbCheckpointContent);
 
@@ -492,6 +496,75 @@ ModifiedTables
             LogFactory.Clear();
             FactoryContainer.Unregister<IEnvironment>();
             FactoryContainer.Unregister<Schema.Checkpointing.ICheckpointing>();
+        }
+    }
+
+    // #869: 2026.12.0 left the file of a run that finished, and a later --ResumeQuench took it up and skipped every table
+    // step. The file is set aside, so the three changes LT2 measured all arrive: a changed type and a new index (lost in
+    // 2026.12.0) and a new column (which arrived anyway).
+    [Test]
+    public void AResume_DoesNotTakeUpAFinishedRunsFileFromAnEarlierRelease_AndAppliesTheChangedPackage()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetupSharedMocks();
+            var name = $"Resume869_{Guid.NewGuid():N}"[..20];
+            var package = Path.Join(_checkpointDir, "package");
+            Directory.CreateDirectory(Path.Join(package, "Templates", "Main", "Tables"));
+            File.WriteAllText(Path.Join(package, "Product.json"),
+                $$"""{ "Name": "{{name}}", "ValidationScript": "SELECT CAST(1 AS BIT)", "TemplateOrder": ["Main"], "ScriptFolders": [], "ScriptTokens": { "MainDB": "{{_mainDb}}" }, "Platform": "MSSQL" }""");
+            File.WriteAllText(Path.Join(package, "Templates", "Main", "Template.json"),
+                """{ "Name": "Main", "DatabaseIdentificationScript": "SELECT [name] FROM master.dbo.sysdatabases WHERE [name] = '{{MainDB}}'", "ScriptFolders": [] }""");
+            void WriteTable(string vType, string extraColumn, string extraIndex) => File.WriteAllText(Path.Join(package, "Templates", "Main", "Tables", $"dbo.{name}.json"),
+                $$"""{ "Schema": "[dbo]", "Name": "[{{name}}]", "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[V]", "DataType": "{{vType}}", "Nullable": true }{{extraColumn}} ], "Indexes": [ { "Name": "[PK_{{name}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[Id]" }{{extraIndex}} ] }""");
+            var config = FactoryContainer.Resolve<IConfigurationRoot>();
+            config["SchemaPackagePath"] = package;
+            config["CheckpointDirectory"] = _checkpointDir;
+            var checkpoint = Path.Join(_checkpointDir,
+                $"{FileNameEncoder.Encode(name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(_mainDb)}.{FileNameEncoder.Encode("")}.checkpoint");
+            using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+            conn.Open();
+            conn.ChangeDatabase(_mainDb);
+            using var cmd = conn.CreateCommand();
+            object Scalar(string sql) { cmd.CommandText = sql; return cmd.ExecuteScalar(); }
+            void DropTable() => Scalar($"DROP TABLE IF EXISTS [dbo].[{name}]");
+            try
+            {
+                DropTable();
+                WriteTable("INT", "", "");
+                _environment.CommandLine.Returns("--SkipKindlingForge");
+                RunSchemaQuench();
+                _environment.DidNotReceive().Exit(Arg.Is<int>(code => code != 0));
+
+                // What a clean 2026.12.0 run left with the default folder: its format line and every table step done.
+                File.WriteAllText(checkpoint, $"# SchemaQuench Database Checkpoint\n# Format: 2\n# Product: {name}\n# Template: Main\n# Server: {_server}\n" +
+                    $"# Database: {_mainDb}\n# Started: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}Z\n# Run: {Guid.NewGuid()}\n\n[Completed Steps]\nModifiedTables\n" +
+                    "IndexesAndConstraints\nTableFeatures\nTableDataDelivery\nForeignKeys\n\n[Setup Scripts]\n\n[Before Scripts]\n\n[Object Scripts]\n\n" +
+                    "[After Tables Object Scripts]\n\n[Between Tables And Keys Scripts]\n\n[After Table Scripts]\n\n[Table Data Scripts]\n\n[After Scripts]\n");
+                WriteTable("BIGINT", """, { "Name": "[W]", "DataType": "INT", "Nullable": true }""", $$""", { "Name": "[IX_{{name}}_V]", "IndexColumns": "[V]" }""");
+                _progressLog.ClearReceivedCalls();
+                _environment.ClearReceivedCalls();
+                _environment.CommandLine.Returns("--SkipKindlingForge --ResumeQuench");
+                RunSchemaQuench();
+
+                Assert.Multiple(() =>
+                {
+                    _environment.DidNotReceive().Exit(Arg.Is<int>(code => code != 0));
+                    Assert.That(Scalar($"SELECT TYPE_NAME(system_type_id) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.{name}') AND name = 'V'"), Is.EqualTo("bigint"), "the changed type");
+                    Assert.That(Scalar($"SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.{name}') AND name = 'IX_{name}_V'"), Is.EqualTo(1), "the new index");
+                    Assert.That(Scalar($"SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.{name}') AND name = 'W'"), Is.EqualTo(1), "the new column");
+                    _progressLog.Received(1).Warn(Arg.Is<object>(o => o.ToString()!.Contains(checkpoint) && o.ToString()!.Contains("not resumed")));
+                    _progressLog.DidNotReceive().Info(Arg.Is<string>(m => m.Contains("Resuming from checkpoint")));
+                    Assert.That(File.Exists(checkpoint), Is.False, "the run that finished leaves no file");
+                });
+            }
+            finally
+            {
+                DropTable();
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+                FactoryContainer.Unregister<Schema.Checkpointing.ICheckpointing>();
+            }
         }
     }
 

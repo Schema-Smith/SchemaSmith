@@ -349,12 +349,21 @@ public class FileCheckpointManagerTests
     [Test]
     public void DefaultConstructor_UsesTempDirectory()
     {
+        var product = $"TestProduct_{Guid.NewGuid():N}";
+        var folder = Path.Join(Path.GetTempPath(), "schemaquench-checkpoints");
         var mgr = new FileCheckpointManager();
-        var ran = false;
+        try
+        {
+            mgr.Track(new TrackingScope { ProductName = product, TemplateName = "Main", Server = "s", DatabaseName = "d" }, "Step1", () => { });
 
-        mgr.Track(new TrackingScope { ProductName = $"TestProduct_{Guid.NewGuid():N}", TemplateName = "Main", Server = "s", DatabaseName = "d" }, "Step1", () => ran = true);
-
-        Assert.That(ran, Is.True);
+            Assert.That(Directory.GetFiles(folder, $"{product}.*.checkpoint"), Has.Length.EqualTo(1));
+        }
+        finally
+        {
+            // The folder is the machine's own: a file left here is one a later --ResumeQuench of a same-named target takes up.
+            foreach (var file in Directory.GetFiles(folder, $"{product}.*")) File.Delete(file);
+        }
+        Assert.That(Directory.GetFiles(folder, $"{product}.*"), Is.Empty);
     }
 
     [Test]
@@ -466,24 +475,34 @@ public class FileCheckpointManagerTests
         Assert.That(mgr.GetDatabaseCheckpointSummary(DbScope()).CompletedSteps, Is.EqualTo(1));
     }
 
-    // A16: a checkpoint from 2.8 or earlier may have been written by a --WhatIf run, which recorded steps it never applied.
-    // It is still honoured, so a legitimate resume across the upgrade keeps its progress, but the resume says so.
-    [Test]
-    public void ResumingFromACheckpointWrittenBefore29_WarnsThatAPreviewMayHaveWrittenIt()
+    // #869: 2026.12.0 left the file of a run that finished, and 2.8 and earlier could leave one a --WhatIf wrote. Neither can
+    // be told from a failed run's file, so a resume does not take up a file of an earlier format: it deploys that database
+    // in full, which is what a run without --ResumeQuench does, and names the file it set aside.
+    [TestCase("# Format: 2", "2026.12.0")]
+    [TestCase(null, "2.8")]
+    public void ResumingFromACheckpointOfAnEarlierFormat_DoesNotTakeItUp_AndSaysWhichFile(string formatLine, string writer)
     {
         var progress = NSubstitute.Substitute.For<log4net.ILog>();
         Schema.Utility.LogFactory.Register("ProgressLog", progress);
         try
         {
-            new FileCheckpointManager(_tempDir, adoptExisting: false).Track(DbScope(), "ModifiedTables", () => { });
+            var writerRun = new FileCheckpointManager(_tempDir, adoptExisting: false);
+            writerRun.StampRunId(Guid.NewGuid());
+            writerRun.Track(DbScope(), "ModifiedTables", () => { });
             var file = Directory.GetFiles(_tempDir, "*.checkpoint").Single();
-            File.WriteAllLines(file, File.ReadAllLines(file).Where(l => !l.StartsWith("# Format:")));
+            File.WriteAllLines(file, File.ReadAllLines(file).Select(l => l.StartsWith("# Format:") ? formatLine : l).Where(l => l != null));
 
             var resume = new FileCheckpointManager(_tempDir, adoptExisting: true);
-            Assert.That(resume.HasCompleted(DbScope(), "ModifiedTables"), Is.True, "the older checkpoint is still honoured");
-            Assert.That(resume.HasCompleted(DbScope(), "IndexesAndConstraints"), Is.False);
+            var ran = false;
+            resume.Track(DbScope(), "ModifiedTables", () => ran = true);
 
-            progress.Received(1).Warn(NSubstitute.Arg.Is<object>(o => o.ToString()!.Contains("written by SchemaQuench 2.8 or earlier") && o.ToString()!.Contains("--WhatIf")));
+            Assert.Multiple(() =>
+            {
+                Assert.That(ran, Is.True, $"a step recorded in a {writer} file was skipped");
+                Assert.That(resume.ResumedAny, Is.False, "the run reports a resume it did not make");
+                Assert.That(resume.ResumedRunId, Is.Null, "the run names the earlier run as the one it resumed");
+            });
+            progress.Received(1).Warn(NSubstitute.Arg.Is<object>(o => o.ToString()!.Contains(file) && o.ToString()!.Contains("not resumed")));
         }
         finally
         {
@@ -492,17 +511,18 @@ public class FileCheckpointManagerTests
     }
 
     [Test]
-    public void ResumingFromACurrentCheckpoint_DoesNotWarn()
+    public void ResumingFromACurrentCheckpoint_TakesItUp_WithoutAWarning()
     {
         var progress = NSubstitute.Substitute.For<log4net.ILog>();
         Schema.Utility.LogFactory.Register("ProgressLog", progress);
         try
         {
             new FileCheckpointManager(_tempDir, adoptExisting: false).Track(DbScope(), "ModifiedTables", () => { });
-            Assert.That(File.ReadAllText(Directory.GetFiles(_tempDir, "*.checkpoint").Single()), Does.Contain("# Format: 2"));
+            Assert.That(File.ReadAllText(Directory.GetFiles(_tempDir, "*.checkpoint").Single()), Does.Contain("# Format: 3"));
 
             var resume = new FileCheckpointManager(_tempDir, adoptExisting: true);
             Assert.That(resume.HasCompleted(DbScope(), "ModifiedTables"), Is.True);
+            Assert.That(resume.ResumedAny, Is.True);
             progress.DidNotReceive().Warn(NSubstitute.Arg.Any<object>());
         }
         finally
@@ -510,6 +530,40 @@ public class FileCheckpointManagerTests
             Schema.Utility.LogFactory.Clear();
         }
     }
+
+    // Two engines on one host are two servers. A failed run against one left the file a resume against the other took up,
+    // skipping its steps on a server they never ran on; and a plain run against the other deleted the first one's resume point.
+    [Test]
+    public void TwoServersOnOneHost_DifferingByPort_KeepSeparateCheckpoints()
+    {
+        new FileCheckpointManager(_tempDir, adoptExisting: false).Track(PortScope("1433"), "ModifiedTables", () => { });
+
+        var other = new FileCheckpointManager(_tempDir, adoptExisting: true);
+        var ran = false;
+        other.Track(PortScope("1434"), "ModifiedTables", () => ran = true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ran, Is.True, "a step recorded for the server on 1433 was skipped on the one on 1434");
+            Assert.That(other.ResumedAny, Is.False);
+            Assert.That(Directory.GetFiles(_tempDir, "*.checkpoint"), Has.Length.EqualTo(2));
+        });
+
+        new FileCheckpointManager(_tempDir, adoptExisting: false).Track(PortScope("1434"), "ModifiedTables", () => { });
+        Assert.That(new FileCheckpointManager(_tempDir, adoptExisting: true).HasCompleted(PortScope("1433"), "ModifiedTables"), Is.True,
+            "a plain run on 1434 removed the resume point of the server on 1433");
+    }
+
+    [Test]
+    public void AServerWithNoPortSet_KeepsTheFileNameItHadBefore()
+    {
+        new FileCheckpointManager(_tempDir, adoptExisting: false).Track(PortScope(null), "ModifiedTables", () => { });
+
+        Assert.That(Path.GetFileName(Directory.GetFiles(_tempDir, "*.checkpoint").Single()), Is.EqualTo("TestProduct.Main.host.TestDB..checkpoint"));
+    }
+
+    private static TrackingScope PortScope(string port) =>
+        new() { ProductName = "TestProduct", TemplateName = "Main", Server = "host", Port = port, DatabaseName = "TestDB" };
 
     // 1.4 run identity: a resumed run's summary names the run whose checkpoint it took up.
     [Test]

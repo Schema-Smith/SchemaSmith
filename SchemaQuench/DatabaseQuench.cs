@@ -216,6 +216,7 @@ public partial class DatabaseQuench
     private readonly ILog _errorLog = LogFactory.GetLogger("ErrorLog");
 
     private readonly string _server;
+    private readonly string _port;
     private readonly Product _product;
     private readonly Template _template;
     private readonly string _databaseName;
@@ -448,6 +449,7 @@ public partial class DatabaseQuench
     public DatabaseQuench(Product product, Template template, DatabaseQuenchOptions options, ICheckpointing checkpointing)
     {
         _server = options.Server;
+        _port = options.Port;
         _product = product;
         _template = template;
         _databaseName = options.DatabaseName;
@@ -506,6 +508,7 @@ public partial class DatabaseQuench
         ProductName = _product.Name,
         TemplateName = _template.Name,
         Server = _server,
+        Port = _port,
         DatabaseName = _databaseName,
         SchemaName = _schemaName ?? ""
     };

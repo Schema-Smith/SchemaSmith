@@ -2557,6 +2557,7 @@ public class ProductQuench
         var quench = new DatabaseQuench(_product, template, new DatabaseQuenchOptions
         {
             Server = unit.Server,
+            Port = PortFor(unit.Server),
             DatabaseName = unit.DatabaseName,
             SchemaName = unit.SchemaName,
             SuppressKindling = suppressKindling,

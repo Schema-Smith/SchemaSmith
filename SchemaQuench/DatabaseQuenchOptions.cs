@@ -26,6 +26,8 @@ public sealed record DropPolicy(
 public sealed record DatabaseQuenchOptions
 {
     public required string Server { get; init; }
+    /// <summary>The port the connection uses when the settings supply one: part of where the checkpoint is kept.</summary>
+    public string Port { get; init; }
     public required string DatabaseName { get; init; }
     /// <summary>The iteration schema of a schema template; empty for a regular template.</summary>
     public string SchemaName { get; init; } = "";

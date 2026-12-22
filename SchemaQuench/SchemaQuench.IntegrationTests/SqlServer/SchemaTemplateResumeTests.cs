@@ -98,8 +98,9 @@ public class SchemaTemplateResumeTests
                 // is the assertion we're after.
                 var product = Product.Load();
                 var checkpointPath = Path.Combine(_checkpointDir,
-                    $"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("TenantBody")}.{FileNameEncoder.Encode(_server)}.{FileNameEncoder.Encode(_mainDb)}.{FileNameEncoder.Encode("tenant_acme")}.checkpoint");
+                    $"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("TenantBody")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(_mainDb)}.{FileNameEncoder.Encode("tenant_acme")}.checkpoint");
                 File.WriteAllText(checkpointPath, $@"# SchemaQuench Database Checkpoint
+{Schema.Checkpointing.FileCheckpointManager.CurrentFormatLine}
 # Product: {product.Name}
 # Template: TenantBody
 # Server: {_server}

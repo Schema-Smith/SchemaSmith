@@ -11,6 +11,7 @@ internal class DatabaseCheckpoint
     public string ProductName { get; set; } = "";
     public string TemplateName { get; set; } = "";
     public string Server { get; set; } = "";
+    public string Port { get; set; }
     public string DatabaseName { get; set; } = "";
     public string SchemaName { get; set; } = "";
     // UTC, as the deployment summary reports times.

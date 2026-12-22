@@ -242,6 +242,7 @@ public abstract class CheckpointIntegrationTestsSharedTests
                 // as SqlServer/PostgreSQL's ShouldResumeFromDatabaseCheckpoint: a prior quench ran
                 // and checkpointed it.
                 var dbCheckpointContent = $@"# SchemaQuench Database Checkpoint
+{Schema.Checkpointing.FileCheckpointManager.CurrentFormatLine}
 # Product: {product.Name}
 # Template: Main
 # Server: {_server}
@@ -266,7 +267,7 @@ KindleForge
 [After Scripts]
 ";
                 var dbCheckpointPath = Path.Combine(_checkpointDir,
-                    Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(_server)}.{FileNameEncoder.Encode(StoredDatabaseName())}.{FileNameEncoder.Encode("")}.checkpoint"));
+                    Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(StoredDatabaseName())}.{FileNameEncoder.Encode("")}.checkpoint"));
                 File.WriteAllText(dbCheckpointPath, dbCheckpointContent);
 
                 // Simulate an out-of-band reset: drop the helper proc + kindle stamp WITHOUT
@@ -333,6 +334,7 @@ KindleForge
             // lower_case_table_names=1; on a case-sensitive file system the declared spelling is a different file.
             var storedDb = StoredDatabaseName();
             var dbCheckpointContent = $@"# SchemaQuench Database Checkpoint
+{Schema.Checkpointing.FileCheckpointManager.CurrentFormatLine}
 # Product: {product.Name}
 # Template: Main
 # Server: {_server}
@@ -358,7 +360,7 @@ ModifiedTables
 [After Scripts]
 ";
             var dbCheckpointPath = Path.Join(_checkpointDir,
-                Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(_server)}.{FileNameEncoder.Encode(storedDb)}.{FileNameEncoder.Encode("")}.checkpoint"));
+                Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(storedDb)}.{FileNameEncoder.Encode("")}.checkpoint"));
             File.WriteAllText(dbCheckpointPath, dbCheckpointContent);
 
             try
@@ -424,8 +426,8 @@ ModifiedTables
             var product = Product.Load();
             var storedDb = StoredDatabaseName();
             var dbCheckpointPath = Path.Join(_checkpointDir,
-                Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(_server)}.{FileNameEncoder.Encode(storedDb)}.{FileNameEncoder.Encode("")}.checkpoint"));
-            File.WriteAllText(dbCheckpointPath, $"# SchemaQuench Database Checkpoint\n# Product: {product.Name}\n# Template: Main\n# Server: {_server}\n# Database: {storedDb}\n\n[Completed Steps]\nModifiedTables\n");
+                Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(storedDb)}.{FileNameEncoder.Encode("")}.checkpoint"));
+            File.WriteAllText(dbCheckpointPath, $"# SchemaQuench Database Checkpoint\n{Schema.Checkpointing.FileCheckpointManager.CurrentFormatLine}\n# Product: {product.Name}\n# Template: Main\n# Server: {_server}\n# Database: {storedDb}\n\n[Completed Steps]\nModifiedTables\n");
 
             try
             {
@@ -478,8 +480,8 @@ ModifiedTables
             var product = Product.Load();
             var storedDb = StoredDatabaseName();
             File.WriteAllText(Path.Join(_checkpointDir,
-                    Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(_server)}.{FileNameEncoder.Encode(storedDb)}.{FileNameEncoder.Encode("")}.checkpoint")),
-                $"# SchemaQuench Database Checkpoint\n# Product: {product.Name}\n# Template: Main\n# Server: {_server}\n# Database: {storedDb}\n" +
+                    Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(storedDb)}.{FileNameEncoder.Encode("")}.checkpoint")),
+                $"# SchemaQuench Database Checkpoint\n{Schema.Checkpointing.FileCheckpointManager.CurrentFormatLine}\n# Product: {product.Name}\n# Template: Main\n# Server: {_server}\n# Database: {storedDb}\n" +
                 $"# Started: {DateTime.Now:yyyy-MM-dd HH:mm:ss}\n\n[Completed Steps]\nKindleForge\n\n[Before Scripts]\n\n[Object Scripts]\n\n" +
                 "[After Tables Object Scripts]\n\n[Between Tables And Keys Scripts]\n\n[After Table Scripts]\n\n[Table Data Scripts]\n\n[After Scripts]\n");
             try
