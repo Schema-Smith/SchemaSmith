@@ -1906,5 +1906,10 @@ BEGIN CATCH
     BEGIN CATCH
     END CATCH
   END
-  ;THROW
+  IF ERROR_NUMBER() = 1750
+  BEGIN
+    DECLARE @v_RethrowMsg NVARCHAR(4000) = N'Msg 1750, Line ' + CAST(ERROR_LINE() AS NVARCHAR(10)) + ISNULL(N', Procedure ' + ERROR_PROCEDURE(), N'') + N': ' + ERROR_MESSAGE() + SchemaSmith.fn_CaughtErrorHint(ERROR_NUMBER(), N'indexes and keys');
+    RAISERROR('%s', 16, 1, @v_RethrowMsg);
+  END
+  ELSE THROW;
 END CATCH

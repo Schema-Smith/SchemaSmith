@@ -373,7 +373,7 @@ public class ForgeKindlerTests
         // +1 on SQL Server = Kindling_DeploymentHistory_Table (the deployment record: one row per deployment of a template).
         // +1 on SQL Server = fn_QuoteNameIfNeeded (an extracted alias type's name parts, bracketed only where DDL needs it).
         // +1 on SQL Server = Kindling_PendingIndexSwaps_Table (changed unique indexes the indexes step replaces in one transaction).
-        Assert.That(sqlServer.Length, Is.EqualTo(88));
+        Assert.That(sqlServer.Length, Is.EqualTo(89));
         // PostgreSQL: 34 = 28 prior + Kindling_ChangeAudit_Table (#243 E5) + SchemaSmith.UnsupportedFeaturePolicy (version-adaptive
         // codegen policy helper) + SchemaSmith.IndexNullsNotDistinct (PG15-adaptive extraction read)
         // + SchemaSmith.ColumnCompression (PG14-adaptive attcompression read) + SchemaSmith.StatisticsExpressionColumns

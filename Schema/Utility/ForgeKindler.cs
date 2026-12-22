@@ -937,6 +937,8 @@ public static class ForgeKindler
                 new("SchemaSmith.UnsupportedFeaturePolicy.sql"),
                 new("SchemaSmith.fn_EnterpriseFeaturesUnavailable.sql"),
                 new("SchemaSmith.fn_FullTextInstalled.sql"),
+                // Before every procedure whose CATCH re-raises what it caught: each one calls it.
+                new("SchemaSmith.fn_CaughtErrorHint.sql"),
                 new("SchemaSmith.PrintDowngrade.sql"),
                 new("SchemaSmith.fn_OnlineOperationsAvailable.sql"),
                 new("SchemaSmith.fn_OnlineIndexForm.sql"),

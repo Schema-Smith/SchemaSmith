@@ -1031,4 +1031,31 @@ public class SqlServerScriptGuardTests
         }
         Assert.That(offences, Is.Empty, string.Join(Environment.NewLine, offences));
     }
+
+    /// <summary>
+    /// SQL Server sends a refused constraint or index as two errors, the cause and then 1750 "See previous errors", and a
+    /// CATCH sees only the second. Every procedure that re-raises what it caught passes the error through
+    /// fn_CaughtErrorHint, which names the step and the possible causes. The bootstrap twins are left out: they run before
+    /// the helper functions are kindled, and the tables they build are SchemaSmith's own.
+    /// </summary>
+    [Test]
+    public void EveryProcedureThatReraisesWhatItCaught_NamesTheStepAndThePossibleCauses()
+    {
+        var reraising = 0;
+        var offenders = new List<string>();
+        foreach (var (name, sql) in SqlServerScripts())
+        {
+            if (name.Contains("BootstrapTable", StringComparison.Ordinal)) continue;
+            var text = WithoutLineComments(sql);
+            var rethrows = Regex.Matches(text, @"DECLARE @v_RethrowMsg NVARCHAR\(4000\) =[^\r\n]*").Cast<Match>().ToList();
+            var bareThrows = Regex.Matches(text, @"(?m)^\s*;?THROW\s*;?\s*$").Count;
+            reraising += rethrows.Count + bareThrows;
+            offenders.AddRange(rethrows.Where(m => !m.Value.Contains("SchemaSmith.fn_CaughtErrorHint(ERROR_NUMBER(), N'", StringComparison.Ordinal))
+                                       .Select(_ => $"{name}: the re-raised message does not add SchemaSmith.fn_CaughtErrorHint"));
+            if (bareThrows > 0) offenders.Add($"{name}: a bare THROW re-raises 1750 without the hint");
+        }
+
+        Assert.That(reraising, Is.GreaterThanOrEqualTo(14), "too few re-raising procedures found; the scan is broken");
+        Assert.That(offenders, Is.Empty, string.Join(Environment.NewLine, offenders));
+    }
 }

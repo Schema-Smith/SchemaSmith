@@ -107,6 +107,7 @@ public class PrimaryKeySwapTests : ObjectScriptDeployFixture
             Assert.That(IsPrimaryKey(PrimaryKey), Is.True);
             Assert.That(Refused($"INSERT INTO {Qualified(Table)} (id, code, a) VALUES (1, 9, 9)"), Is.True, "and refuses a duplicate id");
             Assert.That(ForeignKeyCount(), Is.EqualTo(1), "the foreign key on it stays");
+            CaughtErrorHint.AssertNamesTheStepAndTheCauses(run.Failure, run.Log, "indexes and keys");
         });
     }
 
@@ -230,6 +231,7 @@ public class PrimaryKeySwapTests : ObjectScriptDeployFixture
             Assert.That(run.Failure, Is.Not.Null, "two rows share code: " + string.Join(" | ", run.Log));
             Assert.That(Shape(PrimaryKey), Is.EqualTo("clustered:id"), "the old primary key stays as it was");
             Assert.That(Refused($"INSERT INTO {Qualified(Table)} (id, code, a) VALUES (1, 9, 9)"), Is.True, "and refuses a duplicate id");
+            CaughtErrorHint.AssertNamesTheStepAndTheCauses(run.Failure, run.Log, "indexes and keys");
         });
     }
 
