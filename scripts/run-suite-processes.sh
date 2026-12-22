@@ -55,6 +55,8 @@ end_own_processes() {
   fi
 }
 trap 'echo "Stopped: ending this run'"'"'s processes."; end_own_processes; exit 130' INT TERM
+# The copies go however the run ends: a refusal, a failure or a stop leaves only results and logs.
+trap 'rm -rf "$results/bin" "$results/tmp"' EXIT
 
 # The databases on an engine, read inside the container that publishes the engine's port, with the test settings' login.
 # The password goes into the client's own variable and is never printed.
