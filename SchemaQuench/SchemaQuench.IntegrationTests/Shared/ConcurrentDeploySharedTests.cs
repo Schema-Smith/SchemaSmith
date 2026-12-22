@@ -336,10 +336,10 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
         string TablesNamed(string database) => mysql
             ? $"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{database}' AND TABLE_NAME = '{landed}'"
             : $"SELECT COUNT(*) FROM [{database}].sys.tables WHERE name = '{landed}'";
-        Exec(mysql ? $"CREATE DATABASE IF NOT EXISTS {other}" : $"IF DB_ID('{other}') IS NULL CREATE DATABASE [{other}]");
-        Exec(mysql ? $"DROP TABLE IF EXISTS `{MainDb}`.{landed}" : $"DROP TABLE IF EXISTS [{MainDb}].dbo.{landed}");
         try
         {
+            Exec(mysql ? $"CREATE DATABASE IF NOT EXISTS {other}" : $"IF DB_ID('{other}') IS NULL CREATE DATABASE [{other}]");
+            Exec(mysql ? $"DROP TABLE IF EXISTS `{MainDb}`.{landed}" : $"DROP TABLE IF EXISTS [{MainDb}].dbo.{landed}");
             WritePackage("""{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
             if (form == "hash comment" && !mysql) Assert.Ignore("Only MySQL and MariaDB read # as a comment.");
             var use = form switch

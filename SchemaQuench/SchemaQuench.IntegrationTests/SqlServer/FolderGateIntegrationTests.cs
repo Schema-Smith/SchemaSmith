@@ -222,10 +222,10 @@ public class FolderGateIntegrationTests
 
         lock (FactoryContainer.SharedLockObject)
         {
-            var highLevel = CreateDatabaseAtMaxCompatLevel(highDb);
-            CreateDatabaseAtCompatLevel(lowDb, 130);
             try
             {
+                var highLevel = CreateDatabaseAtMaxCompatLevel(highDb);
+                CreateDatabaseAtCompatLevel(lowDb, 130);
                 var config = FactoryContainer.Resolve<IConfigurationRoot>();
                 config["SchemaPackagePath"] =
                     TestHelper.GetTestProductPath("SqlServer", "FolderGateCompatSplitProduct");
@@ -263,9 +263,9 @@ public class FolderGateIntegrationTests
         var db = $"FGError_{Guid.NewGuid():N}".Substring(0, 24);
         lock (FactoryContainer.SharedLockObject)
         {
-            CreateDatabaseAtCompatLevel(db, 130);
             try
             {
+                CreateDatabaseAtCompatLevel(db, 130);
                 var config = FactoryContainer.Resolve<IConfigurationRoot>();
                 config["SchemaPackagePath"] = TestHelper.GetTestProductPath("SqlServer", "FolderGateErrorProduct");
                 config["ScriptTokens:TargetDB"] = db;

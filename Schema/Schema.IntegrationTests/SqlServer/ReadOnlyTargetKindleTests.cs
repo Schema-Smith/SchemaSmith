@@ -62,23 +62,32 @@ public class ReadOnlyTargetKindleTests
             Exec(master, $"CREATE DATABASE [{db}]");
         }
 
-        if (kindle)
+        var ready = false;
+        try
         {
-            using var c = OpenMaster();
-            c.ChangeDatabase(db);
-            using var cmd = c.CreateCommand();
-            ForgeKindler.KindleTheForge(cmd, Platform.SqlServer);
-            if (staleStamp)
-                Exec(c, "UPDATE SchemaSmith.KindleStamp SET Stamp = 'stale-on-purpose'");
-            if (emptyStamp)
-                Exec(c, "DELETE FROM SchemaSmith.KindleStamp");
-        }
+            if (kindle)
+            {
+                using var c = OpenMaster();
+                c.ChangeDatabase(db);
+                using var cmd = c.CreateCommand();
+                ForgeKindler.KindleTheForge(cmd, Platform.SqlServer);
+                if (staleStamp)
+                    Exec(c, "UPDATE SchemaSmith.KindleStamp SET Stamp = 'stale-on-purpose'");
+                if (emptyStamp)
+                    Exec(c, "DELETE FROM SchemaSmith.KindleStamp");
+            }
 
-        using (var master = OpenMaster())
-        {
-            Exec(master, $"ALTER DATABASE [{db}] SET READ_ONLY WITH ROLLBACK IMMEDIATE");
+            using (var master = OpenMaster())
+            {
+                Exec(master, $"ALTER DATABASE [{db}] SET READ_ONLY WITH ROLLBACK IMMEDIATE");
+            }
+            ready = true;
+            return db;
         }
-        return db;
+        finally
+        {
+            if (!ready) DropDatabase(db);
+        }
     }
 
     private void DropDatabase(string db)

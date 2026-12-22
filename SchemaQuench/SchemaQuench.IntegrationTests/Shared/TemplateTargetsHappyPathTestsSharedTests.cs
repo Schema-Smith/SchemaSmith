@@ -60,7 +60,6 @@ public abstract class TemplateTargetsHappyPathTestsSharedTests
         {
             SetupSharedMocks();
             ClearCheckpointsForProduct();
-            CreateTransientDb(existingDb);
             var config = FactoryContainer.Resolve<IConfigurationRoot>();
             config["SchemaPackagePath"] = TestHelper.GetTestProductPath(ProductPlatformFolder, ProductName);
             ClearTargetFilters(config);
@@ -70,6 +69,7 @@ public abstract class TemplateTargetsHappyPathTestsSharedTests
 
             try
             {
+                CreateTransientDb(existingDb);
                 RunSchemaQuench();
                 _progressLog.DidNotReceive().Error(Arg.Any<string>());
 
@@ -244,7 +244,6 @@ public abstract class TemplateTargetsHappyPathTestsSharedTests
         {
             SetupSharedMocks();
             ClearCheckpointsForProduct();
-            CreateTransientDb(existingDb);
             DropTransientDb(missingDb);
             var config = FactoryContainer.Resolve<IConfigurationRoot>();
             config["SchemaPackagePath"] = TestHelper.GetTestProductPath(ProductPlatformFolder, ProductName);
@@ -257,6 +256,7 @@ public abstract class TemplateTargetsHappyPathTestsSharedTests
 
             try
             {
+                CreateTransientDb(existingDb);
                 RunSchemaQuench();
                 _progressLog.DidNotReceive().Error(Arg.Any<string>());
 

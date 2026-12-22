@@ -770,8 +770,17 @@ VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_Mo
         cmd.ExecuteNonQuery();
         cmd.CommandText = $"CREATE DATABASE `{schema}`";
         cmd.ExecuteNonQuery();
-        ScratchDatabaseHelpers.KindleInto(cmd, Platform, schema);
-        return schema;
+        var ready = false;
+        try
+        {
+            ScratchDatabaseHelpers.KindleInto(cmd, Platform, schema);
+            ready = true;
+            return schema;
+        }
+        finally
+        {
+            if (!ready) DropPrivateDdlDatabase(cmd, schema);
+        }
     }
 
     /// <summary>

@@ -931,10 +931,19 @@ public abstract class TableQuench_IndexOnlySharedTests
         var db = $"IdxOnlyFk_{Guid.NewGuid():N}"[..22];
         cmd.CommandText = $"CREATE DATABASE `{db}`";
         cmd.ExecuteNonQuery();
-        ScratchDatabaseHelpers.KindleInto(cmd, Platform, db);
-        cmd.CommandText = ddl.Replace("{db}", db);
-        cmd.ExecuteNonQuery();
-        return db;
+        var ready = false;
+        try
+        {
+            ScratchDatabaseHelpers.KindleInto(cmd, Platform, db);
+            cmd.CommandText = ddl.Replace("{db}", db);
+            cmd.ExecuteNonQuery();
+            ready = true;
+            return db;
+        }
+        finally
+        {
+            if (!ready) DropScratchDb(cmd, db);
+        }
     }
 
     private void RunIndexOnly(IDbCommand cmd, string db, string json, bool whatIf = false)
@@ -1090,17 +1099,17 @@ public abstract class TableQuench_IndexOnlySharedTests
     public void ARenameThatFails_IsNotRecordedAsMade(bool indexOnly)
     {
         using var cmd = _connection.CreateCommand();
+        using var holder = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
+        holder.Open();
         var db = CreateScratchDb(cmd, """
             CREATE TABLE `{db}`.`T` (`Id` INT NOT NULL PRIMARY KEY, `A` INT, INDEX `idx_old` (`A`));
             """);
-        // Only an index the product owns is renamed rather than replaced.
-        cmd.CommandText = $"INSERT INTO `{db}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName) " +
-                          $"VALUES ('IdxOnlyFkProduct', '', '{db}', 'INDEX', 'T.idx_old')";
-        cmd.ExecuteNonQuery();
-        using var holder = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
-        holder.Open();
         try
         {
+            // Only an index the product owns is renamed rather than replaced.
+            cmd.CommandText = $"INSERT INTO `{db}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName) " +
+                              $"VALUES ('IdxOnlyFkProduct', '', '{db}', 'INDEX', 'T.idx_old')";
+            cmd.ExecuteNonQuery();
             using (var hold = holder.CreateCommand())
             {
                 hold.CommandText = $"START TRANSACTION; SELECT COUNT(*) FROM `{db}`.`T`";

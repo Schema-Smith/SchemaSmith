@@ -395,7 +395,6 @@ public class TemplateTargetsHappyPathTests
             ClearCheckpointsForProduct();
             DropTransientDb(compat100Db);
             DropTransientDb(modernDb);
-            CreateDatabaseAtCompatLevel(compat100Db, 100);   // real compat 100 — no CompatEncoding override
             var config = FactoryContainer.Resolve<IConfigurationRoot>();
             config["SchemaPackagePath"] = TestHelper.GetTestProductPath("SqlServer", ProductName);
             ClearTargetFilters(config);
@@ -405,6 +404,7 @@ public class TemplateTargetsHappyPathTests
 
             try
             {
+                CreateDatabaseAtCompatLevel(compat100Db, 100);   // real compat 100 — no CompatEncoding override
                 // Real compat-100 deploy — NO CompatEncoding override; the encoding auto-selects from detected compat.
                 config["Target:TemplateTargets:Shared:Databases:0"] = compat100Db;
                 config["Target:CompatEncoding"] = null;
