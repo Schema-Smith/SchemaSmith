@@ -90,13 +90,13 @@ ForeignKeys
 That's your map: four phases done (five on SQL Server, which also checkpoints `TableFeatures`, its CDC,
 Change Tracking and FILESTREAM pass), `01` done, `02` is where it stopped. Now watch the two re-runs.
 
-**A plain re-run throws the map away.** Re-run *without* the flag (even before fixing `02`) and the log
+**A plain re-run throws the map away.** Re-run *without* the flag, leaving `02` broken for now, and the log
 re-runs every phase — `Quenching modified tables`, `…indexes and constraints`, `…foreign keys`,
 `…after database scripts` — because `CleanupCheckpoints()` discarded the checkpoint. (`01` still skips,
 via `Skipping (previously quenched)` — that's the `CompletedMigrationScripts` table, not the
-checkpoint.) It starts over.
+checkpoint.) It starts over, and fails at `02` again, so the resume below always follows a failed run.
 
-**`--ResumeQuench` picks up where it stopped.** Fix `02` — give it a real email: in
+**`--ResumeQuench` picks up where it stopped.** Now fix `02` — give it a real email: in
 `<engine>/beat1-broken/Templates/Main/After Scripts/02_backfill_broken.sql`, change
 `(21, NULL, 'Ivan Bronze')` to `(21, 'ivan.b@shop.test', 'Ivan Bronze')` — then:
 
