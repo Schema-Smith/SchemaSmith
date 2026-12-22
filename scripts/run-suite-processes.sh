@@ -61,11 +61,12 @@ trap 'echo "Stopped: ending this run'"'"'s processes."; end_own_processes; exit 
 list_databases() {
   local engine=$1 settings=SchemaQuench/SchemaQuench.IntegrationTests/test.settings.json section port user pass container
   case "$engine" in MariaDb) section=MariaDB ;; *) section=$engine ;; esac
-  read -r port user < <("$py" -c "import json,sys; s=json.load(open(sys.argv[1], encoding='utf-8-sig'))[sys.argv[2]]; print(s['Port'], s['User'])" "$settings" "$section")
-  pass=$("$py" -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8-sig'))[sys.argv[2]]['Password'])" "$settings" "$section")
+  read -r port user < <("$py" -c "import json,sys; s=json.load(open(sys.argv[1], encoding='utf-8-sig'))[sys.argv[2]]; print(s['Port'], s['User'])" "$settings" "$section" | tr -d '\r')
+  pass=$("$py" -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8-sig'))[sys.argv[2]]['Password'])" "$settings" "$section" | tr -d '\r')
   container=$(docker ps --filter "publish=$port" --format '{{.Names}}' | head -n1)
   [ -n "$container" ] || { echo "LIST-FAILED: no container publishes port $port for $engine" >&2; return 1; }
-  case "$engine" in
+  local out
+  out=$(case "$engine" in
     SqlServer) MSYS_NO_PATHCONV=1 SQLCMDPASSWORD="$pass" docker exec -e SQLCMDPASSWORD "$container" /opt/mssql-tools18/bin/sqlcmd -C \
                  -S localhost -U "$user" -h -1 -W -Q "SET NOCOUNT ON; SELECT name FROM sys.databases" ;;
     PostgreSQL) MSYS_NO_PATHCONV=1 PGPASSWORD="$pass" docker exec -e PGPASSWORD "$container" psql -h 127.0.0.1 -U "$user" -d postgres \
@@ -74,7 +75,8 @@ list_databases() {
                  -e "SELECT schema_name FROM information_schema.schemata" ;;
     MariaDb) MSYS_NO_PATHCONV=1 MYSQL_PWD="$pass" docker exec -e MYSQL_PWD "$container" mariadb -h 127.0.0.1 -u"$user" -N \
                  -e "SELECT schema_name FROM information_schema.schemata" ;;
-  esac | tr -d '\r' | sed '/^$/d' | sort
+  esac) || { echo "LIST-FAILED: the $engine client could not list databases" >&2; return 1; }
+  printf '%s\n' "$out" | tr -d '\r' | sed '/^$/d' | sort
 }
 
 echo "-- build: started $(date +%H:%M:%S)"
@@ -127,7 +129,7 @@ command -v cygpath > /dev/null && collector_dir="$(cygpath -u "$collector_dir")"
 # One process: its copy, its TEMP, its filter; the NUnit XML goes to nunit/<project>.<bin>.xml for the count check.
 run_bin() {
   local n=$1 bin=$2 filter=$3 dir="$results/bin/$n/$2" tmp="$results/tmp/$n/$2"
-  copy_of "$results/bin/$n/base" "$dir"; rm -rf "$dir/Dump"; mkdir -p "$tmp"
+  rm -rf "$dir"; mkdir -p "$dir"; cp -r "$results/bin/$n/base/." "$dir/"; rm -rf "$dir/Dump"; mkdir -p "$tmp"
   TMP="$(native "$tmp")" TEMP="$(native "$tmp")" TMPDIR="$tmp" \
     dotnet test "$(native "$dir/$n.dll")" --test-adapter-path "$(native "$collector_dir")" --filter "$filter" \
       --settings coverage.runsettings --collect "XPlat Code Coverage" --results-directory "$(native "$results")" \
@@ -141,8 +143,7 @@ run_group() {
   local names=() started=$SECONDS b filter i rc
   pids=()
   for b in "$@"; do
-    filter=$("$py" -c "import json,sys; d=json.load(open(sys.argv[1])); print(next(x['filter'] for x in d['bins'] if x['name']==sys.argv[2]))" \
-      "$results/$n.plan.json" "$b")
+    filter=$("$py" -B scripts/suite_processes.py filter --plan "$results/$n.plan.json" --bin "$b" | tr -d '\r')
     run_bin "$n" "$b" "$filter" & pids+=($!); names+=("$b")
   done
   for i in "${!pids[@]}"; do
@@ -158,7 +159,7 @@ run_group() {
 for p in "${integration[@]}"; do
   n=$(basename "$p")
   echo "-- $n: started $(date +%H:%M:%S)"
-  mapfile -t all_bins < <("$py" -c "import json,sys; [print(b['engine'], b['name']) for b in json.load(open(sys.argv[1]))['bins']]" "$results/$n.plan.json")
+  mapfile -t all_bins < <("$py" -B scripts/suite_processes.py bins --plan "$results/$n.plan.json" | tr -d '\r')
   if [ "$at_once" = all ]; then
     group=(); for line in "${all_bins[@]}"; do group+=("${line#* }"); done
     run_group "$n" "${group[@]}"

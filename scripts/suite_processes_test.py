@@ -3,6 +3,7 @@
 
   python -B scripts/suite_processes_test.py
 """
+import json
 import os
 import sys
 import tempfile
@@ -158,6 +159,29 @@ class Check(unittest.TestCase):
         self.doc["discovered"] = 4
         problems = sp.check(self.doc, self.paths(["A.a.x", "A.a.y"], ["A.b.z"]))
         self.assertTrue(any("discovery found 4" in p for p in problems), problems)
+
+
+class ShellOutput(unittest.TestCase):
+    """The runner reads these lines into bash variables; a carriage return in one breaks the lookup or the login."""
+
+    def run_cli(self, *args, stdin=b""):
+        import subprocess
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "suite_processes.py")
+        done = subprocess.run([sys.executable, "-B", script, *args], input=stdin, capture_output=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_bins_and_filters_print_no_carriage_return(self):
+        doc = {"project": "P", "discovered": 1, "timing": [],
+               "bins": [{"engine": "MariaDb", "name": "MariaDb.1", "tests": 1, "seconds": 0, "fixtures": ["A.B"], "filter": "TestCategory=MariaDb"}]}
+        with tempfile.TemporaryDirectory() as d:
+            plan = write(d, "p.plan.json", json.dumps(doc))
+            self.assertEqual(self.run_cli("bins", "--plan", plan), b"MariaDb MariaDb.1\n")
+            self.assertEqual(self.run_cli("filter", "--plan", plan, "--bin", "MariaDb.1"), b"TestCategory=MariaDb\n")
+
+    def test_a_crlf_database_list_still_finds_the_test_database_by_its_plain_name(self):
+        self.assertEqual(self.run_cli("leftover-names", stdin=b"TestMain\r\nTestMain_Test_20261222_171749_21b8a722\r\n"),
+                         b"TestMain_Test_20261222_171749_21b8a722\n")
 
 
 class TestDatabaseShapes(unittest.TestCase):

@@ -209,6 +209,11 @@ def main(argv):
     t = sub.add_parser("start-times")
     t.add_argument("--results", required=True)
     t.add_argument("--out", required=True)
+    bl = sub.add_parser("bins")
+    bl.add_argument("--plan", required=True)
+    fl = sub.add_parser("filter")
+    fl.add_argument("--plan", required=True)
+    fl.add_argument("--bin", required=True)
     n = sub.add_parser("leftover-names")
     n.add_argument("names", nargs="*")
     args = parser.parse_args(argv)
@@ -235,6 +240,19 @@ def main(argv):
         for line in problems:
             print(f"COUNT CHECK: {doc['project']}: {line}")
         return 1 if problems else 0
+    if args.command in ("bins", "filter"):
+        with open(args.plan, encoding="utf-8") as f:
+            bins = json.load(f)["bins"]
+        if args.command == "bins":
+            for b in bins:
+                print(b["engine"], b["name"])
+            return 0
+        match = [b["filter"] for b in bins if b["name"] == args.bin]
+        if not match:
+            print(f"no bin named '{args.bin}' in {args.plan}", file=sys.stderr)
+            return 1
+        print(match[0])
+        return 0
     if args.command == "start-times":
         rows = start_times(sorted(glob.glob(os.path.join(args.results, "*.xml"))))
         with open(args.out, "w", encoding="utf-8") as f:
@@ -250,4 +268,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    # The shell reads these lines into names and filters: Windows' default CRLF would leave a carriage return in each.
+    sys.stdout.reconfigure(newline="\n")
     sys.exit(main(sys.argv[1:]))
