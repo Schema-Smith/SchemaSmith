@@ -141,7 +141,11 @@ jobs:
         # need no database — they run here rather than in an engine job, which each filter Category=<Engine>
         # and would otherwise never run them (that gap let SS-STALE-001 schema staleness go undetected). The demo
         # packages are validate-demo-schemas.yml's: this workflow does not run for a change under Demos/.
-        run: dotnet test SchemaQuench/SchemaQuench.IntegrationTests/SchemaQuench.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=Validate&Category!=DemoPackages" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
+        # Category=NoDatabase is the same case: tests of the suites' own helpers, which no engine filter selects.
+        run: dotnet test SchemaQuench/SchemaQuench.IntegrationTests/SchemaQuench.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=Validate&Category!=DemoPackages|Category=NoDatabase" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
+
+      - name: DataTongs Tests That Use No Database
+        run: dotnet test DataTongs/DataTongs.IntegrationTests/DataTongs.IntegrationTests.csproj --no-build -c Debug --settings coverage.runsettings --collect "XPlat Code Coverage" --filter "Category=NoDatabase" --blame-hang-timeout 20m --blame-hang-dump-type none --logger trx --results-directory TestResults
 
       - name: Suite Time Summary
         if: ${{ !cancelled() && hashFiles('TestResults/nunit/*.xml') != '' }}

@@ -21,6 +21,7 @@ namespace SchemaQuench.IntegrationTests.Shared;
 /// without a word. Needs no server.
 /// </summary>
 [TestFixture]
+[Category("NoDatabase")]
 public class SharedTargetConnectionPropertiesTests
 {
     private static readonly IConfigurationRoot Settings =

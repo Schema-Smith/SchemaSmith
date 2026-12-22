@@ -7,11 +7,15 @@
   record [--commit C] GATE...    record that GATE passed on its inputs in the working tree (or in commit C)
   check-push BASE [C] [--target REF]   exit 1 unless every gate the changes from BASE to C (HEAD) reach passed on C's
                        inputs; for a REF other than main with no open pull request (a backup push), the pre-test checks only
-  check-map            exit 1 when a tracked file is in no group and not in 'none'
+  why GATE [--commit C]          the files that make GATE stale: what changed among its inputs since the tree it last passed on
+  reaching GATE        of the paths on standard input, those that feed GATE ('genuine' is the old-server sweep)
+  map                  every tracked or new file and the gates it feeds, tab-separated
+  selects              every filter the gates select tests with, one per line
+  check-map            exit 1 when a tracked file is in no group besides 'any' and not in 'none'
   status [--commit C]  read-only: each gate as match or stale for the working tree (or commit C's tree), and the
                        pre-test marker; a pass measured elsewhere on C is recorded with record --commit C GATE
 
-A gate's inputs are the groups scripts/gate-inputs.json names for it. The ledger and the marker live in the git
+A gate's inputs are the groups and scripts scripts/gate-inputs.json names for it. The ledger and the marker live in the git
 directory, so they never travel with the branch.
 """
 import hashlib
@@ -69,12 +73,13 @@ def in_group(name, path):
     return include(path) and not exclude(path)
 
 
-def gate_groups(gate):
-    return MAP["genuineSweep"]["groups"] if gate == "genuine" else MAP["gates"][gate]["groups"]
+def gate_spec(gate):
+    return MAP["genuineSweep"] if gate == "genuine" else MAP["gates"][gate]
 
 
 def reaches(gate, path):
-    return any(in_group(g, path) for g in gate_groups(gate))
+    spec = gate_spec(gate)
+    return path in spec.get("scripts", []) or any(in_group(g, path) for g in spec["groups"])
 
 
 def working_tree():
@@ -113,7 +118,29 @@ def input_hash(gate, tree):
 def read_ledger():
     if not os.path.exists(LEDGER):
         return {}
-    return dict(line.split()[:2] for line in open(LEDGER, encoding="ascii") if line.strip())
+    return {gate: rest for gate, *rest in (line.split() for line in open(LEDGER, encoding="ascii") if line.strip())}
+
+
+def passed_on(ledger, gate):
+    """The input hash GATE last passed on; None when it never has."""
+    return ledger[gate][0] if gate in ledger else None
+
+
+def why(gate, tree, ledger):
+    """(sentence, changed input paths) saying why GATE is or is not stale on tree."""
+    if gate not in ledger:
+        return f"{gate} has no recorded pass.", []
+    if passed_on(ledger, gate) == input_hash(gate, tree):
+        return f"{gate} has passed on these inputs.", []
+    last = ledger[gate][1] if len(ledger[gate]) > 1 else None
+    # The tree of an uncommitted run is reachable from no commit, so git may have collected it since.
+    if not last or subprocess.run(["git", "cat-file", "-e", last], cwd=ROOT, capture_output=True).returncode != 0:
+        return f"{gate} is stale; the tree it last passed on is not recorded or no longer in this repository, so what changed cannot be listed.", []
+    changed = git("diff-tree", "-r", "-z", "--no-renames", "--name-only", last, tree).split("\0")
+    paths = [p for p in changed if p and reaches(gate, p)]
+    if not paths:
+        return f"{gate} is stale because scripts/gate-inputs.json gives it other inputs than when it last passed.", []
+    return f"{gate} is stale. Changed since it last passed:", paths
 
 
 def require_pretest(tree):
@@ -153,7 +180,7 @@ def gate_status(tree, ledger, marker):
     """(name, 'match' or 'stale', what to run) for the pre-test marker and each gate, judged on tree."""
     rows = [("pre-test", "match" if marker == tree else "stale", "python3 scripts/pretest.py")]
     for gate, spec in MAP["gates"].items():
-        rows.append((gate, "match" if ledger.get(gate) == input_hash(gate, tree) else "stale", spec["run"]))
+        rows.append((gate, "match" if passed_on(ledger, gate) == input_hash(gate, tree) else "stale", spec["run"]))
     return rows
 
 
@@ -174,10 +201,10 @@ def main(argv):
         gates = args[:args.index("--commit")] + args[args.index("--commit") + 2:] if "--commit" in args else args
         ledger = read_ledger()
         for gate in gates:
-            ledger[gate] = input_hash(gate, tree)
+            ledger[gate] = [input_hash(gate, tree), tree]
         with open(LEDGER, "w", encoding="ascii") as f:
-            for gate, value in sorted(ledger.items()):
-                f.write(f"{gate} {value}\n")
+            for gate, values in sorted(ledger.items()):
+                f.write(f"{gate} {' '.join(values)}\n")
         print(f"Recorded the pass of {', '.join(gates)}.")
         return 0
     if command == "check-push":
@@ -199,7 +226,7 @@ def main(argv):
         ledger = read_ledger()
         stale = []
         for gate, spec in MAP["gates"].items():
-            if any(reaches(gate, p) for p in changed) and ledger.get(gate) != input_hash(gate, head_tree):
+            if any(reaches(gate, p) for p in changed) and passed_on(ledger, gate) != input_hash(gate, head_tree):
                 stale.append(f"  {gate}: {spec['run']}")
         if stale:
             print("These gates have not passed on what this push carries. Run each, then push again:", file=sys.stderr)
@@ -214,15 +241,27 @@ def main(argv):
         return 0
     if command == "selftest":
         def reached(path):
-            return {g for g in MAP["gates"] if reaches(g, path)}
+            return {g for g in [*MAP["gates"], "genuine"] if reaches(g, path)}
+        engine_gates = {"suite-sqlserver", "suite-postgresql", "suite-mysql", "floor", "linux", "lctn1"}
+        settings = {"settings", "settings-floor"}
+        mysql = {"suite-mysql", "floor", "linux", "lctn1"}
         cases = {
-            "Schema/Scripts/MariaDb/SchemaSmith_ColumnSrid.sql": {"unit", "suite-mysql", "floor", "linux", "lctn1", "settings", "settings-floor"},
-            "Schema/Scripts/SqlServer/SchemaSmith.ModifiedTableQuench.sql": {"unit", "suite-sqlserver", "settings", "settings-floor"},
-            "SchemaQuench/SchemaQuench.IntegrationTests/PostgreSQL/DriftTests.cs": {"unit", "suite-postgresql", "floor", "settings", "settings-floor"},
-            "SchemaQuench/ProductQuench.cs": set(MAP["gates"]),
+            "Schema/Scripts/MariaDb/SchemaSmith_ColumnSrid.sql": {"unit"} | mysql | settings,
+            "Schema/Scripts/SqlServer/SchemaSmith.ModifiedTableQuench.sql": {"unit", "suite-sqlserver", "genuine"} | settings,
+            "SchemaQuench/ProductQuench.cs": {"unit", "genuine"} | engine_gates | settings,
             "SchemaQuench/SchemaQuench.UnitTests/ObjectNameSpellingTests.cs": {"unit"},
-            "docs/end-user/reference/schemaquench.md": set(),
-            "Schema/README.md": set(),
+            "SchemaQuench/SchemaQuench.IntegrationTests/SqlServer/DriftTests.cs": {"unit", "suite-sqlserver"},
+            "SchemaQuench/SchemaQuench.IntegrationTests/PostgreSQL/DriftTests.cs": {"unit", "suite-postgresql", "floor"},
+            "SchemaQuench/SchemaQuench.IntegrationTests/Shared/DriftSharedTests.cs": {"unit"} | engine_gates,
+            "SchemaQuench/SchemaQuench.IntegrationTests/Shared/FixtureProduct.cs": {"unit", "genuine"} | engine_gates | settings,
+            "Schema/Schema.IntegrationTests/TestHelper.cs": {"unit", "genuine"} | engine_gates | settings,
+            "SchemaQuench/SchemaQuench.IntegrationTests/Validate/ValidateStaleSchemaTests.cs": {"unit"},
+            "SchemaQuench/SchemaQuench.IntegrationTests/ServerSettings/ServerSettingsTests.cs": {"unit"} | settings,
+            "Schema/Schema.IntegrationTests/GenuineOldBinary/OldBinaryStatementTests.cs": {"unit", "genuine"},
+            "scripts/run-floor-sweep.sh": {"unit", "floor"},
+            "docs/end-user/reference/schemaquench.md": {"unit"},
+            "Schema/README.md": {"unit"},
+            "docs/development/genuine-sweep-results.md": set(),
         }
         wrong = [f"{path}: {sorted(reached(path))}, expected {sorted(want)}" for path, want in cases.items() if reached(path) != want]
         print("\n".join(wrong) or "selftest passed", file=sys.stderr if wrong else sys.stdout)
@@ -247,10 +286,21 @@ def main(argv):
         for name, state, run in gate_status(tree, read_ledger(), read_marker()):
             print(f"  {name:16} {state}" + (f"   {run}" if state == "stale" else ""))
         return 0
+    if command == "selftest-why":
+        # From the empty tree to HEAD, so the answer does not depend on what this clone has recorded.
+        head, empty = (git("rev-parse", f"{c}^{{tree}}").strip() for c in ("HEAD", "4b825dc642cb6eb9a060e54bf8d69288fbee4904"))
+        ledger = {"unit": [input_hash("unit", head), head], "floor": [input_hash("floor", empty), empty], "linux": ["0" * 64], "lctn1": ["0" * 64, head]}
+        got = {g: why(g, head, ledger) for g in ["unit", "floor", "linux", "lctn1", "settings"]}
+        want = {"unit": "has passed", "floor": "Changed since", "linux": "cannot be listed", "lctn1": "other inputs", "settings": "no recorded pass"}
+        wrong = [f"{g}: {got[g][0]!r}, expected '{text}'" for g, text in want.items() if text not in got[g][0]]
+        if "scripts/run-floor-sweep.sh" not in got["floor"][1] or "SchemaQuench/SchemaQuench.IntegrationTests/SqlServer/DriftTests.cs" in got["floor"][1]:
+            wrong.append("floor: the changed inputs are not the ones that feed it")
+        print("\n".join(wrong) or "selftest-why passed", file=sys.stderr if wrong else sys.stdout)
+        return 1 if wrong else 0
     if command == "selftest-status":
         tree = git("rev-parse", "HEAD^{tree}").strip()
         gates = list(MAP["gates"])
-        ledger = {gates[0]: input_hash(gates[0], tree), gates[1]: "0" * 64}
+        ledger = {gates[0]: [input_hash(gates[0], tree), tree], gates[1]: ["0" * 64]}
         want = {"pre-test": "match", gates[0]: "match", gates[1]: "stale", **{g: "stale" for g in gates[2:]}}
         got = {name: state for name, state, _ in gate_status(tree, ledger, tree)}
         wrong = [f"{name}: {got.get(name)}, expected {state}" for name, state in want.items() if got.get(name) != state]
@@ -260,8 +310,24 @@ def main(argv):
             wrong.append(f"rows {sorted(got)}, expected {sorted(want)}")
         print("\n".join(wrong) or "selftest-status passed", file=sys.stderr if wrong else sys.stdout)
         return 1 if wrong else 0
+    if command == "why":
+        sentence, paths = why(argv[2], tree_of(argv[3:]), read_ledger())
+        print("\n".join([sentence, *(f"  {p}" for p in paths)]))
+        return 0
+    if command == "reaching":
+        for path in sys.stdin.read().splitlines():
+            if path and reaches(argv[2], path):
+                print(path)
+        return 0
+    if command == "map":
+        for path, _ in entries(working_tree()):
+            print(path + "\t" + ",".join(g for g in [*MAP["gates"], "genuine"] if reaches(g, path)))
+        return 0
+    if command == "selects":
+        print("\n".join(sorted({f for spec in [*MAP["gates"].values(), MAP["genuineSweep"]] for f in spec["selects"]})))
+        return 0
     if command == "check-map":
-        orphans = [p for p in git("ls-files").splitlines() if not NONE(p) and not any(in_group(g, p) for g in GROUPS)]
+        orphans = [p for p in git("ls-files").splitlines() if not NONE(p) and not any(in_group(g, p) for g in GROUPS if g != "any")]
         for p in orphans:
             print(f"  {p}", file=sys.stderr)
         if orphans:
@@ -272,4 +338,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(newline="\n")  # the bash scripts read it, and Windows' \r\n would leave a \r in each line
     sys.exit(main(sys.argv))

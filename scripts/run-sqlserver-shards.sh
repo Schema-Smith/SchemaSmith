@@ -30,6 +30,9 @@ heavy='FullyQualifiedName~.DeployPathTableFeatureTests|FullyQualifiedName~.Schem
 not_heavy='FullyQualifiedName!~.DeployPathTableFeatureTests&FullyQualifiedName!~.SchemaTemplateHappyPathTests&FullyQualifiedName!~.TemplateTargetsHappyPathTests'
 table_quench='FullyQualifiedName~.TableQuench_'
 
+# CI's SQL Server leg has no other engine beside it, which these need.
+cross_engine='|Category=CrossEngine'; [ -n "${CI:-}" ] && cross_engine=''
+
 quench=SchemaQuench/SchemaQuench.IntegrationTests
 copy_build() {
   local dest="$results/.bin/$1"
@@ -77,7 +80,7 @@ run quench-heavy "$q1" "($heavy)" &
 (
   run quench-rest "$q2" "$not_heavy&FullyQualifiedName!~.TableQuench_"
   run schematongs SchemaTongs/SchemaTongs.IntegrationTests/SchemaTongs.IntegrationTests.csproj "FullyQualifiedName!~.__none__"
-  run datatongs DataTongs/DataTongs.IntegrationTests/DataTongs.IntegrationTests.csproj "FullyQualifiedName!~.__none__"
+  run datatongs DataTongs/DataTongs.IntegrationTests/DataTongs.IntegrationTests.csproj "FullyQualifiedName!~.__none__$cross_engine"
 ) &
 (
   run quench-tablequench "$q3" "$table_quench"

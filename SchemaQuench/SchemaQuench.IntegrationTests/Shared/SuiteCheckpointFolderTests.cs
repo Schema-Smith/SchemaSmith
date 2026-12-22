@@ -13,6 +13,7 @@ namespace SchemaQuench.IntegrationTests.Shared;
 /// The integration suites left the checkpoint files of their failed deploys in the machine's folder, where a later
 /// --ResumeQuench of a same-named target takes them up. Each suite that deploys now has a folder of its own for the run.
 /// </summary>
+[Category("NoDatabase")]
 public class SuiteCheckpointFolderTests
 {
     private static string RepoRoot()

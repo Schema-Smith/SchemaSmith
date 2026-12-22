@@ -19,11 +19,19 @@ public class GateInputsTests
         Assert.That(exit, Is.EqualTo(0), output);
     }
 
-    // A change to one engine's scripts reaches only that engine's gates; shared code reaches all; docs reach none.
+    // A change to one engine's scripts reaches only that engine's gates; shared code reaches all; docs reach the unit gate alone.
     [Test]
     public void TheMap_ScopesEachChangeToTheGatesItCanAffect()
     {
         var (exit, output) = CiTestedPathsTests.Python(Ledger, "selftest");
+        Assert.That(exit, Is.EqualTo(0), output);
+    }
+
+    // Which changed files make a gate stale, so a stale gate can be traced to the edit that reached it.
+    [Test]
+    public void Why_NamesTheChangedInputsSinceTheGateLastPassed()
+    {
+        var (exit, output) = CiTestedPathsTests.Python(Ledger, "selftest-why");
         Assert.That(exit, Is.EqualTo(0), output);
     }
 

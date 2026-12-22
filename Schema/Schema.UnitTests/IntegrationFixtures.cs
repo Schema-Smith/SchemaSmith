@@ -16,7 +16,7 @@ internal sealed record FixtureClass(string File, string Project, string Folder, 
 }
 
 /// <summary>A fixture NUnit runs, with what it inherits from its base classes and its namespace's set-up fixture.</summary>
-internal sealed record Fixture(FixtureClass Class, IReadOnlySet<string> Categories, bool Explicit);
+internal sealed record Fixture(FixtureClass Class, IReadOnlySet<string> Categories, bool Explicit, IReadOnlyList<FixtureClass> SetUps);
 
 /// <summary>
 /// The integration fixtures read from the sources, so a unit test can check them without the integration binaries.
@@ -86,8 +86,8 @@ internal static class IntegrationFixtures
             for (var b = c; b != null && !chain.Contains(b); b = BaseOf(b, byName)) chain.Add(b);
             if (!chain.Any(b => b.HasTests)) continue;
             // NUnit gives a set-up fixture's categories to every test in its namespace and below.
-            var outer = setUps.Where(s => s.Project == c.Project && (c.Namespace + ".").StartsWith(s.Namespace + ".", StringComparison.Ordinal));
-            fixtures.Add(new Fixture(c, chain.Concat(outer).SelectMany(b => b.Categories).ToHashSet(), chain.Any(b => b.Explicit)));
+            var outer = setUps.Where(s => s.Project == c.Project && (c.Namespace + ".").StartsWith(s.Namespace + ".", StringComparison.Ordinal)).ToList();
+            fixtures.Add(new Fixture(c, chain.Concat(outer).SelectMany(b => b.Categories).ToHashSet(), chain.Any(b => b.Explicit), outer));
         }
         return fixtures;
     }

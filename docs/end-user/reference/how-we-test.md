@@ -111,8 +111,12 @@ A few classes of defect only appear under conditions the standard legs never cre
 
 The local gates are enforced by a pre-push hook, installed once per clone with `bash scripts/install-git-hooks.sh`.
 Each gate script records its pass in a ledger, against a hash of the inputs that gate depends on.
-`scripts/gate-inputs.json` maps paths to gates: shared code reaches every gate, one engine's scripts and tests reach
-only that engine's gates, unit tests reach the unit gate, and documentation reaches none. The hook refuses a push while
+`scripts/gate-inputs.json` maps paths to gates: shared code reaches every gate, and one engine's scripts and tests reach
+only that engine's gates. The unit gate takes minutes and its tests read the documentation, the demos and the scripts
+too, so nearly every file reaches it; an edit to the documentation reaches nothing else. A unit test holds the map to
+what the gates run: every file a gate's tests need is among its inputs, and every test belongs to a gate.
+`python3 scripts/gate_ledger.py status` shows which gates have passed, and `python3 scripts/gate_ledger.py why floor`
+which changed files made one stale. The hook refuses a push while
 any gate the branch's changes reach has not passed on what the push carries. Before any test sweep starts,
 `python3 scripts/pretest.py` must pass on the exact tree under test: in seconds it runs the lint for the code-quality
 patterns CI's review bot flags, the copyright-header check, and the demo-schema check (every shipped package file
@@ -133,6 +137,7 @@ Every local gate except one runs on any machine with Docker, the .NET SDK, Pytho
   It collects coverage and holds a full run to CI's coverage thresholds, so a run that would fail the Coverage Gate
   fails here first (it needs ReportGenerator: `dotnet tool install -g dotnet-reportgenerator-globaltool`). A run
   limited with `GATE_ENGINES` prints the thresholds without enforcing them, since the engines it skips cover code too.
+  `GATE_ENGINES=none` runs the unit gate alone, in minutes and with no database.
 - **The floor, Linux, `lower_case_table_names=1` and disposable-server sweeps** start their own throwaway containers
   and remove them when they finish. They take hours, not minutes, and need memory for one engine container at a time.
 - **The genuine-binary sweep** is maintainer-only: it needs licensed SQL Server 2008 R2-2016 installations, which no

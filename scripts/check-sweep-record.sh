@@ -46,13 +46,14 @@ if [ -z "$BEST" ]; then
   exit 1
 fi
 
-# What a sweep certifies is engine behaviour. Anything outside these paths cannot invalidate it.
-INVALIDATING=$(git diff --name-only "$BEST" HEAD -- \
-  'Schema/' 'SchemaQuench/' 'SchemaTongs/' 'DataTongs/' 'SchemaShears/' \
-  ':(exclude)*/*.UnitTests/*' ':(exclude)*.md')
+# What a sweep certifies is what it runs: the gate map (scripts/gate-inputs.json, genuineSweep) lists its inputs.
+. scripts/find-python.sh
+py=$(find_python) || { echo "FAIL: Python 3 is needed to read the gate map."; exit 1; }
+CHANGED=$(git diff --name-only --no-renames "$BEST" HEAD) || exit 1
+INVALIDATING=$("$py" scripts/gate_ledger.py reaching genuine <<< "$CHANGED") || { echo "FAIL: the gate map could not be read."; exit 1; }
 
 if [ -n "$INVALIDATING" ]; then
-  echo "FAIL: the newest sweep record is $BEST ($BEST_DEPTH commits back), but product code has changed since:"
+  echo "FAIL: the newest sweep record is $BEST ($BEST_DEPTH commits back), but these inputs of the sweep have changed since:"
   echo "$INVALIDATING" | sed 's/^/    /' | head -40
   count=$(echo "$INVALIDATING" | wc -l)
   [ "$count" -gt 40 ] && echo "    ... and $((count - 40)) more"
@@ -61,4 +62,4 @@ if [ -n "$INVALIDATING" ]; then
   exit 1
 fi
 
-echo "PASS: sweep record $BEST covers HEAD ($BEST_DEPTH commits back, no engine or product changes since)."
+echo "PASS: sweep record $BEST covers HEAD ($BEST_DEPTH commits back, none of the sweep's inputs changed since)."

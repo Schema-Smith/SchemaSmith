@@ -1,40 +1,99 @@
 {
-  "about": "Which local gate each path feeds. A gate's pass is recorded against a hash of its inputs; the pre-push hook refuses a push while a gate the branch's changes reach has not passed on those inputs. Engine-specific paths reach only that engine's gates, so a change to one engine's scripts reruns only its gates. Every tracked top-level path is in a group or in 'none' (GateInputsTests).",
+  "about": "Which local gate each path feeds. A gate's pass is recorded against a hash of its inputs; the pre-push hook refuses a push while a gate the branch's changes reach has not passed on those inputs. 'selects' is what the gate's script asks NUnit for: GateMapTests fails when a file one of those tests needs is outside the gate's groups, and scripts/check-gate-listings.sh lists the tests of each. The unit gate takes minutes and its tests read files all over the repository, so nearly every file feeds it. Every tracked file is in a group besides 'any', or in 'none' (GateInputsTests).",
   "groups": {
-    "shared": {
+    "any": { "include": [ "**" ], "exclude": [ "docs/development/genuine-sweep-results.md" ] },
+    "product": {
       "include": [
-        "Schema/**", "SchemaQuench/**", "SchemaTongs/**", "DataTongs/**", "SchemaShears/**", "TestProducts/**",
+        "Schema/**", "SchemaQuench/**", "SchemaTongs/**", "DataTongs/**", "SchemaShears/**",
         "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "SchemaSmith.sln", "nuget.config",
         ".editorconfig", ".gitattributes", "coverage.runsettings"
       ],
-      "exclude": [
-        "**/*.md", "*/*.UnitTests/**",
-        "Schema/Scripts/SqlServer/**", "*/*.IntegrationTests/SqlServer/**", "TestProducts/SqlServer/**",
-        "Schema/Scripts/PostgreSQL/**", "*/*.IntegrationTests/PostgreSQL/**", "TestProducts/PostgreSQL/**",
-        "Schema/Scripts/MySQL/**", "Schema/Scripts/MariaDb/**", "*/*.IntegrationTests/MySQL/**", "*/*.IntegrationTests/MariaDb/**",
-        "TestProducts/MySQL/**", "TestProducts/MariaDb/**"
-      ]
+      "exclude": [ "**/*.md", "*/*.UnitTests/**", "*/*.IntegrationTests/**", "Schema/Scripts/SqlServer/**", "Schema/Scripts/PostgreSQL/**", "Schema/Scripts/MySQL/**", "Schema/Scripts/MariaDb/**" ]
     },
-    "unit": { "include": [ "*/*.UnitTests/**" ], "exclude": [ "**/*.md" ] },
-    "sqlserver": { "include": [ "Schema/Scripts/SqlServer/**", "*/*.IntegrationTests/SqlServer/**", "TestProducts/SqlServer/**" ], "exclude": [ "**/*.md" ] },
-    "postgresql": { "include": [ "Schema/Scripts/PostgreSQL/**", "*/*.IntegrationTests/PostgreSQL/**", "TestProducts/PostgreSQL/**" ], "exclude": [ "**/*.md" ] },
-    "mysql": {
-      "include": [ "Schema/Scripts/MySQL/**", "Schema/Scripts/MariaDb/**", "*/*.IntegrationTests/MySQL/**", "*/*.IntegrationTests/MariaDb/**", "TestProducts/MySQL/**", "TestProducts/MariaDb/**" ],
+    "product-sqlserver": { "include": [ "Schema/Scripts/SqlServer/**" ], "exclude": [ "**/*.md" ] },
+    "product-postgresql": { "include": [ "Schema/Scripts/PostgreSQL/**" ], "exclude": [ "**/*.md" ] },
+    "product-mysql": { "include": [ "Schema/Scripts/MySQL/**", "Schema/Scripts/MariaDb/**" ], "exclude": [ "**/*.md" ] },
+    "tests-unit": { "include": [ "*/*.UnitTests/**" ], "exclude": [ "**/*.md" ] },
+    "tests-support": {
+      "include": [ "*/*.IntegrationTests/*", "*/*.IntegrationTests/Shared/**", "*/*.IntegrationTests/Support/**", "*/*.IntegrationTests/*/FixtureSetup.cs", "*/*.IntegrationTests/SqlServer/InMemoryKeyStoreProvider.cs", "*/*.IntegrationTests/SqlServer/ForeignCollation.cs", "*/*.IntegrationTests/SqlServer/SqlServerDeadlockRetry.cs", "*/*.IntegrationTests/SqlServer/TestDatabaseDrop.cs" ],
+      "exclude": [ "**/*.md", "*/*.IntegrationTests/Shared/*SharedTests.cs" ]
+    },
+    "tests-shared": {
+      "include": [ "*/*.IntegrationTests/Shared/*SharedTests.cs", "*/*.IntegrationTests/Fixtures/**", "*/*.IntegrationTests/TestFixtures/**" ],
+      "exclude": [ "**/*.md", "*/*.IntegrationTests/Fixtures/Validate/**", "*/*.IntegrationTests/Fixtures/GeneratedOnMySql8015/**" ]
+    },
+    "tests-sqlserver": { "include": [ "*/*.IntegrationTests/SqlServer/**", "*/*.IntegrationTests/CrossEngine/**", "TestProducts/SqlServer/**" ], "exclude": [ "**/*.md" ] },
+    "tests-postgresql": { "include": [ "*/*.IntegrationTests/PostgreSQL/**", "TestProducts/PostgreSQL/**" ], "exclude": [ "**/*.md" ] },
+    "tests-mysql": {
+      "include": [ "*/*.IntegrationTests/MySQL/**", "*/*.IntegrationTests/MariaDb/**", "*/*.IntegrationTests/Fixtures/GeneratedOnMySql8015/**", "TestProducts/MySQL/**", "TestProducts/MariaDb/**" ],
       "exclude": [ "**/*.md" ]
-    }
+    },
+    "tests-validate": { "include": [ "*/*.IntegrationTests/Validate/**", "*/*.IntegrationTests/Fixtures/Validate/**" ], "exclude": [ "**/*.md" ] },
+    "tests-filestream": { "include": [ "*/*.IntegrationTests/FileStream/**" ] },
+    "tests-genuine": { "include": [ "*/*.IntegrationTests/GenuineOldBinary/**" ] },
+    "tests-settings": { "include": [ "*/*.IntegrationTests/ServerSettings/**", "*/*.IntegrationTests/DisposableServer/**", "*/*.IntegrationTests/PostgreSQL/*EnumeratedValueConvergenceTests.cs", "*/*.IntegrationTests/Shared/EnumeratedValueConvergenceSharedTests.cs" ] }
   },
   "gates": {
-    "unit":              { "groups": [ "shared", "unit", "sqlserver", "postgresql", "mysql" ], "run": "bash scripts/run-gate.sh" },
-    "suite-sqlserver":   { "groups": [ "shared", "sqlserver" ], "run": "bash scripts/run-gate.sh (or GATE_ENGINES=SqlServer), or bash scripts/run-sqlserver-shards.sh" },
-    "suite-postgresql":  { "groups": [ "shared", "postgresql" ], "run": "GATE_ENGINES=PostgreSQL bash scripts/run-gate.sh" },
-    "suite-mysql":       { "groups": [ "shared", "mysql" ], "run": "GATE_ENGINES=MySQL,MariaDb bash scripts/run-gate.sh" },
-    "floor":             { "groups": [ "shared", "postgresql", "mysql" ], "run": "bash scripts/run-floor-sweep.sh" },
-    "linux":             { "groups": [ "shared", "mysql" ], "run": "bash scripts/run-linux-leg.sh" },
-    "lctn1":             { "groups": [ "shared", "mysql" ], "run": "bash scripts/run-lctn1-legs.sh" },
-    "settings":          { "groups": [ "shared", "sqlserver", "postgresql", "mysql" ], "run": "bash scripts/run-server-settings-legs.sh" },
-    "settings-floor":    { "groups": [ "shared", "sqlserver", "postgresql", "mysql" ], "run": "FLOOR=1 bash scripts/run-server-settings-legs.sh" }
+    "unit": {
+      "groups": [ "any" ],
+      "selects": [ "TestCategory=Validate", "TestCategory=NoDatabase" ],
+      "run": "GATE_ENGINES=none bash scripts/run-gate.sh"
+    },
+    "suite-sqlserver": {
+      "groups": [ "product", "product-sqlserver", "tests-support", "tests-shared", "tests-sqlserver" ],
+      "selects": [ "TestCategory=SqlServer", "TestCategory=CrossEngine" ],
+      "scripts": [ "scripts/check-coverage-thresholds.py", "scripts/check-gate-listings.sh", "scripts/ci-mysql-family-setup.sh", "scripts/ci-postgres-setup.sh", "scripts/ci-sqlserver-setup.sh", "scripts/ci-steps-local.sh", "scripts/require-images.sh", "scripts/run-gate.sh", "scripts/run-pgvector-leg.sh", "scripts/run-sqlserver-shards.sh", "scripts/suite-overhead.py" ],
+      "run": "GATE_ENGINES=SqlServer bash scripts/run-gate.sh, or bash scripts/run-sqlserver-shards.sh"
+    },
+    "suite-postgresql": {
+      "groups": [ "product", "product-postgresql", "tests-support", "tests-shared", "tests-postgresql" ],
+      "selects": [ "TestCategory=PostgreSQL" ],
+      "scripts": [ "scripts/check-coverage-thresholds.py", "scripts/check-gate-listings.sh", "scripts/ci-mysql-family-setup.sh", "scripts/ci-postgres-setup.sh", "scripts/ci-sqlserver-setup.sh", "scripts/ci-steps-local.sh", "scripts/require-images.sh", "scripts/run-gate.sh", "scripts/run-pgvector-leg.sh", "scripts/suite-overhead.py" ],
+      "run": "GATE_ENGINES=PostgreSQL bash scripts/run-gate.sh"
+    },
+    "suite-mysql": {
+      "groups": [ "product", "product-mysql", "tests-support", "tests-shared", "tests-mysql" ],
+      "selects": [ "TestCategory=MySQL", "TestCategory=MariaDb" ],
+      "scripts": [ "scripts/check-coverage-thresholds.py", "scripts/check-gate-listings.sh", "scripts/ci-mysql-family-setup.sh", "scripts/ci-postgres-setup.sh", "scripts/ci-sqlserver-setup.sh", "scripts/ci-steps-local.sh", "scripts/require-images.sh", "scripts/run-gate.sh", "scripts/run-pgvector-leg.sh", "scripts/suite-overhead.py" ],
+      "run": "GATE_ENGINES=MySQL,MariaDb bash scripts/run-gate.sh"
+    },
+    "floor": {
+      "groups": [ "product", "product-postgresql", "product-mysql", "tests-support", "tests-shared", "tests-postgresql", "tests-mysql" ],
+      "selects": [ "TestCategory=PostgreSQL", "TestCategory=MySQL", "TestCategory=MariaDb" ],
+      "scripts": [ "scripts/ci-mysql-family-setup.sh", "scripts/ci-postgres-setup.sh", "scripts/ci-sqlserver-setup.sh", "scripts/ci-steps-local.sh", "scripts/require-images.sh", "scripts/ci_matrix.py", "scripts/run-floor-sweep.sh" ],
+      "run": "bash scripts/run-floor-sweep.sh"
+    },
+    "linux": {
+      "groups": [ "product", "product-mysql", "tests-support", "tests-shared", "tests-mysql" ],
+      "selects": [ "TestCategory=MySQL", "TestCategory=MariaDb" ],
+      "scripts": [ "scripts/ci-mysql-family-setup.sh", "scripts/ci-postgres-setup.sh", "scripts/ci-sqlserver-setup.sh", "scripts/ci-steps-local.sh", "scripts/require-images.sh", "scripts/run-linux-leg.sh" ],
+      "run": "bash scripts/run-linux-leg.sh"
+    },
+    "lctn1": {
+      "groups": [ "product", "product-mysql", "tests-support", "tests-shared", "tests-mysql" ],
+      "selects": [ "TestCategory=MySQL", "TestCategory=MariaDb" ],
+      "scripts": [ "scripts/ci-mysql-family-setup.sh", "scripts/ci-postgres-setup.sh", "scripts/ci-sqlserver-setup.sh", "scripts/ci-steps-local.sh", "scripts/require-images.sh", "scripts/run-lctn1-legs.sh", "scripts/run-linux-leg.sh" ],
+      "run": "bash scripts/run-lctn1-legs.sh"
+    },
+    "settings": {
+      "groups": [ "product", "product-sqlserver", "product-postgresql", "product-mysql", "tests-support", "tests-settings" ],
+      "selects": [ "TestCategory=DisposableServer", "TestCategory=DisposableServerObjects", "TestCategory=DisposableServerSqlServer", "TestCategory=DisposableServerPostgreSQL", "TestCategory=DisposableServerMySQL", "TestCategory=DisposableServerMariaDb" ],
+      "scripts": [ "scripts/require-images.sh", "scripts/run-server-settings-legs.sh" ],
+      "run": "bash scripts/run-server-settings-legs.sh"
+    },
+    "settings-floor": {
+      "groups": [ "product", "product-sqlserver", "product-postgresql", "product-mysql", "tests-support", "tests-settings" ],
+      "selects": [ "TestCategory=DisposableServer", "TestCategory=DisposableServerObjects", "TestCategory=DisposableServerSqlServer", "TestCategory=DisposableServerPostgreSQL", "TestCategory=DisposableServerMySQL", "TestCategory=DisposableServerMariaDb" ],
+      "scripts": [ "scripts/require-images.sh", "scripts/run-server-settings-legs.sh" ],
+      "run": "FLOOR=1 bash scripts/run-server-settings-legs.sh"
+    }
   },
-  "genuineSweep": { "groups": [ "shared", "sqlserver" ], "check": "bash scripts/check-sweep-record.sh" },
+  "genuineSweep": {
+    "groups": [ "product", "product-sqlserver", "tests-support", "tests-genuine" ],
+    "selects": [ "FullyQualifiedName~GenuineOldBinary", "FullyQualifiedName~GenuineSql2008EmitGuardCert" ],
+    "scripts": [ "scripts/run-genuine-sweep.sh" ],
+    "check": "bash scripts/check-sweep-record.sh"
+  },
   "none": [
     "docs/**", "Demos/**", "plugin/**", ".claude-plugin/**", "packaging/**", "action/**", "action.yml", "scripts/**", ".github/**", "LICENSES/**",
     "LICENSE", "LICENSE-FAQ.md", "REUSE.toml", "CODEOWNERS", "README.md", "CHANGELOG.md", "CONTRIBUTING.md",

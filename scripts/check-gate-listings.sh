@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
-# The gate map is checked against the test sources (GateFolderAgreementTests); this checks that reading of the sources
-# against NUnit. It lists the tests each gate's filter selects from the built integration binaries, then runs
+# The gate map is checked against the test sources (GateMapTests); this checks that reading of the sources against NUnit.
+# It lists the tests each gate's filter selects (the map's 'selects') from the built integration binaries, then runs
 # GateListingAgreementTests on the listings. run-gate.sh runs it after its build. No database is used.
 # Usage: scripts/check-gate-listings.sh <output folder>   (needs a Debug build)
 cd "$(dirname "$0")/.." || exit 1
 set -u
 out="${1:?usage: scripts/check-gate-listings.sh <output folder>}"
 mkdir -p "$out" && out="$(cd "$out" && { pwd -W 2>/dev/null || pwd; })" || exit 1
-filters=(all TestCategory={SqlServer,PostgreSQL,MySQL,MariaDb,Validate,DataDirectory,Encryption}
-         TestCategory=DisposableServer{,Objects,SqlServer,PostgreSQL,MySQL,MariaDb}
-         FullyQualifiedName~{GenuineOldBinary,GenuineSql2008EmitGuardCert,FileStream.FileStreamDeployTests,FileStream.DeployPathFileStreamTests})
+. scripts/find-python.sh
+py=$(find_python) || exit 1
+selects=$("$py" scripts/gate_ledger.py selects) || exit 1
+# The last four are sweeps no gate records.
+filters=(all $selects TestCategory={DataDirectory,Encryption}
+         FullyQualifiedName~FileStream.{FileStreamDeployTests,DeployPathFileStreamTests})
 list_project() {
   local tool="$1" n="$1.IntegrationTests" f args settings bin rc=0
   bin="$tool/$n/bin/Debug/net10.0"; shift

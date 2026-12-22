@@ -6,6 +6,7 @@ using NUnit.Framework;
 namespace SchemaQuench.IntegrationTests.Shared;
 
 // No database: the decision a fixture's TearDown makes about a clean-up that failed.
+[Category("NoDatabase")]
 public class DeferredCleanupTests
 {
     [Test]

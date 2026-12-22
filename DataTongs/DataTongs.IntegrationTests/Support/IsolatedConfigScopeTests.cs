@@ -9,6 +9,7 @@ using Schema.Isolators;
 namespace DataTongs.IntegrationTests.Support;
 
 [TestFixture]
+[Category("NoDatabase")]
 public class IsolatedConfigScopeTests
 {
     [TearDown]

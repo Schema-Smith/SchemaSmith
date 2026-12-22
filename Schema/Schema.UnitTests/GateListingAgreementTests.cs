@@ -30,7 +30,7 @@ public class GateListingAgreementTests
     {
         var differences = new List<string>();
         var filters = Directory.GetDirectories(Listings).Select(Path.GetFileName).ToList();
-        Assert.That(filters, Is.SupersetOf(GateFolderAgreementTests.Engines.Select(e => $"TestCategory={e}").Append("all")));
+        Assert.That(filters, Is.SupersetOf(GateMapTests.Gates.SelectMany(g => g.Filters).Distinct().Append("all")));
         foreach (var filter in filters)
         {
             var listedByAnyProject = 0;
@@ -41,7 +41,7 @@ public class GateListingAgreementTests
                     .Where(l => l.StartsWith("    ", StringComparison.Ordinal)).Select(l => l.Trim()).ToList();
                 listedByAnyProject += tests.Count;
                 var listed = tests.Select(t => ClassOf(t, known)).ToHashSet();
-                var read = known.Where(f => Selects(filter, f)).Select(f => f.Class.FullName).ToHashSet();
+                var read = known.Where(f => filter == "all" || GateMapTests.Selects(filter, f)).Select(f => f.Class.FullName).ToHashSet();
                 differences.AddRange(listed.Except(read).Select(c => $"{filter}, {project}: NUnit lists {c}, the source reading does not"));
                 differences.AddRange(read.Except(listed).Select(c => $"{filter}, {project}: the source reading has {c}, NUnit does not list it"));
             }
@@ -61,14 +61,6 @@ public class GateListingAgreementTests
 
         Assert.That(IntegrationFixtures.All.Where(f => f.Explicit).Select(f => f.Class.FullName), Is.EquivalentTo(nunit));
     }
-
-    private static bool Selects(string filter, Fixture f) => filter.Split('=', '~') switch
-    {
-        ["all"] => true,
-        ["TestCategory", var category] => f.Categories.Contains(category),
-        ["FullyQualifiedName", var part] => f.Class.FullName.Contains(part, StringComparison.Ordinal),
-        _ => throw new InvalidOperationException($"no reading for the filter '{filter}'")
-    };
 
     // A listed test is Namespace.Class(fixture arguments).Name(arguments), and a test case's own name may hold anything.
     private static string ClassOf(string test, IEnumerable<Fixture> known) =>
