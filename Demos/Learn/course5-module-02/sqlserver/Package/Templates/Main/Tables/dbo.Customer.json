@@ -4,31 +4,16 @@
   "Columns": [
     {
       "Name": "[CustomerId]",
-      "DataType": "INT",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "INT"
     },
     {
       "Name": "[Email]",
-      "DataType": "NVARCHAR(256)",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "NVARCHAR(256)"
     },
     {
       "Name": "[FullName]",
       "DataType": "NVARCHAR(200)",
-      "Nullable": true,
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "Nullable": true
     }
   ],
   "Indexes": [
@@ -42,7 +27,6 @@
   ],
   "ForeignKeys": [],
   "CheckConstraints": [],
-  "OldName": "",
   "Schema": "[dbo]",
   "XmlIndexes": [],
   "Statistics": []

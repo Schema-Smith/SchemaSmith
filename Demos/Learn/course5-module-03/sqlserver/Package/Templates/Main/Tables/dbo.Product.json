@@ -4,39 +4,19 @@
   "Columns": [
     {
       "Name": "[ProductId]",
-      "DataType": "INT",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "INT"
     },
     {
       "Name": "[Sku]",
-      "DataType": "VARCHAR(64)",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "VARCHAR(64)"
     },
     {
       "Name": "[Name]",
-      "DataType": "NVARCHAR(200)",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "NVARCHAR(200)"
     },
     {
       "Name": "[UnitPrice]",
-      "DataType": "DECIMAL(10, 2)",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "DECIMAL(10, 2)"
     }
   ],
   "Indexes": [
@@ -50,7 +30,6 @@
   ],
   "ForeignKeys": [],
   "CheckConstraints": [],
-  "OldName": "",
   "Schema": "[dbo]",
   "XmlIndexes": [],
   "Statistics": []

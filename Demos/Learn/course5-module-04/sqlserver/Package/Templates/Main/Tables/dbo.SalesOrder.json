@@ -4,39 +4,19 @@
   "Columns": [
     {
       "Name": "[OrderId]",
-      "DataType": "INT",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "INT"
     },
     {
       "Name": "[CustomerId]",
-      "DataType": "INT",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "INT"
     },
     {
       "Name": "[OrderDate]",
-      "DataType": "DATETIME2(7)",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "DATETIME2(7)"
     },
     {
       "Name": "[Status]",
-      "DataType": "VARCHAR(20)",
-      "OldName": "",
-      "Collation": "",
-      "DataMaskFunction": "",
-      "EncryptionKey": "",
-      "EncryptionAlgorithm": ""
+      "DataType": "VARCHAR(20)"
     }
   ],
   "Indexes": [
@@ -60,7 +40,6 @@
     }
   ],
   "CheckConstraints": [],
-  "OldName": "",
   "Schema": "[dbo]",
   "XmlIndexes": [],
   "Statistics": []
