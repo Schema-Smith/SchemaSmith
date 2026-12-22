@@ -45,8 +45,11 @@ BEGIN
   CREATE TEMP TABLE temp_destructive ("Kind" TEXT, "TableName" TEXT, "ObjectName" TEXT, "Detail" TEXT, "EstimatedRows" BIGINT, "Accepted" BOOLEAN, "Disposition" TEXT);
 
   IF p_DropTables THEN
-    INSERT INTO temp_destructive ("Kind", "TableName", "ObjectName")
-      SELECT 'table drop', tp."Schema" || '.' || tp."TableName", tp."Schema" || '.' || tp."TableName"
+    -- A table the drop hook takes is not dropped by SchemaSmith: Detail names the hook, and the lines say where the table went.
+    INSERT INTO temp_destructive ("Kind", "TableName", "ObjectName", "Detail")
+      SELECT 'table drop', tp."Schema" || '.' || tp."TableName", tp."Schema" || '.' || tp."TableName",
+             CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON p.pronamespace = n.oid
+                                WHERE p.proname = 'CustomTableDrop' AND n.nspname = 'SchemaSmith') THEN 'SchemaSmith.CustomTableDrop' END
         FROM temp_product_ownership tp
         WHERE tp."IndexName" IS NULL
           AND NOT COALESCE(tp."PreventDrop", FALSE)
@@ -101,7 +104,7 @@ BEGIN
                               ELSE 'allowed' END;
 
   IF EXISTS (SELECT 1 FROM temp_destructive WHERE "Disposition" = 'refused') THEN
-    SELECT STRING_AGG(CASE "Kind" WHEN 'table drop' THEN 'table ' || "ObjectName" || ' dropped' WHEN 'column drop' THEN 'column ' || "ObjectName" || ' dropped'
+    SELECT STRING_AGG(CASE "Kind" WHEN 'table drop' THEN 'table ' || "ObjectName" || COALESCE(' handed to the drop hook ' || "Detail", ' dropped') WHEN 'column drop' THEN 'column ' || "ObjectName" || ' dropped'
                                   ELSE "Kind" || ' ' || "ObjectName" || ' ' || COALESCE("Detail", '') END
                       -- Grouped by thousands (1,200), as the summary writes it.
                       || COALESCE(' (about ' || to_char("EstimatedRows", 'FM999,999,999,999,999,990')

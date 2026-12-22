@@ -12,4 +12,10 @@ public class DestructiveLogTests
     public void Describe_CountsRowsInTheRightNumber(long rows, string expected) =>
         Assert.That(DestructiveLog.Describe(new ChangeAuditRow("type change", "dbo.T.C", DestructiveLog.Action, "warned", Detail: "INT -> TINYINT", EstimatedRows: rows)),
             Is.EqualTo(expected));
+
+    [TestCase(null, "table dbo.T dropped (about 3 rows)")]
+    [TestCase("SchemaSmith.CustomTableDrop", "table dbo.T handed to the drop hook SchemaSmith.CustomTableDrop (about 3 rows)")]
+    public void Describe_ATableDrop_NamesTheDropHookWhenOneTakesTheTable(string hook, string expected) =>
+        Assert.That(DestructiveLog.Describe(new ChangeAuditRow("table drop", "dbo.T", DestructiveLog.Action, "warned", Detail: hook, EstimatedRows: 3)),
+            Is.EqualTo(expected));
 }

@@ -256,6 +256,89 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // With the drop hook installed the table is handed to it, not dropped (a recyclebin keeps it). The line says so and names
+    // the hook; the row count and the policy's verdict stay as they are, since the hook is the user's code and may drop it.
+    private string HookName => Platform.GetBasePlatform() == Schema.Domain.Platform.MySQL ? "SchemaSmith_CustomTableDrop" : "SchemaSmith.CustomTableDrop";
+
+    private void InstallDropHook() => Exec(Platform.GetBasePlatform() switch
+    {
+        Schema.Domain.Platform.SqlServer => """
+            CREATE PROCEDURE SchemaSmith.CustomTableDrop @SchemaName SYSNAME, @TableName SYSNAME, @RetentionDays INT = 90 AS
+            BEGIN
+              DECLARE @from NVARCHAR(600) = QUOTENAME(@SchemaName) + N'.' + QUOTENAME(@TableName), @to SYSNAME = @TableName + N'_bin'
+              EXEC sp_rename @from, @to
+            END
+            """,
+        Schema.Domain.Platform.PostgreSQL => """
+            CREATE PROCEDURE "SchemaSmith"."CustomTableDrop"(p_schema_name TEXT, p_table_name TEXT, p_retention_days INT DEFAULT 90)
+            LANGUAGE plpgsql AS $$ BEGIN EXECUTE format('ALTER TABLE %I.%I RENAME TO %I', p_schema_name, p_table_name, p_table_name || '_bin'); END $$
+            """,
+        _ => $$"""
+            CREATE PROCEDURE `{{MainDb}}`.`SchemaSmith_CustomTableDrop`(IN p_DatabaseName VARCHAR(64), IN p_TableName VARCHAR(64))
+            BEGIN
+              SET @ss_hook = CONCAT('RENAME TABLE `', p_DatabaseName, '`.`', p_TableName, '` TO `', p_DatabaseName, '`.`', p_TableName, '_bin`');
+              PREPARE ss_hook FROM @ss_hook; EXECUTE ss_hook; DEALLOCATE PREPARE ss_hook;
+            END
+            """,
+    });
+
+    private void RemoveDropHook()
+    {
+        Exec(Platform.GetBasePlatform() switch
+        {
+            Schema.Domain.Platform.SqlServer => "DROP PROCEDURE IF EXISTS SchemaSmith.CustomTableDrop",
+            Schema.Domain.Platform.PostgreSQL => "DROP PROCEDURE IF EXISTS \"SchemaSmith\".\"CustomTableDrop\"(TEXT, TEXT, INT)",
+            _ => $"DROP PROCEDURE IF EXISTS `{MainDb}`.`SchemaSmith_CustomTableDrop`",
+        });
+        Exec(Drop(Gone + "_bin"));
+    }
+
+    [Test]
+    public void WithTheDropHook_UnderWarn_TheWarningNamesTheHook_KeepsTheRowCount_AndTheHookTakesTheTable()
+    {
+        InstallDropHook();
+        try
+        {
+            StopDeclaringColumnBAndTableGone();
+            var result = Deploy(dropRemovedTables: true, settings: Policy("warn"));
+            var lines = result.Log.Where(l => l != null && l.StartsWith("WARN") && l.Contains("Destructive change")).ToList();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(lines, Has.One.Contains($"table {Qualified(Gone)} handed to the drop hook {HookName} (about 1 row)"), string.Join("\n", lines));
+                Assert.That(lines, Has.None.Contains($"table {Qualified(Gone)} dropped"));
+                Assert.That(lines, Has.One.Contains($"column {Qualified(Kept)}.b dropped"), "a column is still dropped: the hook takes tables only");
+                Assert.That(RowCount(Gone + "_bin"), Is.EqualTo(1), "the hook took the table, with its row");
+                Assert.That(result.Audit.Single(r => r.Action == "destructive" && r.ObjectName == Qualified(Gone)).Mode, Is.EqualTo("warned"));
+            });
+        }
+        finally
+        {
+            RemoveDropHook();
+        }
+    }
+
+    [Test]
+    public void WithTheDropHook_UnderFail_TheRefusalNamesTheHook_AndTheTableIsLeftAlone()
+    {
+        InstallDropHook();
+        try
+        {
+            StopDeclaringColumnBAndTableGone();
+            var result = Deploy(expectSuccess: false, dropRemovedTables: true, settings: Policy("fail"));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Failure?.Error, Does.Contain($"table {Qualified(Gone)} handed to the drop hook {HookName} (about 1 row)"), result.Failure?.Error);
+                Assert.That(RowCount(Gone), Is.EqualTo(1), "a refused step hands nothing to the hook");
+            });
+        }
+        finally
+        {
+            RemoveDropHook();
+        }
+    }
+
     [Test]
     public void ADropTheDeployWillNotMake_IsNotADestructiveChange()
     {

@@ -15,7 +15,7 @@ internal static class DestructiveLog
     {
         var what = row.ObjectType switch
         {
-            "table drop" => $"table {row.ObjectName} dropped",
+            "table drop" => string.IsNullOrEmpty(row.Detail) ? $"table {row.ObjectName} dropped" : $"table {row.ObjectName} handed to the drop hook {row.Detail}",
             "column drop" => $"column {row.ObjectName} dropped",
             "column replaced" => $"column {row.ObjectName} replaced ({row.Detail}): dropped and added again without its values",
             "type change" => $"column {row.ObjectName} changed {row.Detail}, which changes its values without an error",

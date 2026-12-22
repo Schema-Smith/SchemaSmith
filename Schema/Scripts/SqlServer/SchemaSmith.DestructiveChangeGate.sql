@@ -28,8 +28,10 @@ BEGIN
                       WHERE p.[object_id] = OBJECT_ID(t.[Schema] + '.' + QUOTENAME(t.TableName)) AND p.index_id < 2) > 1)
     RETURN
 
-  INSERT @v_Changes (Kind, TableName, ObjectName, EstimatedRows)
+  -- A table the drop hook takes is not dropped by SchemaSmith: Detail names the hook, and the lines say where the table went.
+  INSERT @v_Changes (Kind, TableName, ObjectName, Detail, EstimatedRows)
     SELECT 'table drop', SchemaSmith.fn_StripBracketWrapping(t.[Schema]) + '.' + t.TableName, SchemaSmith.fn_StripBracketWrapping(t.[Schema]) + '.' + t.TableName,
+           CASE WHEN OBJECT_ID('SchemaSmith.CustomTableDrop') IS NOT NULL THEN 'SchemaSmith.CustomTableDrop' END,
            (SELECT SUM(p.[rows]) FROM sys.partitions p WHERE p.[object_id] = OBJECT_ID(t.[Schema] + '.' + QUOTENAME(t.TableName)) AND p.index_id < 2)
       FROM #TablesRemovedFromProduct t
 
@@ -96,7 +98,7 @@ BEGIN
 
   IF EXISTS (SELECT 1 FROM @v_Changes WHERE Disposition = 'refused')
   BEGIN
-    SET @v_List = STUFF((SELECT '; ' + CASE Kind WHEN 'table drop' THEN 'table ' + ObjectName + ' dropped'
+    SET @v_List = STUFF((SELECT '; ' + CASE Kind WHEN 'table drop' THEN 'table ' + ObjectName + ISNULL(' handed to the drop hook ' + Detail, ' dropped')
                                                  WHEN 'column drop' THEN 'column ' + ObjectName + ' dropped'
                                                  ELSE Kind + ' ' + ObjectName + ' ' + ISNULL(Detail, '') END
                                 -- Grouped by thousands (1,200), as the summary writes it; FORMAT is 2012+, so through MONEY's style 1.

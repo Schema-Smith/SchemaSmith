@@ -407,7 +407,7 @@ public static class DeploymentSummaryText
         {
             var what = change.Kind switch
             {
-                "tableDrop" => "table dropped", "columnDrop" => "column dropped", "typeChange" => "type change", "columnReplaced" => "column replaced",
+                "tableDrop" => string.IsNullOrEmpty(change.Detail) ? "table dropped" : $"table handed to the drop hook {change.Detail}", "columnDrop" => "column dropped", "typeChange" => "type change", "columnReplaced" => "column replaced",
                 _ => change.Kind,
             };
             var rows = change.EstimatedRows is { } n ? $", about {DestructiveLog.Rows(n)}" : "";

@@ -43,9 +43,14 @@ gate: BEGIN
         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     IF p_DropTables = 1 THEN
-        INSERT INTO _SchemaSmith_Destructive (Kind, TableName, ObjectName, TableKey)
+        -- A table the drop hook takes is not dropped by SchemaSmith: Detail names the hook, and the lines say where the table went.
+        INSERT INTO _SchemaSmith_Destructive (Kind, TableName, ObjectName, TableKey, Detail)
         SELECT 'table drop', CONCAT(p_DatabaseName, '.', po.ObjectName), CONCAT(p_DatabaseName, '.', po.ObjectName),
-               CONVERT(IF(@@lower_case_table_names = 0, po.ObjectName, LOWER(po.ObjectName)) USING utf8mb4) COLLATE utf8mb4_bin
+               CONVERT(IF(@@lower_case_table_names = 0, po.ObjectName, LOWER(po.ObjectName)) USING utf8mb4) COLLATE utf8mb4_bin,
+               IF(EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.ROUTINES
+                           WHERE ROUTINE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ROUTINE_SCHEMA) = v_DbKey
+                             AND ROUTINE_NAME = 'SchemaSmith_CustomTableDrop' AND ROUTINE_TYPE = 'PROCEDURE'),
+                  'SchemaSmith_CustomTableDrop', NULL)
         FROM SchemaSmith_ProductOwnership po
         WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
           AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
@@ -193,7 +198,7 @@ gate: BEGIN
     IF EXISTS (SELECT 1 FROM _SchemaSmith_Destructive WHERE Disposition = 'refused') THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  Destructive change refused: ',
-                                       CASE Kind WHEN 'table drop' THEN CONCAT('table ', ObjectName, ' dropped')
+                                       CASE Kind WHEN 'table drop' THEN CONCAT('table ', ObjectName, COALESCE(CONCAT(' handed to the drop hook ', Detail), ' dropped'))
                                                  WHEN 'column drop' THEN CONCAT('column ', ObjectName, ' dropped')
                                                  ELSE CONCAT(Kind, ' ', ObjectName, ' ', COALESCE(Detail, '')) END,
                                        -- Grouped by thousands (1,200), as the summary writes it, whatever the session's locale.

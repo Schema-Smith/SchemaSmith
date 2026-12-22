@@ -614,6 +614,25 @@ public class DeploymentSummaryTextTests
         return end < 0 ? section : section[..end];
     }
 
+    // With the drop hook installed the table goes to the hook, which may keep it: the summary names the hook, not a drop.
+    [Test]
+    public void Render_ATableTheDropHookTakes_NamesTheHook_AndAPlainDropStaysADrop()
+    {
+        var summary = BuildFullyPopulatedSummary() with
+        {
+            Destructive = new DestructiveSummary("warn", [
+                new DestructiveChange("tableDrop", "dbo.Old", "SchemaSmith.CustomTableDrop", "db01", "Shop", 1200, "catalog", false, "applied"),
+                new DestructiveChange("tableDrop", "dbo.Gone", null, "db01", "Shop", 1, "catalog", false, "applied")])
+        };
+
+        var result = DeploymentSummaryText.Render(summary);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Does.Contain("  - dbo.Old: table handed to the drop hook SchemaSmith.CustomTableDrop, about 1,200 rows -- applied"));
+            Assert.That(result, Does.Contain("  - dbo.Gone: table dropped, about 1 row -- applied"));
+        });
+    }
+
     // Course 3 M7: the pull-request comment said "Created: columns=1" and nothing a reviewer could approve.
     [Test]
     public void Render_ASuccessfulRun_NamesEveryObjectItChanged_DropsFirst()

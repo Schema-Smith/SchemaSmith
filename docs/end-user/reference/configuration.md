@@ -730,7 +730,8 @@ exit code `2`, because a typo must not quietly disarm the setting.
 
 **What counts.**
 
-- A table dropped because the package no longer declares it (handed to a `CustomTableDrop` hook included).
+- A table dropped because the package no longer declares it. A table handed to a `CustomTableDrop` hook counts too,
+  since the hook is your code; its line says `handed to the drop hook` and names the hook instead of `dropped`.
 - A column dropped for the same reason -- including a column a rebuild leaves out.
 - A column type change that rounds or cuts the values already there without an error: a smaller decimal scale or
   fractional-second precision, a timestamp or datetime into a date, a float or a decimal with a fraction into an
