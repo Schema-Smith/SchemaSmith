@@ -20,15 +20,15 @@
     },
     "tests-shared": {
       "include": [ "*/*.IntegrationTests/Shared/*SharedTests.cs", "*/*.IntegrationTests/Fixtures/**", "*/*.IntegrationTests/TestFixtures/**" ],
-      "exclude": [ "**/*.md", "*/*.IntegrationTests/Fixtures/Validate/**", "*/*.IntegrationTests/Fixtures/GeneratedOnMySql8015/**" ]
+      "exclude": [ "**/*.md", "**/.json-schemas/**", "*/*.IntegrationTests/Fixtures/Validate/**", "*/*.IntegrationTests/Fixtures/GeneratedOnMySql8015/**" ]
     },
-    "tests-sqlserver": { "include": [ "*/*.IntegrationTests/SqlServer/**", "*/*.IntegrationTests/CrossEngine/**", "TestProducts/SqlServer/**" ], "exclude": [ "**/*.md" ] },
-    "tests-postgresql": { "include": [ "*/*.IntegrationTests/PostgreSQL/**", "TestProducts/PostgreSQL/**" ], "exclude": [ "**/*.md" ] },
+    "tests-sqlserver": { "include": [ "*/*.IntegrationTests/SqlServer/**", "*/*.IntegrationTests/CrossEngine/**", "TestProducts/SqlServer/**" ], "exclude": [ "**/*.md", "**/.json-schemas/**" ] },
+    "tests-postgresql": { "include": [ "*/*.IntegrationTests/PostgreSQL/**", "TestProducts/PostgreSQL/**" ], "exclude": [ "**/*.md", "**/.json-schemas/**" ] },
     "tests-mysql": {
       "include": [ "*/*.IntegrationTests/MySQL/**", "*/*.IntegrationTests/MariaDb/**", "*/*.IntegrationTests/Fixtures/GeneratedOnMySql8015/**", "TestProducts/MySQL/**", "TestProducts/MariaDb/**" ],
-      "exclude": [ "**/*.md" ]
+      "exclude": [ "**/*.md", "**/.json-schemas/**" ]
     },
-    "tests-validate": { "include": [ "*/*.IntegrationTests/Validate/**", "*/*.IntegrationTests/Fixtures/Validate/**" ], "exclude": [ "**/*.md" ] },
+    "tests-validate": { "include": [ "*/*.IntegrationTests/Validate/**", "*/*.IntegrationTests/Fixtures/Validate/**", "TestProducts/**/.json-schemas/**" ], "exclude": [ "**/*.md" ] },
     "tests-filestream": { "include": [ "*/*.IntegrationTests/FileStream/**" ] },
     "tests-genuine": { "include": [ "*/*.IntegrationTests/GenuineOldBinary/**" ] },
     "tests-settings": { "include": [ "*/*.IntegrationTests/ServerSettings/**", "*/*.IntegrationTests/DisposableServer/**", "*/*.IntegrationTests/PostgreSQL/*EnumeratedValueConvergenceTests.cs", "*/*.IntegrationTests/Shared/EnumeratedValueConvergenceSharedTests.cs" ] }

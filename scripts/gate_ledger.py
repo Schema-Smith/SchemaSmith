@@ -260,6 +260,9 @@ def main(argv):
             "Schema/Schema.IntegrationTests/GenuineOldBinary/OldBinaryStatementTests.cs": {"unit", "genuine"},
             "scripts/run-floor-sweep.sh": {"unit", "floor"},
             "docs/end-user/reference/schemaquench.md": {"unit"},
+            # Only --Validate reads a package's committed schemas; a deploy does not.
+            "TestProducts/PostgreSQL/ValidProduct/.json-schemas/tables.postgresql.schema": {"unit"},
+            "TestProducts/PostgreSQL/ValidProduct/Product.json": {"unit", "suite-postgresql", "floor"},
             "Schema/README.md": {"unit"},
             "docs/development/genuine-sweep-results.md": set(),
         }
