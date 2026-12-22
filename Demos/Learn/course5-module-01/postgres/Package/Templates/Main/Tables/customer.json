@@ -5,8 +5,6 @@
     {
       "Name": "customerid",
       "DataType": "int4",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -14,8 +12,6 @@
     {
       "Name": "email",
       "DataType": "text",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "EXTENDED",
       "Compression": "DEFAULT"
@@ -24,8 +20,6 @@
       "Name": "fullname",
       "DataType": "text",
       "Nullable": true,
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "EXTENDED",
       "Compression": "DEFAULT"
@@ -37,14 +31,11 @@
       "PrimaryKey": true,
       "Unique": true,
       "IndexColumns": "customerid",
-      "ShouldApplyExpression": "",
       "AccessMethod": "btree"
     }
   ],
   "ForeignKeys": [],
   "CheckConstraints": [],
-  "ShouldApplyExpression": "",
-  "OldName": "",
   "Statistics": [],
   "ExcludeConstraints": [],
   "Policies": [],

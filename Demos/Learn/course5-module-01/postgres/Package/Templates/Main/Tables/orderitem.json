@@ -5,8 +5,6 @@
     {
       "Name": "orderitemid",
       "DataType": "int4",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -14,8 +12,6 @@
     {
       "Name": "orderid",
       "DataType": "int4",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -23,8 +19,6 @@
     {
       "Name": "productid",
       "DataType": "int4",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -32,8 +26,6 @@
     {
       "Name": "quantity",
       "DataType": "int4",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -41,8 +33,6 @@
     {
       "Name": "unitprice",
       "DataType": "numeric(10, 2)",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "MAIN",
       "Compression": "DEFAULT"
@@ -54,7 +44,6 @@
       "PrimaryKey": true,
       "Unique": true,
       "IndexColumns": "orderitemid",
-      "ShouldApplyExpression": "",
       "AccessMethod": "btree"
     }
   ],
@@ -66,7 +55,6 @@
       "RelatedColumns": "productid",
       "DeleteAction": "",
       "UpdateAction": "",
-      "ShouldApplyExpression": "",
       "RelatedTableSchema": "public"
     },
     {
@@ -76,13 +64,10 @@
       "RelatedColumns": "orderid",
       "DeleteAction": "",
       "UpdateAction": "",
-      "ShouldApplyExpression": "",
       "RelatedTableSchema": "public"
     }
   ],
   "CheckConstraints": [],
-  "ShouldApplyExpression": "",
-  "OldName": "",
   "Statistics": [],
   "ExcludeConstraints": [],
   "Policies": [],

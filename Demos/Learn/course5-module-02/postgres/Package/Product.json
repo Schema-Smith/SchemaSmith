@@ -1,7 +1,6 @@
 {
   "$schema": ".json-schemas/products.postgresql.schema",
   "Name": "Shop",
-  "ValidationScript": "SELECT EXISTS(SELECT * FROM pg_database WHERE datname = '{{MainDb}}')",
   "TemplateOrder": [
     "Main"
   ],
@@ -9,6 +8,5 @@
     "MainDb": "shop_from_liquibase"
   },
   "ScriptFolders": [],
-  "AfterBranchNameMask": "",
   "Platform": "PostgreSQL"
 }

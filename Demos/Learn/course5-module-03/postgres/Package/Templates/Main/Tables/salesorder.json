@@ -5,8 +5,6 @@
     {
       "Name": "orderid",
       "DataType": "int4",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -14,8 +12,6 @@
     {
       "Name": "customerid",
       "DataType": "int4",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -23,8 +19,6 @@
     {
       "Name": "orderdate",
       "DataType": "timestamp",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -32,8 +26,6 @@
     {
       "Name": "status",
       "DataType": "varchar(20)",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "EXTENDED",
       "Compression": "DEFAULT"
@@ -45,7 +37,6 @@
       "PrimaryKey": true,
       "Unique": true,
       "IndexColumns": "orderid",
-      "ShouldApplyExpression": "",
       "AccessMethod": "btree"
     }
   ],
@@ -57,13 +48,10 @@
       "RelatedColumns": "customerid",
       "DeleteAction": "",
       "UpdateAction": "",
-      "ShouldApplyExpression": "",
       "RelatedTableSchema": "public"
     }
   ],
   "CheckConstraints": [],
-  "ShouldApplyExpression": "",
-  "OldName": "",
   "Statistics": [],
   "ExcludeConstraints": [],
   "Policies": [],

@@ -5,8 +5,6 @@
     {
       "Name": "productid",
       "DataType": "int4",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "PLAIN",
       "Compression": "DEFAULT"
@@ -14,8 +12,6 @@
     {
       "Name": "sku",
       "DataType": "varchar(64)",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "EXTENDED",
       "Compression": "DEFAULT"
@@ -23,8 +19,6 @@
     {
       "Name": "name",
       "DataType": "varchar(200)",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "EXTENDED",
       "Compression": "DEFAULT"
@@ -32,8 +26,6 @@
     {
       "Name": "unitprice",
       "DataType": "numeric(10, 2)",
-      "ShouldApplyExpression": "",
-      "OldName": "",
       "Generated": "NEVER",
       "Storage": "MAIN",
       "Compression": "DEFAULT"
@@ -45,14 +37,11 @@
       "PrimaryKey": true,
       "Unique": true,
       "IndexColumns": "productid",
-      "ShouldApplyExpression": "",
       "AccessMethod": "btree"
     }
   ],
   "ForeignKeys": [],
   "CheckConstraints": [],
-  "ShouldApplyExpression": "",
-  "OldName": "",
   "Statistics": [],
   "ExcludeConstraints": [],
   "Policies": [],
