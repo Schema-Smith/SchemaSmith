@@ -4493,7 +4493,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         OldIndexKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         NewIndexKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
-        PRIMARY KEY (TableName, OldIndexName)
+        PRIMARY KEY (TableName, OldIndexName),
+        UNIQUE KEY (TableKey, NewIndexKey)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- Find indexes where the definition matches but the name is different
@@ -4526,7 +4527,11 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
       AND CAST(SchemaSmith_NormalizeIndexColumns(i.CompareColumns) AS BINARY) = CAST(snap.NormColumns AS BINARY)
       -- Same uniqueness
       AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 AND SchemaSmith_SupportsWithoutOverlaps() = 1 AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1))
-      AND i.IsUnique = (snap.NonUnique = 0);
+      AND i.IsUnique = (snap.NonUnique = 0)
+    -- Indexes alike in all but name pair every old name with every new one. The two keys let each name into one pair, the
+    -- first that comes; what is left over is dropped or created.
+    ORDER BY snap.IndexKey, i.IndexKey
+    ON DUPLICATE KEY UPDATE _SchemaSmith_IndexRenames.OldIndexKey = _SchemaSmith_IndexRenames.OldIndexKey;
 
     -- Handle renames. Recorded under the new name with the old one in Detail, as table and column renames are; each is
     -- recorded once its ALTER has run, so one that failed is not reported as made (a preview records them all up front).

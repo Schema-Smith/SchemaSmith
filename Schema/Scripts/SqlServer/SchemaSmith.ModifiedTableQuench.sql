@@ -2149,12 +2149,19 @@ BEGIN TRY
                                                                        THEN ' WITH (DATA_COMPRESSION=' + RTRIM(CASE WHEN RTRIM(ISNULL(i.[CompressionType], '')) = 'MIXED' THEN ei.[LiveCompression] ELSE ISNULL(i.[CompressionType], '') END) + ')'
                                                                        ELSE '' END
 
-  -- Remove duplicates from the rename list
-  SELECT MAX([NewName]) AS ValidNewName, [OldName] AS [OriginalName]
-    INTO #IndexRenameDedupe
-    FROM #IndexRenames ir WITH (NOLOCK)
-    GROUP BY [OldName]  
-  DELETE FROM #IndexRenames WHERE EXISTS (SELECT * FROM #IndexRenameDedupe dd WITH (NOLOCK) WHERE [OriginalName] = [OldName] AND [ValidNewName] <> [NewName])
+  -- Indexes alike in all but name pair every old name with every new one. The first old name takes the first new one,
+  -- and so on; what is left over is dropped or created. The last two leave one pair for a name whatever matched it.
+  DELETE p
+    FROM (SELECT [NthOld] = ROW_NUMBER() OVER (PARTITION BY [Schema], [TableName], [NewName] ORDER BY [OldName]),
+                 [NthNew] = ROW_NUMBER() OVER (PARTITION BY [Schema], [TableName], [OldName] ORDER BY [NewName])
+            FROM #IndexRenames) p
+    WHERE p.[NthOld] <> p.[NthNew]
+  DELETE rn
+    FROM #IndexRenames rn
+    WHERE EXISTS (SELECT * FROM #IndexRenames o WHERE o.[Schema] = rn.[Schema] AND o.[TableName] = rn.[TableName] AND o.[NewName] = rn.[NewName] AND o.[OldName] < rn.[OldName])
+  DELETE rn
+    FROM #IndexRenames rn
+    WHERE EXISTS (SELECT * FROM #IndexRenames o WHERE o.[Schema] = rn.[Schema] AND o.[TableName] = rn.[TableName] AND o.[OldName] = rn.[OldName] AND o.[NewName] < rn.[NewName])
 
   -- Every index rename and drop this run will make is known from here on, and none has run yet.
   IF EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND is_cdc_enabled = 1)
@@ -2267,6 +2274,13 @@ BEGIN TRY
       AND REPLACE(ei.IndexScript, 'XML INDEX ' + QUOTENAME(ei.[xIndexName]) + ' ON ', 'XML INDEX [IndexName] ON ') = 'CREATE ' + i.[KindPrefix] + 
                                                                   'XML INDEX [IndexName] ON ' COLLATE DATABASE_DEFAULT + i.[Schema] + '.' + i.[TableName] + ' (' + i.[Column] + ')' + 
                                                                   i.[KindSuffix] + CASE WHEN {{XmlCompressionCanRead}} = 1 AND i.[XmlCompression] = 1 THEN ' WITH (XML_COMPRESSION = ON)' ELSE '' END
+
+  -- As for other indexes: each old name takes one new one.
+  DELETE p
+    FROM (SELECT [NthOld] = ROW_NUMBER() OVER (PARTITION BY [Schema], [TableName], [NewName] ORDER BY [OldName]),
+                 [NthNew] = ROW_NUMBER() OVER (PARTITION BY [Schema], [TableName], [OldName] ORDER BY [NewName])
+            FROM #XmlIndexRenames) p
+    WHERE p.[NthOld] <> p.[NthNew]
 
   -- sp_rename carries a primary's secondaries over, so a secondary whose only difference is the new name of the primary
   -- it is built on is not a change; dropping it would rebuild it for nothing.

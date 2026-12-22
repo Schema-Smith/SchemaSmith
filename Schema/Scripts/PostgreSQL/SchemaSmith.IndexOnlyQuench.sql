@@ -280,7 +280,27 @@ BEGIN
                           FROM temp_indexes i
                           WHERE i."TableSchema" = ei."TableSchema"
                             AND i."TableName" = ei."TableName"
-                            AND i."Name" = ei."IndexName");
+                            AND i."Name" = ei."IndexName")
+        -- The declared index exists already, so the one like it is a removed index, not its old name.
+        AND NOT EXISTS (SELECT 1
+                          FROM temp_existing_indexes live
+                          WHERE live."TableSchema" = ei."TableSchema"
+                            AND live."TableName" = ei."TableName"
+                            AND live."IndexName" = i."Name");
+    -- Indexes alike in all but name pair every old name with every new one. The first old name takes the first new one,
+    -- and so on; what is left over is dropped or created. The last two leave one pair for a name whatever matched it.
+    DELETE FROM temp_index_renames rn
+      USING (SELECT r.ctid AS id,
+                    ROW_NUMBER() OVER (PARTITION BY r."TableSchema", r."TableName", r."NewName" ORDER BY r."OldName") AS nth_old,
+                    ROW_NUMBER() OVER (PARTITION BY r."TableSchema", r."TableName", r."OldName" ORDER BY r."NewName") AS nth_new
+               FROM temp_index_renames r) p
+     WHERE rn.ctid = p.id AND p.nth_old <> p.nth_new;
+    DELETE FROM temp_index_renames rn
+      USING temp_index_renames o
+     WHERE o."TableSchema" = rn."TableSchema" AND o."TableName" = rn."TableName" AND o."NewName" = rn."NewName" AND o."OldName" < rn."OldName";
+    DELETE FROM temp_index_renames rn
+      USING temp_index_renames o
+     WHERE o."TableSchema" = rn."TableSchema" AND o."TableName" = rn."TableName" AND o."OldName" = rn."OldName" AND o."NewName" < rn."NewName";
     SELECT STRING_AGG('RAISE NOTICE ''  Renaming % %.%.% to %'', ''' || REPLACE((CASE WHEN rn."PrimaryKey" OR rn."UniqueConstraint" THEN 'Constraint' ELSE 'Index' END)::TEXT, '''', '''''') || ''', ''' || REPLACE((rn."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((rn."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((rn."OldName")::TEXT, '''', '''''') || ''', ''' || REPLACE((rn."NewName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       CASE WHEN NOT (rn."PrimaryKey" OR rn."UniqueConstraint")
                            THEN 'ALTER INDEX IF EXISTS ' || "SchemaSmith"."QuoteName"(rn."TableSchema") || '.' || "SchemaSmith"."QuoteName"(rn."OldName") || ' RENAME TO ' || "SchemaSmith"."QuoteName"(rn."NewName") || ';'
