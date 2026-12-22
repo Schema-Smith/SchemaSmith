@@ -34,6 +34,9 @@ scripts/gate-ledger.sh
 scripts/find-python.sh
 scripts/gate_ledger.py
 scripts/gate-inputs.json
+# GateInputsTests runs its selftest, which reads the band list.
+scripts/changed_tests.py
+scripts/run-floor-sweep.sh
 scripts/ci-mysql-family-setup.sh
 scripts/ci-sqlserver-setup.sh
 scripts/ci-sqlserver-fts.sh

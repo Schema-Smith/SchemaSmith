@@ -62,8 +62,20 @@ PROJS=(
 )
 KEEP=${KEEP_CONTAINERS:-0}
 . scripts/gate-ledger.sh
-gate_require_pretest || exit 1
+# SWEEP_TESTS=<file> runs chosen tests instead of the whole suites: a line per test assembly, its built .dll, a tab and a
+# test filter. scripts/run-changed-tests.sh writes it, and has checked the pre-test marker and built. Such a run records
+# nothing, keeps its results beside the file and, as another sweep can be running, touches only containers it started.
+if [ -n "${SWEEP_TESTS:-}" ]; then
+  mapfile -t PROJS < "$SWEEP_TESTS"
+else
+  gate_require_pretest || exit 1
+fi
+STARTED=""
+# Chosen tests may all skip themselves on one version; changed_tests.py fails a fixture that ran on no band.
+GOOD='^Passed!'
+[ -z "${SWEEP_TESTS:-}" ] || GOOD='^(Passed|Skipped)!'
 FAILED=0
+RAN=0
 
 # name:image:host-port:category -- every leg continuous-integration.yml runs on merge to main, floors
 # first so the fastest-failing and highest-signal bands report before the long tail.
@@ -129,10 +141,15 @@ FLOORS=(
 
 cleanup() {
   [ "$KEEP" = "1" ] && { echo "KEEP_CONTAINERS=1 -- leaving floor containers up"; return; }
+  if [ -n "${SWEEP_TESTS:-}" ]; then
+    [ -z "$STARTED" ] || docker rm -fv $STARTED >/dev/null 2>&1
+    return
+  fi
   for f in "${FLOORS[@]}"; do docker rm -fv "${f%%:*}" >/dev/null 2>&1; done
 }
 trap cleanup EXIT
 TRX_DIR="TestResults/floor/$(date +%Y%m%d-%H%M%S)"
+[ -z "${SWEEP_TESTS:-}" ] || TRX_DIR=$(dirname "$SWEEP_TESTS")
 
 # Assert the pinned set REACHES the ceiling, rather than spending a band on `latest`. Resolving it is
 # a version query, not a test run: if `latest` has moved to a major nothing here pins, that is the
@@ -171,6 +188,8 @@ assert_latest_is_covered() {
 }
 
 echo "===== Version-floor sweep ====="
+# What follows, up to the bands, is for a run that certifies the bands. Chosen tests certify nothing.
+if [ -z "${SWEEP_TESTS:-}" ]; then
 echo "--- ceiling check: is each engine's latest covered by a pinned band? ---"
 for img in mysql mariadb postgres; do assert_latest_is_covered "$img"; done
 # Every leg CI runs on a merge to main, read from the workflow rather than from a copy kept in sync by hand.
@@ -194,21 +213,28 @@ if ! dotnet build SchemaSmith.sln -c Debug -v q --nologo >/dev/null 2>&1; then
   echo "FAIL: Debug build failed. Fix that first -- the legs below would all fail for the same reason."
   exit 1
 fi
+fi
 
-# FLOOR_FILTER runs a SUBSET by band name, comma-separated:
-#   FLOOR_FILTER=band-mysql-97,band-mariadb-123 bash scripts/run-floor-sweep.sh
+# FLOOR_FILTER runs a SUBSET by band name or image:tag, comma-separated:
+#   FLOOR_FILTER=band-mysql-97,mariadb:12.3 bash scripts/run-floor-sweep.sh
 # For re-running the bands a change actually affects instead of the whole list. The full sweep is
 # still what certifies a release -- this exists so that "I added two bands" does not mean re-running
 # sixteen that already passed on the same commit.
 for f in "${FLOORS[@]}"; do
   IFS=':' read -r name image tag port category <<< "$f"
-  if [ -n "${FLOOR_FILTER:-}" ] && ! printf '%s' ",$FLOOR_FILTER," | grep -q ",$name,"; then
+  if [ -n "${FLOOR_FILTER:-}" ] && ! printf '%s' ",$FLOOR_FILTER," | grep -qF -e ",$name," -e ",$image:$tag,"; then
     continue
   fi
+  RAN=$((RAN + 1))
   echo ""
   echo "--- $image:$tag  (port $port, category $category) ---"
+  if [ -n "${SWEEP_TESTS:-}" ] && docker container inspect "$name" >/dev/null 2>&1; then
+    echo "  NOT RUN: a container named $name exists, so another sweep may be using it."
+    FAILED=1; continue
+  fi
   docker rm -fv "$name" >/dev/null 2>&1
   ss_require_images "$image:$tag" || { FAILED=1; echo "  NOT RUN"; continue; }
+  STARTED="$STARTED $name"
 
   # MySQL 8.0 and later outgrow 2 GB over the whole SchemaQuench suite: 8.0 latest is OOM-killed partway through the
   # next project, which then fails every test on a lost connection, and 8.0.22 stalls at the cap until kindling times
@@ -283,17 +309,24 @@ for f in "${FLOORS[@]}"; do
   esac
 
   for proj in "${PROJS[@]}"; do
+    tests="TestCategory=$category"
+    build=(-c Debug --no-build)
+    if [ -n "${SWEEP_TESTS:-}" ]; then
+      tests="$tests&(${proj#*$'\t'})"; proj=${proj%%$'\t'*}
+      build=()
+    fi
     # A TRX per band and project, so a passing band's counts and durations can be read afterwards too.
-    out=$(env $PORT_ENV $SSL_ENV dotnet test "$proj" -c Debug --no-build \
-            --filter "TestCategory=$category" \
+    out=$(env $PORT_ENV $SSL_ENV dotnet test "$proj" "${build[@]}" \
+            --filter "$tests" \
             --results-directory "$TRX_DIR" --logger "trx;LogFileName=${name}-$(basename "$proj" .csproj).trx" 2>&1)
     rc=$?
-    summary=$(echo "$out" | grep -aE '^(Passed!|Failed!)' | tail -1)
+    [ -z "${SWEEP_TESTS:-}" ] || echo "$out"
+    summary=$(echo "$out" | grep -aE '^(Passed|Failed|Skipped)!' | tail -1)
 
     # A missing summary is a failure, not a pass: a filter that selects nothing prints no "Passed!" line.
     # So is a non-zero exit under a "Passed!" summary: a fixture's one-time teardown error is not counted as a
     # test failure, but it fails the run, and CI reads the exit code.
-    if [ "$rc" -eq 0 ] && echo "$summary" | grep -q '^Passed!'; then
+    if [ "$rc" -eq 0 ] && echo "$summary" | grep -qE "$GOOD"; then
       echo "  $(basename "$proj" .csproj): $summary"
     else
       FAILED=1
@@ -301,7 +334,7 @@ for f in "${FLOORS[@]}"; do
       echo "$out" | grep -aE '  Failed [A-Za-z]|Error occurred while kindling|Unknown column|Unknown system variable|error in your SQL syntax|TearDown failed|SetUp failed' | head -8 | sed 's/^/    /'
       # The full output, so a failure that does not reproduce alone still has its message.
       faillog="${TMPDIR:-/tmp}/floor-sweep/${name}-$(basename "$proj" .csproj).log"
-      mkdir -p "$(dirname "$faillog")" && echo "$out" > "$faillog" && echo "    full output: $faillog"
+      [ -n "${SWEEP_TESTS:-}" ] || { mkdir -p "$(dirname "$faillog")" && echo "$out" > "$faillog" && echo "    full output: $faillog"; }
     fi
     if [ "$(docker inspect -f '{{.State.OOMKilled}}' "$name" 2>/dev/null)" = "true" ]; then
       echo "  FAIL: $name was killed for running out of memory ($MEM) -- failures from here on are the lost server."
@@ -318,7 +351,12 @@ for f in "${FLOORS[@]}"; do
 done
 
 echo ""
+[ $RAN -gt 0 ] || { echo "FAIL: FLOOR_FILTER=$FLOOR_FILTER names no band, so nothing ran."; exit 1; }
 echo "TRX results: $TRX_DIR"
+if [ -n "${SWEEP_TESTS:-}" ]; then
+  echo "Chosen tests only: no gate pass is recorded."
+  exit $FAILED
+fi
 if [ "$FAILED" = "0" ]; then
   echo "PASS: every version floor is green."
   echo "Run scripts/check-sweep-record.sh and the pre-push lint too -- this covers only the engine floors."

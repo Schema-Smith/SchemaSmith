@@ -138,6 +138,8 @@ Every local gate except one runs on any machine with Docker, the .NET SDK, Pytho
   fails here first (it needs ReportGenerator: `dotnet tool install -g dotnet-reportgenerator-globaltool`). A run
   limited with `GATE_ENGINES` prints the thresholds without enforcing them, since the engines it skips cover code too.
   `GATE_ENGINES=none` runs the unit gate alone, in minutes and with no database.
+- **`scripts/run-changed-tests.sh`** is the quick look before a long sweep: it runs the integration tests a change
+  touches on the oldest and the newest version of each engine they belong to, in throwaway containers. It records no pass.
 - **The floor, Linux, `lower_case_table_names=1` and disposable-server sweeps** start their own throwaway containers
   and remove them when they finish. They take hours, not minutes, and need memory for one engine container at a time.
 - **The genuine-binary sweep** is maintainer-only: it needs licensed SQL Server 2008 R2-2016 installations, which no

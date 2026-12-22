@@ -35,6 +35,15 @@ public class GateInputsTests
         Assert.That(exit, Is.EqualTo(0), output);
     }
 
+    // The quick look at an engine's oldest and newest version before a long sweep: a fixture it fails to pick, or a run that
+    // tested nothing, would read as green.
+    [Test]
+    public void ChangedTests_ArePicked_AndARunThatTestedNothingFails()
+    {
+        var (exit, output) = CiTestedPathsTests.Python(Path.Join(RepoSources.Root, "scripts", "changed_tests.py"), "selftest");
+        Assert.That(exit, Is.EqualTo(0), output);
+    }
+
     // A push to main or to a branch with an open pull request needs every gate it reaches; a backup push to any other
     // branch needs the pre-test checks only. When whether a pull request is open cannot be read, the full record is asked.
     [Test]

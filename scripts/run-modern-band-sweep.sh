@@ -32,13 +32,23 @@ cd "$(dirname "$0")/.." || exit 1
 # answer for it -- the same failure shape as an all-skip reading as a pass.
 set -u
 
+# BAND_FILTER=<image:tag>,... runs a subset of the bands. SWEEP_TESTS=<file> runs chosen tests instead of the whole
+# category: a line per test assembly, its built .dll, a tab and a test filter (scripts/run-changed-tests.sh writes it, and
+# has built). Either is a partial run: it records nothing, so it may run on uncommitted changes, and, as another sweep
+# can be running, it touches only containers it started.
+PARTIAL="${BAND_FILTER:-}${SWEEP_TESTS:-}"
+LOG_DIR=/tmp
+[ -z "${SWEEP_TESTS:-}" ] || LOG_DIR=$(dirname "$SWEEP_TESTS")
+
 RECORD="docs/development/genuine-sweep-results.md"
 SWEEP_SHA="$(git rev-parse --short HEAD)"
 # The record names a commit, so the sweep runs only on a tree that is that commit.
 if [ -n "$(git status --porcelain)" ]; then
+  [ -n "$PARTIAL" ] || {
   echo "!! uncommitted changes: the record would name $SWEEP_SHA for a tree that is not it. Commit, then run the sweep again." >&2
   git status --short >&2
   exit 2
+  }
 fi
 SWEEP_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 SWEEP_ROWS=""
@@ -75,10 +85,12 @@ fi
 BANDS=""
 port=14340
 while IFS=$'\t' read -r img tag collation; do
-  BANDS="$BANDS $port|$img:$tag|$collation"
+  case ",${BAND_FILTER:-$img:$tag}," in *",$img:$tag,"*) BANDS="$BANDS $port|$img:$tag|$collation" ;; esac
   port=$((port + 1))
 done <<< "$ci_legs"
 
+# A partial run certifies nothing, so it asks no registry.
+if [ -z "$PARTIAL" ]; then
 # The ceiling, as CI's engine-ceiling-ratchet asks it: if `latest` no longer resolves to the digest of the year
 # engine-ceilings.json names, a new major has shipped and no band pins it. An unresolved digest is a failure too.
 ceiling=$("$py" -c "import json; print(json.load(open('.github/engine-ceilings.json'))['sqlserver'])")
@@ -94,8 +106,14 @@ elif ! printf '%s\n' "$ci_legs" | cut -f2 | grep -q "^$ceiling-"; then
   echo "FAIL: the ceiling is $ceiling and no band runs a $ceiling image."; exit 1
 fi
 echo "SQL Server ceiling: latest = $ceiling-latest, and a band runs $ceiling."
+fi
 
+STARTED=""
 cleanup() {
+  if [ -n "$PARTIAL" ]; then
+    [ -z "$STARTED" ] || docker rm -fv $STARTED >/dev/null 2>&1
+    return
+  fi
   for band in $BANDS; do
     docker rm -fv "ss-band-${band%%|*}" >/dev/null 2>&1
   done
@@ -107,6 +125,22 @@ trap 'echo; echo "Interrupted: no record written."; exit 130' INT TERM
 
 # The SQL Server category runs in four integration assemblies; a band where fewer reported did not finish.
 EXPECTED_ASSEMBLIES=4
+REPORTED='^(Passed|Failed)!'
+# Chosen tests may all skip themselves on one version; changed_tests.py fails a fixture that ran on no band.
+[ -z "${SWEEP_TESTS:-}" ] || { EXPECTED_ASSEMBLIES=$(grep -c . "$SWEEP_TESTS"); REPORTED='^(Passed|Failed|Skipped)!'; }
+
+run_tests() {
+  if [ -z "${SWEEP_TESTS:-}" ]; then
+    dotnet test SchemaSmith.sln --filter "Category=SqlServer"
+    return
+  fi
+  local dll tests rc=0
+  while IFS=$'\t' read -r dll tests <&3; do
+    dotnet test "$dll" --filter "Category=SqlServer&($tests)" --results-directory "$LOG_DIR" \
+      --logger "trx;LogFileName=$name-$(basename "$dll").trx" || rc=1
+  done 3< "$SWEEP_TESTS"
+  return $rc
+}
 
 for band in $BANDS; do
   port="${band%%|*}"
@@ -116,7 +150,14 @@ for band in $BANDS; do
   name="ss-band-$port"
   echo "===== band $image ($collation) on $port ====="
 
+  if [ -n "$PARTIAL" ] && docker container inspect "$name" >/dev/null 2>&1; then
+    echo "  NOT RUN: a container named $name exists, so another sweep may be using it."
+    SWEEP_ROWS="${SWEEP_ROWS}| $image @ $port | CONTAINER FAILED TO START | the name is taken |
+"
+    continue
+  fi
   docker rm -fv "$name" >/dev/null 2>&1
+  STARTED="$STARTED $name"
   # SQL Server 2019 can size itself from the host, not the cap, and be killed for it: its own limit stays under the cap.
   if ! ss_require_images "$image" || ! docker run --pull never -d --name "$name" --memory 4g --memory-swap 4g -e MSSQL_MEMORY_LIMIT_MB=3072 -p "$port:1433" \
        -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$PASSWORD" -e "MSSQL_COLLATION=$collation" "$image" >/dev/null; then
@@ -196,10 +237,10 @@ for band in $BANDS; do
   # this went to /dev/null).
   SEMANTIC_NOTE=""
   if ! bash scripts/provision-semantic-db.sh "$name" sa "$PASSWORD" \
-       > "/tmp/ss-band-$port-semantic.log" 2>&1; then
+       > "$LOG_DIR/ss-band-$port-semantic.log" 2>&1; then
     SEMANTIC_NOTE=" + SEMANTIC COVERAGE SKIPPED (no semanticsdb)"
     echo "  semantic DB unavailable -- STATISTICAL_SEMANTICS will self-skip. Reason:"
-    grep -E "^Msg|error|Error" "/tmp/ss-band-$port-semantic.log" | head -3 | sed "s/^/    /"
+    grep -E "^Msg|error|Error" "$LOG_DIR/ss-band-$port-semantic.log" | head -3 | sed "s/^/    /"
   fi
 
 
@@ -219,8 +260,8 @@ for band in $BANDS; do
 
   SmithySettings_SqlServer__Server=127.0.0.1 SmithySettings_SqlServer__Port=$port \
   SmithySettings_SqlServer__User="$TEST_USER" SmithySettings_SqlServer__Password="$PASSWORD" \
-  dotnet test SchemaSmith.sln --filter "Category=SqlServer" 2>&1 \
-    | tee "/tmp/ss-band-$port.log" | grep -E "^(Passed!|Failed!|No test)|^  Failed "
+  run_tests 2>&1 \
+    | tee "$LOG_DIR/ss-band-$port.log" | grep -E "^(Passed!|Failed!|No test)|^  Failed "
   # A fixture's one-time teardown error fails the run without counting as a failed test.
   band_rc=${PIPESTATUS[0]}
 
@@ -228,7 +269,7 @@ for band in $BANDS; do
   # Schema.IntegrationTests masked 464 failed SchemaQuench tests in the very same band -- and the row
   # then read "Passed!", which also starved the Failed! exit guard of anything to catch.
   # awk rather than bc: bc is not present in Git Bash, where this runs.
-  band_totals="$(grep -E "^(Passed!|Failed!)" "/tmp/ss-band-$port.log" | awk '
+  band_totals="$(grep -E "$REPORTED" "$LOG_DIR/ss-band-$port.log" | awk '
     { for (i = 1; i <= NF; i++) {
         if ($i == "Failed:") f += $(i + 1);
         if ($i == "Passed:") p += $(i + 1);
@@ -253,6 +294,10 @@ for band in $BANDS; do
   docker rm -fv "$name" >/dev/null 2>&1
 done
 
+if [ -n "$PARTIAL" ]; then
+  printf "\n%s" "$SWEEP_ROWS"
+  echo "A partial run: nothing is recorded."
+else
 # Appended to the same record the pre-PR sweep writes, so one file answers "what was this commit
 # actually exercised against" across both passes.
 mkdir -p "$(dirname "$RECORD")"
@@ -266,6 +311,7 @@ mkdir -p "$(dirname "$RECORD")"
 } >> "$RECORD"
 echo
 echo "Recorded in $RECORD for commit $SWEEP_SHA -- commit it alongside the release it certifies."
+fi
 
 # A band that never became ready, failed to start, or produced no result has NOT been swept, and the
 # sweep must not report success for it. Exiting 0 on an all-NEVER-READY run is how a broken probe
