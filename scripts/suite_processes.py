@@ -159,7 +159,8 @@ def check(plan_doc, xml_by_bin):
         cases = [c.get("fullname") for c in ET.parse(path).getroot().iter("test-case")]
         if len(cases) != b["tests"]:
             problems.append(f"{b['name']}: {len(cases)} tests ran, the plan gave it {b['tests']}")
-        for c in cases:
+        # Two test cases may share a display name inside one fixture, in discovery too: the count above covers those.
+        for c in dict.fromkeys(cases):
             if c in seen:
                 problems.append(f"{c} ran in {seen[c]} and in {b['name']}")
             seen[c] = b["name"]

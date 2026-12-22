@@ -184,7 +184,7 @@ case ",$engines," in *,PostgreSQL,*) bash scripts/run-pgvector-leg.sh || status=
 "$py" -B scripts/suite_processes.py start-times --results "$results/nunit" --out "$results/per-test-start-times.tsv"
 "$py" -B scripts/suite-overhead.py "$results/nunit"
 command -v reportgenerator > /dev/null 2>&1 \
-  && reportgenerator "-reports:$results/**/coverage.cobertura.xml" "-targetdir:$results/coverage-merged" "-reporttypes:Cobertura" \
+  && reportgenerator "-reports:$(native "$results")/**/coverage.cobertura.xml" "-targetdir:$(native "$results/coverage-merged")" "-reporttypes:Cobertura" \
     > "$results/reportgenerator.log" 2>&1 \
   || echo "Coverage: reportgenerator is missing or could not merge the coverage files (see $results/reportgenerator.log)."
 partial=(); [ "$engines" = "$all_engines" ] || partial=(--partial-engines "$engines")

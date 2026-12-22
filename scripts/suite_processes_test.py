@@ -155,6 +155,9 @@ class Check(unittest.TestCase):
         problems = sp.check(self.doc, self.paths(["A.a.x", "A.a.y"], ["A.a.x"]))
         self.assertTrue(any("ran in MySQL.1 and in MySQL.2" in p for p in problems), problems)
 
+    def test_two_cases_sharing_a_name_in_one_process_pass_when_the_plan_counts_both(self):
+        self.assertEqual(sp.check(self.doc, self.paths(["A.a.x", "A.a.x"], ["A.b.z"])), [])
+
     def test_bins_that_do_not_add_up_to_discovery_fail(self):
         self.doc["discovered"] = 4
         problems = sp.check(self.doc, self.paths(["A.a.x", "A.a.y"], ["A.b.z"]))
