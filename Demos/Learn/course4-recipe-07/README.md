@@ -156,3 +156,14 @@ The gate mechanism is identical on all four engines; only the "which database am
 > *MariaDB is a fourth platform in the MySQL family — its own `Platform: MariaDb` selection and native package, not the MySQL package retargeted. Its dialect matches MySQL except for a few DDL specifics (invisible indexes, check-constraint drops, column-default reporting) that SchemaSmith handles for you.* MariaDB's current-database predicate is `DATABASE()`, same as MySQL.
 
 `ShouldApplyExpression`, `VariantName`, the object-or-array shape, the all-gates-apply semantics, and the skip logging are the same everywhere — only the predicate dialect changes.
+
+## Clean up
+
+```bash
+# from course4-recipe-07
+../lab-sql.sh sqlserver master "DROP DATABASE IF EXISTS cookbook_r7_dev; DROP DATABASE IF EXISTS cookbook_r7_main"
+../lab-sql.sh postgres postgres "DROP DATABASE IF EXISTS cookbook_r7_dev"
+../lab-sql.sh postgres postgres "DROP DATABASE IF EXISTS cookbook_r7_main"
+../lab-sql.sh mysql information_schema "DROP DATABASE IF EXISTS cookbook_r7_dev; DROP DATABASE IF EXISTS cookbook_r7_main"
+../lab-sql.sh mariadb information_schema "DROP DATABASE IF EXISTS cookbook_r7_dev; DROP DATABASE IF EXISTS cookbook_r7_main"
+```
