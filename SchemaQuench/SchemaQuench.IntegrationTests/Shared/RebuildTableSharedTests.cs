@@ -963,29 +963,31 @@ INSERT INTO `{table}` (`Id`, `Val`) VALUES (1, 'one'), (2, NULL);");
     [Test]
     public void Rebuild_StoppedAfterTheSwap_LeavesTheParkedCopyMarkedAsSuch()
     {
-        // A stop after the swap. On a plain table the rebuild writes its first audit row just after the swap, so another
-        // session's write lock on the audit table stops it there. A suite deploy that audits meanwhile waits two seconds.
+        // A stop after the swap. The rebuild audits the inbound foreign key it is about to drop just after the swap, and
+        // that is its first audit row, so a trigger that refuses this session's audit rows stops it there on any server load.
         var table = $"RbPark_{Uid()}";
         using var conn = OpenMainDb();
         using var cmd = conn.CreateCommand();
-        using var holder = OpenMainDb();
-        using var hold = holder.CreateCommand();
 
         try
         {
             Exec(cmd, $@"
 CREATE TABLE `{table}` (`Id` INT NOT NULL PRIMARY KEY, `Val` VARCHAR(50) NULL);
-INSERT INTO `{table}` (`Id`, `Val`) VALUES (1, 'one'), (2, 'two');");
-            cmd.CommandText = $"CALL SchemaSmith_ParseTableJson({Lit(_mainDb)}, {Lit(TwoColumnJson(table))})";
+INSERT INTO `{table}` (`Id`, `Val`) VALUES (1, 'one'), (2, 'two');
+CREATE TABLE `{table}_c` (`Id` INT NOT NULL PRIMARY KEY, CONSTRAINT `fk_{table}` FOREIGN KEY (`Id`) REFERENCES `{table}` (`Id`));");
+            var json = "[{\"Name\": \"" + table + "\", \"Columns\": [{\"Name\": \"Id\", \"DataType\": \"INT\", \"Nullable\": false}, "
+                       + "{\"Name\": \"Val\", \"DataType\": \"VARCHAR(50)\", \"Nullable\": true}], "
+                       + "\"Indexes\": [{\"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"Id\"}]}]";
+            cmd.CommandText = $"CALL SchemaSmith_ParseTableJson({Lit(_mainDb)}, {Lit(json)})";
             cmd.ExecuteNonQuery();
-            Exec(cmd, "SET SESSION lock_wait_timeout = 2");
-            Exec(hold, "LOCK TABLES SchemaSmith_ChangeAudit WRITE");
+            Exec(cmd, $@"
+CREATE TRIGGER `tr_{table}` BEFORE INSERT ON SchemaSmith_ChangeAudit FOR EACH ROW
+IF NEW.SessionId = {Long(cmd, "SELECT CONNECTION_ID()")} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'stopped at the audit write'; END IF");
 
             cmd.CommandText = $"CALL SchemaSmith_RebuildTable({Lit(_mainDb)}, {Lit(table)}, 0)";
             var ex = Assert.Throws<MySqlException>(() => cmd.ExecuteNonQuery());
-            Exec(hold, "UNLOCK TABLES");
 
-            Assert.That(ex!.Message, Does.Contain("Lock wait timeout"), "The stop must be the audit write after the swap.");
+            Assert.That(ex!.Message, Does.Contain("stopped at the audit write"), "The stop must be the audit write after the swap.");
             Assert.That(TableCount(cmd, $"{table}_SchemaSmithOld"), Is.EqualTo(1), "The swap must have parked the original.");
             Assert.That(TableComment(cmd, $"{table}_SchemaSmithOld"), Is.EqualTo($"SchemaSmith rebuild parked copy of {table}"),
                 "The parked copy must carry the mark.");
@@ -994,11 +996,10 @@ INSERT INTO `{table}` (`Id`, `Val`) VALUES (1, 'one'), (2, 'two');");
         }
         finally
         {
-            Exec(hold, "UNLOCK TABLES");
-            Exec(cmd, "SET SESSION lock_wait_timeout = DEFAULT");
-            Exec(cmd, $"DROP TABLE IF EXISTS `{table}`, `{table}_SchemaSmithRebuild`, `{table}_SchemaSmithOld`");
+            Exec(cmd, $"DROP TRIGGER IF EXISTS `tr_{table}`");
+            Exec(cmd, $"DROP TABLE IF EXISTS `{table}_c`, `{table}`, `{table}_SchemaSmithRebuild`, `{table}_SchemaSmithOld`");
+            Exec(cmd, $"DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE ParentTable = '{table}'");
             ClearStatusLog(cmd);
-            holder.Close();
             conn.Close();
         }
     }
