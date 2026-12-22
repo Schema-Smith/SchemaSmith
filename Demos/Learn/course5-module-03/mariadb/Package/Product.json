@@ -1,7 +1,6 @@
 {
   "$schema": ".json-schemas/products.mariadb.schema",
   "Name": "Shop",
-  "ValidationScript": "SELECT EXISTS(SELECT * FROM information_schema.schemata WHERE SCHEMA_NAME = '{{MainDb}}')",
   "TemplateOrder": [
     "Main"
   ],
@@ -9,6 +8,5 @@
     "MainDb": "shop_from_efcore"
   },
   "ScriptFolders": [],
-  "AfterBranchNameMask": "",
   "Platform": "MariaDb"
 }
