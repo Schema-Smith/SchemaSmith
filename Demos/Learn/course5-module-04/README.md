@@ -63,8 +63,8 @@ dbo.Customer.json  dbo.OrderItem.json  dbo.Product.json  dbo.SalesOrder.json
 schemaquench --ConfigFile:quench.settings.json
 ```
 
-The first run adopts your existing tables (stamps them as managed, stands up SchemaSmith's own
-bookkeeping in a separate `SchemaSmith` schema). Run it a second time and nothing happens — a clean
+The extract already set up SchemaSmith's own bookkeeping, in a separate `SchemaSmith` schema. The first
+quench adopts your tables: it stamps each one as managed and changes nothing else. Run it a second time and nothing happens — a clean
 no-op. That no-op is the proof: the package matches the live database your DACPAC built. Your publish
 profile's `DropObjectsNotInSource` switch becomes `DropTablesRemovedFromProduct` in the quench config
 (default `true`). The data-loss protection `BlockOnPossibleDataLoss` gave you is
