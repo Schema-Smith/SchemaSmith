@@ -802,7 +802,7 @@ public partial class DatabaseQuench
                 var checkpointSummary = _checkpointing.GetDatabaseCheckpointSummary(DbScope) ?? DatabaseCheckpointSummary.Empty;
                 _resumedFromCheckpoint = checkpointSummary.HasAnyCompleted;
                 if (checkpointSummary.HasAnyCompleted)
-                    SafeProgressLog($"  [{_databaseName}] Resuming from checkpoint (Completed Steps: {checkpointSummary.CompletedSteps}, Completed Scripts: {checkpointSummary.TotalCompletedScripts})");
+                    SafeProgressLog($"  Resuming from checkpoint (Completed Steps: {checkpointSummary.CompletedSteps}, Completed Scripts: {checkpointSummary.TotalCompletedScripts})");
 
                 // Opened inside the try, so the finally closes whatever opened before one that failed.
                 if (_driftHelperDatabase != null)
@@ -909,7 +909,7 @@ public partial class DatabaseQuench
                         // A run without kindling that checks the helpers still needs the version and encoding: they decide which
                         // helpers it expects, and which payload the table helpers it calls are given.
                         case Platform.SqlServer when !_suppressKindling || VerifiesHelpersWithoutKindling:
-                            SafeProgressLog($"  [{_databaseName}] detected SQL Server version {VersionHelper.DisplayVersion(versionInfo)}" +
+                            SafeProgressLog($"  detected SQL Server version {VersionHelper.DisplayVersion(versionInfo)}" +
                                             (versionInfo.CompatibilityLevel is { } lvl ? $" (compatibility level {lvl})" : ""));
                             PreFlightVersionGuard.CheckOrThrow(versionInfo, _server, _databaseName);
                             _sqlServerMajorVersion = versionInfo.ServerComparable;
@@ -920,8 +920,8 @@ public partial class DatabaseQuench
                             // silently, so an operator who set Target:CompatEncoding had no confirmation it
                             // took effect -- and the encoding determines which helper set gets kindled.
                             if (CompatEncoding.IsUnrecognized(compatEncodingOverride))
-                                SafeProgressLogWarn($"  [{_databaseName}] {SettingsKeys.CompatEncoding} is '{compatEncodingOverride}', not auto, legacy or modern, and is ignored.");
-                            SafeProgressLog($"  [{_databaseName}] model ingest encoding: {_ingestEncoding}" +
+                                SafeProgressLogWarn($"  {SettingsKeys.CompatEncoding} is '{compatEncodingOverride}', not auto, legacy or modern, and is ignored.");
+                            SafeProgressLog($"  model ingest encoding: {_ingestEncoding}" +
                                             CompatEncoding.HowChosen(SettingsKeys.CompatEncoding, compatEncodingOverride));
                             break;
                     }

@@ -489,6 +489,7 @@ ModifiedTables
                 Program.Main(["SkipKindlingForge"]);
 
                 _progressLog.Received(1).Info(Arg.Is<string>(s => s.Contains(storedDb) && s.Contains("Resuming from checkpoint")));
+                Assert.That(RepeatedScope.MessagesNamingTheirDatabaseAgain(_progressLog, _server, storedDb), Is.Empty);
             }
             finally
             {

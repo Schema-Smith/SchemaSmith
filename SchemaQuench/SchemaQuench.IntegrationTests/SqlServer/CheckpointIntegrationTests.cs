@@ -166,9 +166,16 @@ KindleForge
                 $"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(_mainDb)}.{FileNameEncoder.Encode("")}.checkpoint");
             File.WriteAllText(dbCheckpointPath, dbCheckpointContent);
 
-            RunSchemaQuench();
+            // An unknown value is reported and ignored; set here so its warning is among the lines checked.
+            var config = FactoryContainer.Resolve<IConfigurationRoot>();
+            var compatEncoding = config["Target:CompatEncoding"];
+            config["Target:CompatEncoding"] = "neither";
+            try { RunSchemaQuench(); }
+            finally { config["Target:CompatEncoding"] = compatEncoding; }
 
             _progressLog.Received(1).Info(Arg.Is<string>(s => s.Contains(_mainDb) && s.Contains("Resuming from checkpoint")));
+            _progressLog.Received(1).Warn(Arg.Is<object>(o => o.ToString()!.Contains(_mainDb) && o.ToString()!.Contains("CompatEncoding is 'neither'")));
+            Assert.That(Shared.RepeatedScope.MessagesNamingTheirDatabaseAgain(_progressLog, _server, _mainDb), Is.Empty);
 
             LogFactory.Clear();
             FactoryContainer.Unregister<IEnvironment>();

@@ -169,6 +169,7 @@ KindleForge
             RunSchemaQuench();
 
             _progressLog.Received(1).Info(Arg.Is<string>(s => s.Contains(_mainDb) && s.Contains("Resuming from checkpoint")));
+            Assert.That(Shared.RepeatedScope.MessagesNamingTheirDatabaseAgain(_progressLog, _server, _mainDb), Is.Empty);
 
             LogFactory.Clear();
             FactoryContainer.Unregister<IEnvironment>();
