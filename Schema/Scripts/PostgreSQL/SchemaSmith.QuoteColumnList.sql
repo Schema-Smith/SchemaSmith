@@ -29,6 +29,6 @@ CREATE OR REPLACE FUNCTION "SchemaSmith"."QuoteColumnList"(p_List TEXT)
     LANGUAGE plpgsql
 AS $$
 BEGIN
-  RETURN (SELECT STRING_AGG("SchemaSmith"."QuoteName"("SchemaSmith"."BareName"(item)), ',')
-            FROM UNNEST("SchemaSmith"."SplitTopLevelList"(p_List)) AS item);
+  RETURN (SELECT STRING_AGG("SchemaSmith"."QuoteName"("SchemaSmith"."BareName"(item)), ',' ORDER BY ord)
+            FROM UNNEST("SchemaSmith"."SplitTopLevelList"(p_List)) WITH ORDINALITY AS u(item, ord));
 END $$

@@ -80,6 +80,76 @@ public class PostgreSqlScriptGuardTests
             + "(LATIN1, LATIN2). Use its ASCII form:\n  " + string.Join("\n  ", offenders));
     }
 
+    /// <summary>
+    /// A list taken apart (UNNEST and its like) and joined again keeps its order only when the aggregate says ORDER BY: without
+    /// it PostgreSQL joins the items in whatever order the plan reads them. A key list joined out of order builds the key over
+    /// the same columns in another order, and an enum's values sort in the order they were created.
+    /// </summary>
+    [Test]
+    public void EveryListTakenApartAndJoinedAgain_KeepsAStatedOrder()
+    {
+        var offenders = new List<string>();
+        var joins = 0;
+        foreach (var (name, sql) in Scripts())
+        {
+            var text = Regex.Replace(sql, "--[^\n]*", "");
+            foreach (var at in UnorderedJoinsOfAList(text, ref joins))
+                offenders.Add($"{name}: {Regex.Replace(text[at..Math.Min(text.Length, at + 120)], @"\s+", " ")}");
+        }
+
+        Assert.That(joins, Is.GreaterThan(40), "too few lists joined again were found; the scan is broken");
+        Assert.That(offenders, Is.Empty,
+            "A list is taken apart and joined again with no stated order, so its items can come back in any order. "
+            + "Read it WITH ORDINALITY and put ORDER BY the ordinal in the aggregate:\n  " + string.Join("\n  ", offenders));
+    }
+
+    [TestCase("(SELECT STRING_AGG(f(item), ',') FROM UNNEST(g(p)) AS item)", 1)]
+    [TestCase("(SELECT STRING_AGG(f(item), ',' ORDER BY ord) FROM UNNEST(g(p)) WITH ORDINALITY AS u(item, ord))", 0)]
+    [TestCase("(SELECT STRING_AGG(f((SELECT x FROM y ORDER BY z)), ' ORDER BY ') FROM UNNEST(p) AS item)", 1)]
+    [TestCase("(SELECT ARRAY_AGG(a.attname) FROM pg_attribute a CROSS JOIN LATERAL UNNEST(con.conkey) AS k(n) WHERE a.attnum = k.n)", 1)]
+    [TestCase("(SELECT STRING_AGG(v, ',') FROM REGEXP_SPLIT_TO_TABLE(p, ',') v), (SELECT json_agg(e) FROM json_array_elements(j) e)", 2)]
+    [TestCase("(SELECT JSON_AGG(ROW_TO_JSON(s)) FROM (SELECT item FROM UNNEST(p) WITH ORDINALITY AS u(item, ord) ORDER BY ord) s)", 0)]
+    [TestCase("SELECT STRING_AGG(name, ';') FROM t; SELECT COUNT(*) FROM UNNEST(p)", 0)]
+    public void AnUnorderedJoinOfAList_IsFoundByTheScan(string sql, int expected)
+    {
+        var joins = 0;
+        Assert.That(UnorderedJoinsOfAList(sql, ref joins).Count, Is.EqualTo(expected));
+    }
+
+    // Each aggregate whose own FROM takes a list apart and which states no order. A list ordered in a subquery the aggregate
+    // reads is not its own.
+    private static List<int> UnorderedJoinsOfAList(string text, ref int joins)
+    {
+        var found = new List<int>();
+        foreach (Match agg in Regex.Matches(text, @"\b(?:STRING|ARRAY|JSONB?)_AGG\s*\(", RegexOptions.IgnoreCase))
+        {
+            var body = OwnText(text, agg.Index + agg.Length, out var close);
+            var query = OwnText(text, close + 1, out _);
+            if (!Regex.IsMatch(query, @"\bFROM\b.*\b(?:UNNEST|REGEXP_SPLIT_TO_TABLE|STRING_TO_TABLE|JSONB?_ARRAY_ELEMENTS(?:_TEXT)?)\s*\(", RegexOptions.IgnoreCase | RegexOptions.Singleline)) continue;
+            joins++;
+            if (!Regex.IsMatch(body, @"\bORDER\s+BY\b", RegexOptions.IgnoreCase)) found.Add(agg.Index);
+        }
+        return found;
+    }
+
+    // The text from a point to the parenthesis or semicolon that ends it, without what its strings and parentheses hold.
+    private static string OwnText(string text, int from, out int end)
+    {
+        var own = new System.Text.StringBuilder();
+        var depth = 0;
+        var quoted = false;
+        for (end = from; end < text.Length; end++)
+        {
+            var c = text[end];
+            if (c == '\'') quoted = !quoted;
+            else if (quoted) continue;
+            else if (c == ')' && depth-- == 0 || c == ';' && depth == 0) break;
+            if (depth == 0) own.Append(c);
+            if (c == '(' && !quoted) depth++;
+        }
+        return own.ToString();
+    }
+
     private static IEnumerable<(string Name, string Sql)> Scripts()
     {
         var asm = typeof(Capability).Assembly;

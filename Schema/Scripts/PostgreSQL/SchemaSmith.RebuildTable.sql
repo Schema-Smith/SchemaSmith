@@ -210,8 +210,8 @@ BEGIN
            (SELECT STRING_AGG(quote_ident(a.attname), ', ' ORDER BY k.ord)
               FROM UNNEST(con.confkey) WITH ORDINALITY AS k(attnum, ord)
               JOIN pg_catalog.pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum) AS "ReferencedColumns",
-           (SELECT ARRAY_AGG(a.attname::TEXT)
-              FROM UNNEST(con.confkey) AS k(attnum)
+           (SELECT ARRAY_AGG(a.attname::TEXT ORDER BY k.ord)
+              FROM UNNEST(con.confkey) WITH ORDINALITY AS k(attnum, ord)
               JOIN pg_catalog.pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum) AS "ReferencedNames"
       FROM pg_catalog.pg_constraint con
       JOIN pg_catalog.pg_class pc ON pc.oid = con.conrelid

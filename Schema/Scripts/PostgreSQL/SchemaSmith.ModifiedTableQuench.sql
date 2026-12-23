@@ -752,8 +752,8 @@ BEGIN
              (SELECT sn.nspname FROM pg_namespace sn WHERE sn.oid = se.stxnamespace) AS "StatisticsSchema",
              -- Both definitions in the normalised forms of SchemaSmith.StatisticsDefinitionForms; the declared side
              -- is put through the same functions wherever it is compared.
-             "SchemaSmith"."NormalizeStatisticsKind"((SELECT STRING_AGG(CASE k WHEN 'd' THEN 'NDISTINCT' WHEN 'f' THEN 'DEPENDENCIES' WHEN 'm' THEN 'MCV' ELSE NULL END, ',')
-                                                       FROM UNNEST(se.stxkind) AS k)) AS "Kind",
+             "SchemaSmith"."NormalizeStatisticsKind"((SELECT STRING_AGG(CASE k WHEN 'd' THEN 'NDISTINCT' WHEN 'f' THEN 'DEPENDENCIES' WHEN 'm' THEN 'MCV' ELSE NULL END, ',' ORDER BY ord)
+                                                       FROM UNNEST(se.stxkind) WITH ORDINALITY AS u(k, ord))) AS "Kind",
              "SchemaSmith"."StatisticsLiveColumns"(se.oid) AS "StatisticsColumns"
       FROM temp_tables t
       JOIN  pg_statistic_ext se ON se.stxrelid = to_regclass("SchemaSmith"."QuoteName"(t."Schema") || '.' || "SchemaSmith"."QuoteName"(t."Name"));

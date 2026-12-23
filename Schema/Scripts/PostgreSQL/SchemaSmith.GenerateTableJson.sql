@@ -234,9 +234,9 @@ SELECT "SchemaSmith"."FormatJson"(ROW_TO_JSON(tbl))
                                NULLIF((to_jsonb(se) ->> 'stxstattarget')::int, -1) AS "StatisticsTarget",
                                -- 'e' is left out: EXPRESSIONS is implied by an expression and CREATE STATISTICS rejects it as a
                                -- kind, so extracting it produced a package that could not be deployed.
-                               COALESCE((SELECT STRING_AGG(CASE k WHEN 'd' THEN 'NDISTINCT' WHEN 'f' THEN 'DEPENDENCIES' WHEN 'm' THEN 'MCV' ELSE k::text END, ',')
-                                           FROM UNNEST(se.stxkind) AS k WHERE k <> 'e'), '') AS "Kind",
-                               COALESCE(ARRAY_TO_STRING(ARRAY_CAT(COALESCE((SELECT ARRAY_AGG("SchemaSmith"."ListName"(a.attname::text))
+                               COALESCE((SELECT STRING_AGG(CASE k WHEN 'd' THEN 'NDISTINCT' WHEN 'f' THEN 'DEPENDENCIES' WHEN 'm' THEN 'MCV' ELSE k::text END, ',' ORDER BY ord)
+                                           FROM UNNEST(se.stxkind) WITH ORDINALITY AS u(k, ord) WHERE k <> 'e'), '') AS "Kind",
+                               COALESCE(ARRAY_TO_STRING(ARRAY_CAT(COALESCE((SELECT ARRAY_AGG("SchemaSmith"."ListName"(a.attname::text) ORDER BY t.ord)
                                                                               FROM UNNEST(se.stxkeys) WITH ORDINALITY AS t(attnum, ord)
                                                                               JOIN pg_attribute a ON a.attrelid = se.stxrelid AND a.attnum = t.attnum
                                                                               WHERE a.attnum > 0),

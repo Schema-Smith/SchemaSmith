@@ -183,9 +183,9 @@ BEGIN
                                         THEN btrim(left(btrim(x), length(btrim(x)) - 5))
                                    WHEN lower(right(btrim(x), 4) COLLATE "C") = ' asc'
                                         THEN btrim(left(btrim(x), length(btrim(x)) - 4))
-                                   ELSE btrim(x) END, ',')
+                                   ELSE btrim(x) END, ',' ORDER BY ord)
               INTO v_group_cols
-              FROM unnest(string_to_array(v_idx->>'IndexColumns', ',')) AS x;
+              FROM unnest(string_to_array(v_idx->>'IndexColumns', ',')) WITH ORDINALITY AS u(x, ord);
             EXECUTE 'SELECT EXISTS (SELECT 1 FROM "' || v_schema || '"."' || v_name || '" GROUP BY ' ||
                     v_group_cols || ' HAVING COUNT(*) > 1)' INTO v_has_dupes;
             IF v_has_dupes THEN

@@ -21,7 +21,7 @@ BEGIN
   SELECT typmodin INTO v_in FROM pg_catalog.pg_type WHERE oid = v_oid;
   IF v_in IS NULL OR v_in = 0 THEN RETURN NULL; END IF;
   EXECUTE FORMAT('SELECT %s(%L::cstring[])', v_in,
-                 '{' || (SELECT STRING_AGG('"' || REPLACE(TRIM(a), '"', '\"') || '"', ',') FROM REGEXP_SPLIT_TO_TABLE(v_args, ',') a) || '}')
+                 '{' || (SELECT STRING_AGG('"' || REPLACE(TRIM(a), '"', '\"') || '"', ',' ORDER BY ord) FROM REGEXP_SPLIT_TO_TABLE(v_args, ',') WITH ORDINALITY AS u(a, ord)) || '}')
     INTO v_typmod;
   RETURN FORMAT_TYPE(v_oid, v_typmod);
 EXCEPTION WHEN OTHERS THEN

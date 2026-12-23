@@ -57,7 +57,7 @@ BEGIN
   RAISE NOTICE 'Add Missing Enum Types';
   SELECT STRING_AGG('RAISE NOTICE ''  Create enum type %.%'', ''' || REPLACE((t."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((t."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     'CREATE TYPE ' || "SchemaSmith"."QuoteName"(t."Schema") || '.' || "SchemaSmith"."QuoteName"(t."Name") || ' AS ENUM (' ||
-                    (SELECT STRING_AGG('''' || REPLACE(v, '''', '''''') || '''', ', ')
+                    (SELECT STRING_AGG('''' || REPLACE(v, '''', '''''') || '''', ', ' ORDER BY ord)
                        FROM UNNEST(t."Values") WITH ORDINALITY AS u(v, ord)) || ');' || CHR(10) ||
                     'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") ' ||
                     'VALUES (pg_backend_pid(), ''enum type'', ''' || REPLACE((t."Schema" || '.' || t."Name")::TEXT, '''', '''''') || ''', ''created'');', CHR(10))
