@@ -2011,7 +2011,7 @@ A delivered row is matched by its key alone. On MySQL and MariaDB one whose key 
 
 `MergeDisableTriggers` turns off the triggers that are on, by name, and turns the same ones back on afterwards in the mode they had. A trigger you keep disabled stays disabled. On SQL Server and PostgreSQL the change is part of the delivery's transaction, so a refused row, a cancelled run or a lost connection takes it back.
 
-Only the table's own triggers go off. PostgreSQL enforces foreign keys and deferrable unique and exclusion constraints with triggers of its own, and those stay on, so a row they refuse still fails the delivery. The role that owns the table can deliver this way. On PostgreSQL 13 and earlier, a partitioned table with row triggers needs superuser for it when the delivery includes the partitions (`MergeUpdateDescendents`), because each partition's copy of the trigger counts as an internal one.
+Only the table's own triggers go off. PostgreSQL enforces foreign keys and deferrable unique and exclusion constraints with triggers of its own, and those stay on, so a row they refuse still fails the delivery. The role that owns the table can deliver this way. On PostgreSQL 12, a partitioned table with row triggers needs superuser for it when the delivery includes the partitions (`MergeUpdateDescendents`), because each partition's copy of the trigger counts as an internal one.
 
 A SQL Server memory-optimized table is the exception to the transaction, because its triggers cannot be changed inside a transaction. They are put back after a refused row, but a connection lost during the merge leaves them off.
 

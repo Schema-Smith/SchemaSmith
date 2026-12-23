@@ -59,7 +59,7 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE t = 5"), Is.EqualTo(1), "the second row with the value is refused");
     }
 
-    // Before PostgreSQL 14 a partition's copy of its table's trigger is marked internal, like the ones that enforce keys.
+    // Before PostgreSQL 13 a partition's copy of its table's trigger is marked internal, like the ones that enforce keys.
     [Test]
     public void MergeDisableTriggers_TurnsOffAPartitionsCopyOfATrigger()
     {
@@ -84,7 +84,7 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
             Exec("ALTER TABLE public.rfd_part OWNER TO rfd_owner; ALTER TABLE public.rfd_part_1 OWNER TO rfd_owner");
             var script = MergeWithTriggersOff("rfd_part", "[{\"id\":3,\"n\":3}]", withDescendants: true);
             Exec("SET ROLE rfd_owner");
-            if (Count("SELECT current_setting('server_version_num')::int") >= 140000) Assert.DoesNotThrow(() => Exec(script), "the owner may turn it off");
+            if (Count("SELECT current_setting('server_version_num')::int") >= 130000) Assert.DoesNotThrow(() => Exec(script), "the owner may turn it off");
             else Assert.That(Assert.Catch<DbException>(() => Exec(script)).Message, Does.Contain("is a system trigger"), "only a superuser may");
         }
         finally
