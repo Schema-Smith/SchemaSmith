@@ -32,6 +32,7 @@ public class SetAsideKeyWaitingTests : SetAsideKeyWaitingSharedTests
     protected override string DeleteRecord => $@"DELETE FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""KeyName"" = '{KeyName}'";
     protected override string HoldLock => "SELECT pg_advisory_lock_shared(hashtext('SchemaSmith:RebuildSetAside'), 0)";
     protected override string LockIsFree => "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.locktype = 'advisory' AND l.objsubid = 2 " +
+                                            "AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()) " +
                                             "AND l.classid::int = hashtext('SchemaSmith:RebuildSetAside') AND l.objid::int = 0) THEN 0 ELSE 1 END";
     protected override string KeyCount => $"SELECT COUNT(*) FROM pg_catalog.pg_constraint WHERE contype = 'f' AND conname = '{KeyName}'";
 }
