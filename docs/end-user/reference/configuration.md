@@ -66,11 +66,9 @@ Each tool adds its own switches on top of the common set. They are listed here s
 | `--PreviewTargets` | Validate, then list the databases and schemas each template would target (read-only), then exit. See [Pre-Flight Diagnostics](schemaquench.md#pre-flight-diagnostics). |
 | `--WhatIf` | Dry run: report what would change and change nothing of yours. The same as `WhatIfONLY: true` in settings (`--WhatIf:false` is the same as not passing the switch). See [WhatIf Mode](schemaquench.md#whatif-mode). |
 | `--WhatIfDetail:<mode>` | WhatIf console verbosity: `concise`, `normal` (default) or `verbose`. Does not affect the WhatIf summary file. |
-
 | `--Drift` | Read-only check: does each target still match its package? Exits `0` for no drift, `5` for drift, `2` when a target failed or could not be checked. Refused together with `--WhatIf`. See [Drift Checks](schemaquench.md#drift-checks). |
 | `--DriftFailOn:<list>` | What `--Drift` counts: a comma list of actions (`create`, `modify`, `drop`) and object types. The default is `create,modify,drop,modules`. An unknown word stops the run, exit `2`. See [What counts as drift](schemaquench.md#what-counts-as-drift). |
 | `--report:<basepath>` | Write the deployment summary to `<basepath>.json` and `<basepath>.md` instead of the log directory. See [Redirecting the report](deployment-summary-report.md#redirecting-the-report). |
-
 | `--WriteSummarySchema:<path>` | Write the JSON Schema of this version's deployment summary (`Summary.json`) to `<path>`, then exit. Needs no settings file and connects to nothing. Exits `0`, or `2` when no path is given or the file cannot be written. See [Deployment Summary Report](deployment-summary-report.md). |
 | `--ResumeQuench` | Resume from an existing checkpoint when one is present. See [Checkpoint and Resume](schemaquench.md#checkpoint-and-resume). |
 | `--CheckpointDirectory:<path>` | Directory for checkpoint files. Also the `CheckpointDirectory` setting. |
@@ -103,7 +101,7 @@ Each tool adds its own switches on top of the common set. They are listed here s
 | `--AlwaysInclude:<path>` | Optional file listing paths and folders that are always included. Also `AlwaysIncludePath`. |
 | `--Output:<path>` | Destination folder for the patch package. Also `OutputPath`. |
 | `--Zip` | Also produce `<Output>.zip`. Also the `Zip` setting. |
-| `--AllowDrops:<list>` | Comma-separated drop categories to leave enabled (for example `Columns,Indexes`); empty suppresses every drop. Also `AllowDrops`. See [Drop Suppression](schemashears.md#drop-suppression). |
+| `--AllowDrops:<list>` | Comma-separated drop categories to leave enabled (for example `Columns,Indexes`); empty leaves every category off. Also `AllowDrops`. See [Drop Suppression](schemashears.md#drop-suppression). |
 
 ### Examples
 
@@ -231,7 +229,7 @@ A mistyped setting is otherwise invisible. `Target:Sever` binds nothing, so the 
 Each tool therefore checks the settings it was given against the settings it actually reads, and warns about any key it does not recognize inside a section it reads (`Target:`, `Source:`, `ShouldCast:` and the like):
 
 ```
-WARN  Configuration key 'Target:Sever' is not read by SchemaQuench and will have no effect. Check for a typo.
+WARNING: Configuration key 'Target:Sever' is not read by SchemaQuench and will have no effect. Check for a typo.
 ```
 
 It covers every configuration source -- settings file, `SmithySettings_` environment variables, and `--Key=value` overrides on the command line all land in the same configuration and are all checked. A bare switch the tool does not recognize, such as `--NoSuchSwitch`, is stricter: it stops the run before anything happens (`Not recognized: … Nothing was run.`, exit code `2`).
@@ -331,6 +329,8 @@ MySQL/MariaDB connection property 'ConnectionReset=False' was ignored: every con
 ```
 
 (`PostgreSQL connection property 'No Reset On Close=true' was ignored: ...` on PostgreSQL.) SQL Server always resets a pooled session.
+
+**On PostgreSQL, `Multiplexing` and `Write Coalescing Buffer Threshold Bytes` are ignored too.** The driver no longer supports either keyword and refuses a connection string that holds one, so the tools take them out, with a warning, before connecting.
 
 **Transport encryption.** SchemaSmith connects to SQL Server with `Encrypt=True` declared explicitly (matching the Microsoft.Data.SqlClient default) — connections are encrypted unless you opt out. PostgreSQL and MySQL/MariaDB follow their own driver defaults. On PostgreSQL the default encrypts when the server offers it, without checking its certificate, and otherwise connects without encryption. It also connects without encryption when the TLS negotiation fails, or when the server or a proxy answers the encryption request with an error, and nothing is logged. A login the server refuses over TLS, such as one with a wrong password, is tried again without TLS; for an account whose `pg_hba.conf` method is `password`, that attempt sends the password as readable text. Use `--Encrypt` to require encryption: it refuses any connection without it. On MySQL and MariaDB the default also encrypts when the server supports it and otherwise connects without encryption; use `--Encrypt` to require it. To change the posture for a run:
 

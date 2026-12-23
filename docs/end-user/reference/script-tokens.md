@@ -48,15 +48,16 @@ Tokens are replaced in every place SchemaSmith processes script content -- both 
 
 | Field | Where |
 |---|---|
-| `ShouldApplyExpression` | Every engine: the table, and every column, index, foreign key and check constraint. SQL Server: XML, spatial and JSON indexes, statistics and full-text index variants. PostgreSQL: statistics, exclude constraints and policies. An indexed or materialized view and its indexes |
+| `ShouldApplyExpression` | Every engine: the table, and every column, index, foreign key and check constraint. SQL Server: XML, spatial and JSON indexes, statistics, full-text index variants and edge constraints. PostgreSQL: statistics, exclude constraints and policies. MySQL and MariaDB: full-text indexes. An indexed or materialized view and its indexes |
 | `Default` | Every column, every engine |
 | `Expression` | Table-level check constraints, every engine |
-| `CheckExpression`, `ComputedExpression` | SQL Server columns |
+| `CheckExpression` | SQL Server, PostgreSQL and MariaDB columns (a MySQL column has none) |
+| `ComputedExpression` | SQL Server columns |
 | `GenerationExpression` | PostgreSQL, MySQL and MariaDB columns |
 | `FilterExpression` | SQL Server indexes and statistics; PostgreSQL indexes, exclude constraints and materialized-view indexes |
 | `UsingExpression`, `WithCheckExpression` | PostgreSQL policies |
 
-**Not on the list.** A column's `CheckExpression` on PostgreSQL and MariaDB, the `ShouldApplyExpression` of a MySQL or MariaDB `FullTextIndexes` entry, and the `ShouldApplyExpression` of a SQL Server `EdgeConstraints` entry are not substituted: a script token written there reaches the server as literal text. A data delivery's `ShouldApplyExpression` resolves three tokens only -- see [Conditional Application](schema-packages.md#conditional-application).
+**Not on the list.** A data delivery's `ShouldApplyExpression` resolves three tokens only -- see [Conditional Application](schema-packages.md#conditional-application).
 
 **Three tokens reach every field.** `{{SchemaName}}`, `{{ServerMajorVersion}}` and `{{CompatibilityLevel}}` are substituted across the whole table definition at deploy time, so they resolve in any field of a table file, the ones above included.
 

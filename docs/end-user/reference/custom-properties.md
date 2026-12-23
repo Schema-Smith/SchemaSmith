@@ -96,7 +96,6 @@ In earlier versions of SchemaSmith, custom properties were sprinkled directly in
 | EdgeConstraint clause | `Clauses` array inside an edge constraint | Metadata only |
 | IndexedView | Top-level indexed view definition file | Yes |
 | IndexedView Index | `Indexes` array inside an indexed view definition | Yes |
-
 | Sequence | Top-level file in `Sequences/` | Metadata only |
 
 ### PostgreSQL Additional
@@ -287,9 +286,11 @@ Matching is done by the component's `Name` property (with brackets/quotes stripp
 | ForeignKey | `Name` | All platforms |
 | CheckConstraint | `Name` | All platforms |
 | XmlIndex | `Name` | SQL Server |
-| FullTextIndex | `Name` | SQL Server, MySQL |
+| SpatialIndex | `Name` | SQL Server |
+| JsonIndex | `Name` | SQL Server |
+| FullTextIndex | `Name` | SQL Server, MySQL, MariaDB |
 | ExcludeConstraint | `Name` | PostgreSQL |
-| Statistic | `Name` | PostgreSQL |
+| Statistic | `Name` | SQL Server, PostgreSQL |
 | MaterializedView | root object | PostgreSQL |
 | IndexedView | root object | SQL Server |
 

@@ -55,7 +55,7 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
 {
   "schemaVersion": "1.4",           // contract version of this report shape
   "tool": "SchemaQuench",
-  "toolVersion": "2.8.0.0",
+  "toolVersion": "2026.12.0.0",
   "run": {
     "product": "Northwind",
     "platform": "SqlServer",        // SqlServer | PostgreSQL | MySQL | MariaDb
@@ -194,9 +194,8 @@ Pick the file by the summary's `schemaVersion`.
 | `timing` | Aggregate timing plus the bottleneck outliers. |
 | `failures` | One entry per failed scope — the same content as the failure roll-up log. |
 | `lockWaits` | Each statement that had to wait on another session's lock, or lost a deadlock, and was tried again — its own section below. Empty when nothing waited. |
-| `destructive` | Each table or column the run dropped, or refused to drop, because the package no longer declares it — its own section below. `null` when there were none. Schema version 1.3 added it. |
+| `destructive` | Each change that removed data, or that the run refused because it would: tables and columns the package no longer declares, type changes and replaced columns — its own section below. `null` when there were none. Schema version 1.3 added it. |
 | `settingOutcomes` | What the [server and database settings](schema-packages.md#server-and-database-settings) steps reported, counted per scope: `server` and `database`, each with `changed`, `pendingRestart`, `drift`, `fixFailed`, `unfixable` and `wouldChange` (`null` for a scope with nothing reported). `null` when the package declares no settings, or every setting matched. Schema version 1.3 added it. |
-
 | `drift` | A [drift check](schemaquench.md#drift-checks)'s verdict: whether any target has drifted, what counted, and each target's status and changes -- its own section below. `null` unless the run was `Drift` mode. Schema version 1.3 added it. |
 | `whatIf` | The would-apply / would-skip / would-deliver plan; `null` unless the run was `WhatIf` or `Drift` mode. |
 | `objectChanges` | Verified DDL changes and object-script runs — its own section below. |

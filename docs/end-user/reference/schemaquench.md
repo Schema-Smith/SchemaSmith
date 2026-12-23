@@ -94,7 +94,6 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 | `Target:LockTimeoutSeconds` | int | _(engine default)_ | How long one statement waits for a lock another session holds (1--86400). Set on every connection the deploy opens. Unset, a deploy waits as the engine does: on SQL Server and PostgreSQL, forever; on MySQL and MariaDB, the server's `lock_wait_timeout` (a year on MySQL and a day on MariaDB by default), with nothing printed while it waits. See [Timeouts and contention](configuration.md#timeouts-and-contention). |
 | `Target:ContentionRetryAttempts` | int | `20` | How many times a statement that timed out waiting for a lock, lost a deadlock, or (MySQL and MariaDB) found a table being changed by another session's DDL (error 1684) is run (1--100). SchemaSmith's own steps and the kindle only; scripts and data delivery are never retried. |
 | `Target:CommandTimeoutSeconds` | int | `0` | How long any one command the deploy sends may run, SchemaSmith's own steps included; `0` is no limit, and at most `2000000` (about 23 days). Leave room for the slowest of them on a busy server: SchemaSmith's own table step has taken 15-29 seconds on MySQL and MariaDB under load. A command stopped by it is not retried. How a script is stopped on MySQL and MariaDB, and when it cannot be: [Timeouts and contention](configuration.md#timeouts-and-contention). |
-
 | `Target:DriftHelperDatabase` | string | _(unset)_ | **MySQL and MariaDB.** The database a `--Drift` check kindles SchemaSmith's helpers into, so the target is left untouched. It must exist and the drift account must own it. Read only by `--Drift`. See [How it reads the targets](#how-it-reads-the-targets). |
 | `TrackRunOnceMigrations` | bool | `true` | Track run-once migration scripts. When `false`, all scripts run on every deployment. |
 | `PruneObsoleteMigrationTracking` | bool | `true` | Remove tracking entries for scripts no longer in the package. When `Target` filters are active, prune is restricted to the targeted scope. See [PruneObsoleteMigrationTracking](#pruneobsoletemigrationtracking). |
@@ -129,10 +128,8 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 | `FailureContextLines` | int | `25` | How many lines of lead-up context each failure captures in `SchemaQuench - Failures.log`. `0` disables context capture; the roll-up still lists the failed scopes and their errors. See [Failure triage roll-up](configuration.md#failure-triage-roll-up). |
 | `BottleneckThresholdMs` | int | `30000` | The milliseconds an individual slot measurement must exceed to be listed as a bottleneck in the deployment summary. See [Tuning bottleneck detection](deployment-summary-report.md#tuning-bottleneck-detection). |
 | `ExitNonZeroOnWarning` | bool | `false` | Exit `1` instead of `0` when the run finished but logged a warning, for pipelines that treat warnings as failures. Never lowers or replaces a failure code. The `--ExitNonZeroOnWarning` switch turns it on for one run, and `--ExitNonZeroOnWarning:false` off, whatever the settings file says. See [Exit Codes](#exit-codes). |
-
 | `ExitZeroOnDowngrade` | bool | `false` | Exit `0` instead of `1` when the run finished but downgraded a feature the target lacks. The deployment summary still says `Incomplete` and lists each one. Not applied to a `--Drift` check. The `--ExitZeroOnDowngrade` switch (`:false` to turn it off, whatever the settings file says) turns it on for one run. See [Exit Codes](#exit-codes). |
 | `LogHygiene` | object | _(unset)_ | Tunes how sensitive values are kept out of the logs, with the `LogTokens`, `ScrubTokens`, `ScrubPatterns` and `AllowTokens` keys. Unset, the default scrubbing applies. See [Tuning the scrubbing](configuration.md#tuning-the-scrubbing). |
-
 | `LogFormat` | string | `text` | `text` or `json`. `json` writes one JSON object per line to the console and to the log files. Any other value logs a warning and the run logs as text. See [Structured logs](configuration.md#structured-logs). |
 | `DeploymentHistory` | string | `on` | `off` (or `false`) writes no row to the target's deployment record. `on` and `true` write it; any other value logs a warning and the row is written. See [Deployment Record](#deployment-record). |
 | `DeploymentHistoryRetentionDays` | int | `400` | How many days the deployment record keeps this product's rows; `0` keeps everything. A value that is not a whole number, 0 or more, logs a warning and `400` is used. See [Deployment Record](#deployment-record). |
@@ -425,19 +422,6 @@ When SchemaQuench runs, the product quench executes these steps in order:
 12. **Product After scripts** -- Executes scripts from `After Product` folder(s). Skipped when any template failed.
 13. **Stamp product version** -- If `Product.VersionStampScript` is configured, executes it. Skipped when any template failed.
 14. **Log completion** -- Logs "Completed quench of {ProductName}".
-2. **Test server connection** -- Opens a connection to the target server and runs a platform-appropriate liveness check. Aborts if the connection fails.
-3. **Validate server** -- If `Product.ValidationScript` is configured, executes it against the platform's administrative database (`master` on SQL Server, `postgres` on PostgreSQL, `information_schema` on MySQL and MariaDB). Aborts if the result is falsy.
-4. **Validate baseline** -- If `Product.BaselineValidationScript` is configured, executes it. Aborts if the result is falsy.
-5. **Load and check templates** -- Loads every template in `Product.TemplateOrder`, merging template-level `ScriptTokens` over the product token set, then checks `TemplateTargets` and `Target.Templates` against them and, on a MySQL or MariaDB server that folds table names, refuses two tables differing only in case. None of this touches a database, so an error here stops the run before anything has changed.
-6. **Product Before scripts** -- Executes scripts from `Before Product` folder(s). On SQL Server with secondary servers, scripts run in parallel to all eligible servers.
-7. **Quench each template** -- For each template in scope, in `Product.TemplateOrder`:
-   - Executes `DatabaseIdentificationScript` against the administrative database to discover target databases.
-   - For schema templates: executes `SchemaIdentificationScript` against each discovered database to produce one work unit per `(database, schema)` pair. For regular templates: one work unit per discovered database.
-   - Dispatches all work units to a pool of up to `MaxThreads` concurrent workers. Each worker runs the full [database quench sequence](#database-quench-sequence) for its assigned iteration.
-   - If any iteration fails, logs the failure. Failure routing follows the template's `ContinueOnDatabaseFailure` (regular templates) or `ContinueOnSchemaFailure` (schema templates) settings.
-8. **Product After scripts** -- Executes scripts from `After Product` folder(s).
-9. **Stamp product version** -- If `Product.VersionStampScript` is configured, executes it.
-10. **Log completion** -- Logs "Completed quench of {ProductName}".
 
 After the quench returns, the calling program backs up log files to a numbered directory and exits with code 0 (see [Exit Codes](configuration.md#exit-codes)).
 
@@ -580,7 +564,7 @@ The gaps a dry run has are each explained where the feature is; this is the one 
 - **Refusals still fire.** What the real run would refuse, the preview refuses: a table [another product owns](#table-ownership), a [rebuild](configuration.md#when-schemaquench-refuses) of a temporal, CDC, change-tracked, replicated or ledger table (SQL Server), a published, inherited or partitioned one (PostgreSQL) or a system-versioned one (MariaDB), a partitioned table due for drop by absence, a `DataDirectory` move or removal of `IsSystemVersioned` (MySQL, MariaDB), an Always Encrypted change, a CDC change a change table cannot take, and a column change blocked by a dependent the package does not declare. The exceptions are the MySQL and MariaDB foreign-key and rename refusals in [Column Changes](#column-changes), which run only on a live deploy.
 - **Nothing is created.** A database `CreateIfMissing` would create is reported, not created, and its work units do not run: each logs one line saying every object the template declares would be created. See [CreateIfMissing](#createifmissing).
 - **Ownership not stamped.** Ownership rows and markers are a real write, so the preview skips them; on SQL Server the extended-property statements are printed instead. See [Table Ownership](#table-ownership).
-- **No map is recorded.** Nothing is recorded and anything the scratch-copy check verified is put back at the end of the run.
+- **No map is recorded.** Nothing is recorded and anything the scratch-copy check verified is put back after the index and table-feature steps, before the `AfterTablesScripts` slot.
 - **Nothing is checkpointed.** A preview neither records progress nor reads or removes the checkpoint files, so a failed deploy's resume point is still there after you preview it. See [WhatIf and checkpoints](#whatif-and-checkpoints).
 
 ### Debug SQL output

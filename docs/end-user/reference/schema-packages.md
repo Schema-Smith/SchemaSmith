@@ -647,7 +647,7 @@ On a table, a component or a script folder, vary by environment by comparing aga
 }
 ```
 
-The same property is available on tables, columns, indexes, foreign keys, check constraints, indexed views, materialized views, statistics, exclude constraints, full-text indexes, XML indexes, and data deliveries. Combined with [Custom Properties](custom-properties.md) and the rest of the [Script Tokens](script-tokens.md) feature surface, you can express deployment-time decisions declaratively without ever writing a separate per-environment script file.
+The same property is available on tables, columns, indexes, foreign keys, check constraints, indexed views, materialized views, statistics, exclude constraints, full-text indexes, XML, spatial and JSON indexes, edge constraints, row-level security policies, declared sequences, and data deliveries. Combined with [Custom Properties](custom-properties.md) and the rest of the [Script Tokens](script-tokens.md) feature surface, you can express deployment-time decisions declaratively without ever writing a separate per-environment script file.
 
 A table declared in more than one file of a template is a variant set only when every declaration carries a `ShouldApplyExpression`. Otherwise the deploy refuses the template before touching any database (exit code `2`), naming the table and each file -- typically a leftover `public.customer.json` beside a newer `customer.json` -- and `--Validate` reports the pair as `SS-DUP-001`. Names compare exactly, so `Customer` and `customer` are two tables wherever the engine keeps them apart.
 
@@ -684,7 +684,6 @@ Each file carries a platform infix matching the package's platform -- `<platform
 | `materializedviews.postgresql.schema` | Materialized view JSON files (PostgreSQL packages) |
 | `sequences.postgresql.schema` | Sequence JSON files (PostgreSQL packages) |
 | `sequences.sqlserver.schema` | Sequence JSON files (SQL Server packages) |
-
 | `sequences.mariadb.schema` | Sequence JSON files (MariaDB packages) |
 | `enumtypes.postgresql.schema` | Enum type JSON files (PostgreSQL packages) |
 | `domaintypes.postgresql.schema` | Domain type JSON files (PostgreSQL packages) |
@@ -715,7 +714,7 @@ Not every setting means something on every engine, and a generated schema reflec
 
 **The table-level drop-control overrides are scoped the same way.** Each `Drop<Thing>RemovedFromProduct` property on a table overrides a value inherited from the template or product, and a table schema offers only the overrides that apply to its engine. `DropExcludeConstraintsRemovedFromProduct` appears only in `tables.postgresql.schema` and says `PostgreSQL only.`; `DropStatisticsRemovedFromProduct` appears only in `tables.sqlserver.schema` and `tables.postgresql.schema` and says `SQL Server and PostgreSQL only.` -- the same engines and the same note it carries in `products.*` and `templates.*`. MySQL and MariaDB have no separate statistics objects for it to act on.
 
-Setting one where it does not belong is no longer silently accepted. `--Validate` reports it as `SS-JSON-001` (`unexpected property`) -- an **Error**-severity finding, so the run exits `2` and fails a CI gate. The package still loads and every other check still runs: it is a lint, not a load failure.
+Setting one where it does not belong is no longer silently accepted. `--Validate` reports it as `SS-JSON-001` (`unexpected property`) -- an **Error**-severity finding, so the run exits `2` and fails a CI gate. `--Validate` still loads the package and runs every other check. What a deploy does depends on the setting. A drop-control override (`Drop<Thing>RemovedFromProduct`) set on a table of the wrong engine is ignored. A property that only another engine's tables have, such as `MemoryOptimized` in a PostgreSQL package, stops the deploy when it reads the template, before it changes the database.
 
 Because the schemas are regenerated every time SchemaTongs writes a package, they always match the current engine. If you've hand-edited any of them to add a custom validation fragment under `Extensions`, that fragment is preserved through regeneration -- see [Custom Properties: JSON Schema Validation](custom-properties.md#json-schema-validation).
 
