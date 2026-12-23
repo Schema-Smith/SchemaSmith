@@ -1,0 +1,274 @@
+# Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+"""Plans and checks the integration-test processes that scripts/run-suite-processes.sh runs.
+
+  plan   --dump D --project P --processes SqlServer=4,... [--engines ...] [--timing DIR] --out PLAN.json
+  check  --plan PLAN.json --results DIR
+  leftover-names NAME...   (reads names on stdin when none are given) prints the names shaped like a test database
+  start-times --results DIR --out FILE   every test case's start and end, seconds, result, file and name, by start
+
+The test list comes from NUnit's discovery dump (NUnit.DumpXmlTestDiscovery), so the plan knows every test case and
+its categories without an engine. Each engine's fixtures are dealt to its processes longest first, by the summed test
+time the newest earlier NUnit result XML recorded for them; a fixture with no recorded time is dealt round-robin by
+name. A process runs its fixtures through a filter, and its NUnit result must hold exactly the tests the plan gave it:
+a short count is a failure whatever the exit code says, because a filter that selects nothing reads as a pass.
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+ENGINES = ("SqlServer", "PostgreSQL", "MySQL", "MariaDb")
+OTHER = "Other"
+# Windows refuses a command line past 32,767 characters; the filter is one argument of it.
+MAX_FILTER = 30000
+
+# The names the fixtures' own stale sweeps treat as test databases (MySQL and MariaDb FixtureSetup, and
+# TestDatabaseDrop.IsGeneratedTestDatabaseName for SQL Server); SuiteProcessesTests compares these texts with theirs.
+TEST_DATABASE_SHAPES = (
+    r"^(TestMain|TestSecondary)_Test_[0-9]{8}_",
+    r"^(TestMain|TestSecondary)_MariaTest_[0-9]{8}_",
+    r"_[Tt]est_[0-9]{8}_[0-9]{6}_[0-9a-fA-F]{8}$",
+    r"^[A-Za-z][A-Za-z0-9]*_(?=[0-9a-f]*[a-f])[0-9a-f]{8,32}$",
+)
+
+
+def fixture_class(fullname):
+    """A parameterized fixture's instances share one class; the class is what a process is given."""
+    return fullname.split("(", 1)[0]
+
+
+def read_dump(path):
+    """Returns {(engine, fixture class): test-case count} for every test case in the assembly."""
+    root = ET.parse(path).getroot()
+    run = root.find("test-run") if root.tag != "test-run" else root
+    counts = {}
+
+    def walk(node, categories, fixture):
+        categories = set(categories)
+        props = node.find("properties")
+        if props is not None:
+            categories |= {p.get("value") for p in props.findall("property") if p.get("name") == "Category"}
+        if node.tag == "test-suite" and node.get("type") == "TestFixture":
+            fixture = fixture_class(node.get("fullname"))
+        if node.tag == "test-case":
+            engines = [e for e in ENGINES if e in categories]
+            if len(engines) > 1:
+                raise ValueError(f"{node.get('fullname')} is in more than one engine category: {engines}")
+            key = (engines[0] if engines else OTHER, fixture or fixture_class(node.get("classname") or ""))
+            counts[key] = counts.get(key, 0) + 1
+            return
+        for child in node:
+            if child.tag in ("test-suite", "test-case"):
+                walk(child, categories, fixture)
+
+    walk(run, set(), None)
+    return counts
+
+
+def read_timing(xml_paths):
+    """Summed test-case seconds per fixture class, from NUnit result XML files. The fixture is the enclosing TestFixture
+    suite: a test inherited from a shared base class names the base in its classname, not the engine's fixture."""
+    seconds = {}
+
+    def walk(node, fixture):
+        if node.tag == "test-suite" and node.get("type") == "TestFixture":
+            fixture = fixture_class(node.get("fullname"))
+        if node.tag == "test-case":
+            cls = fixture or fixture_class(node.get("classname") or "")
+            seconds[cls] = seconds.get(cls, 0.0) + float(node.get("duration") or 0)
+            return
+        for child in node:
+            if child.tag in ("test-suite", "test-case"):
+                walk(child, fixture)
+
+    for path in xml_paths:
+        walk(ET.parse(path).getroot(), None)
+    return seconds
+
+
+def newest_timing(results_root, project):
+    """The newest earlier run's NUnit XML files for a project: a gate run's one file, or a process run's several."""
+    found = []
+    for pattern in (f"{results_root}/gate/*/nunit/{project}.xml", f"{results_root}/suite-processes/*/nunit/{project}.*.xml"):
+        found += glob.glob(pattern)
+    if not found:
+        return []
+    newest_dir = max({os.path.dirname(p) for p in found}, key=os.path.getmtime)
+    return [p for p in found if os.path.dirname(p) == newest_dir]
+
+
+def deal(fixtures, processes, seconds):
+    """Longest first onto the least-loaded process; fixtures with no recorded time go round-robin by name after."""
+    bins = [{"fixtures": [], "seconds": 0.0, "tests": 0} for _ in range(processes)]
+    timed = sorted((f for f in fixtures if f[0] in seconds), key=lambda f: (-seconds[f[0]], f[0]))
+    for name, count in timed:
+        target = min(bins, key=lambda b: (b["seconds"], b["tests"]))
+        target["fixtures"].append(name)
+        target["seconds"] += seconds[name]
+        target["tests"] += count
+    untimed = sorted(f for f in fixtures if f[0] not in seconds)
+    for i, (name, count) in enumerate(untimed):
+        target = bins[i % processes]
+        target["fixtures"].append(name)
+        target["tests"] += count
+    return [b for b in bins if b["fixtures"]]
+
+
+def escape(name):
+    return name.replace("(", "\\(").replace(")", "\\)")
+
+
+def bin_filter(engine, fixtures):
+    """A fixture's tests are 'Class.Method' or, for a parameterized fixture, 'Class(args).Method'."""
+    clauses = []
+    for name in fixtures:
+        clauses += [f"FullyQualifiedName~{escape(name)}.", f"FullyQualifiedName~{escape(name)}\\("]
+    category = (f"TestCategory={engine}" if engine != OTHER
+                else "&".join(f"TestCategory!={e}" for e in ENGINES))
+    text = f"{category}&({'|'.join(clauses)})"
+    if len(text) > MAX_FILTER:
+        raise ValueError(f"{engine}: a filter of {len(text)} characters is past {MAX_FILTER}; give it more processes")
+    return text
+
+
+def plan(counts, processes, engines, seconds):
+    out = []
+    # Tests in no engine's category run only in a full run, as run-gate.sh's engine filter leaves them out too.
+    for engine in list(engines) + ([OTHER] if set(engines) == set(ENGINES) else []):
+        fixtures = [(f, n) for (e, f), n in counts.items() if e == engine]
+        if not fixtures:
+            continue
+        for i, b in enumerate(deal(fixtures, processes.get(engine, 1), seconds), 1):
+            out.append({"engine": engine, "name": f"{engine}.{i}", "tests": b["tests"], "seconds": round(b["seconds"], 1),
+                        "fixtures": b["fixtures"], "filter": bin_filter(engine, b["fixtures"])})
+    return out
+
+
+def check(plan_doc, xml_by_bin):
+    """Each process must have run exactly the tests its bin holds; returns the problems found, none when it did."""
+    problems = []
+    seen = {}
+    for b in plan_doc["bins"]:
+        path = xml_by_bin.get(b["name"])
+        if not path or not os.path.exists(path):
+            problems.append(f"{b['name']}: no NUnit result")
+            continue
+        cases = [c.get("fullname") for c in ET.parse(path).getroot().iter("test-case")]
+        if len(cases) != b["tests"]:
+            problems.append(f"{b['name']}: {len(cases)} tests ran, the plan gave it {b['tests']}")
+        # Two test cases may share a display name inside one fixture, in discovery too: the count above covers those.
+        for c in dict.fromkeys(cases):
+            if c in seen:
+                problems.append(f"{c} ran in {seen[c]} and in {b['name']}")
+            seen[c] = b["name"]
+    expected = sum(b["tests"] for b in plan_doc["bins"])
+    if expected != plan_doc["discovered"]:
+        problems.append(f"the bins hold {expected} tests; discovery found {plan_doc['discovered']}")
+    return problems
+
+
+def start_times(xml_paths):
+    rows = []
+    for path in xml_paths:
+        source = os.path.splitext(os.path.basename(path))[0]
+        for case in ET.parse(path).getroot().iter("test-case"):
+            rows.append((case.get("start-time") or "", case.get("end-time") or "", case.get("duration") or "",
+                         case.get("result") or "", source, case.get("fullname") or ""))
+    return sorted(rows)
+
+
+def is_test_database(name):
+    return any(re.search(shape, name) for shape in TEST_DATABASE_SHAPES)
+
+
+def parse_processes(text):
+    result = {}
+    for part in filter(None, (text or "").split(",")):
+        engine, _, n = part.partition("=")
+        if engine not in ENGINES or not n.isdigit() or int(n) < 1:
+            raise ValueError(f"bad process count '{part}'; use e.g. SqlServer=4,PostgreSQL=4")
+        result[engine] = int(n)
+    return result
+
+
+def main(argv):
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("plan")
+    p.add_argument("--dump", required=True)
+    p.add_argument("--project", required=True)
+    p.add_argument("--processes", default="SqlServer=4,PostgreSQL=4,MySQL=4,MariaDb=4")
+    p.add_argument("--engines", default=",".join(ENGINES))
+    p.add_argument("--timing-root", default="TestResults")
+    p.add_argument("--out", required=True)
+    c = sub.add_parser("check")
+    c.add_argument("--plan", required=True)
+    c.add_argument("--results", required=True)
+    t = sub.add_parser("start-times")
+    t.add_argument("--results", required=True)
+    t.add_argument("--out", required=True)
+    bl = sub.add_parser("bins")
+    bl.add_argument("--plan", required=True)
+    fl = sub.add_parser("filter")
+    fl.add_argument("--plan", required=True)
+    fl.add_argument("--bin", required=True)
+    n = sub.add_parser("leftover-names")
+    n.add_argument("names", nargs="*")
+    args = parser.parse_args(argv)
+
+    if args.command == "plan":
+        engines = [e for e in args.engines.split(",") if e]
+        counts = read_dump(args.dump)
+        timing_files = newest_timing(args.timing_root, args.project)
+        bins = plan(counts, parse_processes(args.processes), engines, read_timing(timing_files))
+        doc = {"project": args.project, "discovered": sum(n for (e, _), n in counts.items() if e in engines or (e == OTHER and set(engines) == set(ENGINES))),
+               "timing": timing_files, "bins": bins}
+        with open(args.out, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=1)
+        print(f"{args.project}: {doc['discovered']} tests in {len(bins)} processes; times from "
+              f"{os.path.dirname(timing_files[0]) if timing_files else 'none (round-robin)'}")
+        for b in bins:
+            print(f"  {b['name']}: {b['tests']} tests, {len(b['fixtures'])} fixtures, {b['seconds']} s recorded")
+        return 0
+    if args.command == "check":
+        with open(args.plan, encoding="utf-8") as f:
+            doc = json.load(f)
+        xml = {b["name"]: os.path.join(args.results, f"{doc['project']}.{b['name']}.xml") for b in doc["bins"]}
+        problems = check(doc, xml)
+        for line in problems:
+            print(f"COUNT CHECK: {doc['project']}: {line}")
+        return 1 if problems else 0
+    if args.command in ("bins", "filter"):
+        with open(args.plan, encoding="utf-8") as f:
+            bins = json.load(f)["bins"]
+        if args.command == "bins":
+            for b in bins:
+                print(b["engine"], b["name"])
+            return 0
+        match = [b["filter"] for b in bins if b["name"] == args.bin]
+        if not match:
+            print(f"no bin named '{args.bin}' in {args.plan}", file=sys.stderr)
+            return 1
+        print(match[0])
+        return 0
+    if args.command == "start-times":
+        rows = start_times(sorted(glob.glob(os.path.join(args.results, "*.xml"))))
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write("start_utc\tend_utc\tseconds\tresult\tfile\ttest\n")
+            f.writelines("\t".join(r) + "\n" for r in rows)
+        print(f"{len(rows)} test cases: {args.out}")
+        return 0
+    names = args.names or [line.strip() for line in sys.stdin if line.strip()]
+    for name in names:
+        if is_test_database(name):
+            print(name)
+    return 0
+
+
+if __name__ == "__main__":
+    # The shell reads these lines into names and filters: Windows' default CRLF would leave a carriage return in each.
+    sys.stdout.reconfigure(newline="\n")
+    sys.exit(main(sys.argv[1:]))

@@ -44,8 +44,11 @@ public class CodePageNameDropGuardTests(string collation, bool folds) : ObjectSc
     [OneTimeTearDown]
     public void DropTheDatabase()
     {
-        Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
-        RunOnMaster($"IF DB_ID('{_database}') IS NOT NULL BEGIN ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}] END");
+        Connection.Close();
+        using var connection = new Microsoft.Data.SqlClient.SqlConnection(TestConnection("master"));
+        connection.Open();
+        using var command = connection.CreateCommand();
+        Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(command, _database);
     }
 
     private void RunOnMaster(string sql)

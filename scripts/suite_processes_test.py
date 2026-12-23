@@ -1,0 +1,229 @@
+# Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+"""Unit tests for scripts/suite_processes.py; run-suite-processes.sh runs them before it plans anything.
+
+  python -B scripts/suite_processes_test.py
+"""
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import suite_processes as sp  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+DUMP = """<?xml version="1.0" encoding="utf-8"?>
+<NUnitXml><test-run id='0' testcasecount='6'>
+ <test-suite type='Assembly' fullname='A.dll'>
+  <test-suite type='TestSuite' fullname='A'>
+   <test-suite type='TestFixture' fullname='A.MySQL.DriftTests'>
+    <properties><property name='Category' value='MySQL' /></properties>
+    <test-case fullname='A.MySQL.DriftTests.One' classname='A.MySQL.DriftTests' />
+    <test-case fullname='A.MySQL.DriftTests.Two' classname='A.MySQL.DriftTests' />
+   </test-suite>
+   <test-suite type='ParameterizedFixture' fullname='A.SqlServer.TurkishTests'>
+    <properties><property name='Category' value='SqlServer' /></properties>
+    <test-suite type='TestFixture' fullname='A.SqlServer.TurkishTests(Json)'>
+     <test-case fullname='A.SqlServer.TurkishTests(Json).Deploys' classname='A.SqlServer.TurkishTests' />
+    </test-suite>
+    <test-suite type='TestFixture' fullname='A.SqlServer.TurkishTests(Xml)'>
+     <test-case fullname='A.SqlServer.TurkishTests(Xml).Deploys' classname='A.SqlServer.TurkishTests' />
+    </test-suite>
+   </test-suite>
+   <test-suite type='TestFixture' fullname='A.ConfigTests'>
+    <test-case fullname='A.ConfigTests.Reads' classname='A.ConfigTests' />
+    <test-case fullname='A.ConfigTests.Writes' classname='A.ConfigTests'>
+     <properties><property name='Category' value='MySQL' /></properties>
+    </test-case>
+   </test-suite>
+  </test-suite>
+ </test-suite>
+</test-run></NUnitXml>"""
+
+
+def write(directory, name, text):
+    path = os.path.join(directory, name)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return path
+
+
+def result_xml(*fullnames):
+    cases = "".join(f"<test-case fullname='{n}' classname='{n.rsplit('.', 1)[0]}' duration='1.0' />" for n in fullnames)
+    return f"<test-run>{cases}</test-run>"
+
+
+class ReadDump(unittest.TestCase):
+    def test_counts_each_test_case_under_its_engine_and_fixture_class(self):
+        with tempfile.TemporaryDirectory() as d:
+            counts = sp.read_dump(write(d, "dump.xml", DUMP))
+        self.assertEqual(counts, {("MySQL", "A.MySQL.DriftTests"): 2,
+                                  ("SqlServer", "A.SqlServer.TurkishTests"): 2,
+                                  ("Other", "A.ConfigTests"): 1,
+                                  ("MySQL", "A.ConfigTests"): 1})
+
+    def test_a_test_case_in_two_engines_is_refused(self):
+        two = DUMP.replace("<test-case fullname='A.MySQL.DriftTests.One' classname='A.MySQL.DriftTests' />",
+                           "<test-case fullname='A.MySQL.DriftTests.One' classname='A.MySQL.DriftTests'>"
+                           "<properties><property name='Category' value='MariaDb' /></properties></test-case>")
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError, "more than one engine"):
+                sp.read_dump(write(d, "dump.xml", two))
+
+
+class ReadTiming(unittest.TestCase):
+    def test_an_inherited_test_counts_for_the_engine_fixture_that_ran_it_not_its_base(self):
+        xml = ("<test-run><test-suite type='TestFixture' fullname='A.MySQL.DriftTests'>"
+               "<test-case fullname='A.MySQL.DriftTests.One' classname='A.Shared.DriftSharedTests' duration='2.5' />"
+               "<test-case fullname='A.MySQL.DriftTests.Two' classname='A.Shared.DriftSharedTests' duration='1.5' />"
+               "</test-suite></test-run>")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(sp.read_timing([write(d, "r.xml", xml)]), {"A.MySQL.DriftTests": 4.0})
+
+
+class Deal(unittest.TestCase):
+    def test_longest_first_onto_the_least_loaded_process(self):
+        fixtures = [("a", 1), ("b", 1), ("c", 1), ("d", 1)]
+        bins = sp.deal(fixtures, 2, {"a": 10.0, "b": 6.0, "c": 5.0, "d": 1.0})
+        self.assertEqual(sorted(sorted(b["fixtures"]) for b in bins), [["a", "d"], ["b", "c"]])
+
+    def test_every_fixture_lands_in_exactly_one_process_with_or_without_times(self):
+        fixtures = [(f"f{i}", i + 1) for i in range(9)]
+        bins = sp.deal(fixtures, 4, {"f0": 3.0, "f5": 1.0})
+        dealt = [f for b in bins for f in b["fixtures"]]
+        self.assertEqual(sorted(dealt), sorted(f for f, _ in fixtures))
+        self.assertEqual(sum(b["tests"] for b in bins), sum(n for _, n in fixtures))
+
+    def test_no_empty_process_when_fixtures_are_fewer_than_processes(self):
+        self.assertEqual(len(sp.deal([("only", 3)], 4, {})), 1)
+
+
+class Filter(unittest.TestCase):
+    def test_both_plain_and_parameterized_forms_are_selected_and_parentheses_escaped(self):
+        text = sp.bin_filter("SqlServer", ["A.SqlServer.TurkishTests"])
+        self.assertEqual(text, "TestCategory=SqlServer&(FullyQualifiedName~A.SqlServer.TurkishTests."
+                               "|FullyQualifiedName~A.SqlServer.TurkishTests\\()")
+        self.assertNotIn("~A.SqlServer.TurkishTests(", text, "an unescaped ( makes the adapter select nothing")
+
+    def test_no_engine_process_excludes_every_engine(self):
+        text = sp.bin_filter("Other", ["A.ConfigTests"])
+        for engine in sp.ENGINES:
+            self.assertIn(f"TestCategory!={engine}", text)
+
+    def test_a_filter_too_long_for_a_command_line_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "past"):
+            sp.bin_filter("MySQL", [f"A.MySQL.Fixture{i:05d}Tests" for i in range(500)])
+
+
+class Plan(unittest.TestCase):
+    COUNTS = {("MySQL", "A.MySQL.DriftTests"): 2, ("SqlServer", "A.SqlServer.TurkishTests"): 2, ("Other", "A.ConfigTests"): 1}
+
+    def test_a_full_run_includes_the_tests_in_no_engine(self):
+        bins = sp.plan(self.COUNTS, {"MySQL": 2}, list(sp.ENGINES), {})
+        self.assertEqual(sorted(b["engine"] for b in bins), ["MySQL", "Other", "SqlServer"])
+
+    def test_an_engine_subset_leaves_out_other_engines_and_the_no_engine_tests(self):
+        bins = sp.plan(self.COUNTS, {}, ["MySQL"], {})
+        self.assertEqual([b["engine"] for b in bins], ["MySQL"])
+
+
+class Check(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.doc = {"project": "P", "discovered": 3, "bins": [
+            {"name": "MySQL.1", "tests": 2}, {"name": "MySQL.2", "tests": 1}]}
+
+    def paths(self, first, second):
+        return {"MySQL.1": write(self.dir, "1.xml", result_xml(*first)), "MySQL.2": write(self.dir, "2.xml", result_xml(*second))}
+
+    def test_exact_counts_pass(self):
+        self.assertEqual(sp.check(self.doc, self.paths(["A.a.x", "A.a.y"], ["A.b.z"])), [])
+
+    def test_a_process_that_ran_nothing_fails(self):
+        problems = sp.check(self.doc, self.paths(["A.a.x", "A.a.y"], []))
+        self.assertTrue(any("0 tests ran, the plan gave it 1" in p for p in problems), problems)
+
+    def test_a_missing_result_fails(self):
+        paths = self.paths(["A.a.x", "A.a.y"], ["A.b.z"])
+        os.remove(paths["MySQL.2"])
+        self.assertTrue(any("no NUnit result" in p for p in sp.check(self.doc, paths)))
+
+    def test_a_test_run_twice_fails(self):
+        problems = sp.check(self.doc, self.paths(["A.a.x", "A.a.y"], ["A.a.x"]))
+        self.assertTrue(any("ran in MySQL.1 and in MySQL.2" in p for p in problems), problems)
+
+    def test_two_cases_sharing_a_name_in_one_process_pass_when_the_plan_counts_both(self):
+        self.assertEqual(sp.check(self.doc, self.paths(["A.a.x", "A.a.x"], ["A.b.z"])), [])
+
+    def test_bins_that_do_not_add_up_to_discovery_fail(self):
+        self.doc["discovered"] = 4
+        problems = sp.check(self.doc, self.paths(["A.a.x", "A.a.y"], ["A.b.z"]))
+        self.assertTrue(any("discovery found 4" in p for p in problems), problems)
+
+
+class ShellOutput(unittest.TestCase):
+    """The runner reads these lines into bash variables; a carriage return in one breaks the lookup or the login."""
+
+    def run_cli(self, *args, stdin=b""):
+        import subprocess
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "suite_processes.py")
+        done = subprocess.run([sys.executable, "-B", script, *args], input=stdin, capture_output=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_bins_and_filters_print_no_carriage_return(self):
+        doc = {"project": "P", "discovered": 1, "timing": [],
+               "bins": [{"engine": "MariaDb", "name": "MariaDb.1", "tests": 1, "seconds": 0, "fixtures": ["A.B"], "filter": "TestCategory=MariaDb"}]}
+        with tempfile.TemporaryDirectory() as d:
+            plan = write(d, "p.plan.json", json.dumps(doc))
+            self.assertEqual(self.run_cli("bins", "--plan", plan), b"MariaDb MariaDb.1\n")
+            self.assertEqual(self.run_cli("filter", "--plan", plan, "--bin", "MariaDb.1"), b"TestCategory=MariaDb\n")
+
+    def test_a_crlf_database_list_still_finds_the_test_database_by_its_plain_name(self):
+        self.assertEqual(self.run_cli("leftover-names", stdin=b"TestMain\r\nTestMain_Test_20261222_171749_21b8a722\r\n"),
+                         b"TestMain_Test_20261222_171749_21b8a722\n")
+
+
+class TestDatabaseShapes(unittest.TestCase):
+    def test_each_shape_is_the_text_a_fixture_sweep_uses(self):
+        sources = ""
+        for rel in ("Schema/Schema.IntegrationTests/MySQL/FixtureSetup.cs", "Schema/Schema.IntegrationTests/MariaDb/FixtureSetup.cs",
+                    "Schema/Schema.IntegrationTests/SqlServer/TestDatabaseDrop.cs"):
+            with open(os.path.join(ROOT, rel), encoding="utf-8-sig") as f:
+                sources += f.read()
+        for shape in sp.TEST_DATABASE_SHAPES:
+            self.assertIn(shape, sources, f"{shape} is not a shape any fixture sweep uses")
+
+    def test_names(self):
+        self.assertTrue(sp.is_test_database("TestMain_Test_20261222_112128_4ab754e8"))
+        # A two-part prefix is outside every sweep's shape, so the runner's end check compares whole lists as well.
+        self.assertFalse(sp.is_test_database("ttdb_c100_8858ac2e"))
+        self.assertTrue(sp.is_test_database("ftprot_0827a32f4c0e4"))
+        self.assertFalse(sp.is_test_database("TestMain"))
+        self.assertFalse(sp.is_test_database("Archive_20240101"))
+
+
+class StartTimes(unittest.TestCase):
+    def test_rows_come_out_in_start_order_naming_their_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = write(d, "P.MySQL.1.xml", "<test-run><test-case fullname='A.x' start-time='2026-12-22 10:00:02Z' "
+                                          "end-time='2026-12-22 10:00:03Z' duration='1' result='Passed' /></test-run>")
+            b = write(d, "P.MySQL.2.xml", "<test-run><test-case fullname='A.y' start-time='2026-12-22 10:00:01Z' "
+                                          "end-time='2026-12-22 10:00:04Z' duration='3' result='Failed' /></test-run>")
+            rows = sp.start_times([a, b])
+        self.assertEqual([(r[4], r[5], r[3]) for r in rows], [("P.MySQL.2", "A.y", "Failed"), ("P.MySQL.1", "A.x", "Passed")])
+
+
+class ProcessCounts(unittest.TestCase):
+    def test_parses_and_refuses(self):
+        self.assertEqual(sp.parse_processes("SqlServer=4,MySQL=2"), {"SqlServer": 4, "MySQL": 2})
+        for bad in ("Oracle=2", "MySQL=0", "MySQL=x"):
+            with self.assertRaises(ValueError):
+                sp.parse_processes(bad)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
