@@ -38,6 +38,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "SQL Server: a delivery refuses text its column's code page cannot hold",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a delivery with `MergeDisableTriggers` keeps foreign keys enforced",
       "packageFormat": false
     },

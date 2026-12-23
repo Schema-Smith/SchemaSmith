@@ -169,6 +169,7 @@ internal static class DeferredMergeBuilder
             ? $"DECLARE @v_xml XML = N'{MergeScriptHelper.SqlServerDataLiteralBody(tableData, true)}';"
             : $"DECLARE @v_json NVARCHAR(MAX) = N'{MergeScriptHelper.SqlServerDataLiteralBody(tableData, false)}';");
         sb.AppendLine();
+        if (!fill) sb.Append(MergeScriptHelper.RefuseUnfitTextSqlServer(columns, isXml, keyColumns, target, hint, updatesRows: false));
         if (addedRows != null && !fill)
         {
             var keys = KeyNames(keyColumns, Platform.SqlServer).Select(SqlQuote).ToList();

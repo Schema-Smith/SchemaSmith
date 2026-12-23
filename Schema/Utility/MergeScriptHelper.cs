@@ -1104,6 +1104,8 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
 {jsonColumns}
     )");
         var rowSource = $"USING (\r\n{sourceSelect}\r\n) AS Source";
+        declareLine += "\r\n" + RefuseUnfitTextSqlServer(columns, isXml, keyColumns, SqlServerObjectName(destSchema, tableName),
+            memoryOptimized ? " WITH (SNAPSHOT)" : "", mergeUpdate);
 
         if (memoryOptimized || appendOnlyLedger)
             return (string.IsNullOrEmpty(unsupportedComments) ? "" : unsupportedComments + "\r\n") +
@@ -1328,8 +1330,45 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
     {
         if (c.Collation == null) return value;
         var collated = $"{value} COLLATE {c.Collation}";
-        return c.DataType.ToLowerInvariant() is "char" or "varchar" or "text" ? $"CAST({collated} AS VARCHAR(MAX))" : collated;
+        return IsSqlServerCodePageType(c.DataType) ? $"CAST({collated} AS VARCHAR(MAX))" : collated;
     }
+
+    // A character its column's code page lacks is stored as a question mark, or as a similar character, with no error: here
+    // each such text is read again as NVARCHAR and compared with what the column would hold. Only a delivery with a
+    // character outside ASCII pays for it. A row an insert-only delivery skips is not refused, but one whose key cannot be
+    // stored always is: it would be taken for the row the changed key names.
+    internal static string RefuseUnfitTextSqlServer(IReadOnlyList<MergeColumnInfo> columns, bool isXml, string keyColumns, string target, string hint, bool updatesRows)
+    {
+        var read = (columns ?? []).Select(c => !IsSqlServerCodePageType(c.DataType) ? c : new MergeColumnInfo
+        {
+            Name = c.Name, DataType = c.DataType, JsonParseType = "NVARCHAR(MAX)", Collation = c.Collation ?? "DATABASE_DEFAULT"
+        }).ToList();
+        var texts = read.Where(c => IsSqlServerCodePageType(c.DataType)).Select((c, i) => (Column: c, Alias: $"[v_ss_Text{i}]")).ToList();
+        if (texts.Count == 0) return "";
+
+        // As bytes, not with a COLLATE: before SQL Server 2016 one cannot be applied to an expression that holds another.
+        static string Unfit((MergeColumnInfo Column, string Alias) t) =>
+            $"CAST(CAST(Source.{SqlServerBracket(t.Column.Name)} AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(Source.{t.Alias} AS VARBINARY(MAX))";
+        var keys = Identifier.SplitDelimitedList(keyColumns ?? "", Platform.SqlServer)
+            .Select(k => Identifier.Unwrap(k.Trim().TrimStart('*').Trim(), Platform.SqlServer)).ToHashSet(StringComparer.InvariantCultureIgnoreCase);
+        var always = texts.Where(t => updatesRows || keys.Contains(t.Column.Name)).Select(Unfit).ToList();
+        var ifNew = texts.Where(t => !updatesRows && !keys.Contains(t.Column.Name)).Select(Unfit).ToList();
+        if (ifNew.Count > 0)
+            always.Add($"(({string.Join(" OR ", ifNew)})\r\n        AND NOT EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {BuildSqlServerMatchColumns(keyColumns)}))");
+
+        var raw = string.Join(",", texts.Select(t => (isXml ? $"Src.n.value(N'({XPathNode(t.Column.Name)})[1]','NVARCHAR(MAX)')"
+            : $"COALESCE({SqlServerBracket(t.Column.Name)}, {SqlServerBracket(t.Column.Name + AsJsonSuffix)})") + $" AS {t.Alias}"));
+        var rows = isXml
+            ? $"SELECT {XmlShredSelectColumnsSqlServer(read)},{raw}\r\n    FROM @v_xml.nodes('/rows/row') AS Src(n)"
+            : $"SELECT {JsonSelectColumnsSqlServer(read)},{raw}\r\n    FROM OPENJSON(@v_json)\r\n    WITH (\r\n{JsonColumnDefinitionsSqlServer(read)}\r\n    )";
+        var beyondAscii = $"{(isXml ? "CAST(@v_xml AS NVARCHAR(MAX))" : "@v_json")} COLLATE Latin1_General_BIN2 LIKE N'%[^' + NCHAR(1) + N'-' + NCHAR(127) + N']%'";
+        return $"IF ({beyondAscii}{(isXml ? "" : " OR @v_json LIKE N'%\\u%'")})\r\nAND EXISTS (SELECT 1 FROM (\r\n  {rows}\r\n) AS Source\r\n WHERE {string.Join("\r\n    OR ", always)})\r\n" +
+               "BEGIN\r\n" +
+               $"  RAISERROR(N'The text for {target.Replace("'", "''").Replace("%", "%%")} has a character that its column''s code page does not have, and would be stored as another one.', 16, 1);\r\n" +
+               "  RETURN;\r\nEND;\r\n";
+    }
+
+    private static bool IsSqlServerCodePageType(string dataType) => dataType?.ToLowerInvariant() is "char" or "varchar" or "text";
 
     // B1: the XML-shred select list. The delivery XML shape is <rows><row><c n="ColName">value</c>…</row></rows>; each
     // column is shredded with Src.n.value(N'(c[@n="ColName"]/text())[1]', <type>). NULL = absent <c>.

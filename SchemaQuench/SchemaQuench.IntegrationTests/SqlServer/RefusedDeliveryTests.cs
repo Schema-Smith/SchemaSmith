@@ -35,6 +35,26 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     protected override string TriggerStates() =>
         $"{Scalar($"SELECT MIN([name] + '=' + CAST(is_disabled AS CHAR(1))) + ', ' + MAX([name] + '=' + CAST(is_disabled AS CHAR(1))) FROM [{MainDb}].sys.triggers WHERE [name] LIKE 'rfd[_]%'")}";
 
+    // The second value would be stored as "ab": a character the code page lacks is not always a question mark.
+    [TestCase("modern", "При", "Insert")]
+    [TestCase("legacy", "āb", "Insert/Update")]
+    public void ACharacterItsColumnCannotStore_IsRefusedByName_AndNothingIsStored(string encoding, string value, string mergeType)
+    {
+        DeployWithOneRow();
+        WriteTables(mergeType, $"[ {{ \"id\": 3, \"n\": 3 }}, {{ \"id\": 2, \"u\": 2, \"n\": 2, \"s\": \"{value}\" }} ]");
+
+        var run = Deploy(expectSuccess: false, deliverData: true,
+            settings: new System.Collections.Generic.Dictionary<string, string> { ["Target:CompatEncoding"] = encoding });
+
+        var error = System.Linq.Enumerable.FirstOrDefault(run.Log, l => l != null && l.Contains("Error delivering"));
+        Assert.That(error, Is.Not.Null, "the delivery must fail");
+        Assert.Multiple(() =>
+        {
+            Assert.That(error, Does.Contain("The refused row: id = 2, row 2 of 2, column s. None of this delivery's rows were stored."));
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.EqualTo(1));
+        });
+    }
+
     // SQL Server 2014 and earlier have no OPENJSON, so the same rows are read as XML.
     [Test]
     public void AnInsertOnlyRow_KeepsItsReference_WhenRowsAreReadAsXml() =>

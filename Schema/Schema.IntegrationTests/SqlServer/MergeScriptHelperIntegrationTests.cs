@@ -599,7 +599,7 @@ EXEC('ALTER DATABASE [{db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' +
     // Two keys of one length: as question marks they are one key.
     private static string CollatedRows(string encoding, string wide = "x")
     {
-        var rows = $$"""[{"Code":"{{Cyrillic}}","Fixed":"{{Cyrillic}}","Wide":"{{wide}}","Plain":"caf\u00e9"},{"Code":"\u0414\u0430\u043c","Fixed":"a\u65e5b","Wide":"{{Cyrillic}}","Plain":"b"}]""";
+        var rows = $$"""[{"Code":"{{Cyrillic}}","Fixed":"{{Cyrillic}}","Wide":"{{wide}}","Plain":"caf\u00e9"},{"Code":"\u0414\u0430\u043c","Fixed":"a\u0430b","Wide":"{{Cyrillic}}","Plain":"b"}]""";
         return encoding == "Xml" ? MergeScriptHelper.JsonPayloadToXml(rows) : rows;
     }
 
@@ -633,13 +633,13 @@ EXEC('ALTER DATABASE [{db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' +
 
             Assert.Multiple(() =>
             {
-                Assert.That(CollatedContent(command, $"dbo.[{table}]"), Is.EqualTo("CFF0E8:CFF0E82020:7800:636166E9 C4E0EC:613F622020:1F0440043804:62"));
+                Assert.That(CollatedContent(command, $"dbo.[{table}]"), Is.EqualTo("CFF0E8:CFF0E82020:7800:636166E9 C4E0EC:61E0622020:1F0440043804:62"));
                 Assert.That(Text(command, $"SELECT COUNT(*) FROM dbo.[{table}] WHERE CAST([Long] AS VARCHAR(20)) = N'{Cyrillic}'"), Is.EqualTo("2"), "the TEXT column");
             });
 
             Deliver();
             Assert.That(Text(command, $"SELECT CONVERT(BIGINT, MAX([Version])) FROM dbo.[{table}]"), Is.EqualTo(version),
-                "nothing changed, a value holding a character its column cannot store included");
+                "nothing changed");
         }
         finally
         {
@@ -655,15 +655,13 @@ EXEC('ALTER DATABASE [{db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' +
         try
         {
             Text(command, $"CREATE TABLE dbo.[{table}] ({string.Format(CollatedColumns, "PRIMARY KEY")}); INSERT dbo.[{table}] ([Code], [Plain]) VALUES (N'{Cyrillic}', 'mine')");
-            // The second row's key holds a character its column cannot store. It is the same row on the next deploy, not a new one.
-            var data = CollatedRows("Json").Replace("\\u043c", "\\u65e5");
-            if (encoding == "Xml") data = MergeScriptHelper.JsonPayloadToXml(data);
+            var data = CollatedRows(encoding);
             void Deliver() => Text(command, DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform.SqlServer), command, "SqlServer", "dbo", table,
                 data, "[Code]", disableTriggers: false, deferredColumns: ["Wide"], contentEncoding: encoding));
             Deliver();
             Assert.DoesNotThrow(Deliver, "a second deploy");
 
-            Assert.That(CollatedContent(command, $"dbo.[{table}]"), Is.EqualTo("CFF0E8:::6D696E65 C4E03F:613F622020::62"));
+            Assert.That(CollatedContent(command, $"dbo.[{table}]"), Is.EqualTo("CFF0E8:::6D696E65 C4E0EC:61E0622020::62"));
         }
         finally
         {
@@ -685,7 +683,150 @@ EXEC('ALTER DATABASE [{db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' +
             Deliver("y");
 
             var wide = kind == "memory-optimized" ? "7900" : "7800";
-            Assert.That(CollatedContent(cmd, "dbo.T"), Is.EqualTo($"CFF0E8:CFF0E82020:{wide}:636166E9 C4E0EC:613F622020:1F0440043804:62"));
+            Assert.That(CollatedContent(cmd, "dbo.T"), Is.EqualTo($"CFF0E8:CFF0E82020:{wide}:636166E9 C4E0EC:61E0622020:1F0440043804:62"));
+        });
+
+    private const string UnfitColumns =
+        "[Id] INT NOT NULL {0}, [Plain] VARCHAR(20) NULL, [Other] CHAR(5) COLLATE Cyrillic_General_CI_AS NULL, [Long] TEXT NULL, [Wide] NVARCHAR(20) NULL";
+    private const string Unfit = "a character that its column's code page does not have";
+
+    // SQL Server stores a question mark for a character the column's code page lacks, or a character that looks like it
+    // ("e" for an e with an accent), and reports nothing.
+    private static readonly string[] UnfitValues =
+    [
+        """ "Plain": "При" """, """ "Other": "caf\u00e9" """, """ "Other": "日" """, """ "Long": "При" """, """ "Plain": { "a": "При" } """
+    ];
+
+    [Test]
+    public void BuildMergeScript_ACharacterTheColumnCannotStore_IsRefused_AndNothingIsStored(
+        [ValueSource(nameof(UnfitValues))] string value, [Values("Json", "Xml")] string encoding, [Values] bool update, [Values] bool deferred)
+    {
+        using var command = _connection.CreateCommand();
+        var table = $"_test_unfit_{Guid.NewGuid():N}"[..40];
+        try
+        {
+            Text(command, $"CREATE TABLE dbo.[{table}] ({string.Format(UnfitColumns, "PRIMARY KEY")}); INSERT dbo.[{table}] ([Id], [Plain]) VALUES (1, 'mine')");
+            void Deliver(int id)
+            {
+                var data = $"[{{\"Id\":3,\"Plain\":\"caf\\u00e9\",\"Other\":\"{Cyrillic}  \",\"Wide\":\"日\"}},{{\"Id\":{id},{value}}}]";
+                if (encoding == "Xml") data = MergeScriptHelper.JsonPayloadToXml(data);
+                Text(command, deferred
+                    ? DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform.SqlServer), command, "SqlServer", "dbo", table,
+                        data, "[Id]", disableTriggers: false, deferredColumns: ["Wide"], contentEncoding: encoding)
+                    : MergeScriptHelper.BuildMergeScript(Platform.SqlServer, command, "dbo", table, data, "[Id]",
+                        mergeUpdate: update, mergeDelete: false, disableTriggers: true, tokenizeScripts: false, mergeFilter: null, contentEncoding: encoding));
+            }
+
+            Assert.That(() => Deliver(2), Throws.InstanceOf<System.Data.Common.DbException>().With.Message.Contains(Unfit));
+            Assert.That(Text(command, $"SELECT CONCAT(COUNT(*), MAX([Plain])) FROM dbo.[{table}]"), Is.EqualTo("1mine"));
+
+            if (update && !deferred)
+                Assert.That(() => Deliver(1), Throws.InstanceOf<System.Data.Common.DbException>().With.Message.Contains(Unfit), "over a row that is there");
+            else
+            {
+                Assert.DoesNotThrow(() => Deliver(1), "an insert-only delivery does not store the row that is there");
+                Assert.That(Text(command, $"SELECT CONCAT(COUNT(*), MAX([Plain])) FROM dbo.[{table}]"), Is.EqualTo("2mine"));
+            }
+        }
+        finally
+        {
+            Text(command, $"DROP TABLE IF EXISTS dbo.[{table}]");
+        }
+    }
+
+    [Test]
+    public void BuildMergeScript_TextItsColumnCanStore_IsDelivered_WhateverTheCodePage([Values("Json", "Xml")] string encoding)
+    {
+        using var command = _connection.CreateCommand();
+        var table = $"_test_fit_{Guid.NewGuid():N}"[..40];
+        try
+        {
+            Text(command, $"CREATE TABLE dbo.[{table}] ([Id] INT PRIMARY KEY, [Utf8] VARCHAR(20) COLLATE Latin1_General_100_CI_AS_SC_UTF8 NULL, " +
+                          "[Kanji] CHAR(10) COLLATE Japanese_CI_AS NULL, [Plain] VARCHAR(20) NULL, [Wide] NVARCHAR(20) NULL)");
+            var data = """[{"Id":1,"Utf8":"日😀","Kanji":"日本  ","Plain":"café € ","Wide":"日😀"}]""";
+            if (encoding == "Xml") data = MergeScriptHelper.JsonPayloadToXml(data);
+
+            Text(command, MergeScriptHelper.BuildMergeScript(Platform.SqlServer, command, "dbo", table, data, "[Id]",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, contentEncoding: encoding));
+
+            Assert.That(Text(command, $"SELECT CONCAT([Utf8], '|', RTRIM([Kanji]), '|', [Plain], '|', [Wide]) COLLATE Latin1_General_100_BIN2 FROM dbo.[{table}]"),
+                Is.EqualTo("日😀|日本|café € |日😀"));
+        }
+        finally
+        {
+            Text(command, $"DROP TABLE IF EXISTS dbo.[{table}]");
+        }
+    }
+
+    // A script DataTongs writes takes its rows from the content file, whose characters can be written as escapes.
+    [Test]
+    public void BuildMergeScript_AScriptWhoseContentIsAToken_RefusesAnEscapedCharacterTheColumnCannotStore([Values("Json", "Xml")] string encoding)
+    {
+        using var command = _connection.CreateCommand();
+        var table = $"_test_unfit_{Guid.NewGuid():N}"[..40];
+        try
+        {
+            Text(command, $"CREATE TABLE dbo.[{table}] ([Id] INT PRIMARY KEY, [Plain] VARCHAR(20) NULL)");
+            var rows = """[{"Id":1,"Plain":"x"}]""";
+            var script = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, command, "dbo", table, encoding == "Xml" ? MergeScriptHelper.JsonPayloadToXml(rows) : rows,
+                "[Id]", mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: true, mergeFilter: null, contentEncoding: encoding, contentFileToken: "Rows");
+            Assert.That(script, Does.Contain("{{Rows}}"), "setup");
+
+            script = script.Replace("{{Rows}}", encoding == "Xml"
+                ? "<rows><row><c n=\"Id\">1</c><c n=\"Plain\">&#x41F;</c></row></rows>"
+                : """[{"Id":1,"Plain":"\u041F"}]""");
+            Assert.That(() => Text(command, script), Throws.InstanceOf<System.Data.Common.DbException>().With.Message.Contains(Unfit));
+            Assert.That(Text(command, $"SELECT COUNT(*) FROM dbo.[{table}]"), Is.EqualTo("0"));
+        }
+        finally
+        {
+            Text(command, $"DROP TABLE IF EXISTS dbo.[{table}]");
+        }
+    }
+
+    // As question marks the key names another row, which an insert-only delivery would take for the delivered one.
+    [Test]
+    public void BuildMergeScript_AKeyTheColumnCannotStore_IsRefused_ThoughTheChangedKeyIsThere(
+        [Values("Json", "Xml")] string encoding, [Values] bool update, [Values] bool deferred)
+    {
+        using var command = _connection.CreateCommand();
+        var table = $"_test_unfit_{Guid.NewGuid():N}"[..40];
+        try
+        {
+            Text(command, $"CREATE TABLE dbo.[{table}] ([Code] VARCHAR(20) PRIMARY KEY, [Plain] VARCHAR(20) NULL); INSERT dbo.[{table}] VALUES ('???', 'mine')");
+            var data = $"[{{\"Code\":\"{Cyrillic}\",\"Plain\":\"x\"}}]";
+            if (encoding == "Xml") data = MergeScriptHelper.JsonPayloadToXml(data);
+
+            Assert.That(() => Text(command, deferred
+                    ? DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform.SqlServer), command, "SqlServer", "dbo", table,
+                        data, "[Code]", disableTriggers: false, deferredColumns: ["Plain"], contentEncoding: encoding)
+                    : MergeScriptHelper.BuildMergeScript(Platform.SqlServer, command, "dbo", table, data, "[Code]",
+                        mergeUpdate: update, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, contentEncoding: encoding)),
+                Throws.InstanceOf<System.Data.Common.DbException>().With.Message.Contains(Unfit));
+            Assert.That(Text(command, $"SELECT CONCAT(COUNT(*), MAX([Plain])) FROM dbo.[{table}]"), Is.EqualTo("1mine"));
+        }
+        finally
+        {
+            Text(command, $"DROP TABLE IF EXISTS dbo.[{table}]");
+        }
+    }
+
+    [Test]
+    public void BuildMergeScript_ACharacterTheColumnCannotStore_IsRefused_OnATableMergeCannotTarget(
+        [Values("memory-optimized", "append-only ledger")] string kind, [Values("Json", "Xml")] string encoding, [Values] bool update) =>
+        OnATableMergeCannotTarget(kind, (cmd, key, options) =>
+        {
+            Text(cmd, $"CREATE TABLE dbo.T ({string.Format(UnfitColumns.Replace("[Long] TEXT", "[Long] VARCHAR(MAX)"), key)}) {options}");
+            var data = $"[{{\"Id\":1,\"Plain\":\"{Cyrillic}\"}}]";
+            if (encoding == "Xml") data = MergeScriptHelper.JsonPayloadToXml(data);
+            var script = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd, "dbo", "T", data, "[Id]",
+                mergeUpdate: update, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, contentEncoding: encoding);
+
+            // In a transaction too: that is how the refused row is looked for.
+            Assert.That(() => Text(cmd, script), Throws.InstanceOf<System.Data.Common.DbException>().With.Message.Contains(Unfit));
+            Assert.That(() => Text(cmd, $"BEGIN TRANSACTION;\r\n{script}"), Throws.InstanceOf<System.Data.Common.DbException>().With.Message.Contains(Unfit));
+            Text(cmd, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION");
+            Assert.That(Text(cmd, "SELECT COUNT(*) FROM dbo.T"), Is.EqualTo("0"));
         });
 
     #endregion
