@@ -267,7 +267,7 @@ Text is read whole and a value its type cannot hold is an error, so the table re
 
 The script runs in the `+00:00` time zone it was extracted in, so `TIMESTAMP` values arrive unchanged, and puts the session's zone back afterwards. Tables are named without their database, so a script writes into the database it is deployed to, not the one the data came from.
 
-The row source depends on the source's version. MariaDB 10.2-10.5 has no `JSON_TABLE`, so a script from one reads the rows with a recursive CTE instead, and when the rows are inlined a large table is delivered in chunks. MariaDB patches whose `JSON_TABLE` misreads strings get the same CTE. MySQL 5.7 has neither, so DataTongs writes no script for a 5.7 source and logs why; deliver data there with manual data scripts. See [Engine Version Compatibility](engine-compatibility.md).
+The row source depends on the source's version. MariaDB 10.2-10.5 has no `JSON_TABLE`, so a script from one reads the rows with a recursive CTE instead, and when the rows are inlined a large table is delivered in chunks. MariaDB patches whose `JSON_TABLE` misreads strings get the same CTE. MySQL 5.7 has neither, so DataTongs writes no script for a 5.7 source and logs why; deliver data there with manual data scripts. See [Engine Version Compatibility](engine-compatibility.md). MariaDB 10.2.13 cannot read a number written with an exponent (`1.5e10`) out of JSON, so there the script fails and stores nothing; write such a value without the exponent, or as a string, in the data.
 
 ---
 
