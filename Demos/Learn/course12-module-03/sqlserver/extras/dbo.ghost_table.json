@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../.json-schemas/tables.sqlserver.schema",
+  "Name": "[ghost_table]",
+  "Indexes": [
+    {
+      "Name": "[IX_ghost_never_lands]",
+      "IndexColumns": "[id]",
+      "PrimaryKey": false,
+      "Unique": false
+    }
+  ]
+}

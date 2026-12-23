@@ -98,7 +98,14 @@ nothing either.
 ## Step 4: A table that is not there fails the deploy
 
 Worth knowing before you design a package around this. Declare an index on a table the database does
-not have, and the run does **not** skip it:
+not have, and the run does **not** skip it. Each engine folder has one in `extras/`: an index on `ghost_table`,
+a table nobody created. Copy it into the package and deploy:
+
+```bash
+# from course12-module-03
+cp <engine>/extras/*ghost_table.json <engine>/Package/Templates/Main/Tables/
+cd <engine> && schemaquench --ConfigFile:deploy.settings.json ; cd ..      # exit 2
+```
 
 ```text
         Creating index [dbo].[ghost_table].[IX_ghost_never_lands]
@@ -115,6 +122,13 @@ explicitly.
 > engine tested. That was reported from this lab and [corrected](https://github.com/Schema-Smith/SchemaSmith/blob/main/docs/end-user/reference/schema-packages.md):
 > the docs now say a declared table absent from the target **fails the deploy**, and point at
 > `ShouldApplyExpression` as the supported way to cover a vendor's optional modules.
+
+Take the ghost table back out before you move on:
+
+```bash
+# from course12-module-03
+rm <engine>/Package/Templates/Main/Tables/*ghost_table.json
+```
 
 ## Cleanup
 

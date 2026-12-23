@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../.json-schemas/tables.postgresql.schema",
+  "Schema": "public",
+  "Name": "ghost_table",
+  "Indexes": [
+    {
+      "Name": "ix_ghost_never_lands",
+      "IndexColumns": "id",
+      "PrimaryKey": false,
+      "Unique": false
+    }
+  ]
+}
