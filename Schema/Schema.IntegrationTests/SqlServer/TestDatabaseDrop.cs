@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Data.SqlClient;
@@ -106,23 +107,40 @@ END";
         // Retried on any engine error, not only a deadlock: a Query Store write that fails while the database is being set
         // single-user ("An operation to read/write to the Query Store failed") is transient as well, and an unretried one
         // leaked the database. A drop that still fails says which database is left and why, so the leak is loud.
+        RunWithRetries(master, sql, database, Thread.Sleep);
+    }
+
+    /// <summary>
+    /// An error severe enough closes the connection, so it is opened again before a retry: a retry on the closed one fails
+    /// with "the connection is closed", which would replace the error that says why the drop failed.
+    /// </summary>
+    internal static void RunWithRetries(IDbCommand master, string sql, string database, Action<TimeSpan> wait)
+    {
         const int attempts = 5;
+        DbException first = null;
         for (var attempt = 1; attempt <= attempts; attempt++)
         {
             try
             {
+                if (master.Connection is { State: not ConnectionState.Open } connection)
+                {
+                    connection.Close();
+                    connection.Open();
+                }
                 master.CommandText = sql;
                 master.ExecuteNonQuery();
                 return;
             }
-            catch (SqlException e) when (attempt < attempts)
+            catch (DbException e)
             {
-                Thread.Sleep(TimeSpan.FromMilliseconds(500 * attempt + (e.Number == 1205 ? 0 : 500)));
-            }
-            catch (SqlException e)
-            {
-                throw new InvalidOperationException(
-                    $"Test database {database} could not be dropped after {attempts} attempts and is left on the server; drop it by hand. Last error: {e.Message}", e);
+                first ??= e;
+                if (attempt == attempts)
+                {
+                    var last = e.Message == first.Message ? "" : $" Last error: {e.Message}";
+                    throw new InvalidOperationException(
+                        $"Test database {database} could not be dropped after {attempts} attempts and is left on the server; drop it by hand. First error: {first.Message}{last}", first);
+                }
+                wait(TimeSpan.FromMilliseconds(500 * attempt + (e is SqlException { Number: 1205 } ? 0 : 500)));
             }
         }
     }
