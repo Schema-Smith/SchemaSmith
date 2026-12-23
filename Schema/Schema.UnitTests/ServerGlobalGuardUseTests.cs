@@ -17,10 +17,19 @@ namespace Schema.UnitTests;
 [TestFixture]
 public class ServerGlobalGuardUseTests
 {
-    private static readonly Regex SetGlobal = new(@"""\s*SET\s+(?:GLOBAL\s+|PERSIST\s+|@@GLOBAL\.|@@PERSIST\.)(\w+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex SetGlobal = new(@"(?:^|["";])\s*SET\s+(?:GLOBAL\s+|PERSIST\s+|@@GLOBAL\.|@@PERSIST\.)(\w+)", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
     private static readonly Regex Guarded = new(@"ServerGlobalGuard\.(Exclusive|Variable|Set)\([^;]*?""(\w+)""", RegexOptions.CultureInvariant);
 
     private static readonly Regex SetByTheGuard = new(@"ServerGlobalGuard\.Set\([^;]*?""(\w+)""", RegexOptions.CultureInvariant);
+
+    // The guard is for MySQL and MariaDB only: no SQL Server or PostgreSQL test needs one while each has no server-wide
+    // setting that a test changes and restores.
+    private static readonly Regex SetForTheServer = new(
+        @"\bsp_configure\b[^;""]*|\bALTER\s+SERVER\s+CONFIGURATION\b[^;""]*|\bDBCC\s+TRACE(?:ON|OFF)\s*\([^)]*-1\s*\)|\bALTER\s+DATABASE\s+\[?(?:master|model|msdb|tempdb)\b[^;""]*|\bALTER\s+SYSTEM\b[^;""]*",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // Turned on where it is off and left on, so no test can take it from another.
+    private const string LeftOnForEveryTest = "sp_configure 'contained database authentication', 1";
 
     private sealed record Setter(string File, string Variable, string Text);
 
@@ -30,12 +39,19 @@ public class ServerGlobalGuardUseTests
     internal static bool LacksItsCategory(string text) =>
         text.Contains("ServerGlobalGuard.Exclusive(", StringComparison.Ordinal) && !text.Contains("[Category(\"ServerGlobal\")]", StringComparison.Ordinal);
 
-    private static IReadOnlyList<Setter> Setters() =>
+    internal static IEnumerable<string> ServerSettingsIn(string text) =>
+        text.Split('\n').Where(line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal))
+            .SelectMany(line => SetForTheServer.Matches(line)).Select(m => m.Value.Trim());
+
+    private static IEnumerable<(string File, string Text)> TestsOnASharedServer() =>
         RepoSources.CSharpFiles(includeTestProjects: true)
             .Select(path => (Path: path, File: Path.GetRelativePath(RepoSources.Root, path).Replace('\\', '/')))
             .Where(f => f.File.Contains(".IntegrationTests/", StringComparison.Ordinal)
                         && !f.File.Contains("/ServerSettings/", StringComparison.Ordinal) && !f.File.Contains("/DisposableServer/", StringComparison.Ordinal))
-            .Select(f => (f.File, Text: File.ReadAllText(f.Path)))
+            .Select(f => (f.File, Text: File.ReadAllText(f.Path)));
+
+    private static IReadOnlyList<Setter> Setters() =>
+        TestsOnASharedServer()
             .SelectMany(f => SetGlobal.Matches(f.Text).Concat(SetByTheGuard.Matches(f.Text)).Select(m => new Setter(f.File, m.Groups[1].Value, f.Text)))
             .DistinctBy(s => (s.File, s.Variable))
             .ToList();
@@ -55,6 +71,19 @@ public class ServerGlobalGuardUseTests
         Assert.That(Setters().Where(s => LacksItsCategory(s.Text)).Select(s => s.File).Distinct(), Is.Empty,
             "without [Category(\"ServerGlobal\")] the runner starts it beside the processes it waits for");
 
+    [Test]
+    public void NoTestChangesASqlServerOrPostgreSqlServerSetting()
+    {
+        var settings = TestsOnASharedServer().SelectMany(f => ServerSettingsIn(f.Text).Select(s => (f.File, Statement: s))).ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(settings.Count(s => s.Statement == LeftOnForEveryTest), Is.GreaterThan(0), "the search reads the one setting that is allowed; none means it finds nothing");
+            Assert.That(settings.Where(s => s.Statement != LeftOnForEveryTest).Select(s => $"{s.File}: {s.Statement}").Distinct(), Is.Empty,
+                "the whole server sees it, other test processes included: put the test in ServerSettings, which has a server of its own, or give these engines a guard");
+        });
+    }
+
     // The runner compares these globals around each engine's processes: a killed setter leaves its value behind.
     [Test]
     public void TheRunnerReadsBackEveryGlobalATestSets()
@@ -65,6 +94,25 @@ public class ServerGlobalGuardUseTests
         Assert.That(Setters().Select(s => s.Variable).Distinct().Where(v => !listed.Contains($"\"{v}\"", StringComparison.Ordinal)), Is.Empty,
             "add it to SERVER_GLOBALS in scripts/suite_processes.py");
     }
+
+    [TestCase("Exec(\"EXEC sp_configure 'max degree of parallelism', 1; RECONFIGURE;\");", "sp_configure 'max degree of parallelism', 1")]
+    [TestCase("Exec($\"EXEC sp_configure '{name}', 1\");", "sp_configure '{name}', 1")]
+    [TestCase("Exec(\"EXEC sp_configure 'contained database authentication', 0\");", "sp_configure 'contained database authentication', 0")]
+    [TestCase("Exec(\"ALTER SERVER CONFIGURATION SET PROCESS AFFINITY CPU = 0\");", "ALTER SERVER CONFIGURATION SET PROCESS AFFINITY CPU = 0")]
+    [TestCase("Exec(\"DBCC TRACEON(1222, -1)\");", "DBCC TRACEON(1222, -1)")]
+    [TestCase("Exec(\"ALTER DATABASE [model] SET RECOVERY SIMPLE\");", "ALTER DATABASE [model] SET RECOVERY SIMPLE")]
+    [TestCase("Exec(\"ALTER SYSTEM SET work_mem = '1MB'\");", "ALTER SYSTEM SET work_mem = '1MB'")]
+    [TestCase("Exec(\"DBCC TRACEON(1222)\");", null)]
+    [TestCase("Exec(\"ALTER DATABASE [model_copy] SET RECOVERY SIMPLE\");", null)]
+    [TestCase("// sp_configure 'filestream access level'", null)]
+    public void TheSearchForServerSettings_FindsEachForm(string line, string found) =>
+        Assert.That(ServerSettingsIn(line), Is.EqualTo(found == null ? [] : new[] { found }));
+
+    [TestCase("Exec(\"SET GLOBAL some_global = 1\");")]
+    [TestCase("Exec(\"USE x; SET GLOBAL some_global = 1\");")]
+    [TestCase("    SET @@GLOBAL.some_global = 1;")]
+    public void TheCensus_FindsASetterAnywhereInAStatement(string line) =>
+        Assert.That(SetGlobal.Matches(line).Select(m => m.Groups[1].Value), Is.EqualTo(new[] { "some_global" }));
 
     [Test]
     public void TheChecks_CatchAMissingGuardAndAMissingCategory()
