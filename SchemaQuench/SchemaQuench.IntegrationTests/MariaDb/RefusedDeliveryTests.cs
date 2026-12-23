@@ -20,6 +20,8 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     protected override string Table(string name) => $"`{MainDb}`.`rfd_{name}`";
     protected override bool HasMergeDisableTriggers => false;
 
+    protected override void AllowUpdates() => Exec($"DROP TRIGGER `{MainDb}`.rfd_touched");
+
     protected override void AssertRedeliveryTouchesNothing(Action redeliver, string table, int id)
     {
         Exec($"CREATE TRIGGER `{MainDb}`.rfd_touched BEFORE UPDATE ON {table} FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'the row was updated'");

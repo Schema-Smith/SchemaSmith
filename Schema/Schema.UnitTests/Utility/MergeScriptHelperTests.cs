@@ -858,8 +858,9 @@ public class MergeScriptHelperTests
             mergeUpdate: false, mergeDelete: false, disableTriggers: true,
             tokenizeScripts: false, mergeFilter: null);
 
-        Assert.That(result, Does.Contain("DISABLE TRIGGER ALL"));
-        // By name, and only those that were on.
+        // By name, only those that were on, and none that enforces a key or a constraint.
+        Assert.That(result, Does.Contain("DISABLE TRIGGER %I").And.Contain("c.contype <> 't'"));
+        Assert.That(result, Does.Not.Contain("DISABLE TRIGGER ALL"));
         Assert.That(result, Does.Contain("tgenabled <> 'D'").And.Contain("EXECUTE triggers_on"));
         Assert.That(result, Does.Not.Contain("ENABLE TRIGGER ALL"));
     }
@@ -2731,8 +2732,8 @@ public class MergeScriptHelperTests
             disableRules: false, updateDescendents: true,
             destSchemaOverride: "{{SchemaName}}");
 
-        Assert.That(result, Does.Contain("ALTER TABLE \"{{SchemaName}}\".\"customers\""),
-            "PostgreSQL ALTER TABLE (trigger disable/enable) must use the destination override.");
+        Assert.That(result, Does.Contain("'\"{{SchemaName}}\".\"customers\"'::regclass"),
+            "PostgreSQL trigger disable/enable must use the destination override.");
         // SETVAL block reads MAX(col) from destination table — must use override.
         Assert.That(result, Does.Contain("FROM \"{{SchemaName}}\".\"customers\""),
             "SETVAL block FROM clause must use the destination override.");

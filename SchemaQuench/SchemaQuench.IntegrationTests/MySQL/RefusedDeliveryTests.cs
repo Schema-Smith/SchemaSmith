@@ -27,6 +27,8 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
             Assert.Ignore("Data delivery requires MySQL 8.0 (JSON_TABLE); this target downgrades it.");
     }
 
+    protected override void AllowUpdates() => Exec($"DROP TRIGGER `{MainDb}`.rfd_touched");
+
     protected override void AssertRedeliveryTouchesNothing(Action redeliver, string table, int id)
     {
         Exec($"CREATE TRIGGER `{MainDb}`.rfd_touched BEFORE UPDATE ON {table} FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'the row was updated'");

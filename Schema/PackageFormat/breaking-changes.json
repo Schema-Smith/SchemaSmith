@@ -37,6 +37,11 @@
       "packageFormat": false
     },
     {
+      "release": "Unreleased",
+      "entry": "PostgreSQL: a delivery with `MergeDisableTriggers` keeps foreign keys enforced",
+      "packageFormat": false
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

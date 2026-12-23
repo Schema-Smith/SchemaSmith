@@ -108,7 +108,7 @@ The typical placement inside a schema package is `ScriptPath` pointing at `Templ
 |-----|------|---------|-------------|
 | `ShouldCast:OutputScripts` | bool | `true` | Generate merge scripts. When `false`, only `.tabledata` files are written. Also skipped, per table, when `--ConfigureDataDelivery` actually configured delivery for that table -- see [Delivery takes precedence over merge scripts](#delivery-takes-precedence-over-merge-scripts). |
 | `ShouldCast:OutputContentFiles` | bool | `true` | Write raw data to sibling `.tabledata` content files. Set to `false` to skip writing content files (and, transitively, to skip `ConfigureDataDelivery` since the configurator needs a content file path to record). |
-| `ShouldCast:DisableTriggers` | bool | `false` | **SQL Server and PostgreSQL.** The generated script turns the table's triggers off and puts each back as it was. On PostgreSQL that needs superuser when the table has foreign-key or deferrable-constraint triggers. MySQL and MariaDB cannot disable a trigger, so there it has no effect. See [DisableTriggers](#disabletriggers). |
+| `ShouldCast:DisableTriggers` | bool | `false` | **SQL Server and PostgreSQL.** The generated script turns the table's triggers off and puts each back as it was. Foreign keys and other constraints stay enforced. MySQL and MariaDB cannot disable a trigger, so there it has no effect. See [DisableTriggers](#disabletriggers). |
 | `ShouldCast:MergeUpdate` | bool | `true` | Includes the update branch (matched rows whose data has changed). |
 | `ShouldCast:MergeDelete` | bool | `false` | **Opt-in, because this branch deletes data.** Includes the delete branch (target rows missing from the source). SQL Server emits `WHEN NOT MATCHED BY SOURCE THEN DELETE` inside the `MERGE`, and so does PostgreSQL from a 17 or later source; from an older PostgreSQL source, and always on MySQL and MariaDB, the delete is a separate statement after the insert. See [MergeDelete](#mergedelete). |
 | `ShouldCast:ConfigureDataDelivery` | bool | `false` | After extraction, write a `DataDelivery` block into each matching table's JSON file. See [--ConfigureDataDelivery](#--configuredatadelivery). |
@@ -191,7 +191,7 @@ DECLARE
   nextval BIGINT;
 BEGIN
 <note the triggers that are on and their modes>        -- if DisableTriggers
-ALTER TABLE "public"."shippers" DISABLE TRIGGER ALL;   -- if DisableTriggers
+<turn those off, by name>                              -- if DisableTriggers
 MERGE INTO "public"."shippers" AS "Target"
 USING (
     WITH my_tables(arr) AS (VALUES(v_json::JSON))
@@ -336,7 +336,7 @@ This extracts only active flags and, if `MergeDelete` is on, only deletes active
 
 When enabled on SQL Server or PostgreSQL, each generated script turns off the table's triggers that are on, and turns the same ones back on afterwards in the mode they had. A trigger you keep disabled stays disabled. An error or a lost connection takes the change back, except on a SQL Server memory-optimized table, where a connection lost during the merge leaves the triggers off. Use this when the target table has audit or notification triggers whose side effects are undesirable during a bulk data refresh.
 
-- **PostgreSQL:** `ALL` includes the internal triggers that enforce foreign keys and deferrable unique or exclusion constraints, on the table that declares a foreign key and on the table it references. Disabling those needs superuser, so on such a table a deploy that runs as an ordinary role fails, and while they are off the rows being written are not checked against those constraints. To disable only your own triggers, edit the generated script to `DISABLE TRIGGER USER`; a delivery configured with `--ConfigureDataDelivery` writes no script to edit.
+- **PostgreSQL:** the triggers PostgreSQL itself uses to enforce foreign keys and deferrable unique or exclusion constraints stay on, so a row they refuse is refused, and the role that owns the table can run the script. A script generated before this release runs `DISABLE TRIGGER ALL`, which turns those off too: it needs superuser on such a table and stores rows the constraints refuse. Generate it again. On PostgreSQL 13 and earlier, turning off a partitioned table's row triggers still needs superuser, because each partition's copy of the trigger counts as an internal one.
 - **MySQL and MariaDB:** neither engine can disable a trigger, so the setting has no effect and the table's triggers fire during the delivery.
 
 The generated scripts are plain SQL files -- you can edit them to disable specific triggers rather than all of them when fine-grained control is needed.

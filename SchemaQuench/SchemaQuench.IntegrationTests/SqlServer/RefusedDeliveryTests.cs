@@ -27,6 +27,11 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     protected override void CreateTrigger(string name) =>
         Exec($"EXEC [{MainDb}].sys.sp_executesql N'CREATE TRIGGER [dbo].[{name}] ON [dbo].[rfd_row] AFTER INSERT AS RETURN'");
     protected override void DisableTrigger(string name) => Exec($"ALTER TABLE {Table("row")} DISABLE TRIGGER [{name}]");
+    protected override string SinglePrecisionType => "REAL";
+    protected override string DoublePrecisionType => "FLOAT";
+    // The MERGE follows the ALTER TABLEs in the script. Reading the table's own state from here would wait on them.
+    protected override string WaitingSessionSql() => "SELECT session_id FROM sys.dm_exec_requests WHERE blocking_session_id = @@SPID AND command = 'MERGE'";
+    protected override string EndSessionSql(object session) => $"KILL {session}";
     protected override string TriggerStates() =>
         $"{Scalar($"SELECT MIN([name] + '=' + CAST(is_disabled AS CHAR(1))) + ', ' + MAX([name] + '=' + CAST(is_disabled AS CHAR(1))) FROM [{MainDb}].sys.triggers WHERE [name] LIKE 'rfd[_]%'")}";
 }

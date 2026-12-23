@@ -1649,29 +1649,27 @@ DELETE FROM {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableN
         return mergeSQL;
     }
 
-    /// <summary>
-    /// PostgreSQL &lt; 15 upsert: MERGE does not exist, so the insert/update half is emitted as a manual
-    /// UPDATE (matched rows, changed-only) followed by an INSERT ... WHERE NOT EXISTS (unmatched rows) —
-    /// the faithful MERGE equivalent. Unlike INSERT ... ON CONFLICT this uses the same NULL-safe key
-    /// predicate the MERGE ON clause uses (so '*'-prefixed nullable keys work correctly) and requires no
-    /// unique/exclusion constraint on the match columns. The delete-on-absence half is the caller's
-    /// standalone DELETE. Mirrors the MERGE path's trigger-disable, identity OVERRIDING, sequence
-    /// re-seed, changed-only compare (IS DISTINCT FROM, with xml/json text/jsonb casts), and rule
-    /// disable/enable wrapping.
-    /// </summary>
     // MergeDisableTriggers turns off the triggers that are on and turns those same ones back on, each in the mode it had:
     // ENABLE TRIGGER ALL turned on one the user keeps off, and made a replica or always trigger an ordinary one. Runs in the
     // delivery's DO block, so a refused row, a cancelled run or a lost connection takes the change back with it.
+    // PostgreSQL enforces foreign keys and deferrable unique and exclusion constraints with triggers of its own. Those stay
+    // on: off, a row the table's keys refuse was stored. A trigger's copy on a partition is marked internal before
+    // PostgreSQL 15 and belongs to no constraint.
     internal static string TriggersOffPostgreSql(string target, bool withDescendants)
     {
         var literal = target.Replace("'", "''");
         var tables = withDescendants
             ? $"(WITH RECURSIVE r AS (SELECT '{literal}'::regclass::oid AS oid UNION SELECT i.inhrelid FROM pg_inherits i JOIN r ON i.inhparent = r.oid) SELECT oid FROM r)"
             : $"('{literal}'::regclass)";
+        var own = $"FROM pg_trigger WHERE tgenabled <> 'D' AND tgrelid IN {tables}\n" +
+                  "                    AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.oid = tgconstraint AND c.contype <> 't')";
         return "triggers_on := (SELECT string_agg(format('ALTER TABLE ONLY %s ENABLE %sTRIGGER %I;', tgrelid::regclass, " +
                "CASE tgenabled WHEN 'R' THEN 'REPLICA ' WHEN 'A' THEN 'ALWAYS ' ELSE '' END, tgname), ' ')\n" +
-               $"                  FROM pg_trigger WHERE tgenabled <> 'D' AND tgrelid IN {tables});\n" +
-               $"ALTER TABLE {(withDescendants ? "" : "ONLY ")}{target} DISABLE TRIGGER ALL;";
+               $"                  {own});\n" +
+               "IF triggers_on IS NOT NULL THEN\n" +
+               "  EXECUTE (SELECT string_agg(format('ALTER TABLE ONLY %s DISABLE TRIGGER %I;', tgrelid::regclass, tgname), ' ')\n" +
+               $"                  {own});\n" +
+               "END IF;";
     }
 
     internal const string TriggersOnPostgreSql = "IF triggers_on IS NOT NULL THEN EXECUTE triggers_on; END IF;";
@@ -1687,6 +1685,16 @@ DELETE FROM {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableN
         return tag;
     }
 
+    /// <summary>
+    /// PostgreSQL &lt; 15 upsert: MERGE does not exist, so the insert/update half is emitted as a manual
+    /// UPDATE (matched rows, changed-only) followed by an INSERT ... WHERE NOT EXISTS (unmatched rows) —
+    /// the faithful MERGE equivalent. Unlike INSERT ... ON CONFLICT this uses the same NULL-safe key
+    /// predicate the MERGE ON clause uses (so '*'-prefixed nullable keys work correctly) and requires no
+    /// unique/exclusion constraint on the match columns. The delete-on-absence half is the caller's
+    /// standalone DELETE. Mirrors the MERGE path's trigger-disable, identity OVERRIDING, sequence
+    /// re-seed, changed-only compare (IS DISTINCT FROM, with xml/json text/jsonb casts), and rule
+    /// disable/enable wrapping.
+    /// </summary>
     private static string BuildPostgreSqlLegacyUpsert(PostgreSqlTableShape shape, string tableName,
         string destSchema, bool updateDescendents, bool mergeUpdate, bool disableTriggers, string jsonValue,
         string jsonColumns, string keyColumns, string identAndSeq,
@@ -2376,6 +2384,10 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
                 return $"CAST(CONVERT({live} USING utf8mb4) AS BINARY) <=> CAST(CONVERT({AsStoredMySql(c, delivered)} USING utf8mb4) AS BINARY)";
             // MySQL refuses to compare a VECTOR at all (1210), so its bytes are compared.
             if (c.DataType.Equals("vector", StringComparison.OrdinalIgnoreCase)) return $"HEX({live}) <=> HEX({delivered})";
+            // A FLOAT keeps the nearest single-precision number, so 0.1 as stored is not the delivered 0.1 where that is read as
+            // text or a double. Within half a step of the delivered number is what storing it would give.
+            if (c.DataType.Equals("float", StringComparison.OrdinalIgnoreCase))
+                return $"({live} <=> {delivered} OR COALESCE(ABS({live} - {delivered}) <= POW(2, FLOOR(LOG2(ABS({delivered}))) - 24), FALSE))";
             return $"{live} <=> {delivered}";
         }
 
@@ -2607,7 +2619,8 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // arrived rounded however JSON_TABLE declared it. Before MySQL 9 it also reads some numbers of 16 or 17 digits one bit
     // off, so a DOUBLE arrived changed, and the largest FLOAT as NULL. A JSON string converts exactly. This writes the
     // numbers under the named keys of each row object as strings, by text, so nothing else in the payload -- nested
-    // documents, string contents, spacing -- changes. MariaDB keeps the digits either way.
+    // documents, string contents, spacing -- changes. MariaDB keeps the digits either way;
+    // below 10.6 its numbers are quoted for the reason QuoteInexactNumbersMySql gives.
     internal static string QuoteRowNumbers(string json, ISet<string> keys)
     {
         if (json == null || keys.Count == 0) return json;
@@ -2764,7 +2777,12 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
 
     internal static string QuoteInexactNumbersMySql(string tableData, int versionNum, List<MySqlColumnInfo> columns)
     {
-        if (IsMariaDbVersionNum(versionNum)) return tableData;
+        // MariaDB 10.2.13 cannot take a number with an exponent out of a document (JSON_EXTRACT gives NULL and a syntax
+        // error; 10.2.21 reads it), and a string it can.
+        if (IsMariaDbVersionNum(versionNum))
+            return MySqlFamilyHasJsonTable(versionNum)
+                ? tableData
+                : QuoteRowNumbers(tableData, columns.Where(c => MySqlNumberTypes.Contains(c.DataType)).Select(c => c.Name).ToHashSet());
         var inexact = columns.Where(c => c.DataType is "decimal" or "numeric" or "float" or "double").Select(c => c.Name).ToHashSet();
         return QuoteRowNumbers(tableData, inexact);
     }
@@ -2978,7 +2996,8 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
 
     // The text of a value in its column's type, so it compares as a typed JSON_TABLE column does: as text, a BIGINT key met
     // its neighbour past 2^53, and 1.239 never equalled the 1.24 a DECIMAL(5,2) stores. The precision is the widest there is,
-    // which leaves a value the column cannot hold for the table to refuse. FLOAT and DOUBLE stay text.
+    // which leaves a value the column cannot hold for the table to refuse. FLOAT and DOUBLE stay text, which compares as a
+    // double; SameValueMySql allows for a FLOAT's rounding.
     private static string InColumnTypeMySql(MySqlColumnInfo column, string scalar)
     {
         if (column is not { DataType: { } dataType }) return scalar;

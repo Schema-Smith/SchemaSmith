@@ -1,8 +1,10 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Data.Common;
 using NUnit.Framework;
 using Schema.Domain;
+using Schema.Utility;
 using SchemaQuench.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.PostgreSQL;
@@ -41,6 +43,95 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     public void DropFunction() => Exec("DROP FUNCTION IF EXISTS public.rfd_nothing() CASCADE");
 
     protected override void DisableTrigger(string name) => Exec($"ALTER TABLE {Table("row")} DISABLE TRIGGER {name}");
+    protected override string SinglePrecisionType => "REAL";
+    protected override string DoublePrecisionType => "DOUBLE PRECISION";
+    // Deferrable unique and exclusion constraints are enforced by triggers too.
+    [TestCase("UNIQUE (t) DEFERRABLE")]
+    [TestCase("EXCLUDE USING btree (t WITH =) DEFERRABLE")]
+    public void MergeDisableTriggers_LeavesDeferrableConstraintsEnforced(string constraint)
+    {
+        DeployWithOneRow();
+        Exec($"UPDATE {Table("row")} SET t = 5");
+        Exec($"ALTER TABLE {Table("row")} ADD CONSTRAINT rfd_deferrable {constraint}");
+
+        Assert.Catch<DbException>(() => Exec(MergeWithTriggersOff("rfd_row", "[{\"id\":2,\"n\":2,\"t\":5}]")));
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE t = 5"), Is.EqualTo(1), "the second row with the value is refused");
+    }
+
+    // Before PostgreSQL 14 a partition's copy of its table's trigger is marked internal, like the ones that enforce keys.
+    [Test]
+    public void MergeDisableTriggers_TurnsOffAPartitionsCopyOfATrigger()
+    {
+        Exec("""
+            DROP TABLE IF EXISTS public.rfd_part, public.rfd_fired;
+            DROP ROLE IF EXISTS rfd_owner;
+            CREATE ROLE rfd_owner NOSUPERUSER;
+            GRANT USAGE ON SCHEMA public TO rfd_owner;
+            CREATE TABLE public.rfd_fired (id INT);
+            CREATE TABLE public.rfd_part (id INT PRIMARY KEY, n INT) PARTITION BY RANGE (id);
+            CREATE TABLE public.rfd_part_1 PARTITION OF public.rfd_part FOR VALUES FROM (0) TO (100);
+            CREATE OR REPLACE FUNCTION public.rfd_nothing() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN INSERT INTO public.rfd_fired VALUES (NEW.id); RETURN NEW; END';
+            CREATE TRIGGER rfd_t AFTER INSERT ON public.rfd_part FOR EACH ROW EXECUTE FUNCTION public.rfd_nothing();
+            """);
+        try
+        {
+            Exec(MergeWithTriggersOff("rfd_part", "[{\"id\":1,\"n\":1}]", withDescendants: true));
+            Assert.That(Count("SELECT COUNT(*) FROM public.rfd_fired"), Is.Zero, "the trigger is off for the delivery");
+            Exec("INSERT INTO public.rfd_part VALUES (2, 2)");
+            Assert.That(Count("SELECT COUNT(*) FROM public.rfd_fired"), Is.EqualTo(1), "and back on after it");
+
+            Exec("ALTER TABLE public.rfd_part OWNER TO rfd_owner; ALTER TABLE public.rfd_part_1 OWNER TO rfd_owner");
+            var script = MergeWithTriggersOff("rfd_part", "[{\"id\":3,\"n\":3}]", withDescendants: true);
+            Exec("SET ROLE rfd_owner");
+            if (Count("SELECT current_setting('server_version_num')::int") >= 140000) Assert.DoesNotThrow(() => Exec(script), "the owner may turn it off");
+            else Assert.That(Assert.Catch<DbException>(() => Exec(script)).Message, Does.Contain("is a system trigger"), "only a superuser may");
+        }
+        finally
+        {
+            Exec("RESET ROLE; DROP TABLE IF EXISTS public.rfd_part, public.rfd_fired; REVOKE USAGE ON SCHEMA public FROM rfd_owner; DROP ROLE rfd_owner");
+        }
+    }
+
+    private string MergeWithTriggersOff(string table, string rows, bool withDescendants = false)
+    {
+        var major = (int)Count("SELECT current_setting('server_version_num')::int / 10000");
+        using var cmd = Connection.CreateCommand();
+        return MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, cmd, "public", table, rows, "id",
+            mergeUpdate: true, mergeDelete: false, disableTriggers: true, tokenizeScripts: false, mergeFilter: null, updateDescendents: withDescendants, pgServerVersionNum: major);
+    }
+
+    // The table has a foreign key, whose triggers only a superuser may turn off.
+    [TestCase("rfd_row", "[{\"id\":2,\"n\":2}]")]
+    [TestCase("rfd_parent", "[{\"id\":2}]")]
+    public void MergeDisableTriggers_IsOpenToTheTablesOwner(string table, string rows)
+    {
+        DeployWithOneRow();
+        CreateTrigger("rfd_on");
+        var before = TriggerStates();
+        const string role = "rfd_owner";
+        Exec($"DROP ROLE IF EXISTS {role}; CREATE ROLE {role} NOSUPERUSER; GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT ON {Table("parent")} TO {role}; ALTER TABLE public.{table} OWNER TO {role}");
+        try
+        {
+            var script = MergeWithTriggersOff(table, rows);
+            Exec($"SET ROLE {role}");
+            Exec(script);
+        }
+        finally
+        {
+            Exec("RESET ROLE");
+            Exec($"REASSIGN OWNED BY {role} TO CURRENT_USER; DROP OWNED BY {role}; DROP ROLE {role}");
+        }
+        Assert.That(Count($"SELECT COUNT(*) FROM public.{table} WHERE id = 2"), Is.EqualTo(1));
+        Assert.That(TriggerStates(), Is.EqualTo(before));
+    }
+
+    // Its lock on the table is the one that disabling a trigger takes; the change itself is not visible from here.
+    protected override string WaitingSessionSql() => $"""
+        SELECT l.pid FROM pg_locks l
+         WHERE l.relation = '{Table("row")}'::regclass AND l.mode = 'ShareRowExclusiveLock' AND l.granted AND pg_backend_pid() = ANY(pg_blocking_pids(l.pid))
+        """;
+    protected override string EndSessionSql(object session) => $"SELECT pg_terminate_backend({session})";
     protected override string TriggerStates() =>
         $"{Scalar("SELECT string_agg(tgname || '=' || tgenabled::text, ', ' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.rfd_row'::regclass")}";
 }
