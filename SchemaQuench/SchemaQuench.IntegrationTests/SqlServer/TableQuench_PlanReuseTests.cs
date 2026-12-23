@@ -37,12 +37,8 @@ public class TableQuench_PlanReuseTests : BaseTableQuenchTests
     [Test]
     public void AnUnchangedRedeploy_ReusesItsPlans_RatherThanRecompilingOnTheCallersTempTables()
     {
-        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
-        conn.Open();
-        conn.ChangeDatabase(_mainDb);
+        using var conn = Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))";
-        if (Convert.ToInt32(cmd.ExecuteScalar()) < 15) Assert.Ignore("Before SQL Server 2019, a statement reading its caller's temp table recompiles on every call.");
         try
         {
             DropTables(cmd);
@@ -70,6 +66,49 @@ public class TableQuench_PlanReuseTests : BaseTableQuenchTests
         {
             DropTables(cmd);
         }
+    }
+
+    // A redeploy that recompiles nothing leaves an empty list, and so would a capture that reads nothing. As many events as
+    // here once took it minutes to read.
+    [Test]
+    public void TheCapture_NamesTheStatementThatRecompiled_HoweverOften()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            CREATE OR ALTER PROCEDURE dbo.PlanReuseProbe AS
+            DECLARE @n INT;
+            DECLARE c CURSOR LOCAL FAST_FORWARD FOR SELECT Id FROM #PlanReuseProbe;
+            OPEN c; FETCH NEXT FROM c INTO @n; CLOSE c; DEALLOCATE c;
+            SELECT @n = COUNT(*) FROM #PlanReuseProbe;
+            """;
+        cmd.ExecuteNonQuery();
+        try
+        {
+            using var capture = RecompileCapture.ForThisSession(cmd);
+            cmd.CommandText = "DECLARE @i INT = 0; WHILE @i < 60 BEGIN CREATE TABLE #PlanReuseProbe (Id INT); INSERT #PlanReuseProbe VALUES (1); EXEC dbo.PlanReuseProbe; DROP TABLE #PlanReuseProbe; SET @i += 1; END";
+            cmd.ExecuteNonQuery();
+
+            Assert.That(capture.TempTableRecompiles(), Has.Some.StartsWith("PlanReuseProbe: SELECT @n = COUNT(*) FROM #PlanReuseProbe"));
+        }
+        finally
+        {
+            cmd.CommandText = "DROP PROCEDURE IF EXISTS dbo.PlanReuseProbe";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    private IDbConnection Open()
+    {
+        var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mainDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))";
+        if (Convert.ToInt32(cmd.ExecuteScalar()) >= 15) return conn;
+        conn.Dispose();
+        Assert.Ignore("Before SQL Server 2019, a statement reading its caller's temp table recompiles on every call.");
+        return null;
     }
 
     private static void DropTables(IDbCommand cmd)

@@ -4,8 +4,10 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
+using System.Xml.Linq;
 using NUnit.Framework;
 
 namespace SchemaQuench.IntegrationTests.SqlServer;
@@ -40,30 +42,50 @@ ALTER EVENT SESSION [{_name}] ON SERVER STATE = START;");
     {
         Execute("DECLARE @n INT; SELECT @n = COUNT(*) FROM sys.objects OPTION (RECOMPILE)");
         var clock = Stopwatch.StartNew();
-        while (Events().All(e => e.Cause != "Option (recompile) requested"))
+        var events = Events();
+        while (events.All(e => e.Cause != "Option (recompile) requested"))
         {
             if (clock.Elapsed > TimeSpan.FromSeconds(30))
                 Assert.Fail("the recompile capture never delivered its control event, so it cannot say nothing recompiled");
             Thread.Sleep(250);
+            events = Events();
         }
-        return Events().Where(e => e.Cause == "Temp table changed").Select(e => e.Statement).Distinct().ToList();
+        return events.Where(e => e.Cause == "Temp table changed").Select(e => (e.ObjectId, e.Offset)).Distinct().Select(Statement).Distinct().ToList();
     }
 
-    private List<(string Cause, string Statement)> Events()
+    // Read as text and parsed here: T-SQL that shreds the target reads the whole of it again for each value of each event
+    // (200 events took 118 s against 0.03 s), and a deploy that recompiles a lot leaves that many.
+    private List<(string Cause, int ObjectId, int Offset)> Events()
     {
-        _cmd.CommandText = $@"
-SELECT v.cause, ISNULL(OBJECT_NAME(v.object_id), '(ad hoc)') + ': ' +
-       ISNULL(LTRIM(REPLACE(REPLACE(SUBSTRING(OBJECT_DEFINITION(v.object_id), v.offset / 2 + 1, 100), CHAR(13), ' '), CHAR(10), ' ')), '')
-  FROM (SELECT CAST(t.target_data AS XML) td FROM sys.dm_xe_session_targets t
-          JOIN sys.dm_xe_sessions s ON s.address = t.event_session_address WHERE s.name = '{_name}') d
- CROSS APPLY td.nodes('RingBufferTarget/event') n(x)
- CROSS APPLY (SELECT x.value('(data[@name=""recompile_cause""]/text)[1]', 'NVARCHAR(100)') AS cause,
-                     x.value('(data[@name=""object_id""]/value)[1]', 'INT') AS object_id,
-                     x.value('(data[@name=""offset""]/value)[1]', 'INT') AS offset) v";
-        var events = new List<(string, string)>();
-        using var reader = _cmd.ExecuteReader();
-        while (reader.Read()) events.Add((reader.IsDBNull(0) ? "" : reader.GetString(0), reader.IsDBNull(1) ? "" : reader.GetString(1)));
-        return events;
+        var target = (string)Read($@"
+SELECT CAST(t.target_data AS NVARCHAR(MAX)) FROM sys.dm_xe_session_targets t
+  JOIN sys.dm_xe_sessions s ON s.address = t.event_session_address WHERE s.name = '{_name}'");
+        return XDocument.Parse(target).Root!.Elements("event").Select(e => (Data(e, "recompile_cause", "text"), Number(e, "object_id"), Number(e, "offset"))).ToList();
+    }
+
+    private static string Data(XElement e, string name, string part) =>
+        e.Elements("data").FirstOrDefault(d => (string)d.Attribute("name") == name)?.Element(part)?.Value ?? "";
+
+    private static int Number(XElement e, string name) => int.TryParse(Data(e, name, "value"), CultureInfo.InvariantCulture, out var n) ? n : 0;
+
+    private string Statement((int ObjectId, int Offset) at) => (string)Read($@"
+SELECT ISNULL(OBJECT_NAME({at.ObjectId}), '(ad hoc)') + ': ' +
+       ISNULL(LTRIM(REPLACE(REPLACE(SUBSTRING(OBJECT_DEFINITION({at.ObjectId}), {at.Offset} / 2 + 1, 100), CHAR(13), ' '), CHAR(10), ' ')), '')");
+
+    // Limited: a read that stalls fails here by name, where the deploy's own 300 s limit would let it pass for a slow test.
+    private object Read(string sql)
+    {
+        var timeout = _cmd.CommandTimeout;
+        _cmd.CommandTimeout = 30;
+        _cmd.CommandText = sql;
+        try
+        {
+            return _cmd.ExecuteScalar();
+        }
+        finally
+        {
+            _cmd.CommandTimeout = timeout;
+        }
     }
 
     private void Execute(string sql)
