@@ -17,6 +17,9 @@
 #   SUITE_DRY_RUN=1                   build, plan and print the processes and expected counts; run no test
 #   SUITE_RECORD_LEDGER=1             record a green run in the gate ledger as run-gate.sh does (default: off; all four
 #                                     engines only, since a subset leaves out the tests in no engine's category)
+# A MySQL or MariaDb fixture in the ServerGlobal category sets a global that breaks other tests, so with several
+# processes it runs in one more, started when that engine's others have ended. The globals the tests set are read before
+# and after each engine's processes, and a difference fails the run: a killed setter cannot put its value back.
 # The unit projects run first, as run-gate.sh runs them. The run refuses to start while an engine holds a database
 # named like a test database, and names every database it leaves.
 cd "$(dirname "$0")/.." || exit 1
@@ -63,27 +66,52 @@ trap 'echo "Stopped: ending this run'"'"'s processes."; end_own_processes; exit 
 # The copies go however the run ends: a refusal, a failure or a stop leaves only results and logs.
 trap 'rm -rf "$results/bin" "$results/tmp"' EXIT
 
-# The databases on an engine, read inside the container that publishes the engine's port, with the test settings' login.
+# One query's rows from an engine, asked inside the container that publishes the engine's port, with the test settings' login.
 # The password goes into the client's own variable and is never printed.
-list_databases() {
-  local engine=$1 settings=SchemaQuench/SchemaQuench.IntegrationTests/test.settings.json section port user pass container
+ask_engine() {
+  local engine=$1 sql=$2 settings=SchemaQuench/SchemaQuench.IntegrationTests/test.settings.json section port user pass container
   case "$engine" in MariaDb) section=MariaDB ;; *) section=$engine ;; esac
   read -r port user < <("$py" -c "import json,sys; s=json.load(open(sys.argv[1], encoding='utf-8-sig'))[sys.argv[2]]; print(s['Port'], s['User'])" "$settings" "$section" | tr -d '\r')
   pass=$("$py" -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8-sig'))[sys.argv[2]]['Password'])" "$settings" "$section" | tr -d '\r')
   container=$(docker ps --filter "publish=$port" --format '{{.Names}}' | head -n1)
-  [ -n "$container" ] || { echo "LIST-FAILED: no container publishes port $port for $engine" >&2; return 1; }
+  [ -n "$container" ] || { echo "ASK-FAILED: no container publishes port $port for $engine" >&2; return 1; }
   local out
   out=$(case "$engine" in
     SqlServer) MSYS_NO_PATHCONV=1 SQLCMDPASSWORD="$pass" docker exec -e SQLCMDPASSWORD "$container" /opt/mssql-tools18/bin/sqlcmd -C \
-                 -S localhost -U "$user" -h -1 -W -Q "SET NOCOUNT ON; SELECT name FROM sys.databases" ;;
+                 -S localhost -U "$user" -h -1 -W -Q "SET NOCOUNT ON; $sql" ;;
     PostgreSQL) MSYS_NO_PATHCONV=1 PGPASSWORD="$pass" docker exec -e PGPASSWORD "$container" psql -h 127.0.0.1 -U "$user" -d postgres \
-                 -Atc "SELECT datname FROM pg_database" ;;
+                 -Atc "$sql" ;;
     MySQL) MSYS_NO_PATHCONV=1 MYSQL_PWD="$pass" docker exec -e MYSQL_PWD "$container" mysql -h 127.0.0.1 -u"$user" -N \
-                 -e "SELECT schema_name FROM information_schema.schemata" ;;
+                 -e "$sql" ;;
     MariaDb) MSYS_NO_PATHCONV=1 MYSQL_PWD="$pass" docker exec -e MYSQL_PWD "$container" mariadb -h 127.0.0.1 -u"$user" -N \
-                 -e "SELECT schema_name FROM information_schema.schemata" ;;
-  esac) || { echo "LIST-FAILED: the $engine client could not list databases" >&2; return 1; }
+                 -e "$sql" ;;
+  esac) || { echo "ASK-FAILED: the $engine client could not answer: $sql" >&2; return 1; }
   printf '%s\n' "$out" | tr -d '\r' | sed '/^$/d' | sort
+}
+list_databases() {
+  case "$1" in
+    SqlServer) ask_engine "$1" "SELECT name FROM sys.databases" ;;
+    PostgreSQL) ask_engine "$1" "SELECT datname FROM pg_database" ;;
+    *) ask_engine "$1" "SELECT schema_name FROM information_schema.schemata" ;;
+  esac
+}
+globals_sql=$("$py" -B scripts/suite_processes.py globals-sql | tr -d '\r')
+# read_globals <when> <engine>...: only the MySQL family's tests set a global they must put back.
+read_globals() {
+  local when=$1 e; shift
+  for e in "$@"; do
+    case "$e" in MySQL|MariaDb) ask_engine "$e" "$globals_sql" > "$results/globals-$when-$e.txt" || status=1 ;; esac
+  done
+}
+compare_globals() {
+  local n=$1 e changed; shift
+  for e in "$@"; do
+    case "$e" in MySQL|MariaDb) ;; *) continue ;; esac
+    changed=$("$py" -B scripts/suite_processes.py globals-changed --before "$results/globals-before-$e.txt" --after "$results/globals-after-$e.txt") && continue
+    status=1
+    echo "SERVER GLOBAL CHANGED: $n left $e with a different value; the tests after this ran under it. Put it back by hand:"
+    printf '%s\n' "${changed:-the reading failed}" | sed 's/^/    /'
+  done
 }
 
 echo "-- build: started $(date +%H:%M:%S)"
@@ -168,16 +196,20 @@ run_group() {
 for p in "${integration[@]}"; do
   n=$(basename "$p")
   echo "-- $n: started $(date +%H:%M:%S)"
-  mapfile -t all_bins < <("$py" -B scripts/suite_processes.py bins --plan "$results/$n.plan.json" | tr -d '\r')
-  if [ "$at_once" = all ]; then
-    group=(); for line in "${all_bins[@]}"; do group+=("${line#* }"); done
-    run_group "$n" "${group[@]}"
-  else
-    for e in "${engine_list[@]}" Other; do
-      group=(); for line in "${all_bins[@]}"; do [ "${line%% *}" = "$e" ] && group+=("${line#* }"); done
+  if [ "$at_once" = all ]; then sets=("${engine_list[*]} Other"); else sets=("${engine_list[@]}" Other); fi
+  for set in "${sets[@]}"; do
+    read -r -a members <<< "$set"
+    read_globals before "${members[@]}"
+    for when in beside after; do
+      group=()
+      while read -r e b; do
+        case " $set " in *" $e "*) group+=("$b") ;; esac
+      done < <("$py" -B scripts/suite_processes.py bins --when "$when" --plan "$results/$n.plan.json" | tr -d '\r')
       [ ${#group[@]} -gt 0 ] && run_group "$n" "${group[@]}"
     done
-  fi
+    read_globals after "${members[@]}"
+    compare_globals "$n" "${members[@]}"
+  done
   for d in "$results/nunit/$n".*/; do
     [ -d "$d" ] || continue
     b=$(basename "$d"); [ -f "$d/$n.xml" ] && mv "$d/$n.xml" "$results/nunit/$b.xml"; rmdir "$d" 2> /dev/null

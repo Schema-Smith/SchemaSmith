@@ -91,8 +91,7 @@ public class QuoteNameIfNeededTests
         finally
         {
             master.ChangeDatabase("master");
-            cmd.CommandText = $"ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{database}];";
-            cmd.ExecuteNonQuery();
+            TestDatabaseDrop.Drop(cmd, database);
         }
     }
 }

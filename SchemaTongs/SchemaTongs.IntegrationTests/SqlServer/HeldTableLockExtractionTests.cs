@@ -21,9 +21,7 @@ public class HeldTableLockExtractionTests : HeldTableLockExtractionSharedTests
 
     protected override void DropDatabase(IDbConnection admin, string database)
     {
-        SqlConnection.ClearAllPools();
         using var command = admin.CreateCommand();
-        command.CommandText = $"IF DB_ID('{database}') IS NOT NULL BEGIN ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{database}]; END";
-        command.ExecuteNonQuery();
+        Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(command, database);
     }
 }

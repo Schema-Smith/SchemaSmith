@@ -254,7 +254,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     [Test]
     public void AnInsertOnlyRow_KeepsItsReferenceToARowDeliveredWithIt() => AnInsertOnlyChildAndItsParentArrive();
 
-    protected void AnInsertOnlyChildAndItsParentArrive(System.Collections.Generic.IReadOnlyDictionary<string, string> settings = null)
+    protected void AnInsertOnlyChildAndItsParentArrive()
     {
         WritePackage("");
         WriteTables("Insert", "[ { \"id\": 2, \"n\": 2, \"pid\": 1 } ]");
@@ -265,7 +265,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
             """);
         WriteFile("", "parent.tabledata", "[ { \"id\": 1 } ]");
 
-        Deploy(deliverData: true, settings: settings);
+        Deploy(deliverData: true);
 
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 2 AND pid = 1"), Is.EqualTo(1));
     }

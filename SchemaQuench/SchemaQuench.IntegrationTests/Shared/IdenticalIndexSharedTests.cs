@@ -56,16 +56,16 @@ public abstract class IdenticalIndexSharedTests : ObjectScriptDeployFixture
     private static string[] IndexActions(DeployResult result) =>
         result.Audit.Where(a => a.ObjectType == "index").Select(a => a.Action).Order(System.StringComparer.Ordinal).ToArray();
 
-    protected void Converges(string from, string to, bool indexOnly, string[] actions, IReadOnlyDictionary<string, string> settings = null)
+    protected void Converges(string from, string to, bool indexOnly, string[] actions)
     {
         Write(false, (Tables[0], from.Split(' ')));
-        Deploy(settings: settings);
+        Deploy();
 
         Write(indexOnly, (Tables[0], to.Split(' ')));
-        var preview = Deploy(whatIf: true, settings: settings);
+        var preview = Deploy(whatIf: true);
         Assert.That(IndexesOn(Tables[0]), Is.EqualTo(from), "precondition: the preview changed nothing");
-        var deploy = Deploy(settings: settings);
-        var again = Deploy(settings: settings);
+        var deploy = Deploy();
+        var again = Deploy();
 
         Assert.Multiple(() =>
         {

@@ -1,6 +1,5 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
-using System.Collections.Generic;
 using System.IO;
 using Microsoft.Data.SqlClient;
 using NUnit.Framework;
@@ -22,7 +21,7 @@ public class PrimaryKeySwapTests : ObjectScriptDeployFixture
     private const string Table = "pks_t", Child = "pks_child", PrimaryKey = "pk_pks_t", UniqueA = "ux_pks_t_a", XmlIndex = "pxml_pks_t", Key = "fk_pks_child_t";
 
     protected override Platform Platform => Platform.SqlServer;
-    protected override string MainDb => FixtureSetup.MainDb;
+    protected override string MainDb => OnTheLegacyEncodingDatabase ? FixtureSetup.LegacyEncodingDb : FixtureSetup.MainDb;
     protected override string MainConnectionString => TestConnection("master");
     protected override string ConfigPrefix => "SqlServer";
     protected override string ProductName => "PrimaryKeySwapProduct";
@@ -207,9 +206,6 @@ public class PrimaryKeySwapTests : ObjectScriptDeployFixture
 
     // An index-only template replaces the same way, by its own procedure; the legacy encoding runs that procedure's XML
     // twin. A key a foreign key uses is kept as it is there, so the child declares none.
-    private static IReadOnlyDictionary<string, string> Encoding(bool legacy) =>
-        legacy ? new Dictionary<string, string> { ["Target:CompatEncoding"] = "legacy" } : null;
-
     private void IndexOnlyWithRows((string, bool) primaryKey, (string, bool) uniqueA, bool xmlIndex = false)
     {
         DeployedWithRows(("[id]", true), ("[a]", false), xmlIndex);
@@ -222,9 +218,10 @@ public class PrimaryKeySwapTests : ObjectScriptDeployFixture
     [TestCase(true)]
     public void AnIndexOnlyTemplate_AChangedPrimaryKeyTheRowsBreak_KeepsTheOldOne(bool legacy)
     {
+        if (legacy) UseTheLegacyEncodingDatabase();
         IndexOnlyWithRows(("[code]", true), ("[a]", false));
 
-        var run = Deploy(expectSuccess: false, settings: Encoding(legacy));
+        var run = Deploy(expectSuccess: false);
 
         Assert.Multiple(() =>
         {
@@ -239,9 +236,10 @@ public class PrimaryKeySwapTests : ObjectScriptDeployFixture
     [TestCase(true)]
     public void AnIndexOnlyTemplate_TheClusteredIndexMovingToTheOtherKey_IsReplaced(bool legacy)
     {
+        if (legacy) UseTheLegacyEncodingDatabase();
         IndexOnlyWithRows(("[id]", false), ("[a]", true));
 
-        Deploy(settings: Encoding(legacy));
+        Deploy();
 
         Assert.Multiple(() =>
         {
@@ -257,10 +255,11 @@ public class PrimaryKeySwapTests : ObjectScriptDeployFixture
     [TestCase(true, false)]
     public void AnIndexOnlyTemplate_AClusteredPrimaryKeyWithAnXmlIndex_IsReplacedOrKept_WithTheXmlIndex(bool legacy, bool rowsFit)
     {
+        if (legacy) UseTheLegacyEncodingDatabase();
         IndexOnlyWithRows(("[code]", true), ("[a]", false), xmlIndex: true);
         if (rowsFit) Exec($"UPDATE {Qualified(Table)} SET code = id");
 
-        var run = Deploy(expectSuccess: rowsFit, settings: Encoding(legacy));
+        var run = Deploy(expectSuccess: rowsFit);
 
         Assert.Multiple(() =>
         {

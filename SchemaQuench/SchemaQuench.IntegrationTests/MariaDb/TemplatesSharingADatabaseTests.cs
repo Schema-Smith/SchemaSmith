@@ -19,5 +19,4 @@ public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTes
     protected override string TableJson(string table) => MySQL.TemplatesSharingADatabaseTests.MySqlFamilyTable(table);
     protected override string Qualified(string table) => $"`{table}`";
     protected override string CreateDatabaseSql(string db) => $"CREATE DATABASE `{db}`";
-    protected override string DropDatabaseSql(string db) => $"DROP DATABASE IF EXISTS `{db}`";
 }

@@ -3,6 +3,7 @@
 using System;
 using MySqlConnector;
 using NUnit.Framework;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 
@@ -79,6 +80,7 @@ public abstract class CallerRightsRoutineSharedTests : ObjectScriptDeployFixture
     [Test]
     public void TheStatisticsCacheRestore_DoesNotRunTextTheCallerSets()
     {
+        using var onlySetter = ServerGlobalGuard.Variable(Platform, MainConnectionString, "connect_timeout");
         var before = Convert.ToInt64(Scalar("SELECT @@GLOBAL.connect_timeout"));
         try
         {

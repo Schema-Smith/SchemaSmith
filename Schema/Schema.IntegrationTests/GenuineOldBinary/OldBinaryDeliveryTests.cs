@@ -49,7 +49,8 @@ public class OldBinaryDeliveryTests
         }
         finally
         {
-            Scalar(master, $"ALTER DATABASE [{db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{db}]");
+            using var drop = master.CreateCommand();
+            SqlServer.TestDatabaseDrop.Drop(drop, db);
         }
     }
 

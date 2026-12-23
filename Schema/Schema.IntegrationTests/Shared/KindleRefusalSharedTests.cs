@@ -112,7 +112,7 @@ public abstract class KindleRefusalSharedTests
         switch (Platform.GetBasePlatform())
         {
             case Platform.SqlServer:
-                Run(Server, $"IF DB_ID(N'{_db}') IS NOT NULL BEGIN ALTER DATABASE [{_db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_db}]; END");
+                SqlServer.TestDatabaseDrop.Drop(Server, _db);
                 break;
             case Platform.PostgreSQL:
                 // WITH (FORCE) arrived in PostgreSQL 13; ending the sessions first works on 12, the floor, too.
@@ -209,12 +209,10 @@ public abstract class KindleRefusalSharedTests
             // WITH (FORCE) arrived in PostgreSQL 13; ending the sessions first works on 12, the floor, too.
             if (Platform.GetBasePlatform() == Platform.PostgreSQL)
                 Run(Server, $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{fresh}' AND pid <> pg_backend_pid()");
-            Run(Server, Platform.GetBasePlatform() switch
-            {
-                Platform.SqlServer => $"IF DB_ID(N'{fresh}') IS NOT NULL BEGIN ALTER DATABASE [{fresh}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{fresh}]; END",
-                Platform.PostgreSQL => $"DROP DATABASE IF EXISTS \"{fresh}\"",
-                _ => $"DROP DATABASE IF EXISTS `{fresh}`",
-            });
+            if (Platform.GetBasePlatform() == Platform.SqlServer)
+                SqlServer.TestDatabaseDrop.Drop(Server, fresh);
+            else
+                Run(Server, Platform.GetBasePlatform() == Platform.PostgreSQL ? $"DROP DATABASE IF EXISTS \"{fresh}\"" : $"DROP DATABASE IF EXISTS `{fresh}`");
             if (MySqlFamily) Run(Server, $"REVOKE ALL PRIVILEGES ON `{fresh}`.* FROM '{Account}'@'%'");
         }
     }

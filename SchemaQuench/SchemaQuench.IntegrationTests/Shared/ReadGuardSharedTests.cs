@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using MySqlConnector;
 using NUnit.Framework;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 
@@ -23,7 +24,7 @@ public abstract class ReadGuardSharedTests : ObjectScriptDeployFixture
     private const string DriftAccount = "ss_drift_guard", DriftPassword = "Drift-Guard-2026x";
     private const string Seen = "rg_seen", Hidden = "rg_hidden";
     private string _other = "", _helper = "";
-    private object _trustFunctionCreators;
+    private ServerGlobalGuard _trustFunctionCreators;
 
     [SetUp]
     public void ATargetAnotherDatabaseAndTwoAccounts()
@@ -36,8 +37,7 @@ public abstract class ReadGuardSharedTests : ObjectScriptDeployFixture
         Exec($"CREATE DATABASE `{_other}`; CREATE TABLE `{_other}`.`secret` (id INT PRIMARY KEY, card VARCHAR(19))");
         Exec($"CREATE DATABASE `{_helper}`");
         // With binary logging on, an account without SUPER creates routines only under this setting (the install rights).
-        _trustFunctionCreators = Scalar("SELECT @@GLOBAL.log_bin_trust_function_creators");
-        Exec("SET GLOBAL log_bin_trust_function_creators = 1");
+        _trustFunctionCreators = ServerGlobalGuard.Set(Platform, MainConnectionString, "log_bin_trust_function_creators", 1);
         Exec($"DROP TABLE IF EXISTS `{MainDb}`.`{Seen}`, `{MainDb}`.`{Hidden}`");
         WritePackage("");
         WriteFile("Tables", $"{Seen}.json", $$"""{ "Name": "{{Seen}}", "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false } ] }""");
@@ -54,13 +54,13 @@ public abstract class ReadGuardSharedTests : ObjectScriptDeployFixture
     [TearDown]
     public void DropThem()
     {
+        _trustFunctionCreators?.Dispose();
         MySqlConnection.ClearAllPools();
         Exec($"DROP DATABASE IF EXISTS `{_other}`");
         Exec($"DROP DATABASE IF EXISTS `{_helper}`");
         Exec($"DROP USER IF EXISTS '{Reader}'@'%'");
         Exec($"DROP USER IF EXISTS '{DriftAccount}'@'%'");
         Exec($"DROP TABLE IF EXISTS `{MainDb}`.`{Seen}`, `{MainDb}`.`{Hidden}`");
-        Exec($"SET GLOBAL log_bin_trust_function_creators = {Convert.ToInt32(_trustFunctionCreators)}");
     }
 
     private string CallAs(string user, string password, string sql)

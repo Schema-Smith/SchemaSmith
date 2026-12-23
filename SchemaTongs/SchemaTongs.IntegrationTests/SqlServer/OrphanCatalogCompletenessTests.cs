@@ -60,7 +60,7 @@ public class OrphanCatalogCompletenessTests
     [OneTimeTearDown]
     public void DropTheAccounts()
     {
-        Run(Connection("master"), $"IF DB_ID(N'{_db}') IS NOT NULL BEGIN ALTER DATABASE [{_db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_db}]; END");
+        Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(Connection("master"), _db);
         DropLogins();
         if (Directory.Exists(_dir)) Directory.Delete(_dir, true);
     }

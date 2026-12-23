@@ -22,6 +22,13 @@ import xml.etree.ElementTree as ET
 
 ENGINES = ("SqlServer", "PostgreSQL", "MySQL", "MariaDb")
 OTHER = "Other"
+# A fixture in this category sets a server global that breaks tests which never touch it, so it runs in a process that
+# starts when its engine's other processes have ended (ServerGlobalGuard).
+ALONE = "ServerGlobal"
+# The globals the integration tests set and restore. A setter that is killed leaves its value behind, so the runner reads
+# these around each engine's processes. ServerGlobalGuardUseTests compares the list with the tests.
+SERVER_GLOBALS = ("connect_timeout", "explicit_defaults_for_timestamp", "innodb_file_per_table", "innodb_force_primary_key",
+                  "log_bin_trust_function_creators", "mysql56_temporal_format")
 # Windows refuses a command line past 32,767 characters; the filter is one argument of it.
 MAX_FILTER = 30000
 
@@ -42,9 +49,15 @@ def fixture_class(fullname):
 
 def read_dump(path):
     """Returns {(engine, fixture class): test-case count} for every test case in the assembly."""
+    return read_cases(path)[0]
+
+
+def read_cases(path):
+    """read_dump's counts, and the fixture classes in the ALONE category."""
     root = ET.parse(path).getroot()
     run = root.find("test-run") if root.tag != "test-run" else root
     counts = {}
+    alone = set()
 
     def walk(node, categories, fixture):
         categories = set(categories)
@@ -59,13 +72,15 @@ def read_dump(path):
                 raise ValueError(f"{node.get('fullname')} is in more than one engine category: {engines}")
             key = (engines[0] if engines else OTHER, fixture or fixture_class(node.get("classname") or ""))
             counts[key] = counts.get(key, 0) + 1
+            if ALONE in categories:
+                alone.add(key[1])
             return
         for child in node:
             if child.tag in ("test-suite", "test-case"):
                 walk(child, categories, fixture)
 
     walk(run, set(), None)
-    return counts
+    return counts, alone
 
 
 def read_timing(xml_paths):
@@ -139,16 +154,26 @@ def bin_filter(engine, fixtures):
     return text
 
 
-def plan(counts, processes, engines, seconds):
+def plan(counts, processes, engines, seconds, alone=frozenset()):
+    """The processes. One engine's ALONE fixtures get one of their own, marked to start after its others end; an engine
+    with one process keeps them in it, where [NonParallelizable] is enough."""
     out = []
+
+    def add(engine, name, b, after):
+        out.append({"engine": engine, "name": name, "tests": b["tests"], "seconds": round(b["seconds"], 1), "after_others": after,
+                    "fixtures": b["fixtures"], "filter": bin_filter(engine, b["fixtures"])})
+
     # Tests in no engine's category run only in a full run, as run-gate.sh's engine filter leaves them out too.
     for engine in list(engines) + ([OTHER] if set(engines) == set(ENGINES) else []):
         fixtures = [(f, n) for (e, f), n in counts.items() if e == engine]
         if not fixtures:
             continue
-        for i, b in enumerate(deal(fixtures, processes.get(engine, 1), seconds), 1):
-            out.append({"engine": engine, "name": f"{engine}.{i}", "tests": b["tests"], "seconds": round(b["seconds"], 1),
-                        "fixtures": b["fixtures"], "filter": bin_filter(engine, b["fixtures"])})
+        last = [f for f in fixtures if f[0] in alone] if processes.get(engine, 1) > 1 else []
+        beside = [f for f in fixtures if f not in last]
+        for i, b in enumerate(deal(beside, processes.get(engine, 1), seconds), 1):
+            add(engine, f"{engine}.{i}", b, False)
+        for b in deal(last, 1, seconds):
+            add(engine, f"{engine}.{ALONE}", b, True)
     return out
 
 
@@ -173,6 +198,13 @@ def check(plan_doc, xml_by_bin):
     if expected != plan_doc["discovered"]:
         problems.append(f"the bins hold {expected} tests; discovery found {plan_doc['discovered']}")
     return problems
+
+
+def changed_globals(before, after):
+    """Compares two readings of 'name<TAB>value' lines; returns a line for each variable whose value differs."""
+    was, now = ({k: v for k, _, v in (line.strip().partition("\t") for line in text.splitlines()) if k} for text in (before, after))
+    return [f"{name} was {was.get(name, 'absent')}, is {now.get(name, 'absent')}"
+            for name in sorted(was.keys() | now.keys()) if was.get(name) != now.get(name)]
 
 
 def start_times(xml_paths):
@@ -217,6 +249,11 @@ def main(argv):
     t.add_argument("--out", required=True)
     bl = sub.add_parser("bins")
     bl.add_argument("--plan", required=True)
+    bl.add_argument("--when", choices=("beside", "after"), required=True)
+    sub.add_parser("globals-sql")
+    gc = sub.add_parser("globals-changed")
+    gc.add_argument("--before", required=True)
+    gc.add_argument("--after", required=True)
     fl = sub.add_parser("filter")
     fl.add_argument("--plan", required=True)
     fl.add_argument("--bin", required=True)
@@ -226,9 +263,9 @@ def main(argv):
 
     if args.command == "plan":
         engines = [e for e in args.engines.split(",") if e]
-        counts = read_dump(args.dump)
+        counts, alone = read_cases(args.dump)
         seconds, timing = recorded_times(args.timing_root, args.project)
-        bins = plan(counts, parse_processes(args.processes), engines, seconds)
+        bins = plan(counts, parse_processes(args.processes), engines, seconds, alone)
         doc = {"project": args.project, "discovered": sum(n for (e, _), n in counts.items() if e in engines or (e == OTHER and set(engines) == set(ENGINES))),
                "timing": timing, "bins": bins}
         with open(args.out, "w", encoding="utf-8") as f:
@@ -251,7 +288,8 @@ def main(argv):
             bins = json.load(f)["bins"]
         if args.command == "bins":
             for b in bins:
-                print(b["engine"], b["name"])
+                if b["after_others"] == (args.when == "after"):
+                    print(b["engine"], b["name"])
             return 0
         match = [b["filter"] for b in bins if b["name"] == args.bin]
         if not match:
@@ -259,6 +297,15 @@ def main(argv):
             return 1
         print(match[0])
         return 0
+    if args.command == "globals-sql":
+        print("SHOW GLOBAL VARIABLES WHERE Variable_name IN (" + ", ".join(f"'{g}'" for g in SERVER_GLOBALS) + ")")
+        return 0
+    if args.command == "globals-changed":
+        with open(args.before, encoding="utf-8") as b, open(args.after, encoding="utf-8") as a:
+            changed = changed_globals(b.read(), a.read())
+        for line in changed:
+            print(line)
+        return 1 if changed else 0
     if args.command == "start-times":
         rows = start_times(sorted(glob.glob(os.path.join(args.results, "*.xml"))))
         with open(args.out, "w", encoding="utf-8") as f:

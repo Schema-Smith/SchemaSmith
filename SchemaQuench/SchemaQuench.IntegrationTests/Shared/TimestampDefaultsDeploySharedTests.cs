@@ -9,6 +9,7 @@ using Schema.Checkpointing;
 using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Domain.MySQL;
+using Schema.IntegrationTests.Shared;
 using Schema.Isolators;
 using Schema.Utility;
 using Index = Schema.Domain.Index;
@@ -23,6 +24,7 @@ namespace SchemaQuench.IntegrationTests.Shared;
 /// table work, so the columns are created as declared. The server's global is switched OFF for the fixture, because the
 /// deploy opens its own connections and those take the global value.
 /// </summary>
+[Category("ServerGlobal")]
 [NonParallelizable]
 public abstract class TimestampDefaultsDeploySharedTests
 {
@@ -34,6 +36,7 @@ public abstract class TimestampDefaultsDeploySharedTests
     private const string TableName = "ts_defaults_deploy";
     private IDbConnection _connection = null!;
     private string _originalGlobal;
+    private ServerGlobalGuard _alone;
 
     [OneTimeSetUp]
     public void OneTimeSetUp()
@@ -48,6 +51,7 @@ public abstract class TimestampDefaultsDeploySharedTests
         {
             Assert.Ignore("explicit_defaults_for_timestamp cannot be set per session on this server, so a deploy cannot pin it.");
         }
+        _alone = ServerGlobalGuard.Exclusive(Platform, MainConnectionString, "explicit_defaults_for_timestamp");
         _originalGlobal = Scalar("SELECT @@GLOBAL.explicit_defaults_for_timestamp");
         Exec("SET GLOBAL explicit_defaults_for_timestamp = 0");
     }
@@ -63,6 +67,7 @@ public abstract class TimestampDefaultsDeploySharedTests
         }
         finally
         {
+            _alone?.Dispose();
             _connection?.Close();
             _connection?.Dispose();
         }

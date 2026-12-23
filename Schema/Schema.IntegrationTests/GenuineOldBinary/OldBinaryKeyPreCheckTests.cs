@@ -49,11 +49,7 @@ public class OldBinaryKeyPreCheckTests
         using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_masterConnectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
-        foreach (var db in _createdDbs)
-        {
-            cmd.CommandText = $"IF DB_ID(N'{db}') IS NOT NULL BEGIN ALTER DATABASE [{db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{db}]; END";
-            cmd.ExecuteNonQuery();
-        }
+        foreach (var db in _createdDbs) SqlServer.TestDatabaseDrop.Drop(cmd, db);
     }
 
     private static string Tables(string codeCollation, string parentNType) => ModelXmlSerializer.ToIngestXml($$"""

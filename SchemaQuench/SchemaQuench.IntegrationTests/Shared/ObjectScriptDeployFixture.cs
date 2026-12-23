@@ -31,6 +31,12 @@ public abstract class ObjectScriptDeployFixture
     protected abstract string ConfigPrefix { get; }
     protected abstract string ProductName { get; }
 
+    /// <summary>
+    /// True after <see cref="UseTheLegacyEncodingDatabase"/>, to the end of the test. A SQL Server fixture that calls it
+    /// returns that database from <see cref="MainDb"/> while this is true.
+    /// </summary>
+    protected bool OnTheLegacyEncodingDatabase { get; private set; }
+
     protected IDbConnection Connection { get; private set; } = null!;
     protected string PackageDir { get; private set; } = "";
     // A line the run wrote to the error log, not the console: it still starts with ERROR, so checks for an error see it,
@@ -76,6 +82,25 @@ public abstract class ObjectScriptDeployFixture
         if (Directory.Exists(PackageDir)) Directory.Delete(PackageDir, true);
     }
 
+    /// <summary>
+    /// Runs the rest of the test against a database that keeps the XML helpers, every <see cref="Deploy"/> in the legacy
+    /// encoding. On the main one each such deploy would kindle them in, and the JSON set would have to go back afterwards.
+    /// </summary>
+    protected void UseTheLegacyEncodingDatabase()
+    {
+        OnTheLegacyEncodingDatabase = true;
+        Connection.ChangeDatabase(MainDb);
+    }
+
+    // Runs after the subclass's own TearDown, which drops the test's objects from the database the test used.
+    [TearDown]
+    public void ReturnToTheMainDatabase()
+    {
+        if (!OnTheLegacyEncodingDatabase) return;
+        OnTheLegacyEncodingDatabase = false;
+        Connection.ChangeDatabase(MainDb);
+    }
+
     protected void Exec(string sql, int? commandTimeoutSeconds = null)
     {
         using var cmd = Connection.CreateCommand();
@@ -118,13 +143,17 @@ public abstract class ObjectScriptDeployFixture
     /// <param name="checkpointDir">A checkpoint directory the caller owns and keeps between deploys, for a resumed run.</param>
     /// <param name="resume">Adopt the checkpoint a previous deploy left, as --ResumeQuench does.</param>
     /// <param name="configure">Adjusts the deploy before it runs, for a test that needs a step to behave otherwise.</param>
-    /// <param name="keepLegacyHelpers">Leaves a legacy-encoding deploy's XML helpers in place, for a test of a later run on them.</param>
+    /// <param name="keepLegacyHelpers">Allows a legacy-encoding deploy to the main database, whose XML helpers stay, for a test of a later run on them.</param>
     protected DeployResult Deploy(bool skipUnchanged = true, bool whatIf = false, bool runTwice = false, bool expectSuccess = true, bool dropSchemaBoundDependents = false,
         bool updateTables = true, (string User, string Password)? login = null, bool dropRemovedTables = false,
         string checkpointDir = null, bool resume = false, IReadOnlyDictionary<string, string> settings = null, bool keepColumns = false,
         bool deliverData = false, string schemaName = null, bool dropUnknownIndexes = false, Action<DatabaseQuench> configure = null,
         bool keepLegacyHelpers = false)
     {
+        // It would leave the XML helpers in the database every other fixture shares, and one that calls a helper directly
+        // would hand it JSON.
+        if (ForcesLegacyEncoding(settings) && login == null && !keepLegacyHelpers && !OnTheLegacyEncodingDatabase)
+            throw new InvalidOperationException($"A legacy-encoding deploy to the shared database: call {nameof(UseTheLegacyEncodingDatabase)} first.");
         var ownsCheckpointDir = checkpointDir == null;
         checkpointDir ??= Path.Join(Path.GetTempPath(), $"Checkpoint_{Guid.NewGuid():N}");
         lock (FactoryContainer.SharedLockObject)
@@ -146,6 +175,7 @@ public abstract class ObjectScriptDeployFixture
                     values[$"Target:ConnectionProperties:{prop.Key}"] = prop.Value;
                 foreach (var (key, value) in settings ?? new Dictionary<string, string>())
                     values[key] = value;
+                if (OnTheLegacyEncodingDatabase) values[SettingsKeys.CompatEncoding] = "legacy";
                 FactoryContainer.Register<IConfigurationRoot>(new ConfigurationBuilder().AddInMemoryCollection(values!).Build());
 
                 var product = Product.Load();
@@ -185,22 +215,12 @@ public abstract class ObjectScriptDeployFixture
                 LogFactory.Clear();
                 FactoryContainer.Register<IConfigurationRoot>(savedConfig);
                 if (ownsCheckpointDir && Directory.Exists(checkpointDir)) Directory.Delete(checkpointDir, true);
-                if (login == null && !keepLegacyHelpers && ForcesLegacyEncoding(settings)) RestoreJsonHelpers();
             }
         }
     }
 
-    // A legacy-encoding deploy kindles the XML helper set into the shared database, and a fixture that calls a helper
-    // directly afterwards would hand it JSON; the JSON set goes back as soon as the deploy ends.
     private static bool ForcesLegacyEncoding(IReadOnlyDictionary<string, string> settings) =>
         settings != null && settings.TryGetValue(SettingsKeys.CompatEncoding, out var encoding) && string.Equals(encoding, "legacy", StringComparison.OrdinalIgnoreCase);
-
-    private void RestoreJsonHelpers()
-    {
-        using var cmd = Connection.CreateCommand();
-        cmd.CommandTimeout = 600;
-        ForgeKindler.KindleTheForge(cmd, Platform, forceReKindle: true, IngestEncoding.Json, TargetVersionDetector.Detect(cmd, Platform).ServerComparable);
-    }
 
     protected sealed record DriftRun(int ExitCode, DriftReport Report, List<string> Log, string Refusal = null, int? DriftTier = null, string SummaryJson = null)
     {

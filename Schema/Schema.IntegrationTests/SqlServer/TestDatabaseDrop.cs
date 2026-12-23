@@ -3,9 +3,11 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Data.SqlClient;
+using NUnit.Framework;
 
 namespace Schema.IntegrationTests.SqlServer;
 
@@ -45,10 +47,27 @@ public static class TestDatabaseDrop
             while (reader.Read())
                 if (IsGeneratedTestDatabaseName(reader.GetString(0))) stale.Add(reader.GetString(0));
 
-        foreach (var database in stale)
+        DropStale(master, stale);
+    }
+
+    /// <summary>
+    /// Drops what earlier runs left. One that cannot be dropped is reported and stays on the server: housekeeping must
+    /// neither stop the suite from starting nor keep the other databases from being dropped.
+    /// </summary>
+    public static void DropStale(IDbCommand master, IEnumerable<string> databases) => DropStale(master, databases, Thread.Sleep);
+
+    internal static void DropStale(IDbCommand master, IEnumerable<string> databases, Action<TimeSpan> wait)
+    {
+        foreach (var database in databases)
         {
-            try { Drop(master, database); }
-            catch (SqlException) { /* in use by a live run; leave it */ }
+            try
+            {
+                Drop(master, database, wait);
+            }
+            catch (InvalidOperationException e) when (e.InnerException is DbException)
+            {
+                TestContext.Progress.WriteLine($"Stale database left: {e.Message}");
+            }
         }
     }
 
@@ -63,11 +82,12 @@ public static class TestDatabaseDrop
         var timeout = master.CommandTimeout;
         try
         {
+            EnsureOpen(master);
             master.CommandTimeout = 3;
             master.CommandText = $"IF EXISTS (SELECT 1 FROM sys.databases WHERE [name] = N'{literal}' AND is_cdc_enabled = 0) DROP DATABASE [{name}];";
             master.ExecuteNonQuery();
         }
-        catch (SqlException)
+        catch (DbException)
         {
             // In use or timed out: the forced drop below handles it.
         }
@@ -77,7 +97,26 @@ public static class TestDatabaseDrop
         }
     }
 
-    public static void Drop(IDbCommand master, string database)
+    /// <summary>A timeout or a severe error in the caller's previous command, or in the plain drop, can leave the connection closed.</summary>
+    private static void EnsureOpen(IDbCommand master)
+    {
+        if (master.Connection is not { State: not ConnectionState.Open } connection) return;
+        connection.Close();
+        connection.Open();
+    }
+
+    /// <summary>Drops the database over a connection of its own; <paramref name="connectionString"/> names any other database.</summary>
+    public static void Drop(string connectionString, string database)
+    {
+        using var connection = new SqlConnection(connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        Drop(command, database);
+    }
+
+    public static void Drop(IDbCommand master, string database) => Drop(master, database, Thread.Sleep);
+
+    private static void Drop(IDbCommand master, string database, Action<TimeSpan> wait)
     {
         SqlConnection.ClearAllPools();
         // A drop waits for sessions to be killed and, on a busy server, can take well past the 30-second default; callers
@@ -106,23 +145,36 @@ END";
         // Retried on any engine error, not only a deadlock: a Query Store write that fails while the database is being set
         // single-user ("An operation to read/write to the Query Store failed") is transient as well, and an unretried one
         // leaked the database. A drop that still fails says which database is left and why, so the leak is loud.
+        RunWithRetries(master, sql, database, wait);
+    }
+
+    /// <summary>
+    /// An error severe enough closes the connection, so it is opened again before a retry: a retry on the closed one fails
+    /// with "the connection is closed", which would replace the error that says why the drop failed.
+    /// </summary>
+    internal static void RunWithRetries(IDbCommand master, string sql, string database, Action<TimeSpan> wait)
+    {
         const int attempts = 5;
+        DbException first = null;
         for (var attempt = 1; attempt <= attempts; attempt++)
         {
             try
             {
+                EnsureOpen(master);
                 master.CommandText = sql;
                 master.ExecuteNonQuery();
                 return;
             }
-            catch (SqlException e) when (attempt < attempts)
+            catch (DbException e)
             {
-                Thread.Sleep(TimeSpan.FromMilliseconds(500 * attempt + (e.Number == 1205 ? 0 : 500)));
-            }
-            catch (SqlException e)
-            {
-                throw new InvalidOperationException(
-                    $"Test database {database} could not be dropped after {attempts} attempts and is left on the server; drop it by hand. Last error: {e.Message}", e);
+                first ??= e;
+                if (attempt == attempts)
+                {
+                    var last = e.Message == first.Message ? "" : $" Last error: {e.Message}";
+                    throw new InvalidOperationException(
+                        $"Test database {database} could not be dropped after {attempts} attempts and is left on the server; drop it by hand. First error: {first.Message}{last}", first);
+                }
+                wait(TimeSpan.FromMilliseconds(500 * attempt + (e is SqlException { Number: 1205 } ? 0 : 500)));
             }
         }
     }

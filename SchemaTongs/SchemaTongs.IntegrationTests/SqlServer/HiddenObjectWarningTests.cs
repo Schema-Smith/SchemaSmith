@@ -70,8 +70,7 @@ public class HiddenObjectWarningTests
     [TearDown]
     public void DropIt()
     {
-        Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
-        Run("master", $"IF DB_ID(N'{_db}') IS NOT NULL BEGIN ALTER DATABASE [{_db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_db}]; END");
+        Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(Connection("master"), _db);
         DropLogin();
         if (Directory.Exists(_productPath)) Directory.Delete(_productPath, true);
         FactoryContainer.Clear();
