@@ -16,4 +16,7 @@ public class ConcurrentDeployTests : ConcurrentDeploySharedTests
     protected override string MainConnectionString => TestConnection("postgres");
     protected override string ConfigPrefix => "PostgreSQL";
     protected override string ProductName => "ConcurrentDeployProduct";
+
+    [Test]
+    public void AWorkingSessionReopened_IsStillTheDeploysOwn_WhenTheMainSessionTakesTheLockBack() => AssertAReopenedWorkingSessionIsStillTheDeploysOwn();
 }
