@@ -41,9 +41,9 @@ Put together, that covers the cases a DBA actually has:
 | The setting enforced, with a heads-up when it cannot be | `true` | `Warn` |
 | The setting enforced, or no deploy | `true` | `Error` |
 
-**Errors stop early.** A report-only `Error` setting (`false` / `Error`) that has drifted stops its step before any setting is changed, so a refused deploy never leaves a server half-configured.
+**Errors stop early.** A report-only `Error` setting (`false` / `Error`) that has drifted stops its step before that step changes any setting on that server or database. A server setting that stops a deploy stops the whole run, before any of your scripts; a database setting stops that database, after its `Setup` scripts.
 
-**Restarts, spelled out.** Some settings only take effect after a restart. SchemaQuench sets them and says so, with the value the server is running now; under `Error` that stops the deploy, so nothing builds on a setting that is not in effect yet. A change a restart will undo -- `SET GLOBAL` on MySQL 5.7 and MariaDB, a SQL Server trace flag -- is applied with a warning that it reverts, and the next deploy after a restart applies it again.
+**Restarts, spelled out.** Some settings only take effect after a restart. SchemaQuench sets them and says so, with the value the server is running now; under `Error` that stops the deploy that made the change. Restart the server before you deploy again: on SQL Server and MySQL 8.0 and later the next deploy compares the configured value, finds that it matches, and goes ahead whether or not the server has restarted. PostgreSQL keeps reporting the parameter until the restart. A change a restart will undo -- `SET GLOBAL` on MySQL 5.7 and MariaDB, a SQL Server trace flag -- is applied with a warning that it reverts, and the next deploy after a restart applies it again.
 
 ## One package per class of server
 
@@ -64,7 +64,7 @@ A server where no variant applies leaves the setting alone. A server where two a
 
 ## Capture a reference server
 
-You rarely start from a blank file. Point SchemaTongs at the server you trust, turn on `ShouldCast:ServerSettings` and `ShouldCast:DatabaseSettings`, and it writes both files for you -- only the settings that differ from the engine's defaults, and none that name the machine itself, like file paths and ports.
+You rarely start from a blank file. Point SchemaTongs at the server you trust, turn on `ShouldCast:ServerSettings` and `ShouldCast:DatabaseSettings`, and it writes both files for you -- only the settings that differ from the engine's defaults, and none that name the machine itself, like file paths and ports. A database's options are compared with what a new database on that server gets. MySQL 5.7 cannot say which server variables were changed, so there you name them in an allowlist.
 
 ```json
 "ShouldCast": {
@@ -76,7 +76,7 @@ You rarely start from a blank file. Point SchemaTongs at the server you trust, t
 
 `SettingsDefaultPolicy` sets the starting policy on every captured setting: `Report`, `EnforceWarn` or `EnforceError`. When you want an exact list rather than "whatever is not default", give SchemaTongs an allowlist file with `ShouldCast:SettingsAllowlist`. And a team that would rather review SQL than JSON can set `ShouldCast:SettingsOutput` to `Script`. The [SchemaTongs reference](../reference/schematongs.md#server-and-database-settings) covers each switch.
 
-Commit the files, review them like any other change, and the next extraction from the reference server shows you, as a diff, every setting that moved.
+Commit the files, review them like any other change, and the next extraction from the reference server shows you, as a diff, the settings whose value changed. Your `Fix`, `OnDrift` and gated variants are kept. A setting that has gone back to the engine's default is no longer captured, so its old declaration stays until you remove it.
 
 ## Jobs, audits and sessions travel too (SQL Server)
 
@@ -99,6 +99,6 @@ Server setting Configuration 'user connections' set to 500; takes effect after a
 Database setting Option 'RECOVERY' is FULL, declared SIMPLE (not fixed)
 ```
 
-Each one is also a row in the [deployment summary](../reference/deployment-summary-report.md), with counts per scope in its `settingOutcomes` block, so a pipeline can tell "the fleet is in line" from "three servers need a restart" without reading the log. Run with `--WhatIf` first and SchemaQuench reads and compares everything, changes nothing, and tells you what a real run would change -- including where it would stop.
+Each one is also a row in the [deployment summary](../reference/deployment-summary-report.md), with counts per scope in its `settingOutcomes` block, so a pipeline can tell "the fleet is in line" from "three servers need a restart" without reading the log. Run with `--WhatIf` first and SchemaQuench reads and compares everything, changes nothing, and tells you what a real run would change. Where a report-only `Error` setting has drifted it says `would stop here`; it cannot foresee a fix that fails, that the server rounds, or that waits for a restart.
 
-**Least privilege works.** Reporting only needs read access to the catalogs. Fixing needs the engine's own rights; without them, the setting is reported as a failed fix with the engine's message, and the rest of the report is complete.
+**Least privilege works.** Reporting needs only read access to the catalogs, with one exception: on PostgreSQL, when the deploy login carries its own value for a parameter, SchemaQuench has to read `pg_file_settings` as well. Fixing needs the engine's own rights; without them, the setting is reported as a failed fix with the engine's message, and the rest of the report is complete.

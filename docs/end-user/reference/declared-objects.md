@@ -40,7 +40,7 @@ engine. Each is documented in full in its own section below.
 
 | Object | Converged | Where it stops, and why |
 |---|---|---|
-| Sequence | type, increment, bounds, cache | **The current position is never managed** — it records which numbers were handed out, so it is data, not schema. On SQL Server the type and the start cannot be altered: a changed type, or a range that leaves out the start or current value, is refused, and `Start` applies at creation |
+| Sequence | type (not on SQL Server), increment, bounds, cache, cycle | **The current position is never managed** — it records which numbers were handed out, so it is data, not schema. On SQL Server the type and the start cannot be altered: a changed type, or a range that leaves out the start or current value, is refused, and `Start` applies at creation |
 | Domain type | `CHECK`, default, nullability | **A base-type or collation change is refused** — PostgreSQL has no `ALTER DOMAIN … TYPE` or `… COLLATE`; it is a syntax error, not an unsupported operation |
 | Enum type | added values, ordering | **Removing a value is reported, never performed** — PostgreSQL cannot remove one without recreating the type, which would drop every column using it |
 | Scheduled event | schedule, body, status | **Removal reaches only events SchemaSmith created**, and only with `DropEventsRemovedFromProduct` on — one made by hand is never touched |
@@ -61,7 +61,7 @@ Sequences live in the `Sequences/` directory of each template, which accepts bot
 | `Cache` | long | `1` | Values pre-allocated per session. Higher is faster but leaves larger gaps after a crash. |
 | `Cycle` | bool | `false` | Wrap to `MinValue` after `MaxValue` instead of erroring. |
 | `Description` | string | `null` | `COMMENT ON SEQUENCE` on PostgreSQL; the sequence's `COMMENT` on MariaDB. Omitted, an existing comment is left alone; `""` removes it. See [Descriptions](table-json.md#descriptions). |
-| `PersistenceType` | string | `null` | **PostgreSQL 15+.** `Unlogged` for a sequence that skips the write-ahead log, or `Logged`. Left out, a new sequence is created logged and an existing one's persistence is not changed. Below 15 the clause is dropped under the [unsupported-feature policy](engine-compatibility.md#version-adaptive-code-generation). |
+| `PersistenceType` | string | `null` | **PostgreSQL 15+ only**; a file for another engine that names it does not load. `Unlogged` for a sequence that skips the write-ahead log, or `Logged`. Left out, a new sequence is created logged and an existing one's persistence is not changed. Below 15 the clause is dropped under the [unsupported-feature policy](engine-compatibility.md#version-adaptive-code-generation). |
 | `ShouldApplyExpression` | string | `null` | Conditional inclusion: a sequence whose predicate is false on the target is left out of that deploy. See [Conditional Application](schema-packages.md#conditional-application). |
 | `VariantName` | string | `null` | Optional label for a conditional variant. Max 128 characters. |
 | `Extensions` | object | `null` | Custom metadata, preserved and never read at deploy time. See [Custom Properties](custom-properties.md). |
@@ -89,7 +89,8 @@ Sequences live in the `Sequences/` directory of each template, which accepts bot
 user-defined alias type is accepted and compared as its base type, which is what SQL Server records for a sequence,
 so extraction writes the base type. `Start`, `MinValue` and `MaxValue` take any whole number the type holds, 38 digits
 included. An omitted `MinValue` or `MaxValue` is the type's bound, an omitted `Cache` is SQL Server's default cache,
-and `0` means `NO CACHE`; each is converged back to that. `Description` is the `MS_Description` extended property.
+and `0` means `NO CACHE`; each is converged back to that. Set `Start`: without it SQL Server begins an ascending sequence at its
+minimum value, which for a `bigint` with no `MinValue` is -9223372036854775808. `Description` is the `MS_Description` extended property.
 Two attributes cannot be changed after creation, because `ALTER SEQUENCE` has no `AS` and no `START WITH`: a changed
 `DataType` is refused, naming the sequence, and a different `Start` is reported and left as it is. SQL Server also
 keeps a sequence's start value inside its range for life, so a `MinValue` above the start, or a range that leaves out
@@ -106,6 +107,8 @@ Server 2012 a declared sequence is skipped under the unsupported-feature policy.
   "Cache": 50
 }
 ```
+
+A MariaDB sequence, with no `Schema`:
 
 ```json
 {

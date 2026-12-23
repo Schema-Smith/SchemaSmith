@@ -158,7 +158,7 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
   "destructive": {                  // null unless a change removed data -- its own section below
     "policy": "warn",
     "changes": [
-      { "kind": "typeChange", "objectName": "sales.Orders.Region", "detail": "nvarchar(100) -> nvarchar(50)",
+      { "kind": "typeChange", "objectName": "sales.Orders.Total", "detail": "DECIMAL(18,4) -> DECIMAL(18,2)",
         "server": "db01", "database": "Shop", "estimatedRows": 18250, "rowSource": "catalog",
         "accepted": true, "outcome": "applied" }
     ]
@@ -193,7 +193,7 @@ Pick the file by the summary's `schemaVersion`.
 | `migrationScripts` | One entry per migration script that ran. |
 | `timing` | Aggregate timing plus the bottleneck outliers. |
 | `failures` | One entry per failed scope — the same content as the failure roll-up log. |
-| `lockWaits` | Each statement that had to wait on another session's lock, or lost a deadlock, and was tried again — its own section below. Empty when nothing waited. |
+| `lockWaits` | Each statement that met another session's lock or lost a deadlock, whether or not a retry succeeded — its own section below. Empty when nothing waited. |
 | `destructive` | Each change that removed data, or that the run refused because it would: tables and columns the package no longer declares, type changes and replaced columns — its own section below. `null` when there were none. Schema version 1.3 added it. |
 | `settingOutcomes` | What the [server and database settings](schema-packages.md#server-and-database-settings) steps reported, counted per scope: `server` and `database`, each with `changed`, `pendingRestart`, `drift`, `fixFailed`, `unfixable` and `wouldChange` (`null` for a scope with nothing reported). `null` when the package declares no settings, or every setting matched. Schema version 1.3 added it. |
 | `drift` | A [drift check](schemaquench.md#drift-checks)'s verdict: whether any target has drifted, what counted, and each target's status and changes -- its own section below. `null` unless the run was `Drift` mode. Schema version 1.3 added it. |
@@ -229,9 +229,9 @@ Pick the file by the summary's `schemaVersion`.
 
 The run identity ties a summary found in an artifact store to the package and the pipeline run that produced it.
 
-**The package's content.** `package.contentHash` covers every file under the product folder, taken in order of its path, with Windows line ends read as Unix ones. Directories whose names start with `.` (`.git`, `.json-schemas`), `.sqlerror` files and a log directory inside the package are left out, since the tools and editors write those. A package deployed from a zip hashes the same as its folder. Two targets with the same hash received the same package, even where there is no commit to compare, as with a package deployed from a build artifact.
+**The package's content.** `package.contentHash` covers every file under the product folder, taken in order of its path, with Windows line ends read as Unix ones. Files and folders whose names start with `.` (`.git`, `.json-schemas`), `.sqlerror` files, and the tools' own logs, reports and log backups are left out, since the tools and editors write those. A package deployed from a zip hashes the same as its folder. Two targets with the same hash received the same package, even where there is no commit to compare, as with a package deployed from a build artifact.
 
-**Where the source comes from.** Each of `repository`, `commit` and `branch` is taken from the first of these that has it: a `Run*` setting, the CI system's environment, then the package's own repository (read from the files under `.git`, worktrees included; no `git` executable is run).
+**Where the source comes from.** `commit` and `branch` are each taken from the first of these that has it: a `Run*` setting, the CI system's environment, then the package folder's own repository (read from the files under `.git`, worktrees included; no `git` executable is run). `repository` comes only from the setting or the CI system.
 
 **Recognised CI systems.** Detected from the variables each one sets for every job:
 
@@ -308,21 +308,21 @@ Empty on a clean run. Each entry mirrors the failure triage roll-up exactly — 
 | `error` | The engine's error text for the failure. |
 | `contextTail[]` | The captured tail of log lines leading up to the failure. |
 | `artifactPath` | Path to the resolved-SQL artifact for the failed scope, when one was written. |
-| `kind` | `lockTimeout` (it gave up waiting for another session's lock), `commandTimeout` (a command ran past `Target:CommandTimeoutSeconds`), `deployLocked` (another deploy of the same product held the target; see [Overlapping Deploys](schemaquench.md#overlapping-deploys)), `destructive` (a step was refused under `Target:DestructiveChangePolicy` `fail` because it would drop or alter data not named in `Target:AcceptDestructive`; see [DestructiveChangePolicy](configuration.md#destructivechangepolicy)) or `other`. A timeout's `error` names the setting, the step and the attempts. Schema version 1.3 added it. |
+| `kind` | `lockTimeout` (it gave up waiting for another session's lock), `commandTimeout` (a command ran past `Target:CommandTimeoutSeconds`), `deployLocked` (another deploy of the same product held the target; see [Overlapping Deploys](schemaquench.md#overlapping-deploys)), `destructive` (a step was refused under `Target:DestructiveChangePolicy` `fail` because it would drop or alter data not named in `Target:AcceptDestructive`; see [DestructiveChangePolicy](configuration.md#destructivechangepolicy)) or `other`. A `--WhatIf` preview that would be refused has kind `other`; its changes are in `destructive` as `wouldRefuse`. A timeout's `error` names the setting, the step and the attempts. Schema version 1.3 added it. |
 
 ### `lockWaits[]`
 
-One entry per statement that waited on another session -- it timed out waiting for a lock, or lost a deadlock -- and was
-tried again. A statement that ran first time is not listed. Only SchemaSmith's own convergence steps and the kindle are
+One entry per statement that met another session's lock or lost a deadlock, whether or not a retry succeeded. A statement that
+ran first time is not listed. Only SchemaSmith's own convergence steps and the kindle are
 retried; a script or a data delivery that hits a lock timeout fails at once and appears under `failures[]` instead.
 
 | Key | Meaning |
 | --- | --- |
-| `target` | The target, as `[server].[database]` (and `[schema]` for a schema template). |
+| `target` | The target, as `[server].[database]`, followed by `[Schema: name]` for a schema template. |
 | `step` | The deploy step the statement belonged to, such as `ModifiedTables`. |
 | `attempts` | How many times it ran, the last one included. |
-| `waitedMs` | Milliseconds from its first attempt to its last. |
-| `outcome` | `succeeded`, or `failed` when it ran out of `Target:ContentionRetryAttempts`. |
+| `waitedMs` | Milliseconds from the start of its first attempt to the end of its last, running time included. |
+| `outcome` | `succeeded`, or `failed` when it ran out of `Target:ContentionRetryAttempts`, or (MySQL 5.7 and MariaDB) when a table another session was changing stayed held. |
 
 ### `destructive`
 
@@ -338,14 +338,14 @@ did about it. `policy` is the run's policy; `changes[]` has one entry per change
 | `estimatedRows` | The table's rows from the catalog; `null` when the catalog does not know. |
 | `rowSource` | `catalog`, or `unknown` when `estimatedRows` is `null`. |
 | `accepted` | `true` when `Target:AcceptDestructive` named it. |
-| `outcome` | `applied`, `refused` (under `fail`, the step stopped before it), `wouldApply` or `wouldRefuse` (a `WhatIf` run). |
+| `outcome` | `applied`, `refused` (under `fail`, the step stopped before it), `wouldApply` or `wouldRefuse` (a `WhatIf` or `Drift` run). An accepted change reads `applied` even when another change in the same step was refused, which stops that step before anything in it is made: check for a `refused` entry on the same target. |
 
 A destructive change is not counted again in `objectChanges`: the drop itself is there as it always was, and this
 section says that it removed data.
 
 ### `drift`
 
-`null` except on a `Drift` run, where it holds the verdict. `drifted` is the answer -- the exit code is `5` when it is
+`null` except on a `Drift` run that reached a verdict, which it holds. `drifted` is the answer -- the exit code is `5` when it is
 `true` and nothing failed -- and `failOn` is what counted (`--DriftFailOn`, or the default `create`, `modify`, `drop`,
 `modules`). Schema version 1.3 added it.
 
@@ -354,7 +354,7 @@ section says that it removed data.
 | `targets[]` | One per target: `server`, `database`, `schema`, `template`, `status` (`drifted`, `clean`, `unverifiable` -- nothing counted, but an object script cannot be compared, a check the preview needed could not be made (a `notChecked` row), or the target was skipped because its `TemplateTargets` database or schema does not exist -- or `failed`), `counted`, `plan` and `changes[]`, each counted change with its `objectType`, `objectName` and `action` (`create`, `modify` or `drop`), and for an object script (`modules`) its `reason`. |
 | `planGroups[]` | Targets of one template that need the same changes, schema name set aside: `template`, `plan`, `targets` (how many) and `sample` (one of them). |
 | `pendingMigrations[]` | Run-once scripts the target has not run: reported, and counted only under `--DriftFailOn:migrations`. |
-| `unverifiable[]` | Object scripts that cannot be compared, so whether they changed cannot be said, each with its `reason` (`notStamped`, `stampUnreadable`, or `notAModule` and the others that keep a script from being stamped). Never counted. |
+| `unverifiable[]` | Object scripts that cannot be compared, so whether they changed cannot be said, each with its `reason` (`notStamped`, `stampUnreadable`, `skipUnchangedOff` or `runScriptsTwice`). Never counted. |
 | `extra[]` | Drops `PreventDrop` kept: a deploy would not make them, so they are not drift. |
 
 The changes themselves are in `objectChanges` too, with their `would*` actions, as on a `WhatIf` run; `whatIf` lists the

@@ -467,7 +467,7 @@ SchemaQuench --LogFormat:json
 | `tool` | always | `SchemaQuench`, `SchemaTongs`, `DataTongs` or `SchemaShears`. |
 | `runId` | always | The run's id. In SchemaQuench it is the deployment summary's `run.id`, so a summary and its log lines join on it. |
 | `logger` | always | `progress`, `error` or `failure`: the log file the line belongs to. |
-| `server`, `database`, `schema`, `template` | on a target's lines | The target the line is about. `schema` only for a schema template. |
+| `server`, `database`, `schema`, `template` | on a target's lines in SchemaQuench | The target the line is about. `schema` only for a schema template. |
 | `error` | on an exception | Its type, message and stack trace. |
 
 The files keep their names, so a collector already reading `SchemaQuench - Progress.log` keeps working when the format changes. Standard output carries nothing but these lines, in UTF-8; the few lines a tool prints outside its logs (a log backup that failed, `--WriteSchemasOnly`'s report) go to standard error. `--help`, `--version` and the first-run screen print as usual. The JSON lines say exactly what the text lines say, no more.
@@ -711,14 +711,19 @@ A package that stops declaring a table or a column has the deploy drop it -- and
 
 | Value | Effect |
 |---|---|
-| `allow` | The table or column is dropped, with an information line in the log. |
-| `warn` (default) | The same, with a `WARN` line per change, and each one listed in the [deployment summary](deployment-summary-report.md#destructive) with its table's row count. The exit code is unchanged: a deliberate removal is not a failure. `--ExitNonZeroOnWarning` turns it into `1`. |
-| `fail` | The step is refused before anything in it is dropped, naming each change and its row count, and the database fails (exit code `2`) -- unless the change is named in `Target:AcceptDestructive`. |
+| `allow` | The change is made, with an information line in the log. |
+| `warn` (default) | The same, with a `WARN` line per change. The exit code is unchanged: a deliberate removal is not a failure. `--ExitNonZeroOnWarning` turns it into `1`. |
+| `fail` | The step is refused before anything in it is dropped, naming each change and its row count, and that target fails (exit code `2`) -- unless every such change in the step is named in `Target:AcceptDestructive`. |
+
+Under every policy the [deployment summary](deployment-summary-report.md#destructive) lists each change with its table's estimated row count.
 
 `Target:AcceptDestructive` names the changes that are intended, as `schema.table` (every change to the table) or
 `schema.table.column`, separated by `;` or `,` or as a JSON array; on MySQL and MariaDB the schema is the database.
-Names compare without case and without delimiters. A named change goes ahead under any policy and is recorded as
-accepted; an unnamed one is still refused, so the list is not a switch that lets everything through. Set it for the run
+Names compare without case and without delimiters. Under `fail`, the step goes ahead once every destructive change in it is named; one unnamed change refuses the whole step, the
+named ones with it, so the list is not a switch that lets everything through. In a schema template each schema is a target of its
+own, so a change is named once per schema, with the schema's real name. Pass it as `--Target__AcceptDestructive="sales.Orders.Region;sales.LegacyOrders"`.
+When the settings file already holds `AcceptDestructive` as an array, that array is used and a single value from the command line
+or the environment is ignored. Set it for the run
 that makes the change -- on the command line or in the pipeline -- not in the package: a package travels to every
 environment, and an acceptance in it would carry itself into production. An unknown policy value stops the run with
 exit code `2`, because a typo must not quietly disarm the setting.
@@ -727,10 +732,9 @@ exit code `2`, because a typo must not quietly disarm the setting.
 
 - A table dropped because the package no longer declares it (handed to a `CustomTableDrop` hook included).
 - A column dropped for the same reason -- including a column a rebuild leaves out.
-- A column type change that rounds or cuts the values already there without an error: a smaller decimal scale or
+- A column type change that rounds, cuts or replaces the values already there without an error: for example a smaller decimal scale or
   fractional-second precision, a timestamp or datetime into a date, a float or a decimal with a fraction into an
-  integer, a double into a single-precision float, a 64-bit integer into a double, PostgreSQL `json` into `jsonb`
-  (duplicate keys collapse). A pair SchemaQuench has no rule for counts too.
+  integer, a double into a single-precision float, a 64-bit integer into a double, a time zone or offset dropped, SQL Server `nvarchar` into `varchar` (characters the code page lacks become `?`), PostgreSQL `json` into `jsonb` (duplicate keys collapse). A pair SchemaQuench has no rule for counts too.
 - A column dropped and added again because its generated or computed status changes: a plain column's stored values
   are replaced by the expression's, and a generated column turned plain comes back empty where the engine cannot keep
   its values (MySQL and MariaDB always; PostgreSQL before 13). On SQL Server, a plain column declared computed or
@@ -740,9 +744,8 @@ A drop the deploy does not make is not destructive: with `DropTablesRemovedFromP
 `DropColumnsRemovedFromProduct` off, or under `PreventDrop`, nothing is dropped and nothing is refused. A change the
 engine refuses when the data does not fit (a length cut, an integer narrowing, `NOT NULL` over existing nulls) fails the
 deploy on its own and is not listed -- except on MySQL and MariaDB without a strict `sql_mode` (`STRICT_TRANS_TABLES` for
-InnoDB, or `STRICT_ALL_TABLES`), where the engine clamps, cuts or zeroes the value instead, so every such narrowing is
-listed, and a nullable column made `NOT NULL` is too. A partitioned table removed from the product is refused by its own
-guard, whose message the deploy stops on. Name a type change or a replaced column in `Target:AcceptDestructive` as
+InnoDB, or `STRICT_ALL_TABLES`, the only one that protects a table on another engine), where the engine clamps, cuts or zeroes the value instead, so every such narrowing is
+listed, and a nullable column made `NOT NULL` is too. A partitioned table removed from the product is refused by its own guard under every policy, and is not in this list. Name a type change or a replaced column in `Target:AcceptDestructive` as
 `schema.table.column`.
 
 **Row counts are the catalog's estimate**, never a count of the table: SQL Server `sys.partitions`, PostgreSQL
@@ -751,7 +754,7 @@ The summary says which with `rowSource`.
 
 **Under `fail`, what has already run stays.** The refusal comes before the step drops anything, but the steps before it
 -- new tables and columns, `Before` scripts -- have run; a re-run converges. To check a deploy without changing
-anything, preview it: `--WhatIf` under `fail` lists every change it would refuse and exits `2`, which makes it a CI gate.
+anything, preview it: `--WhatIf` under `fail` lists every change it would refuse and exits `2`.
 
 ## DropTablesRemovedFromProduct
 
@@ -1049,14 +1052,14 @@ policy cannot be evaluated, so it is an error rather than a setting that quietly
 ## Timeouts and contention
 
 A deploy changes tables other sessions are using. By default nothing limits how long it waits for them: SQL Server and
-PostgreSQL wait for a lock forever, and MySQL and MariaDB wait up to a year for the lock DDL takes. On PostgreSQL a
+PostgreSQL wait for a lock forever, and for the lock DDL takes MySQL waits up to a year and MariaDB up to a day. On PostgreSQL a
 waiting `ALTER TABLE` is worse than slow -- every new query on that table queues behind it. Three settings, all under
 `Target`, bound the wait:
 
 | Setting | Default | Effect |
 |---|---|---|
-| `Target:LockTimeoutSeconds` | _(engine default)_ | How long one statement waits for a lock another session holds, 1--86400. Set on every connection the deploy opens, so it covers SchemaSmith's procedures, your scripts and data delivery alike. On MySQL 5.7 and MariaDB a read of the catalog that meets a table another session's DDL holds waits it twice. |
-| `Target:ContentionRetryAttempts` | `20` | How many times a statement that timed out waiting for a lock, lost a deadlock, or (MySQL and MariaDB) found a table being changed by another session's DDL (error 1684) is run, 1--100 (`1` = no retry). |
+| `Target:LockTimeoutSeconds` | _(engine default)_ | How long one statement waits for a lock another session holds, 1--86400. Set on every connection the deploy opens, so it covers SchemaSmith's procedures, your scripts and data delivery alike. |
+| `Target:ContentionRetryAttempts` | `20` | How many times a statement that timed out waiting for a lock, or lost a deadlock, is run, 1--100 (`1` = no retry). |
 | `Target:CommandTimeoutSeconds` | `0` | How long any one command the deploy sends may run, SchemaSmith's own steps included; `0` for no limit, and at most `2000000` (about 23 days). The client stops a command that runs longer, so leave room for the slowest of them on a busy server (SchemaSmith's own table step has taken 15-29 seconds on MySQL and MariaDB under load). How a script is stopped on MySQL and MariaDB is below. |
 
 What each engine is told:
@@ -1067,10 +1070,10 @@ What each engine is told:
 | PostgreSQL | `SET lock_timeout = '<seconds>s'` |
 | MySQL, MariaDB | `SET SESSION lock_wait_timeout = <seconds>, SESSION innodb_lock_wait_timeout = <seconds>` (the first bounds the metadata lock DDL waits for, the second a row lock) |
 
-**What is retried.** Only work that is safe to run again: SchemaSmith's own table, index, constraint, foreign-key and
-view steps, and the kindle. Each retry waits a little longer than the last (full jitter, at most 2 s), so the longest a
-statement can spend waiting is about `ContentionRetryAttempts x (LockTimeoutSeconds + 2)` seconds, and on MySQL 5.7
-and MariaDB, for a step whose catalog read meets a held table, about `ContentionRetryAttempts x (2 x LockTimeoutSeconds + 2)`. Your scripts
+**What is retried.** Only work that is safe to run again: SchemaSmith's own steps (tables, indexes, constraints, foreign keys, indexed or materialized views, and types, sequences and events where the engine has them), and the kindle. Each retry waits a little longer than the last (full jitter, at most 2 s), so the longest a
+statement can spend waiting is about `ContentionRetryAttempts x (LockTimeoutSeconds + 2)` seconds. On MySQL 5.7 and MariaDB a catalog read can also meet a
+table another session's DDL holds: SchemaQuench waits for that table, for up to the lock timeout, and reads again; if the table is
+still held, the target fails without further retries. Your scripts
 (object, migration, setup, product) and data delivery are never retried: they stop at the first timeout, and
 `--ResumeQuench` continues from there once the other session lets go.
 
@@ -1104,7 +1107,7 @@ statements after it do not run, and the script fails and is not recorded as run.
 - **Finished at the limit.** A session already idle when the limit passes has finished its batch, and the script
   counts as run.
 
-Unset, `LockTimeoutSeconds` changes nothing about how a deploy waits, so a pipeline that ran before runs the same
+Unset, `LockTimeoutSeconds` changes nothing about how a deploy waits (a [`--Drift`](schemaquench.md#drift-checks) check that kindles in a transaction uses 10 seconds), so a pipeline that ran before runs the same
 after upgrading. For a deploy into a database that is serving traffic, 5--30 seconds is a sensible start.
 
 ## OnlineApply

@@ -92,7 +92,7 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 | `Target:DestructiveChangePolicy` | string | `warn` | What a deploy does about dropping a table or column the package no longer declares: `allow`, `warn` (log and summary), or `fail` (refuse the step before anything in it is dropped). An unknown value stops the run. See [DestructiveChangePolicy](configuration.md#destructivechangepolicy). |
 | `Target:AcceptDestructive` | string | `""` | The destructive changes that are intended, as `schema.table` or `schema.table.column`, separated by `;`; they go ahead under `fail`. Set per run, not in the package. |
 | `Target:LockTimeoutSeconds` | int | _(engine default)_ | How long one statement waits for a lock another session holds (1--86400). Set on every connection the deploy opens. Unset, a deploy waits as the engine does: on SQL Server and PostgreSQL, forever; on MySQL and MariaDB, the server's `lock_wait_timeout` (a year on MySQL and a day on MariaDB by default), with nothing printed while it waits. See [Timeouts and contention](configuration.md#timeouts-and-contention). |
-| `Target:ContentionRetryAttempts` | int | `20` | How many times a statement that timed out waiting for a lock, lost a deadlock, or (MySQL and MariaDB) found a table being changed by another session's DDL (error 1684) is run (1--100). SchemaSmith's own steps and the kindle only; scripts and data delivery are never retried. |
+| `Target:ContentionRetryAttempts` | int | `20` | How many times a statement that timed out waiting for a lock, or lost a deadlock, is run (1--100). SchemaSmith's own steps and the kindle only; scripts and data delivery are never retried. |
 | `Target:CommandTimeoutSeconds` | int | `0` | How long any one command the deploy sends may run, SchemaSmith's own steps included; `0` is no limit, and at most `2000000` (about 23 days). Leave room for the slowest of them on a busy server: SchemaSmith's own table step has taken 15-29 seconds on MySQL and MariaDB under load. A command stopped by it is not retried. How a script is stopped on MySQL and MariaDB, and when it cannot be: [Timeouts and contention](configuration.md#timeouts-and-contention). |
 | `Target:DriftHelperDatabase` | string | _(unset)_ | **MySQL and MariaDB.** The database a `--Drift` check kindles SchemaSmith's helpers into, so the target is left untouched. It must exist and the drift account must own it. Read only by `--Drift`. See [How it reads the targets](#how-it-reads-the-targets). |
 | `TrackRunOnceMigrations` | bool | `true` | Track run-once migration scripts. When `false`, all scripts run on every deployment. |
@@ -589,11 +589,11 @@ SchemaQuench --Drift
 
 | Exit code | Meaning |
 |---|---|
-| `0` | No drift: a deploy with these settings would change nothing on any target. |
+| `0` | No drift: nothing that counts as drift was found on any target. |
 | `5` | Drift: a deploy would change something on at least one target. |
 | `2` | A target failed, so it could not be checked at all, which wins over `5`. |
 
-`1` still means a target lacks a feature the package declares, or that a check the preview needed could not be made on a target (a `notChecked` row): nothing counted there is not a clean answer, so that target's `status` is `unverifiable`, the last line says how many targets could not be checked in full, and the run does not exit `0` (drift on another target still exits `5`). `--ExitNonZeroOnWarning` still turns only a `0` into
+`1` still means a target lacks a feature the package declares, or that a check the preview needed could not be made on a target (a `notChecked` row). In the second case nothing counted is not a clean answer, so that target's `status` is `unverifiable` and the last line says how many targets could not be checked in full. Drift on any target still exits `5`. `--ExitNonZeroOnWarning` still turns only a `0` into
 a `1`, so a pipeline can tell drift from a warning. `--Drift` with `--WhatIf` (or `WhatIfONLY`) is refused: they ask
 different questions.
 
@@ -602,14 +602,12 @@ different questions.
 Drift is a change the deploy would make with the same settings -- not every way the database differs from the package.
 A table the package dropped, under `DropTablesRemovedFromProduct: false`, is not drift, because a deploy would leave it.
 
-- **Counted:** every table, column, index, constraint, key, sequence, type, CDC, change-tracking and temporal change
-  the preview would make (`wouldCreate`, `wouldModify`, `wouldRebuild`, `wouldDrop`), and every object script whose
+- **Counted:** every table, column, index, constraint, key, sequence, type, CDC, change-tracking and temporal change the preview would make (`wouldCreate`, `wouldModify`, `wouldRename`, `wouldRebuild`, `wouldDrop`), PostgreSQL policies and partitions and SQL Server edge constraints included, and every object script whose
   [stamp](#unchanged-object-scripts) says it changed, or whose object is missing.
-  A database the deploy would create, and a server or database setting with `Fix: true` it would change, count too;
-  a server setting counts on every target on that server.
+  A database or schema the deploy would create, and a server or database setting with `Fix: true` it would change, count too; a server setting counts on every target on that server. A setting that differs with `Fix: false` is not counted, even with `OnDrift: Error`: it is in the log and the summary's `settingOutcomes`.
 - **Reported, not counted:** a run-once migration not yet run (`pendingMigrations`) -- this release is not deployed
-  yet; an object script never stamped, so whether it changed cannot be said (`unverifiable`); and a drop
-  [`PreventDrop`](configuration.md#preventdrop) kept (`extra`). An `unverifiable` target is logged as a warning, since nothing counted is not the same as matching: it exits `0`, or `1` under [`--ExitNonZeroOnWarning`](configuration.md#exit-codes).
+  yet; an object script whose stamp is missing, unreadable or not in use (`Target:SkipUnchangedObjects` off, or `RunScriptsTwice` on), so whether it changed cannot be said (`unverifiable`); and a drop
+  [`PreventDrop`](configuration.md#preventdrop) kept (`extra`). A target with such a script, or one skipped because its `TemplateTargets` database or schema does not exist, is `unverifiable` and logged as a warning, since nothing counted is not the same as matching: it exits `0`, or `1` under [`--ExitNonZeroOnWarning`](configuration.md#exit-codes).
 - **Left out:** Setup scripts, data delivery and the version stamp, which act on every deploy by design, and scripts
   that run every deploy (`[ALWAYS]` and product Before/After scripts, and an object script that can never be
   [stamped](#unchanged-object-scripts), such as one in a folder declared without an `ObjectType`).
@@ -617,10 +615,13 @@ A table the package dropped, under `DropTablesRemovedFromProduct: false`, is not
 **Narrowing it -- `--DriftFailOn:<list>`.** A comma list of actions (`create`, `modify`, `drop`) and object types
 (`table`, `column`, `index`, `constraint`, `foreignKey`, `statistic`, `xmlIndex`, `fullTextIndex`, `sequence`,
 `domainType`, `domainConstraint`, `enumType`, `enumValue`, `temporal`, `changeDataCapture`, `changeTracking`,
-`database`, `schema`, `indexedView`, `materializedView`, `event`, `period`, `serverSetting`, `databaseSetting`, `modules`, `migrations`). A change counts
-when its action and its type are both listed; each side defaults to all, except `migrations`, which counts only when
-named. The default is `create,modify,drop,modules`. `--DriftFailOn:drop` gates on removals only;
-`--DriftFailOn:migrations` fails a target whose release is not deployed yet. An unknown word stops the run, exit `2`.
+`database`, `schema`, `indexedView`, `materializedView`, `event`, `period`, `serverSetting`, `databaseSetting`, `modules`, `migrations`). A change counts when its action and its type are both listed. With no action named every action counts, and with no type named
+every type counts except `migrations`. The summary shows that default as `create`, `modify`, `drop`, `modules`; do not pass
+that list yourself, because naming any type, `modules` included, limits the check to the types you name.
+`--DriftFailOn:drop` gates on removals only; `--DriftFailOn:migrations` counts only run-once migrations not yet run, whatever
+actions are listed. Row-level security policies, partitions and edge constraints have no word of their own, so they count only
+when no type is named. An object script whose object is missing counts as `modify` when the script has been deployed there
+before. An unknown word stops the run, exit `2`.
 
 ### Checking some tables
 
@@ -631,8 +632,7 @@ name them, and `--Drift` or `--WhatIf` checks those and nothing else:
 SchemaQuench --Drift --Tables:dbo.Orders,dbo.OrderLines
 ```
 
-The same list goes in the settings as `"Tables": ["dbo.Orders", "dbo.OrderLines"]` in the `Target` section, or as one
-comma list in `SmithySettings_Target__Tables`; the command line replaces the setting.
+The same list goes in the settings as `"Tables": ["dbo.Orders", "dbo.OrderLines"]` in the `Target` section, or as one comma list in `SmithySettings_Target__Tables`. `--Tables` replaces both, and an array in the settings file wins over the comma list.
 
 - **Naming a table.** As the package declares it: `Name`, or `Schema.Name` (`{{SchemaName}}.Name` for a schema
   template's table, never a tenant's schema; narrow the tenants with [`Target:Schemas`](#target), which applies
@@ -664,11 +664,11 @@ comma list in `SmithySettings_Target__Tables`; the command line replaces the set
 
 ### How it reads the targets
 
-The first line of the run says which tier ran and why.
+The start of the log says which tier ran.
 
 | Tier | When | Engines | What the target sees |
 |---|---|---|---|
-| 0 | `KindleTheForge: false` | All four | Nothing that stays: the run's own audit rows, and what a [WhatIf](#whatif-mode) run writes and puts back. The helpers already there answer, after a check that they are this build's: missing, out of date or unreadable fails the target, exit `2`, as does a current stamp over routines that are not all there. Unreadable is a kindle stamp table with no stamp in it, which a schema-only copy of a database leaves; it could hold an older release's helpers, so it is not trusted. |
+| 0 | `KindleTheForge: false` | All four | No change to your objects. The run's own rows stay in SchemaSmith's change audit; what it writes to the expression map is put back. The helpers already there answer, after a check that they are this build's: missing, out of date or unreadable fails the target, exit `2`, as does a current stamp over routines that are not all there. Unreadable is a kindle stamp table with no stamp in it, which a schema-only copy of a database leaves; it could hold an older release's helpers, so it is not trusted. |
 | 1 | Kindling on | SQL Server, PostgreSQL | Nothing. Everything -- the kindle included -- runs on one connection in one transaction that is always rolled back. |
 | 2 | Kindling on, `Target:DriftHelperDatabase` set | MySQL, MariaDB | Nothing. The helpers are kindled into that database, the target's ownership, stamps, run migrations and expression map are copied into it, and the target is read from there. |
 
@@ -676,39 +676,33 @@ MySQL and MariaDB commit DDL on their own, so they have no tier 1: with kindling
 is refused, naming both ways out. The helper database must exist and the drift account must own it; SchemaQuench does
 not create it. Name it with `"DriftHelperDatabase"` in the `Target` section or `SmithySettings_Target__DriftHelperDatabase`.
 
-**Rights.** Tier 0 needs read access and the rights a [WhatIf](#whatif-mode) run needs on SchemaSmith's own tables; on SQL Server the scratch-copy check of an [expression](#expression-change-detection) SchemaSmith has not recorded also needs `CREATE TABLE` and `ALTER` on the table's schema, and without them such an expression counts as drift.
+**Rights.** Tier 0 needs read access and the rights a [WhatIf](#whatif-mode) run needs on SchemaSmith's own tables; on SQL Server the scratch-copy check of an [expression](#expression-change-detection) SchemaSmith has not recorded also needs `CREATE TABLE` and `ALTER` on the table's schema, and without them such an expression is compared as text, so one spelled differently from what the engine stores counts as drift.
 Tier 1 needs the rights of a deploy, since the kindle runs before it is rolled back. Tier 2 needs read access to the
 target and ownership of the helper database. Every routine in a helper database runs with the drift account's own rights,
 whoever kindled it, so the check reads only what that account may read. It must be able to read every declared table in
 full: when the target has helpers of this build, they count each table's columns; otherwise the account must hold `SELECT`
 on the target database (or wider, directly or through a role) or on each declared table, and a grant on some columns does
-not count. A target where that cannot be shown is not reported as matching: the check stops, naming the tables and the
-grant. A table's tablespace and data directory are read from InnoDB's own catalog, which needs `PROCESS`; on MySQL,
+not count. A target where that cannot be shown is not reported as matching: the check stops, naming the tables and the grant. That check is made on a whole-template run, not with `--Tables`. A table's tablespace and data directory are read from InnoDB's own catalog, which needs `PROCESS`; on MySQL,
 without it, they are read from `SHOW CREATE TABLE`, which needs only a right on the table (MariaDB lists the data directory
 in `INFORMATION_SCHEMA` and has no general tablespaces). A table whose placement neither can show stops the check, naming
 the table, rather than compare what it could not read.
 
-**Locks.** A tier-1 check kindles inside the transaction it rolls back, so it holds SchemaSmith's own helpers and
-tracking tables until then, and tier-1 targets of one database run one at a time. What it can wait on is those same
-objects held by another session: a deploy, or another check, on that database. A row lock on one of your tables does
-not hold it up, since the check reads your tables and changes none of them. With `Target:LockTimeoutSeconds` unset, a
-tier-1 check waits at most `10` seconds an attempt, and after `Target:ContentionRetryAttempts` attempts fails that
-target with exit code `2` rather than hanging. Targets sharing a helper database take turns too.
+**Locks.** A tier-1 check kindles inside the transaction it rolls back, so it holds SchemaSmith's own helpers and tracking tables until then, and within one run the tier-1 targets of one database run one at a time. What it can wait on is those same objects held by another session (a deploy, or another check, on that database), or one of your tables while another session is changing its definition. A row lock on one of your tables does
+not hold it up, since the check reads your tables and changes none of them. With `Target:LockTimeoutSeconds` unset, a tier-1 check waits at most `10` seconds for a lock rather than hanging. PostgreSQL then tries again, up to `Target:ContentionRetryAttempts`; SQL Server does not, because a retry would run outside the transaction. The target then fails with exit code `2`. Within one run, targets sharing a helper database take turns too.
 
 ### Reading the result
 
 On the console, each template gets one line per distinct plan rather than the detail of every target -- a fan-out to
-50 tenants that all need the same change says so once (`Tenant: drift, plan a41c… on 48 of 50 target(s)`), and names
-the targets that differ. Two tenants share a plan when they need the same changes, with the schema name set aside. The
+50 tenants that all need the same change says so once (`Tenant: drift, plan a41c… on 48 of 50 target(s)`), and names one target as an example; the summary lists every one. Two tenants share a plan when they need the same changes, with the schema name set aside. The
 [deployment summary](deployment-summary-report.md#drift) has the verdict per target, every counted change, and the
 plan groups.
 
 ### Limits
 
 - **The top level only,** as for WhatIf: a change that exists only once an earlier change has applied is not seen.
-- **Expressions on MySQL.** An expression SchemaSmith has not recorded is compared on a scratch copy on SQL Server and
-  PostgreSQL; on MySQL and MariaDB the copy would be a real table, so such an expression counts as drift until a deploy
-  records it.
+- **Expressions on MySQL and MariaDB.** An expression SchemaSmith has not recorded is compared on a scratch copy on SQL Server and
+  PostgreSQL; on MySQL and MariaDB the copy would be a real table, so it is compared as text there, and counts as drift when its
+  spelling differs from what the engine stores, until a deploy records it.
 - **Read-only targets** fail the check, exit `2`, even with `SkipIfReadOnly`: skipping would read as no drift.
 - **The change audit must be readable.** A target whose audit cannot be read fails rather than report no drift.
 
@@ -853,7 +847,7 @@ With `KindleTheForge` false, a [WhatIf](#whatif-mode) or a [drift check](#drift-
 | Engine | Reading | Beyond reading, for `--WhatIf` and `--Drift` |
 |---|---|---|
 | SQL Server | `db_datareader`, `VIEW DEFINITION` and `EXECUTE` on the database | `CREATE TABLE` on the database and `ALTER` on each schema that holds a declared table, for the scratch copy that checks an expression declared in another spelling than the engine stores (see [Expression change detection](#expression-change-detection)); without them such an expression is compared as text, so a table built outside SchemaSmith can read as drift (exit code `5`). With these rights the preview creates a scratch table, and drops it, in that schema: the account can create and alter tables there, as a deploying account can |
-| PostgreSQL | `CONNECT`; `USAGE` and `SELECT` on the schemas, `SchemaSmith` included; `EXECUTE` on SchemaSmith's routines | `TEMPORARY` on the database, `INSERT` on `"SchemaSmith"."ChangeAudit"`, and `INSERT`, `UPDATE` and `DELETE` on `"SchemaSmith"."ExpressionMap"`: an expression verified on a scratch copy is recorded for the run and put back at its end; without them the run fails (`permission denied for table ExpressionMap`), or without `DELETE` leaves the row behind. What this table holds decides what a deploy treats as unchanged, so an account that may write it is to be trusted like a deploying account on that point |
+| PostgreSQL | `CONNECT`; `USAGE` and `SELECT` on the schemas, `SchemaSmith` included; `EXECUTE` on SchemaSmith's routines | `TEMPORARY` on the database, `INSERT` on `"SchemaSmith"."ChangeAudit"`, and `INSERT`, `UPDATE` and `DELETE` on `"SchemaSmith"."ExpressionMap"`: an expression verified on a scratch copy is recorded for the run and put back before it ends; without them the run fails (`permission denied for table ExpressionMap`), or without `DELETE` leaves the row behind. What this table holds decides what a deploy treats as unchanged, so an account that may write it is to be trusted like a deploying account on that point |
 | MySQL, MariaDB | `SELECT`, `SHOW VIEW` and `EXECUTE` on the database | `CREATE TEMPORARY TABLES` on the database, and `INSERT` on `SchemaSmith_ChangeAudit` and `SchemaSmith_StatusMessages` |
 
 On SQL Server and PostgreSQL there is no read-only way to run these checks today: a helper database (`Target:DriftHelperDatabase`) is for MySQL and MariaDB only, and a drift check with kindling on runs in a transaction it rolls back, which leaves nothing behind but needs the rights of a deploy.
@@ -862,7 +856,7 @@ On SQL Server and PostgreSQL there is no read-only way to run these checks today
 
 On MySQL and MariaDB a deploy with `KindleTheForge` false needs the rights its changes take (`ALTER`, `CREATE`, `DROP`, `INDEX`, `REFERENCES`, as the package calls for), and beyond them `CREATE TEMPORARY TABLES` on the database, `SELECT`, `INSERT` and `DELETE` on `SchemaSmith_ChangeAudit` (the procedures read it during the work and delete from it), `SELECT`, `INSERT`, `UPDATE` and `DELETE` on `SchemaSmith_ProductOwnership` (`DELETE` too on an ordinary deploy: a table's stale ownership rows are cleared before it is created), and `INSERT` on `SchemaSmith_StatusMessages`. A deploy without one of these is refused before it changes anything, naming the grant (a preview or drift check is not refused for want of the ownership rights). On `SchemaSmith_StatusMessages` the run also reads and deletes its own rows: without `SELECT` the progress lines are lost, with a warning, and without `DELETE` they are left in the table. A deploy that re-creates a procedure, function or view that others hold rights on also needs to be able to give those rights back: the grant option on the database (`GRANT GRANT OPTION ON db.*`), since a grant option on the routine alone does not survive the drop. Without it the script applies, its grants are not put back, and the run fails (exit `2`), listing each grant to put back by hand. On MySQL 5.7.16 to 5.7.22 and MariaDB 10.2.13 to 10.2.16 it fails so even with the grant option, because those versions give the account that creates a routine no right on it: run the listed grants as an account that holds the rights, or see [the datafix account's rights](datafix-role-grants.md#mysql-and-mariadb) for the database-wide alternative and what it reaches. On MySQL 8.0.16 and later, one that re-creates a routine whose definer holds `SYSTEM_USER` (`root`, for one) needs `SYSTEM_USER` itself. SchemaSmith's routines that change a database run with the deploying account's own rights, so these are the account's to hold. An account that cannot see every table and column the package declares on a table already in the database is refused before anything is compared, naming the tables it cannot fully see.
 
-An account without the temporary-table right is told so before the table work starts. On PostgreSQL a preview by such an account also logs that it could not record the expression map; the preview's result is unaffected.
+On PostgreSQL, MySQL and MariaDB an account without the temporary-table right is refused before the table work starts, preview or not: the target fails, exit `2`, naming the grant.
 
 ---
 
@@ -945,20 +939,20 @@ Two deploys of the same product to the same database must not run at once: both 
 
 ## Deployment Record
 
-Every deployment leaves a row in the target's `SchemaSmith.DeploymentHistory` table (`SchemaSmith_DeploymentHistory` on MySQL and MariaDB): one row per template deployed to a database, or per schema for a schema template. It answers, with a query on the database itself, when it was last deployed, from which release, by whom and how that ended, when the deployment summary from that day is somewhere else.
+A deployment leaves a row in the target's `SchemaSmith.DeploymentHistory` table (`SchemaSmith_DeploymentHistory` on MySQL and MariaDB): one row per template deployed to a database, or per schema for a schema template. It answers, with a query on the database itself, when it was last deployed, from which release, by whom and how that ended, when the deployment summary from that day is somewhere else.
 
-A row is written as `Started` before the first change, on its own connection, so a run that dies a moment later still leaves it. When the target finishes it becomes `Success`, `Failed`, or `Incomplete` (a feature the target could not take was downgraded), with the finish time and how many changes the run applied. `--WhatIf`, `--Drift`, `--Validate`, `--TestConnection` and `--PreviewTargets` write nothing. SchemaQuench never reads the table to decide anything, and writing it never fails a deployment: a write that does not go through is one warning. On a data fix (`KindleTheForge` and `UpdateTables` both off) it is one Info line instead, so `--ExitNonZeroOnWarning` does not fail the fix: a data fix runs on the helpers and grants the last full release left, and the table is missing on a database an earlier release kindled until a deploy with kindling on creates it. The account writing it needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the table (the `DELETE` removes rows past the retention below); the [data fix grants](datafix-role-grants.md) include them. A removal that does not go through keeps this deployment's row and says so.
+A row is written as `Started` once SchemaQuench has connected and its helper objects are in place, before it changes any of your objects, and on its own connection, so a run that dies a moment later still leaves it. A target it could not reach, that another deploy held, or that failed while the helpers were being installed gets no row. When the target finishes it becomes `Success`, `Failed`, or `Incomplete` (a feature the target could not take was downgraded), with the finish time and how many changes the run applied. `--WhatIf`, `--Drift`, `--Validate`, `--TestConnection` and `--PreviewTargets` write nothing. SchemaQuench never reads the table to decide anything, and writing it never fails a deployment: a write that does not go through is one warning. On a data fix (`KindleTheForge` and `UpdateTables` both off) it is one Info line instead, so `--ExitNonZeroOnWarning` does not fail the fix: a data fix runs on the helpers and grants the last full release left, and the table is missing on a database an earlier release kindled until a deploy with kindling on creates it. The account writing it needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the table (the `DELETE` removes rows past the retention below); the [data fix grants](datafix-role-grants.md) include them. A removal that does not go through keeps this deployment's row and says so.
 
 | Column | Holds |
 |---|---|
 | `RunId` | The deployment summary's `run.id`: the key that joins this row to a `Summary.json` |
 | `Product`, `Template`, `SchemaName` | What was deployed where; `SchemaName` only for a schema template |
 | `StartedUtc`, `FinishedUtc` | UTC, from the machine that ran SchemaQuench; `FinishedUtc` is null until the target finishes |
-| `Outcome`, `ChangesApplied` | `Started`, `Success`, `Failed` or `Incomplete`; the changes this run made to this target (`0`: it found nothing to do) |
+| `Outcome`, `ChangesApplied` | `Started`, `Success`, `Failed` or `Incomplete`; the object changes, object scripts and data deliveries this run made on this target. Migration and setup scripts are not counted, so `0` does not prove nothing ran |
 | `ToolVersion`, `PackageHash` | The SchemaQuench version and the package's content hash (`run.package.contentHash`) |
 | `SourceCommit`, `SourceBranch`, `RunLabel`, `PipelineUrl` | The [run identity](deployment-summary-report.md#run-identity) |
 | `Actor`, `DeployedAs` | Who ran it (the CI actor, or the operating-system user) and the login the database saw, asked of the engine. Names, never credentials |
-| `ResumedFromRunId` | On a `--ResumeQuench` run, the run whose checkpoint it took up; that run's own row stays `Started` |
+| `ResumedFromRunId` | On a `--ResumeQuench` run, the run whose checkpoint it took up; that run's own row reads `Failed`, or `Started` when it was killed before it could finish |
 | `EngineVersion`, `EngineEdition`, `CompatibilityLevel` | From the summary's [`targets[].engine`](deployment-summary-report.md#targetsengine): its `version`; its `edition`, or where the engine names none (MariaDB, a MySQL cloud build) its `editionText` cut to 64 characters, `NULL` on PostgreSQL; and on SQL Server the database's `compatibilityLevel` |
 
 | Setting | Default | Effect |
