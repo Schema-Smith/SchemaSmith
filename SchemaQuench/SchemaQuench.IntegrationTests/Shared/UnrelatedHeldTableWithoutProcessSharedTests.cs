@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using MySqlConnector;
 using NUnit.Framework;
 using Schema.Domain;
+using Schema.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 
@@ -22,7 +23,7 @@ namespace SchemaQuench.IntegrationTests.Shared;
 public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHeldTableSharedTests
 {
     private const string Installer = "ss_np_installer", InstallerPassword = "No-Process-2026x";
-    private object _trustFunctionCreators;
+    private ServerGlobalGuard _trustFunctionCreators;
 
     protected override bool InstallerHasProcess => false;
 
@@ -39,8 +40,7 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
     public void HelpersInstalledByAnAccountWithoutProcess()
     {
         MySqlConnection.ClearAllPools();
-        _trustFunctionCreators = Scalar("SELECT @@GLOBAL.log_bin_trust_function_creators");
-        Exec("SET GLOBAL log_bin_trust_function_creators = 1");
+        _trustFunctionCreators = ServerGlobalGuard.Set(Platform, MainConnectionString, "log_bin_trust_function_creators", 1);
         Exec($"DROP USER IF EXISTS '{Installer}'@'%'");
         Exec($"CREATE USER '{Installer}'@'%' IDENTIFIED BY '{InstallerPassword}'; GRANT ALL ON `{MainDb}`.* TO '{Installer}'@'%'");
         // MySQL 8.0 lets no account without SYSTEM_USER replace a routine another account created there (root's, from the
@@ -63,10 +63,16 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
     [OneTimeTearDown]
     public void HelpersBackAsTheAdmin()
     {
-        MySqlConnection.ClearAllPools();
-        Kindle(new MySqlConnectionStringBuilder(MainConnectionString) { Pooling = false }.ConnectionString);
-        Exec($"DROP USER IF EXISTS '{Installer}'@'%'");
-        Exec($"SET GLOBAL log_bin_trust_function_creators = {Convert.ToInt32(_trustFunctionCreators)}");
+        try
+        {
+            MySqlConnection.ClearAllPools();
+            Kindle(new MySqlConnectionStringBuilder(MainConnectionString) { Pooling = false }.ConnectionString);
+            Exec($"DROP USER IF EXISTS '{Installer}'@'%'");
+        }
+        finally
+        {
+            _trustFunctionCreators?.Dispose();
+        }
     }
 
     private long PidColumns() =>

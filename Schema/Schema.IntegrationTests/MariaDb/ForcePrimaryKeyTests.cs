@@ -5,6 +5,7 @@ using System.Data;
 using NUnit.Framework;
 using Schema.DataAccess;
 using Schema.Domain;
+using Schema.IntegrationTests.Shared;
 using Schema.Utility;
 
 namespace Schema.IntegrationTests.MariaDb;
@@ -12,11 +13,12 @@ namespace Schema.IntegrationTests.MariaDb;
 /// <summary>
 /// <c>innodb_force_primary_key=ON</c> refuses an InnoDB table created without a primary key. The kindle and the quench
 /// procedures created such tables, so nothing deployed at all. The variable is global only, so this fixture turns it on
-/// for the server and restores it, and runs alone.
+/// for the server and restores it, and runs alone: in its process, and on the server (ServerGlobalGuard).
 /// </summary>
 [Category("MariaDb")]
 [Category("Integration")]
 [TestFixture]
+[Category("ServerGlobal")]
 [NonParallelizable] // sets a global the whole server sees
 public class ForcePrimaryKeyTests
 {
@@ -42,10 +44,7 @@ public class ForcePrimaryKeyTests
         try
         {
             if (_connection is { State: ConnectionState.Open })
-            {
-                Exec($"SET GLOBAL innodb_force_primary_key = {(_original is "1" or "ON" ? 1 : 0)}");
                 Exec($"DROP DATABASE IF EXISTS `{TestDb}`");
-            }
         }
         finally
         {
@@ -86,6 +85,7 @@ public class ForcePrimaryKeyTests
     [Test]
     public void KindleDeployRedeployAndExtract_SucceedUnderForcePrimaryKey()
     {
+        using var alone = ServerGlobalGuard.Exclusive(Platform.MariaDb, FixtureSetup.GetMainDbConnectionString(), "innodb_force_primary_key");
         try
         {
             Exec("SET GLOBAL innodb_force_primary_key = 1");
