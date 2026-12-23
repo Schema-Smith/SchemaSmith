@@ -459,6 +459,26 @@ public static class MergeScriptHelper
         return names;
     }
 
+    /// <summary>
+    /// Refuses a table whose content file would hold two values under one name: a spatial column's SRID goes under
+    /// "&lt;column&gt;.STSrid", and another column has that name. <paramref name="dataKeys"/> limits it to the columns the data carries.
+    /// </summary>
+    public static void RefuseSridClash(Platform platform, IReadOnlyList<MergeColumnInfo> columns, ISet<string> dataKeys = null) =>
+        RefuseSridClash(platform, (columns ?? []).Select(c => (c.Name, c.IsGeometry)).ToList(), dataKeys);
+
+    // Names differing in case alone are one column to every engine but PostgreSQL.
+    public static void RefuseSridClash(Platform platform, IReadOnlyList<(string Name, bool Spatial)> columns, ISet<string> dataKeys = null)
+    {
+        var comparison = platform.GetBasePlatform() == Platform.PostgreSQL ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        bool Carried(string name) => dataKeys == null || dataKeys.Any(k => k.Equals(name, comparison));
+        foreach (var spatial in columns.Where(c => c.Spatial && Carried(c.Name)).Select(c => c.Name))
+        {
+            var taken = columns.Select(c => c.Name).FirstOrDefault(n => n.Equals(spatial + ".STSrid", comparison) && Carried(n));
+            if (taken != null)
+                throw new DataException($"column '{taken}' has the name a content file gives the SRID of the spatial column '{spatial}', so the file cannot tell the two apart. Rename the column.");
+        }
+    }
+
     #region IMergeScriptHelper dispatch methods
 
     public static string GetMatchColumns(Platform platform, string keyColumns) => platform.GetBasePlatform() switch
@@ -1087,6 +1107,7 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
 
         var shape = ReadTableShapeSqlServer(cmd, tableSchema, tableName, jsonKeys);
         var columns = shape.Columns;
+        RefuseSridClash(Platform.SqlServer, columns);
         var unsupportedComments = UnsupportedColumnCommentsSqlServer(shape);
         var matchColumns = BuildSqlServerMatchColumns(keyColumns);
         // XML shreds with .nodes()/.value(); JSON reads OPENJSON WITH columns (the WITH clause is jsonColumns, below).
@@ -1597,6 +1618,7 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
             : Identifier.Unwrap(destSchemaOverride.Trim(), Platform.PostgreSQL);
 
         var shape = ReadTableShapePostgreSql(cmd, tableSchema, tableName, jsonKeys);
+        RefuseSridClash(Platform.PostgreSQL, shape.Columns);
         var unsupportedComments = UnsupportedColumnCommentsPostgreSql(shape);
         var matchColumns = BuildPostgreSqlMatchColumns(keyColumns);
         var identAndSeq = shape.IdentityAndSequence;
@@ -2189,6 +2211,7 @@ ORDER BY rulename;";
         // gated out of automatic data delivery upstream (DataDeliveryProcessor) -- BuildJsonRowSourceMySql
         // throws NotSupportedException there so the gate has a single source of truth.
         var columns = GetColumnInfoMySql(cmd, databaseName, tableName, excludeAutoIncrement: false, jsonKeys);
+        RefuseSridClash(Platform.MySQL, columns.Select(c => (c.Name, IsGeometryTypeMySql(c.DataType))).ToList());
         var rowSourceVersionNum = RowSourceVersionNumMySql(cmd, mySqlServerVersionNum);
         var misreadsScalars = JsonTableMisreadsScalarsMySql(cmd, rowSourceVersionNum);
         var jsonSource = BuildJsonRowSourceMySql(columns, rowSourceVersionNum, misreadsScalars);
@@ -3290,7 +3313,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     }
 
     // MySQL 8 reports a geometry collection as 'geomcollection'; missing it, the column arrived NULL.
-    private static bool IsGeometryTypeMySql(string dataType) => dataType.ToLowerInvariant() switch
+    public static bool IsGeometryTypeMySql(string dataType) => dataType.ToLowerInvariant() switch
     {
         "geometry" or "point" or "linestring" or "polygon" or "multipoint"
             or "multilinestring" or "multipolygon" or "geometrycollection" or "geomcollection" => true,

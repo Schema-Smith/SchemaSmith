@@ -202,6 +202,23 @@ public abstract class DataTongsCastSharedTests
         });
     }
 
+    [TestCase("Json")]
+    [TestCase("Xml")]
+    public void AColumnNamedAsASpatialColumnsSrid_StopsTheTable_NamingBoth(string encoding)
+    {
+        Exec($"CREATE TABLE `{Table}` (id INT PRIMARY KEY, shape GEOMETRY NULL, `shape.STSrid` INT NULL)");
+        Exec($"INSERT INTO `{Table}` VALUES (1, ST_GeomFromText('POINT(1 2)', 4326), 3857)");
+
+        var (exitCode, _, progressErrors) = CastWith(outputScripts: true, lockTimeoutSeconds: null, encoding: encoding);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exitCode, Is.EqualTo(2));
+            Assert.That(progressErrors, Has.Count.EqualTo(1).And.Some.Contains(Table).And.Some.Contains("'shape.STSrid'").And.Some.Contains("Rename the column"), string.Join(" | ", progressErrors));
+            Assert.That(Directory.GetFiles(_outputDir), Is.Empty, "nothing is written for the table");
+        });
+    }
+
     private (int ExitCode, List<string> Errors) Cast(bool outputScripts)
     {
         var (exitCode, errors, _) = CastWith(outputScripts, lockTimeoutSeconds: null);

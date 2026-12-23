@@ -125,6 +125,24 @@ INSERT INTO [dbo].[{Table}] VALUES
         });
     }
 
+    [TestCase("Json")]
+    [TestCase("Xml")]
+    public void AColumnNamedAsASpatialColumnsSrid_StopsTheTable_NamingBoth(string encoding)
+    {
+        Exec($"DROP TABLE [dbo].[{Table}]");
+        Exec($"CREATE TABLE [dbo].[{Table}] ([Id] INT NOT NULL PRIMARY KEY, [Shape] GEOMETRY NULL, [Shape.STSrid] INT NULL)");
+        Exec($"INSERT INTO [dbo].[{Table}] VALUES (1, geometry::STGeomFromText('POINT(1 2)', 4326), 3857)");
+
+        var (exitCode, errors) = Cast(encoding);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exitCode, Is.EqualTo(2));
+            Assert.That(errors, Has.Count.EqualTo(1).And.Some.Contains(Table).And.Some.Contains("'Shape.STSrid'").And.Some.Contains("Rename the column"), string.Join(" | ", errors));
+            Assert.That(Directory.GetFiles(_outputDir, "*", SearchOption.AllDirectories), Is.Empty, "nothing is written for the table");
+        });
+    }
+
     private (int ExitCode, List<string> Errors) Cast(string encoding)
     {
         var errors = new List<string>();

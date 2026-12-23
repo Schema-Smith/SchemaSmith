@@ -48,6 +48,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "SQL Server and PostgreSQL: a table with a column named `<spatial column>.STSrid` is no longer extracted or delivered",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a JSON document written as quoted text in a Json content file is delivered as a string",
       "packageFormat": true,
       "platforms": [

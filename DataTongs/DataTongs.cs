@@ -543,6 +543,8 @@ public class DataTongs
     private (string TableData, string SelectColumns) ExtractTableData(IDbCommand cmd, TableConfig table, CastRun run,
         string tableSchema, string querySchema, string tableName, string orderColumns)
     {
+        RefuseSridClash(cmd, table, run, querySchema, tableName);
+
         // Native producer on SQL Server: the delivery XML shape the legacy-tier shred consumes directly.
         if (run.ExtractAsXml && _platform.GetBasePlatform() == Platform.SqlServer)
             return (GetTableDataXmlSqlServer(cmd, tableSchema, tableName, orderColumns, table.Filter), null);
@@ -560,6 +562,16 @@ public class DataTongs
             : table.SelectColumns;
         var tableData = GetTableDataJson(cmd, selectColumns, tableSchema, tableName, orderColumns, table.Filter);
         return (run.ExtractAsXml ? ToDeliveryXml(cmd, tableData, querySchema, tableName) : tableData, selectColumns);
+    }
+
+    // A hand-written SelectColumns can give the columns any name, but SQL Server's Xml extraction does not use it. MySQL
+    // checks the columns it is about to read.
+    private void RefuseSridClash(IDbCommand cmd, TableConfig table, CastRun run, string querySchema, string tableName)
+    {
+        var platform = _platform.GetBasePlatform();
+        var ownNames = !string.IsNullOrWhiteSpace(table.SelectColumns) && !(run.ExtractAsXml && platform == Platform.SqlServer);
+        if (platform == Platform.MySQL || ownNames) return;
+        MergeScriptHelper.RefuseSridClash(_platform, MergeScriptHelper.GetColumnMetadata(_platform, cmd, querySchema, tableName));
     }
 
     // Worded as SQL Server's refusal is, so a table stops the same way on every engine.
@@ -1068,6 +1080,7 @@ SELECT JSON_AGG(ROW_TO_JSON(tbl))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             columns = columns.Where(c => selected.Contains(c.Name)).ToList();
         }
+        MergeScriptHelper.RefuseSridClash(_platform, columns.Select(c => (c.Name, MergeScriptHelper.IsGeometryTypeMySql(c.DataType))).ToList());
 
         var mariaDb = isMariaDb ?? IsMariaDb(cmd);
         var jsonObjectArgs = columns.Select(c => FormatColumnForJsonObject(c, mariaDb)).ToList();

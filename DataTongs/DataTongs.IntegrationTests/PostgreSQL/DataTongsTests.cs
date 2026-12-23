@@ -103,6 +103,80 @@ INSERT INTO public.""XmlControl"" VALUES (1, 'plain'), (2, 'a' || chr(1) || 'b')
         }
     }
 
+    [TestCase("Json")]
+    [TestCase("Xml")]
+    public void AColumnNamedAsASpatialColumnsSrid_StopsTheTable_NamingBoth(string encoding)
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_integrationDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM pg_available_extensions WHERE name = 'postgis'";
+        if (Convert.ToInt64(cmd.ExecuteScalar()) == 0) Assert.Ignore("PostGIS is not available on this server.");
+        cmd.CommandText = @"
+DROP TABLE IF EXISTS public.""SridClash"";
+CREATE EXTENSION IF NOT EXISTS postgis;
+CREATE TABLE public.""SridClash"" (""Id"" INT NOT NULL PRIMARY KEY, ""Shape"" geometry NULL, ""Shape.STSrid"" INT NULL);
+INSERT INTO public.""SridClash"" VALUES (1, ST_GeomFromText('POINT(1 2)', 4326), 3857);";
+        cmd.ExecuteNonQuery();
+
+        var progressErrors = new System.Collections.Generic.List<string>();
+        var progressLog = Substitute.For<ILog>();
+        progressLog.When(l => l.Error(Arg.Any<object>())).Do(ci => progressErrors.Add(ci.ArgAt<object>(0)?.ToString() ?? ""));
+        var file = Substitute.For<IFile>();
+        try
+        {
+            lock (FactoryContainer.SharedLockObject)
+            {
+                LogFactory.Register("ErrorLog", Substitute.For<ILog>());
+                LogFactory.Register("ProgressLog", progressLog);
+                FactoryContainer.Register(Substitute.For<IEnvironment>());
+                FactoryContainer.Register(file);
+                FactoryContainer.Register(Substitute.For<IDirectory>());
+                try
+                {
+                    var config = ConfigHelper.GetAppSettingsAndUserSecrets("test", null);
+                    config["Source:Server"] = config["PostgreSQL:Server"] ?? "127.0.0.1";
+                    config["Source:Port"] = config["PostgreSQL:Port"];
+                    config["Source:User"] = config["PostgreSQL:User"];
+                    config["Source:Password"] = config["PostgreSQL:Password"];
+                    config["Source:database"] = _integrationDb;
+                    foreach (var prop in ConnectionString.ReadProperties(config, "PostgreSQL:ConnectionProperties"))
+                        config[$"Source:ConnectionProperties:{prop.Key}"] = prop.Value;
+                    config["Tables:0:Name"] = "public.SridClash";
+                    config["ShouldCast:OutputScripts"] = "true";
+                    config["ShouldCast:DeliveryEncoding"] = encoding;
+
+                    var tongs = new DataTongs(Platform.PostgreSQL);
+                    tongs.CastData();
+
+                    Assert.Multiple(() =>
+                    {
+                        Assert.That(tongs.ExitCode, Is.EqualTo(2));
+                        Assert.That(progressErrors, Has.Count.EqualTo(1), string.Join(" | ", progressErrors));
+                        Assert.That(progressErrors, Has.Some.Contains("SridClash").And.Some.Contains("'Shape.STSrid'").And.Some.Contains("Rename the column"), string.Join(" | ", progressErrors));
+                        file.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+                    });
+                }
+                finally
+                {
+                    ClearRegistrations();
+                }
+            }
+        }
+        finally
+        {
+            cmd.CommandText = @"DROP TABLE IF EXISTS public.""SridClash""";
+            cmd.ExecuteNonQuery();
+        }
+
+        static void ClearRegistrations()
+        {
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+        }
+    }
+
     [Test]
     [NonParallelizable]
     public void SchouldTongTableData()

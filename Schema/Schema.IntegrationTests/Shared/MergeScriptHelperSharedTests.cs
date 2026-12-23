@@ -677,6 +677,44 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
         }
     }
 
+    // A content file keeps a shape's SRID under "<column>.STSrid", so a column really named that took it, or gave the shape its own value.
+    [TestCase("Json", false)]
+    [TestCase("Json", true)]
+    [TestCase("Xml", false)]
+    [TestCase("Xml", true)]
+    public void AColumnNamedAsASpatialColumnsSrid_IsRefusedByName(string encoding, bool deferred)
+    {
+        if (_serverVersionNum is > 0 and < 800) Assert.Ignore("Automatic data delivery is gated below MySQL 8.0.");
+        using var command = _connection.CreateCommand();
+        var tableName = $"zz_srid_{Guid.NewGuid():N}";
+        void Generate(params (string Name, string Value)[] row)
+        {
+            var data = encoding == "Xml"
+                ? $"<rows><row>{string.Concat(row.Select(c => $"<c n=\"{c.Name}\">{c.Value}</c>"))}</row></rows>"
+                : $"[{{{string.Join(",", row.Select(c => $"\"{c.Name}\":\"{c.Value}\""))}}}]";
+            _ = deferred
+                ? DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform), command, "MySQL", _testDb, tableName, data, "`id`", false, ["parent"], contentEncoding: encoding)
+                : MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, tableName, data, "`id`", mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+                    tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: _serverVersionNum, contentEncoding: encoding);
+        }
+        try
+        {
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{tableName}` (id INT PRIMARY KEY, parent INT NULL, shape GEOMETRY NULL, `shape.STSrid` INT NULL)";
+            command.ExecuteNonQuery();
+
+            var refusal = Assert.Throws<DataException>(() => Generate(("id", "1"), ("shape", "POINT(1 2)"), ("shape.STSrid", "3857")));
+            Assert.That(refusal!.Message, Does.Contain("'shape.STSrid'").And.Contain("'shape'").And.Contain("Rename the column"));
+
+            // Without the shape in the file the name says only one thing.
+            Assert.DoesNotThrow(() => Generate(("id", "1"), ("shape.STSrid", "3857")));
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{tableName}`";
+            command.ExecuteNonQuery();
+        }
+    }
+
     // An Xml content file holds a JSON column's value as JSON text. Text there that is not JSON is a string an earlier
     // DataTongs wrote without its quotes.
     [TestCase(false)]

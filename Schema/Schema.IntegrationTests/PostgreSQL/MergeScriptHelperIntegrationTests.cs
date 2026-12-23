@@ -54,6 +54,45 @@ public class MergeScriptHelperIntegrationTests
 
     #region Deferred (FK-cycle) delivery
 
+    // A content file keeps a shape's SRID under "<column>.STSrid", so a column really named that took it, or gave the shape its own value.
+    [TestCase("Json", false)]
+    [TestCase("Json", true)]
+    [TestCase("Xml", false)]
+    [TestCase("Xml", true)]
+    public void AColumnNamedAsASpatialColumnsSrid_IsRefusedByName(string encoding, bool deferred)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM pg_available_extensions WHERE name = 'postgis'";
+        if (Convert.ToInt64(command.ExecuteScalar()) == 0) Assert.Ignore("PostGIS is not available on this server.");
+        var tableName = $"zz_srid_{Guid.NewGuid():N}";
+        void Generate(params (string Name, string Value)[] row)
+        {
+            var data = encoding == "Xml"
+                ? $"<rows><row>{string.Concat(row.Select(c => $"<c n=\"{c.Name}\">{c.Value}</c>"))}</row></rows>"
+                : $"[{{{string.Join(",", row.Select(c => $"\"{c.Name}\":\"{c.Value}\""))}}}]";
+            _ = deferred
+                ? DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform.PostgreSQL), command, "PostgreSQL", "public", tableName, data, "\"id\"", false, ["parent"], contentEncoding: encoding)
+                : MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, command, "public", tableName, data, "\"id\"", mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+                    tokenizeScripts: false, mergeFilter: null, contentEncoding: encoding);
+        }
+        try
+        {
+            command.CommandText = $"CREATE EXTENSION IF NOT EXISTS postgis; CREATE TABLE public.\"{tableName}\" (id INT PRIMARY KEY, parent INT NULL, shape geometry NULL, \"shape.STSrid\" INT NULL)";
+            command.ExecuteNonQuery();
+
+            var refusal = Assert.Throws<DataException>(() => Generate(("id", "1"), ("shape", "POINT(1 2)"), ("shape.STSrid", "3857")));
+            Assert.That(refusal!.Message, Does.Contain("'shape.STSrid'").And.Contain("'shape'").And.Contain("Rename the column"));
+
+            // Without the shape in the file the name says only one thing.
+            Assert.DoesNotThrow(() => Generate(("id", "1"), ("shape.STSrid", "3857")));
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS public.\"{tableName}\"";
+            command.ExecuteNonQuery();
+        }
+    }
+
     // B24: the deferred path built a geometry with a bare ST_GeomFromText, so an untyped geometry column kept SRID 0
     // (a typed one takes its own SRID, which hid it) and the call failed where PostGIS is not on the search_path.
     [Test]
