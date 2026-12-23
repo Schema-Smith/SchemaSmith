@@ -159,6 +159,8 @@ compare_globals() {
   done
 }
 
+"$py" -B scripts/suite_processes.py solution-root --dir "$(native "$results")" > /dev/null || exit 1
+
 echo "-- build: started $(date +%H:%M:%S)"
 dotnet build SchemaSmith.sln -v q --nologo > "$results/build.log" 2>&1 || { tail -n 30 "$results/build.log"; exit 1; }
 
