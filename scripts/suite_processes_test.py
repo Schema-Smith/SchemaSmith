@@ -182,6 +182,48 @@ class ServerGlobals(unittest.TestCase):
         self.assertEqual(sp.changed_globals("a\t1\n", ""), ["a was 1, is absent"])
 
 
+class Compare(unittest.TestCase):
+    def run_of(self, root, name, fixtures, wall=None, green=False):
+        folder = os.path.join(root, name)
+        os.makedirs(os.path.join(folder, "nunit"))
+        write(os.path.join(folder, "nunit"), "P.IntegrationTests.MySQL.1.xml", "<test-run>" + "".join(
+            f"<test-suite type='TestFixture' fullname='{f}'>" + "".join(f"<test-case fullname='{f}.{t}' duration='{s}' />" for t, s in tests.items()) + "</test-suite>"
+            for f, tests in fixtures.items()) + "</test-run>")
+        if wall:
+            write(folder, "walls.tsv", "".join(f"P.IntegrationTests\tMySQL\t{w}\n" for w in wall))
+        if green:
+            write(folder, sp.GREEN, "")
+        return folder
+
+    BEFORE = {"A.One": {"T": 10}, "A.Two": {"T": 10}, "A.Three": {"T": 10}, "A.Grew": {"T": 10}}
+
+    def test_a_fixture_is_measured_against_the_unchanged_ones_not_the_clock(self):
+        # Everything took 1.5 times as long, so the machine was slower; one fixture took three times as long.
+        now = {"A.One": {"T": 15}, "A.Two": {"T": 15}, "A.Three": {"T": 15}, "A.Grew": {"T": 30}}
+        c = sp.compare_group(now, self.BEFORE)
+        self.assertEqual((c["yardstick"], c["grown"]), (1.5, [(30, 10, "A.Grew")]))
+
+    def test_new_tests_are_named_and_their_fixture_is_no_yardstick(self):
+        now = {**self.BEFORE, "A.One": {"T": 10, "New": 40}}
+        c = sp.compare_group(now, self.BEFORE)
+        self.assertEqual((c["new"], c["yardstick"], c["unchanged"]), ([(40, "New")], 1.0, 3))
+
+    def test_the_newest_earlier_green_run_is_used_and_walls_of_one_engine_add_up(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.run_of(root, "20260101-000000", self.BEFORE, [70], green=True)
+            self.run_of(root, "20260102-000000", self.BEFORE, [80, 10], green=True)
+            self.run_of(root, "20260103-000000", self.BEFORE, [1])
+            me = self.run_of(root, "20260104-000000", self.BEFORE, [100, 5], green=True)
+            self.run_of(root, "20260105-000000", self.BEFORE, [2], green=True)
+            self.assertEqual(list(sp.compare_lines(me, root)),
+                             ["P.IntegrationTests MySQL: wall 105 s (was 90), tests 40 s (was 40) in 20260102-000000; 4 unchanged fixtures took 1.00 times as long"])
+
+    def test_without_an_earlier_green_run_the_times_are_still_printed(self):
+        with tempfile.TemporaryDirectory() as root:
+            me = self.run_of(root, "20260104-000000", self.BEFORE, [100])
+            self.assertEqual(list(sp.compare_lines(me, root)), ["P.IntegrationTests MySQL: wall 100 s, tests 40 s; no earlier green run has it"])
+
+
 class Check(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()

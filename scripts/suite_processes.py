@@ -17,6 +17,7 @@ import glob
 import json
 import os
 import re
+import statistics
 import sys
 import xml.etree.ElementTree as ET
 
@@ -29,6 +30,11 @@ ALONE = "ServerGlobal"
 # these around each engine's processes. ServerGlobalGuardUseTests compares the list with the tests.
 SERVER_GLOBALS = ("connect_timeout", "explicit_defaults_for_timestamp", "innodb_file_per_table", "innodb_force_primary_key",
                   "log_bin_trust_function_creators", "mysql56_temporal_format")
+# A run that passed leaves this file in its results folder; later runs compare their times with it.
+GREEN = "green"
+# A fixture is named when it took this many times as long as the unchanged ones suggest, and this many seconds more.
+GROWN, GROWN_SECONDS = 1.2, 2.0
+LISTED = 15
 # Windows refuses a command line past 32,767 characters; the filter is one argument of it.
 MAX_FILTER = 30000
 
@@ -207,6 +213,80 @@ def changed_globals(before, after):
             for name in sorted(was.keys() | now.keys()) if was.get(name) != now.get(name)]
 
 
+def read_groups(results):
+    """{(project, engine): {fixture class: {test: seconds}}} from a run's nunit/<project>.<engine>.<process>.xml files."""
+    groups = {}
+
+    def walk(node, fixture, fixtures):
+        if node.tag == "test-suite" and node.get("type") == "TestFixture":
+            fixture = fixture_class(node.get("fullname"))
+        if node.tag == "test-case":
+            tests = fixtures.setdefault(fixture or fixture_class(node.get("classname") or ""), {})
+            name = node.get("fullname")
+            tests[name] = tests.get(name, 0.0) + float(node.get("duration") or 0)
+            return
+        for child in node:
+            if child.tag in ("test-suite", "test-case"):
+                walk(child, fixture, fixtures)
+
+    for path in glob.glob(os.path.join(results, "nunit", "*.xml")):
+        name = os.path.basename(path)[:-len(".xml")].rsplit(".", 2)
+        if len(name) == 3 and name[1] in ENGINES + (OTHER,):
+            walk(ET.parse(path).getroot(), None, groups.setdefault((name[0], name[1]), {}))
+    return groups
+
+
+def read_walls(results):
+    """{(project, engine): seconds}; an engine's process that waits for its others adds to it."""
+    walls = {}
+    path = os.path.join(results, "walls.tsv")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                project, engine, seconds = line.rstrip("\n").split("\t")
+                walls[(project, engine)] = walls.get((project, engine), 0) + int(seconds)
+    return walls
+
+
+def compare_group(now, before):
+    """The two runs of one group: summed seconds, how much longer its unchanged fixtures took, the tests only this run
+    has, and each fixture that grew by more than GROWN beyond what the unchanged ones did."""
+    total = lambda tests: sum(tests.values())
+    both = [f for f in now if f in before]
+    same = [total(now[f]) / total(before[f]) for f in both if now[f].keys() == before[f].keys() and total(before[f]) >= 1]
+    yardstick = statistics.median(same) if same else 1.0
+    known = {t for tests in before.values() for t in tests}
+    new = sorted(((s, t) for tests in now.values() for t, s in tests.items() if t not in known), reverse=True)
+    grown = sorted(((total(now[f]), total(before[f]), f) for f in both
+                    if total(now[f]) - total(before[f]) >= GROWN_SECONDS and total(now[f]) > total(before[f]) * yardstick * GROWN), reverse=True)
+    return {"now": sum(map(total, now.values())), "before": sum(map(total, before.values())), "yardstick": yardstick,
+            "unchanged": len(same), "new": new, "grown": grown}
+
+
+def compare_lines(results, root):
+    """This run's groups beside the newest earlier green run that ran them. Information: a slower group fails nothing."""
+    mine = os.path.basename(os.path.normpath(results))
+    green = sorted((os.path.dirname(p) for p in glob.glob(os.path.join(root, "*", GREEN)) if os.path.basename(os.path.dirname(p)) < mine), reverse=True)
+    earlier = [(os.path.basename(d), read_groups(d), read_walls(d)) for d in green[:5]]
+    walls = read_walls(results)
+    for key, now in sorted(read_groups(results).items()):
+        wall = walls.get(key, "?")  # engines that ran together have one wall between them
+        name = f"{key[0]} {key[1]}"
+        found = next((e for e in earlier if key in e[1]), None)
+        if not found:
+            yield f"{name}: wall {wall} s, tests {sum(sum(t.values()) for t in now.values()):.0f} s; no earlier green run has it"
+            continue
+        c = compare_group(now, found[1][key])
+        yield (f"{name}: wall {wall} s (was {found[2].get(key, '?')}), tests {c['now']:.0f} s (was {c['before']:.0f}) in {found[0]}; "
+               f"{c['unchanged']} unchanged fixtures took {c['yardstick']:.2f} times as long")
+        if c["new"]:
+            yield f"  {len(c['new'])} new tests, {sum(s for s, _ in c['new']):.1f} s"
+            yield from (f"    {s:7.1f} s  {t}" for s, t in c["new"][:LISTED])
+        if c["grown"]:
+            yield f"  {len(c['grown'])} fixtures grew more than the unchanged ones"
+            yield from (f"    {n:7.1f} s  was {b:.1f}  {f}" for n, b, f in c["grown"][:LISTED])
+
+
 def start_times(xml_paths):
     rows = []
     for path in xml_paths:
@@ -254,6 +334,9 @@ def main(argv):
     gc = sub.add_parser("globals-changed")
     gc.add_argument("--before", required=True)
     gc.add_argument("--after", required=True)
+    co = sub.add_parser("compare")
+    co.add_argument("--results", required=True)
+    co.add_argument("--root", required=True)
     fl = sub.add_parser("filter")
     fl.add_argument("--plan", required=True)
     fl.add_argument("--bin", required=True)
@@ -306,6 +389,10 @@ def main(argv):
         for line in changed:
             print(line)
         return 1 if changed else 0
+    if args.command == "compare":
+        for line in compare_lines(args.results, args.root):
+            print(line)
+        return 0
     if args.command == "start-times":
         rows = start_times(sorted(glob.glob(os.path.join(args.results, "*.xml"))))
         with open(args.out, "w", encoding="utf-8") as f:

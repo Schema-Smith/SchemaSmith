@@ -17,6 +17,10 @@
 #   SUITE_DRY_RUN=1                   build, plan and print the processes and expected counts; run no test
 #   SUITE_RECORD_LEDGER=1             record a green run in the gate ledger as run-gate.sh does (default: off; all four
 #                                     engines only, since a subset leaves out the tests in no engine's category)
+#   SUITE_SQLSERVER=demo|scratch      run the SQL Server tests on the server in the test settings, or on a 6 GB one this run
+#                                     starts from the local demo image and removes with its volumes (default: demo)
+# After each run its times are printed beside the newest earlier green run's, and any dump file SQL Server wrote while its
+# tests ran is named. Both are information: neither fails the run.
 # A MySQL or MariaDb fixture in the ServerGlobal category sets a global that breaks other tests, so with several
 # processes it runs in one more, started when that engine's others have ended. The globals the tests set are read before
 # and after each engine's processes, and a difference fails the run: a killed setter cannot put its value back.
@@ -37,6 +41,8 @@ processes=${SUITE_PROCESSES:-SqlServer=4,PostgreSQL=4,MySQL=4,MariaDb=4}
 at_once=${SUITE_ENGINES_AT_ONCE:-one}
 case "$at_once" in all|one) ;; *) echo "SUITE_ENGINES_AT_ONCE is 'all' or 'one', not '$at_once'"; exit 1 ;; esac
 dry=${SUITE_DRY_RUN:-0}
+sqlserver=${SUITE_SQLSERVER:-demo}
+case "$sqlserver" in demo|scratch) ;; *) echo "SUITE_SQLSERVER is 'demo' or 'scratch', not '$sqlserver'"; exit 1 ;; esac
 if [ "${SUITE_RECORD_LEDGER:-0}" = 1 ] && [ "$engines" != "$all_engines" ]; then
   echo "SUITE_RECORD_LEDGER=1 needs all four engines: $engines leaves out the tests in no engine's category, which the unit and SQL Server gates hold."
   exit 1
@@ -64,16 +70,20 @@ end_own_processes() {
 }
 trap 'echo "Stopped: ending this run'"'"'s processes."; end_own_processes; exit 130' INT TERM
 # The copies go however the run ends: a refusal, a failure or a stop leaves only results and logs.
-trap 'rm -rf "$results/bin" "$results/tmp"' EXIT
+scratch=
+trap 'rm -rf "$results/bin" "$results/tmp"; [ -z "$scratch" ] || docker rm -fv "$scratch" > /dev/null' EXIT
 
 # One query's rows from an engine, asked inside the container that publishes the engine's port, with the test settings' login.
 # The password goes into the client's own variable and is never printed.
+setting() { "$py" -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8-sig'))[sys.argv[2]][sys.argv[3]])" SchemaQuench/SchemaQuench.IntegrationTests/test.settings.json "$1" "$2" | tr -d '\r'; }
 ask_engine() {
   local engine=$1 sql=$2 settings=SchemaQuench/SchemaQuench.IntegrationTests/test.settings.json section port user pass container
   case "$engine" in MariaDb) section=MariaDB ;; *) section=$engine ;; esac
   read -r port user < <("$py" -c "import json,sys; s=json.load(open(sys.argv[1], encoding='utf-8-sig'))[sys.argv[2]]; print(s['Port'], s['User'])" "$settings" "$section" | tr -d '\r')
   pass=$("$py" -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8-sig'))[sys.argv[2]]['Password'])" "$settings" "$section" | tr -d '\r')
   container=$(docker ps --filter "publish=$port" --format '{{.Names}}' | head -n1)
+  # Docker's filter does not find a port Docker picked itself.
+  [ "$engine" = SqlServer ] && [ -n "$scratch" ] && container=$scratch
   [ -n "$container" ] || { echo "ASK-FAILED: no container publishes port $port for $engine" >&2; return 1; }
   local out
   out=$(case "$engine" in
@@ -94,6 +104,30 @@ list_databases() {
     PostgreSQL) ask_engine "$1" "SELECT datname FROM pg_database" ;;
     *) ask_engine "$1" "SELECT schema_name FROM information_schema.schemata" ;;
   esac
+}
+# The demo server's image and start scripts, on a port Docker picks; the start scripts come from this head, so an image
+# built before a fix to them starts as this head's would.
+start_scratch_sqlserver() {
+  local name="schemasmith-suite-sqlserver-$$" image=schemasmith-sqlserver-demo-demoserver:latest waited=$SECONDS
+  docker image inspect "$image" > /dev/null 2>&1 || { echo "SUITE_SQLSERVER=scratch needs the local image $image; build it with Demos/SqlServer/run-demo."; return 1; }
+  scratch=$name
+  MSYS_NO_PATHCONV=1 MSSQL_SA_USERNAME="$(setting SqlServer User)" MSSQL_SA_PASSWORD="$(setting SqlServer Password)" \
+    docker run -d --name "$name" --memory 6g --memory-swap 6g -p 127.0.0.1::1433 -e ACCEPT_EULA=Y -e MSSQL_SA_USERNAME -e MSSQL_SA_PASSWORD \
+      -v "$(native "$PWD/Demos/SqlServer/demoserver"):/tmp/devdatabase:ro" "$image" > /dev/null || return 1
+  until MSYS_NO_PATHCONV=1 docker exec "$name" bash /tmp/devdatabase/is-ready.sh > /dev/null 2>&1; do
+    if [ $((SECONDS - waited)) -gt 900 ] || [ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]; then
+      echo "The scratch SQL Server did not come up:"; docker logs --tail 20 "$name"; return 1
+    fi
+    sleep 3
+  done
+  local port; port=$(docker port "$name" 1433/tcp | head -n1 | sed 's/.*://' | tr -d '\r')
+  export SmithySettings_SqlServer__Port="$port"
+  echo "SQL Server: scratch container $name, 6 GB, port $port, ready after $((SECONDS - waited)) s"
+}
+# SQL Server writes a dump file now and then when a test's database is dropped under a CDC capture job.
+list_dumps() {
+  local container=${scratch:-$(docker ps --filter "publish=$(setting SqlServer Port)" --format '{{.Names}}' | head -n1)}
+  MSYS_NO_PATHCONV=1 docker exec "$container" find /var/opt/mssql/log -maxdepth 1 -name 'SQLDump*' -printf '%f %TY-%Tm-%Td %TH:%TM UTC\n' 2> /dev/null | tr -d '\r' | sort
 }
 globals_sql=$("$py" -B scripts/suite_processes.py globals-sql | tr -d '\r')
 # read_globals <when> <engine>...: only the MySQL family's tests set a global they must put back.
@@ -136,6 +170,7 @@ if [ "$dry" = 1 ]; then
 fi
 
 IFS=, read -r -a engine_list <<< "$engines"
+case "$sqlserver,,$engines," in scratch,*,SqlServer,*) start_scratch_sqlserver || exit 1 ;; esac
 for e in "${engine_list[@]}"; do
   list_databases "$e" > "$results/databases-before-$e.txt" || exit 1
   found=$("$py" -B scripts/suite_processes.py leftover-names < "$results/databases-before-$e.txt")
@@ -176,7 +211,7 @@ run_bin() {
 
 # Waits for the processes started for one group, in order, keeping each one's exit status.
 run_group() {
-  local n=$1; shift
+  local n=$1 label=$2; shift 2
   local names=() started=$SECONDS b filter i rc
   pids=()
   for b in "$@"; do
@@ -190,6 +225,7 @@ run_group() {
     grep -E '^\s+Failed [A-Za-z]|^(One|)TearDown (failed|:)' "$results/$n.${names[$i]}.console.log" | sed "s/^/    /"
   done
   pids=()
+  printf '%s\t%s\t%s\n' "$n" "$label" $((SECONDS - started)) >> "$results/walls.tsv"
   echo "  group wall $((SECONDS - started)) s; results folder $(du -sh "$results" | cut -f1) on disk with this group's copies"
 }
 
@@ -200,15 +236,18 @@ for p in "${integration[@]}"; do
   for set in "${sets[@]}"; do
     read -r -a members <<< "$set"
     read_globals before "${members[@]}"
+    case " $set " in *" SqlServer "*) list_dumps > "$results/dumps-before.txt" ;; esac
     for when in beside after; do
       group=()
       while read -r e b; do
         case " $set " in *" $e "*) group+=("$b") ;; esac
       done < <("$py" -B scripts/suite_processes.py bins --when "$when" --plan "$results/$n.plan.json" | tr -d '\r')
-      [ ${#group[@]} -gt 0 ] && run_group "$n" "${group[@]}"
+      [ ${#group[@]} -gt 0 ] && run_group "$n" "$set" "${group[@]}"
     done
     read_globals after "${members[@]}"
     compare_globals "$n" "${members[@]}"
+    case " $set " in *" SqlServer "*)
+      list_dumps | comm -13 "$results/dumps-before.txt" - | sed "s/^/  SQL Server wrote a dump file (information only): /" ;; esac
   done
   for d in "$results/nunit/$n".*/; do
     [ -d "$d" ] || continue
@@ -236,6 +275,10 @@ for e in "${engine_list[@]}"; do
 done
 rm -rf "$results/bin" "$results/tmp"
 echo "Results: $results ($(du -sh "$results" | cut -f1) on disk after the copies were deleted)"
+
+echo "-- times beside the last green run"
+"$py" -B scripts/suite_processes.py compare --results "$results" --root "$(dirname "$results")"
+[ $status -eq 0 ] && touch "$results/green"
 
 if [ $status -eq 0 ] && [ "${SUITE_RECORD_LEDGER:-0}" = 1 ]; then
   gate_record unit suite-sqlserver suite-postgresql suite-mysql
