@@ -1904,6 +1904,13 @@ ORDER BY rulename;";
     private static string PgLiteral(string value) =>
         value.Contains('\\') ? "E'" + value.Replace("\\", "\\\\").Replace("'", "''") + "'" : "'" + value.Replace("'", "''") + "'";
 
+    // Read as JSON, not as text, which would make the string "null" a null and "1" a number. A JSON null is no value.
+    internal static string JsonValuePostgreSql(MergeColumnInfo column)
+    {
+        var value = $"elem -> {PgLiteral(column.Name)}";
+        return $"CASE WHEN json_typeof({value}) <> 'null' THEN ({value})::{column.JsonParseType} END";
+    }
+
     // The JSON row source's select list: each value read from the row element and cast to the column's own type. PostGIS's
     // function is named by the schema its type lives in, so a delivery script can run under a search_path without it.
     internal static string JsonColumnDefinitionsPostgreSql(IReadOnlyList<MergeColumnInfo> columns) =>
@@ -1917,6 +1924,7 @@ ORDER BY rulename;";
                 : c.DataType.StartsWith("_", StringComparison.Ordinal)
                     ? $"CASE WHEN LEFT({value}, 1) IN ('{{', '[') THEN ({value})::{type} ELSE STRING_TO_ARRAY(({value}), '*,*', '*NULL_VALUE_REPRESENTATION*')::{type} END"
                 : c.DataType == "char" ? $"CASE WHEN ({value}) ~ '^-[0-9]+$' THEN (({value})::int)::\"char\" ELSE ({value})::\"char\" END"
+                : c.DataType is "json" or "jsonb" ? JsonValuePostgreSql(c)
                 : $"({value})::{type}";
             return $"{expression} AS {PgQuote(c.Name)}";
         }));

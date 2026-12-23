@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Data;
 using NUnit.Framework;
 using Schema.DataAccess;
@@ -459,6 +460,48 @@ public class MergeScriptHelperIntegrationTests
     #endregion
 
     #region JSONB Tests
+
+    // A whole value that is a JSON string was read as text and its text as JSON: "null" arrived as null, "1" as a number,
+    // "{}" as an object, and "hello" failed the table. A second delivery of the same rows changes nothing.
+    [TestCase("json", 16, false)]
+    [TestCase("json", 14, false)]
+    [TestCase("json", 16, true)]
+    [TestCase("jsonb", 16, false)]
+    [TestCase("jsonb", 14, false)]
+    [TestCase("jsonb", 16, true)]
+    public void AWholeJsonValue_ArrivesAsTheJsonItIs(string type, int pgVersion, bool deferred)
+    {
+        string[] values = ["\"null\"", "\"hello\"", "\"1\"", "\"{}\"", "\"\"", "true", "1.50", "{\"a\": null}", "[1, \"b\"]"];
+        using var command = _connection.CreateCommand();
+        var tableName = $"_test_jsonvalue_{Guid.NewGuid():N}"[..40];
+        try
+        {
+            command.CommandText = $@"CREATE TABLE ""public"".""{tableName}"" (""id"" INT PRIMARY KEY, ""parent"" INT NULL REFERENCES ""public"".""{tableName}"" (""id""), ""doc"" {type})";
+            command.ExecuteNonQuery();
+            var rows = "[" + string.Join(",", new List<string>(values) { "null" }.Select((v, i) => $"{{\"id\":{i},\"parent\":null,\"doc\":{v}}}")) + $",{{\"id\":{values.Length + 1}}}]";
+            string Script() => deferred
+                ? DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform.PostgreSQL), command, "PostgreSQL", "public", tableName, rows, @"""id""", false,
+                    new List<string> { "parent" }, pgServerVersionNum: pgVersion)
+                : MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, command, "public", tableName, rows, @"""id""",
+                    mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, pgServerVersionNum: pgVersion);
+            void Deliver() { command.CommandText = Script(); command.ExecuteNonQuery(); }
+
+            Deliver();
+            command.CommandText = $@"SELECT STRING_AGG(COALESCE(""doc""::jsonb::text, '<NULL>'), ' ~ ' ORDER BY ""id"") FROM ""public"".""{tableName}""";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo(string.Join(" ~ ", values) + " ~ <NULL> ~ <NULL>"));
+
+            command.CommandText = $@"SELECT STRING_AGG(xmin::text, ',' ORDER BY ""id"") FROM ""public"".""{tableName}""";
+            var written = command.ExecuteScalar()?.ToString();
+            Deliver();
+            command.CommandText = $@"SELECT STRING_AGG(xmin::text, ',' ORDER BY ""id"") FROM ""public"".""{tableName}""";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo(written), "the second delivery wrote rows that were already as delivered");
+        }
+        finally
+        {
+            command.CommandText = $@"DROP TABLE IF EXISTS ""public"".""{tableName}""";
+            command.ExecuteNonQuery();
+        }
+    }
 
     [Test]
     public void BuildMergeScript_JsonbColumn_ScriptContainsJsonbCast()

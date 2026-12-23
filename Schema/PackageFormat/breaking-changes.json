@@ -47,6 +47,20 @@
       "packageFormat": false
     },
     {
+      "release": "Unreleased",
+      "entry": "PostgreSQL: a JSON document written as quoted text in a Json content file is delivered as a string",
+      "packageFormat": true,
+      "platforms": [
+        "PostgreSQL"
+      ],
+      "where": "table",
+      "properties": [
+        "DataDelivery.ContentFile"
+      ],
+      "fingerprint": "A Json content file, not written by DataTongs, that holds a json or jsonb column's document as a quoted string: \"doc\": \"{\\\"a\\\": 1}\". Through 2026.12.0 it arrived as the object.",
+      "rewrite": "Write the document itself: \"doc\": {\"a\": 1}."
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

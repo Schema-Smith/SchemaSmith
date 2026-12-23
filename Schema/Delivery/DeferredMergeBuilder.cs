@@ -412,6 +412,8 @@ internal static class DeferredMergeBuilder
                        $"ELSE STRING_TO_ARRAY({raw}, '*,*', '*NULL_VALUE_REPRESENTATION*')::{c.JsonParseType} END AS {MergeScriptHelper.PgQuote(c.Name)}";
             if (c.DataType == "char")
                 return $"CASE WHEN {raw} ~ '^-[0-9]+$' THEN ({raw}::int)::\"char\" ELSE {raw}::\"char\" END AS {MergeScriptHelper.PgQuote(c.Name)}";
+            if (c.DataType is "json" or "jsonb")
+                return $"{MergeScriptHelper.JsonValuePostgreSql(c)} AS {MergeScriptHelper.PgQuote(c.Name)}";
             return $"{raw}::{c.JsonParseType} AS {MergeScriptHelper.PgQuote(c.Name)}";
         }));
     }

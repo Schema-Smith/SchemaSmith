@@ -677,6 +677,36 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
         }
     }
 
+    // The JSON string "null" is a value, which only the JSON null stands for no value.
+    [Test]
+    public void BuildMergeScript_AWholeJsonString_ArrivesAsTheStringItIs()
+    {
+        if (!JsonColumnsDetectable) Assert.Ignore("Below MariaDB 10.4.3 a JSON column cannot be told from longtext.");
+        using var command = _connection.CreateCommand();
+        var tableName = $"zz_jsonvalue_{Guid.NewGuid():N}";
+        try
+        {
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{tableName}` (id INT PRIMARY KEY, doc JSON NULL)";
+            command.ExecuteNonQuery();
+            var script = BuildMergeScript(command, _testDb, tableName,
+                "[{\"id\":1,\"doc\":\"null\"},{\"id\":2,\"doc\":\"hello\"},{\"id\":3,\"doc\":\"{}\"},{\"id\":4,\"doc\":null}]", "`id`",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null);
+            foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+            {
+                command.CommandText = batch;
+                command.ExecuteNonQuery();
+            }
+
+            command.CommandText = $"SELECT GROUP_CONCAT(COALESCE(CAST(doc AS CHAR), '<NULL>') ORDER BY id SEPARATOR ' ~ ') FROM `{_testDb}`.`{tableName}`";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo("\"null\" ~ \"hello\" ~ \"{}\" ~ <NULL>"));
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{tableName}`";
+            command.ExecuteNonQuery();
+        }
+    }
+
     [Test]
     public void BuildDeferredMergeScript_TextColumn_UsesTextInJsonTableAndCanBeExecuted()
     {
