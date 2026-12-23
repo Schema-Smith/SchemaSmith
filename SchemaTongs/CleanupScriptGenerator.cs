@@ -23,8 +23,22 @@ public static class CleanupScriptGenerator
         // Before MariaDB 11.4, PACKAGE is a keyword only under ORACLE mode.
         if (objectType == ScriptObjectType.Packages)
             return $"SET @ss_saved_sql_mode = @@SESSION.sql_mode; SET SESSION sql_mode = 'ORACLE'; {dropKeyword} IF EXISTS {quotedName}; SET SESSION sql_mode = @ss_saved_sql_mode;";
-        return $"{dropKeyword} IF EXISTS {quotedName};";
+        return objectType switch
+        {
+            ScriptObjectType.DDLTriggers => $"{dropKeyword} IF EXISTS {quotedName} ON DATABASE;",
+            // SQL Server has no IF EXISTS for these three.
+            ScriptObjectType.FullTextCatalogs => $"IF EXISTS (SELECT * FROM sys.fulltext_catalogs WHERE QUOTENAME([name]) = {Literal(quotedName)}) {dropKeyword} {quotedName};",
+            ScriptObjectType.FullTextStopLists => $"IF EXISTS (SELECT * FROM sys.fulltext_stoplists WHERE QUOTENAME([name]) = {Literal(quotedName)}) {dropKeyword} {quotedName};",
+            ScriptObjectType.XMLSchemaCollections => $"IF EXISTS (SELECT * FROM sys.xml_schema_collections WHERE QUOTENAME(SCHEMA_NAME([schema_id])) + '.' + QUOTENAME([name]) = {Literal(quotedName)}) {dropKeyword} {quotedName};",
+            _ => $"{dropKeyword} IF EXISTS {quotedName};"
+        };
     }
+
+    private static string Literal(string text) => $"N'{text.Replace("'", "''")}'";
+
+    // Kinds that belong to no schema: a dot in their file name is part of the name.
+    private static bool HasNoSchema(ScriptObjectType objectType) => objectType is ScriptObjectType.DDLTriggers
+        or ScriptObjectType.FullTextCatalogs or ScriptObjectType.FullTextStopLists or ScriptObjectType.Publications or ScriptObjectType.EventTriggers;
 
     public static string GenerateSummaryHeader(int count)
     {
@@ -67,7 +81,8 @@ public static class CleanupScriptGenerator
             ScriptObjectType.CompositeTypes => "DROP TYPE",
             ScriptObjectType.TriggerFunctions => "DROP FUNCTION",
             ScriptObjectType.WindowFunctions => "DROP FUNCTION",
-            ScriptObjectType.Aggregates => "DROP AGGREGATE",
+            // DROP AGGREGATE needs the argument types, which only an overloaded aggregate's file name carries.
+            ScriptObjectType.Aggregates => "DROP ROUTINE",
             ScriptObjectType.Sequences => "DROP SEQUENCE",
             ScriptObjectType.Rules => "DROP RULE",
             ScriptObjectType.Events => "DROP EVENT",
@@ -104,8 +119,8 @@ public static class CleanupScriptGenerator
     }
 
     // The object a file was written for, as the drop names it. Each part of the file name is decoded (FileNameEncoder wrote
-    // it) and quoted with its delimiter escaped. A table trigger's file is schema.table.trigger, and PostgreSQL drops a
-    // trigger on its table; an overloaded routine's file ends with its argument types, which name the one to drop. A
+    // it) and quoted with its delimiter escaped. A table trigger's or rule's file is schema.table.name, and PostgreSQL drops
+    // it on its table; an overloaded routine's file ends with its argument types, which name the one to drop. A
     // name that itself holds a dot cannot be told from the separator, so the first dot is taken as the schema's.
     private static string ObjectReference(string fileName, ScriptObjectType objectType, Platform platform)
     {
@@ -132,7 +147,7 @@ public static class CleanupScriptGenerator
             };
         }
 
-        if (basePlatform == Platform.MySQL)
+        if (basePlatform == Platform.MySQL || HasNoSchema(objectType))
             return Quote(baseName);
 
         var arguments = "";
@@ -144,7 +159,7 @@ public static class CleanupScriptGenerator
         }
 
         var parts = baseName.Split('.');
-        if (objectType == ScriptObjectType.Triggers && parts.Length == 3)
+        if (objectType is ScriptObjectType.Triggers or ScriptObjectType.Rules && parts.Length == 3)
             return basePlatform == Platform.PostgreSQL
                 ? $"{Quote(parts[2])} ON {Quote(parts[0])}.{Quote(parts[1])}"
                 : $"{Quote(parts[0])}.{Quote(parts[2])}";

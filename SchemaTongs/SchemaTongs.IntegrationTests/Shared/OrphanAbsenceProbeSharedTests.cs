@@ -219,6 +219,99 @@ public abstract class OrphanAbsenceProbeSharedTests
         }
     }
 
+    // The cleanup line for each kind of object, run against the object its file was written for. Only the engine says whether
+    // a DROP is one it has: several kinds take no IF EXISTS, or name their table, their scope or their arguments. The file
+    // names are the extraction's own; a kind that belongs to no schema has a dot in its name, which is no schema separator.
+    [Test]
+    public void EachKindsCleanupLine_DropsTheObjectItsFileWasWrittenFor()
+    {
+        var kinds = Kinds();
+        var failures = new System.Collections.Generic.List<string>();
+        foreach (var (type, file, create, exists) in kinds)
+        {
+            var line = CleanupScriptGenerator.GenerateDropStatement(file + ".sql", type, Platform);
+            try
+            {
+                foreach (var statement in create.Split('~')) Run(Connection(_db), statement);
+                if (Count(exists) != 1) failures.Add($"{type}: the test's own object was not created");
+                Run(Connection(_db), line);
+                if (Count(exists) != 0) failures.Add($"{type}: still there after {line}");
+                // A line for an object that is already gone does nothing.
+                Run(Connection(_db), line);
+            }
+            catch (System.Data.Common.DbException e)
+            {
+                failures.Add($"{type}: {line} -> {e.Message}");
+            }
+        }
+
+        Assert.That(kinds, Has.Count.GreaterThanOrEqualTo(MySqlFamily ? 5 : 11));
+        Assert.That(failures, Is.Empty, string.Join("\n", failures));
+    }
+
+    private System.Collections.Generic.List<(ScriptObjectType Type, string File, string Create, string Exists)> Kinds()
+    {
+        if (Platform == Platform.SqlServer)
+        {
+            const string objects = "SELECT COUNT(*) FROM sys.objects WHERE name = ";
+            return [
+                (ScriptObjectType.Views, "dbo.k_v", "CREATE VIEW dbo.k_v AS SELECT 1 AS a", objects + "'k_v'"),
+                (ScriptObjectType.Functions, "dbo.k_f", "CREATE FUNCTION dbo.k_f() RETURNS INT AS BEGIN RETURN 1 END", objects + "'k_f'"),
+                (ScriptObjectType.Procedures, "dbo.k_p", "CREATE PROCEDURE dbo.k_p AS SELECT 1", objects + "'k_p'"),
+                (ScriptObjectType.Triggers, "dbo.k_t.k_tr", "CREATE TABLE dbo.k_t (id INT)~CREATE TRIGGER dbo.k_tr ON dbo.k_t AFTER INSERT AS RETURN", objects + "'k_tr'"),
+                (ScriptObjectType.DDLTriggers, "k.ddl]'x", "CREATE TRIGGER [k.ddl]]'x] ON DATABASE FOR DROP_SYNONYM AS RETURN", "SELECT COUNT(*) FROM sys.triggers WHERE name = 'k.ddl]''x'"),
+                (ScriptObjectType.DataTypes, "dbo.k_type", "CREATE TYPE dbo.k_type FROM INT", "SELECT COUNT(*) FROM sys.types WHERE name = 'k_type'"),
+                (ScriptObjectType.Sequences, "dbo.k_seq", "CREATE SEQUENCE dbo.k_seq", objects + "'k_seq'"),
+                (ScriptObjectType.Synonyms, "dbo.k_syn", "CREATE SYNONYM dbo.k_syn FOR dbo.k_t", objects + "'k_syn'"),
+                (ScriptObjectType.XMLSchemaCollections, "dbo.k]'xml", "CREATE XML SCHEMA COLLECTION dbo.[k]]'xml] AS N'<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"a\"/></xs:schema>'", "SELECT COUNT(*) FROM sys.xml_schema_collections WHERE name = 'k]''xml'"),
+                (ScriptObjectType.SecurityPolicies, "dbo.k_pol", "CREATE FUNCTION dbo.k_pred(@id INT) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS ok~CREATE SECURITY POLICY dbo.k_pol ADD FILTER PREDICATE dbo.k_pred(id) ON dbo.k_t", objects + "'k_pol'"),
+                (ScriptObjectType.FullTextCatalogs, "k.cat]'x", "CREATE FULLTEXT CATALOG [k.cat]]'x]", "SELECT COUNT(*) FROM sys.fulltext_catalogs WHERE name = 'k.cat]''x'"),
+                (ScriptObjectType.FullTextStopLists, "k.stop]'x", "CREATE FULLTEXT STOPLIST [k.stop]]'x];", "SELECT COUNT(*) FROM sys.fulltext_stoplists WHERE name = 'k.stop]''x'")
+            ];
+        }
+        if (Platform == Platform.PostgreSQL)
+        {
+            const string relation = "SELECT COUNT(*) FROM pg_class WHERE relname = ", routine = "SELECT COUNT(*) FROM pg_proc WHERE proname = ", type = "SELECT COUNT(*) FROM pg_type WHERE typname = ";
+            return [
+                (ScriptObjectType.Views, "public.k_v", "CREATE VIEW k_v AS SELECT 1 AS a", relation + "'k_v'"),
+                (ScriptObjectType.Functions, "public.k_f", "CREATE FUNCTION k_f(a INT) RETURNS INT LANGUAGE sql AS 'SELECT 1'", routine + "'k_f'"),
+                (ScriptObjectType.WindowFunctions, "public.k_w", "CREATE FUNCTION k_w() RETURNS BIGINT LANGUAGE internal WINDOW AS 'window_row_number'", routine + "'k_w'"),
+                (ScriptObjectType.TriggerFunctions, "public.k_tf", "CREATE FUNCTION k_tf() RETURNS TRIGGER LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'", routine + "'k_tf'"),
+                (ScriptObjectType.Procedures, "public.k_p", "CREATE PROCEDURE k_p(a INT) LANGUAGE sql AS 'SELECT 1'", routine + "'k_p'"),
+                (ScriptObjectType.Aggregates, "public.k_a", "CREATE AGGREGATE k_a(INT) (SFUNC = int4pl, STYPE = INT)", routine + "'k_a'"),
+                (ScriptObjectType.Aggregates, "public.k_b(integer)", "DROP AGGREGATE IF EXISTS k_b(BIGINT)~CREATE AGGREGATE k_b(BIGINT) (SFUNC = int8pl, STYPE = BIGINT)~CREATE AGGREGATE k_b(INT) (SFUNC = int4pl, STYPE = INT)", routine + "'k_b' AND proargtypes = '23'::oidvector"),
+                (ScriptObjectType.Triggers, "public.k_t.k_tr", "CREATE TABLE k_t (id INT)~CREATE FUNCTION k_t_f() RETURNS TRIGGER LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'~CREATE TRIGGER k_tr BEFORE INSERT ON k_t FOR EACH ROW EXECUTE FUNCTION k_t_f()", "SELECT COUNT(*) FROM pg_trigger WHERE tgname = 'k_tr'"),
+                (ScriptObjectType.Rules, "public.k_t.k_r", "CREATE RULE k_r AS ON INSERT TO k_t DO ALSO NOTHING", "SELECT COUNT(*) FROM pg_rewrite WHERE rulename = 'k_r'"),
+                (ScriptObjectType.DomainTypes, "public.k_d", "CREATE DOMAIN k_d AS INT", type + "'k_d'"),
+                (ScriptObjectType.EnumTypes, "public.k_e", "CREATE TYPE k_e AS ENUM ('a')", type + "'k_e'"),
+                (ScriptObjectType.CompositeTypes, "public.k_c", "CREATE TYPE k_c AS (a INT)", type + "'k_c'"),
+                (ScriptObjectType.RangeTypes, "public.k_range", "CREATE TYPE k_range AS RANGE (SUBTYPE = float8)", type + "'k_range'"),
+                (ScriptObjectType.Sequences, "public.k_seq", "CREATE SEQUENCE k_seq", relation + "'k_seq'"),
+                (ScriptObjectType.Collations, "public.k_coll", "CREATE COLLATION k_coll FROM \"C\"", "SELECT COUNT(*) FROM pg_collation WHERE collname = 'k_coll'"),
+                (ScriptObjectType.TextSearchConfigurations, "public.k_ts", "CREATE TEXT SEARCH CONFIGURATION k_ts (COPY = simple)", "SELECT COUNT(*) FROM pg_ts_config WHERE cfgname = 'k_ts'"),
+                (ScriptObjectType.Publications, "k.pub", "CREATE PUBLICATION \"k.pub\"", "SELECT COUNT(*) FROM pg_publication WHERE pubname = 'k.pub'"),
+                (ScriptObjectType.EventTriggers, "k.evt", "CREATE FUNCTION k_evt_f() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END'~CREATE EVENT TRIGGER \"k.evt\" ON sql_drop EXECUTE FUNCTION k_evt_f()", "SELECT COUNT(*) FROM pg_event_trigger WHERE evtname = 'k.evt'")
+            ];
+        }
+        const string named = " WHERE {0}_SCHEMA = DATABASE() AND {0}_NAME = ";
+        return [
+            (ScriptObjectType.Views, "k_v", "CREATE VIEW k_v AS SELECT 1 AS a", "SELECT COUNT(*) FROM information_schema.VIEWS" + string.Format(named, "TABLE") + "'k_v'"),
+            (ScriptObjectType.Functions, "k_f", "CREATE FUNCTION k_f() RETURNS INT DETERMINISTIC RETURN 1", "SELECT COUNT(*) FROM information_schema.ROUTINES" + string.Format(named, "ROUTINE") + "'k_f'"),
+            (ScriptObjectType.Procedures, "k_p", "CREATE PROCEDURE k_p() SELECT 1", "SELECT COUNT(*) FROM information_schema.ROUTINES" + string.Format(named, "ROUTINE") + "'k_p'"),
+            (ScriptObjectType.Triggers, "k_tr", "CREATE TABLE k_t (id INT)~CREATE TRIGGER k_tr BEFORE INSERT ON k_t FOR EACH ROW SET @k = 1", "SELECT COUNT(*) FROM information_schema.TRIGGERS" + string.Format(named, "TRIGGER") + "'k_tr'"),
+            (ScriptObjectType.Events, "k_ev", "CREATE EVENT k_ev ON SCHEDULE EVERY 1 DAY DISABLE DO SELECT 1", "SELECT COUNT(*) FROM information_schema.EVENTS" + string.Format(named, "EVENT") + "'k_ev'")
+        ];
+    }
+
+    private long Count(string sql)
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(Connection(_db));
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        return Convert.ToInt64(cmd.ExecuteScalar());
+    }
+
     private void Run(string connectionString, string sql)
     {
         using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(connectionString);

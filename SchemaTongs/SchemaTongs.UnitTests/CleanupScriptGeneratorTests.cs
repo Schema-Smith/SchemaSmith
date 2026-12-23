@@ -89,7 +89,7 @@ public class CleanupScriptGeneratorTests
     public void GenerateDropStatement_SqlServer_DDLTriggers_ReturnsCorrectDrop()
     {
         var result = CleanupScriptGenerator.GenerateDropStatement("ddl_audit.sql", ScriptObjectType.DDLTriggers, Platform.SqlServer);
-        Assert.That(result, Is.EqualTo("DROP TRIGGER IF EXISTS [ddl_audit];"));
+        Assert.That(result, Is.EqualTo("DROP TRIGGER IF EXISTS [ddl_audit] ON DATABASE;"));
     }
 
     [Test]
@@ -117,7 +117,7 @@ public class CleanupScriptGeneratorTests
     public void GenerateDropStatement_PostgreSQL_Aggregates_ReturnsCorrectDrop()
     {
         var result = CleanupScriptGenerator.GenerateDropStatement("public.my_agg.sql", ScriptObjectType.Aggregates, Platform.PostgreSQL);
-        Assert.That(result, Is.EqualTo("DROP AGGREGATE IF EXISTS \"public\".\"my_agg\";"));
+        Assert.That(result, Is.EqualTo("DROP ROUTINE IF EXISTS \"public\".\"my_agg\";"));
     }
 
     [Test]
@@ -130,8 +130,8 @@ public class CleanupScriptGeneratorTests
     [Test]
     public void GenerateDropStatement_PostgreSQL_Rules_ReturnsCorrectDrop()
     {
-        var result = CleanupScriptGenerator.GenerateDropStatement("public.my_rule.sql", ScriptObjectType.Rules, Platform.PostgreSQL);
-        Assert.That(result, Is.EqualTo("DROP RULE IF EXISTS \"public\".\"my_rule\";"));
+        var result = CleanupScriptGenerator.GenerateDropStatement("public.my_table.my_rule.sql", ScriptObjectType.Rules, Platform.PostgreSQL);
+        Assert.That(result, Is.EqualTo("DROP RULE IF EXISTS \"my_rule\" ON \"public\".\"my_table\";"));
     }
 
     [Test]
@@ -198,25 +198,33 @@ public class CleanupScriptGeneratorTests
         Assert.That(result, Is.EqualTo("DROP PUBLICATION IF EXISTS \"my_pub\";"));
     }
 
+    [TestCase(ScriptObjectType.DDLTriggers, Platform.SqlServer, "DROP TRIGGER IF EXISTS [a.b] ON DATABASE;")]
+    [TestCase(ScriptObjectType.FullTextCatalogs, Platform.SqlServer, "DROP FULLTEXT CATALOG [a.b];")]
+    [TestCase(ScriptObjectType.FullTextStopLists, Platform.SqlServer, "DROP FULLTEXT STOPLIST [a.b];")]
+    [TestCase(ScriptObjectType.Publications, Platform.PostgreSQL, "DROP PUBLICATION IF EXISTS \"a.b\";")]
+    [TestCase(ScriptObjectType.EventTriggers, Platform.PostgreSQL, "DROP EVENT TRIGGER IF EXISTS \"a.b\";")]
+    public void GenerateDropStatement_AKindWithNoSchema_KeepsTheDotInItsName(ScriptObjectType type, Platform platform, string expected) =>
+        Assert.That(CleanupScriptGenerator.GenerateDropStatement("a.b.sql", type, platform), Does.EndWith(expected));
+
     [Test]
     public void GenerateDropStatement_SqlServer_FullTextCatalogs_ReturnsCorrectDrop()
     {
         var result = CleanupScriptGenerator.GenerateDropStatement("SearchCatalog.sql", ScriptObjectType.FullTextCatalogs, Platform.SqlServer);
-        Assert.That(result, Is.EqualTo("DROP FULLTEXT CATALOG IF EXISTS [SearchCatalog];"));
+        Assert.That(result, Is.EqualTo("IF EXISTS (SELECT * FROM sys.fulltext_catalogs WHERE QUOTENAME([name]) = N'[SearchCatalog]') DROP FULLTEXT CATALOG [SearchCatalog];"));
     }
 
     [Test]
     public void GenerateDropStatement_SqlServer_FullTextStopLists_ReturnsCorrectDrop()
     {
         var result = CleanupScriptGenerator.GenerateDropStatement("CustomStopList.sql", ScriptObjectType.FullTextStopLists, Platform.SqlServer);
-        Assert.That(result, Is.EqualTo("DROP FULLTEXT STOPLIST IF EXISTS [CustomStopList];"));
+        Assert.That(result, Is.EqualTo("IF EXISTS (SELECT * FROM sys.fulltext_stoplists WHERE QUOTENAME([name]) = N'[CustomStopList]') DROP FULLTEXT STOPLIST [CustomStopList];"));
     }
 
     [Test]
     public void GenerateDropStatement_SqlServer_XMLSchemaCollections_ReturnsCorrectDrop()
     {
         var result = CleanupScriptGenerator.GenerateDropStatement("dbo.MyXmlSchema.sql", ScriptObjectType.XMLSchemaCollections, Platform.SqlServer);
-        Assert.That(result, Is.EqualTo("DROP XML SCHEMA COLLECTION IF EXISTS [dbo].[MyXmlSchema];"));
+        Assert.That(result, Is.EqualTo("IF EXISTS (SELECT * FROM sys.xml_schema_collections WHERE QUOTENAME(SCHEMA_NAME([schema_id])) + '.' + QUOTENAME([name]) = N'[dbo].[MyXmlSchema]') DROP XML SCHEMA COLLECTION [dbo].[MyXmlSchema];"));
     }
 
     [Test]
