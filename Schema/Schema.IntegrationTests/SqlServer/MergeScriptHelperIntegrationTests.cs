@@ -527,7 +527,24 @@ CREATE TABLE [dbo].[{tableName.Replace("]", "]]")}] (
     // memory-optimized table, so that pass failed on a table the first pass delivers.
     [TestCase("memory-optimized")]
     [TestCase("append-only ledger")]
-    public void DeferredPass_InsertsTheMissingRows_OnATableMergeCannotTarget(string kind)
+    public void DeferredPass_InsertsTheMissingRows_OnATableMergeCannotTarget(string kind) =>
+        OnATableMergeCannotTarget(kind, (cmd, key, options) =>
+        {
+            cmd.CommandText = $"CREATE TABLE dbo.T (Id INT NOT NULL {key}, ParentId INT NULL, V NVARCHAR(20) NULL) {options}; " +
+                              "INSERT dbo.T (Id, ParentId, V) VALUES (1, NULL, N'a');";
+            cmd.ExecuteNonQuery();
+
+            cmd.CommandText = DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform.SqlServer), cmd, "SqlServer", "dbo", "T",
+                @"[{""Id"":1,""ParentId"":null,""V"":""a""},{""Id"":2,""ParentId"":1,""V"":""b""}]", "[Id]",
+                disableTriggers: false, deferredColumns: ["ParentId"]);
+            cmd.ExecuteNonQuery();
+
+            cmd.CommandText = "SELECT STRING_AGG(CONCAT(Id, ':', COALESCE(CAST(ParentId AS NVARCHAR(10)), '-'), ':', V), ',') WITHIN GROUP (ORDER BY Id) FROM dbo.T";
+            Assert.That(cmd.ExecuteScalar()?.ToString(), Is.EqualTo("1:-:a,2:-:b"),
+                "the missing row arrives with its waiting key left NULL for the second pass; the existing row is untouched");
+        });
+
+    private static void OnATableMergeCannotTarget(string kind, Action<IDbCommand, string, string> test)
     {
         using var master = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(
             new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(FixtureSetup.GetMainDbConnectionString()) { InitialCatalog = "master" }.ConnectionString);
@@ -561,18 +578,7 @@ EXEC('ALTER DATABASE [{db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' +
             using var cmd = conn.CreateCommand();
             var options = kind == "memory-optimized" ? "WITH (MEMORY_OPTIMIZED = ON, DURABILITY = SCHEMA_AND_DATA)" : "WITH (LEDGER = ON (APPEND_ONLY = ON))";
             var key = kind == "memory-optimized" ? "PRIMARY KEY NONCLUSTERED" : "PRIMARY KEY";
-            cmd.CommandText = $"CREATE TABLE dbo.T (Id INT NOT NULL {key}, ParentId INT NULL, V NVARCHAR(20) NULL) {options}; " +
-                              "INSERT dbo.T (Id, ParentId, V) VALUES (1, NULL, N'a');";
-            cmd.ExecuteNonQuery();
-
-            cmd.CommandText = DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform.SqlServer), cmd, "SqlServer", "dbo", "T",
-                @"[{""Id"":1,""ParentId"":null,""V"":""a""},{""Id"":2,""ParentId"":1,""V"":""b""}]", "[Id]",
-                disableTriggers: false, deferredColumns: ["ParentId"]);
-            cmd.ExecuteNonQuery();
-
-            cmd.CommandText = "SELECT STRING_AGG(CONCAT(Id, ':', COALESCE(CAST(ParentId AS NVARCHAR(10)), '-'), ':', V), ',') WITHIN GROUP (ORDER BY Id) FROM dbo.T";
-            Assert.That(cmd.ExecuteScalar()?.ToString(), Is.EqualTo("1:-:a,2:-:b"),
-                "the missing row arrives with its waiting key left NULL for the second pass; the existing row is untouched");
+            test(cmd, key, options);
         }
         finally
         {
@@ -580,6 +586,107 @@ EXEC('ALTER DATABASE [{db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' +
             TestDatabaseDrop.Drop(masterCmd, db);
         }
     }
+
+    #endregion
+
+    #region Column collations
+
+    private const string Cyrillic = "\u041f\u0440\u0438";
+    private const string CollatedColumns =
+        "[Code] VARCHAR(20) COLLATE Cyrillic_General_CI_AS NOT NULL {0}, [Fixed] CHAR(5) COLLATE Cyrillic_General_CI_AS NULL, " +
+        "[Wide] NVARCHAR(20) COLLATE Cyrillic_General_CI_AS NULL, [Plain] VARCHAR(20) NULL";
+
+    // Two keys of one length: as question marks they are one key.
+    private static string CollatedRows(string encoding, string wide = "x")
+    {
+        var rows = $$"""[{"Code":"{{Cyrillic}}","Fixed":"{{Cyrillic}}","Wide":"{{wide}}","Plain":"caf\u00e9"},{"Code":"\u0414\u0430\u043c","Fixed":"a\u65e5b","Wide":"{{Cyrillic}}","Plain":"b"}]""";
+        return encoding == "Xml" ? MergeScriptHelper.JsonPayloadToXml(rows) : rows;
+    }
+
+    private static string Text(IDbCommand cmd, string sql)
+    {
+        cmd.CommandText = sql;
+        return cmd.ExecuteScalar()?.ToString();
+    }
+
+    private static string CollatedContent(IDbCommand cmd, string table) =>
+        Text(cmd, $"SELECT STRING_AGG(CONCAT(CONVERT(VARCHAR(20), CAST([Code] AS VARBINARY(10)), 2), ':', CONVERT(VARCHAR(20), CAST([Fixed] AS VARBINARY(10)), 2), ':', " +
+                  $"CONVERT(VARCHAR(20), CAST([Wide] AS VARBINARY(10)), 2), ':', CONVERT(VARCHAR(20), CAST([Plain] AS VARBINARY(10)), 2)), ' ') WITHIN GROUP (ORDER BY [Code] DESC) FROM {table}");
+
+    // A VARCHAR column in another collation than its database's holds the characters of its own code page. Read through the
+    // database's, every one that page lacks was stored as a question mark, and over the right value of an existing row.
+    [Test]
+    public void BuildMergeScript_AColumnInAnotherCodePage_KeepsItsCharacters_AndAnUnchangedRedeployLeavesTheRow([Values("Json", "Xml")] string encoding)
+    {
+        using var command = _connection.CreateCommand();
+        var table = $"_test_codepage_{Guid.NewGuid():N}"[..40];
+        try
+        {
+            Text(command, $"CREATE TABLE dbo.[{table}] ({string.Format(CollatedColumns, "PRIMARY KEY")}, [Long] TEXT COLLATE Cyrillic_General_CI_AS NULL, [Version] ROWVERSION)");
+            var data = encoding == "Xml"
+                ? CollatedRows("Xml").Replace("</row>", $"<c n=\"Long\">{Cyrillic}</c></row>")
+                : CollatedRows("Json").Replace("}", $",\"Long\":\"{Cyrillic}\"}}");
+            void Deliver() => Text(command, MergeScriptHelper.BuildMergeScript(Platform.SqlServer, command, "dbo", table, data, "[Code]",
+                mergeUpdate: true, mergeDelete: true, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, contentEncoding: encoding));
+            Deliver();
+            var version = Text(command, $"SELECT CONVERT(BIGINT, MAX([Version])) FROM dbo.[{table}]");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(CollatedContent(command, $"dbo.[{table}]"), Is.EqualTo("CFF0E8:CFF0E82020:7800:636166E9 C4E0EC:613F622020:1F0440043804:62"));
+                Assert.That(Text(command, $"SELECT COUNT(*) FROM dbo.[{table}] WHERE CAST([Long] AS VARCHAR(20)) = N'{Cyrillic}'"), Is.EqualTo("2"), "the TEXT column");
+            });
+
+            Deliver();
+            Assert.That(Text(command, $"SELECT CONVERT(BIGINT, MAX([Version])) FROM dbo.[{table}]"), Is.EqualTo(version),
+                "nothing changed, a value holding a character its column cannot store included");
+        }
+        finally
+        {
+            Text(command, $"DROP TABLE IF EXISTS dbo.[{table}]");
+        }
+    }
+
+    [Test]
+    public void DeferredPass_AColumnInAnotherCodePage_KeepsItsCharacters_AndLeavesARowThatIsThere([Values("Json", "Xml")] string encoding)
+    {
+        using var command = _connection.CreateCommand();
+        var table = $"_test_codepage_{Guid.NewGuid():N}"[..40];
+        try
+        {
+            Text(command, $"CREATE TABLE dbo.[{table}] ({string.Format(CollatedColumns, "PRIMARY KEY")}); INSERT dbo.[{table}] ([Code], [Plain]) VALUES (N'{Cyrillic}', 'mine')");
+            // The second row's key holds a character its column cannot store. It is the same row on the next deploy, not a new one.
+            var data = CollatedRows("Json").Replace("\\u043c", "\\u65e5");
+            if (encoding == "Xml") data = MergeScriptHelper.JsonPayloadToXml(data);
+            void Deliver() => Text(command, DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform.SqlServer), command, "SqlServer", "dbo", table,
+                data, "[Code]", disableTriggers: false, deferredColumns: ["Wide"], contentEncoding: encoding));
+            Deliver();
+            Assert.DoesNotThrow(Deliver, "a second deploy");
+
+            Assert.That(CollatedContent(command, $"dbo.[{table}]"), Is.EqualTo("CFF0E8:::6D696E65 C4E03F:613F622020::62"));
+        }
+        finally
+        {
+            Text(command, $"DROP TABLE IF EXISTS dbo.[{table}]");
+        }
+    }
+
+    // These tables are delivered through a #temp copy of the rows, whose columns took the database's collation: compared
+    // with a column in another one, the delivery failed ("Cannot resolve the collation conflict").
+    [Test]
+    public void BuildMergeScript_AColumnInAnotherCollation_IsDelivered_OnATableMergeCannotTarget(
+        [Values("memory-optimized", "append-only ledger")] string kind, [Values("Json", "Xml")] string encoding) =>
+        OnATableMergeCannotTarget(kind, (cmd, key, options) =>
+        {
+            Text(cmd, $"CREATE TABLE dbo.T ({string.Format(CollatedColumns, key)}) {options}");
+            void Deliver(string wide) => Text(cmd, MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd, "dbo", "T", CollatedRows(encoding, wide), "[Code]",
+                mergeUpdate: true, mergeDelete: true, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, contentEncoding: encoding));
+            Deliver("x");
+            Deliver("y");
+
+            var wide = kind == "memory-optimized" ? "7900" : "7800";
+            Assert.That(CollatedContent(cmd, "dbo.T"), Is.EqualTo($"CFF0E8:CFF0E82020:{wide}:636166E9 C4E0EC:613F622020:1F0440043804:62"));
+        });
 
     #endregion
 

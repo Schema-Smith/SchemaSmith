@@ -55,4 +55,8 @@ public class MergeColumnInfo
     /// <summary>SQL Server: the bracketed schema-qualified XML schema collection a typed xml column is bound to; null when
     /// it has none.</summary>
     public string XmlSchemaCollection { get; set; }
+
+    /// <summary>SQL Server: a character column's collation when it is not its database's; null otherwise, and on the other
+    /// engines.</summary>
+    public string Collation { get; set; }
 }

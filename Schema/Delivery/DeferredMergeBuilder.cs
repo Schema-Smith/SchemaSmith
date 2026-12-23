@@ -212,7 +212,7 @@ internal static class DeferredMergeBuilder
             if (c.IsGeometry)
                 return $"{c.DataType.ToLowerInvariant()}::STGeomFromText({SqlQuote(c.Name)}, COALESCE({SqlQuote(c.Name + ".STSrid")}, {MergeScriptHelper.DefaultSridSqlServer(c.DataType)})) AS {SqlQuote(c.Name)}";
             if (MergeScriptHelper.IsSqlServerCharacterType(c.DataType))
-                return $"COALESCE({SqlQuote(c.Name)}, {SqlQuote(c.Name + MergeScriptHelper.AsJsonSuffix)}) AS {SqlQuote(c.Name)}";
+                return $"{MergeScriptHelper.InColumnCollationSqlServer($"COALESCE({SqlQuote(c.Name)}, {SqlQuote(c.Name + MergeScriptHelper.AsJsonSuffix)})", c)} AS {SqlQuote(c.Name)}";
             return $"{SqlQuote(c.Name)}";
         }));
     }
@@ -236,7 +236,7 @@ internal static class DeferredMergeBuilder
                 return $"Src.n.value(N'xs:base64Binary({Node(c.Name)})','{c.JsonParseType}') AS {SqlQuote(c.Name)}";
             if (c.IsXml)
                 return $"Src.n.value(N'{Node(c.Name)}','NVARCHAR(MAX)') AS {SqlQuote(c.Name)}";
-            return $"Src.n.value(N'{Node(c.Name)}','{c.JsonParseType}') AS {SqlQuote(c.Name)}";
+            return $"{MergeScriptHelper.InColumnCollationSqlServer($"Src.n.value(N'{Node(c.Name)}','{c.JsonParseType}')", c)} AS {SqlQuote(c.Name)}";
         }));
     }
 

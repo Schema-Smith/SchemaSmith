@@ -1963,6 +1963,24 @@ public class MergeScriptHelperTests
         });
     }
 
+    // Only a column in another collation than its database's changes its shred: the rest of a script stays as it was written.
+    [TestCase("Json", "[Own] NVARCHAR(MAX)", "CAST(COALESCE([Own], [Own (as JSON)]) COLLATE Cyrillic_General_CI_AS AS VARCHAR(MAX)) AS [Own]",
+        "COALESCE([Wide], [Wide (as JSON)]) COLLATE Cyrillic_General_CI_AS AS [Wide]", "COALESCE([Same], [Same (as JSON)]) AS [Same]")]
+    [TestCase("Xml", "", "CAST(Src.n.value(N'(c[@n=\"Own\"]/text())[1]','NVARCHAR(MAX)') COLLATE Cyrillic_General_CI_AS AS VARCHAR(MAX)) AS [Own]",
+        "Src.n.value(N'(c[@n=\"Wide\"]/text())[1]','NVARCHAR(MAX)') COLLATE Cyrillic_General_CI_AS AS [Wide]", "Src.n.value(N'(c[@n=\"Same\"]/text())[1]','VARCHAR(MAX)') AS [Same]")]
+    public void BuildMergeScript_SqlServer_AColumnInAnotherCollation_IsReadAsUnicode_AndConvertedInItsOwn(string encoding, params string[] expected)
+    {
+        var cmd = CreateSqlServerShapeCommand([
+            new("Own", "varchar", 20, Collation: "Cyrillic_General_CI_AS"),
+            new("Wide", "nvarchar", 20, Collation: "Cyrillic_General_CI_AS"),
+            new("Same", "varchar", 20)]);
+
+        var result = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd, "dbo", "T", encoding == "Xml" ? "<rows/>" : "[]", "[Own]",
+            mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, contentEncoding: encoding);
+
+        Assert.Multiple(() => { foreach (var text in expected) Assert.That(result, Does.Contain(text)); });
+    }
+
     // IDENTITY_INSERT is for a delivery that carries the identity column's values; one that does not lets the table number
     // its rows, and turning it on would fail the insert.
     [TestCase(true, true)]
@@ -2144,7 +2162,7 @@ public class MergeScriptHelperTests
     #region Helper Methods - SQL Server Mock
 
     // A column of the table shape a SQL Server mock command answers with.
-    private sealed record SsCol(string Name, string DataType, int MaxLength = 0, bool Identity = false, string Declared = null, string XmlCollection = null);
+    private sealed record SsCol(string Name, string DataType, int MaxLength = 0, bool Identity = false, string Declared = null, string XmlCollection = null, string Collation = null);
 
     // SQL Server reads a table's whole shape in one query: the flags (1 identity, 2 memory-optimized, 4 append-only
     // ledger) on every row, beside each column, an unsupported one flagged. The flags row comes back with no column too.
@@ -2157,8 +2175,8 @@ public class MergeScriptHelperTests
 
     private static IDataReader SqlServerShapeReader(SsCol[] columns, int flags, (string Name, string DataType)[] unsupported)
     {
-        var rows = columns.Select(c => (c.Name, c.DataType, Declared: c.Declared ?? c.DataType, c.MaxLength, c.Identity, c.XmlCollection, Unsupported: false))
-            .Concat(unsupported.Select(u => (u.Name, u.DataType, Declared: u.DataType, MaxLength: 0, Identity: false, XmlCollection: (string)null, Unsupported: true)))
+        var rows = columns.Select(c => (c.Name, c.DataType, Declared: c.Declared ?? c.DataType, c.MaxLength, c.Identity, c.XmlCollection, c.Collation, Unsupported: false))
+            .Concat(unsupported.Select(u => (u.Name, u.DataType, Declared: u.DataType, MaxLength: 0, Identity: false, XmlCollection: (string)null, Collation: (string)null, Unsupported: true)))
             .OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         var reader = Substitute.For<IDataReader>();
@@ -2180,6 +2198,8 @@ public class MergeScriptHelperTests
         reader.IsDBNull(10).Returns(_ => rows[i].XmlCollection == null);
         reader.GetString(10).Returns(_ => rows[i].XmlCollection);
         reader.GetValue(11).Returns(_ => rows[i].Unsupported);
+        reader.IsDBNull(12).Returns(_ => rows[i].Collation == null);
+        reader.GetString(12).Returns(_ => rows[i].Collation);
         return reader;
     }
 

@@ -551,7 +551,8 @@ SELECT f.Flags, col.*
            c.CHARACTER_MAXIMUM_LENGTH, c.NUMERIC_PRECISION, c.NUMERIC_SCALE, c.DATETIME_PRECISION, c.IS_NULLABLE,
            CAST(CASE WHEN ident.[name] IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS IsIdentity,
            CASE WHEN sc.xml_collection_id <> 0 THEN QUOTENAME(SCHEMA_NAME(xc.[schema_id])) + '.' + QUOTENAME(xc.[name]) END AS XmlCollection,
-           CAST(CASE WHEN c.DATA_TYPE IN ('sql_variant', 'rowversion', 'timestamp') THEN 1 ELSE 0 END AS BIT) AS IsUnsupported
+           CAST(CASE WHEN c.DATA_TYPE IN ('sql_variant', 'rowversion', 'timestamp') THEN 1 ELSE 0 END AS BIT) AS IsUnsupported,
+           CASE WHEN sc.collation_name <> CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS NVARCHAR(128)) THEN sc.collation_name END AS OwnCollation
       FROM INFORMATION_SCHEMA.COLUMNS c
       JOIN sys.columns sc ON sc.[object_id] = OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME)) AND sc.[name] = c.COLUMN_NAME
       JOIN sys.types st ON st.user_type_id = sc.user_type_id
@@ -584,6 +585,7 @@ SELECT f.Flags, col.*
             var precision = reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5), CultureInfo.InvariantCulture);
             var scale = reader.IsDBNull(6) ? 0 : Convert.ToInt32(reader.GetValue(6), CultureInfo.InvariantCulture);
             var dtPrecision = reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7), CultureInfo.InvariantCulture);
+            var collation = reader.IsDBNull(12) ? null : reader.GetString(12);
 
             // A cast target for shredding delivered data (.value() in the XML row source), not a faithful DDL rendering,
             // so it does not share the catalog-derived DataType function the engine scripts use. There is no TIME case
@@ -607,6 +609,7 @@ SELECT f.Flags, col.*
                 parseType += $"({precision}, {scale})";
             else if (userType == "DATETIME2")
                 parseType += $"({dtPrecision})";
+            if (collation != null) parseType = "NVARCHAR(MAX)";   // see InColumnCollationSqlServer
 
             shape.Columns.Add(new MergeColumnInfo
             {
@@ -621,6 +624,7 @@ SELECT f.Flags, col.*
                 IsNullable = reader.GetString(8) == "YES",
                 IsIdentity = Convert.ToBoolean(reader.GetValue(9), CultureInfo.InvariantCulture),
                 XmlSchemaCollection = reader.IsDBNull(10) ? null : reader.GetString(10),
+                Collation = collation,
                 IsGeometry = dataType is "geography" or "geometry",
                 IsBinary = dataType is "binary" or "varbinary" or "image",
                 IsXml = dataType == "xml"
@@ -1312,8 +1316,20 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
                 var spatialType = c.DataType.Equals("geography", StringComparison.OrdinalIgnoreCase) ? "geography" : "geometry";
                 return $"{spatialType}::STGeomFromText({column}, COALESCE({SqlServerBracket(c.Name + ".STSrid")}, {DefaultSridSqlServer(spatialType)})) AS {column}";
             }
-            return IsSqlServerCharacterType(c.DataType) ? $"COALESCE({column}, {SqlServerBracket(c.Name + AsJsonSuffix)}) AS {column}" : column;
+            return IsSqlServerCharacterType(c.DataType)
+                ? $"{InColumnCollationSqlServer($"COALESCE({column}, {SqlServerBracket(c.Name + AsJsonSuffix)})", c)} AS {column}"
+                : column;
         }));
+
+    // VARCHAR read from JSON or XML is in the database's code page, and a character that page lacks becomes a question mark.
+    // So a column in another collation is read as NVARCHAR and converted in its own, which also lets the #temp copy of the
+    // rows be compared with it. Every other column is read as it always was.
+    internal static string InColumnCollationSqlServer(string value, MergeColumnInfo c)
+    {
+        if (c.Collation == null) return value;
+        var collated = $"{value} COLLATE {c.Collation}";
+        return c.DataType.ToLowerInvariant() is "char" or "varchar" or "text" ? $"CAST({collated} AS VARCHAR(MAX))" : collated;
+    }
 
     // B1: the XML-shred select list. The delivery XML shape is <rows><row><c n="ColName">value</c>…</row></rows>; each
     // column is shredded with Src.n.value(N'(c[@n="ColName"]/text())[1]', <type>). NULL = absent <c>.
@@ -1340,7 +1356,7 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
                 // .value() cannot return the xml type; shred as NVARCHAR(MAX) and let the INSERT implicitly
                 // convert the text into the xml column.
                 return $"Src.n.value(N'{Node(c.Name)}','NVARCHAR(MAX)') AS {alias}";
-            return $"Src.n.value(N'{Node(c.Name)}','{c.JsonParseType}') AS {alias}";
+            return $"{InColumnCollationSqlServer($"Src.n.value(N'{Node(c.Name)}','{c.JsonParseType}')", c)} AS {alias}";
         }));
     }
 
@@ -1446,7 +1462,7 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
     {
         switch (c.DataType.ToLowerInvariant())
         {
-            case "char" or "varchar" or "text": return "VARCHAR(MAX)";
+            case "char" or "varchar" or "text": return c.Collation == null ? "VARCHAR(MAX)" : "NVARCHAR(MAX)";
             case "nchar" or "nvarchar" or "ntext": return "NVARCHAR(MAX)";
         }
         var declared = c.DeclaredType ?? c.DataType;
