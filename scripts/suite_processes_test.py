@@ -319,6 +319,20 @@ class StartTimes(unittest.TestCase):
         self.assertEqual([(r[4], r[5], r[3]) for r in rows], [("P.MySQL.2", "A.y", "Failed"), ("P.MySQL.1", "A.x", "Passed")])
 
 
+class Projects(unittest.TestCase):
+    KNOWN = ["Schema/Schema.IntegrationTests", "DataTongs/DataTongs.IntegrationTests"]
+
+    def test_a_name_picks_its_folder_and_no_name_picks_all(self):
+        self.assertEqual(sp.pick_projects("DataTongs.IntegrationTests", self.KNOWN), self.KNOWN[1:])
+        self.assertEqual(sp.pick_projects("DataTongs.IntegrationTests, Schema.IntegrationTests", self.KNOWN), self.KNOWN)
+        self.assertEqual(sp.pick_projects("", self.KNOWN), self.KNOWN)
+
+    def test_an_unknown_name_is_refused_rather_than_running_nothing(self):
+        for bad in ("DataTongs", "Schema.IntegrationTests,Nope", ","):
+            with self.assertRaises(ValueError):
+                sp.pick_projects(bad, self.KNOWN)
+
+
 class ProcessCounts(unittest.TestCase):
     def test_parses_and_refuses(self):
         self.assertEqual(sp.parse_processes("SqlServer=4,MySQL=2"), {"SqlServer": 4, "MySQL": 2})

@@ -19,6 +19,9 @@
 #                                     engines only, since a subset leaves out the tests in no engine's category)
 #   SUITE_SQLSERVER=demo|scratch      run the SQL Server tests on the server in the test settings, or on a 6 GB one this run
 #                                     starts from the local demo image and removes with its volumes (default: demo)
+#   SUITE_PROJECTS=DataTongs.IntegrationTests,...
+#                                     only these integration projects: no unit project, pgvector leg or coverage check, and the
+#                                     run counts as no gate: it is not recorded or kept as a green run to compare with
 # After each run its times are printed beside the newest earlier green run's, and any dump file SQL Server wrote while its
 # tests ran is named. Both are information: neither fails the run.
 # A MySQL or MariaDb fixture in the ServerGlobal category sets a global that breaks other tests, so with several
@@ -47,14 +50,21 @@ if [ "${SUITE_RECORD_LEDGER:-0}" = 1 ] && [ "$engines" != "$all_engines" ]; then
   echo "SUITE_RECORD_LEDGER=1 needs all four engines: $engines leaves out the tests in no engine's category, which the unit and SQL Server gates hold."
   exit 1
 fi
+subset=${SUITE_PROJECTS:-}
+if [ "${SUITE_RECORD_LEDGER:-0}" = 1 ] && [ -n "$subset" ]; then
+  echo "SUITE_RECORD_LEDGER=1 needs every project: SUITE_PROJECTS=$subset leaves some out."; exit 1
+fi
+integration=(Schema/Schema.IntegrationTests DataTongs/DataTongs.IntegrationTests SchemaTongs/SchemaTongs.IntegrationTests
+             SchemaQuench/SchemaQuench.IntegrationTests)
+picked=$("$py" -B scripts/suite_processes.py projects --wanted "$subset" "${integration[@]}") || exit 1
+mapfile -t integration <<< "${picked//$'\r'/}"
+units=(Schema/Schema.UnitTests SchemaQuench/SchemaQuench.UnitTests SchemaTongs/SchemaTongs.UnitTests DataTongs/DataTongs.UnitTests
+       SchemaShears/SchemaShears.UnitTests)
+[ -z "$subset" ] || units=()
 results="TestResults/suite-processes/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$results/nunit"
 results="$(cd "$results" && pwd)"
 native() { if command -v cygpath > /dev/null; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
-integration=(Schema/Schema.IntegrationTests DataTongs/DataTongs.IntegrationTests SchemaTongs/SchemaTongs.IntegrationTests
-             SchemaQuench/SchemaQuench.IntegrationTests)
-units=(Schema/Schema.UnitTests SchemaQuench/SchemaQuench.UnitTests SchemaTongs/SchemaTongs.UnitTests DataTongs/DataTongs.UnitTests
-       SchemaShears/SchemaShears.UnitTests)
 
 # Every process this script starts is ended by its own id on a stop or a failure; a test host it left behind is found
 # by its command line, which names this run's folder and nothing else.
@@ -112,7 +122,7 @@ start_scratch_sqlserver() {
   docker image inspect "$image" > /dev/null 2>&1 || { echo "SUITE_SQLSERVER=scratch needs the local image $image; build it with Demos/SqlServer/run-demo."; return 1; }
   scratch=$name
   MSYS_NO_PATHCONV=1 MSSQL_SA_USERNAME="$(setting SqlServer User)" MSSQL_SA_PASSWORD="$(setting SqlServer Password)" \
-    docker run -d --name "$name" --memory 6g --memory-swap 6g -p 127.0.0.1::1433 -e ACCEPT_EULA=Y -e MSSQL_SA_USERNAME -e MSSQL_SA_PASSWORD \
+    docker run --pull never -d --name "$name" --memory 6g --memory-swap 6g -p 127.0.0.1::1433 -e ACCEPT_EULA=Y -e MSSQL_SA_USERNAME -e MSSQL_SA_PASSWORD \
       -v "$(native "$PWD/Demos/SqlServer/demoserver"):/tmp/devdatabase:ro" "$image" > /dev/null || return 1
   until MSYS_NO_PATHCONV=1 docker exec "$name" bash /tmp/devdatabase/is-ready.sh > /dev/null 2>&1; do
     if [ $((SECONDS - waited)) -gt 900 ] || [ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]; then
@@ -258,15 +268,17 @@ for p in "${integration[@]}"; do
   rm -rf "$results/bin/$n" "$results/tmp/$n"
 done
 
-case ",$engines," in *,PostgreSQL,*) bash scripts/run-pgvector-leg.sh || status=1 ;; esac
+[ -n "$subset" ] || case ",$engines," in *,PostgreSQL,*) bash scripts/run-pgvector-leg.sh || status=1 ;; esac
 "$py" -B scripts/suite_processes.py start-times --results "$results/nunit" --out "$results/per-test-start-times.tsv"
 "$py" -B scripts/suite-overhead.py "$results/nunit"
+if [ -z "$subset" ]; then
 command -v reportgenerator > /dev/null 2>&1 \
   && reportgenerator "-reports:$(native "$results")/**/coverage.cobertura.xml" "-targetdir:$(native "$results/coverage-merged")" "-reporttypes:Cobertura" \
     > "$results/reportgenerator.log" 2>&1 \
   || echo "Coverage: reportgenerator is missing or could not merge the coverage files (see $results/reportgenerator.log)."
 partial=(); [ "$engines" = "$all_engines" ] || partial=(--partial-engines "$engines")
 "$py" -B scripts/check-coverage-thresholds.py "$results/coverage-merged/Cobertura.xml" "${partial[@]}" || status=1
+fi
 
 for e in "${engine_list[@]}"; do
   list_databases "$e" > "$results/databases-after-$e.txt" || { status=1; continue; }
@@ -278,7 +290,11 @@ echo "Results: $results ($(du -sh "$results" | cut -f1) on disk after the copies
 
 echo "-- times beside the last green run"
 "$py" -B scripts/suite_processes.py compare --results "$results" --root "$(dirname "$results")"
-[ $status -eq 0 ] && touch "$results/green"
+if [ -n "$subset" ]; then
+  echo "Only $subset ran, $([ $status -eq 0 ] && echo green || echo red): not a gate, and not recorded."
+elif [ $status -eq 0 ]; then
+  touch "$results/green"
+fi
 
 if [ $status -eq 0 ] && [ "${SUITE_RECORD_LEDGER:-0}" = 1 ]; then
   gate_record unit suite-sqlserver suite-postgresql suite-mysql

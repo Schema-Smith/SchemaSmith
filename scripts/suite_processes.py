@@ -313,6 +313,16 @@ def parse_processes(text):
     return result
 
 
+def pick_projects(wanted, known):
+    """The known project folders whose names are wanted, in the known order; all of them when nothing is named."""
+    names = [w.strip() for w in (wanted or "").split(",") if w.strip()]
+    unknown = [n for n in names if n not in [k.rsplit("/", 1)[-1] for k in known]]
+    if unknown or (wanted and not names):
+        raise ValueError(f"no integration project named '{', '.join(unknown) or wanted}'; use "
+                         + ", ".join(k.rsplit("/", 1)[-1] for k in known))
+    return [k for k in known if not names or k.rsplit("/", 1)[-1] in names]
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -342,6 +352,9 @@ def main(argv):
     fl = sub.add_parser("filter")
     fl.add_argument("--plan", required=True)
     fl.add_argument("--bin", required=True)
+    pp = sub.add_parser("projects")
+    pp.add_argument("--wanted", default="")
+    pp.add_argument("known", nargs="+")
     n = sub.add_parser("leftover-names")
     n.add_argument("names", nargs="*")
     args = parser.parse_args(argv)
@@ -391,6 +404,13 @@ def main(argv):
         for line in changed:
             print(line)
         return 1 if changed else 0
+    if args.command == "projects":
+        try:
+            print("\n".join(pick_projects(args.wanted, args.known)))
+        except ValueError as e:
+            print(f"SUITE_PROJECTS: {e}", file=sys.stderr)
+            return 1
+        return 0
     if args.command == "compare":
         for line in compare_lines(args.results, args.root):
             print(line)
