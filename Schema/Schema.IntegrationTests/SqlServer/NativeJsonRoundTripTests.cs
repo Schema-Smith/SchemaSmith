@@ -2,9 +2,12 @@
 
 using System;
 using System.Data;
+using System.Linq;
 using NUnit.Framework;
 using Schema.DataAccess;
+using Schema.Delivery;
 using Schema.Domain;
+using Schema.Utility;
 
 namespace Schema.IntegrationTests.SqlServer;
 
@@ -80,6 +83,7 @@ public class NativeJsonRoundTripTests
         Exec(@"IF OBJECT_ID('dbo.JsonDeploy', 'U') IS NOT NULL DROP TABLE dbo.JsonDeploy;
                IF OBJECT_ID('dbo.JsonExtract', 'U') IS NOT NULL DROP TABLE dbo.JsonExtract;
                IF OBJECT_ID('dbo.JsonIdempotent', 'U') IS NOT NULL DROP TABLE dbo.JsonIdempotent;
+               IF OBJECT_ID('dbo.JsonDelivered', 'U') IS NOT NULL DROP TABLE dbo.JsonDelivered;
                DELETE FROM SchemaSmith.ProductOwnership WHERE ProductName = 'JsonTest';");
     }
 
@@ -162,6 +166,49 @@ public class NativeJsonRoundTripTests
             "extraction re-derives the type string from the catalog rather than echoing what was "
             + "declared. If json comes back as anything else, every extracted package silently stops "
             + "being the package that was deployed.\nExtracted: " + extracted);
+    }
+
+    // The type has no equality operator, so an updating delivery failed on the comparison, for every row and every value.
+    // An inserting one stored NULL for every object and array in a Json file. The third case is a document written as text.
+    [TestCase("Json", """[{"Id":1,"Doc":"{\"a\": 1, \"b\":[1,2]}"},{"Id":2,"Doc":"[3]"},{"Id":3}]""", """[{"Id":1,"Doc":"{\"a\": 2}"},{"Id":2,"Doc":[ 3 ]},{"Id":3,"Doc":{}}]""")]
+    [TestCase("Json", """[{"Id":1,"Doc":{"a": 1, "b":[1,2]}},{"Id":2,"Doc":[3]},{"Id":3}]""", """[{"Id":1,"Doc":{"a": 2}},{"Id":2,"Doc":[3]},{"Id":3,"Doc":{}}]""")]
+    [TestCase("Xml", """<rows><row><c n="Id">1</c><c n="Doc">{"a": 1, "b":[1,2]}</c></row><row><c n="Id">2</c><c n="Doc">[3]</c></row><row><c n="Id">3</c></row></rows>""",
+        """<rows><row><c n="Id">1</c><c n="Doc">{"a": 2}</c></row><row><c n="Id">2</c><c n="Doc">[3]</c></row><row><c n="Id">3</c><c n="Doc">{}</c></row></rows>""")]
+    public void ANativeJsonColumn_TakesAnUpdatingDelivery(string encoding, string first, string changed)
+    {
+        Exec("""
+            DROP TABLE IF EXISTS dbo.JsonDelivered;
+            CREATE TABLE dbo.JsonDelivered (Id INT NOT NULL PRIMARY KEY, Doc json NULL, Version ROWVERSION);
+            """);
+        string[] Deliver(string data)
+        {
+            var before = ScalarString("SELECT STRING_AGG(CONVERT(VARCHAR(20), CAST(Version AS BIGINT)), ',') WITHIN GROUP (ORDER BY Id) FROM dbo.JsonDelivered").Split(',');
+            using var cmd = _connection.CreateCommand();
+            Exec(MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd, "dbo", "JsonDelivered", data, "[Id]", mergeUpdate: true, mergeDelete: false,
+                disableTriggers: false, tokenizeScripts: false, mergeFilter: null, contentEncoding: encoding));
+            var after = ScalarString("SELECT STRING_AGG(CONVERT(VARCHAR(20), CAST(Version AS BIGINT)), ',') WITHIN GROUP (ORDER BY Id) FROM dbo.JsonDelivered").Split(',');
+            return after.Except(before).ToArray();
+        }
+        string Rows() => ScalarString("SELECT STRING_AGG(COALESCE(CAST(Doc AS NVARCHAR(MAX)), '-'), ' ~ ') WITHIN GROUP (ORDER BY Id) FROM dbo.JsonDelivered");
+
+        Deliver(first);
+        Assert.That(Rows(), Is.EqualTo("""{"a":1,"b":[1,2]} ~ [3] ~ -"""));
+        Assert.That(Deliver(first), Is.Empty, "a second delivery of the same rows updates none");
+        Assert.That(Deliver(changed), Has.Length.EqualTo(2), "only the two rows that differ are updated");
+        Assert.That(Rows(), Is.EqualTo("""{"a":2} ~ [3] ~ {}"""));
+    }
+
+    [TestCase("Json", """[{"Id":1,"Doc":{"a": 1}},{"Id":2,"Parent":1,"Doc":[3]}]""")]
+    [TestCase("Xml", """<rows><row><c n="Id">1</c><c n="Doc">{"a": 1}</c></row><row><c n="Id">2</c><c n="Parent">1</c><c n="Doc">[3]</c></row></rows>""")]
+    public void ANativeJsonColumn_ArrivesInATableThatReferencesItself(string encoding, string data)
+    {
+        Exec("""
+            DROP TABLE IF EXISTS dbo.JsonDelivered;
+            CREATE TABLE dbo.JsonDelivered (Id INT NOT NULL PRIMARY KEY, Parent INT NULL REFERENCES dbo.JsonDelivered (Id), Doc json NULL);
+            """);
+        using var cmd = _connection.CreateCommand();
+        Exec(DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform.SqlServer), cmd, "SqlServer", "dbo", "JsonDelivered", data, "[Id]", false, ["Parent"], contentEncoding: encoding));
+        Assert.That(ScalarString("SELECT STRING_AGG(COALESCE(CAST(Doc AS NVARCHAR(MAX)), '-'), ' ~ ') WITHIN GROUP (ORDER BY Id) FROM dbo.JsonDelivered"), Is.EqualTo("""{"a":1} ~ [3]"""));
     }
 
     [Test]

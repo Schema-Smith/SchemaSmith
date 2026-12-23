@@ -1209,10 +1209,10 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
 
     // NULL-safe inequality: fires update when exactly one side is NULL, or when both are non-NULL but differ.
     // The original "NOT (T = S OR (both NULL))" form falls into three-valued-logic NULL for the asymmetric cases.
-    // A type with no = operator is compared through a type that has one: spatial as its text, xml, ntext and vector as
+    // A type with no = operator is compared through a type that has one: spatial as its text, xml, json, ntext and vector as
     // NVARCHAR(MAX), text as VARCHAR(MAX), image as VARBINARY(MAX), and datetimeoffset as its text so a change of offset
     // that names the same instant is still a change.
-    private static string BuildUpdateCompareSqlServer(IEnumerable<MergeColumnInfo> updateColumns)
+    internal static string BuildUpdateCompareSqlServer(IEnumerable<MergeColumnInfo> updateColumns)
     {
         static string NullSafeNotEqual(string tExpr, string sExpr) =>
             $"((({tExpr}) IS NULL AND ({sExpr}) IS NOT NULL) OR (({tExpr}) IS NOT NULL AND ({sExpr}) IS NULL) OR ({tExpr}) <> ({sExpr}))";
@@ -1222,7 +1222,7 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
             return c.DataType.ToLowerInvariant() switch
             {
                 "geography" or "geometry" => $"{column}.ToString()",
-                "xml" or "ntext" or "vector" => $"CAST({column} AS NVARCHAR(MAX))",
+                "xml" or "json" or "ntext" or "vector" => $"CAST({column} AS NVARCHAR(MAX))",
                 "text" => $"CAST({column} AS VARCHAR(MAX))",
                 "image" => $"CAST({column} AS VARBINARY(MAX))",
                 "datetimeoffset" => $"CAST({column} AS NVARCHAR(50))",
@@ -1338,10 +1338,19 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
                 var spatialType = c.DataType.Equals("geography", StringComparison.OrdinalIgnoreCase) ? "geography" : "geometry";
                 return $"{spatialType}::STGeomFromText({column}, COALESCE({SqlServerBracket(c.Name + ".STSrid")}, {DefaultSridSqlServer(spatialType)})) AS {column}";
             }
-            return IsSqlServerCharacterType(c.DataType)
-                ? $"{InColumnCollationSqlServer($"COALESCE({column}, {AsJsonNameSqlServer(columns, c)})", c)} AS {column}"
-                : column;
+            return ReadTwiceFromJsonSqlServer(c) ? $"{EitherReadingSqlServer(columns, c)} AS {column}" : column;
         }));
+
+    // A json column too: OPENJSON reads an object or array into one as NULL, with no error, unless the column says AS JSON.
+    internal static bool ReadTwiceFromJsonSqlServer(MergeColumnInfo c) =>
+        IsSqlServerCharacterType(c.DataType) || c.DataType.Equals("json", StringComparison.OrdinalIgnoreCase);
+
+    // The json cast also puts the text in the form the stored value has, so spacing alone is no change.
+    internal static string EitherReadingSqlServer(IReadOnlyList<MergeColumnInfo> columns, MergeColumnInfo c)
+    {
+        var either = $"COALESCE({SqlServerBracket(c.Name)}, {AsJsonNameSqlServer(columns, c)})";
+        return IsSqlServerCharacterType(c.DataType) ? InColumnCollationSqlServer(either, c) : $"CAST({either} AS JSON)";
+    }
 
     // VARCHAR read from JSON or XML is in the database's code page, and a character that page lacks becomes a question mark.
     // So a column in another collation is read as NVARCHAR and converted in its own, which also lets the #temp copy of the
@@ -1518,14 +1527,14 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
     private static string GetJsonColumnDefinitionsSqlServer(IDbCommand cmd, string tableSchema, string tableName, HashSet<string> jsonKeys)
         => JsonColumnDefinitionsSqlServer(ReadTableShapeSqlServer(cmd, tableSchema, tableName, jsonKeys).Columns);
 
-    // A character column is read twice: plainly, which gives NULL for an object or array value, and AS JSON, which gives
+    // A character or json column is read twice: plainly, which gives NULL for an object or array value, and AS JSON, which gives
     // NULL for anything else. The select takes whichever is set (#567).
     internal static string JsonColumnDefinitionsSqlServer(IReadOnlyList<MergeColumnInfo> columns) =>
         columns.Count == 0 ? null : string.Join(",\r\n", columns.Select(c =>
         {
-            var definition = $"           {SqlServerBracket(c.Name)} {OpenJsonTypeSqlServer(c)}";
+            var definition = $"           {SqlServerBracket(c.Name)} {(c.DataType.Equals("json", StringComparison.OrdinalIgnoreCase) ? "NVARCHAR(MAX)" : OpenJsonTypeSqlServer(c))}";
             if (c.IsGeometry) definition += $", {SqlServerBracket(c.Name + ".STSrid")} INT";
-            if (IsSqlServerCharacterType(c.DataType))
+            if (ReadTwiceFromJsonSqlServer(c))
                 definition += $",\r\n           {AsJsonNameSqlServer(columns, c)} NVARCHAR(MAX) '$.\"{SqlServerJsonPathKey(c.Name)}\"' AS JSON";
             return definition;
         }));

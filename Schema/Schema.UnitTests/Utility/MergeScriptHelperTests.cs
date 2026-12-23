@@ -2004,6 +2004,15 @@ public class MergeScriptHelperTests
         Assert.That(MergeScriptHelper.AsJsonNameSqlServer(columns, columns[1]), Is.EqualTo(expected));
     }
 
+    [Test]
+    public void ASqlServerJsonColumn_IsReadAsJsonAndAsText_AndComparedAsText()
+    {
+        List<MergeColumnInfo> columns = [new() { Name = "Doc", DataType = "json" }];
+        Assert.That(MergeScriptHelper.JsonColumnDefinitionsSqlServer(columns), Does.Contain("[Doc] NVARCHAR(MAX),").And.Contains("NVARCHAR(MAX) '$.\"Doc\"' AS JSON"));
+        Assert.That(MergeScriptHelper.JsonSelectColumnsSqlServer(columns), Is.EqualTo("CAST(COALESCE([Doc], [Doc (as JSON)]) AS JSON) AS [Doc]"));
+        Assert.That(MergeScriptHelper.BuildUpdateCompareSqlServer(columns), Does.Contain("(CAST(Target.[Doc] AS NVARCHAR(MAX))) <> (CAST(Source.[Doc] AS NVARCHAR(MAX)))"));
+    }
+
     [TestCase(118, false)]
     [TestCase(119, true)]
     public void AsJsonNameSqlServer_FitsAnIdentifier(int length, bool replaced)
