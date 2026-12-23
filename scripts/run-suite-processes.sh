@@ -7,7 +7,7 @@
 # separate processes do. Each process runs from its own copy of the build output, with its own TEMP, because
 # SchemaQuench writes its logs and deployment summary beside the binary and its default checkpoints under TEMP.
 # scripts/suite_processes.py deals each engine's fixtures to its processes by the time the newest earlier NUnit result
-# recorded, and afterwards checks that each process ran exactly the tests it was given: a filter that selects nothing
+# that ran them recorded, and afterwards checks that each process ran exactly the tests it was given: a filter that selects nothing
 # passes, so a short count fails the run whatever the exit codes say.
 #
 # Settings, all optional:
@@ -15,7 +15,8 @@
 #   SUITE_PROCESSES=SqlServer=4,...   processes per engine (default 4 each)
 #   SUITE_ENGINES_AT_ONCE=all|one     run the engines' processes together, or one engine after another (default: one)
 #   SUITE_DRY_RUN=1                   build, plan and print the processes and expected counts; run no test
-#   SUITE_RECORD_LEDGER=1             record a green run in the gate ledger as run-gate.sh does (default: off)
+#   SUITE_RECORD_LEDGER=1             record a green run in the gate ledger as run-gate.sh does (default: off; all four
+#                                     engines only, since a subset leaves out the tests in no engine's category)
 # The unit projects run first, as run-gate.sh runs them. The run refuses to start while an engine holds a database
 # named like a test database, and names every database it leaves.
 cd "$(dirname "$0")/.." || exit 1
@@ -33,6 +34,10 @@ processes=${SUITE_PROCESSES:-SqlServer=4,PostgreSQL=4,MySQL=4,MariaDb=4}
 at_once=${SUITE_ENGINES_AT_ONCE:-one}
 case "$at_once" in all|one) ;; *) echo "SUITE_ENGINES_AT_ONCE is 'all' or 'one', not '$at_once'"; exit 1 ;; esac
 dry=${SUITE_DRY_RUN:-0}
+if [ "${SUITE_RECORD_LEDGER:-0}" = 1 ] && [ "$engines" != "$all_engines" ]; then
+  echo "SUITE_RECORD_LEDGER=1 needs all four engines: $engines leaves out the tests in no engine's category, which the unit and SQL Server gates hold."
+  exit 1
+fi
 results="TestResults/suite-processes/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$results/nunit"
 results="$(cd "$results" && pwd)"
@@ -84,9 +89,11 @@ list_databases() {
 echo "-- build: started $(date +%H:%M:%S)"
 dotnet build SchemaSmith.sln -v q --nologo > "$results/build.log" 2>&1 || { tail -n 30 "$results/build.log"; exit 1; }
 
+status=0
+if [ "$dry" != 1 ]; then bash scripts/check-gate-listings.sh "$results/listings" || status=1; fi
+
 # One copy of each integration project's build output: discovery runs from it, and each process gets a copy of it.
 copy_of() { local src=$1/bin/Debug/net10.0 dest=$2; rm -rf "$dest"; mkdir -p "$dest"; cp -r "$src/." "$dest/"; }
-status=0
 for p in "${integration[@]}"; do
   n=$(basename "$p")
   copy_of "$p" "$results/bin/$n/base"
@@ -199,10 +206,6 @@ rm -rf "$results/bin" "$results/tmp"
 echo "Results: $results ($(du -sh "$results" | cut -f1) on disk after the copies were deleted)"
 
 if [ $status -eq 0 ] && [ "${SUITE_RECORD_LEDGER:-0}" = 1 ]; then
-  gates=(unit)
-  case ",$engines," in *,SqlServer,*) gates+=(suite-sqlserver) ;; esac
-  case ",$engines," in *,PostgreSQL,*) gates+=(suite-postgresql) ;; esac
-  case ",$engines," in *,MySQL,*) case ",$engines," in *,MariaDb,*) gates+=(suite-mysql) ;; esac ;; esac
-  gate_record "${gates[@]}"
+  gate_record unit suite-sqlserver suite-postgresql suite-mysql
 fi
 exit $status

@@ -84,6 +84,28 @@ class ReadTiming(unittest.TestCase):
             self.assertEqual(sp.read_timing([write(d, "r.xml", xml)]), {"A.MySQL.DriftTests": 4.0})
 
 
+class RecordedTimes(unittest.TestCase):
+    def test_a_newer_run_of_a_few_fixtures_keeps_the_older_runs_times_for_the_rest(self):
+        def run(root, name, when, **seconds):
+            folder = os.path.join(root, "gate", name, "nunit")
+            os.makedirs(folder)
+            write(folder, "P.xml", "<test-run>" + "".join(
+                f"<test-suite type='TestFixture' fullname='A.{f}'><test-case fullname='A.{f}.One' duration='{s}' /></test-suite>"
+                for f, s in seconds.items()) + "</test-run>")
+            os.utime(folder, (when, when))
+
+        with tempfile.TemporaryDirectory() as d:
+            run(d, "full", 1000, Slow=90.0, Quick=2.0)
+            run(d, "unit-only", 2000, Quick=1.0)
+            seconds, sources = sp.recorded_times(d, "P")
+        self.assertEqual(seconds, {"A.Slow": 90.0, "A.Quick": 1.0})
+        self.assertEqual([os.path.basename(os.path.dirname(s)) for s in sources], ["unit-only", "full"])
+
+    def test_no_earlier_run_gives_no_times(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(sp.recorded_times(d, "P"), ({}, []))
+
+
 class Deal(unittest.TestCase):
     def test_longest_first_onto_the_least_loaded_process(self):
         fixtures = [("a", 1), ("b", 1), ("c", 1), ("d", 1)]

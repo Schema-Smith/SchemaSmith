@@ -37,6 +37,9 @@ scripts/gate-inputs.json
 # GateInputsTests runs its selftest, which reads the band list.
 scripts/changed_tests.py
 scripts/run-floor-sweep.sh
+# SuiteProcessesTests runs the planner's own tests.
+scripts/suite_processes.py
+scripts/suite_processes_test.py
 scripts/ci-mysql-family-setup.sh
 scripts/ci-sqlserver-setup.sh
 scripts/ci-sqlserver-fts.sh

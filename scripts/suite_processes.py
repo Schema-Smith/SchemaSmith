@@ -8,7 +8,7 @@
 
 The test list comes from NUnit's discovery dump (NUnit.DumpXmlTestDiscovery), so the plan knows every test case and
 its categories without an engine. Each engine's fixtures are dealt to its processes longest first, by the summed test
-time the newest earlier NUnit result XML recorded for them; a fixture with no recorded time is dealt round-robin by
+time the newest earlier NUnit result that ran them recorded; a fixture with no recorded time is dealt round-robin by
 name. A process runs its fixtures through a filter, and its NUnit result must hold exactly the tests the plan gave it:
 a short count is a failure whatever the exit code says, because a filter that selects nothing reads as a pass.
 """
@@ -26,7 +26,7 @@ OTHER = "Other"
 MAX_FILTER = 30000
 
 # The names the fixtures' own stale sweeps treat as test databases (MySQL and MariaDb FixtureSetup, and
-# TestDatabaseDrop.IsGeneratedTestDatabaseName for SQL Server); SuiteProcessesTests compares these texts with theirs.
+# TestDatabaseDrop.IsGeneratedTestDatabaseName for SQL Server); suite_processes_test.py compares these texts with theirs.
 TEST_DATABASE_SHAPES = (
     r"^(TestMain|TestSecondary)_Test_[0-9]{8}_",
     r"^(TestMain|TestSecondary)_MariaTest_[0-9]{8}_",
@@ -89,15 +89,20 @@ def read_timing(xml_paths):
     return seconds
 
 
-def newest_timing(results_root, project):
-    """The newest earlier run's NUnit XML files for a project: a gate run's one file, or a process run's several."""
+def recorded_times(results_root, project):
+    """({fixture class: seconds}, result folders used, newest first). Each fixture takes its time from the newest earlier
+    run that ran it: the newest run may be a unit gate or one engine's, which says nothing about the other fixtures."""
     found = []
     for pattern in (f"{results_root}/gate/*/nunit/{project}.xml", f"{results_root}/suite-processes/*/nunit/{project}.*.xml"):
         found += glob.glob(pattern)
-    if not found:
-        return []
-    newest_dir = max({os.path.dirname(p) for p in found}, key=os.path.getmtime)
-    return [p for p in found if os.path.dirname(p) == newest_dir]
+    seconds, used = {}, []
+    for folder in sorted({os.path.dirname(p) for p in found}, key=os.path.getmtime, reverse=True):
+        times = read_timing(p for p in found if os.path.dirname(p) == folder)
+        new = {f: s for f, s in times.items() if f not in seconds}
+        if new:
+            seconds.update(new)
+            used.append(folder)
+    return seconds, used
 
 
 def deal(fixtures, processes, seconds):
@@ -222,14 +227,14 @@ def main(argv):
     if args.command == "plan":
         engines = [e for e in args.engines.split(",") if e]
         counts = read_dump(args.dump)
-        timing_files = newest_timing(args.timing_root, args.project)
-        bins = plan(counts, parse_processes(args.processes), engines, read_timing(timing_files))
+        seconds, timing = recorded_times(args.timing_root, args.project)
+        bins = plan(counts, parse_processes(args.processes), engines, seconds)
         doc = {"project": args.project, "discovered": sum(n for (e, _), n in counts.items() if e in engines or (e == OTHER and set(engines) == set(ENGINES))),
-               "timing": timing_files, "bins": bins}
+               "timing": timing, "bins": bins}
         with open(args.out, "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=1)
         print(f"{args.project}: {doc['discovered']} tests in {len(bins)} processes; times from "
-              f"{os.path.dirname(timing_files[0]) if timing_files else 'none (round-robin)'}")
+              f"{', '.join(timing) if timing else 'none (round-robin)'}")
         for b in bins:
             print(f"  {b['name']}: {b['tests']} tests, {len(b['fixtures'])} fixtures, {b['seconds']} s recorded")
         return 0
