@@ -105,6 +105,15 @@ public static class TestDatabaseDrop
         connection.Open();
     }
 
+    /// <summary>Drops the database over a connection of its own; <paramref name="connectionString"/> names any other database.</summary>
+    public static void Drop(string connectionString, string database)
+    {
+        using var connection = new SqlConnection(connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        Drop(command, database);
+    }
+
     public static void Drop(IDbCommand master, string database) => Drop(master, database, Thread.Sleep);
 
     private static void Drop(IDbCommand master, string database, Action<TimeSpan> wait)

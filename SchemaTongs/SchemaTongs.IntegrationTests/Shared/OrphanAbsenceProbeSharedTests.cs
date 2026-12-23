@@ -69,7 +69,7 @@ public abstract class OrphanAbsenceProbeSharedTests
             Run(_serverConnection, $"DROP DATABASE IF EXISTS {Q(_db)}");
         }
         else if (Platform.GetBasePlatform() == Platform.SqlServer)
-            Run(_serverConnection, $"IF DB_ID(N'{_db}') IS NOT NULL BEGIN ALTER DATABASE {Q(_db)} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {Q(_db)}; END");
+            global::Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(_serverConnection, _db);
         else
             Run(_serverConnection, $"DROP DATABASE IF EXISTS {Q(_db)}");
         if (Directory.Exists(_dir)) Directory.Delete(_dir, true);

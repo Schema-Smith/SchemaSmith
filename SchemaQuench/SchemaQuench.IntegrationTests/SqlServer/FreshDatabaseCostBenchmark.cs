@@ -149,7 +149,7 @@ SELECT TOP 15 ISNULL(OBJECT_NAME(q.object_id), '(ad hoc)'), q.count_compiles,
         {
             conn.ChangeDatabase("master");
             Execute(cmd, $"IF EXISTS (SELECT 1 FROM sys.server_event_sessions WHERE name = '{SessionName}') DROP EVENT SESSION [{SessionName}] ON SERVER");
-            Execute(cmd, $"IF DB_ID('{db}') IS NOT NULL BEGIN ALTER DATABASE [{db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{db}]; END");
+            Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(cmd, db);
         }
     }
 

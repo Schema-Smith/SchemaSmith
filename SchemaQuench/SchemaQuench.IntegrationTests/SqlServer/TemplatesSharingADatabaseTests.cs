@@ -24,6 +24,10 @@ public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTes
         """;
     protected override string Qualified(string table) => $"[dbo].[{table}]";
     protected override string CreateDatabaseSql(string db) => $"CREATE DATABASE [{db}]";
-    protected override string DropDatabaseSql(string db) =>
-        $"IF DB_ID('{db}') IS NOT NULL BEGIN ALTER DATABASE [{db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{db}]; END";
+    protected override void DropTheDatabase(string db)
+    {
+        using var master = Open(AdminDatabase);
+        using var command = master.CreateCommand();
+        Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(command, db);
+    }
 }

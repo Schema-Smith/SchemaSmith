@@ -367,7 +367,8 @@ public abstract class ConcurrentDeploySharedTests : ObjectScriptDeployFixture
         finally
         {
             Exec(mysql ? $"DROP TABLE IF EXISTS `{MainDb}`.{landed}" : $"DROP TABLE IF EXISTS [{MainDb}].dbo.{landed}");
-            Exec(mysql ? $"DROP DATABASE IF EXISTS {other}" : $"IF DB_ID('{other}') IS NOT NULL BEGIN ALTER DATABASE [{other}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{other}]; END");
+            if (mysql) Exec($"DROP DATABASE IF EXISTS {other}");
+            else Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(MainConnectionString, other);
         }
     }
 

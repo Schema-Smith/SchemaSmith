@@ -28,7 +28,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
     protected abstract string TableJson(string table);
     protected abstract string Qualified(string table);
     protected abstract string CreateDatabaseSql(string db);
-    protected abstract string DropDatabaseSql(string db);
+    protected virtual string DropDatabaseSql(string db) => $"DROP DATABASE IF EXISTS `{db}`";
 
     private readonly ILog _errorLog = Substitute.For<ILog>();
     private readonly ILog _progressLog = Substitute.For<ILog>();
@@ -49,11 +49,16 @@ public abstract class TemplatesSharingADatabaseSharedTests
         Exec(AdminDatabase, CreateDatabaseSql(Db));
     }
 
+    protected virtual void DropTheDatabase(string db)
+    {
+        // One statement per call: PostgreSQL refuses DROP DATABASE inside a multi-statement batch.
+        foreach (var sql in DropDatabaseSql(db).Split(";\n")) Exec(AdminDatabase, sql);
+    }
+
     [TearDown]
     public void DropDatabase()
     {
-        // One statement per call: PostgreSQL refuses DROP DATABASE inside a multi-statement batch.
-        try { foreach (var sql in DropDatabaseSql(Db).Split(";\n")) Exec(AdminDatabase, sql); }
+        try { DropTheDatabase(Db); }
         finally { if (Directory.Exists(_root)) Directory.Delete(_root, true); }
     }
 
@@ -152,7 +157,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
     [Test]
     public void ATemplateIdentifiedFromADatabaseAnEarlierTemplateCreates_Deploys_WithoutAWarning()
     {
-        foreach (var sql in DropDatabaseSql(Db).Split(";\n")) Exec(AdminDatabase, sql);
+        DropTheDatabase(Db);
         _identification["Tenant"] = (CurrentDatabaseScript, Db);
         _createdBy = ("Main", Db);
 
@@ -171,7 +176,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
     [Test]
     public void ADatabaseLookedForBeforeItExisted_IsReachedOnceItIsCreated()
     {
-        foreach (var sql in DropDatabaseSql(Db).Split(";\n")) Exec(AdminDatabase, sql);
+        DropTheDatabase(Db);
         _identification["Tenant"] = (CurrentDatabaseScript, Db);
         var package = WritePackage("v1", ("Tenant", ["p_b"]));
 
@@ -298,7 +303,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
         cmd.ExecuteNonQuery();
     }
 
-    private System.Data.IDbConnection Open(string database)
+    protected System.Data.IDbConnection Open(string database)
     {
         var config = FactoryContainer.Resolve<IConfigurationRoot>();
         var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(ConnectionString.Build(Platform, config["Target:Server"], database,

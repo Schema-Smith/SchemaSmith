@@ -108,19 +108,19 @@ public abstract class OlderReleaseHelpersSharedTests : ObjectScriptDeployFixture
 
     private void DropDatabase(string database)
     {
-        Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
+        if (Platform == Platform.SqlServer)
+        {
+            Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(TestConnection(ServerDatabase), database);
+            return;
+        }
+
         Npgsql.NpgsqlConnection.ClearAllPools();
         MySqlConnector.MySqlConnection.ClearAllPools();
         using var admin = Open(ServerDatabase);
         // WITH (FORCE) arrived in PostgreSQL 13; ending the sessions first works on 12 too. DROP DATABASE cannot share a batch.
         if (Platform == Platform.PostgreSQL)
             Run(admin, $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{database}' AND pid <> pg_backend_pid()");
-        Run(admin, Platform switch
-        {
-            Platform.SqlServer => $"IF DB_ID('{database}') IS NOT NULL BEGIN ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{database}] END",
-            Platform.PostgreSQL => $"DROP DATABASE IF EXISTS \"{database}\"",
-            _ => $"DROP DATABASE IF EXISTS `{database}`"
-        });
+        Run(admin, Platform == Platform.PostgreSQL ? $"DROP DATABASE IF EXISTS \"{database}\"" : $"DROP DATABASE IF EXISTS `{database}`");
     }
 
     private string Quote(string name) => Platform switch { Platform.SqlServer => $"[{name}]", Platform.PostgreSQL => $"\"{name}\"", _ => $"`{name}`" };

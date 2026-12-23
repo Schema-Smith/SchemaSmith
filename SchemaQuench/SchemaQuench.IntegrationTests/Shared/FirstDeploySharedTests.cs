@@ -46,8 +46,7 @@ public abstract class FirstDeploySharedTests : ObjectScriptDeployFixture
         switch (Platform.GetBasePlatform())
         {
             case Platform.SqlServer:
-                Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
-                OnServer($"IF DB_ID(N'{_database}') IS NOT NULL BEGIN ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_database}]; END");
+                Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(TestConnection(ServerDatabase), _database);
                 break;
             case Platform.PostgreSQL:
                 Npgsql.NpgsqlConnection.ClearAllPools();

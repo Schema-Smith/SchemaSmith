@@ -555,7 +555,7 @@ SELECT DISTINCT OBJECT_SCHEMA_NAME(d.referenced_id) FROM sys.sql_expression_depe
         }
         finally
         {
-            Run($"IF DB_ID('{database}') IS NOT NULL BEGIN ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{database}]; END", inDatabase: false);
+            Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(_connectionString, database);
         }
     }
 
