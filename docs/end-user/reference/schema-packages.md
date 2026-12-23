@@ -503,7 +503,7 @@ A package can say how the servers and databases it deploys to should be configur
 | `Fix` | yes | `true` changes a setting that differs; `false` only reports it. |
 | `OnDrift` | yes | `Warn`, `Error` or `Ignore`: the level for whatever is still wrong once the deploy has done its part (policy table below). |
 | `ShouldApplyExpression` | no | A query returning 1 when this declaration applies to the target, as for [conditional application](#conditional-application). |
-| `VariantName` | no | The variant's name, echoed in the log. |
+| `VariantName` | no | The variant's name. If two variants of one setting both apply, the error names them by it. |
 
 `Fix` and `OnDrift` are required so a policy is never assumed: a declaration without them is refused at load and reported by [`--Validate`](validate.md#server-and-database-settings). SchemaTongs writes both on every setting it captures.
 

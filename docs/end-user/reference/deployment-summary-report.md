@@ -133,7 +133,7 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
   "lockWaits": [                    // statements that waited on another session's lock and were tried again
     { "target": "[primary].[TenantA]", "step": "ModifiedTables", "attempts": 2, "waitedMs": 10240, "outcome": "succeeded" }
   ],
-  "whatIf": null,                   // populated only for a WhatIf-mode run
+  "whatIf": null,                   // populated only for a WhatIf or Drift run
   "objectChanges": {
     "instrumented": true,
     "created":  { "tables": 1, "columns": 2, "indexes": 4, "constraints": 2, "foreignKeys": 1, "procedures": 0, "views": 0, "functions": 0 },
