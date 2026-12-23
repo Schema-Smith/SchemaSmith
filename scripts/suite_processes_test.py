@@ -151,6 +151,36 @@ class Plan(unittest.TestCase):
         bins = sp.plan(self.COUNTS, {}, ["MySQL"], {})
         self.assertEqual([b["engine"] for b in bins], ["MySQL"])
 
+    GLOBALS = {("MySQL", "A.MySQL.DriftTests"): 2, ("MySQL", "A.MySQL.OtherTests"): 1, ("MySQL", "A.MySQL.GlobalTests"): 3}
+
+    def test_a_fixture_that_must_be_alone_is_in_no_process_that_runs_beside_another(self):
+        bins = sp.plan(self.GLOBALS, {"MySQL": 2}, ["MySQL"], {"A.MySQL.GlobalTests": 99.0}, {"A.MySQL.GlobalTests"})
+        self.assertEqual([(b["name"], b["fixtures"], b["tests"]) for b in bins if b["after_others"]],
+                         [("MySQL.ServerGlobal", ["A.MySQL.GlobalTests"], 3)])
+        self.assertNotIn("A.MySQL.GlobalTests", [f for b in bins if not b["after_others"] for f in b["fixtures"]])
+        self.assertEqual(sum(b["tests"] for b in bins), 6)
+
+    def test_one_process_keeps_it_with_the_others(self):
+        bins = sp.plan(self.GLOBALS, {"MySQL": 1}, ["MySQL"], {}, {"A.MySQL.GlobalTests"})
+        self.assertEqual([(b["name"], b["tests"], b["after_others"]) for b in bins], [("MySQL.1", 6, False)])
+
+    def test_the_category_is_read_from_the_dump(self):
+        marked = DUMP.replace("<property name='Category' value='MySQL' /></properties>\n    <test-case fullname='A.MySQL",
+                              "<property name='Category' value='MySQL' /><property name='Category' value='ServerGlobal' /></properties>\n    <test-case fullname='A.MySQL")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(sp.read_cases(write(d, "dump.xml", DUMP))[1], set())
+            self.assertEqual(sp.read_cases(write(d, "marked.xml", marked))[1], {"A.MySQL.DriftTests"})
+
+
+class ServerGlobals(unittest.TestCase):
+    def test_a_value_a_killed_setter_left_is_named(self):
+        self.assertEqual(sp.changed_globals("connect_timeout\t10\ninnodb_force_primary_key\tOFF\n", "connect_timeout\t10\r\ninnodb_force_primary_key\tON\r\n"),
+                         ["innodb_force_primary_key was OFF, is ON"])
+
+    def test_equal_readings_and_a_missing_variable(self):
+        self.assertEqual(sp.changed_globals("a\t1\n", "a\t1\r\n"), [])
+        self.assertEqual(sp.changed_globals("a\t1\n", ""), ["a was 1, is absent"])
+
 
 class Check(unittest.TestCase):
     def setUp(self):
@@ -198,10 +228,12 @@ class ShellOutput(unittest.TestCase):
 
     def test_bins_and_filters_print_no_carriage_return(self):
         doc = {"project": "P", "discovered": 1, "timing": [],
-               "bins": [{"engine": "MariaDb", "name": "MariaDb.1", "tests": 1, "seconds": 0, "fixtures": ["A.B"], "filter": "TestCategory=MariaDb"}]}
+               "bins": [{"engine": "MariaDb", "name": "MariaDb.1", "tests": 1, "seconds": 0, "after_others": False, "fixtures": ["A.B"], "filter": "TestCategory=MariaDb"},
+                        {"engine": "MariaDb", "name": "MariaDb.ServerGlobal", "tests": 1, "seconds": 0, "after_others": True, "fixtures": ["A.C"], "filter": "x"}]}
         with tempfile.TemporaryDirectory() as d:
             plan = write(d, "p.plan.json", json.dumps(doc))
-            self.assertEqual(self.run_cli("bins", "--plan", plan), b"MariaDb MariaDb.1\n")
+            self.assertEqual(self.run_cli("bins", "--plan", plan, "--when", "beside"), b"MariaDb MariaDb.1\n")
+            self.assertEqual(self.run_cli("bins", "--plan", plan, "--when", "after"), b"MariaDb MariaDb.ServerGlobal\n")
             self.assertEqual(self.run_cli("filter", "--plan", plan, "--bin", "MariaDb.1"), b"TestCategory=MariaDb\n")
 
     def test_a_crlf_database_list_still_finds_the_test_database_by_its_plain_name(self):
