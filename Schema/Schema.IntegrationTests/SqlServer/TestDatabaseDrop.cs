@@ -7,6 +7,7 @@ using System.Data.Common;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Data.SqlClient;
+using NUnit.Framework;
 
 namespace Schema.IntegrationTests.SqlServer;
 
@@ -46,10 +47,27 @@ public static class TestDatabaseDrop
             while (reader.Read())
                 if (IsGeneratedTestDatabaseName(reader.GetString(0))) stale.Add(reader.GetString(0));
 
-        foreach (var database in stale)
+        DropStale(master, stale);
+    }
+
+    /// <summary>
+    /// Drops what earlier runs left. One that cannot be dropped is reported and stays on the server: housekeeping must
+    /// neither stop the suite from starting nor keep the other databases from being dropped.
+    /// </summary>
+    public static void DropStale(IDbCommand master, IEnumerable<string> databases) => DropStale(master, databases, Thread.Sleep);
+
+    internal static void DropStale(IDbCommand master, IEnumerable<string> databases, Action<TimeSpan> wait)
+    {
+        foreach (var database in databases)
         {
-            try { Drop(master, database); }
-            catch (SqlException) { /* in use by a live run; leave it */ }
+            try
+            {
+                Drop(master, database, wait);
+            }
+            catch (InvalidOperationException e) when (e.InnerException is DbException)
+            {
+                TestContext.Progress.WriteLine($"Stale database left: {e.Message}");
+            }
         }
     }
 
@@ -87,7 +105,9 @@ public static class TestDatabaseDrop
         connection.Open();
     }
 
-    public static void Drop(IDbCommand master, string database)
+    public static void Drop(IDbCommand master, string database) => Drop(master, database, Thread.Sleep);
+
+    private static void Drop(IDbCommand master, string database, Action<TimeSpan> wait)
     {
         SqlConnection.ClearAllPools();
         // A drop waits for sessions to be killed and, on a busy server, can take well past the 30-second default; callers
@@ -116,7 +136,7 @@ END";
         // Retried on any engine error, not only a deadlock: a Query Store write that fails while the database is being set
         // single-user ("An operation to read/write to the Query Store failed") is transient as well, and an unretried one
         // leaked the database. A drop that still fails says which database is left and why, so the leak is loud.
-        RunWithRetries(master, sql, database, Thread.Sleep);
+        RunWithRetries(master, sql, database, wait);
     }
 
     /// <summary>

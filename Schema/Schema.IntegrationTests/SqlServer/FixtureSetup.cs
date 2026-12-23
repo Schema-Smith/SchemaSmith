@@ -126,10 +126,7 @@ public class FixtureSetup
                     if (IsOlderThanCutoff(name)) stale.Add(name);
                 }
 
-            foreach (var db in stale)
-            {
-                try { TestDatabaseDrop.Drop(cmd, db); } catch (DbException) { /* in use by a live run; leave it */ }
-            }
+            TestDatabaseDrop.DropStale(cmd, stale);
             TestDatabaseDrop.DropStaleGeneratedDatabases(cmd);
         }
         catch (DbException)

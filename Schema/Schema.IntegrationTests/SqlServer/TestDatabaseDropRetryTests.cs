@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
 using NSubstitute;
@@ -73,6 +74,22 @@ public class TestDatabaseDropRetryTests
 
         Assert.That(() => TestDatabaseDrop.Drop(_command, "Db_1"), Throws.Nothing);
         Assert.That(_state, Is.EqualTo(ConnectionState.Open), "the caller's next command has a connection to run on");
+    }
+
+    [Test]
+    public void AStaleDatabaseThatCannotBeDropped_StopsNeitherTheSetUpNorTheNextDrop()
+    {
+        CommandThatFails(0);
+        var dropped = new List<string>();
+        _command.ExecuteNonQuery().Returns(_ =>
+        {
+            if (_command.CommandText.Contains("[InUse_1]")) throw new ServerErrorException("Database is in use.");
+            dropped.Add(_command.CommandText);
+            return 0;
+        });
+
+        Assert.That(() => TestDatabaseDrop.DropStale(_command, ["InUse_1", "Stale_2"], _ => { }), Throws.Nothing);
+        Assert.That(dropped, Has.Some.Contains("DROP DATABASE [Stale_2]"));
     }
 
     [Test]
