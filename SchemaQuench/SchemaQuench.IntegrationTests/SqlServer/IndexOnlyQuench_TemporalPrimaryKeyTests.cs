@@ -3,6 +3,7 @@
 using System;
 using Schema.DataAccess;
 using Schema.Domain;
+using Schema.Utility;
 
 namespace SchemaQuench.IntegrationTests.SqlServer;
 
@@ -78,5 +79,83 @@ UPDATE [dbo].[{table}] SET [Code] = 2 WHERE [Id] = 1;" + (rowsFit ? "" : $" UPDA
 DROP TABLE IF EXISTS [dbo].[{table}]; DROP TABLE IF EXISTS [dbo].[{table}_History];";
             cmd.ExecuteNonQuery();
         }
+    }
+
+    public enum RefusedIn { TableStep, KeysStep, IndexOnly, IndexOnlyXml }
+
+    // Tenant schemas of one deploy run side by side in one database, so a refusal in one must leave another's key swap alone.
+    [Test]
+    public void ARefusedDeploy_LeavesATableAnotherRunSuspended_Suspended([Values] RefusedIn step)
+    {
+        var id = Guid.NewGuid().ToString("N")[..8];
+        var other = $"IdxTemporalOther_{id}";
+        var table = $"IdxTemporalRefused_{id}";
+        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mainDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        cmd.CommandText = "SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS INT)";
+        if (Convert.ToInt32(cmd.ExecuteScalar()) < 13) Assert.Ignore("system-versioned tables arrive in SQL Server 2016");
+        try
+        {
+            cmd.CommandText = $@"
+CREATE TABLE [dbo].[{other}] (
+  [Id] INT NOT NULL,
+  [ValidFrom] DATETIME2 GENERATED ALWAYS AS ROW START NOT NULL, [ValidTo] DATETIME2 GENERATED ALWAYS AS ROW END NOT NULL,
+  PERIOD FOR SYSTEM_TIME ([ValidFrom], [ValidTo]),
+  CONSTRAINT [PK_{other}] PRIMARY KEY CLUSTERED ([Id]))
+WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = [dbo].[{other}_History]));
+EXEC sys.sp_addextendedproperty N'SchemaSmith_SuspendedHistory', N'[dbo].[{other}_History]', N'SCHEMA', N'dbo', N'TABLE', N'{other}';
+ALTER TABLE [dbo].[{other}] SET (SYSTEM_VERSIONING = OFF);
+CREATE TABLE [dbo].[{table}] ([Id] INT NOT NULL, [Code] INT NOT NULL, [Shape] GEOMETRY NULL);
+INSERT [dbo].[{table}] ([Id], [Code]) VALUES (1, 1), (2, 1);";
+            cmd.ExecuteNonQuery();
+
+            var shape = step == RefusedIn.TableStep ? "GEOGRAPHY" : "GEOMETRY";
+            var columns = step is RefusedIn.IndexOnly or RefusedIn.IndexOnlyXml ? "" : $$"""
+                "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[Code]", "DataType": "INT", "Nullable": false }, { "Name": "[Shape]", "DataType": "{{shape}}", "Nullable": true } ],
+                """;
+            var json = $$"""[ { "Schema": "[dbo]", "Name": "[{{table}}]", {{columns}} "Indexes": [ { "Name": "[UX_{{table}}]", "Unique": true, "IndexColumns": "[Code]" } ] } ]""";
+            Assert.That(() =>
+            {
+                if (step == RefusedIn.IndexOnlyXml) RunXmlIndexOnlyQuench(conn, json);
+                else RunTableQuenchProc(cmd, json, indexOnly: step == RefusedIn.IndexOnly);
+            }, Throws.Exception.With.Message.Contains(step == RefusedIn.TableStep ? "geometry" : table), "the deploy is refused by its own change");
+
+            cmd.CommandText = $"SELECT CONCAT(temporal_type, '|', (SELECT COUNT(*) FROM sys.extended_properties ep WHERE ep.major_id = t.[object_id] AND ep.[name] = N'SchemaSmith_SuspendedHistory')) FROM sys.tables t WHERE t.[object_id] = OBJECT_ID('dbo.{other}')";
+            Assert.That(cmd.ExecuteScalar()?.ToString(), Is.EqualTo("0|1"),
+                "another run's table was given back its versioning, so that run cannot drop the key (temporal_type|marker)");
+        }
+        finally
+        {
+            cmd.CommandText = $@"IF OBJECTPROPERTY(OBJECT_ID('dbo.{other}'), 'TableTemporalType') = 2 ALTER TABLE [dbo].[{other}] SET (SYSTEM_VERSIONING = OFF);
+DROP TABLE IF EXISTS [dbo].[{other}]; DROP TABLE IF EXISTS [dbo].[{other}_History]; DROP TABLE IF EXISTS [dbo].[{table}];";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // The error handler reads the run's table list, which a run refused while parsing never made.
+    [Test]
+    public void AnIndexOnlyRunRefusedWhileParsing_ReportsThatError()
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mainDb);
+        using var cmd = conn.CreateCommand();
+        Assert.That(() => RunTableQuenchProc(cmd, "[ { not json", indexOnly: true), Throws.Exception.With.Message.Contains("JSON text is not properly formatted"));
+    }
+
+    private static void RunXmlIndexOnlyQuench(System.Data.IDbConnection conn, string json)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        foreach (var batch in SqlServerBatchSplitter.Split(IndexOnlyXmlQuenchTests.XmlTierIndexOnlyQuench()))
+        {
+            cmd.CommandText = batch;
+            cmd.ExecuteNonQuery();
+        }
+        cmd.CommandText = $"EXEC SchemaSmith.IndexOnlyQuenchXmlTest @ProductName = 'EqTest', @TableDefinitions = '{ModelXmlSerializer.ToIngestXml(json, "Tables", "Table").Replace("'", "''")}'";
+        cmd.ExecuteNonQuery();
     }
 }
