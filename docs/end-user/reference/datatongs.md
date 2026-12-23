@@ -345,7 +345,7 @@ The generated scripts are plain SQL files -- you can edit them to disable specif
 
 When enabled, the script updates existing rows whose data has changed. When disabled, the script only inserts new rows and (if `MergeDelete` is on) deletes missing rows -- existing rows are left untouched regardless of whether their data differs.
 
-On MySQL and MariaDB a row already present exactly as delivered is left out of the update. That matters for triggers: an update fires a row's `AFTER UPDATE` trigger even when it changes nothing (always on MySQL; on MariaDB from 10.11.17 and 11.4.11), so without this every redeploy of unchanged data would fire it for every row. Text is compared byte for byte, so a change that only a case-insensitive collation would call equal is still applied. On MariaDB 10.5 and later, a row whose JSON column holds a top-level JSON string (`"abc"`, not an object or array) is also updated on every delivery, and its triggers fire.
+On MySQL and MariaDB a row already present exactly as delivered is left out of the update. That matters for triggers: an update fires a row's `AFTER UPDATE` trigger even when it changes nothing (always on MySQL; on MariaDB from 10.11.17 and 11.4.11), so without this every redeploy of unchanged data would fire it for every row. Text is compared byte for byte, so a change that only a case-insensitive collation would call equal is still applied.
 
 ### MergeDelete
 

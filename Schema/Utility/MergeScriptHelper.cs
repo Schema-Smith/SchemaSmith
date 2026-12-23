@@ -2451,11 +2451,14 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         // An update that touches a row without changing it still fires that row's AFTER UPDATE triggers: on MySQL always,
         // on MariaDB from 10.11.17 and 11.4.11 (MDEV-33083). So rows already present exactly as delivered are left out. Text
         // is compared as utf8mb4 bytes, because a case-insensitive or PAD SPACE collation would call a real change equal,
-        // and a missed change is worse than an unneeded update; JSON is compared as documents.
+        // and a missed change is worse than an unneeded update; JSON is compared as documents, and as bytes as well, because
+        // MariaDB finds a document that is one string unequal to itself.
         private static string SameValueMySql(MySqlColumnInfo c, string live)
         {
             var delivered = BuildSingleSelectExpressionMySql(c, "jt.");
-            if (c.IsJson) return $"JSON_EXTRACT({live}, '$') <=> JSON_EXTRACT({delivered}, '$')";
+            if (c.IsJson)
+                return $"(JSON_EXTRACT({live}, '$') <=> JSON_EXTRACT({delivered}, '$')" +
+                       $" OR CAST(CONVERT({live} USING utf8mb4) AS BINARY) <=> CAST(CONVERT({delivered} USING utf8mb4) AS BINARY))";
             if (MySqlCharacterTypes.Contains(c.DataType))
                 return $"CAST(CONVERT({live} USING utf8mb4) AS BINARY) <=> CAST(CONVERT({AsStoredMySql(c, delivered)} USING utf8mb4) AS BINARY)";
             // MySQL refuses to compare a VECTOR at all (1210), so its bytes are compared.

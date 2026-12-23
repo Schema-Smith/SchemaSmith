@@ -26,14 +26,6 @@ public abstract class JsonColumnNullDeliverySharedTests : ObjectScriptDeployFixt
     /// <summary>The stored text of a JSON value, for comparison across engines.</summary>
     protected virtual string JsonText(string column) => $"CAST({column} AS CHAR)";
 
-    /// <summary>Writes a second delivery of the same payload may make: none, unless the server cannot compare a JSON string
-    /// with itself (measured on MariaDB 10.5, 10.6 and 11.4: JSON_EXTRACT('"a"', '$') = JSON_EXTRACT('"a"', '$') is false).
-    /// Then the row holding a JSON string is selected for update with the same value, and its AFTER UPDATE trigger fires
-    /// where MariaDB fires one for an unchanged row (MDEV-33083, from 10.11.17 and 11.4.11): at most one write. This
-    /// allowance is for that server defect alone: delete it with the change filter's fix for a top-level JSON string.</summary>
-    private long RedeliveryWrites() =>
-        Count("""SELECT IF(JSON_EXTRACT('"a"', '$') = JSON_EXTRACT('"a"', '$'), 0, 1)""");
-
     protected virtual string SkipReason() => null;
 
     [SetUp]
@@ -55,7 +47,7 @@ public abstract class JsonColumnNullDeliverySharedTests : ObjectScriptDeployFixt
     public void AJsonNull_ArrivesAsSqlNull_OtherValuesUnchanged_AndASecondDeliveryWritesNothing()
     {
         WritePackageFor("jn_rows", "true",
-            """[ { "id": 1, "j": null }, { "id": 2, "j": "null" }, { "id": 3, "j": false }, { "id": 4, "j": 0 }, { "id": 5, "j": { "a": 1 } } ]""");
+            """[ { "id": 1, "j": null }, { "id": 2, "j": "null" }, { "id": 3, "j": false }, { "id": 4, "j": 0 }, { "id": 5, "j": { "a": 1 } }, { "id": 6, "j": "café \"x\"" } ]""");
         Deploy(deliverData: false);
         Exec("CREATE TABLE jn_writes (n INT NOT NULL)");
         Exec("INSERT INTO jn_writes VALUES (0)");
@@ -72,9 +64,9 @@ public abstract class JsonColumnNullDeliverySharedTests : ObjectScriptDeployFixt
         Assert.Multiple(() =>
         {
             Assert.That(rows, Is.EqualTo(ExpectedRows), "a JSON null is SQL NULL; the string \"null\", false, 0 and the document are kept");
-            Assert.That(writes, Is.EqualTo(5), "setup: the trigger counted the first delivery's five inserts");
+            Assert.That(writes, Is.EqualTo(6), "setup: the trigger counted the first delivery's six inserts");
             Assert.That(second.Failure?.Error, Is.Null, "the second delivery failed: " + ErrorLines(second));
-            Assert.That(Count("SELECT n FROM jn_writes"), Is.InRange(writes, writes + RedeliveryWrites()), "the same payload again writes nothing");
+            Assert.That(Count("SELECT n FROM jn_writes"), Is.EqualTo(writes), "the same payload again writes nothing");
         });
     }
 

@@ -19,7 +19,7 @@ public class JsonColumnNullDeliveryTests : JsonColumnNullDeliverySharedTests
     protected override string ConfigPrefix => "MySQL";
     protected override string ProductName => "JsonColumnNullDelivery";
 
-    protected override string ExpectedRows => "1:<NULL>:<NULL> | 2:STRING:\"null\" | 3:BOOLEAN:false | 4:INTEGER:0 | 5:OBJECT:{\"a\": 1}";
+    protected override string ExpectedRows => "1:<NULL>:<NULL> | 2:STRING:\"null\" | 3:BOOLEAN:false | 4:INTEGER:0 | 5:OBJECT:{\"a\": 1} | 6:STRING:\"café \\\"x\\\"\"";
 
     // 8.0.11-8.0.20 read a JSON null as the document null, which a NOT NULL column takes; current MySQL's JSON_TABLE gives
     // SQL NULL, which it refuses ("Column 'j' cannot be null"), as before.

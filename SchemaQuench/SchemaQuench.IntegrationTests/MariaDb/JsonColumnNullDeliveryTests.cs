@@ -18,7 +18,7 @@ public class JsonColumnNullDeliveryTests : JsonColumnNullDeliverySharedTests
     protected override string ConfigPrefix => "MariaDB";
     protected override string ProductName => "JsonColumnNullDelivery";
 
-    protected override string ExpectedRows => "1:<NULL>:<NULL> | 2:STRING:\"null\" | 3:BOOLEAN:false | 4:INTEGER:0 | 5:OBJECT:{\"a\":1}";
+    protected override string ExpectedRows => "1:<NULL>:<NULL> | 2:STRING:\"null\" | 3:BOOLEAN:false | 4:INTEGER:0 | 5:OBJECT:{\"a\":1} | 6:STRING:\"café \\\"x\\\"\"";
 
     protected override string ExpectedNotNullRow => "1:NULL:null";
 
