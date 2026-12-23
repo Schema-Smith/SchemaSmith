@@ -4784,7 +4784,7 @@ ORDER BY po.ObjectName"
                 // delivers it through this InfoMessage handler before the retry loop sees it). If
                 // retries exhaust, the propagated exception is logged by the caller's per-iteration
                 // failure handling; the retry loop logs an Info note on each recoverable attempt.
-                if (err.Number == 1205) continue;
+                if (DeadlockClassifier.IsSqlServerDeadlock(err.Number, err.Message)) continue;
                 // Likewise a lock timeout while a contention retry is running: the retry loop logs the wait, and the
                 // timeout that ends the step is logged by the failure handling.
                 if (_retryingContention && DeadlockClassifier.IsLockTimeout(_infoMessageException)) continue;

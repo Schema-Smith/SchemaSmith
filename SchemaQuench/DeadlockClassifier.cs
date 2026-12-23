@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 using MySqlConnector;
 using Npgsql;
@@ -18,8 +19,34 @@ namespace SchemaQuench;
 /// transient deadlock race under parallel iteration — defense-in-depth alongside the SQL-level
 /// prevention in the PostgreSQL convergence procs.</para>
 /// </summary>
-internal static class DeadlockClassifier
+internal static partial class DeadlockClassifier
 {
+    private const int SqlServerDeadlock = 1205;
+    private const int SqlServerLockTimeout = 1222;
+
+    // SchemaSmith's procedures re-raise an error as 50000 with its own number in front of the text.
+    [GeneratedRegex(@"^Msg (\d+), Line \d+")]
+    private static partial Regex ReRaisedNumber();
+
+    // A CDC procedure reports the error it met inside its own ("... The error returned was 1205: '...'"). The number and
+    // the punctuation after it are the only parts every server language keeps.
+    [GeneratedRegex(@"(?<!\w)(1205|1222)'?\s?[:.]")]
+    private static partial Regex WrappedNumber();
+
+    private static bool IsCdcWrapper(int number) => number is >= 22830 and <= 22837 or 22841 or 22933;
+
+    /// <summary>True when a SQL Server error is the given one, re-raised by a procedure or reported inside a CDC error or not.</summary>
+    private static bool IsSqlServerError(int number, string message, int wanted)
+    {
+        if (number == 50000 && ReRaisedNumber().Match(message) is { Success: true } reRaised && int.TryParse(reRaised.Groups[1].Value, out var own))
+            number = own;
+        if (number == wanted) return true;
+        return IsCdcWrapper(number) && WrappedNumber().Match(message) is { Success: true } wrapped && wrapped.Groups[1].Value == wanted.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>A lost deadlock as SQL Server's message event delivers it, whatever the login's language.</summary>
+    public static bool IsSqlServerDeadlock(int number, string message) => IsSqlServerError(number, message, SqlServerDeadlock);
+
     public static bool IsDeadlock(Exception ex)
     {
         for (var e = ex; e != null; e = e.InnerException)
@@ -27,8 +54,8 @@ internal static class DeadlockClassifier
             // Locale-independent codes first.
             switch (e)
             {
-                case SqlServerErrorException { Number: 1205 }:   // wrapped via InfoMessage
-                case SqlException { Number: 1205 }:              // thrown directly
+                case SqlServerErrorException wrapped when IsSqlServerDeadlock(wrapped.Number, wrapped.Message):   // via InfoMessage
+                case SqlException thrown when IsSqlServerDeadlock(thrown.Number, thrown.Message):
                     return true;
                 case PostgresException pg when pg.SqlState == PostgresErrorCodes.DeadlockDetected:
                     return true;
@@ -105,8 +132,8 @@ internal static class DeadlockClassifier
         for (var e = ex; e != null; e = e.InnerException)
             switch (e)
             {
-                case SqlServerErrorException { Number: 1222 }:   // wrapped via InfoMessage
-                case SqlException { Number: 1222 }:              // thrown directly
+                case SqlServerErrorException wrapped when IsSqlServerError(wrapped.Number, wrapped.Message, SqlServerLockTimeout):   // via InfoMessage
+                case SqlException thrown when IsSqlServerError(thrown.Number, thrown.Message, SqlServerLockTimeout):
                     return true;
                 case MySqlException my when IsMySqlLockTimeoutCode(my.ErrorCode):
                     return true;

@@ -162,6 +162,41 @@ public class DeadlockClassifierTests
         Assert.That(DeadlockClassifier.IsDeadlock(ex), Is.False);
     }
 
+    // sys.messages 22832 as the server words it: the number it wraps is the only part every language keeps.
+    [TestCase("The error returned was 1205: 'chosen as the victim'. Use the action and error to")]
+    [TestCase("L'erreur retournée était 1205\u00a0: 'a été choisie comme victime'. Utilisez")]
+    [TestCase("Το σφάλμα που επιστράφηκε ήταν '1205'. 'θύμα του αδιεξόδου'. Χ")]
+    [TestCase("失敗した。返されたエラーは 1205: 'デッドロック' です。")]
+    public void ADeadlockInsideACdcError_IsADeadlockInEveryLanguage(string text)
+    {
+        Assert.That(DeadlockClassifier.IsDeadlock(new SqlServerErrorException(22832, text)), Is.True);
+    }
+
+    [TestCase(22832, "The failure occurred when executing the command 'on t1205'. The error returned was 1222: 'Lock request time out'.")]
+    [TestCase(22832, "The failure occurred when executing the command 'x'. The error returned was 11205: 'other'.")]
+    [TestCase(50000, "The error returned was 1205: 'a script of its own'.")]
+    public void AnotherErrorNaming1205_IsNotADeadlock(int number, string text)
+    {
+        Assert.That(DeadlockClassifier.IsDeadlock(new SqlServerErrorException(number, text)), Is.False);
+    }
+
+    // SchemaSmith's procedures re-raise an error as 50000, with its number at the start of the text.
+    [TestCase("Msg 1205, Line 40, Procedure SchemaSmith.ModifiedTableQuench: La transaction a été choisie comme victime.", true, false)]
+    [TestCase("Msg 1222, Line 40: Délai d'attente de verrou dépassé.", false, true)]
+    [TestCase("Msg 22832, Line 7, Procedure sp_cdc_enable_table_internal: L'erreur retournée était 1205\u00a0: 'victime'.", true, false)]
+    [TestCase("Msg 22832, Line 7: L'erreur retournée était 1222\u00a0: 'délai'.", false, true)]
+    [TestCase("Msg 2601, Line 1205: Clé en double.", false, false)]
+    [TestCase("A script says Msg 1205, Line 1: not ours.", false, false)]
+    public void AnErrorAProcedureReRaised_IsClassifiedByItsOwnNumber(string text, bool deadlock, bool lockTimeout)
+    {
+        var ex = new SqlServerErrorException(50000, text);
+        Assert.Multiple(() =>
+        {
+            Assert.That(DeadlockClassifier.IsDeadlock(ex), Is.EqualTo(deadlock));
+            Assert.That(DeadlockClassifier.IsLockTimeout(ex), Is.EqualTo(lockTimeout));
+        });
+    }
+
     [Test]
     public void PostgresException_DeadlockState_40P01_IsDeadlock()
     {
