@@ -37,25 +37,25 @@
     "unit": {
       "groups": [ "any" ],
       "selects": [ "TestCategory=Validate", "TestCategory=NoDatabase" ],
-      "run": "GATE_ENGINES=none bash scripts/run-gate.sh"
+      "run": "GATE_ENGINES=none bash scripts/run-gate.sh, or SUITE_RECORD_LEDGER=1 bash scripts/run-suite-processes.sh (all four engines)"
     },
     "suite-sqlserver": {
       "groups": [ "product", "product-sqlserver", "tests-support", "tests-shared", "tests-sqlserver" ],
       "selects": [ "TestCategory=SqlServer", "TestCategory=CrossEngine" ],
       "scripts": [ "scripts/check-coverage-thresholds.py", "scripts/check-gate-listings.sh", "scripts/ci-mysql-family-setup.sh", "scripts/ci-postgres-setup.sh", "scripts/ci-sqlserver-setup.sh", "scripts/ci-steps-local.sh", "scripts/require-images.sh", "scripts/run-gate.sh", "scripts/run-pgvector-leg.sh", "scripts/run-sqlserver-shards.sh", "scripts/run-suite-processes.sh", "scripts/suite-overhead.py", "scripts/suite_processes.py", "scripts/suite_processes_test.py" ],
-      "run": "GATE_ENGINES=SqlServer bash scripts/run-gate.sh, or bash scripts/run-sqlserver-shards.sh"
+      "run": "GATE_ENGINES=SqlServer bash scripts/run-gate.sh, or bash scripts/run-sqlserver-shards.sh, or SUITE_RECORD_LEDGER=1 bash scripts/run-suite-processes.sh (all four engines)"
     },
     "suite-postgresql": {
       "groups": [ "product", "product-postgresql", "tests-support", "tests-shared", "tests-postgresql" ],
       "selects": [ "TestCategory=PostgreSQL" ],
       "scripts": [ "scripts/check-coverage-thresholds.py", "scripts/check-gate-listings.sh", "scripts/ci-mysql-family-setup.sh", "scripts/ci-postgres-setup.sh", "scripts/ci-sqlserver-setup.sh", "scripts/ci-steps-local.sh", "scripts/require-images.sh", "scripts/run-gate.sh", "scripts/run-pgvector-leg.sh", "scripts/run-suite-processes.sh", "scripts/suite-overhead.py", "scripts/suite_processes.py", "scripts/suite_processes_test.py" ],
-      "run": "GATE_ENGINES=PostgreSQL bash scripts/run-gate.sh"
+      "run": "GATE_ENGINES=PostgreSQL bash scripts/run-gate.sh, or SUITE_RECORD_LEDGER=1 bash scripts/run-suite-processes.sh (all four engines)"
     },
     "suite-mysql": {
       "groups": [ "product", "product-mysql", "tests-support", "tests-shared", "tests-mysql" ],
       "selects": [ "TestCategory=MySQL", "TestCategory=MariaDb" ],
       "scripts": [ "scripts/check-coverage-thresholds.py", "scripts/check-gate-listings.sh", "scripts/ci-mysql-family-setup.sh", "scripts/ci-postgres-setup.sh", "scripts/ci-sqlserver-setup.sh", "scripts/ci-steps-local.sh", "scripts/require-images.sh", "scripts/run-gate.sh", "scripts/run-pgvector-leg.sh", "scripts/run-suite-processes.sh", "scripts/suite-overhead.py", "scripts/suite_processes.py", "scripts/suite_processes_test.py" ],
-      "run": "GATE_ENGINES=MySQL,MariaDb bash scripts/run-gate.sh"
+      "run": "GATE_ENGINES=MySQL,MariaDb bash scripts/run-gate.sh, or SUITE_RECORD_LEDGER=1 bash scripts/run-suite-processes.sh (all four engines)"
     },
     "floor": {
       "groups": [ "product", "product-postgresql", "product-mysql", "tests-support", "tests-shared", "tests-postgresql", "tests-mysql" ],
