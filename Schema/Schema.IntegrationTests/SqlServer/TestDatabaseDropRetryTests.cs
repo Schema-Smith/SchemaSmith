@@ -57,6 +57,25 @@ public class TestDatabaseDropRetryTests
     }
 
     [Test]
+    public void APlainDropThatClosesTheConnection_LeavesTheForcedDropAnOpenOne()
+    {
+        CommandThatFails(1);
+
+        Assert.That(() => TestDatabaseDrop.Drop(_command, "Db_1"), Throws.Nothing);
+        Assert.That(_command.CommandText, Does.Contain("SINGLE_USER"), "the forced drop ran after the plain one failed");
+    }
+
+    [Test]
+    public void AConnectionClosedBeforeTheDrop_IsOpenedForIt()
+    {
+        CommandThatFails(0);
+        _state = ConnectionState.Closed;
+
+        Assert.That(() => TestDatabaseDrop.Drop(_command, "Db_1"), Throws.Nothing);
+        Assert.That(_state, Is.EqualTo(ConnectionState.Open), "the caller's next command has a connection to run on");
+    }
+
+    [Test]
     public void ADropThatNeverSucceeds_NamesTheDatabaseAndItsFirstError()
     {
         CommandThatFails(int.MaxValue);

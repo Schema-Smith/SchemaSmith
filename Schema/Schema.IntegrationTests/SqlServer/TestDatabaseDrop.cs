@@ -64,11 +64,12 @@ public static class TestDatabaseDrop
         var timeout = master.CommandTimeout;
         try
         {
+            EnsureOpen(master);
             master.CommandTimeout = 3;
             master.CommandText = $"IF EXISTS (SELECT 1 FROM sys.databases WHERE [name] = N'{literal}' AND is_cdc_enabled = 0) DROP DATABASE [{name}];";
             master.ExecuteNonQuery();
         }
-        catch (SqlException)
+        catch (DbException)
         {
             // In use or timed out: the forced drop below handles it.
         }
@@ -76,6 +77,14 @@ public static class TestDatabaseDrop
         {
             master.CommandTimeout = timeout;
         }
+    }
+
+    /// <summary>A timeout or a severe error in the caller's previous command, or in the plain drop, can leave the connection closed.</summary>
+    private static void EnsureOpen(IDbCommand master)
+    {
+        if (master.Connection is not { State: not ConnectionState.Open } connection) return;
+        connection.Close();
+        connection.Open();
     }
 
     public static void Drop(IDbCommand master, string database)
@@ -122,11 +131,7 @@ END";
         {
             try
             {
-                if (master.Connection is { State: not ConnectionState.Open } connection)
-                {
-                    connection.Close();
-                    connection.Open();
-                }
+                EnsureOpen(master);
                 master.CommandText = sql;
                 master.ExecuteNonQuery();
                 return;
