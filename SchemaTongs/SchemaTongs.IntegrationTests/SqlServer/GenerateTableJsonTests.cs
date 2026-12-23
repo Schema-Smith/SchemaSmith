@@ -932,84 +932,6 @@ CREATE NONCLUSTERED INDEX [IX_MyFileGroupTable_Somedata] ON dbo.MyFileGroupTable
         conn.Close();
     }
 
-    // #417: CdcFilegroup round-trips, and only when it says something -- a change table on the default
-    // filegroup extracts no key, so existing CDC packages re-extract unchanged.
-    [Test]
-    public void ShouldExtractCdcFilegroup_OnlyWhenTheChangeTableIsOffTheDefault()
-    {
-        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_testConnectionString);
-        conn.Open();
-        using var cmd = conn.CreateCommand();
-        // Each CDC enable writes server-wide job metadata and can lose a deadlock to another test process, so each is
-        // its own retried statement; the table DDL runs once beforehand.
-        cmd.CommandText = @"
-CREATE TABLE dbo.CdcOnFgTest (Id INT NOT NULL PRIMARY KEY, Val INT NULL);
-CREATE TABLE dbo.CdcOnDefaultTest (Id INT NOT NULL PRIMARY KEY, Val INT NULL);";
-        cmd.ExecuteNonQuery();
-        Schema.IntegrationTests.SqlServer.SqlServerDeadlockRetry.Execute(cmd, "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND is_cdc_enabled = 1) EXEC sys.sp_cdc_enable_db");
-        Schema.IntegrationTests.SqlServer.SqlServerDeadlockRetry.Execute(cmd, "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'CdcOnFgTest', @role_name = NULL, @filegroup_name = N'FG_Test'");
-        Schema.IntegrationTests.SqlServer.SqlServerDeadlockRetry.Execute(cmd, "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'CdcOnDefaultTest', @role_name = NULL");
-
-        var onFg = GenerateTable(cmd, "dbo", "CdcOnFgTest");
-        var onDefaultJson = GenerateTableJson(cmd, "dbo", "CdcOnDefaultTest");
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(onFg.EnableCDC, Is.True);
-            Assert.That(onFg.CdcFilegroup, Is.EqualTo("[FG_Test]"));
-            Assert.That(onDefaultJson, Does.Contain("EnableCDC"));
-            Assert.That(onDefaultJson, Does.Not.Contain("CdcFilegroup"), "a change table on the default filegroup must not gain a key");
-        });
-
-        conn.Close();
-    }
-
-    // #426: net changes round-trip from the newest capture instance, and only when ON -- OFF is what an unset value
-    // deploys, so an existing CDC package re-extracts unchanged. CdcIndexName round-trips when the instance identifies
-    // rows by a unique index, and only then: the primary key is what an unset value deploys.
-    [Test]
-    public void ShouldExtractCdcSupportsNetChanges_OnlyWhenOn_AndCdcIndexName_OnlyOffThePrimaryKey()
-    {
-        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_testConnectionString);
-        conn.Open();
-        using var cmd = conn.CreateCommand();
-        // As above: table DDL once, then each CDC enable as its own retried statement.
-        cmd.CommandText = @"
-CREATE TABLE dbo.CdcNetOnTest (Id INT NOT NULL PRIMARY KEY, Val INT NULL);
-CREATE TABLE dbo.CdcNetOffTest (Id INT NOT NULL PRIMARY KEY, Val INT NULL);
-CREATE TABLE dbo.CdcNetUixTest (Id INT NOT NULL, Val INT NULL);
-CREATE UNIQUE INDEX UX_CdcNetUixTest ON dbo.CdcNetUixTest (Id);
-CREATE TABLE dbo.CdcIdxOnlyTest (Id INT NOT NULL PRIMARY KEY, Code INT NOT NULL, Val INT NULL);
-CREATE UNIQUE INDEX UX_CdcIdxOnlyTest ON dbo.CdcIdxOnlyTest (Code);";
-        cmd.ExecuteNonQuery();
-        Schema.IntegrationTests.SqlServer.SqlServerDeadlockRetry.Execute(cmd, "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND is_cdc_enabled = 1) EXEC sys.sp_cdc_enable_db");
-        Schema.IntegrationTests.SqlServer.SqlServerDeadlockRetry.Execute(cmd, "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'CdcNetOnTest', @role_name = NULL, @supports_net_changes = 1");
-        Schema.IntegrationTests.SqlServer.SqlServerDeadlockRetry.Execute(cmd, "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'CdcNetOffTest', @role_name = NULL, @supports_net_changes = 0");
-        Schema.IntegrationTests.SqlServer.SqlServerDeadlockRetry.Execute(cmd, "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'CdcNetUixTest', @role_name = NULL, @supports_net_changes = 1, @index_name = N'UX_CdcNetUixTest'");
-        Schema.IntegrationTests.SqlServer.SqlServerDeadlockRetry.Execute(cmd, "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'CdcIdxOnlyTest', @role_name = NULL, @supports_net_changes = 0, @index_name = N'UX_CdcIdxOnlyTest'");
-
-        var on = GenerateTable(cmd, "dbo", "CdcNetOnTest");
-        var offJson = GenerateTableJson(cmd, "dbo", "CdcNetOffTest");
-        var uniqueIndex = GenerateTable(cmd, "dbo", "CdcNetUixTest");
-        var indexOnly = GenerateTable(cmd, "dbo", "CdcIdxOnlyTest");
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(on.CdcSupportsNetChanges, Is.True);
-            Assert.That(on.CdcIndexName, Is.Null, "an instance on the primary key must not gain a CdcIndexName");
-            Assert.That(offJson, Does.Contain("EnableCDC"));
-            Assert.That(offJson, Does.Not.Contain("CdcSupportsNetChanges"), "an instance with net changes off must not gain a key");
-            Assert.That(offJson, Does.Not.Contain("CdcIndexName"));
-            // Net changes on a unique index with no primary key: both are needed to redeploy it.
-            Assert.That(uniqueIndex.CdcIndexName, Is.EqualTo("[UX_CdcNetUixTest]"));
-            Assert.That(uniqueIndex.CdcSupportsNetChanges, Is.True);
-            Assert.That(indexOnly.CdcIndexName, Is.EqualTo("[UX_CdcIdxOnlyTest]"), "the index is extracted without net changes too");
-            Assert.That(indexOnly.CdcSupportsNetChanges, Is.Null);
-        });
-
-        conn.Close();
-    }
-
     [Test]
     public void ShouldOmitFileGroupWhenDefault()
     {
@@ -1110,7 +1032,7 @@ ALTER TABLE dbo.TestPartitionedMixed REBUILD PARTITION = 2 WITH (DATA_COMPRESSIO
         conn.Close();
     }
 
-    private string GenerateTableJson(IDbCommand cmd, string schema, string table)
+    internal static string GenerateTableJson(IDbCommand cmd, string schema, string table)
     {
         cmd.CommandText = $"EXEC [SchemaSmith].GenerateTableJSON @p_Schema = '{schema}', @p_Table = '{table}'";
         using var reader = cmd.ExecuteReader();
@@ -1124,7 +1046,7 @@ ALTER TABLE dbo.TestPartitionedMixed REBUILD PARTITION = 2 WITH (DATA_COMPRESSIO
         return tableJson;
     }
 
-    private SqlServerTable GenerateTable(IDbCommand cmd, string schema, string table)
+    internal static SqlServerTable GenerateTable(IDbCommand cmd, string schema, string table)
     {
         return (SqlServerTable)PlatformDeserializer.DeserializeTable(GenerateTableJson(cmd, schema, table), Platform.SqlServer);
     }
