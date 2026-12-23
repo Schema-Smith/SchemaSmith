@@ -1319,7 +1319,7 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
                 return $"{spatialType}::STGeomFromText({column}, COALESCE({SqlServerBracket(c.Name + ".STSrid")}, {DefaultSridSqlServer(spatialType)})) AS {column}";
             }
             return IsSqlServerCharacterType(c.DataType)
-                ? $"{InColumnCollationSqlServer($"COALESCE({column}, {SqlServerBracket(c.Name + AsJsonSuffix)})", c)} AS {column}"
+                ? $"{InColumnCollationSqlServer($"COALESCE({column}, {AsJsonNameSqlServer(columns, c)})", c)} AS {column}"
                 : column;
         }));
 
@@ -1357,7 +1357,7 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
             always.Add($"(({string.Join(" OR ", ifNew)})\r\n        AND NOT EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {BuildSqlServerMatchColumns(keyColumns)}))");
 
         var raw = string.Join(",", texts.Select(t => (isXml ? $"Src.n.value(N'({XPathNode(t.Column.Name)})[1]','NVARCHAR(MAX)')"
-            : $"COALESCE({SqlServerBracket(t.Column.Name)}, {SqlServerBracket(t.Column.Name + AsJsonSuffix)})") + $" AS {t.Alias}"));
+            : $"COALESCE({SqlServerBracket(t.Column.Name)}, {AsJsonNameSqlServer(read, t.Column)})") + $" AS {t.Alias}"));
         var rows = isXml
             ? $"SELECT {XmlShredSelectColumnsSqlServer(read)},{raw}\r\n    FROM @v_xml.nodes('/rows/row') AS Src(n)"
             : $"SELECT {JsonSelectColumnsSqlServer(read)},{raw}\r\n    FROM OPENJSON(@v_json)\r\n    WITH (\r\n{JsonColumnDefinitionsSqlServer(read)}\r\n    )";
@@ -1465,8 +1465,23 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
     // the catalog-derived DataType function the engine scripts use; TIME needs no precision for the reason given at
     // ReadTableShapeSqlServer.
     // #567: OPENJSON reads an object or array value as NULL into a plain column, so a character column has a second,
-    // AS JSON, reading under this suffix.
-    internal const string AsJsonSuffix = " (as JSON)";
+    // AS JSON, reading under a name of its own. OPENJSON takes the first of two columns with one name without a word, so
+    // that name is no column's: compared more loosely than any collation does, and numbered by position when it is taken.
+    internal static string AsJsonNameSqlServer(IReadOnlyList<MergeColumnInfo> columns, MergeColumnInfo column)
+    {
+        const CompareOptions loose = CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace | CompareOptions.IgnoreKanaType | CompareOptions.IgnoreWidth;
+        bool Taken(string name) => name.Length > 128 ||
+            columns.Any(c => CultureInfo.InvariantCulture.CompareInfo.Compare(c.Name.TrimEnd(), name, loose) == 0);
+
+        var candidate = $"{column.Name} (as JSON)";
+        var number = columns.TakeWhile(c => c.Name != column.Name).Count();
+        while (Taken(candidate))
+        {
+            candidate = $"(as JSON {number})";
+            number += columns.Count;
+        }
+        return SqlServerBracket(candidate);
+    }
 
     // #584: a NULL spatial value has no SRID, and STGeomFromText refuses a NULL one even for NULL text; a value from a file
     // written without its SRID has none either. Each takes the type's own default.
@@ -1491,7 +1506,7 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
             var definition = $"           {SqlServerBracket(c.Name)} {OpenJsonTypeSqlServer(c)}";
             if (c.IsGeometry) definition += $", {SqlServerBracket(c.Name + ".STSrid")} INT";
             if (IsSqlServerCharacterType(c.DataType))
-                definition += $",\r\n           {SqlServerBracket(c.Name + AsJsonSuffix)} NVARCHAR(MAX) '$.\"{SqlServerJsonPathKey(c.Name)}\"' AS JSON";
+                definition += $",\r\n           {AsJsonNameSqlServer(columns, c)} NVARCHAR(MAX) '$.\"{SqlServerJsonPathKey(c.Name)}\"' AS JSON";
             return definition;
         }));
 

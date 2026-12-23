@@ -6,6 +6,7 @@ using System.Data;
 using System.Linq;
 using Microsoft.Extensions.Configuration;
 using NSubstitute;
+using Schema.Delivery;
 using Schema.Isolators;
 using Schema.Domain;
 using Schema.Utility;
@@ -1961,6 +1962,28 @@ public class MergeScriptHelperTests
             Assert.That(result, Does.Contain("[it's \"x\\ (as JSON)] NVARCHAR(MAX) '$.\"it''s \\\"x\\\\\"' AS JSON"));
             Assert.That(result, Does.Contain("COALESCE([it's \"x\\], [it's \"x\\ (as JSON)]) AS [it's \"x\\]"));
         });
+    }
+
+    // The second reading's name is kept as scripts have always written it, unless another column has it or it is too long.
+    [TestCase("b", "[a (as JSON)]")]
+    [TestCase("a (as JSON)", "[(as JSON 1)]")]
+    [TestCase("À (AS json) ", "[(as JSON 1)]")]
+    [TestCase("a (as JSON),(as JSON 1)", "[(as JSON 5)]")]
+    public void AsJsonNameSqlServer_IsNoColumnsName(string others, string expected)
+    {
+        List<MergeColumnInfo> columns = [new() { Name = "id", DataType = "int" }, new() { Name = "a", DataType = "varchar" },
+            .. others.Split(',').Select(n => new MergeColumnInfo { Name = n, DataType = "varchar" })];
+
+        Assert.That(MergeScriptHelper.AsJsonNameSqlServer(columns, columns[1]), Is.EqualTo(expected));
+    }
+
+    [TestCase(118, false)]
+    [TestCase(119, true)]
+    public void AsJsonNameSqlServer_FitsAnIdentifier(int length, bool replaced)
+    {
+        var column = new MergeColumnInfo { Name = new string('n', length), DataType = "varchar" };
+
+        Assert.That(MergeScriptHelper.AsJsonNameSqlServer([column], column), Is.EqualTo(replaced ? "[(as JSON 0)]" : $"[{column.Name} (as JSON)]"));
     }
 
     // Only a column in another collation than its database's changes its shred: the rest of a script stays as it was written.

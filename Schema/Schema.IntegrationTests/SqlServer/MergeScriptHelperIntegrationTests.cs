@@ -315,6 +315,57 @@ CREATE TABLE [dbo].[{tableName}] (
 
     #endregion
 
+    #region Text read twice
+
+    // A text column is read a second time under a name made from its own. OPENJSON takes the first of two columns with one
+    // name and says nothing, so a column that has that name itself, or one the database compares as equal to it, was
+    // delivered as NULL. A name with no room for the addition was refused as too long.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ATextColumn_IsDelivered_WhateverItsNeighboursAreCalled(bool deferred)
+    {
+        using var command = _connection.CreateCommand();
+        var tableName = $"_test_twice_{Guid.NewGuid():N}"[..40];
+        var longName = new string('n', 128);
+        string[] names = ["a", "a (as JSON)", "A (as JSON 1)", "Zoë", "zoe (AS json)", longName];
+
+        try
+        {
+            command.CommandText = $"CREATE TABLE [dbo].[{tableName}] ([Id] INT PRIMARY KEY, [ParentId] INT NULL, " +
+                                  string.Join(", ", names.Select((n, i) => $"[{n}] {(i % 2 == 0 ? "NVARCHAR" : "VARCHAR")}(100) NULL")) + ")";
+            command.ExecuteNonQuery();
+
+            var plain = string.Join(",", names.Select((n, i) => $"\"{n}\":\"text {i}\""));
+            var objects = string.Join(",", names.Select((n, i) => $"\"{n}\":{{\"k\":{i}}}"));
+            var tableData = $"[{{\"Id\":1,{plain}}},{{\"Id\":2,{objects}}}]";
+            command.CommandText = deferred
+                ? DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform.SqlServer), command, "SqlServer", "dbo", tableName,
+                    tableData, "[Id]", false, ["ParentId"])
+                : MergeScriptHelper.BuildMergeScript(Platform.SqlServer, command, "dbo", tableName, tableData, "[Id]",
+                    mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null);
+            command.ExecuteNonQuery();
+
+            command.CommandText = $"SELECT {string.Join(", ", names.Select(n => $"[{n}]"))} FROM [dbo].[{tableName}] ORDER BY [Id]";
+            using var reader = command.ExecuteReader();
+            Assert.Multiple(() =>
+            {
+                foreach (var expected in new Func<int, string>[] { i => $"text {i}", i => $"{{\"k\":{i}}}" })
+                {
+                    Assert.That(reader.Read(), Is.True);
+                    for (var i = 0; i < names.Length; i++)
+                        Assert.That(reader.IsDBNull(i) ? null : reader.GetString(i), Is.EqualTo(expected(i)), names[i]);
+                }
+            });
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS [dbo].[{tableName}]";
+            command.ExecuteNonQuery();
+        }
+    }
+
+    #endregion
+
     #region DATETIMEOFFSET Tests
 
     [Test]

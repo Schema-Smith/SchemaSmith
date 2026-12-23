@@ -213,7 +213,7 @@ internal static class DeferredMergeBuilder
             if (c.IsGeometry)
                 return $"{c.DataType.ToLowerInvariant()}::STGeomFromText({SqlQuote(c.Name)}, COALESCE({SqlQuote(c.Name + ".STSrid")}, {MergeScriptHelper.DefaultSridSqlServer(c.DataType)})) AS {SqlQuote(c.Name)}";
             if (MergeScriptHelper.IsSqlServerCharacterType(c.DataType))
-                return $"{MergeScriptHelper.InColumnCollationSqlServer($"COALESCE({SqlQuote(c.Name)}, {SqlQuote(c.Name + MergeScriptHelper.AsJsonSuffix)})", c)} AS {SqlQuote(c.Name)}";
+                return $"{MergeScriptHelper.InColumnCollationSqlServer($"COALESCE({SqlQuote(c.Name)}, {MergeScriptHelper.AsJsonNameSqlServer(columns, c)})", c)} AS {SqlQuote(c.Name)}";
             return $"{SqlQuote(c.Name)}";
         }));
     }
