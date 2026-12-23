@@ -314,7 +314,7 @@ That's the loop for every lookup table you bring under the package: list it in `
 | | SQL Server | PostgreSQL | MySQL |
 | --- | --- | --- | --- |
 | New-table wording | `Adding new table [dbo].[IsoCurrency]` | `Create new table public.isocurrency` | ``Create table `IsoCurrency` `` |
-| Merge idiom | `MERGE` + `OPENJSON` | `MERGE` + `JSON_ARRAY_ELEMENTS` over `json` | `INSERT … ON DUPLICATE KEY UPDATE` (+ `DELETE` for full sync) |
+| Merge idiom | `MERGE` + `OPENJSON` | `MERGE` + `JSON_ARRAY_ELEMENTS` over `json` | `UPDATE` + `INSERT … WHERE NOT EXISTS` (+ `DELETE` for full sync) |
 | Content file | `data/dbo.IsoCurrency.tabledata` | `data/public.isocurrency.tabledata` | `data/IsoCurrency.tabledata` |
 | Identifier case | bracketed, mixed-case | folded to lowercase | backticked |
 
@@ -322,7 +322,7 @@ That's the loop for every lookup table you bring under the package: list it in `
 
 `MergeType`, `MatchColumns`, and the `.tabledata` shape are identical across engines — SchemaSmith
 emits the right merge per engine. PostgreSQL (15+) and SQL Server have native `MERGE`; MySQL uses
-`INSERT … ON DUPLICATE KEY UPDATE` plus a companion `DELETE` for full sync.
+an `UPDATE` and an `INSERT … WHERE NOT EXISTS`, plus a companion `DELETE` for full sync.
 
 ## The principle
 

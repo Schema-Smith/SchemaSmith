@@ -2,7 +2,7 @@
 
 Lookup tables, configuration rows, seed data -- every database has reference data that needs to travel with the schema. DataTongs grips that data from a live database and produces synchronization scripts that bring it into any target. Point it at a source, list the tables you care about, and it produces one SQL file per table -- ready to drop into a schema package's `Table Data` folder. By default each script reads its rows through a `{{<table>.tabledata}}` content token that SchemaQuench resolves from the template at deploy; with `ShouldCast:TokenizeScripts` set to `false` the rows are embedded instead, and the script runs directly against any compatible instance.
 
-DataTongs supports **SQL Server**, **PostgreSQL**, **MySQL**, and **MariaDB**. The script syntax adapts per platform: SQL Server uses `MERGE`, and so does PostgreSQL from 15 (an `UPDATE` plus an `INSERT ... WHERE NOT EXISTS` below it), while MySQL and MariaDB, which have no `MERGE`, use an `INSERT ... ON DUPLICATE KEY UPDATE` (paired with a separate `DELETE ... WHERE NOT EXISTS` step when delete sync is enabled). See [Generated Script Anatomy](#generated-script-anatomy). The configuration shape and the workflow are identical across all four.
+DataTongs supports **SQL Server**, **PostgreSQL**, **MySQL**, and **MariaDB**. The script syntax adapts per platform: SQL Server uses `MERGE`, and so does PostgreSQL from 15 (an `UPDATE` plus an `INSERT ... WHERE NOT EXISTS` below it), while MySQL and MariaDB, which have no `MERGE`, use an `UPDATE` and an `INSERT ... WHERE NOT EXISTS` (and a separate `DELETE` when delete sync is enabled). See [Generated Script Anatomy](#generated-script-anatomy). The configuration shape and the workflow are identical across all four.
 
 ---
 
@@ -108,9 +108,9 @@ The typical placement inside a schema package is `ScriptPath` pointing at `Templ
 |-----|------|---------|-------------|
 | `ShouldCast:OutputScripts` | bool | `true` | Generate merge scripts. When `false`, only `.tabledata` files are written. Also skipped, per table, when `--ConfigureDataDelivery` actually configured delivery for that table -- see [Delivery takes precedence over merge scripts](#delivery-takes-precedence-over-merge-scripts). |
 | `ShouldCast:OutputContentFiles` | bool | `true` | Write raw data to sibling `.tabledata` content files. Set to `false` to skip writing content files (and, transitively, to skip `ConfigureDataDelivery` since the configurator needs a content file path to record). |
-| `ShouldCast:DisableTriggers` | bool | `false` | **SQL Server and PostgreSQL.** Wraps the generated script in `ALTER TABLE ... DISABLE TRIGGER ALL` / `ENABLE TRIGGER ALL`. On PostgreSQL that needs superuser when the table has foreign-key or deferrable-constraint triggers. MySQL and MariaDB cannot disable a trigger, so there it has no effect. See [DisableTriggers](#disabletriggers). |
+| `ShouldCast:DisableTriggers` | bool | `false` | **SQL Server and PostgreSQL.** The generated script turns the table's triggers off and puts each back as it was. On PostgreSQL that needs superuser when the table has foreign-key or deferrable-constraint triggers. MySQL and MariaDB cannot disable a trigger, so there it has no effect. See [DisableTriggers](#disabletriggers). |
 | `ShouldCast:MergeUpdate` | bool | `true` | Includes the update branch (matched rows whose data has changed). |
-| `ShouldCast:MergeDelete` | bool | `false` | **Opt-in, because this branch deletes data.** Includes the delete branch (target rows missing from the source). SQL Server emits `WHEN NOT MATCHED BY SOURCE THEN DELETE` inside the `MERGE`, and so does PostgreSQL from a 17 or later source; from an older PostgreSQL source, and always on MySQL and MariaDB, the delete is a separate `DELETE ... WHERE NOT EXISTS` statement after the insert. See [MergeDelete](#mergedelete). |
+| `ShouldCast:MergeDelete` | bool | `false` | **Opt-in, because this branch deletes data.** Includes the delete branch (target rows missing from the source). SQL Server emits `WHEN NOT MATCHED BY SOURCE THEN DELETE` inside the `MERGE`, and so does PostgreSQL from a 17 or later source; from an older PostgreSQL source, and always on MySQL and MariaDB, the delete is a separate statement after the insert. See [MergeDelete](#mergedelete). |
 | `ShouldCast:ConfigureDataDelivery` | bool | `false` | After extraction, write a `DataDelivery` block into each matching table's JSON file. See [--ConfigureDataDelivery](#--configuredatadelivery). |
 | `ShouldCast:TokenizeScripts` | bool | `true` | **All source engines.** Embeds each table's extracted row data in the merge script as a `{{<table>.tabledata}}` content token instead of inline JSON/XML text, matching SchemaTongs' tokenization behavior. DataTongs wires the matching `ScriptTokens` entry automatically -- see [Content-file tokenization](#tokenizescripts). Set to `false` to inline the literal row data in generated scripts instead. |
 | `ShouldCast:DeliveryEncoding` | string | `Json` (`Xml` from a SQL Server source older than 2017) | `Xml` extracts each table's content in the XML delivery encoding (the shape a SQL Server database below compatibility level 130 shreds natively; SchemaQuench also converts a `Json` delivery there at deploy time), on any source engine, and stamps `"ContentEncoding": "Xml"` on the configured `DataDelivery`. Also settable per run with `--DeliveryEncoding=Xml`. See [Delivery encoding](#delivery-encoding-xml-for-legacy-sql-server). **Not the same setting as `Source:CompatEncoding`** — see the next row. |
@@ -139,7 +139,8 @@ DECLARE @v_json NVARCHAR(MAX) = '[
 {"CompanyName":"Federal Shipping","Phone":"(503) 555-9931","ShipperID":3}
 ]';
 
-ALTER TABLE [dbo].[Shippers] DISABLE TRIGGER ALL;     -- if DisableTriggers
+BEGIN TRANSACTION;                                     -- if DisableTriggers
+<turn off, by name, the triggers that are on>          -- if DisableTriggers
 SET IDENTITY_INSERT [dbo].[Shippers] ON;               -- if identity column exists
 
 MERGE INTO [dbo].[Shippers] AS Target
@@ -168,7 +169,8 @@ WHEN NOT MATCHED BY SOURCE THEN                        -- if MergeDelete
 ;
 
 SET IDENTITY_INSERT [dbo].[Shippers] OFF;              -- if identity column exists
-ALTER TABLE [dbo].[Shippers] ENABLE TRIGGER ALL;       -- if DisableTriggers
+<turn the same triggers back on>                       -- if DisableTriggers
+COMMIT TRANSACTION;                                    -- if DisableTriggers
 ```
 
 ### PostgreSQL
@@ -188,6 +190,7 @@ DECLARE
 ]';
   nextval BIGINT;
 BEGIN
+<note the triggers that are on and their modes>        -- if DisableTriggers
 ALTER TABLE "public"."shippers" DISABLE TRIGGER ALL;   -- if DisableTriggers
 MERGE INTO "public"."shippers" AS "Target"
 USING (
@@ -211,7 +214,7 @@ WHEN MATCHED AND (<change detection>) THEN          -- if MergeUpdate
  WHEN NOT MATCHED BY SOURCE THEN                    -- if MergeDelete, from a 17 or later source
    DELETE
 ;
-ALTER TABLE "public"."shippers" ENABLE TRIGGER ALL;    -- if DisableTriggers
+<turn the same triggers back on, each in its mode>     -- if DisableTriggers
 END $SchemaSmithData$ LANGUAGE plpgsql;
 ```
 
@@ -219,11 +222,11 @@ The block's dollar-quote tag is `$SchemaSmithData$`, numbered if a row's value c
 
 ### MySQL
 
-MySQL and MariaDB have no `MERGE` statement. The rows go into a `@json_data` session variable, and an `INSERT ... SELECT` reads them back with `JSON_TABLE`. The statement follows `MergeUpdate` and `MergeDelete`:
+MySQL and MariaDB have no `MERGE` statement. The rows go into a `@json_data` session variable, and each statement reads them back with `JSON_TABLE`. Which statements there are follows `MergeUpdate` and `MergeDelete`:
 
-- **Insert + Update (no delete)** -- `INSERT ... SELECT ... ON DUPLICATE KEY UPDATE`, with a changed-rows filter that leaves out a row already present exactly as delivered (see [MergeUpdate](#mergeupdate))
-- **Insert only (seed)** -- `INSERT IGNORE ... SELECT`
-- **Delete sync** -- either of the above, followed by a `DELETE ... WHERE NOT EXISTS` that removes rows not present in the source data
+- **`UPDATE`** (`MergeUpdate`) -- the rows whose key is in the data and whose values differ from it; a row already exactly as delivered is left out (see [MergeUpdate](#mergeupdate))
+- **`INSERT ... WHERE NOT EXISTS`** (always) -- the rows whose key is not in the table
+- **`DELETE`** (`MergeDelete`) -- the rows whose key is not in the data
 
 ```sql
 SET @ss_saved_time_zone = @@SESSION.time_zone;
@@ -231,23 +234,36 @@ SET SESSION time_zone = '+00:00';
 SET @json_data = '[{"shipper_id":1,"company_name":"Speedy Express","phone":"(503) 555-9831"},
 {"shipper_id":2,"company_name":"United Package","phone":"(503) 555-3199"}]';
 
-INSERT INTO `shippers` (`shipper_id`, `company_name`, `phone`)
-SELECT `shipper_id`, `company_name`, `phone`
-FROM JSON_TABLE(
+UPDATE JSON_TABLE(                                     -- if MergeUpdate
     @json_data,
     '$[*]' COLUMNS (
-      `shipper_id` INT PATH '$.shipper_id',
-      `company_name` VARCHAR(40) CHARACTER SET utf8mb4 PATH '$.company_name',
-      `phone` VARCHAR(24) CHARACTER SET utf8mb4 PATH '$.phone'
+      `shipper_id` INT PATH '$.shipper_id' NULL ON EMPTY ERROR ON ERROR,
+      `company_name` LONGTEXT CHARACTER SET utf8mb4 PATH '$.company_name' NULL ON EMPTY ERROR ON ERROR,
+      `phone` LONGTEXT CHARACTER SET utf8mb4 PATH '$.phone' NULL ON EMPTY ERROR ON ERROR
     )
   ) AS jt
-WHERE NOT EXISTS (SELECT 1 FROM `shippers` _ss_live
-                  WHERE <every column of _ss_live equals jt>)
-ON DUPLICATE KEY UPDATE
-  `company_name` = VALUES(`company_name`),
-  `phone` = VALUES(`phone`);
+STRAIGHT_JOIN `shippers` Target
+  ON Target.`shipper_id` = jt.`shipper_id`
+ SET Target.`company_name` = jt.`company_name`,
+    Target.`phone` = jt.`phone`
+ WHERE NOT (<every column of Target equals jt>);
+
+INSERT INTO `shippers` (`shipper_id`, `company_name`, `phone`)
+SELECT jt.`shipper_id`, jt.`company_name`, jt.`phone`
+FROM JSON_TABLE(<as above>) AS jt
+WHERE NOT EXISTS (SELECT 1 FROM `shippers` Target WHERE Target.`shipper_id` = jt.`shipper_id`);
+
+DELETE Target FROM `shippers` Target                   -- if MergeDelete
+WHERE NOT EXISTS (
+  SELECT 1 FROM JSON_TABLE(<as above>) AS jt
+  WHERE Target.`shipper_id` = jt.`shipper_id`);
+
 SET SESSION time_zone = @ss_saved_time_zone;
 ```
+
+Text is read whole and a value its type cannot hold is an error, so the table refuses what does not fit instead of storing part of it. On MariaDB, whose `JSON_TABLE` changes some values to fit without an error, a script also reads each such value as text and stores that. The script is not one transaction: a refused `INSERT` leaves the `UPDATE` before it in place. A [`DataDelivery` block](table-json.md#datadelivery) delivers the same rows in one.
+
+> **Scripts from an earlier version:** a script that DataTongs 2026.12.0 or earlier generated keeps its old statements, and what they did wrong, until you generate it again. Generate it again if the table has a `BINARY` or `VARBINARY` key and deletes are on: the old one removes every row of such a table.
 
 The script runs in the `+00:00` time zone it was extracted in, so `TIMESTAMP` values arrive unchanged, and puts the session's zone back afterwards. Tables are named without their database, so a script writes into the database it is deployed to, not the one the data came from.
 
@@ -318,9 +334,9 @@ This extracts only active flags and, if `MergeDelete` is on, only deletes active
 
 ### DisableTriggers
 
-When enabled on SQL Server or PostgreSQL, DataTongs wraps each generated script in `ALTER TABLE ... DISABLE TRIGGER ALL` and `ENABLE TRIGGER ALL`. Use this when the target table has audit or notification triggers whose side effects are undesirable during a bulk data refresh.
+When enabled on SQL Server or PostgreSQL, each generated script turns off the table's triggers that are on, and turns the same ones back on afterwards in the mode they had. A trigger you keep disabled stays disabled. An error or a lost connection takes the change back, except on a SQL Server memory-optimized table, where a connection lost during the merge leaves the triggers off. Use this when the target table has audit or notification triggers whose side effects are undesirable during a bulk data refresh.
 
-- **PostgreSQL:** `ALL` includes the internal triggers that enforce foreign keys and deferrable unique or exclusion constraints, on the table that declares a foreign key and on the table it references. Disabling those needs superuser, so on such a table a deploy that runs as an ordinary role fails, and while they are off the rows being written are not checked against those constraints. To disable only your own triggers, edit the generated script to `DISABLE TRIGGER USER` / `ENABLE TRIGGER USER`; a delivery configured with `--ConfigureDataDelivery` writes no script to edit.
+- **PostgreSQL:** `ALL` includes the internal triggers that enforce foreign keys and deferrable unique or exclusion constraints, on the table that declares a foreign key and on the table it references. Disabling those needs superuser, so on such a table a deploy that runs as an ordinary role fails, and while they are off the rows being written are not checked against those constraints. To disable only your own triggers, edit the generated script to `DISABLE TRIGGER USER`; a delivery configured with `--ConfigureDataDelivery` writes no script to edit.
 - **MySQL and MariaDB:** neither engine can disable a trigger, so the setting has no effect and the table's triggers fire during the delivery.
 
 The generated scripts are plain SQL files -- you can edit them to disable specific triggers rather than all of them when fine-grained control is needed.
@@ -329,7 +345,7 @@ The generated scripts are plain SQL files -- you can edit them to disable specif
 
 When enabled, the script updates existing rows whose data has changed. When disabled, the script only inserts new rows and (if `MergeDelete` is on) deletes missing rows -- existing rows are left untouched regardless of whether their data differs.
 
-On MySQL and MariaDB a row already present exactly as delivered is left out of the upsert altogether. That matters for triggers: `INSERT ... ON DUPLICATE KEY UPDATE` fires a row's `AFTER UPDATE` trigger even when it changes nothing (always on MySQL; on MariaDB from 10.11.17 and 11.4.11), so without this every redeploy of unchanged data would fire it for every row. Text is compared byte for byte, so a change that only a case-insensitive collation would call equal is still applied. One exception: a table in a foreign-key cycle with another table is delivered in two passes, which really do update each row twice, so its triggers fire on every delivery. A table that only references itself is not affected. On MariaDB 10.5 and later, a row whose JSON column holds a top-level JSON string (`"abc"`, not an object or array) is also updated on every delivery, and its triggers fire.
+On MySQL and MariaDB a row already present exactly as delivered is left out of the update. That matters for triggers: an update fires a row's `AFTER UPDATE` trigger even when it changes nothing (always on MySQL; on MariaDB from 10.11.17 and 11.4.11), so without this every redeploy of unchanged data would fire it for every row. Text is compared byte for byte, so a change that only a case-insensitive collation would call equal is still applied. On MariaDB 10.5 and later, a row whose JSON column holds a top-level JSON string (`"abc"`, not an object or array) is also updated on every delivery, and its triggers fire.
 
 ### MergeDelete
 
@@ -339,7 +355,7 @@ When enabled, the script deletes rows from the target that don't exist in the so
 
 - **SQL Server:** The delete is a `WHEN NOT MATCHED BY SOURCE THEN DELETE` clause inside the same `MERGE` statement.
 - **PostgreSQL:** The same clause, in a script from a 17 or later source. From an older source the delete is a separate `DELETE ... WHERE NOT EXISTS` after the `DO` block, matching rows on the same key and honoring the same filter.
-- **MySQL and MariaDB:** Because they have no `MERGE`, the generated script is two statements -- the `INSERT` (an `INSERT ... ON DUPLICATE KEY UPDATE`, or an `INSERT IGNORE` when `MergeUpdate` is off) plus a separate `DELETE ... WHERE NOT EXISTS` that removes target rows missing from the source. (The retired `REPLACE INTO` idiom isn't used: it deletes and re-inserts every matched row, which breaks `ON DELETE RESTRICT` foreign keys.)
+- **MySQL and MariaDB:** Because they have no `MERGE`, the delete is a statement of its own after the update and the insert, matching rows on the same key and honoring the same filter. (The retired `REPLACE INTO` idiom isn't used: it deletes and re-inserts every matched row, which breaks `ON DELETE RESTRICT` foreign keys.)
 
 ### Delivery scenarios
 
@@ -482,7 +498,7 @@ This NULL-safe comparison treats two NULLs as equal (no update needed) and a NUL
 
 For special types -- geography, XML, large text/binary types -- the comparison is wrapped with the appropriate cast or normalization function (e.g., `.ToString()` for geography on SQL Server, `CAST(... AS NVARCHAR(MAX))` for XML and NTEXT).
 
-On MySQL and MariaDB the `INSERT ... ON DUPLICATE KEY UPDATE` carries a changed-rows filter instead: a row already present exactly as delivered is left out of the upsert. The comparison is NULL-safe (`<=>`), and compares text byte for byte, JSON by value and a vector by its bytes.
+On MySQL and MariaDB the `UPDATE` carries the same kind of filter: a row already present exactly as delivered is left out. The comparison is NULL-safe (`<=>`), and compares text byte for byte, JSON by value and a vector by its bytes.
 
 This approach means running DataTongs twice against unchanged data produces a script that matches every row but updates none -- the script becomes a no-op for existing data. Diffs are clean. Reviews are honest.
 

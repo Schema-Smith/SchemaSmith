@@ -403,7 +403,7 @@ Extracts table data as content files for declarative delivery and as merge scrip
 | Feature | SQL Server | PostgreSQL | MySQL | MariaDB | Notes |
 |---|:---:|:---:|:---:|:---:|---|
 | Content files | ✓ | ✓ | ✓ | ✓ | `.tabledata` files, read by `DataDelivery`; `ShouldCast:OutputContentFiles` |
-| Merge scripts | ✓ | ✓ | ✓ | ✓ | `ShouldCast:OutputScripts`. SQL Server `MERGE`; PostgreSQL `MERGE` or `UPDATE` and `INSERT` by source version; MySQL and MariaDB `INSERT ... ON DUPLICATE KEY UPDATE` or `INSERT IGNORE`. Version-gated on MySQL |
+| Merge scripts | ✓ | ✓ | ✓ | ✓ | `ShouldCast:OutputScripts`. SQL Server `MERGE`; PostgreSQL `MERGE` or `UPDATE` and `INSERT` by source version; MySQL and MariaDB `UPDATE` and `INSERT`. Version-gated on MySQL |
 | Key detection | ✓ | ✓ | ✓ | ✓ | The primary key, or on SQL Server and PostgreSQL a whole-table unique index, when `KeyColumns` is blank |
 | NULL-safe key match | ✓ | ✓ | ✓ | ✓ | `*` prefix on a key column |
 | Row filter | ✓ | ✓ | ✓ | ✓ | `Filter` on a table |

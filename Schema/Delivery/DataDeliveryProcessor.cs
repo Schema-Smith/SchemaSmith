@@ -167,7 +167,7 @@ public class DataDeliveryProcessor : IDataDelivery
         // identifiers). A key-0 AUTO_INCREMENT row in a data file is a real row, so it keeps 0 instead of taking a new id
         // on every delivery. Set after the gates above, which are the user's SQL and run under the server's mode.
         using var sqlMode = platform.Equals("MySQL", StringComparison.OrdinalIgnoreCase) && !context.WhatIf && context.Command != null
-            ? MySqlSessionSettings.UseParseNeutralSqlMode(context.Command, "NO_AUTO_VALUE_ON_ZERO")
+            ? MySqlSessionSettings.UseDeliverySqlMode(context.Command)
             : null;
 
         var deliverySet = DataDeliveryHelper.BuildDeliveryTableSet(tablesToDeliver, platform);
@@ -255,6 +255,8 @@ public class DataDeliveryProcessor : IDataDelivery
         // *later* tables report that downstream symptom instead of their own root cause. Capturing the
         // first reason here lets the permanent-failure pass below report the real root, not the cascade.
         var firstFailureReason = new Dictionary<string, Exception>(StringComparer.InvariantCultureIgnoreCase);
+        // The delivery each table last tried, so a permanent failure can name the row it was refused for.
+        var lastDeliveries = new Dictionary<string, LastDelivery>(StringComparer.InvariantCultureIgnoreCase);
         var lastCount = -1;
 
         while (tablesToDeliver.Count > 0 && tablesToDeliver.Count != lastCount)
@@ -274,7 +276,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
                 try
                 {
-                    DeliverTable(context, table, tableDataMap, deferredColumns, delivered, pass2Units, false, pendingArtifacts, deliverySucceeded, appliedByTable[table]);
+                    DeliverTable(context, table, tableDataMap, deferredColumns, delivered, pass2Units, false, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries);
                 }
                 catch (Exception ex)
                 {
@@ -301,7 +303,7 @@ public class DataDeliveryProcessor : IDataDelivery
         {
             try
             {
-                DeliverTable(context, table, tableDataMap, new List<string>(), delivered, pass2Units, true, pendingArtifacts, deliverySucceeded, appliedByTable[table]);
+                DeliverTable(context, table, tableDataMap, new List<string>(), delivered, pass2Units, true, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries);
             }
             catch (Exception ex)
             {
@@ -309,13 +311,16 @@ public class DataDeliveryProcessor : IDataDelivery
                 // Prefer the first recorded failure reason: it is the real root, captured before any
                 // connection-poisoning cascade rewrote later attempts into a downstream symptom.
                 var root = firstFailureReason.TryGetValue(failedKey, out var r) ? r : ex;
-                logError($"    Error delivering {failedKey}: {root.Message}");
+                var detail = lastDeliveries.TryGetValue(failedKey, out var failed)
+                    ? RefusalDetail(context, failed, root, ex) + StoredRows(context, failed.TableName)
+                    : "";
+                logError($"    Error delivering {failedKey}: {root.Message}{detail}");
                 permanentFailures.Add(failedKey);
                 firstRoot ??= root;
             }
         }
 
-        foreach (var (table, index, delivery, _) in pass2Units)
+        foreach (var (table, index, delivery, deferred) in pass2Units)
         {
             try
             {
@@ -342,14 +347,16 @@ public class DataDeliveryProcessor : IDataDelivery
                 {
                     try
                     {
-                        ExecuteDelivery(context, delivery, table.Name, mergeScript);
+                        ExecuteDelivery(context, delivery, schemaOrDb, table.Name, mergeScript);
                         // Recorded here, not after pass 1: until pass 2 lands, the deferred columns are still NULL.
                         context.RecordDelivery?.Invoke($"{tableKey}{VariantSuffix(delivery)}");
                     }
                     catch (Exception ex)
                     {
                         pendingArtifacts[artifactKey] = WithDeliveryTimeZone(context, delivery, mergeScript);
-                        logError($"    Error in pass 2 for {tableKey}: {ex.Message}");
+                        var detail = RefusalDetail(context, new LastDelivery(delivery, schemaOrDb, table.Name, content, keyColumns), ex);
+                        logError($"    Error in pass 2 for {tableKey}: {ex.Message}{detail} The rows pass 1 added are in the table, " +
+                                 $"with {string.Join(", ", deferred)} still NULL.");
                         permanentFailures.Add(tableKey);
                         firstRoot ??= ex;
                     }
@@ -383,7 +390,7 @@ public class DataDeliveryProcessor : IDataDelivery
         HashSet<string> delivered,
         List<(IDeliverableTable Table, int Index, DataDelivery Delivery, List<string> DeferredColumns)> pass2Units,
         bool isCircularFallback, Dictionary<string, string> pendingArtifacts, HashSet<string> deliverySucceeded,
-        List<(int Index, DataDelivery Delivery)> appliedDeliveries)
+        List<(int Index, DataDelivery Delivery)> appliedDeliveries, Dictionary<string, LastDelivery> lastDeliveries)
     {
         var platform = context.Platform;
         var helper = context.ScriptHelper;
@@ -415,6 +422,7 @@ public class DataDeliveryProcessor : IDataDelivery
                 ? helper.GetKeyColumns(context.Command, schemaOrDb, table.Name)
                 : delivery.MatchColumns;
             var content = ContentOf(tableDataMap, table, index, delivery);
+            lastDeliveries[tableKey] = new LastDelivery(delivery, schemaOrDb, table.Name, content, keyColumns);
 
             if (deferredColumns.Count > 0 && !isCircularFallback)
             {
@@ -424,7 +432,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
                 try
                 {
-                    ExecuteDelivery(context, delivery, table.Name, mergeScript);
+                    ExecuteDelivery(context, delivery, schemaOrDb, table.Name, mergeScript);
                 }
                 catch
                 {
@@ -449,7 +457,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
                 try
                 {
-                    ExecuteDelivery(context, delivery, table.Name, mergeScript);
+                    ExecuteDelivery(context, delivery, schemaOrDb, table.Name, mergeScript);
                 }
                 catch
                 {
@@ -470,12 +478,95 @@ public class DataDeliveryProcessor : IDataDelivery
     private static bool PinsTimeZone(DataDeliveryContext context, DataDelivery delivery) =>
         !string.IsNullOrEmpty(delivery.TimeZone) && string.Equals(context.Platform, "MySQL", StringComparison.OrdinalIgnoreCase);
 
-    private static void ExecuteDelivery(DataDeliveryContext context, DataDelivery delivery, string tableName, string script)
+    // One delivery is one transaction: a refused row leaves none of the delivery's rows behind. SQL Server's MERGE and
+    // PostgreSQL's script are that already; on MySQL and MariaDB the update, the insert and the delete are statements of
+    // their own. What an aborted SQL Server batch leaves on the session is put back, or it would fail the next table.
+    private static void ExecuteDelivery(DataDeliveryContext context, DataDelivery delivery, string schemaOrDb, string tableName, string script)
     {
         using var zone = PinsTimeZone(context, delivery) && context.Command != null
             ? MySqlSessionSettings.UseTimeZone(context.Command, delivery.TimeZone)
             : null;
-        context.ExecuteScript?.Invoke(tableName, script);
+        var isMySql = string.Equals(context.Platform, "MySQL", StringComparison.OrdinalIgnoreCase);
+        var delivered = false;
+        try
+        {
+            if (isMySql) Run(context, "START TRANSACTION");
+            context.ExecuteScript?.Invoke(tableName, script);
+            if (isMySql) Run(context, "COMMIT");
+            delivered = true;
+        }
+        finally
+        {
+            if (!delivered && isMySql) TryRun(context, "ROLLBACK");
+            else if (!delivered && string.Equals(context.Platform, "SqlServer", StringComparison.OrdinalIgnoreCase))
+            {
+                var target = $"[{Identifier.EscapeDelimited(Identifier.Unwrap(schemaOrDb.Trim(), Platform.SqlServer), Platform.SqlServer)}]." +
+                             $"[{Identifier.EscapeDelimited(Identifier.Unwrap(tableName.Trim(), Platform.SqlServer), Platform.SqlServer)}]";
+                TryRun(context, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION");
+                TryRun(context, $"IF OBJECTPROPERTY(OBJECT_ID(N'{target.Replace("'", "''")}'), 'TableHasIdentity') = 1 SET IDENTITY_INSERT {target} OFF");
+            }
+        }
+    }
+
+    private static void Run(DataDeliveryContext context, string sql)
+    {
+        if (context.Command == null) return;
+        context.Command.Parameters?.Clear();
+        context.Command.CommandText = sql;
+        context.Command.ExecuteNonQuery();
+    }
+
+    // For after a failure, where the connection may be gone and the failure is what must be reported.
+    private static void TryRun(DataDeliveryContext context, string sql)
+    {
+        try { Run(context, sql); }
+        catch (System.Data.Common.DbException) { /* the delivery's own error follows */ }
+        catch (InvalidOperationException) { /* the delivery's own error follows */ }
+    }
+
+    private sealed record LastDelivery(DataDelivery Delivery, string SchemaOrDb, string TableName, DeliveryContent Content, string KeyColumns);
+
+    // Tried without the delivery's delete half: a try on part of the rows would delete the rest.
+    private static string RefusalDetail(DataDeliveryContext context, LastDelivery failed, params Exception[] errors)
+    {
+        if (context.Command == null || errors.All(e => e is not (System.Data.Common.DbException or InvalidOperationException)) || NotTransactional(context, failed.TableName) != null) return "";
+        var isXml = string.Equals(failed.Content.Encoding, "Xml", StringComparison.OrdinalIgnoreCase);
+        var delivery = failed.Delivery;
+        var update = (delivery.MergeType ?? "").IndexOf("Update", StringComparison.OrdinalIgnoreCase) >= 0;
+        using var zone = PinsTimeZone(context, delivery) ? MySqlSessionSettings.UseTimeZone(context.Command, delivery.TimeZone) : null;
+        var refused = new RefusedRow(context.Command, Enum.Parse<Platform>(context.Platform, ignoreCase: true), rows =>
+            context.ScriptHelper.BuildMergeScript(context.Command, failed.SchemaOrDb, failed.TableName,
+                isXml ? MergeScriptHelper.JsonPayloadToXml(rows) : rows, failed.KeyColumns, update, false, delivery.MergeDisableTriggers, false, null,
+                delivery.MergeDisableRules, delivery.MergeUpdateDescendents, context.PostgreSqlServerVersionNum, context.MySqlServerVersionNum,
+                failed.Content.Encoding, delivery.Columns), errors);
+        try
+        {
+            var json = isXml ? MergeScriptHelper.XmlPayloadToJson(failed.Content.Data) : JsonText.Minify(failed.Content.Data);
+            return refused.Describe(MergeScriptHelper.SplitJsonArrayRows(json), failed.KeyColumns);
+        }
+        // The content itself cannot be read, which is the error already reported.
+        catch (Newtonsoft.Json.JsonException) { return ""; }
+        catch (System.Xml.XmlException) { return ""; }
+    }
+
+    private static string StoredRows(DataDeliveryContext context, string tableName) =>
+        NotTransactional(context, tableName) is { } engine
+            ? $" The table's engine, {engine}, has no transactions, so rows delivered before the refused one are stored."
+            : " None of this delivery's rows were stored.";
+
+    // The storage engine of a MySQL or MariaDB table that cannot roll back, or null.
+    private static string NotTransactional(DataDeliveryContext context, string tableName)
+    {
+        if (context.Command == null || !string.Equals(context.Platform, "MySQL", StringComparison.OrdinalIgnoreCase)) return null;
+        try
+        {
+            context.Command.Parameters?.Clear();
+            context.Command.CommandText = "SELECT t.ENGINE FROM INFORMATION_SCHEMA.TABLES t JOIN INFORMATION_SCHEMA.ENGINES e ON e.ENGINE = t.ENGINE " +
+                                          "WHERE t.TABLE_SCHEMA = DATABASE() AND e.TRANSACTIONS = 'NO' AND t.TABLE_NAME = " +
+                                          $"'{Identifier.Unwrap(tableName.Trim(), Platform.MySQL).Replace("\\", "\\\\").Replace("'", "''")}'";
+            return context.Command.ExecuteScalar() as string;
+        }
+        catch (System.Data.Common.DbException) { return null; }
     }
 
     private static string WithDeliveryTimeZone(DataDeliveryContext context, DataDelivery delivery, string script) =>
@@ -495,15 +586,11 @@ public class DataDeliveryProcessor : IDataDelivery
     internal static string BuildDeferredMergeScript(DataDeliveryContext context, string schemaOrDb,
         IDeliverableTable table, DataDelivery delivery, DeliveryContent content, string keyColumns, List<string> deferredColumns)
     {
-        // A table deferred only for its own self-reference needs pass 1 to add the rows it lacks, nothing more: pass 2
-        // merges every row, so touching existing rows here would rewrite (and re-trigger) them on every deploy.
-        var selfReferences = DataDeliveryHelper.SelfReferencingNullableColumns(table, context.Platform);
-        var insertMissingOnly = deferredColumns.All(c => selfReferences.Contains(c, StringComparer.OrdinalIgnoreCase));
         return DeferredMergeBuilder.Build(context.ScriptHelper, context.Command, context.Platform,
             schemaOrDb, table.Name, content.Data, keyColumns,
             delivery.MergeDisableTriggers, deferredColumns,
             delivery.MergeDisableRules, delivery.MergeUpdateDescendents,
-            context.PostgreSqlServerVersionNum, content.Encoding, insertMissingOnly);
+            context.PostgreSqlServerVersionNum, content.Encoding);
     }
 
     /// <summary>

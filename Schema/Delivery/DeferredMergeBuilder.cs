@@ -23,7 +23,7 @@ internal static class DeferredMergeBuilder
         string schemaOrDb, string tableName, string tableData, string keyColumns,
         bool disableTriggers, List<string> deferredColumns,
         bool disableRules = false, bool updateDescendents = false, int pgServerVersionNum = 0,
-        string contentEncoding = "Json", bool insertMissingOnly = false)
+        string contentEncoding = "Json")
     {
         var isXml = string.Equals(contentEncoding, "Xml", StringComparison.OrdinalIgnoreCase);
         // As MergeScriptHelper.BuildMergeScript does: an object or array value arrives compact (#567).
@@ -39,7 +39,7 @@ internal static class DeferredMergeBuilder
             // converted to JSON once, up front, and shredded through the same unchanged JSON row source
             // BuildMySql already uses for a hand-authored JSON payload.
             var mySqlTableData = isXml ? MergeScriptHelper.XmlPayloadToJson(tableData) : tableData;
-            return BuildMySql(cmd, schemaOrDb, tableName, mySqlTableData, deferredColumns, keyColumns, insertMissingOnly);
+            return BuildMySql(cmd, schemaOrDb, tableName, mySqlTableData, deferredColumns, keyColumns);
         }
 
         throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform));
@@ -63,10 +63,12 @@ internal static class DeferredMergeBuilder
         var identityInsert = helper.NeedsIdentityInsert(cmd, schemaOrDb, tableName);
 
         var columns = helper.GetColumnMetadata(cmd, schemaOrDb, tableName);
+        if (!isXml) MergeScriptHelper.RefuseStructuresSqlServer(tableData, columns);
         // An insert-only pass, written as INSERT ... WHERE NOT EXISTS rather than MERGE: SQL Server refuses MERGE on a
         // memory-optimized table and on an append-only ledger table, which the first pass delivers without one. A
         // memory-optimized table needs the SNAPSHOT hint to be read inside an explicit transaction.
-        var hint = (MergeScriptHelper.SqlServerTargetFlags(cmd, schema, table) & 2) != 0 ? " WITH (SNAPSHOT)" : "";
+        var memoryOptimized = (MergeScriptHelper.SqlServerTargetFlags(cmd, schema, table) & 2) != 0;
+        var hint = memoryOptimized ? " WITH (SNAPSHOT)" : "";
 
         var sb = new StringBuilder();
         // XML data type methods (.nodes()/.value()) require QUOTED_IDENTIFIER ON; emit it so the script is
@@ -76,7 +78,8 @@ internal static class DeferredMergeBuilder
             ? $"DECLARE @v_xml XML = N'{MergeScriptHelper.SqlServerDataLiteralBody(tableData, true)}';"
             : $"DECLARE @v_json NVARCHAR(MAX) = N'{MergeScriptHelper.SqlServerDataLiteralBody(tableData, false)}';");
         sb.AppendLine();
-        if (disableTriggers) sb.AppendLine(CultureInfo.InvariantCulture, $"ALTER TABLE {target} DISABLE TRIGGER ALL;");
+        if (disableTriggers) sb.Append(MergeScriptHelper.TriggersOffSqlServer(target, inTransaction: !memoryOptimized));
+        if (disableTriggers && memoryOptimized) sb.AppendLine("BEGIN TRY");
         if (identityInsert) sb.AppendLine(CultureInfo.InvariantCulture, $"SET IDENTITY_INSERT {target} ON;");
         sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT INTO {target} (");
         sb.AppendLine(CultureInfo.InvariantCulture, $" {insertColumns}");
@@ -100,7 +103,8 @@ internal static class DeferredMergeBuilder
         sb.AppendLine(") AS Source");
         sb.AppendLine(CultureInfo.InvariantCulture, $" WHERE NOT EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {matchColumns});");
         if (identityInsert) sb.AppendLine(CultureInfo.InvariantCulture, $"SET IDENTITY_INSERT {target} OFF;");
-        if (disableTriggers) sb.AppendLine(CultureInfo.InvariantCulture, $"ALTER TABLE {target} ENABLE TRIGGER ALL;");
+        if (disableTriggers && memoryOptimized) sb.AppendLine("END TRY\r\nBEGIN CATCH\r\nEXEC (@v_ss_TriggersOn);\r\nTHROW;\r\nEND CATCH;\r\nEXEC (@v_ss_TriggersOn);");
+        else if (disableTriggers) sb.Append(MergeScriptHelper.TriggersOnInTransactionSqlServer);
 
         return sb.ToString();
     }
@@ -135,7 +139,7 @@ internal static class DeferredMergeBuilder
             if (deferredSet.Contains(c.Name))
                 return $"CAST(NULL AS {c.JsonParseType}) AS {SqlQuote(c.Name)}";
             if (c.IsGeometry)
-                return $"{c.DataType.ToLowerInvariant()}::STGeomFromText(Src.n.value(N'{Node(c.Name)}','NVARCHAR(4000)'), COALESCE(Src.n.value(N'{Node(c.Name + ".STSrid")}','INT'), {MergeScriptHelper.DefaultSridSqlServer(c.DataType)})) AS {SqlQuote(c.Name)}";
+                return $"{c.DataType.ToLowerInvariant()}::STGeomFromText(Src.n.value(N'{Node(c.Name)}','NVARCHAR(MAX)'), COALESCE(Src.n.value(N'{Node(c.Name + ".STSrid")}','INT'), {MergeScriptHelper.DefaultSridSqlServer(c.DataType)})) AS {SqlQuote(c.Name)}";
             if (c.IsBinary)
                 return $"Src.n.value(N'xs:base64Binary({Node(c.Name)})','{c.JsonParseType}') AS {SqlQuote(c.Name)}";
             if (c.IsXml)
@@ -185,9 +189,10 @@ internal static class DeferredMergeBuilder
         // Only the JSON path needs a PL/pgSQL variable — xmltable() takes the payload as a literal argument.
         if (!isXml) sb.AppendLine(CultureInfo.InvariantCulture, $"  v_json JSON = '{tableData?.Replace("'", "''")}';");
         sb.AppendLine("  nextval BIGINT;");
+        if (disableTriggers) sb.AppendLine("  triggers_on TEXT;");
         sb.AppendLine("BEGIN");
         // ONLY belongs BEFORE the table name on ALTER TABLE (matching DELETE FROM ONLY elsewhere).
-        if (disableTriggers) sb.AppendLine(CultureInfo.InvariantCulture, $"ALTER TABLE {only}{target} DISABLE TRIGGER ALL;");
+        if (disableTriggers) sb.AppendLine(MergeScriptHelper.TriggersOffPostgreSql(target, updateDescendents));
 
         var xmlRowSource = isXml
             ? $@"SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT '{tableData?.Replace("'", "''")}')
@@ -266,7 +271,7 @@ internal static class DeferredMergeBuilder
             sb.AppendLine(" ;");
         }
 
-        if (disableTriggers) sb.AppendLine(CultureInfo.InvariantCulture, $"ALTER TABLE {only}{target} ENABLE TRIGGER ALL;");
+        if (disableTriggers) sb.AppendLine(MergeScriptHelper.TriggersOnPostgreSql);
 
         if (!string.IsNullOrEmpty(identAndSeq))
         {
@@ -349,7 +354,7 @@ internal static class DeferredMergeBuilder
     // read DATETIME/TIME without their fraction, passed BIT as text, dropped a geometry's SRID and did not
     // escape backslashes in the payload.
     private static string BuildMySql(IDbCommand cmd, string schemaOrDb, string tableName, string tableData,
-        List<string> deferredColumns, string keyColumns = null, bool insertMissingOnly = false)
+        List<string> deferredColumns, string keyColumns)
     {
         var db = Identifier.Unwrap(schemaOrDb.Trim(), Platform.MySQL);
         var table = Identifier.Unwrap(tableName.Trim(), Platform.MySQL);
@@ -367,19 +372,15 @@ internal static class DeferredMergeBuilder
         if (columns.Count == 0)
             throw new InvalidOperationException($"No columns found for table `{db}`.`{table}`.");
 
-        var columnList = string.Join(", ", columns.Select(c => $"{MergeScriptHelper.MyQuote(c.Name)}"));
-        var selectExpressions = string.Join(", ", columns.Select(c =>
-            deferredSet.Contains(c.Name) ? "NULL" : MergeScriptHelper.BuildSingleSelectExpressionMySql(c)));
         var jsonSource = MergeScriptHelper.BuildJsonRowSourceMySql(columns, versionNum, MergeScriptHelper.JsonTableMisreadsScalarsMySql(cmd, versionNum));
         tableData = MergeScriptHelper.DecodeSurrogateEscapesMySql(MergeScriptHelper.QuoteInexactNumbersMySql(
             MergeScriptHelper.StringifyStructuredTextValuesMySql(tableData, columns), serverVersionNum, columns), serverVersionNum);
 
-        var updateCols = columns.Where(c => !c.IsAutoIncrement).Select(c =>
-            deferredSet.Contains(c.Name) ? $"{MergeScriptHelper.MyQuote(c.Name)} = NULL" : $"{MergeScriptHelper.MyQuote(c.Name)} = VALUES({MergeScriptHelper.MyQuote(c.Name)})");
-        var onDuplicate = $"ON DUPLICATE KEY UPDATE {string.Join(", ", updateCols)};";
-
-        // A row whose *-key is NULL is not found by ON DUPLICATE KEY UPDATE; it is left for the main merge, which matches it.
-        var nullKeys = MergeScriptHelper.NullKeyMatchMySql.For(cmd, db, table, jsonSource, keyColumns);
+        // Pass 1 only adds the rows the table lacks; pass 2 merges every row, this time with the deferred columns.
+        var merge = new MergeScriptHelper.RowMergeMySql(db, table, columns, jsonSource,
+            MergeScriptHelper.KeysInDataMySql(cmd, db, table, keyColumns, columns), portableCollation: false,
+            hasTextTwins: MergeScriptHelper.MySqlFamilyHasJsonTable(versionNum) && MergeScriptHelper.IsMariaDbVersionNum(versionNum));
+        var insert = merge.Insert(deferredSet);
         var sb = new StringBuilder();
 
         // The pre-10.6 shred is quadratic in payload size (see MergeScriptHelper.MariaDbShredChunkRows),
@@ -396,11 +397,7 @@ internal static class DeferredMergeBuilder
         {
             sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = '{MergeScriptHelper.EscapeMySqlPayload(payload)}';");
             sb.AppendLine();
-            sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT INTO {MergeScriptHelper.MyQuote(db)}.{MergeScriptHelper.MyQuote(table)} ({columnList})");
-            sb.AppendLine(CultureInfo.InvariantCulture, $"SELECT {selectExpressions}");
-            var missingRowsFilter = insertMissingOnly ? MergeScriptHelper.BuildMissingRowsFilterMySql(db, table, columns, keyColumns) : null;
-            sb.AppendLine(CultureInfo.InvariantCulture, $"FROM {(missingRowsFilter != null ? jsonSource : nullKeys.WhereNotMatched(jsonSource))}");
-            sb.AppendLine(missingRowsFilter != null ? missingRowsFilter + ";" : onDuplicate);
+            sb.Append(insert);
             if (chunked) sb.AppendLine();
         }
         return sb.ToString();

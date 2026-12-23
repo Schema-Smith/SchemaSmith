@@ -43,11 +43,23 @@ public static class MySqlSessionSettings
     /// Switches the session to <see cref="ParseNeutral"/> of its current mode (plus <paramref name="add"/>) until the
     /// returned scope is disposed. The scope's <see cref="SqlModeScope.Mode"/> is the mode in force inside it.
     /// </summary>
-    public static SqlModeScope UseParseNeutralSqlMode(IDbCommand command, params string[] add)
+    public static SqlModeScope UseParseNeutralSqlMode(IDbCommand command, params string[] add) => UseSqlMode(command, _ => add);
+
+    /// <summary>
+    /// The mode table data is delivered under: parse-neutral, a 0 kept as 0 in an AUTO_INCREMENT column, and, where the
+    /// server is strict for transactional tables, strict for the others too: a MyISAM table otherwise stores a changed
+    /// value in place of one it refuses, once a statement is past its first row.
+    /// </summary>
+    public static SqlModeScope UseDeliverySqlMode(IDbCommand command) => UseSqlMode(command, original =>
+        original.Contains("STRICT_TRANS_TABLES", StringComparison.OrdinalIgnoreCase)
+            ? ["NO_AUTO_VALUE_ON_ZERO", "STRICT_ALL_TABLES"]
+            : ["NO_AUTO_VALUE_ON_ZERO"]);
+
+    private static SqlModeScope UseSqlMode(IDbCommand command, Func<string, string[]> add)
     {
         command.CommandText = "SELECT @@SESSION.sql_mode";
         var original = command.ExecuteScalar()?.ToString() ?? "";
-        var neutral = ParseNeutral(original, add);
+        var neutral = ParseNeutral(original, add(original));
         if (neutral != original)
             SetSqlMode(command, neutral);
         return new SqlModeScope(command, original, neutral);

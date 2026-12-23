@@ -32,6 +32,11 @@
       "packageFormat": false
     },
     {
+      "release": "Unreleased",
+      "entry": "Table data delivery refuses a row the table cannot hold as delivered",
+      "packageFormat": false
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

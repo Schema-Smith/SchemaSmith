@@ -368,8 +368,8 @@ the changes that reach your declarations and your own scripts. Each was checked 
 | 8.0.12 | From it, a plain index on a geometry column is created `SPATIAL`; on 8.0.11 it is a `BTREE` prefix index (checked on 8.0.11 and 8.0.22). | Declare the index `SPATIAL` to get the same index on every patch. |
 | 8.0.41 | Patches before it carry engine fixes for changes SchemaSmith makes: expression defaults added or changed by `ALTER TABLE` (8.0.19, 8.0.22, 8.0.24), a collation change under a unique index (8.0.20), views over views or using `ROLLUP` (8.0.24, 8.0.26), `INSTANT` column changes (8.0.30, 8.0.31), and rows lost by an `INPLACE` rebuild (8.0.41) (release notes). | Run the latest 8.0 patch you can. On an older one, check its release notes for the features you use. |
 
-`VALUES()` inside `ON DUPLICATE KEY UPDATE` is deprecated (warning `1287`) but still runs through 26.7; SchemaSmith's own
-scripts use it.
+`VALUES()` inside `ON DUPLICATE KEY UPDATE` is deprecated (warning `1287`) but still runs through 26.7. Scripts that DataTongs
+2026.12.0 or earlier generated use it; later ones do not.
 
 **MariaDB**
 

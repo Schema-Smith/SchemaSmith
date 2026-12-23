@@ -241,8 +241,8 @@ CREATE TABLE `{_testDb}`.`{tableName.Replace("`", "``")}` (
         }
     }
 
-    // A NULL never collides in a unique index, so ON DUPLICATE KEY UPDATE and INSERT IGNORE could not find the row a NULL
-    // *-key names: the upsert added a second row beside it, and an insert-only delivery added another on every deploy.
+    // A NULL never collides in a unique index, so only a NULL-safe match finds the row a NULL *-key names; without one each
+    // deploy adds another row beside it.
     // The large payloads are delivered in chunks below MariaDB 10.6.
     [TestCase(true, "Nully", 1, TestName = "BuildMergeScript_ANullStarredKey_InsertUpdate_UpdatesItsRow")]
     [TestCase(false, "old", 1, TestName = "BuildMergeScript_ANullStarredKey_InsertOnly_LeavesItsRowAlone")]
@@ -409,8 +409,7 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
         }
     }
 
-    // The deferred pass inserted with ON DUPLICATE KEY UPDATE too, so a row whose *-key is NULL got a second copy before the
-    // main merge ran; the row is left to that merge now.
+    // The deferred pass leaves a row that is there, a NULL *-key's too, to the main merge.
     [Test]
     public void BuildDeferredMergeScript_ANullStarredKey_AddsNoSecondRow()
     {
@@ -765,7 +764,7 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
     }
 
     [Test]
-    public void BuildMergeScript_ActorTable_GeneratesUpsertPlusDeleteSQL()
+    public void BuildMergeScript_ActorTable_UpdatesInsertsAndDeletes()
     {
         // Arrange
         using var command = _connection.CreateCommand();
@@ -778,14 +777,14 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
         // Assert — must not use REPLACE INTO (breaks ON DELETE RESTRICT FKs)
         Assert.That(script, Does.Not.Contain("REPLACE INTO"));
         Assert.That(script, Does.Contain($"INSERT INTO `{_testDb}`.`actor`"));
-        Assert.That(script, Does.Contain("ON DUPLICATE KEY UPDATE"));
+        Assert.That(script, Does.Contain($"STRAIGHT_JOIN `{_testDb}`.`actor` Target"));
         Assert.That(script, Does.Contain($"DELETE Target FROM `{_testDb}`.`actor` Target"));
         Assert.That(script, Does.Contain("NOT EXISTS"));
         if (UsesJsonTable)
         {
             Assert.That(script, Does.Contain("JSON_TABLE("));
-            Assert.That(script, Does.Contain(JsonTableColumn("`first_name` VARCHAR(45) CHARACTER SET utf8mb4 PATH '$.first_name'")));
-            Assert.That(script, Does.Contain(JsonTableColumn("`last_name` VARCHAR(45) CHARACTER SET utf8mb4 PATH '$.last_name'")));
+            Assert.That(script, Does.Contain(JsonTableColumn("`first_name` LONGTEXT CHARACTER SET utf8mb4 PATH '$.first_name'")));
+            Assert.That(script, Does.Contain(JsonTableColumn("`last_name` LONGTEXT CHARACTER SET utf8mb4 PATH '$.last_name'")));
         }
         else
         {
@@ -809,14 +808,14 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
             tableData, "`country_id`", false, false, false, false, null!);
 
         // Assert
-        Assert.That(script, Does.Contain($"INSERT IGNORE INTO `{_testDb}`.`country`"));
-        if (UsesJsonTable) Assert.That(script, Does.Contain(JsonTableColumn("`country` VARCHAR(50) CHARACTER SET utf8mb4 PATH '$.country'")));
+        Assert.That(script, Does.Contain($"INSERT INTO `{_testDb}`.`country`"));
+        if (UsesJsonTable) Assert.That(script, Does.Contain(JsonTableColumn("`country` LONGTEXT CHARACTER SET utf8mb4 PATH '$.country'")));
         // AUTO_INCREMENT columns are included to preserve original IDs
         Assert.That(script, Does.Contain("`country_id`"));
     }
 
     [Test]
-    public void BuildMergeScript_UpsertType_GeneratesValidSQL()
+    public void BuildMergeScript_InsertUpdate_WithNoKey_InsertsEveryRow()
     {
         // Arrange
         using var command = _connection.CreateCommand();
@@ -828,8 +827,7 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
 
         // Assert
         Assert.That(script, Does.Contain($"INSERT INTO `{_testDb}`.`country`"));
-        Assert.That(script, Does.Contain("ON DUPLICATE KEY UPDATE"));
-        Assert.That(script, Does.Contain("`country` = VALUES(`country`)"));
+        Assert.That(script, Does.Not.Contain("UPDATE").And.Not.Contain("NOT EXISTS"));
     }
 
     [Test]
@@ -915,7 +913,7 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
 
             // SELECT should convert WKT back to geometry, in its own SRID rather than 0. COALESCE keeps
             // packages extracted before the companion existed behaving exactly as they did.
-            Assert.That(script, Does.Contain("ST_GeomFromText(`location`, COALESCE(`location.STSrid`, 0))"));
+            Assert.That(script, Does.Contain("ST_GeomFromText(jt.`location`, COALESCE(jt.`location.STSrid`, 0))"));
 
             // INSERT INTO should have the plain column name
             Assert.That(script, Does.Contain($"INSERT INTO `{_testDb}`.`{tableName}` (`id`, `name`, `location`)"));
@@ -998,7 +996,7 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
             if (UsesJsonTable) Assert.That(script, Does.Contain(JsonTableColumn("`picture` LONGTEXT CHARACTER SET utf8mb4 PATH '$.picture'")));
 
             // SELECT should convert Base64 back to binary
-            Assert.That(script, Does.Contain("FROM_BASE64(`picture`)"));
+            Assert.That(script, Does.Contain("FROM_BASE64(jt.`picture`)"));
 
             // INSERT INTO should have the plain column name
             Assert.That(script, Does.Contain($"INSERT INTO `{_testDb}`.`{tableName}` (`id`, `name`, `picture`)"));
@@ -1107,7 +1105,7 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
             // distinguish a JSON column from longtext (no implicit json_valid), so it is delivered as text
             // there -- the data still round-trips (asserted below); only this order-insensitive compare differs.
             if (JsonColumnsDetectable)
-                Assert.That(script, Does.Contain("JSON_EXTRACT(VALUES(`metadata`), '$')"));
+                Assert.That(script, Does.Contain("JSON_EXTRACT(Target.`metadata`, '$') <=>"));
 
             // Execute the generated script
             foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries)

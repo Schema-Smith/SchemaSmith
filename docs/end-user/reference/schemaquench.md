@@ -1953,7 +1953,34 @@ A circular dependency among NOT NULL foreign keys fails the dependency sort -- S
 
 `MergeType` has no default: a delivery that omits it, or sets `None`, is not run.
 
-The chosen idiom varies per platform -- `MERGE` on SQL Server and on PostgreSQL 15 and later (an `UPDATE` plus an `INSERT ... WHERE NOT EXISTS` on an older PostgreSQL target), `INSERT ... ON DUPLICATE KEY UPDATE` plus a separate delete on MySQL and MariaDB -- but the `MergeType` you declare is the same contract everywhere.
+The chosen idiom varies per platform -- `MERGE` on SQL Server and on PostgreSQL 15 and later (an `UPDATE` plus an `INSERT ... WHERE NOT EXISTS` on an older PostgreSQL target), an `UPDATE`, an `INSERT ... WHERE NOT EXISTS` and a `DELETE` on MySQL and MariaDB -- but the `MergeType` you declare is the same contract everywhere.
+
+### Refused rows
+
+Delivery stores what a plain `INSERT` of the same value stores, and refuses what a plain `INSERT` refuses. Text longer than its column, a number outside its type's range, a date that does not exist, an object or array for a column that holds neither text nor JSON, a broken foreign key, a missing required value, a second unique index that already holds the value: each fails the delivery, and the run exits `2`. Rounding and trimming an engine does on any `INSERT` (`1.239` into `DECIMAL(5,2)`, spaces past the end of a `VARCHAR`) still happen. On MySQL and MariaDB this follows the server's `sql_mode`: with strict mode off, which is not the default, the server itself changes a value to fit.
+
+The message names the table, the row by its key and its place in the content file, and the column when one value is at fault:
+
+```text
+Error delivering dbo.Rate: String or binary data would be truncated ... The refused row: id = 2, row 2 of 3, column code. None of this delivery's rows were stored.
+```
+
+To find the row, delivery tries parts of the content again and takes each try back. It stops looking after a minute, and the message then carries the engine's error alone.
+
+**One delivery, one transaction.** A refused row leaves none of that delivery's rows behind, on every engine. Tables delivered before it keep their rows. Two exceptions say so in the message:
+
+- A MySQL or MariaDB table whose engine has no transactions (MyISAM, for one) keeps the rows written before the refused one.
+- A table delivered in [two passes](#two-pass-fk-aware-delivery) that is refused in the second keeps the rows the first pass added, with the deferred columns still `NULL`.
+
+A delivered row is matched by its key alone. On MySQL and MariaDB one whose key is new, but whose value in another unique index belongs to an existing row, is refused like any other; it does not change that row.
+
+### Triggers during delivery
+
+`MergeDisableTriggers` turns off the triggers that are on, by name, and turns the same ones back on afterwards in the mode they had. A trigger you keep disabled stays disabled. On SQL Server and PostgreSQL the change is part of the delivery's transaction, so a refused row, a cancelled run or a lost connection takes it back.
+
+A SQL Server memory-optimized table is the exception, because its triggers cannot be changed inside a transaction. They are put back after a refused row, but a connection lost during the merge leaves them off.
+
+MySQL and MariaDB cannot disable a trigger, so there the setting has no effect. A row already in the table exactly as delivered is not written, so its triggers do not fire.
 
 ### DataDelivery vs hand-written Table Data scripts
 

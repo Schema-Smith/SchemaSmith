@@ -169,7 +169,7 @@ public abstract class DataTongsOutputSharedTests
     }
 
     [Test]
-    public void MergeScript_Upsert_GeneratesOnDuplicateKey()
+    public void MergeScript_InsertUpdate_UpdatesByKeyThenInserts()
     {
         using var command = _connection.CreateCommand();
 
@@ -183,11 +183,12 @@ public abstract class DataTongsOutputSharedTests
             tokenizeScripts: false, mergeFilter: null);
 
         Assert.That(script, Does.Contain($"INSERT INTO `{_testDb}`.`country`"));
-        Assert.That(script, Does.Contain("ON DUPLICATE KEY UPDATE"));
+        Assert.That(script, Does.Contain($"STRAIGHT_JOIN `{_testDb}`.`country` Target"));
+        Assert.That(script, Does.Not.Contain("ON DUPLICATE KEY"));
     }
 
     [Test]
-    public void MergeScript_Insert_GeneratesInsertIgnore()
+    public void MergeScript_Insert_InsertsTheRowsWhoseKeyIsMissing()
     {
         using var command = _connection.CreateCommand();
 
@@ -200,7 +201,9 @@ public abstract class DataTongsOutputSharedTests
             mergeUpdate: false, mergeDelete: false, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null);
 
-        Assert.That(script, Does.Contain($"INSERT IGNORE INTO `{_testDb}`.`country`"));
+        Assert.That(script, Does.Contain($"INSERT INTO `{_testDb}`.`country`"));
+        Assert.That(script, Does.Contain($"WHERE NOT EXISTS (SELECT 1 FROM `{_testDb}`.`country` Target"));
+        Assert.That(script, Does.Not.Contain("IGNORE"));
     }
 
     [Test]
@@ -232,9 +235,9 @@ public abstract class DataTongsOutputSharedTests
             mergeUpdate: true, mergeDelete: false, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null);
 
-        // The UPDATE clause should not include the key column
-        Assert.That(script, Does.Contain("ON DUPLICATE KEY UPDATE"));
-        // country column should be excluded from UPDATE since it's the key
+        Assert.That(script, Does.Contain("ON Target.`country` = "));
+        Assert.That(script, Does.Contain("Target.`country_id` = jt.`country_id`"));
+        Assert.That(script, Does.Not.Contain("SET Target.`country` ").And.Not.Contain(", Target.`country` ="), "the key is not updated");
     }
 
     #endregion
@@ -366,7 +369,7 @@ public abstract class DataTongsOutputSharedTests
             command.CommandText = $"INSERT INTO `{_testDb}`.`{tableName}` VALUES (1, 'Original')";
             command.ExecuteNonQuery();
 
-            // Generate INSERT IGNORE script (Insert: mergeUpdate=false, mergeDelete=false)
+            // Generate an insert-only script (Insert: mergeUpdate=false, mergeDelete=false)
             var tableData = @"[{""id"":1,""name"":""Ignored""},{""id"":2,""name"":""New""}]";
             var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, tableName, tableData, "`id`",
                 mergeUpdate: false, mergeDelete: false, disableTriggers: false,

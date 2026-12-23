@@ -97,7 +97,7 @@ CREATE TABLE [dbo].[{tableName}] (
                 tokenizeScripts: false, mergeFilter: null);
 
             Assert.That(script, Does.Contain("geometry::STGeomFromText"));
-            Assert.That(script, Does.Contain("NVARCHAR(4000)"));
+            Assert.That(script, Does.Contain("NVARCHAR(MAX)"));
             Assert.That(script, Does.Contain(".STSrid]"));
             Assert.That(script, Does.Contain(".ToString()"));
 
@@ -296,8 +296,8 @@ CREATE TABLE [dbo].[{tableName}] (
                 mergeUpdate: true, mergeDelete: false, disableTriggers: false,
                 tokenizeScripts: false, mergeFilter: null);
 
-            // HIERARCHYID mapped to NVARCHAR(4000) in JSON column definitions
-            Assert.That(script, Does.Contain("NVARCHAR(4000)"));
+            // HIERARCHYID mapped to NVARCHAR(MAX) in JSON column definitions
+            Assert.That(script, Does.Contain("NVARCHAR(MAX)"));
 
             command.CommandText = script;
             command.ExecuteNonQuery();

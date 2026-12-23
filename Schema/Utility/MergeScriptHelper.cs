@@ -592,16 +592,17 @@ SELECT f.Flags, col.*
             // A vector is read as its text, which the INSERT converts back; VECTOR is no shred target without its dimension.
             var parseType = userType
                 .Replace("VECTOR", "NVARCHAR(MAX)")
-                .Replace("HIERARCHYID", "NVARCHAR(4000)")
-                .Replace("GEOGRAPHY", "NVARCHAR(4000)")
-                .Replace("GEOMETRY", "NVARCHAR(4000)")
+                .Replace("HIERARCHYID", "NVARCHAR(MAX)")
+                .Replace("GEOGRAPHY", "NVARCHAR(MAX)")
+                .Replace("GEOMETRY", "NVARCHAR(MAX)")
                 .Replace("DATETIMEOFFSET", "NVARCHAR(50)")
                 .Replace("NTEXT", "NVARCHAR(MAX)")
                 .Replace("TEXT", "VARCHAR(MAX)")
                 .Replace("IMAGE", "VARBINARY(MAX)");
 
+            // Read whole: .value() cuts text and bytes to the length it is given, without an error.
             if (userType.Contains("CHAR") || userType.Contains("BINARY"))
-                parseType += $"({(maxLen == -1 ? "MAX" : maxLen.ToString(CultureInfo.InvariantCulture))})";
+                parseType = userType switch { "CHAR" => "VARCHAR(MAX)", "NCHAR" => "NVARCHAR(MAX)", "BINARY" => "VARBINARY(MAX)", _ => userType + "(MAX)" };
             else if (userType is "NUMERIC" or "DECIMAL")
                 parseType += $"({precision}, {scale})";
             else if (userType == "DATETIME2")
@@ -651,7 +652,10 @@ SELECT f.Flags, col.*
         cmd.CommandText = $@"
 SELECT c.column_name, c.udt_name, c.character_maximum_length, c.numeric_precision, c.numeric_scale, c.datetime_precision,
        c.is_nullable, a.attidentity <> '' AS is_identity,
-       {PostgreSqlQualifiedColumnType} AS type_rendering,
+       -- Text and bit strings without their length: a cast to varchar(3) cuts a longer value, where storing it is refused.
+       CASE LTRIM(c.udt_name, '_') WHEN 'varchar' THEN 'character varying' WHEN 'bpchar' THEN 'bpchar' WHEN 'bit' THEN 'bit varying' WHEN 'varbit' THEN 'bit varying'
+            ELSE {PostgreSqlQualifiedColumnType} END
+         || CASE WHEN c.udt_name IN ('_varchar', '_bpchar', '_bit', '_varbit') THEN '[]' ELSE '' END AS type_rendering,
        CASE WHEN TRUE {PostgreSqlUnsupportedTypeFilter} THEN false ELSE true END AS unsupported,
        CASE WHEN TRUE{BuildJsonKeyFilter(jsonKeys, "c.column_name", Platform.PostgreSQL)} THEN true ELSE false END AS in_data,
        (COALESCE(c.column_default, '') LIKE 'nextval(%' OR c.is_identity = 'YES') AS sequence_fed,
@@ -1075,6 +1079,7 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
         // DataDeliveryProcessor), kept for backward compatibility.
         var contentToken = contentFileToken
             ?? BuildContentFileToken(tableSchema, tableName, !string.IsNullOrEmpty(destSchemaOverride));
+        if (!tokenizeScripts && !isXml) RefuseStructuresSqlServer(tableData, columns);
         var contentValue = tokenizeScripts
             ? $"{{{{{contentToken}}}}}"
             : SqlServerDataLiteralBody(tableData, isXml);
@@ -1104,7 +1109,7 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
         var mergeSQL = (string.IsNullOrEmpty(unsupportedComments) ? "" : unsupportedComments + "\r\n") + $@"
 {declareLine}
 
-{(disableTriggers ? $"ALTER TABLE {SqlServerObjectName(destSchema, tableName)} DISABLE TRIGGER ALL;" : "")}
+{(disableTriggers ? TriggersOffSqlServer(SqlServerObjectName(destSchema, tableName), inTransaction: true) : "")}
 {(identityInsert ? $"SET IDENTITY_INSERT {SqlServerObjectName(destSchema, tableName)} ON;" : "")}
 MERGE INTO {SqlServerObjectName(destSchema, tableName)} AS Target
 {rowSource}
@@ -1142,9 +1147,39 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
  ";
         }
 
-        mergeSQL += $";\r\n{(identityInsert ? $"SET IDENTITY_INSERT {SqlServerObjectName(destSchema, tableName)} OFF;\r\n" : "")}{(disableTriggers ? $"ALTER TABLE {SqlServerObjectName(destSchema, tableName)} ENABLE TRIGGER ALL;\r\n" : "")}";
+        mergeSQL += $";\r\n{(identityInsert ? $"SET IDENTITY_INSERT {SqlServerObjectName(destSchema, tableName)} OFF;\r\n" : "")}{(disableTriggers ? TriggersOnInTransactionSqlServer : "")}";
         return mergeSQL;
     }
+
+    // OPENJSON reads an object or an array into anything but a text column as NULL, with no error. The other engines refuse it.
+    internal static void RefuseStructuresSqlServer(string tableData, IReadOnlyList<MergeColumnInfo> columns)
+    {
+        var plain = (columns ?? []).Where(c => !IsSqlServerCharacterType(c.DataType) && c.DataType != "json").ToDictionary(c => c.Name, c => c.DataType, StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(tableData) || plain.Count == 0) return;
+        Newtonsoft.Json.Linq.JArray rows;
+        try { rows = JsonText.ParseArray(tableData); }
+        catch (Newtonsoft.Json.JsonException) { return; }   // SQL Server reports what is wrong with it
+        var refused = rows.OfType<Newtonsoft.Json.Linq.JObject>().SelectMany(r => r.Properties())
+            .FirstOrDefault(p => p.Value is Newtonsoft.Json.Linq.JContainer && plain.ContainsKey(p.Name));
+        if (refused != null)
+            throw new InvalidOperationException($"An object or array cannot be stored in column '{refused.Name}', whose type is {plain[refused.Name]}.");
+    }
+
+    // MergeDisableTriggers turns off the triggers that are on, by name, and turns those same ones back on: DISABLE and
+    // ENABLE TRIGGER ALL left every trigger off when an error aborted the batch between them, and turned on one the user
+    // keeps off. In one transaction with the merge, a batch that is aborted, cancelled or cut off takes the change back too.
+    internal static string TriggersOffSqlServer(string target, bool inTransaction)
+    {
+        var literal = target.Replace("'", "''");
+        return (inTransaction ? "BEGIN TRANSACTION;\r\n" : "") +
+               "DECLARE @v_ss_TriggersOff NVARCHAR(MAX) = N'', @v_ss_TriggersOn NVARCHAR(MAX) = N'';\r\n" +
+               $"SELECT @v_ss_TriggersOff = @v_ss_TriggersOff + N'ALTER TABLE {literal} DISABLE TRIGGER ' + QUOTENAME([name]) + N';',\r\n" +
+               $"       @v_ss_TriggersOn = @v_ss_TriggersOn + N'ALTER TABLE {literal} ENABLE TRIGGER ' + QUOTENAME([name]) + N';'\r\n" +
+               $"  FROM sys.triggers WHERE parent_id = OBJECT_ID(N'{literal}') AND is_disabled = 0;\r\n" +
+               "EXEC (@v_ss_TriggersOff);\r\n";
+    }
+
+    internal const string TriggersOnInTransactionSqlServer = "EXEC (@v_ss_TriggersOn);\r\nCOMMIT TRANSACTION;\r\n";
 
     // NULL-safe inequality: fires update when exactly one side is NULL, or when both are non-NULL but differ.
     // The original "NOT (T = S OR (both NULL))" form falls into three-valued-logic NULL for the asymmetric cases.
@@ -1191,7 +1226,11 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
         var filter = string.IsNullOrWhiteSpace(mergeFilter) ? "" : $" AND ({mergeFilter})";
         var sb = new StringBuilder();
         sb.Append(CultureInfo.InvariantCulture, $"\r\n{declareLine}\r\n\r\n");
-        if (disableTriggers) sb.Append(CultureInfo.InvariantCulture, $"ALTER TABLE {target} DISABLE TRIGGER ALL;\r\n");
+        // One transaction, so a refused INSERT takes the UPDATE before it back. SQL Server has no ALTER TABLE inside a
+        // transaction for a memory-optimized table, so its triggers are turned off before it and on again after it; only a
+        // connection lost in between leaves them off. THROW is available wherever these tables are (2014 and later).
+        if (disableTriggers) sb.Append(TriggersOffSqlServer(target, inTransaction: false));
+        sb.Append("BEGIN TRY\r\nBEGIN TRANSACTION;\r\n");
         if (identityInsert) sb.Append(CultureInfo.InvariantCulture, $"SET IDENTITY_INSERT {target} ON;\r\n");
         sb.Append($"IF OBJECT_ID('tempdb..#v_ss_Source') IS NOT NULL DROP TABLE #v_ss_Source;\r\n");
         sb.Append(CultureInfo.InvariantCulture, $"SELECT * INTO #v_ss_Source FROM (\r\n{sourceSelect}\r\n) AS Source;\r\n\r\n");
@@ -1221,9 +1260,10 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
                   $"IF @v_ss_Stale > 0 RAISERROR('%d rows of the append-only ledger table {target.Replace("'", "''").Replace("%", "%%")} are not in the delivered data, and cannot be deleted; they were left as they are.', 10, 100, @v_ss_Stale) WITH NOWAIT;\r\n\r\n"
                 : $"DELETE Target FROM {target} AS Target{hint}\r\n WHERE NOT EXISTS (SELECT 1 FROM #v_ss_Source AS Source WHERE {matchColumns}){filter};\r\n\r\n");
 
-        sb.Append("DROP TABLE #v_ss_Source;\r\n");
-        if (identityInsert) sb.Append(CultureInfo.InvariantCulture, $"SET IDENTITY_INSERT {target} OFF;\r\n");
-        if (disableTriggers) sb.Append(CultureInfo.InvariantCulture, $"ALTER TABLE {target} ENABLE TRIGGER ALL;\r\n");
+        var identityOff = identityInsert ? $"SET IDENTITY_INSERT {target} OFF;\r\n" : "";
+        var triggersOn = disableTriggers ? "EXEC (@v_ss_TriggersOn);\r\n" : "";
+        sb.Append(CultureInfo.InvariantCulture, $"DROP TABLE #v_ss_Source;\r\n{identityOff}COMMIT TRANSACTION;\r\nEND TRY\r\nBEGIN CATCH\r\n");
+        sb.Append(CultureInfo.InvariantCulture, $"IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;\r\n{identityOff}{triggersOn}THROW;\r\nEND CATCH;\r\n{triggersOn}");
         return sb.ToString();
     }
 
@@ -1290,7 +1330,7 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
             {
                 var spatialType = c.DataType.Equals("geography", StringComparison.OrdinalIgnoreCase) ? "geography" : "geometry";
                 // WKT + SRID companion (<c n="Col.STSrid">), mirroring the JSON path's [Col]/[Col.STSrid] pair.
-                return $"{spatialType}::STGeomFromText(Src.n.value(N'{Node(c.Name)}','NVARCHAR(4000)'), COALESCE(Src.n.value(N'{Node(c.Name + ".STSrid")}','INT'), {DefaultSridSqlServer(spatialType)})) AS {alias}";
+                return $"{spatialType}::STGeomFromText(Src.n.value(N'{Node(c.Name)}','NVARCHAR(MAX)'), COALESCE(Src.n.value(N'{Node(c.Name + ".STSrid")}','INT'), {DefaultSridSqlServer(spatialType)})) AS {alias}";
             }
             if (c.IsBinary)
                 // Delivery stores binary as base64 text; xs:base64Binary decodes it in-shred (a straight
@@ -1400,23 +1440,28 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
             return definition;
         }));
 
+    // Text and spatial values are read whole: read at the column's own length, a longer value was cut to it before the
+    // table could refuse it.
     private static string OpenJsonTypeSqlServer(MergeColumnInfo c)
     {
+        switch (c.DataType.ToLowerInvariant())
+        {
+            case "char" or "varchar" or "text": return "VARCHAR(MAX)";
+            case "nchar" or "nvarchar" or "ntext": return "NVARCHAR(MAX)";
+        }
         var declared = c.DeclaredType ?? c.DataType;
         var upper = declared.ToUpperInvariant();
         var type = upper switch
         {
-            "HIERARCHYID" or "GEOGRAPHY" or "GEOMETRY" => "NVARCHAR(4000)",
+            "HIERARCHYID" or "GEOGRAPHY" or "GEOMETRY" or "VECTOR" => "NVARCHAR(MAX)",
             "DATETIMEOFFSET" => "NVARCHAR(50)",
-            "NTEXT" or "VECTOR" => "NVARCHAR(MAX)",
-            "TEXT" => "VARCHAR(MAX)",
             "IMAGE" => "VARBINARY(MAX)",
             _ => declared
         };
         return type + upper switch
         {
-            "CHAR" or "VARCHAR" or "NCHAR" or "NVARCHAR" or "BINARY" or "VARBINARY"
-                => $"({(c.MaxLength == -1 ? "MAX" : c.MaxLength.ToString(CultureInfo.InvariantCulture))})",
+            // OPENJSON refuses a binary value longer than this itself.
+            "BINARY" or "VARBINARY" => $"({(c.MaxLength == -1 ? "MAX" : c.MaxLength.ToString(CultureInfo.InvariantCulture))})",
             "NUMERIC" or "DECIMAL" => $"({c.Precision}, {c.Scale})",
             "DATETIME2" => $"({c.DateTimePrecision})",
             "XML" when c.XmlSchemaCollection != null => $"({c.XmlSchemaCollection})",
@@ -1510,8 +1555,8 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
 DO {tag}
 DECLARE
 {jsonDeclareLine}  nextval BIGINT;
-BEGIN
-{(disableTriggers ? $"ALTER TABLE {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableName)} DISABLE TRIGGER ALL;" : "")}
+{(disableTriggers ? "  triggers_on TEXT;\n" : "")}BEGIN
+{(disableTriggers ? TriggersOffPostgreSql(PgObjectName(destSchema, tableName), updateDescendents) : "")}
 MERGE INTO {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableName)} AS ""Target""
 USING (
     {rowSource}
@@ -1553,7 +1598,7 @@ WHEN MATCHED AND ({UpdateComparePostgreSql(shape, updateColumns)}) THEN
         }
 
         mergeSQL += $@";
-{(disableTriggers ? $"ALTER TABLE {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableName)} ENABLE TRIGGER ALL;" : "")}
+{(disableTriggers ? TriggersOnPostgreSql : "")}
 {PostgreSqlSetValStatement(identAndSeq, destSchema, tableName)}
 
 END {tag} LANGUAGE plpgsql;
@@ -1614,6 +1659,23 @@ DELETE FROM {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableN
     /// re-seed, changed-only compare (IS DISTINCT FROM, with xml/json text/jsonb casts), and rule
     /// disable/enable wrapping.
     /// </summary>
+    // MergeDisableTriggers turns off the triggers that are on and turns those same ones back on, each in the mode it had:
+    // ENABLE TRIGGER ALL turned on one the user keeps off, and made a replica or always trigger an ordinary one. Runs in the
+    // delivery's DO block, so a refused row, a cancelled run or a lost connection takes the change back with it.
+    internal static string TriggersOffPostgreSql(string target, bool withDescendants)
+    {
+        var literal = target.Replace("'", "''");
+        var tables = withDescendants
+            ? $"(WITH RECURSIVE r AS (SELECT '{literal}'::regclass::oid AS oid UNION SELECT i.inhrelid FROM pg_inherits i JOIN r ON i.inhparent = r.oid) SELECT oid FROM r)"
+            : $"('{literal}'::regclass)";
+        return "triggers_on := (SELECT string_agg(format('ALTER TABLE ONLY %s ENABLE %sTRIGGER %I;', tgrelid::regclass, " +
+               "CASE tgenabled WHEN 'R' THEN 'REPLICA ' WHEN 'A' THEN 'ALWAYS ' ELSE '' END, tgname), ' ')\n" +
+               $"                  FROM pg_trigger WHERE tgenabled <> 'D' AND tgrelid IN {tables});\n" +
+               $"ALTER TABLE {(withDescendants ? "" : "ONLY ")}{target} DISABLE TRIGGER ALL;";
+    }
+
+    internal const string TriggersOnPostgreSql = "IF triggers_on IS NOT NULL THEN EXECUTE triggers_on; END IF;";
+
     // The data sits inside a dollar-quoted block, so a row value carrying the block's tag ($$ in a text column) would
     // end the block mid-literal. The tag is one no PostgreSQL value is likely to hold, and one the inlined data does not.
     internal static string PostgreSqlDataBlockTag(string content)
@@ -1670,15 +1732,15 @@ UPDATE {only}{PgObjectName(destSchema, tableName)} AS ""Target""
 DO {tag}
 DECLARE
 {jsonDeclareLine}  nextval BIGINT;
-BEGIN
-{(disableTriggers ? $"ALTER TABLE {only}{PgObjectName(destSchema, tableName)} DISABLE TRIGGER ALL;" : "")}{updateSql}
+{(disableTriggers ? "  triggers_on TEXT;\n" : "")}BEGIN
+{(disableTriggers ? TriggersOffPostgreSql(PgObjectName(destSchema, tableName), updateDescendents) : "")}{updateSql}
 INSERT INTO {PgObjectName(destSchema, tableName)} (
 {insertColumns}
 )
   {overriding}SELECT {selectExprs}
     FROM {source}
    WHERE NOT EXISTS (SELECT 1 FROM {only}{PgObjectName(destSchema, tableName)} AS ""Target"" WHERE {matchColumns});
-{(disableTriggers ? $"ALTER TABLE {only}{PgObjectName(destSchema, tableName)} ENABLE TRIGGER ALL;" : "")}
+{(disableTriggers ? TriggersOnPostgreSql : "")}
 {PostgreSqlSetValStatement(identAndSeq, destSchema, tableName)}
 END {tag} LANGUAGE plpgsql;
 " + (string.IsNullOrEmpty(enableRuleStatements) ? "" : "\n" + enableRuleStatements);
@@ -1869,7 +1931,11 @@ ORDER BY rulename;";
         {
             var column = PgQuote(c.Name);
             var cast = shape.CompareCast.GetValueOrDefault(c.Name, "");
-            return $"\"Target\".{column}{cast} IS DISTINCT FROM \"Source\".{column}{cast}";
+            var source = $"\"Source\".{column}";
+            // Storing a varchar drops the spaces past its length, so a value that differs only by them is no change.
+            if (c.DataType == "varchar" && c.MaxLength > 0)
+                source = $"(CASE WHEN CHAR_LENGTH({source}) > {c.MaxLength} AND CHAR_LENGTH(RTRIM({source}, ' ')) <= {c.MaxLength} THEN LEFT({source}, {c.MaxLength}) ELSE {source} END)";
+            return $"\"Target\".{column}{cast} IS DISTINCT FROM {source}{cast}";
         }));
 
     /// <summary>
@@ -2008,8 +2074,6 @@ ORDER BY rulename;";
         // gated out of automatic data delivery upstream (DataDeliveryProcessor) -- BuildJsonRowSourceMySql
         // throws NotSupportedException there so the gate has a single source of truth.
         var columns = GetColumnInfoMySql(cmd, databaseName, tableName, excludeAutoIncrement: false, jsonKeys);
-        var insertColumns = string.Join(", ", columns.Select(c => MyQuote(c.Name)));
-        var selectExpressions = BuildSelectExpressionsMySql(columns);
         var rowSourceVersionNum = RowSourceVersionNumMySql(cmd, mySqlServerVersionNum);
         var misreadsScalars = JsonTableMisreadsScalarsMySql(cmd, rowSourceVersionNum);
         var jsonSource = BuildJsonRowSourceMySql(columns, rowSourceVersionNum, misreadsScalars);
@@ -2018,97 +2082,318 @@ ORDER BY rulename;";
         tableData = DecodeSurrogateEscapesMySql(QuoteInexactNumbersMySql(StringifyStructuredTextValuesMySql(tableData, columns),
             mySqlServerVersionNum, columns), mySqlServerVersionNum);
 
-        if (string.IsNullOrEmpty(insertColumns))
+        if (columns.Count == 0)
             throw new InvalidOperationException($"No columns found for table {MyObjectName(databaseName, tableName)} (or all columns are auto-increment/generated).");
 
-        // Map standardized MergeType flags to MySQL strategies:
-        // Insert only (no update, no delete) -> INSERT IGNORE
-        // Insert/Update (update, no delete) -> INSERT ON DUPLICATE KEY UPDATE
-        // Insert/Update/Delete (update and/or delete) -> Upsert + DELETE WHERE NOT EXISTS
-        //   REPLACE INTO was used previously but it deletes+reinserts every matching row,
-        //   breaking ON DELETE RESTRICT foreign keys.
+        // The work MERGE does elsewhere, as separate statements: UPDATE the rows whose key is there, INSERT the rows whose key
+        // is not, DELETE the rows the data does not hold. ON DUPLICATE KEY UPDATE and INSERT IGNORE are not used: the first
+        // overwrites another row that shares a second unique value, the second drops or changes any row the table refuses,
+        // and neither says so.
         var hasJsonTable = MySqlFamilyHasJsonTable(rowSourceVersionNum);
         var chunked = TryChunkMySqlPayload(hasJsonTable, tokenizeScripts, tableData, out var payloadRows);
-
-        var keyStringColumns = mergeDelete || NullSafeKeysMySql(keyColumns).Count > 0
-            ? GetStringKeyColumnsMySql(cmd, databaseName, tableName, keyColumns)
-            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var nullKeys = new NullKeyMatchMySql(databaseName, tableName, jsonSource, keyColumns, keyStringColumns);
-
-        if (mergeDelete)
-        {
-            var updateColumns = columns;
-            var stringKeys = keyStringColumns;
-            if (chunked)
-                return BuildChunkedMergeMySql(databaseName, tableName, insertColumns, selectExpressions, jsonSource,
-                    mergeUpdate ? updateColumns : null, keyColumns, payloadRows, columns, stringKeys, mergeFilter, nullKeys);
-
-            var upsert = mergeUpdate
-                ? BuildUpsertStatementMySql(databaseName, tableName, insertColumns, selectExpressions, nullKeys.AndNotMatched(jsonSource + "\n" + BuildChangedRowsFilterMySql(databaseName, tableName, columns)), updateColumns, tableData, keyColumns, tokenizeScripts, contentFileToken, nullKeys.Update(updateColumns))
-                : BuildInsertStatementMySql(databaseName, tableName, insertColumns, selectExpressions, nullKeys.WhereNotMatched(jsonSource), tableData, tokenizeScripts, contentFileToken);
-            var delete = BuildDeleteStatementMySql(databaseName, tableName, jsonSource, keyColumns, mergeFilter, stringKeys);
-            return upsert + "\n" + delete;
-        }
-        if (mergeUpdate)
-        {
-            var updateColumns = columns;
-            if (chunked)
-                return BuildChunkedMergeMySql(databaseName, tableName, insertColumns, selectExpressions, jsonSource,
-                    updateColumns, keyColumns, payloadRows, columns, null, null, nullKeys);
-            return BuildUpsertStatementMySql(databaseName, tableName, insertColumns, selectExpressions, nullKeys.AndNotMatched(jsonSource + "\n" + BuildChangedRowsFilterMySql(databaseName, tableName, columns)), updateColumns, tableData, keyColumns, tokenizeScripts, contentFileToken, nullKeys.Update(updateColumns));
-        }
+        var merge = new RowMergeMySql(databaseName, tableName, columns, jsonSource,
+            KeysInDataMySql(cmd, databaseName, tableName, keyColumns, columns),
+            portableCollation: tokenizeScripts, hasTextTwins: hasJsonTable && IsMariaDbVersionNum(rowSourceVersionNum));
         if (chunked)
-            return BuildChunkedMergeMySql(databaseName, tableName, insertColumns, selectExpressions, jsonSource,
-                null, keyColumns, payloadRows, columns, null, null, nullKeys);
-        return BuildInsertStatementMySql(databaseName, tableName, insertColumns, selectExpressions, nullKeys.WhereNotMatched(jsonSource), tableData, tokenizeScripts, contentFileToken);
+            return BuildChunkedMergeMySql(merge, mergeUpdate, mergeDelete, payloadRows, mergeFilter);
+
+        var statements = (mergeUpdate ? merge.Update() : "") + merge.Insert() + (mergeDelete ? "\n" + merge.Delete(mergeFilter) : "");
+        return BuildWithJsonVariableMySql(tableName, tableData, statements, tokenizeScripts, contentFileToken);
     }
 
-    // A NULL never collides in a unique index, so ON DUPLICATE KEY UPDATE and INSERT IGNORE cannot find the row a NULL in a
-    // NULL-safe (*) key names: the upsert added a second row beside it, and an insert-only delivery one more every deploy.
-    // Rows whose *-key holds a NULL are updated by key with <=> before the insert, and left out of the insert. A key with no
-    // NULL in it still goes through the unique index, as before. Every member is empty when no key is written with *.
-    internal sealed class NullKeyMatchMySql
+    // The key columns a delivery matches on. A key column the data does not carry (an AUTO_INCREMENT id left to the server)
+    // cannot match, so the first unique index the data carries whole is used instead, its nullable columns matched
+    // NULL-safely, as the other engines' key lookup does. Empty when there is none: every row is then a new one.
+    internal static string KeysInDataMySql(IDbCommand cmd, string databaseName, string tableName, string keyColumns, List<MySqlColumnInfo> columns)
     {
-        // For a builder outside this class that has the command but not the string-key read.
-        internal static NullKeyMatchMySql For(IDbCommand cmd, string databaseName, string tableName, string jsonSource, string keyColumns) =>
-            new(databaseName, tableName, jsonSource, keyColumns,
-                NullSafeKeysMySql(keyColumns).Count > 0
-                    ? GetStringKeyColumnsMySql(cmd, databaseName, tableName, keyColumns)
-                    : new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        bool InData(string name) => columns.Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+        var keys = ParseKeyColumnsMySql(keyColumns);
+        if (keys.Count > 0 && keys.All(InData)) return keyColumns;
 
+        BindIdentifierParameters(cmd, ("@db", databaseName), ("@table", tableName));
+        cmd.CommandText = $"""
+SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
+  FROM INFORMATION_SCHEMA.STATISTICS s
+ WHERE s.NON_UNIQUE = 0
+   AND {MySqlNameMatch.Folded("s.TABLE_SCHEMA", "@db")}
+   AND {MySqlNameMatch.Folded("s.TABLE_NAME", "@table")}
+ ORDER BY CASE WHEN s.INDEX_NAME = 'PRIMARY' THEN 0 ELSE 1 END, s.INDEX_NAME, s.SEQ_IN_INDEX;
+""";
+        var parts = new List<(string Index, string Column, bool Nullable, bool Prefix)>();
+        using (var reader = cmd.ExecuteReader())
+            while (reader.Read())
+                parts.Add((reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), !reader.IsDBNull(2) && reader.GetString(2) == "YES", !reader.IsDBNull(3)));
+        var index = parts.GroupBy(p => p.Index).FirstOrDefault(g => g.All(p => p.Column != null && !p.Prefix && InData(p.Column)));
+        return index == null ? "" : string.Join(",", index.Select(p => (p.Nullable ? "*" : "") + MyQuote(p.Column)));
+    }
+
+    /// <summary>
+    /// The statements that merge delivered rows into one MySQL or MariaDB table, over a row source read as <c>jt</c>. Shared
+    /// by the single-statement, chunked and deferred-column forms, so they match, compare and assign alike.
+    /// </summary>
+    internal sealed class RowMergeMySql
+    {
         private readonly string _table;
-        private readonly string _jsonSource;
+        private readonly string _source;
+        private readonly List<MySqlColumnInfo> _columns;
         private readonly List<string> _keys;
-        private readonly string _match;
-        private readonly string _hasNull;
+        private readonly HashSet<string> _nullSafe;
+        private readonly bool _portableCollation;
+        private readonly bool _hasTextTwins;
 
-        public NullKeyMatchMySql(string databaseName, string tableName, string jsonSource, string keyColumns, HashSet<string> stringKeys)
+        /// <param name="databaseName">The table's database.</param>
+        /// <param name="tableName">The table.</param>
+        /// <param name="columns">The columns the data carries.</param>
+        /// <param name="source">The row source, ending in <c>AS jt</c>.</param>
+        /// <param name="keyColumns">The key to match on; empty when the data carries none.</param>
+        /// <param name="portableCollation">A script written on one server for another names only collations every version has.</param>
+        /// <param name="hasTextTwins">The row source is MariaDB's JSON_TABLE, which carries each typed value as text too.</param>
+        public RowMergeMySql(string databaseName, string tableName, List<MySqlColumnInfo> columns, string source, string keyColumns,
+            bool portableCollation, bool hasTextTwins)
         {
             _table = MyObjectName(databaseName, tableName);
-            _jsonSource = jsonSource;
+            _source = source;
+            _columns = columns;
             _keys = ParseKeyColumnsMySql(keyColumns);
-            var nullSafe = NullSafeKeysMySql(keyColumns);
-            if (nullSafe.Count == 0) return;
-            _match = string.Join(" AND ", _keys.Select(k => BuildKeyMatchMySql(k, stringKeys, nullSafeKeys: nullSafe)));
-            _hasNull = string.Join(" OR ", _keys.Where(nullSafe.Contains).Select(k => $"jt.{MyQuote(k)} IS NULL"));
+            _nullSafe = NullSafeKeysMySql(keyColumns);
+            _portableCollation = portableCollation;
+            _hasTextTwins = hasTextTwins;
         }
 
-        private string NotMatched => $"NOT EXISTS (SELECT 1 FROM {_table} Target WHERE ({_hasNull}) AND {_match})";
+        private MySqlColumnInfo Column(string name) =>
+            _columns.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)) ?? new MySqlColumnInfo { Name = name };
 
-        // For a row source already followed by a WHERE clause.
-        public string AndNotMatched(string sourceWithWhere) => _match == null ? sourceWithWhere : $"{sourceWithWhere}\n  AND {NotMatched}";
+        private string Match(string source, string target = "Target", bool readsWholeTable = false) =>
+            string.Join(" AND ", _keys.Select(k => KeyPartOf(k, source, target) is var part
+                ? $"{(readsWholeTable ? part.Scanned : part.Target)} {(_nullSafe.Contains(k) ? "<=>" : "=")} {part.Delivered}{part.Also}" : ""));
 
-        public string WhereNotMatched(string source) => _match == null ? source : $"{source}\nWHERE {NotMatched}";
-
-        public string Update(IReadOnlyList<MySqlColumnInfo> updateColumns)
+        private KeyPart KeyPartOf(string key, string source, string target = "Target")
         {
-            if (_match == null || updateColumns == null) return "";
-            var sets = updateColumns.Where(c => !c.IsAutoIncrement && !_keys.Contains(c.Name, StringComparer.OrdinalIgnoreCase))
-                .Select(c => $"Target.{MyQuote(c.Name)} = {BuildSingleSelectExpressionMySql(c, "jt.")}").ToList();
-            if (sets.Count == 0) return "";
-            return $"UPDATE {_table} Target\nJOIN {_jsonSource}\n  ON ({_hasNull}) AND {_match}\nSET {string.Join(",\n    ", sets)};\n";
+            var part = KeyPartMySql(Column(key), source, target, _portableCollation);
+            return _hasTextTwins && source == "jt" ? part with { Also = part.Also + AndReadWhole(Column(key)) } : part;
         }
+
+        private static string AndReadWhole(MySqlColumnInfo c) => MisreadMySql(c) is { } misread ? $" AND NOT {misread}" : "";
+
+        /// <summary>Updates the rows whose key is in the data and whose values differ from it.</summary>
+        public string Update()
+        {
+            var updatable = _columns.Where(c => !_keys.Contains(c.Name, StringComparer.OrdinalIgnoreCase)).ToList();
+            if (_keys.Count == 0 || updatable.Count == 0) return "";
+            // STRAIGHT_JOIN reads the delivered rows first and finds each by its key. A script for another server compares a
+            // text key under a collation that server's column may not have, which no index answers and an UPDATE cannot hash,
+            // so its delivered rows are paired with the stored keys first; the LIMIT keeps the pairing a step of its own.
+            var paired = _portableCollation && _keys.Any(k => MySqlCharacterTypes.Contains(Column(k).DataType));
+            var rows = !paired
+                ? _source
+                : $"(\n  SELECT jt.*, {string.Join(", ", _keys.Select((k, i) => $"K.{MyQuote(k)} AS `_ss_key_{i}`"))}\n  FROM {_source}\n" +
+                  $"  JOIN {_table} K ON {Match("jt", "K")}\n  LIMIT 18446744073709551615) AS jt";
+            var match = !paired ? Match("jt") : string.Join(" AND ", _keys.Select((k, i) => $"Target.{MyQuote(k)} {(_nullSafe.Contains(k) ? "<=>" : "=")} jt.`_ss_key_{i}`"));
+            return $"UPDATE {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n " +
+                   $"SET {string.Join(",\n    ", updatable.Select(c => $"Target.{MyQuote(c.Name)} = {UpdateValue(c)}"))}\n " +
+                   $"WHERE NOT ({string.Join("\n      AND ", updatable.Select(Unchanged))});\n";
+        }
+
+        // JSON_EXTRACT(x, '$') normalises a document, so one that differs only in form keeps the stored text. It works on
+        // both engines: MariaDB's JSON is a LONGTEXT alias with no native cast.
+        private string UpdateValue(MySqlColumnInfo c) =>
+            c.IsJson
+                ? $"IF(JSON_EXTRACT(Target.{MyQuote(c.Name)}, '$') <=> JSON_EXTRACT({Value(c)}, '$'), Target.{MyQuote(c.Name)}, {Value(c)})"
+                : Value(c);
+
+        private string Value(MySqlColumnInfo c) => AssignedValueMySql(c, _hasTextTwins);
+
+        private string Unchanged(MySqlColumnInfo c) =>
+            SameValueMySql(c, $"Target.{MyQuote(c.Name)}") + (_hasTextTwins ? AndReadWhole(c) : "");
+
+        /// <summary>Inserts the rows whose key is not in the table, with <paramref name="asNull"/> columns as NULL.</summary>
+        public string Insert(ISet<string> asNull = null)
+        {
+            var values = _columns.Select(c => asNull?.Contains(c.Name) == true ? "NULL" : Value(c));
+            return $"INSERT INTO {_table} ({string.Join(", ", _columns.Select(c => MyQuote(c.Name)))})\n" +
+                   $"SELECT {string.Join(", ", values)}\nFROM {_source}" +
+                   (_keys.Count == 0 ? "" : $"\nWHERE NOT EXISTS (SELECT 1 FROM {_table} Target WHERE {Match("jt")})") + ";\n";
+        }
+
+        /// <summary>Deletes the rows whose key the data does not hold.</summary>
+        public string Delete(string mergeFilter) =>
+            $"DELETE Target FROM {_table} Target\nWHERE {NotIn(_source, "jt", readByMariaDb: _hasTextTwins)}" + Filter(mergeFilter);
+
+        // MariaDB reads the whole source again for each row of the table under NOT EXISTS (5,000 text keys took 45 seconds), and
+        // once under NOT IN. NOT IN is no substitute where a key column can be NULL, and MySQL does the opposite.
+        private string NotIn(string source, string alias, bool readByMariaDb)
+        {
+            if (!readByMariaDb || _keys.Any(k => _nullSafe.Contains(k) || Column(k).IsNullable))
+                return $"NOT EXISTS (\n  SELECT 1 FROM {source}\n  WHERE {Match(alias, readsWholeTable: true)})";
+            var parts = _keys.Select(k => KeyPartOf(k, alias)).ToList();
+            return $"({string.Join(", ", parts.Select(p => p.Scanned))}) NOT IN (\n  SELECT {string.Join(", ", parts.Select(p => p.Delivered))}\n  FROM {source}\n" +
+                   $"  WHERE {string.Join(" AND ", parts.Select(p => $"{p.Delivered} IS NOT NULL{p.Also}"))})";
+        }
+
+        // The chunked form's delete runs once, against the keys every chunk left in a temporary table.
+        public string CreateKeyTable() =>
+            $"DROP TEMPORARY TABLE IF EXISTS `{MySqlDeleteKeyTable}`;\n" + BuildDeleteKeyTableDdlMySql(_keys.Select(Column).ToList()) + "\n";
+
+        public string KeepKeys() =>
+            $"INSERT INTO `{MySqlDeleteKeyTable}` ({string.Join(", ", _keys.Select(MyQuote))})\n " +
+            $"SELECT {string.Join(", ", _keys.Select(k => $"jt.{MyQuote(k)}"))}\nFROM {_source};\n";
+
+        public string DeleteByKeyTable(string mergeFilter) =>
+            $"DELETE Target FROM {_table} Target\nWHERE {NotIn($"`{MySqlDeleteKeyTable}` K", "K", readByMariaDb: true)}" + Filter(mergeFilter) +
+            $"DROP TEMPORARY TABLE `{MySqlDeleteKeyTable}`;\n";
+
+        private static string Filter(string mergeFilter) =>
+            (string.IsNullOrWhiteSpace(mergeFilter) ? "" : $"\nAND ({mergeFilter})") + ";\n";
+
+        // The value a delivered column is assigned. MySQL's row source refuses a value its type cannot hold (ERROR ON ERROR);
+        // MariaDB's reads 70000 into a SMALLINT as 32767, so there the assignment takes the value's own text, which the table
+        // then stores or refuses as it would in a plain INSERT.
+        private static string AssignedValueMySql(MySqlColumnInfo c, bool hasTextTwins)
+        {
+            var typed = BuildSingleSelectExpressionMySql(c, "jt.");
+            if (IsBinaryTypeMySql(c.DataType))
+                // FROM_BASE64 gives NULL for text that is not base64; the CAST is an error in an INSERT or UPDATE under strict mode.
+                return $"IF(jt.{MyQuote(c.Name)} IS NOT NULL AND {typed} IS NULL, CAST('not base64' AS DECIMAL), {typed})";
+            if (!hasTextTwins || !HasTextTwinMySql(c)) return typed;
+            var text = $"jt.{MyQuote(TextTwinMySql(c))}";
+            return c.DataType.ToLowerInvariant() switch
+            {
+                // As a number: the text '0' would be stored in a YEAR as 2000, and in a BIT as its character code.
+                "year" => $"CAST({text} AS SIGNED)",
+                "bit" => $"IF({text} IN ('true', 'false'), {typed}, CAST({text} AS UNSIGNED))",
+                var type when MySqlNumberTypes.Contains(type) => $"IF({text} IN ('true', 'false'), {typed}, {text})",
+                _ => text
+            };
+        }
+
+        // True where MariaDB's typed read changed the value to fit: an equal row must then be sent to the table to be refused,
+        // and a key must not match the row it was changed into. Null for a column read as text.
+        private static string MisreadMySql(MySqlColumnInfo c)
+        {
+            if (!HasTextTwinMySql(c)) return null;
+            var text = $"jt.{MyQuote(TextTwinMySql(c))}";
+            var typed = $"jt.{MyQuote(c.Name)}";
+            const string number = "'^ *[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)? *$'";
+            var changed = c.DataType.ToLowerInvariant() switch
+            {
+                "date" or "datetime" or "timestamp" or "time" =>
+                    $"(CAST({typed} AS CHAR) NOT REGEXP '[1-9]' AND {text} REGEXP '[1-9A-Za-z]')" +
+                    (c.DataType.Equals("time", StringComparison.OrdinalIgnoreCase) ? $" OR ABS(HOUR({typed})) >= 838" : ""),
+                "float" => $"{text} NOT IN ('true', 'false') AND ({text} NOT REGEXP {number} OR ABS({text} + 0) > 3.402823e38)",
+                "double" => $"{text} NOT IN ('true', 'false') AND {text} NOT REGEXP {number}",
+                "decimal" or "numeric" => $"{text} NOT IN ('true', 'false') AND ({text} NOT REGEXP {number} OR ABS({text} + 0) >= 1e{(c.NumericPrecision ?? 65) - (c.NumericScale ?? 0)})",
+                _ => $"{text} NOT IN ('true', 'false') AND ({text} NOT REGEXP {number} OR ABS(CAST({text} AS DECIMAL(65,10)) - {typed}) >= 1)"
+            };
+            return $"IFNULL({changed}, 0)";
+        }
+
+        // The key columns written with a leading *, which compare NULL-safely.
+        private static HashSet<string> NullSafeKeysMySql(string keyColumns) =>
+            string.IsNullOrWhiteSpace(keyColumns)
+                ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                : Identifier.SplitDelimitedList(keyColumns, Platform.MySQL)
+                    .Where(c => c.Trim().StartsWith('*'))
+                    .Select(c => Identifier.Unwrap(c.Trim().TrimStart('*').Trim(), Platform.MySQL))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // One key column's two sides, and what else must hold of the delivered value (as " AND ...").
+        // Scanned is the stored side where the whole table is read: no index is lost by converting it, and both sides then
+        // hash alike whatever collation the column has on the server the script runs on.
+        private sealed record KeyPart(string Target, string Delivered, string Also = "", string ScannedAs = null)
+        {
+            public string Scanned => ScannedAs ?? Target;
+        }
+
+        // The column's own collation, where every server that can run the script (JSON_TABLE: MySQL 8.0.4, MariaDB 10.6) has it.
+        // MariaDB's uca1400 collations came with 10.10, so below that the script falls back to one of the same strictness.
+        private static string CommonCollationMySql(MySqlColumnInfo c, string fallback)
+        {
+            if (!"utf8mb4".Equals(c.CharacterSet, StringComparison.OrdinalIgnoreCase) || c.Collation == null) return null;
+            if (c.Collation.Contains("uca1400", StringComparison.OrdinalIgnoreCase)) return $"{fallback} /*M!101001 COLLATE {c.Collation} */";
+            return CommonCollation.IsMatch(c.Collation) ? c.Collation : null;
+        }
+
+        private static readonly Regex CommonCollation =
+            new("^utf8mb4_(bin|general_ci|unicode_ci|unicode_520_ci|0900_(ai_ci|as_ci|as_cs|bin))$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        // A text key compares under the column's own collation, which is the rule its unique index goes
+        // by and lets the index be used; the delivered text is brought to the column's character set, and a character that set
+        // lacks matches nothing. A script written for another server may not find this server's collation there; where it might
+        // not, it compares under one every version has: byte by byte where the column tells case or accents apart, else
+        // utf8mb4_unicode_ci.
+        // The delivered key is read as LONGTEXT, which MySQL cannot hash, so it is cut to the column's length: a delete of
+        // 20,000 rows took over 18 minutes without it. A key longer than that matches no row and is left to the insert to refuse.
+        private static KeyPart KeyPartMySql(MySqlColumnInfo c, string source, string targetAlias, bool portableCollation)
+        {
+            var target = $"{targetAlias}.{MyQuote(c.Name)}";
+            var delivered = $"{source}.{MyQuote(c.Name)}";
+            var bounded = c.CharMaxLength is > 0 and <= 4000;
+            if (!MySqlCharacterTypes.Contains(c.DataType))
+            {
+                var value = c.IsJson ? delivered : BuildSingleSelectExpressionMySql(c, source + ".");
+                return IsBinaryTypeMySql(c.DataType) && bounded
+                    ? new KeyPart(target, $"LEFT({value}, {c.CharMaxLength})", $" AND IFNULL(LENGTH({value}), 0) <= {c.CharMaxLength}")
+                    : new KeyPart(target, value);
+            }
+            var whole = bounded ? $" AND IFNULL(CHAR_LENGTH(RTRIM({delivered})), 0) <= {c.CharMaxLength}" : "";
+            if (bounded) delivered = $"LEFT({delivered}, {c.CharMaxLength})";
+            if (portableCollation || c.Collation == null || c.CharacterSet == null)
+            {
+                var collation = c.Collation != null && DistinguishingCollation.IsMatch(c.Collation) ? "utf8mb4_bin" : "utf8mb4_unicode_ci";
+                var own = CommonCollationMySql(c, collation);
+                var scanned = $"CONVERT({target} USING utf8mb4) COLLATE {own ?? collation}";
+                return new KeyPart(own == null ? scanned : target, $"CONVERT({delivered} USING utf8mb4) COLLATE {own ?? collation}", whole, scanned);
+            }
+            var converted = $"CONVERT({delivered} USING {c.CharacterSet})";
+            if (!c.CharacterSet.Equals("utf8mb4", StringComparison.OrdinalIgnoreCase))
+                whole += $" AND CONVERT({converted} USING utf8mb4) COLLATE utf8mb4_bin <=> CONVERT({delivered} USING utf8mb4) COLLATE utf8mb4_bin";
+            return new KeyPart(target, $"{converted} COLLATE {c.Collation}", whole);
+        }
+
+        private static readonly Regex DistinguishingCollation =
+            new("(_bin|_cs|_as_ci|_as_cs)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        // Key-column DDL for the delete-key temp table. A text key takes its column's length (a fixed 255 cut a longer key short,
+        // and two keys sharing their first 255 characters then matched each other); other types reuse the mapping JSON_TABLE
+        // uses, so a key compares identically whichever row source produced it.
+        private static string BuildDeleteKeyTableDdlMySql(List<MySqlColumnInfo> keys)
+        {
+            var defs = keys.Select(k => MySqlCharacterTypes.Contains(k.DataType)
+                ? $"{MyQuote(k.Name)} {(k.CharMaxLength is > 0 and <= 4000 ? $"VARCHAR({k.CharMaxLength})" : "LONGTEXT")} CHARACTER SET utf8mb4"
+                : $"{MyQuote(k.Name)} {GetMySqlTypeForJsonTable(k)}");
+            return $"CREATE TEMPORARY TABLE `{MySqlDeleteKeyTable}` (\n  RequiredPrimaryKey BIGINT AUTO_INCREMENT PRIMARY KEY,\n  {string.Join(",\n  ", defs)}\n);";
+        }
+
+        // An update that touches a row without changing it still fires that row's AFTER UPDATE triggers: on MySQL always,
+        // on MariaDB from 10.11.17 and 11.4.11 (MDEV-33083). So rows already present exactly as delivered are left out. Text
+        // is compared as utf8mb4 bytes, because a case-insensitive or PAD SPACE collation would call a real change equal,
+        // and a missed change is worse than an unneeded update; JSON is compared as documents.
+        private static string SameValueMySql(MySqlColumnInfo c, string live)
+        {
+            var delivered = BuildSingleSelectExpressionMySql(c, "jt.");
+            if (c.IsJson) return $"JSON_EXTRACT({live}, '$') <=> JSON_EXTRACT({delivered}, '$')";
+            if (MySqlCharacterTypes.Contains(c.DataType))
+                return $"CAST(CONVERT({live} USING utf8mb4) AS BINARY) <=> CAST(CONVERT({AsStoredMySql(c, delivered)} USING utf8mb4) AS BINARY)";
+            // MySQL refuses to compare a VECTOR at all (1210), so its bytes are compared.
+            if (c.DataType.Equals("vector", StringComparison.OrdinalIgnoreCase)) return $"HEX({live}) <=> HEX({delivered})";
+            return $"{live} <=> {delivered}";
+        }
+
+        // The engine drops a CHAR's trailing spaces, and a VARCHAR's past its length, without refusing the value.
+        private static string AsStoredMySql(MySqlColumnInfo c, string text) => c.DataType.ToLowerInvariant() switch
+        {
+            "char" => $"RTRIM({text})",
+            "varchar" when c.CharMaxLength is > 0 =>
+                $"IF(CHAR_LENGTH({text}) > {c.CharMaxLength} AND CHAR_LENGTH(RTRIM({text})) <= {c.CharMaxLength}, LEFT({text}, {c.CharMaxLength}), {text})",
+            _ => text
+        };
     }
+
+    // Read into its own type by JSON_TABLE, rather than as text or JSON.
+    private static bool HasTextTwinMySql(MySqlColumnInfo c) =>
+        !c.IsJson && GetMySqlTypeForJsonTable(c) is not "LONGTEXT";
+
+    private static string TextTwinMySql(MySqlColumnInfo c) => "_ss_text_" + c.Ordinal.ToString(CultureInfo.InvariantCulture);
 
     internal static List<MySqlColumnInfo> GetColumnInfoMySql(IDbCommand cmd, string databaseName, string tableName, bool excludeAutoIncrement, HashSet<string> jsonKeys = null)
     {
@@ -2139,7 +2424,10 @@ SELECT
     c.COLUMN_TYPE,
     c.EXTRA,
     c.GENERATION_EXPRESSION,
-    c.IS_NULLABLE
+    c.IS_NULLABLE,
+    c.CHARACTER_SET_NAME,
+    c.COLLATION_NAME,
+    c.ORDINAL_POSITION
 FROM INFORMATION_SCHEMA.COLUMNS c
 WHERE {MySqlNameMatch.Folded("c.TABLE_SCHEMA", "@db")}
   AND {MySqlNameMatch.Folded("c.TABLE_NAME", "@table")}
@@ -2179,6 +2467,9 @@ ORDER BY c.ORDINAL_POSITION;
                 ColumnType = reader.GetString(reader.GetOrdinal("COLUMN_TYPE")),
                 IsAutoIncrement = extra.Contains("auto_increment", StringComparison.OrdinalIgnoreCase),
                 IsNullable = reader.GetString(reader.GetOrdinal("IS_NULLABLE")) == "YES",
+                CharacterSet = reader.IsDBNull(reader.GetOrdinal("CHARACTER_SET_NAME")) ? null : reader.GetString(reader.GetOrdinal("CHARACTER_SET_NAME")),
+                Collation = reader.IsDBNull(reader.GetOrdinal("COLLATION_NAME")) ? null : reader.GetString(reader.GetOrdinal("COLLATION_NAME")),
+                Ordinal = Convert.ToInt32(reader.GetValue(reader.GetOrdinal("ORDINAL_POSITION")), CultureInfo.InvariantCulture),
                 IsJson = reader.GetString(reader.GetOrdinal("DATA_TYPE")).Equals("json", StringComparison.OrdinalIgnoreCase)
                          || jsonCheckColumns.Contains(colName)
             });
@@ -2243,36 +2534,6 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // "Illegal mix of collations" (1267) when the two sides differ.
     private static readonly HashSet<string> MySqlCharacterTypes = new(StringComparer.OrdinalIgnoreCase)
         { "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set" };
-
-    // The key columns whose type is character-based (so their comparisons need an explicit collation).
-    private static HashSet<string> GetStringKeyColumnsMySql(IDbCommand cmd, string databaseName, string tableName, string keyColumns)
-    {
-        var keyNames = new HashSet<string>(ParseKeyColumnsMySql(keyColumns), StringComparer.OrdinalIgnoreCase);
-        if (keyNames.Count == 0)
-            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var infos = GetColumnInfoMySql(cmd, databaseName, tableName, excludeAutoIncrement: false, jsonKeys: keyNames);
-        return new HashSet<string>(
-            infos.Where(c => MySqlCharacterTypes.Contains(c.DataType)).Select(c => c.Name),
-            StringComparer.OrdinalIgnoreCase);
-    }
-
-    // Builds one key-match predicate. String keys force a common collation on both sides:
-    // MariaDB 11.4 defaults new tables to utf8mb4_uca1400_ai_ci while a JSON_TABLE-extracted string
-    // column is utf8mb4_general_ci, so `Target.k = jt.k` raises "Illegal mix of collations" (1267).
-    // Forcing utf8mb4_unicode_ci on both sides (the same canonical the quench comparison path uses)
-    // resolves the mix without changing which rows match. The Target column is transcoded with
-    // CONVERT(... USING utf8mb4) FIRST so the collation is valid for its charset -- a non-utf8mb4 key
-    // (latin1 / legacy utf8mb3, common on the older MySQL 5.7 / MariaDB 10.2 databases the floor targets)
-    // would otherwise raise "COLLATION 'utf8mb4_unicode_ci' is not valid for CHARACTER SET 'latin1'" (1253);
-    // same fix as CHANGELOG #359 for the forge procs. Numeric/date keys carry no collation.
-    // A key written with a leading * compares NULL-safely (<=>), as KeyColumns and MatchColumns document.
-    private static string BuildKeyMatchMySql(string k, HashSet<string> stringKeys, string sourceAlias = "jt", HashSet<string> nullSafeKeys = null)
-    {
-        var op = nullSafeKeys?.Contains(k) == true ? "<=>" : "=";
-        return stringKeys.Contains(k)
-            ? $"CONVERT(Target.{MyQuote(k)} USING utf8mb4) COLLATE utf8mb4_unicode_ci {op} CONVERT({sourceAlias}.{MyQuote(k)} USING utf8mb4) COLLATE utf8mb4_unicode_ci"
-            : $"Target.{MyQuote(k)} {op} {sourceAlias}.{MyQuote(k)}";
-    }
 
     // ---- MariaDB 10.2-10.5 chunked shred -------------------------------------------------------
     //
@@ -2511,172 +2772,29 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     internal static string EscapeMySqlPayload(string json) =>
         (json ?? "[]").Replace("\\", "\\\\").Replace("'", "''");
 
-    // Key-column DDL for the delete-key temp table. String keys take their column's length (a fixed 255 cut a longer
-    // key short, and two keys sharing their first 255 characters then matched each other) and are declared utf8mb4/utf8mb4_unicode_ci
-    // so they meet BuildKeyMatchMySql's forced collation without a 1267 mix; other types reuse the same
-    // mapping JSON_TABLE uses, so a key compares identically whichever row source produced it.
-    private static string BuildDeleteKeyTableDdlMySql(List<string> keyColNames, List<MySqlColumnInfo> columns, HashSet<string> stringKeys)
-    {
-        var defs = keyColNames.Select(k =>
-        {
-            var col = columns.FirstOrDefault(c => string.Equals(c.Name, k, StringComparison.OrdinalIgnoreCase));
-            if (stringKeys.Contains(k))
-                return col is { CharMaxLength: > 0 and <= 4000 } sized
-                    ? $"{MyQuote(k)} VARCHAR({sized.CharMaxLength}) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-                    : $"{MyQuote(k)} LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci";
-            var type = col != null ? GetMySqlTypeForJsonTable(col) : "LONGTEXT";
-            return $"{MyQuote(k)} {type}";
-        });
-        return $"CREATE TEMPORARY TABLE `{MySqlDeleteKeyTable}` (\n  RequiredPrimaryKey BIGINT AUTO_INCREMENT PRIMARY KEY,\n  {string.Join(",\n  ", defs)}\n);";
-    }
-
-    private static string BuildDeleteStatementMySql(string databaseName, string tableName,
-        string jsonSource, string keyColumns, string mergeFilter, HashSet<string> stringKeys)
-    {
-        var keyColNames = ParseKeyColumnsMySql(keyColumns);
-        var nullSafe = NullSafeKeysMySql(keyColumns);
-        var sb = new StringBuilder();
-        sb.AppendLine(CultureInfo.InvariantCulture, $"DELETE Target FROM {MyObjectName(databaseName, tableName)} Target");
-        sb.AppendLine("WHERE NOT EXISTS (");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"  SELECT 1 FROM {jsonSource}");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"  WHERE {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, nullSafeKeys: nullSafe)))}");
-        sb.Append(")");
-        if (!string.IsNullOrWhiteSpace(mergeFilter))
-            sb.Append(CultureInfo.InvariantCulture, $"\nAND ({mergeFilter})");
-        sb.AppendLine(";");
-        return sb.ToString();
-    }
-
-    private static string BuildUpsertStatementMySql(string databaseName, string tableName,
-        string insertColumns, string selectExpressions, string jsonSource, IReadOnlyList<MySqlColumnInfo> updateColumns,
-        string tableData, string keyColumns, bool tokenizeScripts, string contentFileToken = null, string nullKeyUpdate = "")
-    {
-        var sb = new StringBuilder(nullKeyUpdate);
-        sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"SELECT {selectExpressions}");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"FROM {jsonSource}");
-
-        var keyColNames = ParseKeyColumnsMySql(keyColumns);
-        sb.AppendLine(BuildUpsertClauseMySql(databaseName, tableName, updateColumns, keyColNames) + ";");
-
-        return BuildWithJsonVariableMySql(tableName, tableData, sb.ToString(), tokenizeScripts, contentFileToken);
-    }
-
-    // The ON DUPLICATE KEY UPDATE clause, shared by the single-statement and chunked paths so the two
-    // cannot drift. Key columns are excluded (assigning them is a no-op that can confuse the optimizer);
-    // when nothing but keys is updatable, a self-assignment of the first column keeps the upsert legal.
-    private static string BuildUpsertClauseMySql(string databaseName, string tableName,
-        IReadOnlyList<MySqlColumnInfo> updateColumns, List<string> keyColNames)
-    {
-        var nonKeyColumns = updateColumns.Where(c => !keyColNames.Contains(c.Name, StringComparer.OrdinalIgnoreCase)).ToList();
-
-        if (nonKeyColumns.Count == 0)
-        {
-            var firstCol = MyQuote(updateColumns[0].Name);
-            return $"ON DUPLICATE KEY UPDATE {firstCol} = VALUES({firstCol})";
-        }
-
-        var updateAssignments = nonKeyColumns.Select(c =>
-        {
-            var colName = MyQuote(c.Name);
-            // JSON_EXTRACT(x,'$') normalizes the document for comparison and is portable across
-            // MySQL and MariaDB. MariaDB rejects CAST(x AS JSON) (JSON is a LONGTEXT alias with
-            // no native cast); MySQL keeps order-insensitive object equality on the extracted value.
-            return c.IsJson
-                ? $"  {colName} = IF(JSON_EXTRACT(VALUES({colName}), '$') = JSON_EXTRACT({MyObjectName(databaseName, tableName)}.{colName}, '$'), {MyObjectName(databaseName, tableName)}.{colName}, VALUES({colName}))"
-                : $"  {colName} = VALUES({colName})";
-        });
-        return "ON DUPLICATE KEY UPDATE\n" + string.Join(",\n", updateAssignments);
-    }
-
-    private static string BuildInsertStatementMySql(string databaseName, string tableName,
-        string insertColumns, string selectExpressions, string jsonSource,
-        string tableData, bool tokenizeScripts, string contentFileToken = null)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT IGNORE INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"SELECT {selectExpressions}");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"FROM {jsonSource};");
-
-        return BuildWithJsonVariableMySql(tableName, tableData, sb.ToString(), tokenizeScripts, contentFileToken);
-    }
-
-    // Emits the MariaDB 10.2-10.5 shred as one SET + statement pair per chunk, so the quadratic
+    // Emits the MariaDB 10.2-10.5 shred as one SET and its statements per chunk, so the quadratic
     // positional scan is bounded by the chunk instead of the whole table. When the merge deletes,
     // each chunk also appends its keys to a temp table and a single DELETE runs against the
     // completed set afterwards -- see MySqlDeleteKeyTable for why that cannot be chunked.
-    // updateColumns null => INSERT IGNORE (no update); stringKeys/mergeFilter null => no delete half.
-    internal static string BuildChunkedMergeMySql(string databaseName, string tableName,
-        string insertColumns, string selectExpressions, string jsonSource, IReadOnlyList<MySqlColumnInfo> updateColumns,
-        string keyColumns, IReadOnlyList<string> payloadRows, List<MySqlColumnInfo> columns,
-        HashSet<string> stringKeys, string mergeFilter, NullKeyMatchMySql nullKeys = null)
+    internal static string BuildChunkedMergeMySql(RowMergeMySql merge, bool mergeUpdate, bool mergeDelete,
+        IReadOnlyList<string> payloadRows, string mergeFilter)
     {
-        var keyColNames = ParseKeyColumnsMySql(keyColumns);
-        var withDelete = stringKeys != null;
         var sb = new StringBuilder();
-
-        sb.AppendLine(CultureInfo.InvariantCulture, $"-- Delivered in {(int)Math.Ceiling(payloadRows.Count / (double)MariaDbShredChunkRows)} chunks of up to {MariaDbShredChunkRows} rows:");
-        sb.AppendLine("-- this target has no JSON_TABLE, and the recursive-CTE shred is quadratic in payload size.");
-
-        if (withDelete)
-        {
-            sb.AppendLine($"DROP TEMPORARY TABLE IF EXISTS `{MySqlDeleteKeyTable}`;");
-            sb.AppendLine(BuildDeleteKeyTableDdlMySql(keyColNames, columns, stringKeys));
-            sb.AppendLine();
-        }
+        sb.Append(CultureInfo.InvariantCulture, $"-- Delivered in {(int)Math.Ceiling(payloadRows.Count / (double)MariaDbShredChunkRows)} chunks of up to {MariaDbShredChunkRows} rows:\n");
+        sb.Append("-- this target has no JSON_TABLE, and the recursive-CTE shred is quadratic in payload size.\n");
+        if (mergeDelete) sb.Append(merge.CreateKeyTable()).Append('\n');
 
         for (var offset = 0; offset < payloadRows.Count; offset += MariaDbShredChunkRows)
         {
             var chunk = JsonArrayOf(payloadRows.Skip(offset).Take(MariaDbShredChunkRows));
-            sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = '{EscapeMySqlPayload(chunk)}';");
-            if (nullKeys != null) sb.Append(nullKeys.Update(updateColumns));
-
-            if (updateColumns == null)
-                sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT IGNORE INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
-            else
-                sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT INTO {MyObjectName(databaseName, tableName)} ({insertColumns})");
-            sb.AppendLine(CultureInfo.InvariantCulture, $"SELECT {selectExpressions}");
-
-            if (updateColumns != null)
-            {
-                var filtered = jsonSource + "\n" + BuildChangedRowsFilterMySql(databaseName, tableName, columns);
-                sb.AppendLine("FROM " + (nullKeys?.AndNotMatched(filtered) ?? filtered));
-                sb.Append(BuildUpsertClauseMySql(databaseName, tableName, updateColumns, keyColNames));
-            }
-            else
-                sb.Append("FROM " + (nullKeys?.WhereNotMatched(jsonSource) ?? jsonSource));
-            sb.AppendLine(";");
-
-            if (withDelete)
-            {
-                sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT INTO `{MySqlDeleteKeyTable}` ({string.Join(", ", keyColNames.Select(k => $"{MyQuote(k)}"))})");
-                sb.AppendLine(CultureInfo.InvariantCulture, $"SELECT {string.Join(", ", keyColNames.Select(k => $"jt.{MyQuote(k)}"))}");
-                sb.AppendLine(CultureInfo.InvariantCulture, $"FROM {jsonSource};");
-            }
-            sb.AppendLine();
+            sb.Append(CultureInfo.InvariantCulture, $"SET @json_data = '{EscapeMySqlPayload(chunk)}';\n");
+            if (mergeUpdate) sb.Append(merge.Update());
+            sb.Append(merge.Insert());
+            if (mergeDelete) sb.Append(merge.KeepKeys());
+            sb.Append('\n');
         }
 
-        if (withDelete)
-        {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"DELETE Target FROM {MyObjectName(databaseName, tableName)} Target");
-            var nullSafe = NullSafeKeysMySql(keyColumns);
-            if (nullSafe.Count > 0)
-            {
-                // A NULL-safe key can match on NULL, which the anti-join's "K.key IS NULL" would read as no match.
-                sb.AppendLine($"WHERE NOT EXISTS (SELECT 1 FROM `{MySqlDeleteKeyTable}` K");
-                sb.Append(CultureInfo.InvariantCulture, $"  WHERE {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, "K", nullSafe)))})");
-            }
-            else
-            {
-                sb.AppendLine($"LEFT JOIN `{MySqlDeleteKeyTable}` K");
-                sb.AppendLine(CultureInfo.InvariantCulture, $"  ON {string.Join(" AND ", keyColNames.Select(k => BuildKeyMatchMySql(k, stringKeys, "K")))}");
-                sb.Append(CultureInfo.InvariantCulture, $"WHERE K.{MyQuote(keyColNames[0])} IS NULL");
-            }
-            if (!string.IsNullOrWhiteSpace(mergeFilter))
-                sb.Append(CultureInfo.InvariantCulture, $"\nAND ({mergeFilter})");
-            sb.AppendLine(";");
-            sb.AppendLine($"DROP TEMPORARY TABLE `{MySqlDeleteKeyTable}`;");
-        }
+        if (mergeDelete) sb.Append(merge.DeleteByKeyTable(mergeFilter));
         return sb.ToString();
     }
 
@@ -2852,11 +2970,29 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         var scalar = isMariaDb ? $"SchemaSmith_JsonScalarStr({value})" : $"JSON_UNQUOTE({value})";
         if (dataType != null && MySqlNumberTypes.Contains(dataType))
             scalar = $"IF(JSON_TYPE({value}) = 'BOOLEAN', IF(JSON_UNQUOTE({value}) = 'true', '1', '0'), {scalar})";
-        if (string.Equals(dataType, "year", StringComparison.OrdinalIgnoreCase))
-            scalar = $"CAST({scalar} AS SIGNED)";
+        scalar = InColumnTypeMySql(column, scalar);
         return isMariaDb
             ? $"{scalar} AS {MyQuote(name)}"
             : $"IF(JSON_TYPE({value}) = 'NULL', NULL, {scalar}) AS {MyQuote(name)}";
+    }
+
+    // The text of a value in its column's type, so it compares as a typed JSON_TABLE column does: as text, a BIGINT key met
+    // its neighbour past 2^53, and 1.239 never equalled the 1.24 a DECIMAL(5,2) stores. The precision is the widest there is,
+    // which leaves a value the column cannot hold for the table to refuse. FLOAT and DOUBLE stay text.
+    private static string InColumnTypeMySql(MySqlColumnInfo column, string scalar)
+    {
+        if (column is not { DataType: { } dataType }) return scalar;
+        var fraction = column.DatetimePrecision is > 0 ? $"({column.DatetimePrecision})" : "";
+        return dataType.ToLowerInvariant() switch
+        {
+            "tinyint" or "smallint" or "mediumint" or "int" or "integer" or "bigint" => $"CAST({scalar} AS DECIMAL(65,0))",
+            "decimal" or "numeric" => $"CAST({scalar} AS DECIMAL(65,{column.NumericScale ?? 0}))",
+            "year" => $"CAST({scalar} AS SIGNED)",
+            "date" => $"CAST({scalar} AS DATE)",
+            "datetime" or "timestamp" => $"CAST({scalar} AS DATETIME{fraction})",
+            "time" => $"CAST({scalar} AS TIME{fraction})",
+            _ => scalar
+        };
     }
 
     private static List<string> JsonValueNamesMySql(List<MySqlColumnInfo> columns) =>
@@ -2882,7 +3018,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         }
         if (hasJsonTable)
             return "JSON_TABLE(\n    @json_data,\n    '$[*]' COLUMNS (\n      " +
-                   BuildJsonTableColumnsMySql(columns) + "\n    )\n  ) AS jt";
+                   BuildJsonTableColumnsMySql(columns, withTextTwins: isMariaDb) + "\n    )\n  ) AS jt";
 
         if (!isMariaDb)
             throw new NotSupportedException(
@@ -2902,14 +3038,19 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
                "    ) AS _ss_jt\n  ) AS jt";
     }
 
-    private static string BuildJsonTableColumnsMySql(List<MySqlColumnInfo> columns)
+    private static string BuildJsonTableColumnsMySql(List<MySqlColumnInfo> columns, bool withTextTwins = false)
     {
         var definitions = new List<string>();
         foreach (var col in columns)
         {
             var mysqlType = GetMySqlTypeForJsonTable(col);
             var jsonPath = $"$.{MyJsonPathMember(col.Name)}";
-            definitions.Add($"{MyQuote(col.Name)} {WithJsonTableCharset(mysqlType)} PATH '{jsonPath}'");
+            // ERROR ON ERROR: without it a value the type cannot hold arrives as NULL (MySQL), and an object or array in a
+            // plain column does on both engines. A decimal or a time with more places than the column is still rounded.
+            var refuse = col.IsJson ? "" : " NULL ON EMPTY ERROR ON ERROR";
+            definitions.Add($"{MyQuote(col.Name)} {WithJsonTableCharset(mysqlType)} PATH '{jsonPath}'{refuse}");
+            if (withTextTwins && HasTextTwinMySql(col))
+                definitions.Add($"{MyQuote(TextTwinMySql(col))} {WithJsonTableCharset("LONGTEXT")} PATH '{jsonPath}'{refuse}");
             // Geometry carries a "<col>.STSrid" companion beside its WKT; declare it so the SELECT can
             // rebuild the value in its own reference system. Absent in pre-companion packages -> NULL.
             if (IsGeometryTypeMySql(col.DataType))
@@ -2921,8 +3062,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // A JSON_TABLE text column with no charset is utf8mb4 on MySQL and on MariaDB up to 11.4.12, but takes the
     // database's default from 11.4.13 (and on 11.8, 12.3, 13): in a latin1 database a 4-byte character arrived as '?'.
     private static string WithJsonTableCharset(string jsonTableType) =>
-        jsonTableType.StartsWith("CHAR", StringComparison.Ordinal) || jsonTableType.StartsWith("VARCHAR", StringComparison.Ordinal)
-            || jsonTableType == "LONGTEXT"
+        jsonTableType == "LONGTEXT"
             ? jsonTableType + " CHARACTER SET utf8mb4"
             : jsonTableType;
 
@@ -2959,24 +3099,14 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
                 : "TIME",
             // Read as a number: MariaDB's JSON_TABLE YEAR column turned 0 into 2000; the number 0 stores as 0000.
             "year" => "SMALLINT",
-            "char" => col.CharMaxLength.HasValue
-                ? $"CHAR({col.CharMaxLength})"
-                : "CHAR(255)",
-            "varchar" => col.CharMaxLength.HasValue
-                ? $"VARCHAR({col.CharMaxLength})"
-                : "VARCHAR(65535)",
+            // Read whole, not at the column's length, which would cut a longer value before the table could refuse it.
+            "char" or "varchar" => "LONGTEXT",
             // LONGTEXT, not TEXT: TEXT holds 64 KB, and a longer value (base64 for a blob) arrived NULL or truncated.
             "binary" or "varbinary" or "tinyblob" or "blob" or "mediumblob" or "longblob" or "vector"
                 => "LONGTEXT",
             "tinytext" or "text" or "mediumtext" or "longtext" => "LONGTEXT",
-            // Read ENUM/SET as text in JSON_TABLE: MySQL accepts the raw `enum(...)`/`set(...)`
-            // column type here, but MariaDB rejects it. The extracted string value coerces back
-            // into the real ENUM/SET column on INSERT, so VARCHAR is behavior-identical on MySQL
-            // and portable to MariaDB. CHARACTER_MAXIMUM_LENGTH holds the longest member (ENUM)
-            // or the full members-with-separators length (SET).
-            "enum" or "set" => col.CharMaxLength.HasValue
-                ? $"VARCHAR({col.CharMaxLength})"
-                : "VARCHAR(65535)",
+            // MySQL accepts the raw enum(...)/set(...) type here, MariaDB does not; the text converts on INSERT.
+            "enum" or "set" => "LONGTEXT",
             "json" => "JSON",
             "geometry" or "point" or "linestring" or "polygon" or "multipoint"
                 or "multilinestring" or "multipolygon" or "geometrycollection" or "geomcollection" => "LONGTEXT",
@@ -3020,43 +3150,6 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         return $"{qualifier}{MyQuote(c.Name)}";
     }
 
-    private static readonly HashSet<string> MySqlTextTypes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set"
-    };
-
-    // An upsert that touches a row without changing it still fires that row's AFTER UPDATE triggers: on MySQL always,
-    // on MariaDB from 10.11.17 and 11.4.11 (MDEV-33083). So rows already present exactly as delivered are left out. Text
-    // is compared as utf8mb4 bytes, because a case-insensitive or PAD SPACE collation would call a real change equal,
-    // and a missed change is worse than an unneeded update; JSON is compared as documents, as the update clause does.
-    // Rows whose key is not in the target yet, for an insert that must not touch the rows already there. Null when no
-    // key column is known (no primary key and no MatchColumns), where the caller keeps its upsert.
-    internal static string BuildMissingRowsFilterMySql(string databaseName, string tableName, List<MySqlColumnInfo> columns, string keyColumns)
-    {
-        var keys = ParseKeyColumnsMySql(keyColumns);
-        var matches = columns.Where(c => keys.Contains(c.Name, StringComparer.OrdinalIgnoreCase))
-            .Select(c => $"_ss_live.{MyQuote(c.Name)} <=> {BuildSingleSelectExpressionMySql(c, "jt.")}").ToList();
-        if (matches.Count == 0) return null;
-        return $"WHERE NOT EXISTS (SELECT 1 FROM {MyObjectName(databaseName, tableName)} _ss_live WHERE {string.Join(" AND ", matches)})";
-    }
-
-    private static string BuildChangedRowsFilterMySql(string databaseName, string tableName, List<MySqlColumnInfo> columns)
-    {
-        var matches = columns.Select(c =>
-        {
-            var live = $"_ss_live.{MyQuote(c.Name)}";
-            var delivered = BuildSingleSelectExpressionMySql(c, "jt.");
-            if (c.IsJson) return $"JSON_EXTRACT({live}, '$') <=> JSON_EXTRACT({delivered}, '$')";
-            if (MySqlTextTypes.Contains(c.DataType))
-                return $"CAST(CONVERT({live} USING utf8mb4) AS BINARY) <=> CAST(CONVERT({delivered} USING utf8mb4) AS BINARY)";
-            // MySQL refuses to compare a VECTOR at all (1210), so its bytes are compared.
-            if (c.DataType.Equals("vector", StringComparison.OrdinalIgnoreCase)) return $"HEX({live}) <=> HEX({delivered})";
-            return $"{live} <=> {delivered}";
-        });
-        return $"WHERE NOT EXISTS (SELECT 1 FROM {MyObjectName(databaseName, tableName)} _ss_live\n" +
-               $"                  WHERE {string.Join("\n                    AND ", matches)})";
-    }
-
     private static List<string> ParseKeyColumnsMySql(string keyColumns)
     {
         if (string.IsNullOrWhiteSpace(keyColumns))
@@ -3067,15 +3160,6 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
             .Where(c => !string.IsNullOrWhiteSpace(c))
             .ToList();
     }
-
-    // The key columns written with a leading *, which compare NULL-safely.
-    private static HashSet<string> NullSafeKeysMySql(string keyColumns) =>
-        string.IsNullOrWhiteSpace(keyColumns)
-            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            : Identifier.SplitDelimitedList(keyColumns, Platform.MySQL)
-                .Where(c => c.Trim().StartsWith('*'))
-                .Select(c => Identifier.Unwrap(c.Trim().TrimStart('*').Trim(), Platform.MySQL))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     internal class MySqlColumnInfo
     {
@@ -3088,6 +3172,9 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         public string ColumnType { get; init; } = "";
         public bool IsAutoIncrement { get; init; }
         public bool IsNullable { get; init; } = true;
+        public string CharacterSet { get; init; }
+        public string Collation { get; init; }
+        public int Ordinal { get; init; }
 
         // JSON on MySQL is a native DATA_TYPE ('json'); on MariaDB it is a LONGTEXT alias detected via
         // its auto-created json_valid(<col>) CHECK constraint. Either way the column gets JSON-aware

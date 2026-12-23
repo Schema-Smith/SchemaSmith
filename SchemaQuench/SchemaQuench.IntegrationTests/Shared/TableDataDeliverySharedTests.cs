@@ -427,7 +427,6 @@ public abstract class TableDataDeliverySharedTests
         command.ExecuteNonQuery();
 
         var tableData = @"[{""code"":""A001"",""name"":""Updated"",""value"":15.00,""active"":1},{""code"":""B002"",""name"":""New Item"",""value"":25.00,""active"":1}]";
-        // Insert/Update maps to INSERT ON DUPLICATE KEY UPDATE in MySQL
         var script = BuildMergeScript(command, _testDb,_testTableName,
             tableData, "`code`", mergeUpdate: true, mergeDelete: false, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null);
@@ -452,7 +451,6 @@ public abstract class TableDataDeliverySharedTests
         command.ExecuteNonQuery();
 
         var tableData = @"[{""code"":""A001"",""name"":""ShouldNotUpdate"",""value"":99.00,""active"":1},{""code"":""B002"",""name"":""New Item"",""value"":25.00,""active"":1}]";
-        // Insert only maps to INSERT IGNORE in MySQL
         var script = BuildMergeScript(command, _testDb,_testTableName,
             tableData, "`code`", mergeUpdate: false, mergeDelete: false, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null);
@@ -735,8 +733,6 @@ public abstract class TableDataDeliverySharedTests
 
             var childData = @"[{""id"":10,""parent_id"":1,""value"":""Child 1""}]";
 
-            // Insert/Update (ON DUPLICATE KEY UPDATE) surfaces FK errors.
-            // Insert-only would use INSERT IGNORE which swallows FK violations.
             var childScript = BuildMergeScript(command, _testDb,childTable,
                 childData, "`id`", mergeUpdate: true, mergeDelete: false, disableTriggers: false,
                 tokenizeScripts: false, mergeFilter: null);

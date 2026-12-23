@@ -220,16 +220,15 @@ public class MergeScriptHelperTests
         var rows = MergeScriptHelper.SplitJsonArrayRows(BuildPayload(rowCount));
         var columns = new List<MergeScriptHelper.MySqlColumnInfo>
         {
-            new() { Name = "Id", DataType = "int" }
+            new() { Name = "Id", DataType = "int" }, new() { Name = "Name", DataType = "varchar" }
         };
-        var sql = MergeScriptHelper.BuildChunkedMergeMySql("db", "t", "`Id`, `Name`", "jt.`Id`, jt.`Name`",
-            "(SELECT 1) AS jt", [new() { Name = "Id", DataType = "int" }, new() { Name = "Name", DataType = "varchar" }], "`Id`", rows, columns,
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase), null);
+        var sql = MergeScriptHelper.BuildChunkedMergeMySql(MergeOf(columns), mergeUpdate: true, mergeDelete: true, rows, null);
 
         Assert.Multiple(() =>
         {
             Assert.That(CountOf(sql, "SET @json_data"), Is.EqualTo(expectedChunks), "One payload assignment per chunk.");
-            Assert.That(CountOf(sql, "INSERT INTO `db`.`t`"), Is.EqualTo(expectedChunks), "One upsert per chunk.");
+            Assert.That(CountOf(sql, "INSERT INTO `db`.`t`"), Is.EqualTo(expectedChunks), "One insert per chunk.");
+            Assert.That(CountOf(sql, "STRAIGHT_JOIN `db`.`t`"), Is.EqualTo(expectedChunks), "One update per chunk.");
             Assert.That(CountOf(sql, "DELETE Target"), Is.EqualTo(1), "The delete must run exactly once.");
             Assert.That(CountOf(sql, "CREATE TEMPORARY TABLE `_ss_merge_keys`"), Is.EqualTo(1));
             Assert.That(CountOf(sql, "DROP TEMPORARY TABLE `_ss_merge_keys`"), Is.EqualTo(1));
@@ -252,8 +251,7 @@ public class MergeScriptHelperTests
         Assert.That(MergeScriptHelper.TryChunkMySqlPayload(false, false, payload, out var rows), Is.True);
         var columns = new List<MergeScriptHelper.MySqlColumnInfo> { new() { Name = "Id", DataType = "int" } };
 
-        var sql = MergeScriptHelper.BuildChunkedMergeMySql("db", "t", "`Id`, `When`", "jt.`Id`, jt.`When`",
-            "(SELECT 1) AS jt", null, "`Id`", rows, columns, null, null);
+        var sql = MergeScriptHelper.BuildChunkedMergeMySql(MergeOf(columns), mergeUpdate: false, mergeDelete: false, rows, null);
 
         Assert.That(CountOf(sql, when), Is.EqualTo(MergeScriptHelper.MariaDbShredChunkRows + 1));
     }
@@ -269,8 +267,7 @@ public class MergeScriptHelperTests
         Assert.That(rows, Is.EqualTo(rowText), "each row is split out as the exact text it arrived in");
         var columns = new List<MergeScriptHelper.MySqlColumnInfo> { new() { Name = "Id", DataType = "int" } };
 
-        var sql = MergeScriptHelper.BuildChunkedMergeMySql("db", "t", "`Id`, `Amount`", "jt.`Id`, jt.`Amount`",
-            "(SELECT 1) AS jt", null, "`Id`", rows, columns, null, null);
+        var sql = MergeScriptHelper.BuildChunkedMergeMySql(MergeOf(columns), mergeUpdate: false, mergeDelete: false, rows, null);
 
         Assert.That(CountOf(sql, "12345678901234567890.123456789"), Is.EqualTo(MergeScriptHelper.MariaDbShredChunkRows + 1));
     }
@@ -281,17 +278,20 @@ public class MergeScriptHelperTests
         var noDeleteChunks = 2;
         var rows = MergeScriptHelper.SplitJsonArrayRows(BuildPayload(MergeScriptHelper.MariaDbShredChunkRows * noDeleteChunks));
         var columns = new List<MergeScriptHelper.MySqlColumnInfo> { new() { Name = "Id", DataType = "int" } };
-        var sql = MergeScriptHelper.BuildChunkedMergeMySql("db", "t", "`Id`", "jt.`Id`",
-            "(SELECT 1) AS jt", null, "`Id`", rows, columns, null, null);
+        var sql = MergeScriptHelper.BuildChunkedMergeMySql(MergeOf(columns), mergeUpdate: false, mergeDelete: false, rows, null);
 
         Assert.Multiple(() =>
         {
             Assert.That(CountOf(sql, "SET @json_data"), Is.EqualTo(noDeleteChunks));
-            Assert.That(CountOf(sql, "INSERT IGNORE INTO `db`.`t`"), Is.EqualTo(noDeleteChunks), "No update columns => INSERT IGNORE.");
+            Assert.That(CountOf(sql, "INSERT INTO `db`.`t`"), Is.EqualTo(noDeleteChunks));
+            Assert.That(sql, Does.Not.Contain("UPDATE"), "an insert-only delivery updates nothing");
             Assert.That(sql, Does.Not.Contain("_ss_merge_keys"), "No delete half means no key table.");
             Assert.That(sql, Does.Not.Contain("DELETE Target"));
         });
     }
+
+    private static MergeScriptHelper.RowMergeMySql MergeOf(List<MergeScriptHelper.MySqlColumnInfo> columns, string keys = "`Id`") =>
+        new("db", "t", columns, "(SELECT 1) AS jt", keys, portableCollation: false, hasTextTwins: false);
 
     private static int CountOf(string haystack, string needle)
     {
@@ -605,7 +605,7 @@ public class MergeScriptHelperTests
     }
 
     [Test]
-    public void BuildMergeScript_SqlServer_WithDisableTriggers_IncludesTriggerStatements()
+    public void BuildMergeScript_SqlServer_WithDisableTriggers_TurnsOffOnlyThoseThatAreOn_InOneTransaction()
     {
         var cmd = CreateSqlServerShapeCommand([new("Id", "int")]);
 
@@ -614,8 +614,9 @@ public class MergeScriptHelperTests
             mergeUpdate: false, mergeDelete: false, disableTriggers: true,
             tokenizeScripts: false, mergeFilter: null);
 
-        Assert.That(result, Does.Contain("DISABLE TRIGGER ALL"));
-        Assert.That(result, Does.Contain("ENABLE TRIGGER ALL"));
+        Assert.That(result, Does.Contain("BEGIN TRANSACTION").And.Contain("COMMIT TRANSACTION"));
+        Assert.That(result, Does.Contain("is_disabled = 0"));
+        Assert.That(result, Does.Not.Contain("TRIGGER ALL"));
     }
 
     [Test]
@@ -858,7 +859,9 @@ public class MergeScriptHelperTests
             tokenizeScripts: false, mergeFilter: null);
 
         Assert.That(result, Does.Contain("DISABLE TRIGGER ALL"));
-        Assert.That(result, Does.Contain("ENABLE TRIGGER ALL"));
+        // By name, and only those that were on.
+        Assert.That(result, Does.Contain("tgenabled <> 'D'").And.Contain("EXECUTE triggers_on"));
+        Assert.That(result, Does.Not.Contain("ENABLE TRIGGER ALL"));
     }
 
     [Test]
@@ -1091,7 +1094,7 @@ public class MergeScriptHelperTests
     #region BuildMergeScript - MySQL Tests
 
     [Test]
-    public void BuildMergeScript_MySQL_Insert_GeneratesInsertIgnore()
+    public void BuildMergeScript_MySQL_Insert_InsertsTheRowsWhoseKeyIsMissing()
     {
         var cmd = CreateMySqlMockCommand(new MySqlColumnDef[]
         {
@@ -1104,7 +1107,10 @@ public class MergeScriptHelperTests
             mergeUpdate: false, mergeDelete: false, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null);
 
-        Assert.That(result, Does.Contain("INSERT IGNORE INTO `testdb`.`testtable`"));
+        // A plain INSERT of the rows whose key is missing: IGNORE also dropped or changed a row the table refuses (#881).
+        Assert.That(result, Does.Contain("INSERT INTO `testdb`.`testtable`"));
+        Assert.That(result, Does.Contain("WHERE NOT EXISTS (SELECT 1 FROM `testdb`.`testtable` Target WHERE Target.`id` = jt.`id`)"));
+        Assert.That(result, Does.Not.Contain("IGNORE").And.Not.Contain("UPDATE"));
         Assert.That(result, Does.Contain("JSON_TABLE("));
         Assert.That(result, Does.Not.Contain("ON DUPLICATE KEY"));
     }
@@ -1151,7 +1157,7 @@ public class MergeScriptHelperTests
     }
 
     [Test]
-    public void BuildMergeScript_MySQL_InsertUpdate_GeneratesOnDuplicateKey()
+    public void BuildMergeScript_MySQL_InsertUpdate_UpdatesByKeyThenInserts()
     {
         var cmd = CreateMySqlMockCommand(new MySqlColumnDef[]
         {
@@ -1165,13 +1171,14 @@ public class MergeScriptHelperTests
             tokenizeScripts: false, mergeFilter: null);
 
         Assert.That(result, Does.Contain("INSERT INTO `testdb`.`testtable`"));
-        Assert.That(result, Does.Contain("ON DUPLICATE KEY UPDATE"));
-        Assert.That(result, Does.Contain("`name` = VALUES(`name`)"));
-        Assert.That(result, Does.Not.Contain("`id` = VALUES(`id`)"));
+        // Matched on the key alone: ON DUPLICATE KEY UPDATE also overwrote a row that shares a second unique value (#880).
+        Assert.That(result, Does.Contain("STRAIGHT_JOIN `testdb`.`testtable` Target\n  ON Target.`id` = jt.`id`"));
+        Assert.That(result, Does.Contain("SET Target.`name` = jt.`name`"));
+        Assert.That(result, Does.Not.Contain("ON DUPLICATE KEY").And.Not.Contain("SET Target.`id`"));
     }
 
     [Test]
-    public void BuildMergeScript_MySQL_InsertUpdateDelete_UsesUpsertPlusDelete()
+    public void BuildMergeScript_MySQL_InsertUpdateDelete_UpdatesInsertsAndDeletes()
     {
         var cmd = CreateMySqlMockCommand(new MySqlColumnDef[]
         {
@@ -1186,9 +1193,8 @@ public class MergeScriptHelperTests
 
         // Must NOT use REPLACE INTO — it deletes+reinserts, breaking ON DELETE RESTRICT FKs
         Assert.That(result, Does.Not.Contain("REPLACE INTO"));
-        // Should use upsert (INSERT ... ON DUPLICATE KEY UPDATE)
         Assert.That(result, Does.Contain("INSERT INTO `testdb`.`testtable`"));
-        Assert.That(result, Does.Contain("ON DUPLICATE KEY UPDATE"));
+        Assert.That(result, Does.Contain("STRAIGHT_JOIN `testdb`.`testtable` Target"));
         // Should have a delete pass for rows not in source (MySQL multi-table delete syntax)
         Assert.That(result, Does.Contain("DELETE Target FROM `testdb`.`testtable` Target"));
         Assert.That(result, Does.Contain("NOT EXISTS"));
@@ -1210,13 +1216,13 @@ public class MergeScriptHelperTests
             tokenizeScripts: false, mergeFilter: null);
 
         // Delete pass should join on both key columns. The numeric key compares plainly; the string
-        // key forces utf8mb4_unicode_ci on both sides so a MariaDB 11.4 target column
+        // key, whose collation is not known here, forces utf8mb4_unicode_ci on both sides so a MariaDB 11.4 target column
         // (utf8mb4_uca1400_ai_ci) and a JSON_TABLE-extracted value (utf8mb4_general_ci) don't raise
         // "Illegal mix of collations" (1267).
         Assert.That(result, Does.Contain("Target.`id` = jt.`id`"));
         // String keys transcode both sides to utf8mb4 before collating so the forced collation is valid for a
-        // non-utf8mb4 key column (latin1 / utf8mb3) — see BuildKeyMatchMySql / CHANGELOG #359.
-        Assert.That(result, Does.Contain("CONVERT(Target.`code` USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(jt.`code` USING utf8mb4) COLLATE utf8mb4_unicode_ci"));
+        // non-utf8mb4 key column (latin1 / utf8mb3) — see KeyMatchMySql / CHANGELOG #359.
+        Assert.That(result, Does.Contain("CONVERT(Target.`code` USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(LEFT(jt.`code`, 10) USING utf8mb4) COLLATE utf8mb4_unicode_ci"));
     }
 
     [Test]
@@ -1382,10 +1388,10 @@ public class MergeScriptHelperTests
             mergeUpdate: false, mergeDelete: false, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null);
 
-        Assert.That(result, Does.Contain("`int_col` INT PATH '$.int_col'"));
+        Assert.That(result, Does.Contain("`int_col` INT PATH '$.int_col' NULL ON EMPTY ERROR ON ERROR"));
         Assert.That(result, Does.Contain("`dec_col` DECIMAL(10,2) PATH '$.dec_col'"));
         Assert.That(result, Does.Contain("`dt_col` DATETIME(6) PATH '$.dt_col'"));
-        Assert.That(result, Does.Contain("`vc_col` VARCHAR(100) CHARACTER SET utf8mb4 PATH '$.vc_col'"));
+        Assert.That(result, Does.Contain("`vc_col` LONGTEXT CHARACTER SET utf8mb4 PATH '$.vc_col' NULL ON EMPTY ERROR ON ERROR"));
         Assert.That(result, Does.Contain("`json_col` JSON PATH '$.json_col'"));
     }
 
@@ -1402,7 +1408,7 @@ public class MergeScriptHelperTests
             mergeUpdate: false, mergeDelete: false, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null);
 
-        Assert.That(result, Does.Contain("FROM_BASE64(`data`)"));
+        Assert.That(result, Does.Contain("FROM_BASE64(jt.`data`)"));
         Assert.That(result, Does.Contain("`data` LONGTEXT CHARACTER SET utf8mb4 PATH '$.data'"));
     }
 
@@ -1419,7 +1425,7 @@ public class MergeScriptHelperTests
             mergeUpdate: false, mergeDelete: false, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null);
 
-        Assert.That(result, Does.Contain("ST_GeomFromText(`location`, COALESCE(`location.STSrid`, 0))"));
+        Assert.That(result, Does.Contain("ST_GeomFromText(jt.`location`, COALESCE(jt.`location.STSrid`, 0))"));
     }
 
     [Test]
@@ -1440,7 +1446,7 @@ public class MergeScriptHelperTests
     }
 
     [Test]
-    public void BuildMergeScript_MySQL_AllColumnsAreKeys_UsesNoOpUpdate()
+    public void BuildMergeScript_MySQL_AllColumnsAreKeys_UpdatesNothing()
     {
         var cmd = CreateMySqlMockCommand(new MySqlColumnDef[]
         {
@@ -1453,12 +1459,12 @@ public class MergeScriptHelperTests
             mergeUpdate: true, mergeDelete: false, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null);
 
-        Assert.That(result, Does.Contain("ON DUPLICATE KEY UPDATE"));
-        Assert.That(result, Does.Contain("`id` = VALUES(`id`)"));
+        Assert.That(result, Does.Not.Contain("UPDATE"));
+        Assert.That(result, Does.Contain("INSERT INTO `testdb`.`testtable`"));
     }
 
     [Test]
-    public void BuildMergeScript_MySQL_JsonColumn_UsesConditionalComparisonInUpsert()
+    public void BuildMergeScript_MySQL_JsonColumn_KeepsADocumentThatDiffersOnlyInForm()
     {
         var cmd = CreateMySqlMockCommand(new MySqlColumnDef[]
         {
@@ -1474,11 +1480,11 @@ public class MergeScriptHelperTests
 
         // JSON column should use conditional comparison to prevent false updates from key reordering.
         // JSON_EXTRACT(x,'$') is the MySQL/MariaDB-portable form (MariaDB rejects CAST(x AS JSON)).
-        Assert.That(result, Does.Contain("IF(JSON_EXTRACT(VALUES(`metadata`), '$') = JSON_EXTRACT(`testdb`.`testtable`.`metadata`, '$'), `testdb`.`testtable`.`metadata`, VALUES(`metadata`))"));
+        Assert.That(result, Does.Contain("Target.`metadata` = IF(JSON_EXTRACT(Target.`metadata`, '$') <=> JSON_EXTRACT(IF(JSON_TYPE(jt.`metadata`) = 'NULL', NULL, jt.`metadata`), '$'), Target.`metadata`,"));
 
         // Non-JSON column should use simple assignment
-        Assert.That(result, Does.Contain("`name` = VALUES(`name`)"));
-        Assert.That(result, Does.Not.Contain("IF(JSON_EXTRACT(VALUES(`name`)"));
+        Assert.That(result, Does.Contain("Target.`name` = jt.`name`"));
+        Assert.That(result, Does.Not.Contain("IF(JSON_EXTRACT(Target.`name`"));
     }
 
     [Test]
@@ -1944,13 +1950,13 @@ public class MergeScriptHelperTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(result, Does.Contain("[Geo] NVARCHAR(4000), [Geo.STSrid] INT"));
+            Assert.That(result, Does.Contain("[Geo] NVARCHAR(MAX), [Geo.STSrid] INT"));
             Assert.That(result, Does.Contain("geography::STGeomFromText([Geo], COALESCE([Geo.STSrid], 4326)) AS [Geo]"));
             Assert.That(result, Does.Contain("[At] NVARCHAR(50)"));
             Assert.That(result, Does.Contain("[Doc] xml([s].[docs])"));
-            Assert.That(result, Does.Contain("[Code] s.Code,"), "an alias type is named as declared, and takes no length of its own");
-            Assert.That(result, Does.Contain("[Big] varchar(MAX)"), "a system type is named as the catalog names it");
-            Assert.That(result, Does.Contain("[it's \"x\\] nvarchar(20)").Or.Contain("[it's \"x\\] NVARCHAR(20)"));
+            Assert.That(result, Does.Contain("[Code] NVARCHAR(MAX),"), "text is read whole, an alias type's too");
+            Assert.That(result, Does.Contain("[Big] VARCHAR(MAX)"));
+            Assert.That(result, Does.Contain("[it's \"x\\] NVARCHAR(MAX)"));
             Assert.That(result, Does.Contain("[it's \"x\\ (as JSON)] NVARCHAR(MAX) '$.\"it''s \\\"x\\\\\"' AS JSON"));
             Assert.That(result, Does.Contain("COALESCE([it's \"x\\], [it's \"x\\ (as JSON)]) AS [it's \"x\\]"));
         });
@@ -2258,7 +2264,8 @@ public class MergeScriptHelperTests
     private record MySqlColumnDef(
         string Name, string DataType, long? CharMaxLen,
         long? NumPrec, long? NumScale, int? DtPrec,
-        string ColType, string Extra, string GenExpr, bool Nullable = true);
+        string ColType, string Extra, string GenExpr, bool Nullable = true,
+        string CharacterSet = null, string Collation = null);
 
     private static IDbCommand CreateMySqlMockCommand(MySqlColumnDef[] columns)
     {
@@ -2302,6 +2309,9 @@ public class MergeScriptHelperTests
         reader.GetOrdinal("EXTRA").Returns(7);
         reader.GetOrdinal("GENERATION_EXPRESSION").Returns(8);
         reader.GetOrdinal("IS_NULLABLE").Returns(9);
+        reader.GetOrdinal("CHARACTER_SET_NAME").Returns(10);
+        reader.GetOrdinal("COLLATION_NAME").Returns(11);
+        reader.GetOrdinal("ORDINAL_POSITION").Returns(12);
 
         reader.GetString(0).Returns(ci => columns[currentIndex].Name);
         reader.GetString(1).Returns(ci => columns[currentIndex].DataType);
@@ -2318,6 +2328,11 @@ public class MergeScriptHelperTests
         reader.IsDBNull(8).Returns(ci => columns[currentIndex].GenExpr == null);
         reader.GetString(8).Returns(ci => columns[currentIndex].GenExpr ?? "");
         reader.GetString(9).Returns(ci => columns[currentIndex].Nullable ? "YES" : "NO");
+        reader.IsDBNull(10).Returns(ci => columns[currentIndex].CharacterSet == null);
+        reader.GetString(10).Returns(ci => columns[currentIndex].CharacterSet ?? "");
+        reader.IsDBNull(11).Returns(ci => columns[currentIndex].Collation == null);
+        reader.GetString(11).Returns(ci => columns[currentIndex].Collation ?? "");
+        reader.GetValue(12).Returns(ci => (object)(currentIndex + 1));
 
         return reader;
     }
@@ -2449,7 +2464,7 @@ public class MergeScriptHelperTests
         var result = MergeScriptHelper.GetJsonColumnDefinitions(Platform.MySQL, cmd, "testdb", "test_table");
 
         Assert.That(result, Does.Contain("`id` INT PATH '$.id'"));
-        Assert.That(result, Does.Contain("`name` VARCHAR(100) CHARACTER SET utf8mb4 PATH '$.name'"));
+        Assert.That(result, Does.Contain("`name` LONGTEXT CHARACTER SET utf8mb4 PATH '$.name'"));
         Assert.That(result, Does.Contain("`location` LONGTEXT CHARACTER SET utf8mb4 PATH '$.location'"));
     }
 
@@ -2588,8 +2603,8 @@ public class MergeScriptHelperTests
 
         Assert.That(result, Does.Contain("MERGE INTO [{{SchemaName}}].[Customers] AS Target"),
             "MERGE INTO destination must use the override, not the source schema.");
-        Assert.That(result, Does.Contain("ALTER TABLE [{{SchemaName}}].[Customers] DISABLE TRIGGER ALL"));
-        Assert.That(result, Does.Contain("ALTER TABLE [{{SchemaName}}].[Customers] ENABLE TRIGGER ALL"));
+        Assert.That(result, Does.Contain("ALTER TABLE [{{SchemaName}}].[Customers] DISABLE TRIGGER '"));
+        Assert.That(result, Does.Contain("ALTER TABLE [{{SchemaName}}].[Customers] ENABLE TRIGGER '"));
         Assert.That(result, Does.Not.Contain("[tenant_seed].[Customers]"),
             "Source-schema literal must not appear in any destination ref when override is set.");
     }
@@ -2821,7 +2836,7 @@ public class MergeScriptHelperTests
         {
             Assert.That(misread, Does.Contain("`u` JSON PATH '$.u'").And.Contain("`j` JSON PATH '$.j'"));
             Assert.That(misread, Does.Contain("IF(JSON_TYPE(_ss_jt.`t`) = 'NULL', NULL, JSON_UNQUOTE(_ss_jt.`t`)) AS `t`"));
-            Assert.That(misread, Does.Contain("IF(JSON_TYPE(_ss_jt.`u`) = 'NULL', NULL, IF(JSON_TYPE(_ss_jt.`u`) = 'BOOLEAN'"));
+            Assert.That(misread, Does.Contain("IF(JSON_TYPE(_ss_jt.`u`) = 'NULL', NULL, CAST(IF(JSON_TYPE(_ss_jt.`u`) = 'BOOLEAN'"));
             Assert.That(misread, Does.Contain("NULL, CAST(IF(JSON_TYPE(_ss_jt.`y`) = 'BOOLEAN'"));
             Assert.That(misread, Does.Contain("_ss_jt.`j` AS `j`").And.EndWith(") AS jt"));
             Assert.That(plain, Does.Contain("`u` BIGINT UNSIGNED PATH '$.u'").And.Not.Contain("_ss_jt"));
@@ -2961,8 +2976,8 @@ public class MergeScriptHelperTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(script, Does.Contain("JSON_EXTRACT(_ss_live.`j`, '$') <=> JSON_EXTRACT(IF(JSON_TYPE(jt.`j`) = 'NULL', NULL, jt.`j`), '$')"));
-            Assert.That(script, Does.Contain("JSON_EXTRACT(_ss_live.`k`, '$') <=> JSON_EXTRACT(jt.`k`, '$')"), "the NOT NULL column, read from IS_NULLABLE");
+            Assert.That(script, Does.Contain("JSON_EXTRACT(Target.`j`, '$') <=> JSON_EXTRACT(IF(JSON_TYPE(jt.`j`) = 'NULL', NULL, jt.`j`), '$')"));
+            Assert.That(script, Does.Contain("JSON_EXTRACT(Target.`k`, '$') <=> JSON_EXTRACT(jt.`k`, '$')"), "the NOT NULL column, read from IS_NULLABLE");
         });
     }
 
@@ -3036,7 +3051,7 @@ public class MergeScriptHelperTests
         {
             Assert.That(shred, Does.Contain("WITH RECURSIVE _ss_seq").And.Contain(") AS _ss_jt"));
             Assert.That(shred, Does.Contain("SchemaSmith_JsonScalarStr(_ss_jt.`t`) AS `t`"));
-            Assert.That(shred, Does.Contain("IF(JSON_TYPE(_ss_jt.`i`) = 'BOOLEAN', IF(JSON_UNQUOTE(_ss_jt.`i`) = 'true', '1', '0'), SchemaSmith_JsonScalarStr(_ss_jt.`i`)) AS `i`"));
+            Assert.That(shred, Does.Contain("CAST(IF(JSON_TYPE(_ss_jt.`i`) = 'BOOLEAN', IF(JSON_UNQUOTE(_ss_jt.`i`) = 'true', '1', '0'), SchemaSmith_JsonScalarStr(_ss_jt.`i`)) AS DECIMAL(65,0)) AS `i`"));
             Assert.That(shred, Does.Contain("CAST(IF(JSON_TYPE(_ss_jt.`y`) = 'BOOLEAN'"));
             Assert.That(shred, Does.Contain("_ss_jt.`j` AS `j`").And.EndWith(") AS jt"));
         });
@@ -3108,27 +3123,80 @@ public class MergeScriptHelperTests
     public void IsMariaDbVersionNum_ByVersionNum(int versionNum, bool expected)
         => Assert.That(MergeScriptHelper.IsMariaDbVersionNum(versionNum), Is.EqualTo(expected));
 
-    // The deferred self-reference pass inserts only the rows whose key is missing. With no key column known it has
-    // nothing to match on, and an empty match list produced WHERE NOT EXISTS (... WHERE ), a syntax error.
+    // With no key in the data there is nothing to match on, and an empty match list would be a syntax error.
     [TestCase(null)]
     [TestCase("")]
-    [TestCase("`unknown`")]
-    public void BuildMissingRowsFilterMySql_WithNoKnownKey_IsNull(string keyColumns)
+    public void RowMergeMySql_WithNoKnownKey_InsertsEveryRow_AndUpdatesNone(string keyColumns)
     {
-        var columns = new List<MergeScriptHelper.MySqlColumnInfo> { new() { Name = "id", DataType = "int", ColumnType = "int" } };
-        Assert.That(MergeScriptHelper.BuildMissingRowsFilterMySql("db", "t", columns, keyColumns), Is.Null);
+        var merge = MergeOf([new() { Name = "id", DataType = "int", ColumnType = "int" }], keyColumns);
+        Assert.Multiple(() =>
+        {
+            Assert.That(merge.Insert(), Does.EndWith("FROM (SELECT 1) AS jt;\n"));
+            Assert.That(merge.Update(), Is.Empty);
+        });
     }
 
     [Test]
-    public void BuildMissingRowsFilterMySql_MatchesOnTheKey()
+    public void RowMergeMySql_InsertsRowsWhoseKeyIsMissing_WithTheDeferredColumnsAsNull()
     {
-        var columns = new List<MergeScriptHelper.MySqlColumnInfo>
-        {
-            new() { Name = "id", DataType = "int", ColumnType = "int" },
-            new() { Name = "parent_id", DataType = "int", ColumnType = "int" }
-        };
-        var filter = MergeScriptHelper.BuildMissingRowsFilterMySql("db", "t", columns, "`id`");
-        Assert.That(filter, Does.StartWith("WHERE NOT EXISTS (SELECT 1 FROM `db`.`t` _ss_live WHERE _ss_live.`id` <=> "));
-        Assert.That(filter, Does.Not.Contain("parent_id"));
+        var merge = MergeOf([new() { Name = "id", DataType = "int", ColumnType = "int" }, new() { Name = "parent_id", DataType = "int", ColumnType = "int" }]);
+        Assert.That(merge.Insert(new HashSet<string> { "parent_id" }), Is.EqualTo(
+            "INSERT INTO `db`.`t` (`id`, `parent_id`)\nSELECT jt.`id`, NULL\nFROM (SELECT 1) AS jt\n" +
+            "WHERE NOT EXISTS (SELECT 1 FROM `db`.`t` Target WHERE Target.`id` = jt.`id`);\n"));
     }
+
+    // A text key matches as its unique index does, and through it: the stored side stays bare. A script for another server
+    // does the same where every server that can run it has the collation, and otherwise names one they all have.
+    [TestCase("utf8mb4", "utf8mb4_0900_ai_ci", false, "Target.`k` = CONVERT(LEFT(jt.`k`, 20) USING utf8mb4) COLLATE utf8mb4_0900_ai_ci AND")]
+    [TestCase("utf8mb4", "utf8mb4_0900_ai_ci", true, "Target.`k` = CONVERT(LEFT(jt.`k`, 20) USING utf8mb4) COLLATE utf8mb4_0900_ai_ci AND")]
+    [TestCase("utf8mb4", "utf8mb4_uca1400_ai_ci", true, "Target.`k` = CONVERT(LEFT(jt.`k`, 20) USING utf8mb4) COLLATE utf8mb4_unicode_ci /*M!101001 COLLATE utf8mb4_uca1400_ai_ci */ AND")]
+    [TestCase("utf8mb4", "utf8mb4_uca1400_as_cs", true, "COLLATE utf8mb4_bin /*M!101001 COLLATE utf8mb4_uca1400_as_cs */ AND")]
+    [TestCase("utf8mb4", "utf8mb4_ja_0900_as_cs_ks", true, "CONVERT(Target.`k` USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(LEFT(jt.`k`, 20) USING utf8mb4) COLLATE utf8mb4_unicode_ci")]
+    [TestCase("latin1", "latin1_bin", true, "CONVERT(Target.`k` USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(LEFT(jt.`k`, 20) USING utf8mb4) COLLATE utf8mb4_bin")]
+    [TestCase("latin1", "latin1_swedish_ci", false, "Target.`k` = CONVERT(LEFT(jt.`k`, 20) USING latin1) COLLATE latin1_swedish_ci AND")]
+    public void RowMergeMySql_MatchesATextKeyUnderItsCollation(string characterSet, string collation, bool portable, string expected)
+    {
+        Assert.That(TextKeyMerge(characterSet, collation, portable).Insert(), Does.Contain(expected));
+    }
+
+    // A character the column's set lacks becomes '?', which must not match a stored '?'.
+    [Test]
+    public void RowMergeMySql_ATextKeyTheCharacterSetCannotHold_MatchesNoRow()
+    {
+        Assert.That(TextKeyMerge("latin1", "latin1_swedish_ci", portable: false).Insert(), Does.Contain(
+            "CONVERT(CONVERT(LEFT(jt.`k`, 20) USING latin1) USING utf8mb4) COLLATE utf8mb4_bin <=> CONVERT(LEFT(jt.`k`, 20) USING utf8mb4) COLLATE utf8mb4_bin"));
+    }
+
+    // The delivered key is cut so that the server can hash it; one that was longer must not match the row it was cut into.
+    [TestCase("varchar", "IFNULL(CHAR_LENGTH(RTRIM(jt.`k`)), 0) <= 20")]
+    [TestCase("varbinary", "IFNULL(LENGTH(FROM_BASE64(jt.`k`)), 0) <= 20")]
+    public void RowMergeMySql_AKeyLongerThanItsColumn_MatchesNoRow(string type, string expected)
+    {
+        var merge = new MergeScriptHelper.RowMergeMySql("db", "t", [new() { Name = "k", DataType = type, CharMaxLength = 20 }, new() { Name = "a", DataType = "int" }],
+            "(SELECT 1) AS jt", "`k`", portableCollation: false, hasTextTwins: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(merge.Update(), Does.Contain(expected));
+            Assert.That(merge.Insert(), Does.Contain(expected));
+            Assert.That(merge.Delete(null), Does.Contain(expected));
+        });
+    }
+
+    // Under another server's collation no index answers the match, so a script pairs the rows once, in a step the server can
+    // hash, and updates through the stored key. A delete reads the whole table, so both sides are converted there.
+    [Test]
+    public void RowMergeMySql_AScriptWithATextKey_UpdatesThroughTheStoredKey_AndDeletesWithBothSidesConverted()
+    {
+        var merge = TextKeyMerge("utf8mb4", "utf8mb4_0900_ai_ci", portable: true);
+        Assert.Multiple(() =>
+        {
+            Assert.That(merge.Update(), Does.Contain("SELECT jt.*, K.`k` AS `_ss_key_0`").And.Contain("LIMIT 18446744073709551615) AS jt\nSTRAIGHT_JOIN `db`.`t` Target\n  ON Target.`k` = jt.`_ss_key_0`\n"));
+            Assert.That(merge.Delete(null), Does.Contain("CONVERT(Target.`k` USING utf8mb4) COLLATE utf8mb4_0900_ai_ci = CONVERT(LEFT("));
+        });
+    }
+
+    private static MergeScriptHelper.RowMergeMySql TextKeyMerge(string characterSet, string collation, bool portable) =>
+        new("db", "t",
+            [new() { Name = "k", DataType = "varchar", CharMaxLength = 20, CharacterSet = characterSet, Collation = collation }, new() { Name = "a", DataType = "int" }],
+            "(SELECT 1) AS jt", "`k`", portable, hasTextTwins: false);
 }
