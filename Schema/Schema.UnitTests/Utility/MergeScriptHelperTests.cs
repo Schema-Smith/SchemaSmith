@@ -47,6 +47,26 @@ public class MergeScriptHelperTests
 
     #region B4b — JsonPayloadToXml converter (non-SQL-Server DeliveryEncoding=Xml extraction)
 
+    [TestCase("\"hello\"")]
+    [TestCase("\"null\"")]
+    [TestCase("\"a \\\"quoted\\\" \\\\ \\n line\"")]
+    [TestCase("\"\\ud83d\"")]
+    [TestCase("1.50")]
+    [TestCase("12345678901234567890.123")]
+    [TestCase("true")]
+    [TestCase("{\"a\":[null,\"]\"]}")]
+    [TestCase("null")]
+    public void AJsonColumnsValue_GoesThroughTheXmlAsItsOwnText(string value)
+    {
+        HashSet<string> json = new(StringComparer.OrdinalIgnoreCase) { "do\"c" };
+        var xml = MergeScriptHelper.JsonPayloadToXml($"[ {{ \"do\\\"c\": {value}, \"b\": true, \"n\": 1.50 }} ]", json);
+
+        var cells = System.Xml.Linq.XDocument.Parse(xml).Descendants("c").ToDictionary(c => (string)c.Attribute("n"), c => c.Value);
+        Assert.That(cells.GetValueOrDefault("do\"c"), Is.EqualTo(value == "null" ? null : value));
+        Assert.That(cells["b"] + " " + cells["n"], Is.EqualTo("1 1.50"), "the other columns");
+        if (value != "null") Assert.That(MergeScriptHelper.XmlPayloadToJson(xml, json), Does.StartWith($"[{{\"do\\\"c\":{value},"));
+    }
+
     [Test]
     public void JsonPayloadToXml_RoundTripsWithXmlPayloadToJson()
     {
@@ -101,6 +121,13 @@ public class MergeScriptHelperTests
     }
 
     // #567: on the MySQL family a row's object or array value for a text column is handed over as a string of its own text.
+    [Test]
+    public void AColumnWithAQuoteInItsName_HasItsValuesRewrittenToo()
+    {
+        const string json = """[{"a\"b":1.25,"c":1.25}]""";
+        Assert.That(MergeScriptHelper.QuoteRowNumbers(json, new HashSet<string> { "a\"b" }), Is.EqualTo("""[{"a\"b":"1.25","c":1.25}]"""));
+    }
+
     [Test]
     public void StringifyRowStructures_RewritesOnlyTheNamedColumnsDirectlyInARow()
     {

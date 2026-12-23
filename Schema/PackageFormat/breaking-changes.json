@@ -61,6 +61,22 @@
       "rewrite": "Write the document itself: \"doc\": {\"a\": 1}."
     },
     {
+      "release": "Unreleased",
+      "entry": "MySQL and MariaDB: a JSON column's value in an Xml content file is delivered as the JSON it is",
+      "packageFormat": true,
+      "platforms": [
+        "MySQL",
+        "MariaDb"
+      ],
+      "where": "table",
+      "properties": [
+        "DataDelivery.ContentFile",
+        "DataDelivery.ContentEncoding"
+      ],
+      "fingerprint": "An Xml content file that holds a JSON column's value: <c n=\"Doc\">{\"a\": 1}</c>. Through 2026.12.0 it arrived as a string of that text.",
+      "rewrite": "Extract the table again with DataTongs. By hand, put a string that reads as JSON in quotes: <c n=\"Doc\">\"1\"</c>."
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

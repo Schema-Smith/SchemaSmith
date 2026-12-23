@@ -172,7 +172,9 @@ public static class MergeScriptHelper
     // a value round-trips byte-for-byte through both hops without any hand-built string concatenation.
     // A <c> element absent from a <row> stays absent from that row's JObject (never null/""), matching
     // GetJsonDataKeys' "keys present in the data" contract used for column filtering.
-    internal static string XmlPayloadToJson(string tableData)
+    // A JSON column's text is the JSON it holds. Text there that is not JSON is a string an earlier DataTongs wrote without
+    // its quotes, and stays one.
+    internal static string XmlPayloadToJson(string tableData, ISet<string> jsonColumns = null)
     {
         if (string.IsNullOrWhiteSpace(tableData)) return "[]";
         var doc = System.Xml.Linq.XDocument.Parse(tableData);
@@ -184,7 +186,7 @@ public static class MergeScriptHelper
             {
                 var name = (string)c.Attribute("n");
                 if (!string.IsNullOrEmpty(name))
-                    obj.Add(name, c.Value);
+                    obj.Add(name, jsonColumns?.Contains(name) == true && JsonText.IsJson(c.Value) ? new JRaw(JsonText.Minify(c.Value)) : c.Value);
             }
             rows.Add(obj);
         }
@@ -203,9 +205,11 @@ public static class MergeScriptHelper
     // Public (unlike XmlPayloadToJson): DataTongs, in a separate project, calls this at extraction time —
     // the same cross-project visibility GetKeyColumns/BuildMergeScript already use below.
     // A value XML cannot hold throws XmlCannotHoldCharacterException, naming the column and the character.
-    public static string JsonPayloadToXml(string tableData)
+    // A JSON column's value is written as its JSON text, quotes included, so the string "1" and the number 1 stay apart.
+    public static string JsonPayloadToXml(string tableData, ISet<string> jsonColumns = null)
     {
         if (string.IsNullOrWhiteSpace(tableData) || tableData == "null") return "";
+        if (jsonColumns is { Count: > 0 }) tableData = StringifyRowStructures(JsonText.Minify(tableData), jsonColumns, everyValue: true);
         var (marked, loneHalves) = MarkLoneHalfEscapes(tableData);
         var array = ParseKeepingDecimals(QuoteRowNumbers(marked));
         if (array.Count == 0) return "";
@@ -437,6 +441,22 @@ public static class MergeScriptHelper
             p.Value = (object)value ?? DBNull.Value;
             cmd.Parameters.Add(p);
         }
+    }
+
+    /// <summary>The names of a table's JSON columns, whose values an Xml content file holds as JSON text.</summary>
+    public static ISet<string> JsonColumnNames(Platform platform, IDbCommand cmd, string schemaOrDb, string tableName)
+    {
+        if (platform.GetBasePlatform() == Platform.MySQL)
+            return GetColumnInfoMySql(cmd, schemaOrDb, tableName, excludeAutoIncrement: false).Where(c => c.IsJson).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        if (platform.GetBasePlatform() != Platform.PostgreSQL) return names;
+        BindIdentifierParameters(cmd, ("@schema", Identifier.Unwrap(schemaOrDb.Trim(), platform)), ("@table", Identifier.Unwrap(tableName.Trim(), platform)));
+        cmd.CommandText = "SELECT column_name FROM information_schema.columns WHERE table_schema = @schema AND table_name = @table AND udt_name IN ('json', 'jsonb')";
+        using (var reader = cmd.ExecuteReader())
+            while (reader.Read()) names.Add(reader.GetString(0));
+        cmd.Parameters.Clear();
+        return names;
     }
 
     #region IMergeScriptHelper dispatch methods
@@ -963,7 +983,7 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
         // version-adaptive JSON row source exactly as a hand-authored JSON payload would be. Tokenized
         // scripts replace the payload with a placeholder at runtime, so there is nothing real to convert.
         var mySqlIsXml = isXml && platform.GetBasePlatform() == Platform.MySQL && !tokenizeScripts;
-        var mySqlTableData = mySqlIsXml ? XmlPayloadToJson(tableData) : tableData;
+        var mySqlTableData = mySqlIsXml ? XmlPayloadToJson(tableData, JsonColumnNames(platform, cmd, schemaOrDb, tableName)) : tableData;
 
         // Extract the data keys to filter columns — only include columns present in the data. The MySQL
         // XML route filters from the converted JSON so the keys match what is actually being shredded,
@@ -2763,7 +2783,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
                     valueKey = null;
                     break;
                 case ':':
-                    valueKey = depth == 2 ? lastString : null;
+                    valueKey = depth == 2 ? UnescapedKey(lastString) : null;
                     break;
                 case '-' or (>= '0' and <= '9') when valueKey != null && keys.Contains(valueKey):
                     var end = i;
@@ -2794,7 +2814,8 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // An object or array value for a text column is written as a string holding its own text (#567): JSON_TABLE and the
     // recursive-CTE shred read a structured value into a text column as NULL, and reading it as JSON and casting it back
     // would re-normalise it (MySQL writes {"a": 1} and reads 2.50 as 2.5). Only values directly in a row are rewritten.
-    internal static string StringifyRowStructures(string json, ISet<string> keys)
+    // everyValue does the same to strings, numbers and booleans; a null is left as it is.
+    internal static string StringifyRowStructures(string json, ISet<string> keys, bool everyValue = false)
     {
         if (json == null || keys.Count == 0) return json;
         var sb = new StringBuilder(json.Length + 64);
@@ -2813,6 +2834,14 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
                     lastString = json.Substring(keyStart, i - keyStart);
                     keyStart = -1;
                 }
+                continue;
+            }
+            if (everyValue && depth == 2 && valueKey != null && keys.Contains(valueKey) && (ch is '"' or '-' or 't' or 'f' or (>= '0' and <= '9')))
+            {
+                var past = EndOfScalar(json, i);
+                sb.Append('"').Append(json.Substring(i, past - i).Replace("\\", "\\\\").Replace("\"", "\\\"")).Append('"');
+                i = past - 1;
+                valueKey = null;
                 continue;
             }
             switch (ch)
@@ -2840,12 +2869,28 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
                     valueKey = null;
                     break;
                 case ':':
-                    valueKey = depth == 2 ? lastString : null;
+                    valueKey = depth == 2 ? UnescapedKey(lastString) : null;
                     break;
             }
             sb.Append(ch);
         }
         return sb.ToString();
+    }
+
+    private static string UnescapedKey(string key) =>
+        key?.Contains('\\') == true ? Newtonsoft.Json.JsonConvert.DeserializeObject<string>($"\"{key}\"") : key;
+
+    // Just past the string, number or boolean that starts at start.
+    private static int EndOfScalar(string json, int start)
+    {
+        var i = start + 1;
+        if (json[start] != '"')
+        {
+            while (i < json.Length && json[i] is not (',' or '}' or ']') && !char.IsWhiteSpace(json[i])) i++;
+            return i;
+        }
+        while (i < json.Length && json[i] != '"') i += json[i] == '\\' ? 2 : 1;
+        return Math.Min(i + 1, json.Length);
     }
 
     // Just past the object or array that opens at start, skipping brackets inside strings.

@@ -677,6 +677,44 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
         }
     }
 
+    // An Xml content file holds a JSON column's value as JSON text. Text there that is not JSON is a string an earlier
+    // DataTongs wrote without its quotes.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AnXmlFilesJsonText_ArrivesAsTheJsonItIs(bool deferred)
+    {
+        if (!JsonColumnsDetectable) Assert.Ignore("Below MariaDB 10.4.3 a JSON column cannot be told from longtext.");
+        if (_serverVersionNum is > 0 and < 800) Assert.Ignore("Automatic data delivery is gated below MySQL 8.0.");
+        using var command = _connection.CreateCommand();
+        var tableName = $"zz_xmljson_{Guid.NewGuid():N}";
+        try
+        {
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{tableName}` (id INT PRIMARY KEY, ParentId INT NULL REFERENCES `{_testDb}`.`{tableName}`(id), Doc JSON NULL, Note TEXT NULL)";
+            command.ExecuteNonQuery();
+            const string xml = "<rows><row><c n=\"id\">1</c><c n=\"Doc\">{\"a\":1}</c><c n=\"Note\">{\"a\": 1}</c></row><row><c n=\"id\">2</c><c n=\"Doc\">true</c></row>" +
+                               "<row><c n=\"id\">3</c><c n=\"Doc\">\"1\"</c></row><row><c n=\"id\">4</c><c n=\"Doc\">hello</c></row><row><c n=\"id\">5</c></row></rows>";
+            var script = deferred
+                ? DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform), command, "MySQL", _testDb, tableName, xml, "`id`", false, ["ParentId"], contentEncoding: "Xml")
+                : MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, tableName, xml, "`id`", mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+                    tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: _serverVersionNum, contentEncoding: "Xml");
+            foreach (var batch in script.Split([";\r\n", ";\n"], StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+            {
+                command.CommandText = batch;
+                command.ExecuteNonQuery();
+            }
+
+            command.CommandText = $"SELECT GROUP_CONCAT(CONCAT(COALESCE(JSON_TYPE(Doc), '-'), ' ', COALESCE(REPLACE(CAST(Doc AS CHAR), ' ', ''), '<NULL>')) ORDER BY id SEPARATOR ' ~ ') FROM `{_testDb}`.`{tableName}`";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo("OBJECT {\"a\":1} ~ BOOLEAN true ~ STRING \"1\" ~ STRING \"hello\" ~ - <NULL>"));
+            command.CommandText = $"SELECT Note FROM `{_testDb}`.`{tableName}` WHERE id = 1";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo("{\"a\": 1}"), "a text column keeps its text");
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{tableName}`";
+            command.ExecuteNonQuery();
+        }
+    }
+
     // The JSON string "null" is a value, which only the JSON null stands for no value.
     [Test]
     public void BuildMergeScript_AWholeJsonString_ArrivesAsTheStringItIs()

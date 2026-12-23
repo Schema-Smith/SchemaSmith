@@ -49,6 +49,20 @@ public static class JsonText
         JsonConvert.DeserializeObject<XDocument>(json,
             Settings(new JsonSerializerSettings { Converters = { new XmlNodeConverter { DeserializeRootElementName = rootElement } } }));
 
+    /// <summary>Whether the text is one JSON value by the standard's own grammar, as the database engines read it.</summary>
+    public static bool IsJson(string text)
+    {
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(text, new System.Text.Json.JsonDocumentOptions { MaxDepth = 1000 });
+            return true;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// The JSON text with the whitespace between tokens removed. Done on the text, not by parsing and writing it back,
     /// so every number keeps its digits exactly as written; whitespace inside a string is kept.

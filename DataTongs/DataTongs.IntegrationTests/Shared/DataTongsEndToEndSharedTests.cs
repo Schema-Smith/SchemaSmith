@@ -800,6 +800,47 @@ public abstract class DataTongsEndToEndSharedTests
         }
     }
 
+    // An object, array, number or boolean in a JSON column arrived through the delivery XML as a JSON string of its text.
+    [Test]
+    public void EndToEnd_RoundTrip_JsonValues_ThroughXml()
+    {
+        if (!TargetHasNativeJsonTable) Assert.Ignore("Data delivery requires native JSON_TABLE (MySQL 8.0 / MariaDB 10.6).");
+        using var command = _connection.CreateCommand();
+        var sourceTable = $"_e2e_json_s_{Guid.NewGuid():N}"[..30];
+        var targetTable = $"_e2e_json_t_{Guid.NewGuid():N}"[..30];
+        void Exec(string sql)
+        {
+            command.CommandText = sql;
+            command.ExecuteNonQuery();
+        }
+        try
+        {
+            foreach (var table in new[] { sourceTable, targetTable })
+                Exec($"CREATE TABLE `{_testDb}`.`{table}` (id INT PRIMARY KEY, doc JSON NULL, note TEXT NULL)");
+            Exec($$"""
+                INSERT INTO `{{_testDb}}`.`{{sourceTable}}` (id, doc, note) VALUES (1, '"null"', '1'), (2, '"hello"', 'true'), (3, '"1"', '{"a": 1}'), (4, '"{}"', NULL), (5, 'true', NULL),
+                    (6, '1.5', NULL), (7, '{"a":null,"b":"x y"}', NULL), (8, '[1,"b"]', NULL), (9, NULL, NULL)
+                """);
+
+            var json = _dataTongs.GetTableDataJson(command, _dataTongs.GetSelectColumns(command, _testDb, sourceTable), _testDb, sourceTable, "`id`", null);
+            var xml = _dataTongs.ToDeliveryXml(command, json, _testDb, sourceTable);
+            var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, targetTable, xml, "`id`", mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+                tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: DeliveryVersionNum, contentEncoding: "Xml");
+            foreach (var batch in script.Split([";\r\n", ";\n"], StringSplitOptions.RemoveEmptyEntries))
+                if (!string.IsNullOrWhiteSpace(batch))
+                    Exec(batch);
+
+            command.CommandText = $@"SELECT COALESCE(GROUP_CONCAT(CONCAT(s.id, ': ', COALESCE(CAST(d.doc AS CHAR), '<NULL>'), ' ', COALESCE(d.note, '')) ORDER BY s.id SEPARATOR ', '), '')
+                FROM `{_testDb}`.`{sourceTable}` s LEFT JOIN `{_testDb}`.`{targetTable}` d ON d.id = s.id
+                WHERE d.id IS NULL OR NOT (JSON_TYPE(s.doc) <=> JSON_TYPE(d.doc)) OR NOT (CAST(s.doc AS CHAR) <=> CAST(d.doc AS CHAR)) OR NOT (s.note <=> d.note)";
+            Assert.That(Convert.ToString(command.ExecuteScalar()), Is.Empty, "the list names each row that did not arrive equal; the file: " + xml);
+        }
+        finally
+        {
+            foreach (var table in new[] { sourceTable, targetTable }) Exec($"DROP TABLE IF EXISTS `{_testDb}`.`{table}`");
+        }
+    }
+
     // The JSON parser of MySQL 8.0 and 8.4 reads some numbers of 16 or 17 digits one bit off: 1.4809999999999999 is one, and several of the
     // sums below are others.
     private static readonly double[] Doubles =

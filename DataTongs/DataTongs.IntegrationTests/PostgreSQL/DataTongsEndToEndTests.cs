@@ -416,6 +416,41 @@ public class DataTongsEndToEndTests
         }
     }
 
+    // The delivery XML carried a JSON string without its quotes and true as 1, so the string "1" and the number 1 were one.
+    [TestCase("json")]
+    [TestCase("jsonb")]
+    public void EndToEnd_RoundTrip_JsonValues_ThroughXml(string type)
+    {
+        using var command = _connection.CreateCommand();
+        var sourceTable = $"E2EJsS_{Guid.NewGuid():N}"[..30];
+        var targetTable = $"E2EJsT_{Guid.NewGuid():N}"[..30];
+        try
+        {
+            command.CommandText = $@"CREATE TABLE public.""{sourceTable}"" (""Id"" INT PRIMARY KEY, ""Doc"" {type}, ""Flag"" BOOLEAN);
+                CREATE TABLE public.""{targetTable}"" (""Id"" INT PRIMARY KEY, ""Doc"" {type}, ""Flag"" BOOLEAN);
+                INSERT INTO public.""{sourceTable}"" VALUES (1, '""null""', true), (2, '""hello""', false), (3, '""1""', NULL), (4, '""{{}}""', NULL), (5, 'true', NULL),
+                    (6, '1.50', NULL), (7, '{{""a"": null, ""b"": ""x \"" y""}}', NULL), (8, '[1, ""b""]', NULL), (9, NULL, NULL)";
+            command.ExecuteNonQuery();
+
+            var json = _dataTongs.GetTableDataJson(command, _dataTongs.GetSelectColumns(command, "public", sourceTable), "public", sourceTable, "\"Id\"", null);
+            var xml = _dataTongs.ToDeliveryXml(command, json, "public", sourceTable);
+            command.CommandText = MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, command, "public", targetTable, xml, "\"Id\"",
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null,
+                pgServerVersionNum: _pgServerVersionNum, contentEncoding: "Xml");
+            command.ExecuteNonQuery();
+
+            command.CommandText = $@"SELECT COALESCE(STRING_AGG(s.""Id"" || ': ' || COALESCE(d.""Doc""::text, '<NULL>'), ', ' ORDER BY s.""Id""), '')
+                FROM public.""{sourceTable}"" s LEFT JOIN public.""{targetTable}"" d ON d.""Id"" = s.""Id""
+                WHERE s.""Doc""::jsonb IS DISTINCT FROM d.""Doc""::jsonb OR s.""Flag"" IS DISTINCT FROM d.""Flag"" OR d.""Id"" IS NULL";
+            Assert.That(Convert.ToString(command.ExecuteScalar()), Is.Empty, "the list names each row that did not arrive equal; the file: " + xml);
+        }
+        finally
+        {
+            command.CommandText = $@"DROP TABLE IF EXISTS public.""{sourceTable}""; DROP TABLE IF EXISTS public.""{targetTable}""";
+            command.ExecuteNonQuery();
+        }
+    }
+
     #region Database Setup
 
     private static string GenerateUniqueDBName(string dbName)

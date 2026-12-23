@@ -429,7 +429,7 @@ DataTongs extracts data using a deterministic query. The exact form differs per 
 - **Deterministic order** -- Results are ordered by the key columns to produce diff-friendly output. Run DataTongs twice against unchanged data and you get identical files.
 - **Empty tables** -- When the query returns no data, DataTongs writes no merge script for that table, and `--ConfigureDataDelivery` writes it no `DataDelivery` block; with `OutputContentFiles` on it still writes the empty `.tabledata` file. This is deliberate: a delivery built from an empty extract would, under `MergeDelete`, empty that table on every target it deploys to. Once the table has rows, a later extraction configures it normally.
 - **JSON nulls** -- The data file writes a stored JSON `null` and a SQL NULL the same way, so a JSON `null` stored in a nullable column is delivered as SQL NULL. On PostgreSQL, and on MySQL 8.0.21 and later, a NOT NULL JSON column refuses it and the delivery fails.
-- **JSON values on PostgreSQL** -- A `json` or `jsonb` column's value arrives from a Json content file as the JSON it is: the string `"1"` stays a string, and so does `"null"`. A `json` column's spacing and line breaks can differ. From an Xml content file a whole value that is a JSON string is still read as JSON text.
+- **JSON values on PostgreSQL** -- A `json` or `jsonb` column's value arrives as the JSON it is: the string `"1"` stays a string, and so does `"null"`. A `json` column's spacing and line breaks can differ.
 
 ---
 
@@ -587,7 +587,7 @@ or in `DataTongs.settings.json`:
 { "ShouldCast": { "DeliveryEncoding": "Xml" } }
 ```
 
-With `Xml`, DataTongs writes each `.tabledata` file in the [XML delivery shape](table-json.md#content-encoding) -- `<rows><row><c n="Col">value</c>...</row></rows>`, with the database's native text forms (binary base64, geometry WKT + an SRID companion, ISO-8601 dates) and `NULL` columns omitted -- and, when `--ConfigureDataDelivery` is on, stamps `"ContentEncoding": "Xml"` on the reconciled `DataDelivery` entry so the extract → deploy round-trip works against a compatibility-level-100 database.
+With `Xml`, DataTongs writes each `.tabledata` file in the [XML delivery shape](table-json.md#content-encoding) -- `<rows><row><c n="Col">value</c>...</row></rows>`, with the database's native text forms (binary base64, geometry WKT + an SRID companion, ISO-8601 dates) and `NULL` columns omitted. A JSON column's value is written as its JSON text, quotes included: the string `"1"` is `<c n="Doc">"1"</c>` and the number is `<c n="Doc">1</c>`. When `--ConfigureDataDelivery` is on, it stamps `"ContentEncoding": "Xml"` on the reconciled `DataDelivery` entry so the extract → deploy round-trip works against a compatibility-level-100 database.
 
 **A SQL Server source older than 2017 extracts XML by default.** The JSON extraction uses `FOR JSON` (2016) and `STRING_AGG` (2017), so with `DeliveryEncoding` unset, DataTongs extracts XML from SQL Server 2008 through 2016 and logs why. Setting `DeliveryEncoding` to `Json` against such a source stops the run with a message naming the setting.
 

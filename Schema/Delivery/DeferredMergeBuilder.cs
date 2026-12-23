@@ -38,7 +38,7 @@ internal static class DeferredMergeBuilder
             // B3: MySQL/MariaDB reject dynamic XPath outright, so an Xml-encoded deferred pass is
             // converted to JSON once, up front, and shredded through the same unchanged JSON row source
             // BuildMySql already uses for a hand-authored JSON payload.
-            var mySqlTableData = isXml ? MergeScriptHelper.XmlPayloadToJson(tableData) : tableData;
+            var mySqlTableData = isXml ? MergeScriptHelper.XmlPayloadToJson(tableData, MergeScriptHelper.JsonColumnNames(Platform.MySQL, cmd, schemaOrDb, tableName)) : tableData;
             return BuildMySql(cmd, schemaOrDb, tableName, mySqlTableData, deferredColumns, keyColumns, addedRows, fill);
         }
 

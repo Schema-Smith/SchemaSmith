@@ -790,6 +790,7 @@ The XML row shape is a documented, stable contract -- one `<c>` element per colu
 
 - An **absent `<c>`** is `NULL` (row `B002` above has no `price`).
 - **Binary** columns are base64; **geometry/geography** is WKT with a companion `<c n="Column.STSrid">` carrying the SRID, which every engine's extraction produces; **dates** are ISO-8601.
+- A **JSON** column's value is its JSON text, so a string keeps its quotes: `<c n="Doc">"open"</c>`, `<c n="Doc">{"a": 1}</c>`, `<c n="Doc">true</c>`. On MySQL and MariaDB, text there that is not JSON arrives as a string; PostgreSQL refuses it.
 
 You don't have to hand-author this shape: `DataTongs --DeliveryEncoding=Xml` extracts a table's data directly in it and stamps `"ContentEncoding": "Xml"` on the delivery for you, on every source engine (see [DataTongs](datatongs.md#delivery-encoding-xml-for-legacy-sql-server)) -- SQL Server extracts XML natively, and PostgreSQL/MySQL/MariaDB convert their normal JSON extraction into the identical shape.
 

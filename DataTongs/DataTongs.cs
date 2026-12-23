@@ -552,22 +552,22 @@ public class DataTongs
         if (_platform.GetBasePlatform() == Platform.MySQL)
         {
             var json = GetTableDataJsonMySql(cmd, querySchema, tableName, orderColumns, table.Filter, table.SelectColumns, run.SourceIsMariaDb);
-            return (run.ExtractAsXml ? ToDeliveryXml(json, tableSchema, tableName) : json, null);
+            return (run.ExtractAsXml ? ToDeliveryXml(cmd, json, querySchema, tableName) : json, null);
         }
 
         var selectColumns = string.IsNullOrWhiteSpace(table.SelectColumns)
             ? GetSelectColumns(cmd, querySchema, tableName)
             : table.SelectColumns;
         var tableData = GetTableDataJson(cmd, selectColumns, tableSchema, tableName, orderColumns, table.Filter);
-        return (run.ExtractAsXml ? ToDeliveryXml(tableData, tableSchema, tableName) : tableData, selectColumns);
+        return (run.ExtractAsXml ? ToDeliveryXml(cmd, tableData, querySchema, tableName) : tableData, selectColumns);
     }
 
     // Worded as SQL Server's refusal is, so a table stops the same way on every engine.
-    private string ToDeliveryXml(string json, string tableSchema, string tableName)
+    internal string ToDeliveryXml(IDbCommand cmd, string json, string tableSchema, string tableName)
     {
         try
         {
-            return MergeScriptHelper.JsonPayloadToXml(json);
+            return MergeScriptHelper.JsonPayloadToXml(json, MergeScriptHelper.JsonColumnNames(_platform, cmd, tableSchema, tableName));
         }
         catch (XmlCannotHoldCharacterException e)
         {
