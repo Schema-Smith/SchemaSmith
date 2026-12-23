@@ -1002,6 +1002,9 @@ public static class ForgeKindler
                 new("SchemaSmith.ChangeTrackingQuench.sql"),
                 new("SchemaSmith.FileStreamColumnQuench.sql"),
                 new("SchemaSmith.CdcQuench.sql"),
+                new("SchemaSmith.ChangedForeignKeys.sql"),
+                new("SchemaSmith.RestoreSetAsideForeignKeys.sql"),
+                new("SchemaSmith.SetAsideForeignKeysForDelivery.sql"),
                 new("SchemaSmith.ForeignKeyQuench.sql"),
                 // Edge constraints (2019), after the foreign keys and once every node table exists; floor-safe (dynamic reads).
                 new("SchemaSmith.EdgeConstraintQuench.sql"),
@@ -1115,6 +1118,9 @@ public static class ForgeKindler
                 // Must follow MissingIndexesAndConstraintsQuench: REPLICA IDENTITY USING INDEX names an
                 // index, which a table created in the same run does not have until that pass.
                 new("SchemaSmith.ReplicaIdentityQuench.sql"),
+                new("SchemaSmith.ChangedForeignKeys.sql"),
+                new("SchemaSmith.RestoreSetAsideForeignKeys.sql"),
+                new("SchemaSmith.SetAsideForeignKeysForDelivery.sql"),
                 new("SchemaSmith.ForeignKeyQuench.sql"),
                 new("SchemaSmith.ConstraintStateQuench.sql"),
                 new("SchemaSmith.TableQuench.sql", ReplaceParseJson: true),

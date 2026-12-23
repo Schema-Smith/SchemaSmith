@@ -26,6 +26,37 @@ public class KeepOldConstraintTests : KeepOldConstraintSharedTests
         Count($"SELECT COUNT(*) FROM pg_constraint WHERE conrelid = 'public.{table}'::regclass AND conname = '{check}' AND contype = 'c'");
     protected override long IndexCount(string table, string index) =>
         Count($"SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = '{table}' AND indexname = '{index}'");
+    protected override long KeyIsValidated(string table, string key) =>
+        Count($"SELECT COUNT(*) FROM pg_constraint WHERE conrelid = 'public.{table}'::regclass AND conname = '{key}' AND contype = 'f' AND convalidated");
+    protected override long KeysSetAside() => Count("SELECT COUNT(*) FROM \"SchemaSmith\".\"RebuildSetAsideForeignKeys\"");
+    // Online, the declared key is added NOT VALID and validated after the keys step, when the old one is already gone.
+    [TestCase(50, true)]
+    [TestCase(77, false)]
+    public void AChangedForeignKeyTakenOffForTheRows_IsValidatedAfterwardsWhenOnline(int pid, bool fits)
+    {
+        ADeployedKeyAndAParentRow();
+        WriteChildThatDelivers($"[ {{ \"id\": 1, \"pid\": {pid} }} ]");
+
+        var run = Deploy(expectSuccess: fits, deliverData: true, settings: new System.Collections.Generic.Dictionary<string, string> { ["OnlineApply"] = "Prefer" });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(KeyIsValidated(Child, Key), Is.EqualTo(fits ? 1 : 0), string.Join(" | ", run.Log));
+            Assert.That(RefusesChild(90, 1), Is.True, "the declared key is in force");
+            Assert.That(RefusesChild(91, 50), Is.False, "and takes a k");
+            Assert.That(run.Failure, fits ? Is.Null : Is.Not.Null);
+            Assert.That(KeysSetAside(), Is.Zero, "nothing stays recorded");
+        });
+    }
+
+    protected override string ReAddKeyUnvalidatedSql() =>
+        $"ALTER TABLE public.{Child} DROP CONSTRAINT {Key}; ALTER TABLE public.{Child} ADD CONSTRAINT {Key} FOREIGN KEY (pid) REFERENCES public.{Parent} (id) NOT VALID;";
+    protected override void LeaveKeyTakenOffByAStoppedDeploy() => Exec($"""
+        INSERT INTO "SchemaSmith"."RebuildSetAsideForeignKeys" ("ChildSchema", "ChildTable", "KeyName", "ParentSchema", "ParentTable", "ChildColumnNames", "ReferencedColumnNames",
+                                                                "DeleteAction", "UpdateAction", "MatchType", "IsDeferrable", "InitiallyDeferred", "WasTrusted", "Declared", "ForDelivery")
+          VALUES ('public', '{Child}', '{Key}', 'public', '{Parent}', '["pid"]', '["id"]', 'NO ACTION', 'NO ACTION', 'SIMPLE', FALSE, FALSE, TRUE, TRUE, TRUE);
+        ALTER TABLE public.{Child} DROP CONSTRAINT {Key};
+        """);
     protected override string DropIndexSql(string table, string index) => $"DROP INDEX public.{index}";
     protected override long ForeignKeyCount(string table, string key) =>
         Count($"SELECT COUNT(*) FROM pg_constraint WHERE conrelid = 'public.{table}'::regclass AND conname = '{key}' AND contype = 'f'");

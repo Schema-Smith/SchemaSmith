@@ -69,6 +69,12 @@
       "Nullable": false
     },
     {
+      "Name": "[ForDelivery]",
+      "DataType": "BIT",
+      "Nullable": false,
+      "Default": "0"
+    },
+    {
       "Name": "[CapturedAt]",
       "DataType": "DATETIME",
       "Nullable": false,

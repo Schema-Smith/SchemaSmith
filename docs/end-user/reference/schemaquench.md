@@ -470,7 +470,7 @@ This list is the authoritative order. A step named for a procedure (`ModifiedTab
 17. **MissingIndexesAndConstraintsQuench** -- Adds computed and generated columns, (SQL Server) period columns and system versioning for temporal tables, missing indexes, statistics, defaults, check constraints and full-text indexes, and (PostgreSQL) exclude constraints and row-level security policies, and replaces modified primary keys, unique constraints, unique indexes, check constraints and exclude constraints. On MySQL and MariaDB it also drops check constraints removed from the product. On PostgreSQL the same step then applies declared descriptions (`DescriptionQuench`), replica identity (`ReplicaIdentityQuench`) and records table and index ownership. An index-only template runs `IndexOnlyQuench` here instead. On PostgreSQL the index and constraint work queued for [OnlineApply](configuration.md#onlineapply) runs after the procedure returns. Checkpointed as `IndexesAndConstraints`.
 18. **Table features** (SQL Server) -- Converges declared index `Disabled` state (`IndexStateQuench`), FILESTREAM columns, Change Data Capture (`CdcQuench`, including a capture-instance rotation step 13 decided on) and Change Tracking, in that order, because each needs what the one before it created. Checkpointed as `TableFeatures`.
 19. **Record expressions** -- Records what each expression-bearing object was applied with, so the next deploy compares against it. A failure here is logged and does not fail the deploy.
-20. **AfterTablesScripts** -- Executes migration scripts from any folder in the `AfterTablesScripts` slot. Sequential and tracked.
+20. **AfterTablesScripts** -- On SQL Server and PostgreSQL, first takes off each changed foreign key the package's rows could meet; step 23 adds it as declared ([Rows a changed foreign key would refuse](#rows-a-changed-foreign-key-would-refuse)). Then executes migration scripts from any folder in the `AfterTablesScripts` slot. Sequential and tracked.
 21. **Final object pass** -- Runs the `Objects`- and `AfterTablesObjects`-slot scripts not yet applied, with the final attempt's failures reported as errors.
 22. **Table data delivery** -- Merges table data described by per-table `DataDelivery` blocks, ordered by foreign key dependencies. See [Table Data Delivery](#table-data-delivery). Then executes any hand-written scripts in the `TableData` slot using the dependency retry loop. Skipped when `DeliverData` is `false`. Checkpointed as `TableDataDelivery`.
 23. **ForeignKeyQuench** -- Creates missing foreign keys and replaces modified ones (and on MySQL and MariaDB drops removed ones); after the data, so delivered rows satisfy them. In the same step: constraint enforcement and validation state (`ConstraintStateQuench`, SQL Server and PostgreSQL), and on SQL Server edge constraints (`EdgeConstraintQuench`, SQL Server 2019 and later) and the declared extended properties and descriptions of tables, columns, indexes, foreign keys and check constraints (`ExtendedPropertyQuench`). Checkpointed as `ForeignKeys`.
@@ -913,7 +913,7 @@ SchemaQuench does its comparing and changing from inside the target: the procedu
 | `ProductOwnership` | Which product owns a table, index, materialized view or event (and, on PostgreSQL, which template; on MySQL and MariaDB the template is recorded for a scheduled event and left empty for tables and indexes), and the table's sticky `PreventDrop` marker. On SQL Server only memory-optimized tables are recorded here, by product alone; everything else carries its ownership as an extended property. See [Table Ownership](#table-ownership). |
 | `ChangeAudit` | A working queue, not a history: each procedure writes a row per object it changed (or, under WhatIf, would change) tagged with its session id, and SchemaQuench reads and deletes its own session's rows at the end of each work unit to build the [deployment summary](deployment-summary-report.md). Rows a session that died left behind are discarded at the start of the next run that reuses its id. Two runs leave their rows: a drift check reads without deleting (inside its transaction they are rolled back with it; on the helpers already there, with `KindleTheForge` false, they stay), and an account without `DELETE` on the table cannot delete them. Rows left behind are never read as another run's: each run reads only the rows written after it started. |
 | `DeploymentHistory` | One row per deployment of a template to the database: when, from what, by whom and how it ended. See [Deployment Record](#deployment-record). |
-| `RebuildSetAsideForeignKeys` | During a [table rebuild](configuration.md#rebuildpolicy), the foreign keys other tables hold against the table, set aside until the foreign-key pass puts them back. Empty between deployments. On SQL Server and PostgreSQL a deploy holds a shared lock from the rebuild until its foreign-key pass ends (SQL Server application lock `SchemaSmith_RebuildSetAside`; PostgreSQL advisory lock `hashtext('SchemaSmith:RebuildSetAside'), 0`), and another deploy leaves its rows to it while it does. The lock ends with the session, so a stopped deploy's rows are put back by the next one. |
+| `RebuildSetAsideForeignKeys` | During a [table rebuild](configuration.md#rebuildpolicy), the foreign keys other tables hold against the table, set aside until the foreign-key pass puts them back. On SQL Server and PostgreSQL also a changed foreign key taken off for the table data (`ForDelivery`; see [Rows a changed foreign key would refuse](#rows-a-changed-foreign-key-would-refuse)). Empty between deployments. On SQL Server and PostgreSQL a deploy holds a shared lock from then until its foreign-key pass ends (SQL Server application lock `SchemaSmith_RebuildSetAside`; PostgreSQL advisory lock `hashtext('SchemaSmith:RebuildSetAside'), 0`), and another deploy leaves its rows to it while it does. The lock ends with the session, so a stopped deploy's rows are put back by the next one. |
 | `PendingIndexSwaps` | The changed indexes and constraints the table step leaves in force for the indexes step to [replace](#changed-keys-and-constraints): primary keys, unique constraints and unique indexes, exclude constraints on PostgreSQL, and on MySQL and MariaDB also an index a foreign key needs. Kept in a table so that a deploy resumed with `--ResumeQuench` between the two steps still replaces them. Empty once a deployment succeeds; a replacement the stored rows refused leaves its row, which the next deployment decides again. |
 | `StatusMessages` (MySQL and MariaDB only) | The progress lines the procedures write as they go, since a procedure on these engines cannot print to the client. SchemaQuench reads them during a step and deletes its session's rows afterwards; anything older than an hour is cleared whenever kindling re-installs the routines. |
 
@@ -1628,7 +1628,7 @@ A key, constraint or unique index is a promise about the rows, and the rows alre
 | Unique constraint or unique index | One transaction per table, in step 17 | One transaction, in step 17 | One `ALTER TABLE`, in step 17 |
 | Check constraint | One transaction, in step 17 | One `ALTER TABLE`, in step 17 | One `ALTER TABLE`, in step 17 |
 | Exclude constraint | -- | One transaction, in step 17 | -- |
-| Foreign key | One transaction, in step 23 | One transaction, in step 23 | Rows checked first, then dropped and added, in step 23 |
+| Foreign key | One transaction, in step 23; [off from step 20](#rows-a-changed-foreign-key-would-refuse) when the package writes rows | One transaction, in step 23; [off from step 20](#rows-a-changed-foreign-key-would-refuse) when the package writes rows | Rows checked first, then dropped and added, in step 23 |
 
 The step numbers are those of the [Database Quench Sequence](#database-quench-sequence). With [OnlineApply](configuration.md#onlineapply) on, PostgreSQL builds or validates the declared one beside the old one first and then swaps the two.
 
@@ -1655,6 +1655,39 @@ SQL Server and MySQL and MariaDB also stop for a `NULL` in a column that becomes
 | MySQL, MariaDB (changed foreign key) | `Foreign key … as declared: <n> row(s) have no matching row in the referenced table; the key as it is stays` | `A changed foreign key was refused and kept as it is. See the deploy log for the keys and why.` |
 
 "Nothing was changed" is about the step that stopped. Earlier steps of the run, such as new tables and columns, have already applied.
+
+### Rows a changed foreign key would refuse
+
+The rows a package delivers fit its foreign keys as declared, not the form a key had before. What happens to a changed key while they are written depends on the engine.
+
+**SQL Server and PostgreSQL.** The old key comes off just before step 20 and the declared one goes on, checked against every row, in step 23. A key comes off when `DataDelivery` writes to its table or to the one it references; with a script in the `AfterTablesScripts` or `TableData` slot to run, every changed key does, because nothing says which tables a script writes to. Any other changed key keeps its place until step 23. The log, and `--WhatIf`, name each one:
+
+```
+  Taking foreign key [dbo].[Orders].[FK_Orders_Customers] off until the table data is in; it is then added as declared
+```
+
+If the deploy fails in between, or the rows refuse the declared key, the old key is put back before the run ends. Rows already stored may break it. It then comes back without a check of those rows, still guarding every row written from then on, and the log gives the statement that validates it:
+
+```
+WARNING: Foreign key [dbo].[Orders].FK_Orders_Customers is back as it was before this deploy, and not validated: stored rows break it. Once they fit, validate it with: ALTER TABLE [dbo].[Orders] WITH CHECK CHECK CONSTRAINT [FK_Orders_Customers];
+```
+
+A deploy that is killed or loses its connection cannot put the key back. The key stays recorded in `RebuildSetAsideForeignKeys`, the table has no such key until the next deploy, and that deploy adds the declared one, or puts the old one back if it fails too. With [OnlineApply](configuration.md#onlineapply) on, PostgreSQL adds the declared key `NOT VALID` in step 23 and validates it afterwards; rows that refuse it there leave the declared key in place, not validated, instead of the old one.
+
+**MySQL and MariaDB.** The old key stays while rows are written, because dropping a key and adding one are separate statements that cannot be undone together. Rows it refuses fail the deploy. When the package's rows need the new form, drop the old key in a `BetweenTablesAndKeys` script; step 23 adds the declared one after the data:
+
+```sql
+-- BetweenTablesAndKeys/010_DropOldOrdersKey.sql (MySQL, MariaDB)
+SET @drop_key = IF(EXISTS (SELECT 1 FROM information_schema.TABLE_CONSTRAINTS
+                            WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'Orders'
+                              AND CONSTRAINT_NAME = 'FK_Orders_Customers' AND CONSTRAINT_TYPE = 'FOREIGN KEY'),
+                   'ALTER TABLE Orders DROP FOREIGN KEY FK_Orders_Customers', 'DO 0');
+PREPARE drop_key FROM @drop_key;
+EXECUTE drop_key;
+DEALLOCATE PREPARE drop_key;
+```
+
+The script runs once per database, and does nothing in a new one, whose keys do not exist yet. From its drop until step 23 the table has no such key, and if the deploy fails in between it stays that way until a deploy succeeds.
 
 ### Moving rows the old key refuses
 
@@ -1978,7 +2011,9 @@ A delivered row is matched by its key alone. On MySQL and MariaDB one whose key 
 
 `MergeDisableTriggers` turns off the triggers that are on, by name, and turns the same ones back on afterwards in the mode they had. A trigger you keep disabled stays disabled. On SQL Server and PostgreSQL the change is part of the delivery's transaction, so a refused row, a cancelled run or a lost connection takes it back.
 
-A SQL Server memory-optimized table is the exception, because its triggers cannot be changed inside a transaction. They are put back after a refused row, but a connection lost during the merge leaves them off.
+Only the table's own triggers go off. PostgreSQL enforces foreign keys and deferrable unique and exclusion constraints with triggers of its own, and those stay on, so a row they refuse still fails the delivery. The role that owns the table can deliver this way. On PostgreSQL 13 and earlier, a partitioned table with row triggers needs superuser for it when the delivery includes the partitions (`MergeUpdateDescendents`), because each partition's copy of the trigger counts as an internal one.
+
+A SQL Server memory-optimized table is the exception to the transaction, because its triggers cannot be changed inside a transaction. They are put back after a refused row, but a connection lost during the merge leaves them off.
 
 MySQL and MariaDB cannot disable a trigger, so there the setting has no effect. A row already in the table exactly as delivered is not written, so its triggers do not fire.
 

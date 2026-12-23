@@ -373,7 +373,9 @@ public class ForgeKindlerTests
         // +1 on SQL Server = Kindling_DeploymentHistory_Table (the deployment record: one row per deployment of a template).
         // +1 on SQL Server = fn_QuoteNameIfNeeded (an extracted alias type's name parts, bracketed only where DDL needs it).
         // +1 on SQL Server = Kindling_PendingIndexSwaps_Table (changed unique indexes the indexes step replaces in one transaction).
-        Assert.That(sqlServer.Length, Is.EqualTo(89));
+        // +3 = SchemaSmith.ChangedForeignKeys, SetAsideForeignKeysForDelivery, RestoreSetAsideForeignKeys (a changed foreign key is off
+        //   while the package's rows are written, and back if the deploy fails).
+        Assert.That(sqlServer.Length, Is.EqualTo(92));
         // PostgreSQL: 34 = 28 prior + Kindling_ChangeAudit_Table (#243 E5) + SchemaSmith.UnsupportedFeaturePolicy (version-adaptive
         // codegen policy helper) + SchemaSmith.IndexNullsNotDistinct (PG15-adaptive extraction read)
         // + SchemaSmith.ColumnCompression (PG14-adaptive attcompression read) + SchemaSmith.StatisticsExpressionColumns
@@ -434,7 +436,9 @@ public class ForgeKindlerTests
         // +1 on PostgreSQL = Kindling_PendingIndexSwaps_Table (a changed unique key the keys step replaces, for a resumed deploy).
         // +1 on PostgreSQL = SchemaSmith.DeclaredStatements (one rendering of a declared index, key, exclusion or generated column,
         //   shared by the create pass and the put-back after a column change).
-        Assert.That(postgres.Length, Is.EqualTo(81));
+        // +3 = SchemaSmith.ChangedForeignKeys, SetAsideForeignKeysForDelivery, RestoreSetAsideForeignKeys (a changed foreign key is off
+        //   while the package's rows are written, and back if the deploy fails).
+        Assert.That(postgres.Length, Is.EqualTo(84));
         // MySQL: 36 = 27 prior (22 base + five MariaDB-compat helpers, all #351: SchemaSmith_IndexIsVisible
         // (IS_VISIBLE/IGNORED), SchemaSmith_StripIntDisplayWidth, SchemaSmith_NormalizeColumnDefault,
         // SchemaSmith_DropCheckClause, SchemaSmith_IndexInvisibleClause) + eight MySQL-5.7/MariaDB-10.2 floor

@@ -145,7 +145,7 @@ If `KindleTheForge` is already `true` but the helper objects look wrong (someone
 
 **Symptom:** A deploy that changes a primary key, unique index, check or foreign key, or the type of a column one of them covers, fails with a duplicate-key or constraint error, or with a log line that counts rows `as declared`.
 
-**Cause:** Rows already in the table break the new definition. The old key or constraint is still in force; nothing was lost.
+**Cause:** Rows already in the table break the new definition. The old key or constraint is still in force; nothing was lost. An old foreign key the log calls `not validated` is in force for new rows only: rows this deploy stored break it.
 
 **Fix:** Find the rows with the count and the name in the log, correct them -- by hand, or in a `Before` script so every environment gets the same fix -- and deploy again. What the deploy does on each engine is in [Changed Keys and Constraints](../reference/schemaquench.md#changed-keys-and-constraints).
 

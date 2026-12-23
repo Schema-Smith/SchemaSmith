@@ -29,6 +29,31 @@ public class KeepOldConstraintTests : KeepOldConstraintSharedTests
         Count($"SELECT COUNT(*) FROM [{MainDb}].sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'{Qualified(table)}') AND [name] = '{check}'");
     protected override long IndexCount(string table, string index) =>
         Count($"SELECT COUNT(*) FROM [{MainDb}].sys.indexes WHERE [object_id] = OBJECT_ID(N'{Qualified(table)}') AND [name] = '{index}'");
+    protected override long KeyIsValidated(string table, string key) =>
+        Count($"SELECT COUNT(*) FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID('dbo.{table}') AND name = '{key}' AND is_not_trusted = 0");
+    protected override long KeysSetAside() => Count("SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys");
+    // An option the package leaves out is kept from the key it replaces, taken off for the rows or not.
+    [Test]
+    public void AChangedForeignKeyTakenOffForTheRows_KeepsNotForReplication()
+    {
+        ADeployedKeyAndAParentRow();
+        Exec($"ALTER TABLE dbo.{Child} DROP CONSTRAINT {Key}; ALTER TABLE dbo.{Child} ADD CONSTRAINT {Key} FOREIGN KEY (pid) REFERENCES dbo.{Parent} (id) NOT FOR REPLICATION;");
+        WriteChildThatDelivers("[ { \"id\": 1, \"pid\": 50 } ]");
+
+        Deploy(deliverData: true);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM sys.foreign_keys WHERE name = '{Key}' AND is_not_for_replication = 1"), Is.EqualTo(1));
+        Assert.That(RefusesChild(90, 1), Is.True, "the declared key is in force");
+    }
+
+    protected override string ReAddKeyUnvalidatedSql() =>
+        $"ALTER TABLE dbo.{Child} DROP CONSTRAINT {Key}; ALTER TABLE dbo.{Child} WITH NOCHECK ADD CONSTRAINT {Key} FOREIGN KEY (pid) REFERENCES dbo.{Parent} (id);";
+    protected override void LeaveKeyTakenOffByAStoppedDeploy() => Exec($"""
+        INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames,
+                                                            DeleteAction, UpdateAction, NotForReplication, WasTrusted, WasEnabled, Declared, ForDelivery)
+          VALUES ('dbo', '{Child}', '{Key}', 'dbo', '{Parent}', '<c i="1">pid</c>', '<c i="1">id</c>', 'NO ACTION', 'NO ACTION', 0, 1, 1, 1, 1);
+        ALTER TABLE dbo.{Child} DROP CONSTRAINT {Key};
+        """);
     protected override string DropIndexSql(string table, string index) => $"DROP INDEX [{index}] ON {Qualified(table)}";
     protected override long ForeignKeyCount(string table, string key) =>
         Count($"SELECT COUNT(*) FROM [{MainDb}].sys.foreign_keys WHERE parent_object_id = OBJECT_ID(N'{Qualified(table)}') AND [name] = '{key}'");

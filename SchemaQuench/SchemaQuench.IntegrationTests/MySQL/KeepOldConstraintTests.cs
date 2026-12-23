@@ -25,6 +25,7 @@ public class KeepOldConstraintTests : KeepOldConstraintSharedTests
         Count($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{table}' AND CONSTRAINT_NAME = '{check}' AND CONSTRAINT_TYPE = 'CHECK'");
     protected override long IndexCount(string table, string index) =>
         Count($"SELECT COUNT(DISTINCT INDEX_NAME) FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{table}' AND INDEX_NAME = '{index}'");
+    protected override bool ChangedKeyComesOffForRows => false;
     protected override string DropIndexSql(string table, string index) => $"ALTER TABLE {Qualified(table)} DROP INDEX `{index}`";
     protected override long ForeignKeyCount(string table, string key) =>
         Count($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{table}' AND CONSTRAINT_NAME = '{key}' AND CONSTRAINT_TYPE = 'FOREIGN KEY'");

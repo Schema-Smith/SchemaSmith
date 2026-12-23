@@ -83,6 +83,12 @@
       "Nullable": false
     },
     {
+      "Name": "ForDelivery",
+      "DataType": "BOOLEAN",
+      "Nullable": false,
+      "Default": "FALSE"
+    },
+    {
       "Name": "CapturedAt",
       "DataType": "TIMESTAMP",
       "Nullable": false,

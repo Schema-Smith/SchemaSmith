@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Linq;
 using NUnit.Framework;
 
 namespace SchemaQuench.IntegrationTests.Shared;
@@ -195,7 +196,7 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
         Exec($"INSERT INTO {Qualified(Child)} (id, pid) VALUES (1, 1)");
     }
 
-    private bool RefusesChild(int id, int pid) => Refused($"INSERT INTO {Qualified(Child)} (id, pid) VALUES ({id}, {pid})");
+    protected bool RefusesChild(int id, int pid) => Refused($"INSERT INTO {Qualified(Child)} (id, pid) VALUES ({id}, {pid})");
 
     [Test]
     public void AChangedForeignKeyTheRowsBreak_IsRefused_AndTheOldKeyStays()
@@ -229,6 +230,221 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
             Assert.That(RefusesChild(2, 2), Is.True, "the new key refuses pid 2: a parent id, not a parent k");
             Assert.That(RefusesChild(3, 50), Is.False);
         });
+    }
+
+    /// <summary>A changed foreign key comes off before the package's rows are written. MySQL and MariaDB keep it until step 23.</summary>
+    protected virtual bool ChangedKeyComesOffForRows => true;
+
+    /// <summary>1 when the key was validated against the stored rows, else 0.</summary>
+    protected virtual long KeyIsValidated(string table, string key) => throw new System.NotSupportedException();
+
+    /// <summary>Leaves the key as a stopped deploy does: recorded as taken off for the table data, and gone from the table.</summary>
+    protected virtual void LeaveKeyTakenOffByAStoppedDeploy() => throw new System.NotSupportedException();
+
+    protected virtual long KeysSetAside() => throw new System.NotSupportedException();
+
+    // The child as the package now declares it: its key references k where it referenced id, and it delivers a row.
+    protected void WriteChildThatDelivers(string rows, string moreColumns = "")
+    {
+        WriteFile("Tables", Child + ".json", $$"""
+            { {{TableIdentityJson(Child)}},
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "pid", "DataType": "INT", "Nullable": true }{{moreColumns}} ],
+              "Indexes": [ { "Name": "{{PrimaryKeyName(Child)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ForeignKeys": [ { "Name": "{{Key}}", "Columns": "pid", {{RelatedTableJson(Parent)}}, "RelatedColumns": "k" } ],
+              "DataDelivery": { "ContentFile": "child.tabledata", "MergeType": "Insert" } }
+            """);
+        WriteFile("", "child.tabledata", rows);
+    }
+
+    protected void ADeployedKeyAndAParentRow(string scriptFoldersJson = "", params string[] folders)
+    {
+        if (!ChangedKeyComesOffForRows) Assert.Ignore("MySQL and MariaDB keep the old key while the rows are written; see AChangedForeignKey_StaysWhileRowsAreDelivered.");
+        WritePackage(scriptFoldersJson, folders);
+        WriteParent();
+        WriteChild("id");
+        Deploy();
+        Exec($"INSERT INTO {Qualified(Parent)} (id, k) VALUES (1, 50)");
+    }
+
+    private void AssertTheDeclaredKeyIsInForce() => Assert.Multiple(() =>
+    {
+        Assert.That(KeyIsValidated(Child, Key), Is.EqualTo(1), "the declared key is there, validated");
+        Assert.That(RefusesChild(90, 1), Is.True, "1 is an id, which the declared key does not reference");
+        Assert.That(RefusesChild(91, 50), Is.False, "50 is a k, which it does");
+        Assert.That(KeysSetAside(), Is.Zero, "nothing stays recorded");
+    });
+
+    // The rows a package delivers fit the key as declared, not the one it replaces.
+    [Test]
+    public void AChangedForeignKey_TakesTheRowsThePackageDelivers()
+    {
+        ADeployedKeyAndAParentRow();
+        WriteChildThatDelivers("[ { \"id\": 1, \"pid\": 50 } ]");
+
+        var preview = string.Join("\n", Deploy(whatIf: true, deliverData: true).Log);
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview, Does.Match($"Taking foreign key .*off until the table data is in.*{Key}|Taking foreign key .*{Key}.* off until the table data is in"), "the preview says so");
+            Assert.That(preview, Does.Match($"ADD CONSTRAINT .?{Key}.? FOREIGN KEY"), "and prints the declared key");
+            Assert.That(preview, Does.Not.Contain("Replacing foreign key"), "once");
+            Assert.That(ForeignKeyCount(Child, Key), Is.EqualTo(1), "the preview changes nothing");
+            Assert.That(KeysSetAside(), Is.Zero, "the preview records nothing");
+        });
+
+        Deploy(deliverData: true);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Qualified(Child)} WHERE pid = 50"), Is.EqualTo(1), "the row is delivered");
+        AssertTheDeclaredKeyIsInForce();
+    }
+
+    /// <summary>The old key as someone re-added it by hand, without a check of the stored rows.</summary>
+    protected virtual string ReAddKeyUnvalidatedSql() => throw new System.NotSupportedException();
+
+    // The declared key is a new one: what the old one tolerated is not carried onto it.
+    [Test]
+    public void AChangedForeignKeyThatWasNotValidated_IsAddedValidatedAfterTheRows()
+    {
+        ADeployedKeyAndAParentRow();
+        Exec(ReAddKeyUnvalidatedSql());
+        Assert.That(KeyIsValidated(Child, Key), Is.Zero, "setup: the old key is not validated");
+        WriteChildThatDelivers("[ { \"id\": 1, \"pid\": 50 } ]");
+
+        var log = string.Join("\n", Deploy(deliverData: true).Log);
+
+        Assert.That(log, Does.Contain("Taking foreign key").And.Not.Contain("recorded by an earlier run"));
+        AssertTheDeclaredKeyIsInForce();
+    }
+
+    [TestCase("AfterTablesScripts")]
+    [TestCase("TableData")]
+    public void AChangedForeignKey_TakesTheRowsAScriptWrites(string slot)
+    {
+        ADeployedKeyAndAParentRow($$"""{ "FolderPath": "Rows", "QuenchSlot": "{{slot}}" }""", "Rows");
+        WriteChild("k");
+        WriteFile("Rows", "010_rows.sql", $"INSERT INTO {Qualified(Child)} (id, pid) VALUES (1, 50)");
+
+        Deploy(deliverData: true);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Qualified(Child)} WHERE pid = 50"), Is.EqualTo(1), "the script ran");
+        AssertTheDeclaredKeyIsInForce();
+    }
+
+    [Test]
+    public void AChangedForeignKeyTheDeliveredRowsBreak_IsRefused_AndTheOldKeyIsPutBackUnvalidated()
+    {
+        ADeployedKeyAndAParentRow();
+        WriteChildThatDelivers("[ { \"id\": 1, \"pid\": 77 } ]");
+
+        var run = Deploy(expectSuccess: false, deliverData: true);
+
+        var warning = run.Log.FirstOrDefault(l => l != null && l.Contains("is back as it was before this deploy"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "77 fits neither key: " + string.Join(" | ", run.Log));
+            Assert.That(warning, Does.Contain(Key).And.Contain("not validated").And.Contain("ALTER TABLE"), "the log names the key and the statement that validates it");
+            Assert.That(ForeignKeyCount(Child, Key), Is.EqualTo(1), "the table has its key");
+            Assert.That(KeyIsValidated(Child, Key), Is.Zero, "not validated, as the delivered row breaks it");
+            Assert.That(RefusesChild(2, 50), Is.True, "the old key, not the declared one");
+            Assert.That(RefusesChild(3, 1), Is.False, "the old key takes an id");
+            Assert.That(KeysSetAside(), Is.Zero, "nothing stays recorded");
+        });
+
+        Exec($"DELETE FROM {Qualified(Child)}");
+        Exec(warning![warning.IndexOf("ALTER TABLE", System.StringComparison.Ordinal)..]);
+        Assert.That(KeyIsValidated(Child, Key), Is.EqualTo(1), "the statement the log gives validates it once the rows fit");
+    }
+
+    [Test]
+    public void ADeliveryThatFails_PutsTheOldKeyBackValidated()
+    {
+        ADeployedKeyAndAParentRow();
+        WriteChildThatDelivers("[ { \"id\": 1, \"pid\": 50, \"n\": null } ]", """, { "Name": "n", "DataType": "INT", "Nullable": false, "Default": "0" }""");
+
+        var run = Deploy(expectSuccess: false, deliverData: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "n takes no NULL: " + string.Join(" | ", run.Log));
+            Assert.That(KeyIsValidated(Child, Key), Is.EqualTo(1), "no row was stored, so the old key is back validated");
+            Assert.That(RefusesChild(2, 50), Is.True, "the old key, not the declared one");
+            Assert.That(KeysSetAside(), Is.Zero, "nothing stays recorded");
+        });
+    }
+
+    [TestCase(50, true)]
+    [TestCase(77, false)]
+    public void AKeyAStoppedDeployTookOff_IsDealtWithByTheNextOne(int pid, bool fits)
+    {
+        ADeployedKeyAndAParentRow();
+        LeaveKeyTakenOffByAStoppedDeploy();
+        Exec($"INSERT INTO {Qualified(Child)} (id, pid) VALUES (1, {pid})");
+        WriteChild("k");
+
+        var run = Deploy(expectSuccess: fits);
+
+        if (fits)
+        {
+            AssertTheDeclaredKeyIsInForce();
+            return;
+        }
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "77 fits neither key");
+            Assert.That(ForeignKeyCount(Child, Key), Is.EqualTo(1), "the old key is back: " + string.Join(" | ", run.Log));
+            Assert.That(RefusesChild(2, 50), Is.True, "the old key, not the declared one");
+            Assert.That(KeysSetAside(), Is.Zero, "nothing stays recorded");
+        });
+    }
+
+    [Test]
+    public void AChangedForeignKeyBetweenTablesThatTakeNoRows_KeepsItsPlace()
+    {
+        ADeployedKeyAndAParentRow();
+        WriteChild("k");
+        WriteFile("Tables", Uniq + ".json", $$"""
+            { {{TableIdentityJson(Uniq)}},
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "{{PrimaryKeyName(Uniq)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "uniq.tabledata", "MergeType": "Insert" } }
+            """);
+        WriteFile("", "uniq.tabledata", "[ { \"id\": 1 } ]");
+
+        var log = string.Join("\n", Deploy(deliverData: true).Log);
+
+        Assert.That(log, Does.Not.Contain("Taking foreign key").And.Contain("Replacing foreign key"));
+        AssertTheDeclaredKeyIsInForce();
+    }
+
+    // MySQL and MariaDB: dropping a key and adding it are two statements that cannot be taken back, so the old key stays until
+    // the rows are in, and the package drops it itself when its rows need that.
+    [Test]
+    public void AChangedForeignKey_StaysWhileRowsAreDelivered()
+    {
+        if (ChangedKeyComesOffForRows) Assert.Ignore("SQL Server and PostgreSQL take the key off for the rows.");
+        WritePackage("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
+        WriteParent();
+        WriteChild("id");
+        Deploy();
+        Exec($"INSERT INTO {Qualified(Parent)} (id, k) VALUES (1, 50)");
+        WriteChildThatDelivers("[ { \"id\": 1, \"pid\": 50 } ]");
+        if (Deploy(expectSuccess: false, deliverData: true) is { Log: var log } && log.Any(l => l != null && l.Contains("downgraded")))
+            Assert.Ignore("This version has no data delivery.");
+        Assert.That(ForeignKeyCount(Child, Key), Is.EqualTo(1), "the old key stays");
+        Assert.That(Count($"SELECT COUNT(*) FROM {Qualified(Child)}"), Is.Zero, "and refuses the row");
+
+        WriteFile("Between", "010_drop.sql", $"""
+            SET @drop_key = IF(EXISTS (SELECT 1 FROM information_schema.TABLE_CONSTRAINTS
+                                        WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = '{Child}'
+                                          AND CONSTRAINT_NAME = '{Key}' AND CONSTRAINT_TYPE = 'FOREIGN KEY'),
+                               'ALTER TABLE {Child} DROP FOREIGN KEY {Key}', 'DO 0');
+            PREPARE drop_key FROM @drop_key;
+            EXECUTE drop_key;
+            DEALLOCATE PREPARE drop_key;
+            """);
+        Deploy(deliverData: true);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Qualified(Child)} WHERE pid = 50"), Is.EqualTo(1), "with the old key dropped first, the row is delivered");
+        Assert.That(ForeignKeyCount(Child, Key), Is.EqualTo(1), "and the declared key is in force");
     }
 
     private void WriteUniq(string uniqueColumns) =>

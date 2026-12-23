@@ -5,6 +5,7 @@ using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -291,6 +292,9 @@ public partial class DatabaseQuench
             new("RecordExpressionMap", null, () => _updateTables && (!IsDrift || (_driftTransaction == null && _driftHelperConnection == null)),
                 () => RecordExpressionMap(tableCmd), StepPreview.SameCall),
 
+            // Before the first of the steps that write the package's rows, which fit the keys as declared.
+            new(SetAsideForeignKeysStep, null, () => TablesUpdated() && ForeignKeysComeOffForTheRows, () => SetAsideForeignKeysForDelivery(tableCmd), StepPreview.SameCall),
+
             new("AfterTableScripts", null, () => true, () =>
             {
                 SafeProgressLog("  Quenching after table scripts");
@@ -365,7 +369,7 @@ public partial class DatabaseQuench
     /// </summary>
     internal static readonly IReadOnlySet<string> DriftExcludedSteps = new HashSet<string>
     {
-        "SetupScripts", CheckpointNames.TableDataDelivery, "TableDataScripts", CheckpointNames.VersionStamp,
+        "SetupScripts", SetAsideForeignKeysStep, CheckpointNames.TableDataDelivery, "TableDataScripts", CheckpointNames.VersionStamp,
     };
 
     /// <summary>
@@ -414,11 +418,29 @@ public partial class DatabaseQuench
 
     private void RunQuenchSteps(QuenchLanes lanes)
     {
+        var completed = false;
+        try
+        {
+            RunEachQuenchStep(lanes);
+            completed = true;
+        }
+        finally
+        {
+            if (!completed && _foreignKeysMayBeOff) PutBackForeignKeysAfterAFailure(lanes.Table);
+        }
+    }
+
+    // From the step that takes changed foreign keys off until the step that adds them has finished.
+    private bool _foreignKeysMayBeOff;
+
+    private void RunEachQuenchStep(QuenchLanes lanes)
+    {
         foreach (var step in QuenchSteps(lanes))
         {
             if (!step.Applies() || (IsDrift && DriftExcludedSteps.Contains(step.Name)) || (_tableScoped && !TableScopeSteps.Contains(step.Name))) continue;
             ConfirmDeployLock();
             _currentStep = step.Name;
+            if (step.Name is SetAsideForeignKeysStep or CheckpointNames.ForeignKeys) _foreignKeysMayBeOff = true;
             var sw = Stopwatch.StartNew();
             if (IsWhatIf)
             {
@@ -433,12 +455,66 @@ public partial class DatabaseQuench
             }
             else
                 step.Run();
+            if (step.Name == CheckpointNames.ForeignKeys) _foreignKeysMayBeOff = false;
             // A checkpointed step's time is recorded whenever it ran -- in a preview, only when the preview made the same call.
             if (step.CheckpointName != null && (!IsWhatIf || step.Preview == StepPreview.SameCall))
                 RunTiming?.Record(LogPrefix, _databaseName, step.Name, sw.ElapsedMilliseconds, 0);
         }
         ConfirmDeployLock();
     }
+
+    private const string SetAsideForeignKeysStep = "SetAsideForeignKeys";
+
+    // MySQL and MariaDB keep the old key in place while rows are delivered, as they always did.
+    private bool ForeignKeysComeOffForTheRows =>
+        _product.Platform.GetBasePlatform() is Platform.SqlServer or Platform.PostgreSQL &&
+        (_iteration.AfterTableScripts.Any() || (_deliverData && (_iteration.TableDataScripts.Any() || _template.Tables.Cast<IDeliverableTable>().Any(DataDeliveryHelper.HasDeliverable))));
+
+    private void SetAsideForeignKeysForDelivery(IDbCommand tableCommand)
+    {
+        // Nothing says which tables a script writes to, so with one to run every changed key comes off.
+        var anyTable = _iteration.AfterTableScripts.Any() || (_deliverData && _iteration.TableDataScripts.Any());
+        var tables = _template.Tables.Cast<IDeliverableTable>().Where(DataDeliveryHelper.HasDeliverable)
+            .Select(t => (Schema: DataDeliveryProcessor.GetSchemaOrDb(t, _databaseName, _product.Platform.GetBasePlatform().ToString(), _schemaName),
+                          Name: Identifier.Unwrap(t.Name.Trim(), _product.Platform)))
+            .Select(t => (Schema: Identifier.Unwrap(t.Schema.Trim(), _product.Platform), t.Name)).ToList();
+        if (_product.Platform.GetBasePlatform() == Platform.SqlServer)
+        {
+            var list = new System.Xml.Linq.XElement("r", tables.Select(t => new System.Xml.Linq.XElement("t",
+                new System.Xml.Linq.XAttribute("s", t.Schema), new System.Xml.Linq.XAttribute("n", t.Name)))).ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
+            tableCommand.CommandText = $"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].SchemaSmith.SetAsideForeignKeysForDelivery @WhatIf = {SqlFlag(_whatIfOnly)}, " +
+                                       $"@OnlineApply = '{OnlineApply}', @Delivered = {(anyTable ? "NULL" : $"N'{EscapeSqlLiteral(list)}'")}";
+        }
+        else
+        {
+            var list = Newtonsoft.Json.JsonConvert.SerializeObject(tables.Select(t => new[] { t.Schema, t.Name }));
+            tableCommand.CommandText = $"CALL \"SchemaSmith\".\"SetAsideForeignKeysForDelivery\"({SqlFlag(_whatIfOnly)}, '{OnlineApply}', {(anyTable ? "NULL" : $"'{EscapeSqlLiteral(list)}'")});";
+        }
+        _debugFileLocation = LogSqlScript(GetDebugFileName("Take Foreign Keys Off For Table Data"), ReadsTheParsedTables(tableCommand.CommandText));
+        ExecuteNonQueryHandlingMessages(tableCommand, retryOnDeadlock: true);
+        _debugFileLocation = "";
+    }
+
+    // A deploy that fails between taking a changed key off and adding it as declared puts the old one back. One whose session is
+    // gone cannot: the key stays recorded, and the next deploy adds the declared one or, failing that too, puts the old one back.
+    private void PutBackForeignKeysAfterAFailure(IDbCommand tableCommand)
+    {
+        if (_whatIfOnly || tableCommand is not { Connection.State: ConnectionState.Open } ||
+            _product.Platform.GetBasePlatform() is not (Platform.SqlServer or Platform.PostgreSQL)) return;
+        try
+        {
+            tableCommand.CommandText = _product.Platform.GetBasePlatform() == Platform.SqlServer
+                ? $"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].SchemaSmith.RestoreSetAsideForeignKeys @WhatIf = 0, @ForDelivery = 1"
+                : "CALL \"SchemaSmith\".\"RestoreSetAsideForeignKeys\"(FALSE, TRUE);";
+            ExecuteNonQueryHandlingMessages(tableCommand, retryOnDeadlock: true);
+        }
+        catch (DbException e) { ReportKeysNotPutBack(e); }
+        catch (InvalidOperationException e) { ReportKeysNotPutBack(e); }
+        catch (RunFailedException e) { ReportKeysNotPutBack(e); }
+    }
+
+    private void ReportKeysNotPutBack(Exception e) =>
+        SafeProgressLogError($"    A foreign key taken off for the table data could not be put back, and stays recorded in SchemaSmith's RebuildSetAsideForeignKeys table for the next deploy: {e.Message}");
 
     private void QuenchDatabaseSettings(IDbCommand command)
     {
