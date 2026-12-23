@@ -4,6 +4,7 @@ using System;
 using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
+using SchemaQuench.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.SqlServer;
 
@@ -156,6 +157,6 @@ DROP TABLE IF EXISTS [dbo].[{other}]; DROP TABLE IF EXISTS [dbo].[{other}_Histor
             cmd.ExecuteNonQuery();
         }
         cmd.CommandText = $"EXEC SchemaSmith.IndexOnlyQuenchXmlTest @ProductName = 'EqTest', @TableDefinitions = '{ModelXmlSerializer.ToIngestXml(json, "Tables", "Table").Replace("'", "''")}'";
-        cmd.ExecuteNonQuery();
+        TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
 }

@@ -145,6 +145,6 @@ public class ContainedDatabaseTests : BaseTableQuenchTests
     {
         cmd.CommandText = sql;
         cmd.CommandTimeout = 300;
-        cmd.ExecuteNonQuery();
+        TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
 }

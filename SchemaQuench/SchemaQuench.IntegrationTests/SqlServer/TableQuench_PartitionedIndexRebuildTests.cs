@@ -8,6 +8,7 @@ using Microsoft.Data.SqlClient;
 using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
+using SchemaQuench.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.SqlServer;
 
@@ -83,7 +84,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.partition_schemes WHERE [name] = '{Scheme}')
             cmd.CommandTimeout = 300;
             cmd.CommandText = sql;
             foreach (var (n, v) in parameters) cmd.Parameters.Add(new SqlParameter(n, SqlDbType.NVarChar, -1) { Value = v });
-            cmd.ExecuteNonQuery();
+            TransientRetry.Run(() => cmd.ExecuteNonQuery());
         }
 
         public string Scalar(string sql)

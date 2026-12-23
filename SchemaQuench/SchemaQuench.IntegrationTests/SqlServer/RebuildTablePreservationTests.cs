@@ -9,6 +9,7 @@ using Microsoft.Data.SqlClient;
 using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
+using SchemaQuench.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.SqlServer;
 
@@ -34,12 +35,16 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
             Conn.ChangeDatabase(db);
         }
 
+        /// <summary>For a test that needs the first lock timeout itself, not what the retry makes of it.</summary>
+        public bool SingleAttempt { get; set; }
+
         public void Exec(string sql)
         {
             using var cmd = Conn.CreateCommand();
             cmd.CommandTimeout = 300;
             cmd.CommandText = sql;
-            cmd.ExecuteNonQuery();
+            if (SingleAttempt) cmd.ExecuteNonQuery();
+            else TransientRetry.Run(() => cmd.ExecuteNonQuery());
         }
 
         public string Scalar(string sql)
@@ -501,12 +506,14 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         using (var holder = new Run(_connectionString, _mainDb))
         {
             holder.Exec($"BEGIN TRANSACTION; SELECT TOP (0) * FROM dbo.[{r.Token}_X] WITH (TABLOCKX, HOLDLOCK);");
+            r.SingleAttempt = true;
             var ex = Assert.Catch(() => r.Exec($"SET LOCK_TIMEOUT 1000; EXEC SchemaSmith.ForeignKeyQuench @ProductName = '{_productName}', @WhatIf = 0"));
             Assert.Multiple(() =>
             {
                 Assert.That(ex!.Message, Does.Contain("Lock request time out period exceeded"), "the pass stopped on the lock timeout");
                 Assert.That(r.LockMode(), Is.EqualTo("Shared"), "and the deploy still holds its lock for the retry");
             });
+            r.SingleAttempt = false;
             holder.Exec("ROLLBACK");
         }
 
@@ -725,7 +732,9 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         holder.Exec("EXEC sp_getapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockMode = 'Exclusive', @LockOwner = 'Session'");
 
         r.Exec("SET LOCK_TIMEOUT 1000");
+        r.SingleAttempt = true;
         var ex = Assert.Catch(() => r.Deploy(r.ParentJson("NVARCHAR(60)"), _productName));
+        r.SingleAttempt = false;
         r.Exec("SET LOCK_TIMEOUT -1");
 
         Assert.Multiple(() =>

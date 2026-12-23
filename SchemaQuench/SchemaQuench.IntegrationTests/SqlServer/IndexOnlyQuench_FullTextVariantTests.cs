@@ -320,7 +320,7 @@ SELECT COL_NAME(fc.[object_id], fc.type_column_id) FROM sys.fulltext_index_colum
                 cmd.Parameters.Clear();
                 cmd.Parameters.Add(new SqlParameter("@n", _productName));
                 cmd.Parameters.Add(new SqlParameter("@p", Schema.Utility.ModelXmlSerializer.ToIngestXml(Json(columns), "Tables", "Table")));
-                cmd.ExecuteNonQuery();
+                TransientRetry.Run(() => cmd.ExecuteNonQuery());
             }
             finally
             {

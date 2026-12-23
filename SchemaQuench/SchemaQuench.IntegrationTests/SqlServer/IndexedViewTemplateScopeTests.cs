@@ -16,6 +16,7 @@ using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
+using SchemaQuench.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.SqlServer;
 
@@ -446,7 +447,7 @@ public class IndexedViewTemplateScopeTests(string encoding)
         using var cmd = conn.CreateCommand();
         cmd.CommandTimeout = 300;
         cmd.CommandText = sql;
-        cmd.ExecuteNonQuery();
+        TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
 
     private static IDbConnection Open(string database)

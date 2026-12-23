@@ -7,6 +7,7 @@ using Microsoft.Data.SqlClient;
 using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
+using SchemaQuench.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.SqlServer;
 
@@ -82,7 +83,7 @@ CREATE TABLE dbo.[{t.ById}] (Id INT NOT NULL PRIMARY KEY, ParentId INT NOT NULL,
         }
         var proc = mode switch { Mode.Full => "SchemaSmith.TableQuench", Mode.IndexOnly => "SchemaSmith.IndexOnlyQuench", _ => XmlProc };
         cmd.CommandText = $"EXEC {proc} @ProductName = 'FkSafety', @TableDefinitions = N'{json.Replace("'", "''")}', @DropUnknownIndexes = 1";
-        cmd.ExecuteNonQuery();
+        TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
 
     [TestCase(Mode.Full, TestName = "FullDeploy_DroppingUnknownUniqueIndexes_KeepsForeignKeysOutsideThePackage")]

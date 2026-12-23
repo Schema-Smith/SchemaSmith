@@ -149,7 +149,7 @@ namespace SchemaQuench.IntegrationTests.SqlServer
                 ("ForeignKeyQuench", "EXEC SchemaSmith.ForeignKeyQuench @ProductName = 'Benchmark', @WhatIf = 0")
             })
             {
-                steps.Add((step, Time(() => { cmd.CommandText = sql; cmd.ExecuteNonQuery(); })));
+                steps.Add((step, Time(() => { cmd.CommandText = sql; TransientRetry.Run(() => cmd.ExecuteNonQuery()); })));
             }
 
             return steps;
