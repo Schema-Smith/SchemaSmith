@@ -787,7 +787,7 @@ public class DataDeliveryProcessorTests
 
         Assert.Throws<DataDeliveryFailedException>(() => processor.DeliverTables(context));
 
-        Assert.That(tasksRuns, Is.EqualTo(2), "pass 1 and pass 2 both ran");
+        Assert.That(tasksRuns, Is.EqualTo(3), "pass 1, pass 2, and the added rows taken back");
         Assert.That(recorded, Is.EqualTo(new[] { "dbo.Employees" }));
     }
 

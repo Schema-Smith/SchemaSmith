@@ -461,7 +461,7 @@ No hand-written merge script. Reference data is part of the table definition now
 Foreign keys turn data loading into a graph problem. SchemaQuench solves it automatically. The pass sequence:
 
 - **Pass 1** -- Tables whose required (NOT NULL) foreign keys point to already-loaded tables are merged first. Rows with nullable FK columns pointing to tables still waiting their turn get inserted with those columns NULL. The merge doesn't block on a constraint that references a row that doesn't exist yet.
-- **Pass 2** -- Once every pass-1 table has delivered, each deferred table gets merged again with only the deferred FK columns in play, back-filling the real values.
+- **Pass 2** -- Once every pass-1 table has delivered, each deferred table gets its real values back-filled. An `Insert` delivery fills only the rows it just added.
 
 ```
   Delivering dbo.Employee (pass 1 - deferred columns as NULL)

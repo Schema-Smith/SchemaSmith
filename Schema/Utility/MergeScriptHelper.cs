@@ -2239,8 +2239,29 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         }
 
         // The chunked form's delete runs once, against the keys every chunk left in a temporary table.
-        public string CreateKeyTable() =>
-            $"DROP TEMPORARY TABLE IF EXISTS `{MySqlDeleteKeyTable}`;\n" + BuildDeleteKeyTableDdlMySql(_keys.Select(Column).ToList()) + "\n";
+        public string CreateKeyTable(string name = MySqlDeleteKeyTable) =>
+            $"DROP TEMPORARY TABLE IF EXISTS `{name}`;\n" + BuildDeleteKeyTableDdlMySql(name, _keys.Select(Column).ToList()) + "\n";
+
+        public bool HasKey => _keys.Count > 0;
+
+        // An insert-only delivery's two passes (DeferredMergeBuilder): the keys the first is about to add, then those rows only.
+        public string KeepNewKeys(string name) =>
+            $"INSERT INTO `{name}` ({string.Join(", ", _keys.Select(MyQuote))})\n SELECT {string.Join(", ", _keys.Select(k => $"jt.{MyQuote(k)}"))}\n " +
+            $"FROM {_source}\nWHERE NOT EXISTS (SELECT 1 FROM {_table} Target WHERE {Match("jt")});\n";
+
+        public string FillAdded(ISet<string> deferred, string name)
+        {
+            var columns = _columns.Where(c => deferred.Contains(c.Name)).ToList();
+            return $"UPDATE {_source}\nSTRAIGHT_JOIN {_table} Target\n  ON {Match("jt")}\n SET {string.Join(", ", columns.Select(c => $"Target.{MyQuote(c.Name)} = {Value(c)}"))}\n " +
+                   $"WHERE ({string.Join(" OR ", columns.Select(c => $"{Value(c)} IS NOT NULL"))})\n   AND {IsAdded(name)};\n";
+        }
+
+        public string ClearAdded(IEnumerable<string> deferred, string name) =>
+            $"UPDATE {_table} Target SET {string.Join(", ", deferred.Select(c => $"Target.{MyQuote(c)} = NULL"))}\nWHERE {IsAdded(name)};\n";
+
+        public string DeleteAdded(string name) => $"DELETE Target FROM {_table} Target\nWHERE {IsAdded(name)};\n";
+
+        private string IsAdded(string name) => $"EXISTS (SELECT 1 FROM `{name}` K WHERE {Match("K")})";
 
         public string KeepKeys() =>
             $"INSERT INTO `{MySqlDeleteKeyTable}` ({string.Join(", ", _keys.Select(MyQuote))})\n " +
@@ -2364,12 +2385,12 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         // Key-column DDL for the delete-key temp table. A text key takes its column's length (a fixed 255 cut a longer key short,
         // and two keys sharing their first 255 characters then matched each other); other types reuse the mapping JSON_TABLE
         // uses, so a key compares identically whichever row source produced it.
-        private static string BuildDeleteKeyTableDdlMySql(List<MySqlColumnInfo> keys)
+        private static string BuildDeleteKeyTableDdlMySql(string name, List<MySqlColumnInfo> keys)
         {
             var defs = keys.Select(k => MySqlCharacterTypes.Contains(k.DataType)
                 ? $"{MyQuote(k.Name)} {(k.CharMaxLength is > 0 and <= 4000 ? $"VARCHAR({k.CharMaxLength})" : "LONGTEXT")} CHARACTER SET utf8mb4"
                 : $"{MyQuote(k.Name)} {GetMySqlTypeForJsonTable(k)}");
-            return $"CREATE TEMPORARY TABLE `{MySqlDeleteKeyTable}` (\n  RequiredPrimaryKey BIGINT AUTO_INCREMENT PRIMARY KEY,\n  {string.Join(",\n  ", defs)}\n);";
+            return $"CREATE TEMPORARY TABLE `{name}` (\n  RequiredPrimaryKey BIGINT AUTO_INCREMENT PRIMARY KEY,\n  {string.Join(",\n  ", defs)}\n);";
         }
 
         // An update that touches a row without changing it still fires that row's AFTER UPDATE triggers: on MySQL always,

@@ -1967,7 +1967,7 @@ See [Schema Packages -- Multiple Deliveries](table-json.md#multiple-deliveries) 
 Foreign keys turn "load the data" into a graph problem. SchemaQuench solves it automatically:
 
 1. **Pass 1** -- Tables whose required (NOT NULL) foreign keys all point to already-loaded tables are merged first. Nullable FK columns pointing to tables not yet delivered are **deferred** -- the initial merge inserts rows with those columns NULL so the load doesn't block on a constraint that references a row that doesn't exist yet.
-2. **Pass 2** -- After every pass-1 table has been delivered, each deferred table's nullable FK columns are back-filled by re-merging the same data with only the deferred columns in play.
+2. **Pass 2** -- After every pass-1 table has been delivered, each deferred table's nullable FK columns are back-filled from the same data. An `Insert` delivery fills only the rows it added in pass 1; a row that was already there keeps what it has.
 
 Log output tags pass 1 and pass 2 distinctly:
 
@@ -2003,7 +2003,9 @@ To find the row, delivery tries parts of the content again and takes each try ba
 **One delivery, one transaction.** A refused row leaves none of that delivery's rows behind, on every engine. Tables delivered before it keep their rows. Two exceptions say so in the message:
 
 - A MySQL or MariaDB table whose engine has no transactions (MyISAM, for one) keeps the rows written before the refused one.
-- A table delivered in [two passes](#two-pass-fk-aware-delivery) that is refused in the second keeps the rows the first pass added, with the deferred columns still `NULL`.
+- An `Insert/Update` or `Insert/Update/Delete` table delivered in [two passes](#two-pass-fk-aware-delivery) that is refused in the second keeps the rows the first pass added, with the deferred columns still `NULL`. The next deploy fills them.
+
+An `Insert` delivery would skip those rows on the next deploy, so when any of them is refused in the second pass, the rows every two-pass `Insert` delivery of that deploy added are taken out again, and the log names the tables. If another table already references one of them, they all stay, with the column `NULL` where it was not filled, and the log says so.
 
 A delivered row is matched by its key alone. On MySQL and MariaDB one whose key is new, but whose value in another unique index belongs to an existing row, is refused like any other; it does not change that row.
 

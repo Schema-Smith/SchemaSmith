@@ -34,4 +34,9 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     protected override string EndSessionSql(object session) => $"KILL {session}";
     protected override string TriggerStates() =>
         $"{Scalar($"SELECT MIN([name] + '=' + CAST(is_disabled AS CHAR(1))) + ', ' + MAX([name] + '=' + CAST(is_disabled AS CHAR(1))) FROM [{MainDb}].sys.triggers WHERE [name] LIKE 'rfd[_]%'")}";
+
+    // SQL Server 2014 and earlier have no OPENJSON, so the same rows are read as XML.
+    [Test]
+    public void AnInsertOnlyRow_KeepsItsReference_WhenRowsAreReadAsXml() =>
+        AnInsertOnlyChildAndItsParentArrive(new System.Collections.Generic.Dictionary<string, string> { ["Target:CompatEncoding"] = "legacy" });
 }

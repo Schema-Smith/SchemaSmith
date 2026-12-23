@@ -20,6 +20,7 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     protected override string Table(string name) => $"`{MainDb}`.`rfd_{name}`";
     protected override bool HasMergeDisableTriggers => false;
 
+    protected override string DropForeignKeyWord => "FOREIGN KEY";
     protected override void AllowUpdates() => Exec($"DROP TRIGGER `{MainDb}`.rfd_touched");
 
     protected override void AssertRedeliveryTouchesNothing(Action redeliver, string table, int id)

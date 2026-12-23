@@ -27,6 +27,7 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
             Assert.Ignore("Data delivery requires MySQL 8.0 (JSON_TABLE); this target downgrades it.");
     }
 
+    protected override string DropForeignKeyWord => "FOREIGN KEY";
     protected override void AllowUpdates() => Exec($"DROP TRIGGER `{MainDb}`.rfd_touched");
 
     protected override void AssertRedeliveryTouchesNothing(Action redeliver, string table, int id)

@@ -24,6 +24,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     protected virtual string Related(string name) => $"\"RelatedTable\": \"{Prefix}{name}\"";
     protected virtual string DateTimeType => "DATETIME";
     protected virtual string BinaryType => "BINARY(4)";
+    protected virtual string DropForeignKeyWord => "CONSTRAINT";
     protected abstract string Table(string name);
     protected virtual string DropSql(string name) => $"DROP TABLE IF EXISTS {Table(name)}";
 
@@ -31,7 +32,10 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     [TearDown]
     public void DropTables()
     {
-        foreach (var name in new[] { "row", "parent" }) Exec(DropSql(name));
+        foreach (var name in new[] { "row", "parent" })
+            if (Count($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE TABLE_NAME = '{Prefix}{name}' AND CONSTRAINT_NAME = 'fk_{Prefix}{name}_ref'") > 0)
+                Exec($"ALTER TABLE {Table(name)} DROP {DropForeignKeyWord} fk_{Prefix}{name}_ref");
+        foreach (var name in new[] { "kid", "row", "parent" }) Exec(DropSql(name));
     }
 
     protected void WriteTables(string mergeType, string rows, string deliveryJson = "")
@@ -212,6 +216,171 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         Deploy(deliverData: true);
 
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE (id = 9007199254740992 AND n = 1) OR (id = 9007199254740993 AND n = 2)"), Is.EqualTo(2));
+    }
+
+    // The child row comes first, so a delivery that wrote row by row would meet it before its parent.
+    [TestCase("Insert")]
+    [TestCase("Insert/Update")]
+    public void RowsThatReferenceEachOther_ArriveTogether(string mergeType)
+    {
+        WritePackage("");
+        WriteFile("Tables", "row.json", $$"""
+            { {{Identity("row")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "boss", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("row")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ForeignKeys": [ { "Name": "fk_rfd_self", "Columns": "boss", {{Related("row")}}, "RelatedColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "row.tabledata", "MergeType": "{{mergeType}}" } }
+            """);
+        WriteFile("", "row.tabledata", "[ { \"id\": 1, \"boss\": 3 }, { \"id\": 2, \"boss\": 1 }, { \"id\": 3, \"boss\": 2 } ]");
+
+        Deploy(deliverData: true);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE (id = 1 AND boss = 3) OR (id = 2 AND boss = 1) OR (id = 3 AND boss = 2)"), Is.EqualTo(3));
+    }
+
+    private void WriteCycle(string rowRows, string parentRows)
+    {
+        foreach (var (name, other, rows) in new[] { ("row", "parent", rowRows), ("parent", "row", parentRows) })
+        {
+            WriteFile("Tables", $"{name}.json", $$"""
+                { {{Identity(name)}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "ref", "DataType": "INT", "Nullable": true }, { "Name": "n", "DataType": "INT", "Nullable": true } ],
+                  "Indexes": [ { "Name": "{{PrimaryKey(name)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+                  "ForeignKeys": [ { "Name": "fk_rfd_{{name}}_ref", "Columns": "ref", {{Related(other)}}, "RelatedColumns": "id" } ],
+                  "DataDelivery": { "ContentFile": "{{name}}.tabledata", "MergeType": "Insert" } }
+                """);
+            WriteFile("", $"{name}.tabledata", rows);
+        }
+    }
+
+    [Test]
+    public void AnInsertOnlyRow_KeepsItsReferenceToARowDeliveredWithIt() => AnInsertOnlyChildAndItsParentArrive();
+
+    protected void AnInsertOnlyChildAndItsParentArrive(System.Collections.Generic.IReadOnlyDictionary<string, string> settings = null)
+    {
+        WritePackage("");
+        WriteTables("Insert", "[ { \"id\": 2, \"n\": 2, \"pid\": 1 } ]");
+        WriteFile("Tables", "parent.json", $$"""
+            { {{Identity("parent")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("parent")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "parent.tabledata", "MergeType": "Insert" } }
+            """);
+        WriteFile("", "parent.tabledata", "[ { \"id\": 1 } ]");
+
+        Deploy(deliverData: true, settings: settings);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 2 AND pid = 1"), Is.EqualTo(1));
+    }
+
+    // Row 1 of each table was there first: what it holds, a NULL reference included, is its owner's.
+    [Test]
+    public void AnInsertOnlyCycle_FillsTheRowsItAdds_AndLeavesTheOthersAlone()
+    {
+        WritePackage("");
+        WriteCycle("[]", "[]");
+        Deploy(deliverData: true);
+        foreach (var name in new[] { "row", "parent" }) Exec($"INSERT INTO {Table(name)} (id, n) VALUES (1, 100)");
+        const string rows = "[ { \"id\": 1, \"ref\": 2, \"n\": 1 }, { \"id\": 2, \"ref\": 3, \"n\": 2 }, { \"id\": 3, \"ref\": 1, \"n\": 3 }, { \"id\": 4, \"ref\": null, \"n\": 4 } ]";
+        WriteCycle(rows, rows);
+
+        for (var i = 1; i <= 2; i++)
+        {
+            Deploy(deliverData: true);
+
+            foreach (var name in new[] { "row", "parent" })
+            {
+                Assert.That(Count($"SELECT COUNT(*) FROM {Table(name)}"), Is.EqualTo(4), $"{name}, deploy {i}");
+                Assert.That(Count($"SELECT COUNT(*) FROM {Table(name)} WHERE id = 1 AND ref IS NULL AND n = 100"), Is.EqualTo(1), $"{name}: the row that was there, deploy {i}");
+                Assert.That(Count($"SELECT COUNT(*) FROM {Table(name)} WHERE (id = 2 AND ref = 3) OR (id = 3 AND ref = 1) OR (id = 4 AND ref IS NULL)"), Is.EqualTo(3), $"{name}: the rows it added, deploy {i}");
+            }
+        }
+    }
+
+    // Left in the table with a NULL reference, the rows would be skipped by every later deploy.
+    [Test]
+    public void AnInsertOnlyCycle_WhoseReferenceIsRefused_StoresNothing()
+    {
+        WritePackage("");
+        WriteCycle("[]", "[]");
+        Deploy(deliverData: true);
+        Exec($"INSERT INTO {Table("row")} (id, n) VALUES (1, 100)");
+        WriteCycle("[ { \"id\": 1, \"ref\": 2 }, { \"id\": 2, \"ref\": 2 } ]", "[ { \"id\": 2, \"ref\": 2 }, { \"id\": 3, \"ref\": 77 } ]");
+
+        var run = Deploy(expectSuccess: false, deliverData: true);
+
+        var log = string.Join(" | ", run.Log);
+        Assert.That(run.Failure, Is.Not.Null, log);
+        Assert.That(log, Does.Contain("None of the rows this deploy added to"));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("parent")}"), Is.Zero, log);
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.EqualTo(1), log);
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 1 AND ref IS NULL AND n = 100"), Is.EqualTo(1), "the row that was there");
+
+        WriteCycle("[ { \"id\": 2, \"ref\": 2 } ]", "[ { \"id\": 2, \"ref\": 2 }, { \"id\": 3, \"ref\": 1 } ]");
+        Deploy(deliverData: true);
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("parent")} WHERE (id = 2 AND ref = 2) OR (id = 3 AND ref = 1)"), Is.EqualTo(2), "corrected, it arrives");
+    }
+
+    // A row of another table holds one of them, so none can go; the log says what they were left with.
+    [Test]
+    public void AnInsertOnlyCycle_WhoseReferenceIsRefused_SaysSoWhenItsRowsCannotBeTakenBack()
+    {
+        WritePackage("");
+        WriteCycle("[]", "[]");
+        WriteFile("Tables", "kid.json", $$"""
+            { {{Identity("kid")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "rid", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("kid")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ForeignKeys": [ { "Name": "fk_rfd_kid", "Columns": "rid", {{Related("row")}}, "RelatedColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "kid.tabledata", "MergeType": "Insert" } }
+            """);
+        WriteFile("", "kid.tabledata", "[]");
+        Deploy(deliverData: true);
+        WriteCycle("[ { \"id\": 2, \"ref\": 2 } ]", "[ { \"id\": 2, \"ref\": 77 } ]");
+        WriteFile("", "kid.tabledata", "[ { \"id\": 1, \"rid\": 2 } ]");
+
+        var run = Deploy(expectSuccess: false, deliverData: true);
+
+        var log = string.Join(" | ", run.Log);
+        Assert.That(run.Failure, Is.Not.Null, log);
+        Assert.That(log, Does.Contain("could not be taken back").And.Contain("ref NULL where it was not filled"));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 2 AND ref = 2"), Is.EqualTo(1), "its reference was filled, and stays");
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("parent")} WHERE id = 2 AND ref IS NULL"), Is.EqualTo(1), log);
+    }
+
+    [Test]
+    public void ACompositeKeyWithABinaryPart_IsMatchedOnBoth()
+    {
+        WritePackage("");
+        WriteFile("Tables", "row.json", $$"""
+            { {{Identity("row")}}, "Columns": [ { "Name": "b", "DataType": "{{BinaryType.Replace("(4)", "(16)")}}", "Nullable": false }, { "Name": "k", "DataType": "INT", "Nullable": false }, { "Name": "n", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("row")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "b,k" } ],
+              "DataDelivery": { "ContentFile": "row.tabledata", "MergeType": "Insert/Update/Delete" } }
+            """);
+        const string one = "AAECAwQFBgcICQoLDA0ODw==", two = "AAECAwQFBgcICQoLDA0OEA==";
+        WriteFile("", "row.tabledata", $"[ {{ \"b\": \"{one}\", \"k\": 1, \"n\": 1 }}, {{ \"b\": \"{one}\", \"k\": 2, \"n\": 2 }}, {{ \"b\": \"{two}\", \"k\": 1, \"n\": 3 }} ]");
+        Deploy(deliverData: true);
+        WriteFile("", "row.tabledata", $"[ {{ \"b\": \"{one}\", \"k\": 1, \"n\": 10 }}, {{ \"b\": \"{two}\", \"k\": 1, \"n\": 3 }}, {{ \"b\": \"{two}\", \"k\": 2, \"n\": 4 }} ]");
+        Deploy(deliverData: true);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.EqualTo(3), "one row left, one came");
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE (k = 1 AND n IN (10, 3)) OR (k = 2 AND n = 4)"), Is.EqualTo(3));
+    }
+
+    // Cut to the column's length, the delivered key is the stored one: the row would be updated, or kept from the delete.
+    [Test]
+    public void AKeyLongerThanItsColumn_IsRefused_AndTheRowItStartsWithIsUntouched()
+    {
+        WritePackage("");
+        WriteFile("Tables", "row.json", $$"""
+            { {{Identity("row")}}, "Columns": [ { "Name": "c", "DataType": "VARCHAR(5)", "Nullable": false }, { "Name": "n", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("row")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "c" } ],
+              "DataDelivery": { "ContentFile": "row.tabledata", "MergeType": "Insert/Update/Delete" } }
+            """);
+        WriteFile("", "row.tabledata", "[ { \"c\": \"abcde\", \"n\": 1 } ]");
+        Deploy(deliverData: true);
+        WriteFile("", "row.tabledata", "[ { \"c\": \"abcdef\", \"n\": 2 } ]");
+
+        var run = Deploy(expectSuccess: false, deliverData: true);
+
+        Assert.That(run.Log.FirstOrDefault(l => l != null && l.Contains("Error delivering")), Does.Contain("abcdef"), string.Join(" | ", run.Log));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE c = 'abcde' AND n = 1"), Is.EqualTo(1));
     }
 
     protected virtual bool HasMergeDisableTriggers => true;
