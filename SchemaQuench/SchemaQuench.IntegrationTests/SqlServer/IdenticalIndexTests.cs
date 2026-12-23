@@ -1,6 +1,5 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
-using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
@@ -14,17 +13,18 @@ namespace SchemaQuench.IntegrationTests.SqlServer;
 public class IdenticalIndexTests : IdenticalIndexSharedTests
 {
     protected override Platform Platform => Platform.SqlServer;
-    protected override string MainDb => FixtureSetup.MainDb;
+    protected override string MainDb => OnTheLegacyEncodingDatabase ? FixtureSetup.LegacyEncodingDb : FixtureSetup.MainDb;
     protected override string MainConnectionString => TestConnection("master");
     protected override string ConfigPrefix => "SqlServer";
 
     // The XML ingest encoding has an index-only procedure of its own.
     [TestCase("ix_ident_a ix_ident_b", "ix_ident_c", false)]
     [TestCase("ix_ident_a ix_ident_b", "ix_ident_c", true)]
-    public void IdenticalIndexes_AreEachRenamedOnce_OnTheLegacyEncoding(string from, string to, bool indexOnly) =>
-        Converges(from, to, indexOnly, ["dropped", "renamed"], Legacy);
-
-    private static readonly Dictionary<string, string> Legacy = new() { ["Target:CompatEncoding"] = "legacy" };
+    public void IdenticalIndexes_AreEachRenamedOnce_OnTheLegacyEncoding(string from, string to, bool indexOnly)
+    {
+        UseTheLegacyEncodingDatabase();
+        Converges(from, to, indexOnly, ["dropped", "renamed"]);
+    }
 
     [TestCase(false, false)]
     [TestCase(true, false)]
@@ -32,7 +32,7 @@ public class IdenticalIndexTests : IdenticalIndexSharedTests
     public void IdenticalXmlIndexes_AreEachRenamedOnce(bool indexOnly, bool legacy)
     {
         const string names = "SELECT ISNULL(STUFF((SELECT ' ' + name FROM sys.xml_indexes WHERE [object_id] = OBJECT_ID('dbo.ident_ix_one') AND secondary_type IS NOT NULL ORDER BY name FOR XML PATH('')), 1, 1, ''), '')";
-        var settings = legacy ? Legacy : null;
+        if (legacy) UseTheLegacyEncodingDatabase();
         void Write(bool only, params string[] secondaries)
         {
             WritePackageWith(only ? ", \"IndexOnlyTableQuenches\": true" : "", "");
@@ -46,15 +46,15 @@ public class IdenticalIndexTests : IdenticalIndexSharedTests
         }
 
         Write(false, "xa", "xb");
-        Deploy(settings: settings);
+        Deploy();
         Assert.That(Scalar(names), Is.EqualTo("xa xb"), "precondition: both exist");
 
         Write(indexOnly, "xc");
-        Deploy(settings: settings);
+        Deploy();
         Assert.That(Scalar(names), Is.EqualTo("xc"), "merged");
 
         Write(indexOnly, "xd", "xe");
-        Deploy(settings: settings);
+        Deploy();
         Assert.That(Scalar(names), Is.EqualTo("xd xe"), "split");
     }
 }

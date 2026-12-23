@@ -12,7 +12,7 @@ namespace SchemaQuench.IntegrationTests.SqlServer;
 public class RefusedDeliveryTests : RefusedDeliverySharedTests
 {
     protected override Platform Platform => Platform.SqlServer;
-    protected override string MainDb => FixtureSetup.MainDb;
+    protected override string MainDb => OnTheLegacyEncodingDatabase ? FixtureSetup.LegacyEncodingDb : FixtureSetup.MainDb;
     protected override string MainConnectionString => TestConnection("master");
     protected override string ConfigPrefix => "SqlServer";
     protected override string ProductName => "RefusedDeliveryProduct";
@@ -57,6 +57,9 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
 
     // SQL Server 2014 and earlier have no OPENJSON, so the same rows are read as XML.
     [Test]
-    public void AnInsertOnlyRow_KeepsItsReference_WhenRowsAreReadAsXml() =>
-        AnInsertOnlyChildAndItsParentArrive(new System.Collections.Generic.Dictionary<string, string> { ["Target:CompatEncoding"] = "legacy" });
+    public void AnInsertOnlyRow_KeepsItsReference_WhenRowsAreReadAsXml()
+    {
+        UseTheLegacyEncodingDatabase();
+        AnInsertOnlyChildAndItsParentArrive();
+    }
 }

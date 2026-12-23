@@ -25,6 +25,10 @@ public class FixtureSetup
     /// <summary>This run's main database, for tests that drive a whole deploy against it (the MySQL-family fixtures expose the same).</summary>
     internal static string MainDb { get; private set; } = "";
     private string _integrationSecondaryDb = "";
+    private string _legacyEncodingDbName;
+    private static Lazy<string> _legacyEncodingDb;
+    /// <summary>A database that keeps the XML helper set, made when a test first asks for it.</summary>
+    internal static string LegacyEncodingDb => _legacyEncodingDb.Value;
     private string _connectionString;
 
     // All four engine SetUpFixtures publish to the SAME global Target:* / ScriptTokens:* keys on the
@@ -73,6 +77,7 @@ public class FixtureSetup
 
         DropStaleTestDatabases();
         CreateTestDatabases();
+        _legacyEncodingDb = new Lazy<string>(CreateLegacyEncodingDatabase);
     }
 
     /// <summary>How old a test database must be before this sweep will drop it.</summary>
@@ -257,6 +262,20 @@ CREATE TABLE SchemaSmith.TestLog (Id INT IDENTITY(1,1) NOT NULL, Msg NVARCHAR(20
         conn.Close();
     }
 
+    // Named as a main database, so the stale sweeps know it.
+    private string CreateLegacyEncodingDatabase()
+    {
+        _legacyEncodingDbName = GenerateUniqueDBName("TestMain");
+        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"CREATE DATABASE [{_legacyEncodingDbName}] COLLATE {Schema.IntegrationTests.SqlServer.ForeignCollation.For(cmd)}";
+        cmd.ExecuteNonQuery();
+        conn.ChangeDatabase(_legacyEncodingDbName);
+        ForgeKindler.KindleTheForge(cmd, Platform.SqlServer, encoding: IngestEncoding.Xml, serverMajorVersion: TargetVersionDetector.Detect(cmd, Platform.SqlServer).ServerComparable);
+        return _legacyEncodingDbName;
+    }
+
     private static string GenerateUniqueDBName(string dbName)
     {
         dbName = dbName ?? throw new ArgumentNullException(nameof(dbName));
@@ -272,6 +291,7 @@ CREATE TABLE SchemaSmith.TestLog (Id INT IDENTITY(1,1) NOT NULL, Msg NVARCHAR(20
 
         DropOneDatabase(cmd, _integrationSecondaryDb);
         DropOneDatabase(cmd, _integrationMainDb);
+        if (_legacyEncodingDbName != null) DropOneDatabase(cmd, _legacyEncodingDbName);
 
         conn.Close();
     }
