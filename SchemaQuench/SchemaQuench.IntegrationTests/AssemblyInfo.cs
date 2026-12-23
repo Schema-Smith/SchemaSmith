@@ -23,3 +23,4 @@ using NUnit.Framework;
 //   IndexOnly_CreatingIndex_EchoesVariantNameInOperationMessage              SQL Server 1205
 [assembly: LevelOfParallelism(2)]
 [assembly: Schema.IntegrationTests.Shared.CommandTimeoutCapture]
+[assembly: Schema.IntegrationTests.Shared.ServerPresence]

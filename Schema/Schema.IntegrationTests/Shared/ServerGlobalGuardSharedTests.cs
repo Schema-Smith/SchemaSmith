@@ -112,6 +112,34 @@ public abstract class ServerGlobalGuardSharedTests
         Assert.That(dropped.Lost, Does.Contain("lost its"));
     }
 
+    [Test]
+    public void ThisProcess_IsPresentOnTheServer()
+    {
+        // With its own place not excluded, the wait names it: the fixture set-up took a slot.
+        Assert.That(ServerGlobalGuard.OwnPresence(Platform), Is.Not.Zero, "the fixture set-up did not join the suite");
+        Assert.That(() => ServerGlobalGuard.Exclusive(Platform, MainConnectionString, "a_global", 0, Short).Dispose(),
+            Throws.TypeOf<TimeoutException>().With.Message.Contains(ServerGlobalGuard.OwnPresence(Platform).ToString()));
+    }
+
+    [Test]
+    public void OnceThisProcessLosesItsPlace_ItsRemainingTestsFail()
+    {
+        var action = new ServerPresenceAttribute();
+        var test = NUnit.Framework.Internal.TestExecutionContext.CurrentContext.CurrentTest;
+        Assert.That(() => action.BeforeTest(test), Throws.Nothing);
+        Kill(ServerGlobalGuard.OwnPresence(Platform));
+        try
+        {
+            Assert.That(() => ServerGlobalGuard.LostPresence(Platform), Is.Not.Null.After(20_000, 200));
+            Assert.That(() => action.BeforeTest(test), Throws.InvalidOperationException.With.Message.Contains("lost its"));
+        }
+        finally
+        {
+            // Back in the suite for the tests after this one; the connection lasts as long as the process.
+            ServerGlobalGuard.JoinSuite(Platform, MainConnectionString);
+        }
+    }
+
     private void Kill(long connectionId)
     {
         using var admin = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);

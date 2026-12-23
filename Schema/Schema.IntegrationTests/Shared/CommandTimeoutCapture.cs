@@ -56,7 +56,7 @@ public sealed class CommandTimeoutCaptureAttribute : Attribute, ITestAction
         message != null && (message.Contains("Command Timeout expired", StringComparison.OrdinalIgnoreCase)
                             || message.Contains("CommandTimeoutExpired", StringComparison.OrdinalIgnoreCase));
 
-    private static Platform? PlatformOf(ITest test)
+    internal static Platform? PlatformOf(ITest test)
     {
         for (var t = test; t != null; t = t.Parent)
         {

@@ -24,6 +24,7 @@ public class FixtureSetup
     private static string _integrationSecondaryDb = "";
     private static string _connectionString = "";
     private static bool _initialized;
+    private static ServerGlobalGuard _presence;
     private static readonly Lock _lock = new();
 
     public static string MainDb
@@ -116,6 +117,7 @@ public class FixtureSetup
             config["ScriptTokens:SecondaryDB"] = _integrationSecondaryDb;
         }
 
+        _presence = ServerGlobalGuard.JoinSuite(Platform.MySQL, _connectionString);
         DropStaleTestDatabases();
         CreateTestDatabases();
 
@@ -260,6 +262,10 @@ public class FixtureSetup
         catch
         {
             // Ignore errors during cleanup
+        }
+        finally
+        {
+            _presence?.Dispose();
         }
     }
 
