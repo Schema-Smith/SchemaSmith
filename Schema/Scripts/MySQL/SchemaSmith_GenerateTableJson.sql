@@ -406,7 +406,7 @@ BEGIN
             'Columns', (
                 SELECT GROUP_CONCAT(SchemaSmith_QuoteIdentifier(kcu2.COLUMN_NAME) ORDER BY kcu2.ORDINAL_POSITION SEPARATOR ',')
                 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu2
-                WHERE kcu2.CONSTRAINT_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR kcu2.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu2.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
+                WHERE kcu2.CONSTRAINT_SCHEMA = p_Schema AND kcu2.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR kcu2.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu2.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
                   AND kcu2.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
                   AND kcu2.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(kcu2.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR kcu2.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
             ),
@@ -419,7 +419,7 @@ BEGIN
             'RelatedColumns', (
                 SELECT GROUP_CONCAT(SchemaSmith_QuoteIdentifier(COALESCE(CASE WHEN SchemaSmith_ServerVersionPatchNum() BETWEEN 80000 AND 80013 THEN (SELECT c.COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = kcu3.REFERENCED_TABLE_SCHEMA AND c.TABLE_NAME = kcu3.REFERENCED_TABLE_NAME AND c.COLUMN_NAME = kcu3.REFERENCED_COLUMN_NAME LIMIT 1) END, kcu3.REFERENCED_COLUMN_NAME)) ORDER BY kcu3.ORDINAL_POSITION SEPARATOR ',')
                 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu3
-                WHERE kcu3.CONSTRAINT_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR kcu3.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu3.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
+                WHERE kcu3.CONSTRAINT_SCHEMA = p_Schema AND kcu3.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR kcu3.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu3.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
                   AND kcu3.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
                   AND kcu3.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(kcu3.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR kcu3.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
             ),
@@ -433,6 +433,9 @@ BEGIN
           AND tc.CONSTRAINT_NAME = rc.CONSTRAINT_NAME
           -- Foreign-key names are unique per table from MariaDB 12.1, so the name alone matches other tables' keys.
           AND tc.TABLE_NAME = rc.TABLE_NAME
+          -- Each view is given the table's own database and name: MariaDB answers a view it can only join to by opening
+          -- every table on the server, and is then refused by DDL in any other database.
+          AND rc.CONSTRAINT_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR rc.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(rc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND rc.TABLE_NAME = p_Table /*M! AND (@@lower_case_table_names = 2 OR rc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
         WHERE tc.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
           AND tc.TABLE_NAME = p_Table AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(p_Table) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, p_Table, LOWER(p_Table)) USING utf8mb3)) */
           AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY'
@@ -455,13 +458,14 @@ FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc
 JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
   AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME', SchemaSmith_CheckTableJoin(), '
+  /*M! AND cc.CONSTRAINT_SCHEMA = @v_ccSchema AND (@@lower_case_table_names = 2 OR cc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, @v_ccTable, LOWER(@v_ccTable)) USING utf8mb3)) */
 WHERE tc.TABLE_SCHEMA = @v_ccSchema
   AND tc.TABLE_NAME = @v_ccTable AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(@v_ccTable) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, @v_ccTable, LOWER(@v_ccTable)) USING utf8mb3)) */
   AND tc.CONSTRAINT_TYPE = ''CHECK''',
   -- A MariaDB check named after a column of the table is that column's own (column-level) check, written on the column above.
   IF(VERSION() LIKE '%MariaDB%', '
   AND NOT EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS col
-                   WHERE col.TABLE_SCHEMA = tc.TABLE_SCHEMA AND col.TABLE_NAME = tc.TABLE_NAME
+                   WHERE col.TABLE_SCHEMA = @v_ccSchema AND col.TABLE_NAME = @v_ccTable AND col.TABLE_NAME = tc.TABLE_NAME
                      AND SchemaSmith_NameKeyCI(col.COLUMN_NAME) = SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME))
   -- and one named after an application-time period is the period''s own (start < end), written with the period.
   AND NOT JSON_CONTAINS(COALESCE(JSON_EXTRACT(SchemaSmith_TablePeriodsJson(tc.TABLE_SCHEMA, tc.TABLE_NAME), ''$[*].Name''), ''[]''),

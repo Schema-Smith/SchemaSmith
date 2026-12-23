@@ -21,16 +21,16 @@ public abstract class ForeignKeyOnAChangingColumnSharedTests : ObjectScriptDeplo
         Exec($"DROP TABLE IF EXISTS {Qualified(Parent)}");
     });
 
-    private void WriteTables(string collation = CaseInsensitive, string number = "DECIMAL(6,2)", string text = "VARCHAR(10)", bool childTextNullable = true, string childCollation = null)
+    private void WriteTables(string collation = CaseInsensitive, string number = "DECIMAL(6,2)", string text = "VARCHAR(10)", bool childTextNullable = true, string childCollation = null, string amount = null)
     {
         WriteFile("Tables", Parent + ".json", $$"""
             { "Name": "{{Parent}}",
               "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false },
                            { "Name": "k", "DataType": "{{text}}", "Collation": "{{collation}}", "Nullable": false },
-                           { "Name": "d", "DataType": "{{number}}", "Nullable": false } ],
+                           { "Name": "d", "DataType": "{{number}}", "Nullable": false }{{(amount == null ? "" : $$""", { "Name": "e", "DataType": "{{amount}}", "Nullable": true }, { "Name": "g", "DataType": "DECIMAL(8,2)", "Nullable": true, "Generated": "STORED", "GenerationExpression": "`e` * 2" }""")}} ],
               "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" },
                            { "Name": "uq_fcc_parent_k", "Unique": true, "IndexColumns": "k" },
-                           { "Name": "uq_fcc_parent_d", "Unique": true, "IndexColumns": "d" } ] }
+                           { "Name": "uq_fcc_parent_d", "Unique": true, "IndexColumns": "d" }{{(amount == null ? "" : """, { "Name": "uq_fcc_parent_g", "Unique": true, "IndexColumns": "g" }""")}} ] }
             """);
         WriteFile("Tables", Child + ".json", $$"""
             { "Name": "{{Child}}",
@@ -122,6 +122,30 @@ public abstract class ForeignKeyOnAChangingColumnSharedTests : ObjectScriptDeplo
             Assert.That(NumberType(Parent), Is.EqualTo(fits ? "decimal(6,1)" : "decimal(6,2)"));
             if (!fits)
                 Assert.That(run.Log, Has.Some.Contains("uq_fcc_parent_d` as declared: 2 row(s)"), Log(run));
+        });
+    }
+
+    // The unique key is on a generated column that reads the changing one: 3.24 and 3.21 round to one number, doubled too.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ANumberTypeChange_ThatAUniqueKeyOnAGeneratedColumnRefuses_KeepsTheForeignKey(bool fits)
+    {
+        WritePackage("");
+        WriteTables(amount: "DECIMAL(6,2)");
+        Deploy();
+        Exec($"INSERT INTO {Qualified(Parent)} (id, k, d, e) VALUES (1, 'A', 1.24, 3.24), (2, 'B', 2.50, {(fits ? "4.50" : "3.21")})");
+        Exec($"INSERT INTO {Qualified(Child)} (id, k, d) VALUES (1, 'A', 1.24)");
+        WriteTables(number: "DECIMAL(6,1)", amount: "DECIMAL(6,1)");
+
+        var run = Deploy(expectSuccess: fits);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure is null, Is.EqualTo(fits), Log(run));
+            Assert.That(ForeignKeyCount(NumberKey), Is.EqualTo(1), "the key on d is in place: " + Log(run));
+            if (!fits)
+                Assert.That(run.Log, Has.Some.Contains("uq_fcc_parent_g` as declared: 2 row(s)"), Log(run));
+            Assert.That(NumberType(Parent), Is.EqualTo(fits ? "decimal(6,1)" : "decimal(6,2)"));
         });
     }
 

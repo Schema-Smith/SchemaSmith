@@ -147,6 +147,53 @@ public abstract class SkippedCatalogReadSharedTests
             $"every read of the held table must {(_skipsUnderDdl ? "raise the skip, never answer" : "answer as on a quiet server")}");
     }
 
+    // A table is extracted from its own database's catalog rows alone: another database's DDL neither stops it nor is
+    // blamed on it. The held table has the same name, so a read narrowed by the name but not the database meets it too.
+    [Test]
+    public void UnderDdlInAnotherDatabase_ATableIsExtractedInFull()
+    {
+        var reader = _database + "_r";
+        using var connection = Open();
+        try
+        {
+            Exec(connection, $"CREATE DATABASE `{reader}`");
+            Exec(connection, $"USE `{reader}`");
+            using (var kindle = connection.CreateCommand())
+            {
+                kindle.CommandTimeout = 300;
+                ForgeKindler.KindleTheForge(kindle, Platform);
+            }
+            Exec(connection, "CREATE TABLE Parent (id INT PRIMARY KEY) ENGINE=InnoDB");
+            Exec(connection, "CREATE TABLE Held (id INT PRIMARY KEY, ParentId INT, CONSTRAINT FK_Held FOREIGN KEY (ParentId) REFERENCES Parent (id), CONSTRAINT CK_Held CHECK (id > 0)) ENGINE=InnoDB");
+            // As SchemaTongs does before it extracts: without it, MySQL answers where a table lives from InnoDB's own
+            // catalog, which waits on every held table on the server.
+            if (Platform == Platform.MySQL)
+            {
+                using var place = connection.CreateCommand();
+                MySqlLivePlacement.Record(place, [("Held", (IReadOnlyCollection<string>)["Held"])]);
+            }
+            string Extract()
+            {
+                try { return Convert.ToString(Scalar(connection, $"CALL SchemaSmith_GenerateTableJSON('{reader}', 'Held')")); }
+                catch (DbException e) { return $"refused: {e.Message}"; }
+            }
+
+            var quiet = Extract();
+            var busy = "not read";
+            var held = WhileHeld(() => busy = Extract());
+
+            Assert.That(held, Is.True, "the RENAME did not hold its lock on the other database's Held through the read; the test proved nothing");
+            Assert.Multiple(() =>
+            {
+                Assert.That(quiet, Does.Contain("FK_Held").And.Contain("Parent"), "the quiet read misses the foreign key; the test proved nothing");
+                if (Convert.ToInt32(Scalar(connection, "SELECT SchemaSmith_SupportsCheckConstraints()")) == 1)
+                    Assert.That(quiet, Does.Contain("CK_Held"), "the quiet read misses the check; the test proved nothing");
+                Assert.That(busy, Is.EqualTo(quiet), "DDL in another database changed what was extracted here");
+            });
+        }
+        finally { Exec(connection, $"DROP DATABASE IF EXISTS `{reader}`"); }
+    }
+
     // A guard that refuses a destructive action reads the catalog under each candidate's own lock, so a held table is
     // waited for and then read as it is, never read as unpartitioned. The hold ends while the guard waits, as the other
     // session's DDL would.

@@ -141,6 +141,14 @@ If `KindleTheForge` is already `true` but the helper objects look wrong (someone
 
 **Fix:** Declare a custom folder in the `BetweenTablesAndKeys` slot via `Template.ScriptFolders` and put your data fixup or migration scripts there. See [Edge Cases -- Migration Scripts](11-edge-cases.md#migration-scripts) and the [SchemaQuench Reference](../reference/schemaquench.md#database-quench-sequence) for the full sequence.
 
+### A changed key or constraint is refused
+
+**Symptom:** A deploy that changes a primary key, unique index, check or foreign key, or the type of a column one of them covers, fails with a duplicate-key or constraint error, or with a log line that counts rows `as declared`.
+
+**Cause:** Rows already in the table break the new definition. The old key or constraint is still in force; nothing was lost.
+
+**Fix:** Find the rows with the count and the name in the log, correct them -- by hand, or in a `Before` script so every environment gets the same fix -- and deploy again. What the deploy does on each engine is in [Changed Keys and Constraints](../reference/schemaquench.md#changed-keys-and-constraints).
+
 ### Lost connection to the server mid-deployment
 
 **Symptom:** The deployment fails partway through with a message like `Lost connection to <server> during <phase> — the server stopped responding mid-deploy (it may have restarted, crashed, or run out of memory)`, rather than a SQL or credentials error.

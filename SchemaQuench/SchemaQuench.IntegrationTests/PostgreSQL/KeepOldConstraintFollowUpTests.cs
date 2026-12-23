@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
 using SchemaQuench.IntegrationTests.Shared;
@@ -145,6 +146,182 @@ public class KeepOldConstraintFollowUpTests : ObjectScriptDeployFixture
                 Is.EqualTo("text"), "the column as declared");
             Assert.That(IndexDefinition("ux_kof_type_code"), Does.Contain("<> ''"), "the index as declared");
             Assert.That(Refused("INSERT INTO public.kof_type (id, code) VALUES (3, '5')", "23505"), Is.True, "and it refuses a duplicate code");
+        });
+    }
+
+    // A key (unique index, unique constraint, primary key or exclusion constraint) that loses its id column in the deploy
+    // that also changes code's type; two rows share code 5.
+    private void WriteChangedKeyTable(string kind, bool bNew)
+    {
+        var type = bNew ? "BIGINT" : "INT";
+        var columns = bNew ? "code" : "id,code";
+        var indexes = kind switch
+        {
+            "exclusion" => "",
+            "primary key" => $$""" { "Name": "k_kof_type", "PrimaryKey": true, "Unique": true, "IndexColumns": "{{columns}}" } """,
+            "unique constraint" => $$""" { "Name": "k_kof_type", "Unique": true, "UniqueConstraint": true, "IndexColumns": "{{columns}}" } """,
+            _ => $$""" { "Name": "k_kof_type", "Unique": true, "IndexColumns": "{{columns}}" } """
+        };
+        var elements = string.Join(", ", columns.Split(',').Select(c => $$"""{ "Column": "{{c}}", "Operator": "=" }"""));
+        var excludes = kind == "exclusion" ? $$""" { "Name": "k_kof_type", "AccessMethod": "btree", "ExcludeColumns": [ {{elements}} ] } """ : "";
+        WriteFile("Tables", "kof_type.json", $$"""
+            { "Name": "kof_type",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "code", "DataType": "{{type}}", "Nullable": false } ],
+              "Indexes": [ {{indexes}} ], "ExcludeConstraints": [ {{excludes}} ] }
+            """);
+    }
+
+    // The old key's drop takes the foreign key on it along (CASCADE). The keys step then fails on another table, so the
+    // foreign-key step never runs. red before: the child is left with no foreign key.
+    [Test]
+    public void AForeignKeyOnAChangedKeyOverAColumnChangingType_StaysInForce_WhenALaterStepFails()
+    {
+        WritePackage(Folders, "Between");
+        WriteReferencedKeyTables("INT", "", "id,k");
+        Deploy();
+        Exec("INSERT INTO public.kof_type (id, code) VALUES (1, 5), (2, 6)");
+        Exec("INSERT INTO public.kof_fk_child (id, pid) VALUES (1, 5)");
+        Exec("INSERT INTO public.kof_uniq (id, k) VALUES (1, 7), (2, 7)");
+
+        WriteReferencedKeyTables("BIGINT", """, "IncludeColumns": "id" """, "k");
+        var run = Deploy(expectSuccess: false);
+
+        var log = string.Join(" | ", run.Log);
+        Assert.Multiple(() =>
+        {
+            Assert.That(log, Does.Contain("23505:").And.Contain("ux_kof_uniq"), "two rows of the other table share k 7: " + log);
+            Assert.That(IndexDefinition("k_kof_type"), Does.Contain("INCLUDE (id)"), "the key as declared: " + log);
+            Assert.That(ConstraintDefinition("kof_fk_child", "fk_kof_child"), Does.Contain("REFERENCES kof_type(code)"), log);
+            Assert.That(Refused("INSERT INTO public.kof_fk_child (id, pid) VALUES (2, 99)", "23503"), Is.True, "and it still refuses a pid that is no code");
+        });
+    }
+
+    private void WriteReferencedKeyTables(string type, string extra, string otherKey)
+    {
+        WriteFile("Tables", "kof_type.json", $$"""
+            { "Name": "kof_type",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "code", "DataType": "{{type}}", "Nullable": false } ],
+              "Indexes": [ { "Name": "k_kof_type", "Unique": true, "UniqueConstraint": true, "IndexColumns": "code"{{extra}} } ] }
+            """);
+        WriteFile("Tables", "kof_fk_child.json", """
+            { "Name": "kof_fk_child",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "pid", "DataType": "BIGINT", "Nullable": true } ],
+              "ForeignKeys": [ { "Name": "fk_kof_child", "Columns": "pid", "RelatedTableSchema": "public", "RelatedTable": "kof_type", "RelatedColumns": "code" } ] }
+            """);
+        WriteFile("Tables", "kof_uniq.json", $$"""
+            { "Name": "kof_uniq",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "k", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "ux_kof_uniq", "Unique": true, "IndexColumns": "{{otherKey}}" } ] }
+            """);
+    }
+
+    // The generated column reads the changing one, so it is dropped, with its unique index and its check, and added again.
+    // Rows that then refuse the index (3.2 and 3.4 round to one number) or the check (1.4 rounds to 1, doubled 2) leave all of it.
+    // red before: the table has neither the index or check nor the generated column, and code is already changed.
+    [TestCase("3.2", "3.4", "23505", TestName = "AGeneratedColumnReadingAChangingOne_RowsItsUniqueIndexRefuses_StaysWithItsIndexAndCheck")]
+    [TestCase("1.4", "3", "23514", TestName = "AGeneratedColumnReadingAChangingOne_RowsItsCheckRefuses_StaysWithItsIndexAndCheck")]
+    public void AGeneratedColumnReadingAChangingOne_TheRowsBreak(string first, string second, string sqlState)
+    {
+        WritePackage(Folders, "Between");
+        WriteGeneratedTable("NUMERIC(10,2)");
+        Deploy();
+        Exec($"INSERT INTO public.kof_type (id, code) VALUES (1, {first}), (2, {second})");
+
+        WriteGeneratedTable("NUMERIC(10,0)");
+        var run = Deploy(expectSuccess: false);
+
+        var log = string.Join(" | ", run.Log);
+        Assert.Multiple(() =>
+        {
+            Assert.That(log, Does.Contain(sqlState + ":"), "the rows refuse it: " + log);
+            Assert.That(CodeType(), Is.EqualTo("numeric(10,2)"), "the column is not changed: " + log);
+            Assert.That(IndexDefinition("k_kof_type"), Does.Contain("(twice)"), "the index stays");
+            Assert.That(ConstraintDefinition("kof_type", "ck_kof_twice"), Does.Contain("twice"), "and the check");
+        });
+    }
+
+    [Test]
+    public void AGeneratedColumnReadingAChangingOne_TheRowsFit_IsPutBackWithItsIndexAndCheck()
+    {
+        WritePackage(Folders, "Between");
+        WriteGeneratedTable("NUMERIC(10,2)");
+        Deploy();
+        Exec("INSERT INTO public.kof_type (id, code) VALUES (1, 2), (2, 3)");
+
+        WriteGeneratedTable("NUMERIC(12,2)");
+        var run = Deploy();
+        var again = Deploy();
+
+        var log = string.Join(" | ", run.Log);
+        Assert.Multiple(() =>
+        {
+            Assert.That(CodeType(), Is.EqualTo("numeric(12,2)"), log);
+            Assert.That(Scalar("SELECT string_agg(twice::text, ',' ORDER BY id) FROM public.kof_type"), Is.EqualTo("4.00,6.00"));
+            Assert.That(IndexDefinition("k_kof_type"), Does.Contain("(twice)"), log);
+            Assert.That(ConstraintDefinition("kof_type", "ck_kof_twice"), Does.Contain("twice"), log);
+            Assert.That(string.Join(" | ", again.Log), Does.Not.Contain("k_kof_type").And.Not.Contain("twice"), "nothing left to do");
+        });
+    }
+
+    private void WriteGeneratedTable(string type) =>
+        WriteFile("Tables", "kof_type.json", $$"""
+            { "Name": "kof_type",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "code", "DataType": "{{type}}", "Nullable": false },
+                           { "Name": "twice", "DataType": "NUMERIC(12,2)", "Nullable": true, "Generated": "ALWAYS", "GenerationExpression": "code * 2" } ],
+              "Indexes": [ { "Name": "k_kof_type", "Unique": true, "IndexColumns": "twice" } ],
+              "CheckConstraints": [ { "Name": "ck_kof_twice", "Expression": "twice <> 2 OR id = 0" } ] }
+            """);
+
+    private string CodeType() =>
+        Scalar("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'public.kof_type'::regclass AND attname = 'code'")?.ToString();
+
+    // red before: the old key came off with the column's type change, and the rows refuse the new one in a later
+    // transaction, so the table is left with neither.
+    [TestCase("unique index", "")]
+    [TestCase("unique constraint", "")]
+    [TestCase("primary key", "")]
+    [TestCase("exclusion", "")]
+    [TestCase("unique index", "Prefer")]
+    [TestCase("primary key", "Prefer")]
+    public void AChangedKeyOnAColumnChangingType_TheRowsBreak_KeepsTheOldKeyAndTheColumn(string kind, string online)
+    {
+        WritePackage(Folders, "Between");
+        WriteChangedKeyTable(kind, bNew: false);
+        Deploy();
+        Exec("INSERT INTO public.kof_type (id, code) VALUES (1, 5), (2, 5)");
+
+        WriteChangedKeyTable(kind, bNew: true);
+        var run = Deploy(expectSuccess: false, settings: online == "" ? null : Online);
+
+        var log = string.Join(" | ", run.Log);
+        Assert.Multiple(() =>
+        {
+            Assert.That(log, Does.Contain(kind == "exclusion" ? "23P01:" : "23505:"), "two rows share code 5: " + log);
+            Assert.That(IndexDefinition("k_kof_type"), Does.Contain("(id, code)"), "the old key stays: " + log);
+            Assert.That(CodeType(), Is.EqualTo("integer"), "and the column is not changed");
+        });
+    }
+
+    [TestCase("unique index", "")]
+    [TestCase("unique constraint", "")]
+    [TestCase("primary key", "")]
+    [TestCase("exclusion", "")]
+    [TestCase("unique index", "Prefer")]
+    public void AChangedKeyOnAColumnChangingType_TheRowsFit_IsMade(string kind, string online)
+    {
+        WritePackage(Folders, "Between");
+        WriteChangedKeyTable(kind, bNew: false);
+        Deploy();
+        Exec("INSERT INTO public.kof_type (id, code) VALUES (1, 5), (2, 6)");
+
+        WriteChangedKeyTable(kind, bNew: true);
+        var run = Deploy(settings: online == "" ? null : Online);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(IndexDefinition("k_kof_type"), Does.Contain("(code)"), string.Join(" | ", run.Log));
+            Assert.That(CodeType(), Is.EqualTo("bigint"));
+            Assert.That(ScratchObjects(), Is.Zero, "nothing left under a scratch name");
         });
     }
 

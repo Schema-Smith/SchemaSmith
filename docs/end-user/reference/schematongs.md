@@ -14,6 +14,8 @@ See the [Installation guide](../guide/installation.md) for all install channels 
 
 ## Running SchemaTongs
 
+An extraction installs SchemaSmith's helper procedures in the source database before it reads it, so the account needs more than read access; [Privileges](#privileges) lists the rights, and how to extract without installing anything.
+
 From the directory containing your `SchemaTongs.settings.json`:
 
 ```bash

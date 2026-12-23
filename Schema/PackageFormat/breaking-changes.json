@@ -3,6 +3,26 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "A script that runs before the keys step meets the old form of a changed key or constraint",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "SQL Server: `OnlineApply` set to `Require` refuses a changed primary key, unique constraint or unique index",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "SQL Server: a column change is refused when a foreign key the package does not declare could not go back",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "MySQL and MariaDB: an account that deploys with `KindleTheForge` off needs rights on `SchemaSmith_PendingIndexSwaps`",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MariaDB 13.1 and later: a script that drops a procedure or function is refused when its `DENY` cannot be read",
       "packageFormat": false
     },

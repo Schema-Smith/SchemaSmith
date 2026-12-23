@@ -3,12 +3,6 @@
   "Name": "PendingIndexSwaps",
   "Columns": [
     {
-      "Name": "SessionId",
-      "DataType": "INT",
-      "Nullable": false,
-      "Default": "0"
-    },
-    {
       "Name": "Schema",
       "DataType": "VARCHAR(63)",
       "Nullable": false
@@ -29,7 +23,7 @@
       "Name": "PK_PendingIndexSwaps",
       "PrimaryKey": true,
       "Unique": true,
-      "IndexColumns": "\"SessionId\",\"Schema\",\"TableName\",\"IndexName\""
+      "IndexColumns": "\"Schema\",\"TableName\",\"IndexName\""
     }
   ]
 }

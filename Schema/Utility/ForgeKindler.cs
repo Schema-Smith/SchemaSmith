@@ -1105,6 +1105,8 @@ public static class ForgeKindler
                 new("SchemaSmith.BuildExistingIndexesSnapshot.sql"),
                 new("SchemaSmith.ColumnChangeLoss.sql"),
                 new("SchemaSmith.DestructiveChangeGate.sql"),
+                // Called by the two procedures below.
+                new("SchemaSmith.DeclaredStatements.sql"),
                 new("SchemaSmith.ModifiedTableQuench.sql"),
                 new("SchemaSmith.MissingIndexesAndConstraintsQuench.sql"),
                 // Declared descriptions (COMMENT ON), converged once every table, column and index exists.

@@ -1986,6 +1986,10 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
                 "SELECT 1 FROM SchemaSmith_ChangeAudit WHERE 1 = 0; "
                 + "INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) SELECT 0, '', '', '' FROM DUAL WHERE 1 = 0; "
                 + "DELETE FROM SchemaSmith_ChangeAudit WHERE 1 = 0"),
+            ("SchemaSmith_PendingIndexSwaps", "records the indexes it is about to replace in", "SELECT, INSERT and DELETE",
+                "SELECT 1 FROM SchemaSmith_PendingIndexSwaps WHERE 1 = 0; "
+                + "INSERT INTO SchemaSmith_PendingIndexSwaps (TableName, IndexName) SELECT '', '' FROM DUAL WHERE 1 = 0; "
+                + "DELETE FROM SchemaSmith_PendingIndexSwaps WHERE 1 = 0"),
             ("SchemaSmith_StatusMessages", "reports its progress through", "INSERT",
                 "INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) SELECT 0, '' FROM DUAL WHERE 1 = 0")
         ];

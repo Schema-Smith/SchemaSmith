@@ -1148,11 +1148,16 @@ statements, and `Require` is refused at the start of the deploy, naming the tabl
 
 | Change on an existing table | Under `Prefer` or `Require` |
 |---|---|
-| A new index, primary key or unique constraint, or one built again because it changed | `WITH (ONLINE = ON)` |
+| A new index, primary key or unique constraint, or a changed index that is not unique, built again | `WITH (ONLINE = ON)` |
+| A changed primary key, unique constraint or unique index | replaced the plain way, in one transaction with the drop of the old one, which holds the table until the new one is built. Its `mode` is `unavailable`, and `Require` refuses it |
 | A compression or fill-factor rebuild, including an XML compression change | `ALTER INDEX … REBUILD WITH (…, ONLINE = ON)`; for a table's own compression or XML compression (its heap or its clustered index), `ALTER TABLE … REBUILD WITH (…, ONLINE = ON)` |
-| A changed clustered index or primary key, dropped to be built again | dropped `WITH (ONLINE = ON)` |
+| A changed clustered index that is not unique, dropped to be built again | dropped `WITH (ONLINE = ON)` |
 | A column whose type, length, nullability or collation changes (SQL Server 2016+) | `ALTER COLUMN … WITH (ONLINE = ON)` |
 | A columnstore, XML, spatial or JSON index | built the plain way: none has an online build here |
+
+To change a unique key on a table under `Require`, set the table's `OnlineApply` to `Prefer` for that deploy and run it
+when the table can be held. The old key stays in force until the new one is built; see
+[Changed Keys and Constraints](schemaquench.md#changed-keys-and-constraints).
 
 A column change runs offline when SQL Server cannot make it online: a text, ntext, image, CLR or FILESTREAM column on
 either side of the change, an XML column bound to a schema collection, an Always Encrypted column, and a table that is
@@ -1189,8 +1194,9 @@ finished, each on its own. The progress log marks each one `(online, after this 
 
 | Change on an existing table | Under `Prefer` or `Require` |
 |---|---|
-| A new index, or one built again because it changed | `CREATE INDEX CONCURRENTLY` |
+| A new index, or one that is not unique built again because it changed | `CREATE INDEX CONCURRENTLY` |
 | A new primary key or unique constraint | its unique index built `CONCURRENTLY`, then `ADD CONSTRAINT … USING INDEX` |
+| A changed primary key, unique constraint or unique index | built `CONCURRENTLY` under a temporary name beside the old one, then put in its place in one short transaction |
 | An index the package no longer declares | `DROP INDEX CONCURRENTLY` |
 | A new check constraint or foreign key | added `NOT VALID`, then `VALIDATE CONSTRAINT` on its own |
 | A constraint declared validated that is `NOT VALID` on the server | `VALIDATE CONSTRAINT` on its own |
@@ -1199,12 +1205,14 @@ finished, each on its own. The progress log marks each one `(online, after this 
 
 A column change runs as written, under `Require` too: PostgreSQL has no lower-lock form for it, and a type change such as
 `integer` to `bigint` rewrites the table under `ACCESS EXCLUSIVE`. Its log line ends `(not covered by OnlineApply)` and
-its summary rows' `mode` is `notCovered`. A check constraint on a column whose type changes goes back on validated in that
-same step, under the lock the rewrite already holds, so stored rows it refuses roll the column's change back and leave the
-old check in force.
+its summary rows' `mode` is `notCovered`. A check constraint or a changed key on a column whose type changes goes back on in
+that same step, under the lock the rewrite already holds, so stored rows it refuses roll the column's change back and
+leave the old one in force.
 
-A changed index is still dropped inside its step and built again after it, so the table is without that index between
-the two. A concurrent build that fails (a unique index over duplicate rows, a lock that timed out) leaves an invalid
+A changed index that is not unique is dropped inside its step and built again after it, so the table is without that index
+between the two. A unique one stays until its replacement, built as `ss_swap_` followed by sixteen hexadecimal digits,
+takes its place; when the rows refuse the new one, the deploy fails, the temporary index is removed and the old one stays.
+ A concurrent build that fails (a unique index over duplicate rows, a lock that timed out) leaves an invalid
 index behind: SchemaQuench drops it and builds once more, and a second failure fails the deploy with the invalid index
 removed. The drop waits for the same sessions the build did, so when another session still holds the table it cannot
 run either: the deploy says so and leaves the index invalid -- queries do not use it -- and the next deploy finds it
@@ -1235,6 +1243,7 @@ statement, naming it.
 | A column the package no longer declares | dropped `INSTANT`, then `INPLACE, LOCK=NONE` |
 | A column whose definition changes | `INSTANT`, then `INPLACE, LOCK=NONE` (a `VARCHAR` widened within its length class is instant on MariaDB; a type change needs the MariaDB 11.2 copy) |
 | A new index, or one built again because it changed, and an index dropped | `INPLACE, LOCK=NONE` |
+| A unique key whose only change is `WITHOUT OVERLAPS` (MariaDB 11.4 and later) | `ALGORITHM=COPY, LOCK=NONE` only: MariaDB applies nothing when the lighter forms are asked for this change. Under `Off` it is a plain `ALGORITHM=COPY`, which blocks writes while it runs |
 | A table whose `RebuildPolicy` sets `OnOrderMismatch`, rebuilt only because its columns are out of order | its columns are moved into order in one statement (`MODIFY COLUMN … AFTER`), instant on MariaDB 10.4 and later, instead of the rebuild. A table with a generated column is still rebuilt; a system-versioned table (MariaDB), and one with an expression default below MySQL 8.0.13, is not moved in place either, and the rebuild it would need is [refused](#when-schemaquench-refuses), so the deploy stops |
 
 The [Deployment Summary](deployment-summary-report.md#details) records `instant`, `online` (`INPLACE, LOCK=NONE`) or

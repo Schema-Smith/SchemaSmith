@@ -432,7 +432,9 @@ public class ForgeKindlerTests
         // +1 on PostgreSQL = SchemaSmith.SerialSequenceName (the sequence a serial column gets, as the engine names it).
         // +1 on PostgreSQL = Kindling_DeploymentHistory_Table (the deployment record: one row per deployment of a template).
         // +1 on PostgreSQL = Kindling_PendingIndexSwaps_Table (a changed unique key the keys step replaces, for a resumed deploy).
-        Assert.That(postgres.Length, Is.EqualTo(80));
+        // +1 on PostgreSQL = SchemaSmith.DeclaredStatements (one rendering of a declared index, key, exclusion or generated column,
+        //   shared by the create pass and the put-back after a column change).
+        Assert.That(postgres.Length, Is.EqualTo(81));
         // MySQL: 36 = 27 prior (22 base + five MariaDB-compat helpers, all #351: SchemaSmith_IndexIsVisible
         // (IS_VISIBLE/IGNORED), SchemaSmith_StripIntDisplayWidth, SchemaSmith_NormalizeColumnDefault,
         // SchemaSmith_DropCheckClause, SchemaSmith_IndexInvisibleClause) + eight MySQL-5.7/MariaDB-10.2 floor

@@ -54,6 +54,9 @@ DECLARE
   fk_rows BIGINT;
   fk_refused INT = 0;
 BEGIN
+  -- What the keys step replaces, for the passes below; a deploy also records it in SchemaSmith.PendingIndexSwaps.
+  DROP TABLE IF EXISTS temp_pending_index_swaps;
+  CREATE TEMPORARY TABLE temp_pending_index_swaps ("Schema" TEXT NOT NULL, "TableName" TEXT NOT NULL, "IndexName" TEXT NOT NULL);
     -- A table another template of the product declares here is still in the product (#753). Every pass below that drops,
     -- reports or audits a table for leaving the product reads temp_product_ownership, so it is left out here.
     DELETE FROM temp_product_ownership tp
@@ -1498,12 +1501,8 @@ BEGIN
     -- transaction, so rows the declared one refuses leave the old one in force. It is recorded in a table, not the session,
     -- because a resumed deploy starts at that step; an online one is built there under a scratch name and swapped in. A
     -- primary key is replaced the same way: the table never has two, and never none.
-    DELETE FROM "SchemaSmith"."PendingIndexSwaps" ps
-     USING temp_tables tt
-     WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
-       AND ps."Schema" = tt."Schema" AND ps."TableName" = tt."Name";
-    INSERT INTO "SchemaSmith"."PendingIndexSwaps" ("SessionId", "Schema", "TableName", "IndexName")
-      SELECT DISTINCT CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END, d."TableSchema", d."TableName", d."IndexName"
+    INSERT INTO temp_pending_index_swaps ("Schema", "TableName", "IndexName")
+      SELECT DISTINCT d."TableSchema", d."TableName", d."IndexName"
         FROM temp_indexes_to_drop d
         JOIN temp_existing_indexes ei ON ei."TableSchema" = d."TableSchema" AND ei."TableName" = d."TableName" AND ei."IndexName" = d."IndexName"
         JOIN temp_indexes i ON i."TableSchema" = d."TableSchema" AND i."TableName" = d."TableName" AND i."Name" = d."IndexName"
@@ -1526,8 +1525,8 @@ BEGIN
                                  OR COALESCE(tcol."Collation", '') != COALESCE(tec."Collation", '')));
     -- A primary key the package declares under another name (a different key, not a rename) is replaced the same way: the
     -- keys step drops it in the transaction that adds the declared one, rather than this step dropping it first.
-    INSERT INTO "SchemaSmith"."PendingIndexSwaps" ("SessionId", "Schema", "TableName", "IndexName")
-      SELECT DISTINCT CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END, d."TableSchema", d."TableName", d."IndexName"
+    INSERT INTO temp_pending_index_swaps ("Schema", "TableName", "IndexName")
+      SELECT DISTINCT d."TableSchema", d."TableName", d."IndexName"
         FROM temp_indexes_to_drop d
         JOIN temp_existing_indexes ei ON ei."TableSchema" = d."TableSchema" AND ei."TableName" = d."TableName" AND ei."IndexName" = d."IndexName"
        WHERE ei."Valid" AND ei."PrimaryKey"
@@ -1535,13 +1534,20 @@ BEGIN
                           WHERE i."TableSchema" = d."TableSchema" AND i."TableName" = d."TableName" AND i."Name" = d."IndexName")
          AND EXISTS (SELECT 1 FROM temp_indexes i
                       WHERE i."TableSchema" = d."TableSchema" AND i."TableName" = d."TableName" AND COALESCE(i."PrimaryKey", FALSE));
-    INSERT INTO "SchemaSmith"."PendingIndexSwaps" ("SessionId", "Schema", "TableName", "IndexName")
-      SELECT DISTINCT CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END, x."TableSchema", x."TableName", x."ExcludeName"
+    INSERT INTO temp_pending_index_swaps ("Schema", "TableName", "IndexName")
+      SELECT DISTINCT x."TableSchema", x."TableName", x."ExcludeName"
         FROM temp_changed_excludes x;
     DELETE FROM temp_indexes_to_drop d
-     USING "SchemaSmith"."PendingIndexSwaps" ps
-     WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
-       AND ps."Schema" = d."TableSchema" AND ps."TableName" = d."TableName" AND ps."IndexName" = d."IndexName";
+     USING temp_pending_index_swaps ps
+     WHERE ps."Schema" = d."TableSchema" AND ps."TableName" = d."TableName" AND ps."IndexName" = d."IndexName";
+    -- A preview keeps its list in the session: it needs no right to write the table a deploy records it in.
+    IF NOT p_WhatIf THEN
+      DELETE FROM "SchemaSmith"."PendingIndexSwaps" ps
+       USING temp_tables tt
+       WHERE ps."Schema" = tt."Schema" AND ps."TableName" = tt."Name";
+      INSERT INTO "SchemaSmith"."PendingIndexSwaps" ("Schema", "TableName", "IndexName")
+        SELECT "Schema", "TableName", "IndexName" FROM temp_pending_index_swaps;
+    END IF;
 
     -- Name the invalid ones: the drop below reads like any other, and the reason is the engine's, not the package's.
     SELECT STRING_AGG('RAISE WARNING ''  WARNING: ' || REPLACE(ti."TableSchema" || '.' || ti."TableName" || '.' || ti."IndexName", '''', '''''') ||
@@ -1551,6 +1557,23 @@ BEGIN
       JOIN temp_existing_indexes ei ON ei."TableSchema" = ti."TableSchema" AND ei."TableName" = ti."TableName" AND ei."IndexName" = ti."IndexName"
       WHERE NOT ei."Valid";
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, FALSE);
+
+    -- The columns and foreign keys as they stand, for what is put back at the end of this step. temp_existing_columns loses
+    -- its row for a column dropped below, and a key's or a column's drop takes foreign keys along (CASCADE).
+    DROP TABLE IF EXISTS temp_columns_before;
+    CREATE TEMPORARY TABLE temp_columns_before AS
+      SELECT "TableSchema", "TableName", "ColumnName" FROM temp_existing_columns;
+    DROP TABLE IF EXISTS temp_foreign_keys_before;
+    CREATE TEMPORARY TABLE temp_foreign_keys_before AS
+      SELECT DISTINCT cn.nspname::TEXT AS "ChildSchema", cc.relname::TEXT AS "ChildTable", fk.conname::TEXT AS "Name", pg_get_constraintdef(fk.oid) AS "Definition",
+             fk.conrelid::BIGINT AS "ChildOid", fk.confrelid::BIGINT AS "ParentOid",
+             (SELECT ARRAY_AGG(a.attname::TEXT) FROM pg_attribute a WHERE a.attrelid = fk.conrelid AND a.attnum = ANY (fk.conkey)) AS "ChildColumns",
+             (SELECT ARRAY_AGG(a.attname::TEXT ORDER BY a.attname::TEXT COLLATE "C") FROM pg_attribute a WHERE a.attrelid = fk.confrelid AND a.attnum = ANY (fk.confkey)) AS "ParentColumns"
+        FROM temp_tables t
+        JOIN pg_constraint fk ON to_regclass("SchemaSmith"."QuoteName"(t."Schema") || '.' || "SchemaSmith"."QuoteName"(t."Name")) IN (fk.conrelid, fk.confrelid)
+        JOIN pg_class cc ON cc.oid = fk.conrelid
+        JOIN pg_namespace cn ON cn.oid = cc.relnamespace
+       WHERE fk.contype = 'f' AND fk.conparentid = 0;
 
     RAISE NOTICE 'Drop Unknown, Removed, and Modified Indexes';
     -- OnlineApply: an index the package no longer declares is dropped CONCURRENTLY after this procedure. A changed one
@@ -1661,9 +1684,8 @@ BEGIN
         -- (skip the ALTER) instead of failing loud (PostgreSQL's "unrecognized parameter" error).
         AND COALESCE(ti."AccessMethod", 'btree') IN ('btree', 'gist', 'hash', 'spgist')
         -- An index left for the keys step to replace is built there with the declared fill factor.
-        AND NOT EXISTS (SELECT 1 FROM "SchemaSmith"."PendingIndexSwaps" ps
-                         WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
-                           AND ps."Schema" = ti."TableSchema" AND ps."TableName" = ti."TableName" AND ps."IndexName" = ti."Name")
+        AND NOT EXISTS (SELECT 1 FROM temp_pending_index_swaps ps
+                         WHERE ps."Schema" = ti."TableSchema" AND ps."TableName" = ti."TableName" AND ps."IndexName" = ti."Name")
         -- A preview leaves a modified index in place; the deploy has dropped it by now and the add pass builds it new.
         AND NOT (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                                        WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop'
@@ -2177,12 +2199,11 @@ BEGIN
                            THEN CASE WHEN c."Nullable"
                                           -- A column of a primary key the keys step replaces cannot drop NOT NULL while that key
                                           -- stands; the keys step drops it after the swap, in the same transaction.
-                                          AND EXISTS (SELECT 1 FROM "SchemaSmith"."PendingIndexSwaps" ps
+                                          AND EXISTS (SELECT 1 FROM temp_pending_index_swaps ps
                                                         JOIN pg_index pk ON pk.indexrelid = to_regclass("SchemaSmith"."QuoteName"(ps."Schema") || '.' || "SchemaSmith"."QuoteName"(ps."IndexName"))
                                                                         AND pk.indisprimary
                                                         JOIN pg_attribute pa ON pa.attrelid = pk.indrelid AND pa.attnum = ANY (pk.indkey)
-                                                       WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
-                                                         AND ps."Schema" = c."TableSchema" AND ps."TableName" = c."TableName" AND pa.attname = c."Name")
+                                                       WHERE ps."Schema" = c."TableSchema" AND ps."TableName" = c."TableName" AND pa.attname = c."Name")
                                      THEN ''
                                      WHEN c."Nullable"
                                      THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' DROP NOT NULL,'
@@ -2400,6 +2421,27 @@ BEGIN
       IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
     END;
 
+    -- What the changes above took away and the package still declares goes back here, in this step's transaction: left to a
+    -- later step, rows that refuse it left the table without it and the column already changed. A generated column that
+    -- was there before goes first, because the keys and checks below can read it. A preview prints these in that step.
+    IF NOT p_WhatIf THEN
+      RAISE NOTICE 'Put Back Generated Columns';
+      SELECT STRING_AGG('RAISE NOTICE ''  Put back column %'', ' || quote_literal(tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name") || ';' || CHR(10) ||
+                        'ALTER TABLE ' || "SchemaSmith"."QuoteName"(tc."TableSchema") || '.' || "SchemaSmith"."QuoteName"(tc."TableName") || ' ' ||
+                        "SchemaSmith"."DeclaredGeneratedColumnClause"(TO_JSONB(tc)) || ';' || CHR(10) ||
+                        'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''column'', ' ||
+                        quote_literal(tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name") || ', ''created'');', CHR(10))
+        INTO sql_script
+        FROM temp_columns tc
+        JOIN temp_columns_before cb ON cb."TableSchema" = tc."TableSchema" AND cb."TableName" = tc."TableName" AND cb."ColumnName" = tc."Name"
+       WHERE tc."Generated" = 'ALWAYS' AND COALESCE(tc."GenerationExpression", '') <> ''
+         AND NOT (tc."Virtual" AND "SchemaSmith"."ServerVersionNum"() < 18)
+         AND NOT EXISTS (SELECT 1 FROM pg_attribute a
+                          WHERE a.attrelid = to_regclass("SchemaSmith"."QuoteName"(tc."TableSchema") || '.' || "SchemaSmith"."QuoteName"(tc."TableName"))
+                            AND a.attname = tc."Name" AND a.attnum > 0 AND NOT a.attisdropped);
+      CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, FALSE);
+    END IF;
+
     -- A changed check on a column whose type changed was dropped before the change; the declared one goes back on here,
     -- validated in this step's transaction, so stored rows it refuses roll back the column's change with it and leave the
     -- old check. OnlineApply too: the type change already holds the table for its rewrite, and a NOT VALID add validated
@@ -2413,11 +2455,11 @@ BEGIN
              CASE WHEN NOT tc."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18 THEN ' NOT ENFORCED' ELSE '' END ||
              CASE WHEN NOT tc."Validated" AND NOT (NOT tc."Enforced" AND "SchemaSmith"."ServerVersionNum"() >= 18) THEN ' NOT VALID' ELSE '' END AS "Definition"
         FROM temp_checks tc
-        JOIN temp_type_changing_checks x ON x."TableSchema" = tc."TableSchema" AND x."TableName" = tc."TableName" AND x."CheckName" = tc."Name"
+        JOIN temp_existing_checks x ON x."TableSchema" = tc."TableSchema" AND x."TableName" = tc."TableName" AND x."CheckName" = tc."Name"
       UNION ALL
       SELECT col."TableSchema", col."TableName", 'CK_' || col."TableName" || '_' || col."Name", ' CHECK (' || col."CheckExpression" || ')'
         FROM temp_columns col
-        JOIN temp_type_changing_checks x ON x."TableSchema" = col."TableSchema" AND x."TableName" = col."TableName" AND x."CheckName" = 'CK_' || col."TableName" || '_' || col."Name"
+        JOIN temp_existing_checks x ON x."TableSchema" = col."TableSchema" AND x."TableName" = col."TableName" AND x."CheckName" = 'CK_' || col."TableName" || '_' || col."Name"
        WHERE NULLIF(col."CheckExpression", '') IS NOT NULL;
     -- Dropped above: gone now, or under WhatIf recorded as 'wouldDrop'.
     DELETE FROM temp_checks_put_back pb
@@ -2440,6 +2482,56 @@ BEGIN
       INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "Mode", "ActionType")
         SELECT pg_backend_pid(), 'constraint', pb."TableSchema" || '.' || pb."TableName" || '.' || pb."Name", NULL, 'wouldCreate'
           FROM temp_checks_put_back pb;
+    END IF;
+
+    -- The keys, then the foreign keys that went with them. OnlineApply does not apply: the column's change already holds the
+    -- table for its rewrite. A key left in place for the keys step to replace (temp_pending_index_swaps) is still here.
+    IF NOT p_WhatIf THEN
+      RAISE NOTICE 'Put Back Keys On Columns That Changed Type';
+      DROP TABLE IF EXISTS temp_keys_put_back;
+      CREATE TEMPORARY TABLE temp_keys_put_back AS
+        SELECT i."TableSchema", i."TableName", i."Name", COALESCE(i."UniqueConstraint", FALSE) OR COALESCE(i."PrimaryKey", FALSE) AS "IsConstraint",
+               "SchemaSmith"."DeclaredIndexStatement"(TO_JSONB(i)) AS "Statement"
+          FROM temp_indexes i
+         WHERE (COALESCE(i."Unique", FALSE) OR COALESCE(i."UniqueConstraint", FALSE) OR COALESCE(i."PrimaryKey", FALSE))
+           AND EXISTS (SELECT 1 FROM temp_existing_indexes ei
+                         LEFT JOIN temp_index_renames rn ON rn."TableSchema" = ei."TableSchema" AND rn."TableName" = ei."TableName" AND rn."OldName" = ei."IndexName"
+                        WHERE ei."TableSchema" = i."TableSchema" AND ei."TableName" = i."TableName" AND ei."Valid"
+                          AND COALESCE(rn."NewName", ei."IndexName") = i."Name")
+        UNION ALL
+        SELECT x."TableSchema", x."TableName", x."Name", TRUE, "SchemaSmith"."DeclaredExcludeStatement"(TO_JSONB(x))
+          FROM temp_excludes x
+          JOIN temp_existing_excludes ex ON ex."TableSchema" = x."TableSchema" AND ex."TableName" = x."TableName" AND ex."ExcludeName" = x."Name";
+      DELETE FROM temp_keys_put_back pb
+       WHERE to_regclass("SchemaSmith"."QuoteName"(pb."TableSchema") || '.' || "SchemaSmith"."QuoteName"(pb."Name")) IS NOT NULL;
+      SELECT STRING_AGG('RAISE NOTICE ''  Put back % % as declared'', ' || quote_literal(k."Kind") || ', ' || quote_literal(k."AuditName") || ';' || CHR(10) ||
+                        pb."Statement" || CHR(10) ||
+                        'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ' ||
+                        quote_literal(k."Kind") || ', ' || quote_literal(k."AuditName") || ', ''created'');', CHR(10))
+        INTO sql_script
+        FROM temp_keys_put_back pb
+        CROSS JOIN LATERAL (SELECT CASE WHEN pb."IsConstraint" THEN 'constraint' ELSE 'index' END AS "Kind",
+                                   pb."TableSchema" || '.' || pb."TableName" || '.' || pb."Name" AS "AuditName") k;
+      CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, FALSE);
+
+      SELECT STRING_AGG('RAISE NOTICE ''  Put back foreign key %'', ' || quote_literal(k."AuditName") || ';' || CHR(10) ||
+                        'ALTER TABLE ' || "SchemaSmith"."QuoteName"(f."ChildSchema") || '.' || "SchemaSmith"."QuoteName"(f."ChildTable") ||
+                        ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(f."Name") || ' ' || f."Definition" || ';' || CHR(10) ||
+                        'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''foreignKey'', ' ||
+                        quote_literal(k."AuditName") || ', ''created'');', CHR(10))
+        INTO sql_script
+        FROM temp_foreign_keys_before f
+        CROSS JOIN LATERAL (SELECT f."ChildSchema" || '.' || f."ChildTable" || '.' || f."Name" AS "AuditName") k
+       WHERE to_regclass("SchemaSmith"."QuoteName"(f."ChildSchema") || '.' || "SchemaSmith"."QuoteName"(f."ChildTable")) IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conrelid = f."ChildOid" AND con.conname = f."Name")
+         -- By name: a generated column put back above has a new number.
+         AND NOT EXISTS (SELECT 1 FROM UNNEST(f."ChildColumns") cc
+                          WHERE NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = f."ChildOid" AND a.attname = cc AND NOT a.attisdropped))
+         AND EXISTS (SELECT 1 FROM pg_index i
+                      WHERE i.indrelid = f."ParentOid" AND i.indisunique AND i.indimmediate AND i.indpred IS NULL AND i.indexprs IS NULL
+                        AND (SELECT ARRAY_AGG(a.attname::TEXT ORDER BY a.attname::TEXT COLLATE "C") FROM pg_attribute a
+                              WHERE a.attrelid = i.indrelid AND a.attnum = ANY ((i.indkey::INT2[])[0:i.indnkeyatts - 1])) = f."ParentColumns");
+      CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, FALSE);
     END IF;
 
     RAISE NOTICE 'Fixup Table Attributes';

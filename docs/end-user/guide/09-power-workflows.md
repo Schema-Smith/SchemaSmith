@@ -630,10 +630,10 @@ SchemaQuench quenches scripts in a precise order. Understanding the execution sl
 | 3 | Template `Objects` (first pass) | Programmable objects with dependency retry (schemas, types, functions, views, procedures); PostgreSQL domain and enum types and PostgreSQL / MariaDB sequences deploy right after, ahead of the tables that use them |
 | 4 | _(new tables / columns)_ | New tables and columns created from table JSON, then a second `Objects` pass for scripts that needed them |
 | 5 | Template `Before` | Pre-modification migration scripts |
-| 6 | _(table modification)_ | Existing tables altered to match JSON; tables removed from the product dropped |
+| 6 | _(table modification)_ | Existing tables altered to match JSON; tables removed from the product dropped. A changed key or constraint keeps its old form until step 9 or 13 |
 | 7 | Template `AfterTablesObjects` (first pass) | Triggers, DDL triggers, rules -- dependency retry, against the final table structure |
 | 8 | Template `BetweenTablesAndKeys` | Runs after table structure is final but before indexes, constraints and foreign keys |
-| 9 | _(indexes and constraints)_ | Missing indexes, checks, defaults, statistics; SQL Server table features (CDC, Change Tracking, FILESTREAM) |
+| 9 | _(indexes and constraints)_ | Missing indexes, checks, defaults, statistics; changed keys, unique indexes and checks replaced; SQL Server table features (CDC, Change Tracking, FILESTREAM) |
 | 10 | Template `AfterTablesScripts` | Runs after structure, indexes and constraints are in place |
 | 11 | `Objects` / `AfterTablesObjects` (final pass) | Any script not yet applied, including the ones that use query tokens |
 | 12 | Template `TableData` | Declarative `DataDelivery` merges first, then the hand-written data scripts |
@@ -646,7 +646,7 @@ This is the one copy of the slot order in the guide; [Core Concepts](03-core-con
 
 **Why Setup exists:** Some scripts have to run before any object does -- a database option a view assumes, CDC switched on before the tables that use it. `Setup` runs ahead of everything else in the template, and on every deploy, so each script should check before it changes anything. See [The Setup slot](../reference/schemaquench.md#the-setup-slot).
 
-**Why BetweenTablesAndKeys exists:** When you split a table or restructure foreign keys, you need a window after the new tables are created but before SchemaSmith tries to create the indexes, constraints and foreign keys. This slot gives you that window to move data into the new structure so the constraints succeed.
+**Why BetweenTablesAndKeys exists:** When you split a table or restructure foreign keys, you need a window after the new tables are created but before SchemaSmith tries to create the indexes, constraints and foreign keys. This slot gives you that window to move data into the new structure so the constraints succeed. A key or constraint the package *changes* still has its old form here, so a script that writes rows the old form refuses drops it first; see [Moving rows the old key refuses](../reference/schemaquench.md#moving-rows-the-old-key-refuses).
 
 **Why AfterTablesScripts exists:** Sometimes you need to run scripts after indexes and constraints are in place. Data backfills that must satisfy a new constraint go here. Triggers are already deployed by this point (step 7), so a backfill that must not fire them disables them itself for the duration, or runs in `BetweenTablesAndKeys` before the constraints exist.
 

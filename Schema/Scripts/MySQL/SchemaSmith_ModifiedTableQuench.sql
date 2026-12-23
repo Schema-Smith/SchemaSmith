@@ -1012,6 +1012,56 @@ BEGIN
       JOIN _SchemaSmith_FkChangeTables t ON CAST(t.TableName AS BINARY) = CAST(CONVERT(s.TABLE_NAME USING utf8mb4) AS BINARY)
      WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND s.NON_UNIQUE = 0;
+    -- A key on a generated column takes the change too: its value is worked out from the columns as declared. One that
+    -- reads another generated column is left to the engine.
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkGenNew;
+    CREATE TEMPORARY TABLE _SchemaSmith_FkGenNew (
+        TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        ColumnKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        NewExpr TEXT COLLATE utf8mb4_bin,
+        PRIMARY KEY (TableKey, ColumnKey)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    INSERT INTO _SchemaSmith_FkGenNew (TableKey, ColumnKey, NewExpr)
+    SELECT c.TableKey, c.ColumnKey,
+           IF(LOWER(TRIM(c.DataType)) REGEXP '^(decimal|numeric|dec|fixed)' AND LOCATE('(', c.DataType) > 0,
+              CONCAT('CAST((', c.GeneratedExpression, ') AS DECIMAL', REPLACE(SUBSTRING_INDEX(SUBSTRING(TRIM(c.DataType), LOCATE('(', TRIM(c.DataType))), ')', 1), ' ', ''), '))'),
+              CONCAT('(', c.GeneratedExpression, ')'))
+      FROM _SchemaSmith_Columns c
+     WHERE c.NewColumn = 0 AND COALESCE(c.GeneratedExpression, '') <> '';
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkGenRef;
+    CREATE TEMPORARY TABLE _SchemaSmith_FkGenRef (PRIMARY KEY (TableKey, ColumnKey)) ENGINE=InnoDB
+        SELECT TableKey, ColumnKey FROM _SchemaSmith_FkGenNew;
+    UPDATE _SchemaSmith_FkGenNew g
+      JOIN _SchemaSmith_FkGenRef r ON r.TableKey = g.TableKey AND r.ColumnKey <> g.ColumnKey
+       SET g.NewExpr = NULL
+     WHERE LOCATE(LOWER(r.ColumnKey), LOWER(g.NewExpr)) > 0;
+    -- Each table's stored columns as declared, for the generated expressions to read.
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkGenSource;
+    CREATE TEMPORARY TABLE _SchemaSmith_FkGenSource (
+        TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+        Cols LONGTEXT COLLATE utf8mb4_bin
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    INSERT INTO _SchemaSmith_FkGenSource (TableKey, Cols)
+    SELECT n.TableKey, GROUP_CONCAT(CONCAT(REPLACE(n.NewExpr, CHAR(1), 's'), ' AS `', SchemaSmith_EscapeBackticks(n.ColumnName), '`') SEPARATOR ', ')
+      FROM _SchemaSmith_FkColNew n
+     GROUP BY n.TableKey
+    HAVING MAX(n.Changing) = 1;
+    INSERT INTO _SchemaSmith_FkChangeChecks (Kind, Label, Stmt)
+    SELECT 'unique', CONCAT('unique index `', u.TableName, '`.`', u.IndexName, '`'),
+           CONCAT('SELECT COALESCE(SUM(n), 0) INTO @ss_fkc_count FROM (SELECT COUNT(*) AS n FROM (SELECT ',
+                  GROUP_CONCAT(CONCAT(IF(u.SubPart IS NULL, '', 'LEFT('), COALESCE(g.NewExpr, CONCAT('a.`', SchemaSmith_EscapeBackticks(u.ColumnName), '`')),
+                                      IF(u.SubPart IS NULL, '', CONCAT(', ', u.SubPart, ')')), ' AS k', u.Seq) ORDER BY u.Seq SEPARATOR ', '),
+                  ' FROM (SELECT ', MAX(src.Cols), ' FROM `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_bin, '`.`',
+                  SchemaSmith_EscapeBackticks(u.TableName), '` s) a) b WHERE ',
+                  GROUP_CONCAT(CONCAT('k', u.Seq, ' IS NOT NULL') ORDER BY u.Seq SEPARATOR ' AND '),
+                  ' GROUP BY ', GROUP_CONCAT(CONCAT('k', u.Seq) ORDER BY u.Seq SEPARATOR ', '), ' HAVING COUNT(*) > 1) x')
+      FROM _SchemaSmith_FkChangeUniques u
+      JOIN _SchemaSmith_FkGenSource src ON src.TableKey = SchemaSmith_IdentifierKey(u.TableName)
+      LEFT JOIN _SchemaSmith_FkGenNew g ON g.TableKey = SchemaSmith_IdentifierKey(u.TableName) AND g.ColumnKey = SchemaSmith_NameKeyCI(u.ColumnName)
+      LEFT JOIN _SchemaSmith_FkColNew n ON n.TableKey = SchemaSmith_IdentifierKey(u.TableName) AND n.ColumnKey = SchemaSmith_NameKeyCI(u.ColumnName)
+     GROUP BY u.TableName, u.IndexName
+    -- Every part is a stored column or a generated one that can be worked out, and at least one is generated.
+    HAVING COUNT(g.NewExpr) > 0 AND COUNT(COALESCE(g.NewExpr, n.NewExpr)) = COUNT(*);
     INSERT INTO _SchemaSmith_FkChangeChecks (Kind, Label, Stmt)
     SELECT 'unique', CONCAT('unique index `', u.TableName, '`.`', u.IndexName, '`'),
            CONCAT('SELECT COALESCE(SUM(n), 0) INTO @ss_fkc_count FROM (SELECT COUNT(*) AS n FROM `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_bin, '`.`',
@@ -1024,10 +1074,14 @@ BEGIN
                   ' HAVING COUNT(*) > 1) x')
       FROM _SchemaSmith_FkChangeUniques u
       LEFT JOIN _SchemaSmith_FkColNew n ON n.TableKey = SchemaSmith_IdentifierKey(u.TableName) AND n.ColumnKey = SchemaSmith_NameKeyCI(u.ColumnName)
+      LEFT JOIN _SchemaSmith_FkGenRef g ON g.TableKey = SchemaSmith_IdentifierKey(u.TableName) AND g.ColumnKey = SchemaSmith_NameKeyCI(u.ColumnName)
      GROUP BY u.TableName, u.IndexName
     -- An expression part (no column) is left to the engine; a key with no changing column cannot newly refuse a row.
-    HAVING COUNT(u.ColumnName) = COUNT(*) AND MAX(COALESCE(n.Changing, 0)) = 1;
+    HAVING COUNT(u.ColumnName) = COUNT(*) AND MAX(COALESCE(n.Changing, 0)) = 1 AND COUNT(g.ColumnKey) = 0;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkChangeUniques;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkGenNew;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkGenRef;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkGenSource;
     -- A column on those tables that turns NOT NULL over a NULL, or whose declared type or character set refuses a stored
     -- value, fails the change the same way. Each value is tried in a scratch column of the declared definition, so the
     -- engine's own conversion decides.

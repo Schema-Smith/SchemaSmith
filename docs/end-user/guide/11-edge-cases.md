@@ -57,7 +57,7 @@ Migration scripts run at specific points in the deployment sequence. Choose the 
 | Slot | Default folder | Runs... |
 |------|----------------|---------|
 | **Before** | `Before Scripts/` | After the first object pass and after new tables and columns exist, but before existing tables are altered. Use for data transforms that must happen before a column is changed or dropped. |
-| **BetweenTablesAndKeys** | declare via `ScriptFolders` | After tables are created and altered but before indexes, constraints and foreign keys. Use when you need tables to exist but constraints would block your operation. |
+| **BetweenTablesAndKeys** | declare via `ScriptFolders` | After tables are created and altered but before indexes, constraints and foreign keys. Use when you need tables to exist but new constraints would block your operation. A changed key or constraint still has its [old form](../reference/schemaquench.md#moving-rows-the-old-key-refuses) here. |
 | **AfterTablesScripts** | declare via `ScriptFolders` | After indexes and constraints are in place, before data delivery and foreign keys. Use for data migrations that must satisfy the new constraints. |
 | **After** | `After Scripts/` | After every object script, data delivery and foreign key has run. Use for final cleanup or validation. |
 

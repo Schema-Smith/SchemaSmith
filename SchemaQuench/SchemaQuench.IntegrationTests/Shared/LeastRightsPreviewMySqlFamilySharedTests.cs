@@ -29,6 +29,7 @@ public abstract class LeastRightsPreviewMySqlFamilySharedTests : ObjectScriptDep
                                              {"Name":"`note`","DataType":"VARCHAR({{(changed ? 50 : 20)}})","Nullable":true} ],
           "Indexes": [ {"Name":"`PRIMARY`","PrimaryKey":true,"Unique":true,"IndexColumns":"`id`"},
                        {"Name":"`ix_lr_note`","IndexColumns":"{{(changed ? "`note`, `id`" : "`note`")}}"},
+                       {"Name":"`ux_lr_note`","Unique":true,"IndexColumns":"{{(changed ? "`note`, `pid`" : "`note`")}}"},
                        {"Name":"`ix_lr_pid`","IndexColumns":"`pid`"} ]
           {{(changed ? ""","ForeignKeys": [ { "Name": "`fk_lr_parent`", "Columns": "`pid`", "RelatedTable": "`lr_parent`", "RelatedColumns": "`id`" } ]""" : "")}} }
         """;
@@ -75,6 +76,7 @@ public abstract class LeastRightsPreviewMySqlFamilySharedTests : ObjectScriptDep
             Assert.That(run.ExitCode, Is.EqualTo(5), run.Describe());
             Assert.That(changes, Has.Some.Contains("note"), "the column change: " + run.Describe());
             Assert.That(changes, Has.Some.Contains("ix_lr_note"), "the index change: " + run.Describe());
+            Assert.That(changes, Has.Some.Contains("ux_lr_note"), "the unique index change: " + run.Describe());
             Assert.That(changes, Has.Some.Contains("fk_lr_parent"), "the foreign key: " + run.Describe());
             Assert.That(Trouble(run.Log), Is.Empty, run.Describe());
         });
@@ -89,6 +91,7 @@ public abstract class LeastRightsPreviewMySqlFamilySharedTests : ObjectScriptDep
             Assert.That(run.ExitCode, Is.EqualTo(0), run.Describe());
             Assert.That(run.Log, Has.Some.Contains("lr_child").And.Contains("note").And.Contains("50"), "the column change: " + run.Describe());
             Assert.That(run.Log, Has.Some.Contains("ix_lr_note"), "the index change: " + run.Describe());
+            Assert.That(run.Log, Has.Some.Contains("ux_lr_note"), "the unique index change: " + run.Describe());
             Assert.That(run.Log, Has.Some.Contains("fk_lr_parent"), "the foreign key: " + run.Describe());
             Assert.That(Trouble(run.Log), Is.Empty, run.Describe());
         });

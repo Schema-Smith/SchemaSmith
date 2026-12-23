@@ -63,10 +63,7 @@ BEGIN
                        AND NOT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_class rc ON rc.oid = a.attrelid JOIN pg_namespace nn ON nn.oid = rc.relnamespace WHERE nn.nspname = tc."TableSchema" AND rc.relname = tc."TableName" AND a.attname = tc."Name" AND a.attnum > 0 AND NOT a.attisdropped)
                        AND NOT (tc."Virtual" AND "SchemaSmith"."ServerVersionNum"() < 18)))::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     'ALTER TABLE ' || "SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name") || ' ' ||
-                    -- Nullability belongs in the ADD: leaving it out built every generated column nullable, and a declared
-                    -- NOT NULL then arrived one deploy late as a SET NOT NULL. PostgreSQL 18 accepts it on VIRTUAL too.
-                    (SELECT STRING_AGG('ADD COLUMN ' || "SchemaSmith"."QuoteName"(tc."Name") || ' ' || tc."DataType" || ' GENERATED ' || tc."Generated" || ' AS (' || tc."GenerationExpression" || ') ' || CASE WHEN tc."Virtual" THEN 'VIRTUAL' ELSE 'STORED' END
-                                       || CASE WHEN tc."Nullable" THEN '' ELSE ' NOT NULL' END, ', ')
+                    (SELECT STRING_AGG("SchemaSmith"."DeclaredGeneratedColumnClause"(TO_JSONB(tc)), ', ')
                        FROM temp_columns tc
                        WHERE tc."TableSchema" = tt."Schema" AND tc."TableName" = tt."Name"
                          AND tc."Generated" = 'ALWAYS' AND COALESCE(tc."GenerationExpression", '') <> ''
@@ -150,6 +147,14 @@ BEGIN
   -- one in one statement batch; a build the rows refuse leaves the old one. A scratch index a stopped run left is
   -- dropped first.
   RAISE NOTICE 'Replace Changed Unique Indexes';
+  -- A deploy reads the list from the table, which a resumed one still has; a preview's is in the session.
+  IF NOT p_WhatIf THEN
+    DROP TABLE IF EXISTS temp_pending_index_swaps;
+    CREATE TEMPORARY TABLE temp_pending_index_swaps AS
+      SELECT "Schema", "TableName", "IndexName" FROM "SchemaSmith"."PendingIndexSwaps";
+  ELSIF to_regclass('pg_temp.temp_pending_index_swaps') IS NULL THEN
+    CREATE TEMPORARY TABLE temp_pending_index_swaps ("Schema" TEXT NOT NULL, "TableName" TEXT NOT NULL, "IndexName" TEXT NOT NULL);
+  END IF;
   DROP TABLE IF EXISTS temp_swap_indexes;
   CREATE TEMPORARY TABLE temp_swap_indexes AS
     SELECT DISTINCT ps."Schema" AS "TableSchema", ps."TableName", ps."IndexName",
@@ -157,13 +162,12 @@ BEGIN
            ti."Name" IS NOT NULL AND "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, ps."Schema", ps."TableName",
              CASE WHEN ti."WithoutOverlaps" THEN 'withoutOverlaps' WHEN ti."UniqueConstraint" OR ti."PrimaryKey" THEN 'constraint' ELSE 'index' END) IS NOT DISTINCT FROM 'online' AS "Online",
            'ss_swap_' || LEFT(md5(ps."Schema" || '.' || ps."TableName" || '.' || ps."IndexName"), 16) AS "Scratch"
-      FROM "SchemaSmith"."PendingIndexSwaps" ps
+      FROM temp_pending_index_swaps ps
       LEFT JOIN temp_indexes ti ON ti."TableSchema" = ps."Schema" AND ti."TableName" = ps."TableName" AND ti."Name" = ps."IndexName"
       -- A changed exclusion constraint is recorded with them.
       LEFT JOIN temp_excludes x ON x."TableSchema" = ps."Schema" AND x."TableName" = ps."TableName" AND x."Name" = ps."IndexName"
       LEFT JOIN temp_existing_indexes ei ON ei."TableSchema" = ps."Schema" AND ei."TableName" = ps."TableName" AND ei."IndexName" = ps."IndexName"
-     WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
-       AND (ti."Name" IS NOT NULL OR x."Name" IS NOT NULL)
+     WHERE (ti."Name" IS NOT NULL OR x."Name" IS NOT NULL)
        AND to_regclass("SchemaSmith"."QuoteName"(ps."Schema") || '.' || "SchemaSmith"."QuoteName"(ps."IndexName")) IS NOT NULL;
   -- A primary key the package declares under another name: the old one is dropped in the transaction that adds the
   -- declared one (online, in the follow-up that attaches it), so rows the declared one refuses leave the old one.
@@ -172,12 +176,11 @@ BEGIN
     SELECT DISTINCT ps."Schema" AS "TableSchema", ps."TableName", ps."IndexName" AS "OldName", ti."Name" AS "NewName",
            "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, ps."Schema", ps."TableName",
              CASE WHEN COALESCE(ti."WithoutOverlaps", FALSE) THEN 'withoutOverlaps' ELSE 'constraint' END) IS NOT DISTINCT FROM 'online' AS "Online"
-      FROM "SchemaSmith"."PendingIndexSwaps" ps
+      FROM temp_pending_index_swaps ps
       JOIN pg_index li ON li.indexrelid = to_regclass("SchemaSmith"."QuoteName"(ps."Schema") || '.' || "SchemaSmith"."QuoteName"(ps."IndexName"))
                       AND li.indisprimary
       JOIN temp_indexes ti ON ti."TableSchema" = ps."Schema" AND ti."TableName" = ps."TableName" AND COALESCE(ti."PrimaryKey", FALSE) AND ti."Name" <> ps."IndexName"
-     WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
-       AND NOT EXISTS (SELECT 1 FROM temp_indexes t2
+     WHERE NOT EXISTS (SELECT 1 FROM temp_indexes t2
                         WHERE t2."TableSchema" = ps."Schema" AND t2."TableName" = ps."TableName" AND t2."Name" = ps."IndexName")
        AND to_regclass("SchemaSmith"."QuoteName"(ps."Schema") || '.' || "SchemaSmith"."QuoteName"(ti."Name")) IS NULL;
   -- The foreign keys on each replaced key, put back after it (temp_swap_after) when a unique key on the same columns,
@@ -295,36 +298,7 @@ END $ss_put_back$;$f$,
     LEFT JOIN temp_swap_after sa ON sa."TableSchema" = ti."TableSchema" AND sa."TableName" = ti."TableName" AND sa."OldName" = COALESCE(sw."IndexName", spk."OldName")
     CROSS JOIN LATERAL (SELECT CASE WHEN ti."WithoutOverlaps" THEN 'withoutOverlaps' WHEN ti."UniqueConstraint" OR ti."PrimaryKey" THEN 'constraint' ELSE 'index' END AS "Kind") k
     CROSS JOIN LATERAL (SELECT "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, ti."TableSchema", ti."TableName", k."Kind") AS "Form") f
-    CROSS JOIN LATERAL (SELECT CASE WHEN ti."UniqueConstraint" OR ti."PrimaryKey"
-                         THEN 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."TableName") || ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(ti."Name") || ' ' ||
-                              CASE WHEN ti."PrimaryKey" THEN 'PRIMARY KEY ' ELSE 'UNIQUE ' || CASE WHEN ti."NullsNotDistinct" THEN 'NULLS NOT DISTINCT ' ELSE '' END END ||
-                              '(' || "SchemaSmith"."QuoteIndexColumnList"(ti."IndexColumns") || CASE WHEN ti."WithoutOverlaps" THEN ' WITHOUT OVERLAPS' ELSE '' END || ')' ||
-                              -- INCLUDE and the storage parameters, as the CREATE INDEX branch below emits them.
-                              -- Left out, the deployed constraint never matched its declaration, and every deploy
-                              -- dropped it CASCADE, taking its inbound foreign keys, and added it back (PG-031).
-                              CASE WHEN NULLIF(ti."IncludeColumns", '') IS NOT NULL THEN ' INCLUDE (' || "SchemaSmith"."QuoteColumnList"(ti."IncludeColumns") || ')' ELSE '' END ||
-                              -- fillfactor only when declared, and only for the access methods that take it (IndexWithClause).
-                              "SchemaSmith"."IndexWithClause"(ti."FillFactorDeclared", ti."FillFactor", ti."AccessMethod", ti."StorageParameters") ||
-                              -- USING INDEX TABLESPACE precedes DEFERRABLE per the table-constraint grammar
-                              -- (verified live on 16). Emitted only when declared: unset means placement is
-                              -- not managed, so the backing index follows default_tablespace as before.
-                              CASE WHEN COALESCE(ti."Tablespace", '') <> '' THEN ' USING INDEX TABLESPACE ' || "SchemaSmith"."QuoteName"(ti."Tablespace") ELSE '' END ||
-                              CASE WHEN ti."Deferrable" THEN ' DEFERRABLE' ELSE '' END ||
-                              CASE WHEN ti."InitiallyDeferred" THEN ' INITIALLY DEFERRED' ELSE '' END || ';'
-                         ELSE 'CREATE ' || CASE WHEN ti."Unique" THEN 'UNIQUE ' ELSE '' END || 'INDEX ' || "SchemaSmith"."QuoteName"(ti."Name") || ' ON ' || "SchemaSmith"."QuoteName"(ti."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ti."TableName") || ' ' ||
-                              'USING ' || COALESCE(ti."AccessMethod", 'btree') || ' ' ||
-                              '(' || "SchemaSmith"."QuoteIndexColumnList"(ti."IndexColumns") || ')' ||
-                              CASE WHEN NULLIF(ti."IncludeColumns", '') IS NOT NULL THEN ' INCLUDE (' || "SchemaSmith"."QuoteColumnList"(ti."IncludeColumns") || ')' ELSE '' END ||
-                              -- NULLS NOT DISTINCT belongs after INCLUDE and before WITH per the CREATE INDEX grammar.
-                              CASE WHEN ti."Unique" AND ti."NullsNotDistinct" THEN ' NULLS NOT DISTINCT' ELSE '' END ||
-                              -- One WITH clause: fillfactor only when declared (and only for the access methods that
-                              -- take it) plus StorageParameters, any access method (IndexWithClause).
-                              "SchemaSmith"."IndexWithClause"(ti."FillFactorDeclared", ti."FillFactor", ti."AccessMethod", ti."StorageParameters") || ' ' ||
-                              -- TABLESPACE follows WITH and precedes WHERE per the CREATE INDEX grammar
-                              -- (verified live on 16).
-                              CASE WHEN COALESCE(ti."Tablespace", '') <> '' THEN ' TABLESPACE ' || "SchemaSmith"."QuoteName"(ti."Tablespace") ELSE '' END ||
-                              CASE WHEN NULLIF(ti."FilterExpression", '') IS NOT NULL THEN ' WHERE ' || ti."FilterExpression" ELSE '' END || ';'
-                         END AS "Statement") x
+    CROSS JOIN LATERAL (SELECT "SchemaSmith"."DeclaredIndexStatement"(TO_JSONB(ti)) AS "Statement") x
     -- The online forms. A key is built as its unique index and attached USING INDEX, which keeps the index's INCLUDE,
     -- storage parameters, tablespace and NULLS NOT DISTINCT, and takes DEFERRABLE on the attach.
     CROSS JOIN LATERAL (SELECT CASE WHEN k."Kind" = 'index'
@@ -367,7 +341,7 @@ END $ss_put_back$;$f$,
                                COALESCE(CHR(10) || NULLIF(sa."Statements", ''), '') ||
                                -- The swap's record goes with the swap: a build or follow-up that fails leaves it for the next run.
                                CASE WHEN COALESCE(sw."IndexName", spk."OldName") IS NOT NULL AND NOT p_WhatIf
-                                    THEN CHR(10) || 'DELETE FROM "SchemaSmith"."PendingIndexSwaps" WHERE "SessionId" = 0 AND "Schema" = ' || quote_literal(ti."TableSchema") ||
+                                    THEN CHR(10) || 'DELETE FROM "SchemaSmith"."PendingIndexSwaps" WHERE "Schema" = ' || quote_literal(ti."TableSchema") ||
                                          ' AND "TableName" = ' || quote_literal(ti."TableName") || ' AND "IndexName" = ' || quote_literal(COALESCE(sw."IndexName", spk."OldName")) || ';'
                                     ELSE '' END AS "FollowUp") sv
     WHERE sw."IndexName" IS NOT NULL
@@ -536,17 +510,7 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
   RAISE NOTICE 'Add Missing Exclude Constraints';
   SELECT STRING_AGG('RAISE NOTICE ''  Add missing exclude constraint %.%.%'', ''' || REPLACE((tc."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."Name" || CASE WHEN COALESCE(tc."VariantName", '') <> '' THEN ' (variant: ' || REPLACE(tc."VariantName", '''', '''''') || ')' ELSE '' END ||
                     CASE WHEN f."Form" IS NOT NULL THEN ' (online unavailable: ' || "SchemaSmith"."OnlineUnavailableReason"(tc."TableSchema", tc."TableName", 'exclusion') || ')' ELSE '' END)::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                    'ALTER TABLE  ' || "SchemaSmith"."QuoteName"(tc."TableSchema") || '.' || "SchemaSmith"."QuoteName"(tc."TableName") || ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(tc."Name") || ' EXCLUDE' || 
-                    CASE WHEN NULLIF(TRIM(tc."AccessMethod"), '') IS NOT NULL THEN ' USING ' || tc."AccessMethod" ELSE '' END ||
-                    ' (' || (SELECT STRING_AGG("SchemaSmith"."QuoteIndexColumnList"((celem ->> 'Column')::TEXT) || ' WITH ' || (celem ->> 'Operator')::TEXT, ',')
-                               FROM JSON_ARRAY_ELEMENTS(tc."ExcludeColumns"::JSON) AS celem) || ')' ||
-                    -- The backing index's extras, in the grammar's order: INCLUDE, WITH, USING INDEX TABLESPACE, WHERE.
-                    CASE WHEN NULLIF(tc."IncludeColumns", '') IS NOT NULL THEN ' INCLUDE (' || "SchemaSmith"."QuoteColumnList"(tc."IncludeColumns") || ')' ELSE '' END ||
-                    CASE WHEN NULLIF(tc."StorageParameters", '') IS NOT NULL THEN ' WITH (' || tc."StorageParameters" || ')' ELSE '' END ||
-                    CASE WHEN NULLIF(tc."Tablespace", '') IS NOT NULL THEN ' USING INDEX TABLESPACE ' || "SchemaSmith"."QuoteName"(tc."Tablespace") ELSE '' END ||
-                    CASE WHEN NULLIF(TRIM(tc."FilterExpression"), '') IS NOT NULL THEN ' WHERE (' || tc."FilterExpression" || ')' ELSE '' END ||
-                    CASE WHEN tc."Deferrable" THEN ' DEFERRABLE' ELSE '' END ||
-                    CASE WHEN tc."InitiallyDeferred" THEN ' INITIALLY DEFERRED' ELSE '' END || ';' || CHR(10) ||
+                    "SchemaSmith"."DeclaredExcludeStatement"(TO_JSONB(tc)) || CHR(10) ||
                     CASE WHEN f."Form" IS NULL
                          THEN 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''constraint'', ''' || REPLACE((tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name")::TEXT, '''', '''''') || ''', ''created'');'
                          ELSE 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''constraint'', ''' || REPLACE((tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name")::TEXT, '''', '''''') || ''', ''created'', ''unavailable'');' END, CHR(10))
@@ -1008,15 +972,16 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
 
   -- The replaces this deploy left for this step are done, or previewed. An online one is queued, and its follow-up clears
   -- its own record, so a deploy resumed after a build or follow-up that failed still replaces it.
-  DELETE FROM "SchemaSmith"."PendingIndexSwaps" ps
-   USING temp_tables tt
-   WHERE ps."SessionId" = CASE WHEN p_WhatIf THEN pg_backend_pid() ELSE 0 END
-     AND ps."Schema" = tt."Schema" AND ps."TableName" = tt."Name"
-     AND (p_WhatIf
-          OR (NOT EXISTS (SELECT 1 FROM temp_swap_indexes sw
-                           WHERE sw."Online" AND sw."TableSchema" = ps."Schema" AND sw."TableName" = ps."TableName" AND sw."IndexName" = ps."IndexName")
-              AND NOT EXISTS (SELECT 1 FROM temp_swap_primary_keys spk
-                               WHERE spk."Online" AND spk."TableSchema" = ps."Schema" AND spk."TableName" = ps."TableName" AND spk."OldName" = ps."IndexName")));
+  IF NOT p_WhatIf THEN
+    DELETE FROM "SchemaSmith"."PendingIndexSwaps" ps
+     USING temp_tables tt
+     WHERE ps."Schema" = tt."Schema" AND ps."TableName" = tt."Name"
+       AND NOT EXISTS (SELECT 1 FROM temp_swap_indexes sw
+                        WHERE sw."Online" AND sw."TableSchema" = ps."Schema" AND sw."TableName" = ps."TableName" AND sw."IndexName" = ps."IndexName")
+       AND NOT EXISTS (SELECT 1 FROM temp_swap_primary_keys spk
+                        WHERE spk."Online" AND spk."TableSchema" = ps."Schema" AND spk."TableName" = ps."TableName" AND spk."OldName" = ps."IndexName");
+  END IF;
+  DROP TABLE IF EXISTS temp_pending_index_swaps;
 
 END
 $$;
