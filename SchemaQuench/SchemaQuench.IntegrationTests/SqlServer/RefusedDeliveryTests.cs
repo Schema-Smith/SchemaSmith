@@ -40,6 +40,7 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     [TestCase("legacy", "āb", "Insert/Update")]
     public void ACharacterItsColumnCannotStore_IsRefusedByName_AndNothingIsStored(string encoding, string value, string mergeType)
     {
+        if (encoding == "legacy") UseTheLegacyEncodingDatabase();
         DeployWithOneRow();
         WriteTables(mergeType, $"[ {{ \"id\": 3, \"n\": 3 }}, {{ \"id\": 2, \"u\": 2, \"n\": 2, \"s\": \"{value}\" }} ]");
 
