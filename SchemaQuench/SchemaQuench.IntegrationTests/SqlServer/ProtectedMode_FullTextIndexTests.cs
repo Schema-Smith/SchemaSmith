@@ -38,17 +38,48 @@ public class ProtectedMode_FullTextIndexTests(string encoding, bool indexOnly)
 
     private string Product => "FtProtected_" + _db;
 
-    [SetUp]
-    public void CreateDatabaseWithADeployedFullTextIndex()
+    // One database for the fixture, not one per case: a new one costs a full kindle and a first compile of every deploy
+    // procedure, about 10 s, and no case here is about a new database. Each case starts from a table deployed anew.
+    [OneTimeSetUp]
+    public void CreateDatabase()
     {
         _db = $"ftprot_{Guid.NewGuid():N}"[..20];
         Exec("master", $"CREATE DATABASE [{_db}]");
         Exec(_db, $"CREATE FULLTEXT CATALOG [{Catalog}]");
+    }
+
+    [SetUp]
+    public void DeployTheFullTextIndex()
+    {
+        if (indexOnly && TestContext.CurrentContext.Test.Arguments is ["column", ..]) Assert.Ignore("The index-only pass changes no column.");
+        Assert.That(LeftBehind(), Is.Empty, "setup: an earlier case left objects in the fixture's database, so this one would not start clean");
+
         Deploy(FullText("[Title]"), indexOnlyPass: false);
         Assert.That(IndexedColumns(), Is.EqualTo("Title"), "setup: the first deploy creates the full-text index");
     }
 
     [TearDown]
+    public void DropTable() => Exec(_db,
+        $"""
+         DROP TABLE IF EXISTS dbo.[{Table}];
+         IF OBJECT_ID('SchemaSmith.PendingIndexSwaps') IS NOT NULL DELETE FROM SchemaSmith.PendingIndexSwaps WHERE [TableName] = N'{Table}';
+         """);
+
+    // What a case can add outside the helpers' own schema, and a replace it left pending: the table that holds those is not
+    // there until the fixture's first deploy.
+    private string LeftBehind()
+    {
+        var objects = Convert.ToString(Scalar(
+            """
+            SELECT STUFF((SELECT ', ' + SCHEMA_NAME([schema_id]) + '.' + [name] FROM sys.objects
+                           WHERE is_ms_shipped = 0 AND parent_object_id = 0 AND SCHEMA_NAME([schema_id]) <> 'SchemaSmith'
+                           ORDER BY [name] FOR XML PATH('')), 1, 2, '')
+            """));
+        var kindled = Scalar("SELECT OBJECT_ID('SchemaSmith.PendingIndexSwaps')") is not (null or DBNull);
+        return kindled && Convert.ToInt32(Scalar("SELECT COUNT(*) FROM SchemaSmith.PendingIndexSwaps")) > 0 ? $"{objects} and a pending index replace" : objects ?? "";
+    }
+
+    [OneTimeTearDown]
     public void DropDatabase()
     {
         try
@@ -119,8 +150,6 @@ public class ProtectedMode_FullTextIndexTests(string encoding, bool indexOnly)
     public void ARemovedFullTextIndex_InTheWayOfADeclaredChange_IsDropped_AndNotListedAsKept(
         [Values("column", "key index")] string change, [Values] bool whatIf)
     {
-        if (indexOnly && change == "column") Assert.Ignore("The index-only pass changes no column.");
-
         Deploy(fullText: null, indexOnlyPass: indexOnly, preventDrop: true, whatIf: whatIf,
             titleLength: change == "column" ? 300 : 200, keyOrder: change == "key index" ? " DESC" : "");
 
