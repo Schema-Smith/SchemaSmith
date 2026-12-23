@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
+using NUnit.Framework.Interfaces;
 using Schema.DataAccess;
 
 namespace SchemaQuench.IntegrationTests.Shared;
@@ -28,10 +29,23 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     protected abstract string Table(string name);
     protected virtual string DropSql(string name) => $"DROP TABLE IF EXISTS {Table(name)}";
 
+    // The tables stay from one refusal case to the next: a refused delivery leaves them as they were, and each case starts
+    // from the same one row. Any other test drops them first.
+    private bool _tablesStand;
+
+    private static bool IsARefusalCase => TestContext.CurrentContext.Test.MethodName == nameof(ARowTheTableRefuses_FailsTheDeliveryByName_AndNothingIsStored);
+
     [SetUp]
     [TearDown]
+    public void DropTablesUnlessTheNextCaseUsesThem()
+    {
+        if (!_tablesStand || !IsARefusalCase || TestContext.CurrentContext.Result.Outcome.Status == TestStatus.Failed) DropTables();
+    }
+
+    [OneTimeTearDown]
     public void DropTables()
     {
+        _tablesStand = false;
         foreach (var name in new[] { "row", "parent" })
             if (Count($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE TABLE_NAME = '{Prefix}{name}' AND CONSTRAINT_NAME = 'fk_{Prefix}{name}_ref'") > 0)
                 Exec($"ALTER TABLE {Table(name)} DROP {DropForeignKeyWord} fk_{Prefix}{name}_ref");
@@ -65,8 +79,10 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         WritePackage("");
         WriteTables(null, null);
         Deploy();
-        Exec($"INSERT INTO {Table("row")} (id, u, n) VALUES (1, 1, 1)");
+        Exec(OneRow);
     }
+
+    private string OneRow => $"INSERT INTO {Table("row")} (id, u, n) VALUES (1, 1, 1)";
 
     private string RowsStored() =>
         $"{Count($"SELECT COUNT(*) FROM {Table("row")}")} row(s), row 1 is u={Scalar($"SELECT u FROM {Table("row")} WHERE id = 1")} n={Scalar($"SELECT n FROM {Table("row")} WHERE id = 1")}";
@@ -89,12 +105,24 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     [TestCaseSource(nameof(Refusals))]
     public void ARowTheTableRefuses_FailsTheDeliveryByName_AndNothingIsStored(string values, string column)
     {
-        DeployWithOneRow();
+        if (_tablesStand)
+        {
+            foreach (var name in new[] { "row", "parent" }) Exec($"DELETE FROM {Table(name)}");
+            Exec(OneRow);
+        }
+        else
+        {
+            DeployWithOneRow();
+            _tablesStand = true;
+        }
+        // The first case runs the whole deploy for each merge type. The tables are as declared by then, so the others deliver
+        // without comparing them again.
+        var wholeDeploy = values == (string)((object[])Refusals[0])[0];
         foreach (var mergeType in new[] { "Insert", "Insert/Update", "Insert/Update/Delete" })
         {
             WriteTables(mergeType, $"[ {{ \"id\": 3, \"u\": 3, \"n\": 3 }}, {{ \"id\": 2, {values} }}, {{ \"id\": 1, \"u\": 1, \"n\": 9 }} ]");
 
-            var run = Deploy(expectSuccess: false, deliverData: true);
+            var run = Deploy(expectSuccess: false, deliverData: true, updateTables: wholeDeploy);
 
             var error = run.Log.FirstOrDefault(l => l != null && l.Contains("Error delivering"));
             Assert.That(error, Is.Not.Null, $"{mergeType}: the delivery must fail. Stored: {RowsStored()}");
