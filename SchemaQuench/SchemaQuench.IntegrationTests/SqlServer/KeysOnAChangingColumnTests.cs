@@ -1,6 +1,5 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
-using System.Collections.Generic;
 using Microsoft.Data.SqlClient;
 using NUnit.Framework;
 using Schema.Domain;
@@ -22,7 +21,7 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
     private const string Parent = "kcc_p", Child = "kcc_c", CaseSensitive = "Latin1_General_CS_AS", CaseInsensitive = "Latin1_General_CI_AS";
 
     protected override Platform Platform => Platform.SqlServer;
-    protected override string MainDb => FixtureSetup.MainDb;
+    protected override string MainDb => OnTheLegacyEncodingDatabase ? FixtureSetup.LegacyEncodingDb : FixtureSetup.MainDb;
     protected override string MainConnectionString => TestConnection("master");
     protected override string ConfigPrefix => "SqlServer";
     protected override string ProductName => "KeysOnAChangingColumnProduct";
@@ -401,6 +400,7 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
     public void AFullTextKeyIndex_ChangedToAKeyTheRowsRepeat_KeepsItAndTheFullTextIndex(string template, bool rowsFit)
     {
         if (Count("SELECT CAST(FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') AS INT)") != 1) Assert.Ignore("full-text search is not installed");
+        if (template == "indexOnlyLegacy") UseTheLegacyEncodingDatabase();
         Exec($"IF OBJECT_ID(N'{Qualified(FtTable)}', N'U') IS NOT NULL DROP TABLE {Qualified(FtTable)}");
         try
         {
@@ -411,8 +411,7 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
 
             if (template != "full") WritePackageWith(", \"IndexOnlyTableQuenches\": true", "");
             WriteFullTextTable("[code]");
-            var settings = template == "indexOnlyLegacy" ? new Dictionary<string, string> { ["Target:CompatEncoding"] = "legacy" } : null;
-            var run = Deploy(expectSuccess: rowsFit, settings: settings);
+            var run = Deploy(expectSuccess: rowsFit);
 
             Assert.Multiple(() =>
             {

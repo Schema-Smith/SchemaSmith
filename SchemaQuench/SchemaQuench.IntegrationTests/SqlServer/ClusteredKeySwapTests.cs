@@ -1,6 +1,5 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
-using System.Collections.Generic;
 using Microsoft.Data.SqlClient;
 using NUnit.Framework;
 using Schema.Domain;
@@ -22,7 +21,7 @@ public class ClusteredKeySwapTests : ObjectScriptDeployFixture
     private const string Folders = """{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""";
 
     protected override Platform Platform => Platform.SqlServer;
-    protected override string MainDb => FixtureSetup.MainDb;
+    protected override string MainDb => OnTheLegacyEncodingDatabase ? FixtureSetup.LegacyEncodingDb : FixtureSetup.MainDb;
     protected override string MainConnectionString => TestConnection("master");
     protected override string ConfigPrefix => "SqlServer";
     protected override string ProductName => "ClusteredKeySwapProduct";
@@ -39,9 +38,6 @@ public class ClusteredKeySwapTests : ObjectScriptDeployFixture
 
     // How the template runs: as part of a table deploy, or index-only, whose legacy encoding runs the procedure's XML twin.
     public enum Path { Tables, IndexOnly, IndexOnlyLegacy }
-
-    private static IReadOnlyDictionary<string, string> Settings(Path path) =>
-        path == Path.IndexOnlyLegacy ? new Dictionary<string, string> { ["Target:CompatEncoding"] = "legacy" } : null;
 
     private void WriteTable(bool changed)
     {
@@ -61,6 +57,7 @@ public class ClusteredKeySwapTests : ObjectScriptDeployFixture
 
     private void DeployedWithRows(string rows, Path path)
     {
+        if (path == Path.IndexOnlyLegacy) UseTheLegacyEncodingDatabase();
         WritePackage(Folders, "Between");
         WriteFile("Between", "noop.sql", "SELECT 1;");
         WriteTable(changed: false);
@@ -89,7 +86,7 @@ public class ClusteredKeySwapTests : ObjectScriptDeployFixture
     {
         DeployedWithRows("(1, 5, '2026-01-01'), (2, 5, '2026-01-02')", path);
 
-        var run = Deploy(expectSuccess: false, settings: Settings(path));
+        var run = Deploy(expectSuccess: false);
 
         Assert.Multiple(() =>
         {
@@ -107,7 +104,7 @@ public class ClusteredKeySwapTests : ObjectScriptDeployFixture
     {
         DeployedWithRows("(1, 5, '2026-01-01'), (2, 6, '2026-01-02')", path);
 
-        var run = Deploy(settings: Settings(path));
+        var run = Deploy();
 
         Assert.Multiple(() =>
         {

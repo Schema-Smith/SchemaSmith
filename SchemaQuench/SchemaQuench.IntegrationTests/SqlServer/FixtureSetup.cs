@@ -273,6 +273,8 @@ CREATE TABLE SchemaSmith.TestLog (Id INT IDENTITY(1,1) NOT NULL, Msg NVARCHAR(20
         cmd.ExecuteNonQuery();
         conn.ChangeDatabase(_legacyEncodingDbName);
         ForgeKindler.KindleTheForge(cmd, Platform.SqlServer, encoding: IngestEncoding.Xml, serverMajorVersion: TargetVersionDetector.Detect(cmd, Platform.SqlServer).ServerComparable);
+        cmd.CommandText = "CREATE FULLTEXT CATALOG [FT_Catalog]";
+        cmd.ExecuteNonQuery();
         return _legacyEncodingDbName;
     }
 
