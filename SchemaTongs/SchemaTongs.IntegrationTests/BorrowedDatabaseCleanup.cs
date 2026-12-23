@@ -3,6 +3,8 @@
 using NUnit.Framework;
 using Schema.IntegrationTests.Shared;
 
+[assembly: ServerPresence]
+
 // The root namespace of every test in this assembly, so this SetUpFixture wraps all of them.
 namespace SchemaTongs.IntegrationTests;
 

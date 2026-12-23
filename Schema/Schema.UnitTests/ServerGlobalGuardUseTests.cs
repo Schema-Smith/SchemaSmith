@@ -22,6 +22,8 @@ public class ServerGlobalGuardUseTests
 
     private static readonly Regex SetByTheGuard = new(@"ServerGlobalGuard\.Set\([^;]*?""(\w+)""", RegexOptions.CultureInvariant);
 
+    private static readonly Regex Present = new(@"^\[assembly: (?:Schema\.IntegrationTests\.Shared\.)?ServerPresence\]", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
     // The guard is for MySQL and MariaDB only: no SQL Server or PostgreSQL test needs one while each has no server-wide
     // setting that a test changes and restores.
     private static readonly Regex SetForTheServer = new(
@@ -70,6 +72,22 @@ public class ServerGlobalGuardUseTests
     public void AFixtureThatMustBeAlone_CarriesTheCategoryTheRunnerReads() =>
         Assert.That(Setters().Where(s => LacksItsCategory(s.Text)).Select(s => s.File).Distinct(), Is.Empty,
             "without [Category(\"ServerGlobal\")] the runner starts it beside the processes it waits for");
+
+    // Without it a process that lost its place goes on testing beside a setter, and its failures do not say why.
+    [Test]
+    public void EveryIntegrationTestProject_FailsItsTestsOnceItsPlaceIsLost()
+    {
+        var projects = RepoSources.CSharpFiles(includeTestProjects: true)
+            .Select(path => (Path: path, Project: Path.GetRelativePath(RepoSources.Root, path).Replace('\\', '/').Split('/').FirstOrDefault(part => part.EndsWith(".IntegrationTests", StringComparison.Ordinal))))
+            .Where(f => f.Project != null).GroupBy(f => f.Project).ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(projects.Select(p => p.Key), Is.SupersetOf(new[] { "Schema.IntegrationTests", "SchemaQuench.IntegrationTests", "SchemaTongs.IntegrationTests", "DataTongs.IntegrationTests" }));
+            Assert.That(projects.Where(p => !p.Any(f => Present.IsMatch(File.ReadAllText(f.Path)))).Select(p => p.Key), Is.Empty,
+                "add [assembly: ServerPresence] to the project");
+        });
+    }
 
     [Test]
     public void NoTestChangesASqlServerOrPostgreSqlServerSetting()
