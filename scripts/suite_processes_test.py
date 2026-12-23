@@ -203,6 +203,12 @@ class Compare(unittest.TestCase):
         c = sp.compare_group(now, self.BEFORE)
         self.assertEqual((c["yardstick"], c["grown"]), (1.5, [(30, 10, "A.Grew")]))
 
+    def test_the_yardsticks_spread_is_the_middle_of_its_fixtures(self):
+        # Ten unchanged fixtures took 1.0 to 1.9 times as long: one in ten lies below the first figure, one above the second.
+        before = {f"A.F{i}": {"T": 10} for i in range(10)}
+        now = {f"A.F{i}": {"T": 10 + i} for i in range(10)}
+        self.assertEqual([round(r, 2) for r in sp.compare_group(now, before)["spread"]], [1.09, 1.81])
+
     def test_new_tests_are_named_and_their_fixture_is_no_yardstick(self):
         now = {**self.BEFORE, "A.One": {"T": 10, "New": 40}}
         c = sp.compare_group(now, self.BEFORE)
@@ -216,7 +222,7 @@ class Compare(unittest.TestCase):
             me = self.run_of(root, "20260104-000000", self.BEFORE, [100, 5], green=True)
             self.run_of(root, "20260105-000000", self.BEFORE, [2], green=True)
             self.assertEqual(list(sp.compare_lines(me, root)),
-                             ["P.IntegrationTests MySQL: wall 105 s (was 90), tests 40 s (was 40) in 20260102-000000; 4 unchanged fixtures took 1.00 times as long"])
+                             ["P.IntegrationTests MySQL: wall 105 s (was 90), tests 40 s (was 40) in 20260102-000000; 4 unchanged fixtures took 1.00 times as long (most of them 1.00 to 1.00)"])
 
     def test_without_an_earlier_green_run_the_times_are_still_printed(self):
         with tempfile.TemporaryDirectory() as root:

@@ -255,11 +255,12 @@ def compare_group(now, before):
     both = [f for f in now if f in before]
     same = [total(now[f]) / total(before[f]) for f in both if now[f].keys() == before[f].keys() and total(before[f]) >= 1]
     yardstick = statistics.median(same) if same else 1.0
+    tenths = statistics.quantiles(same, n=10, method="inclusive") if len(same) > 1 else [yardstick]
     known = {t for tests in before.values() for t in tests}
     new = sorted(((s, t) for tests in now.values() for t, s in tests.items() if t not in known), reverse=True)
     grown = sorted(((total(now[f]), total(before[f]), f) for f in both
                     if total(now[f]) - total(before[f]) >= GROWN_SECONDS and total(now[f]) > total(before[f]) * yardstick * GROWN), reverse=True)
-    return {"now": sum(map(total, now.values())), "before": sum(map(total, before.values())), "yardstick": yardstick,
+    return {"now": sum(map(total, now.values())), "before": sum(map(total, before.values())), "yardstick": yardstick, "spread": (tenths[0], tenths[-1]),
             "unchanged": len(same), "new": new, "grown": grown}
 
 
@@ -278,12 +279,13 @@ def compare_lines(results, root):
             continue
         c = compare_group(now, found[1][key])
         yield (f"{name}: wall {wall} s (was {found[2].get(key, '?')}), tests {c['now']:.0f} s (was {c['before']:.0f}) in {found[0]}; "
-               f"{c['unchanged']} unchanged fixtures took {c['yardstick']:.2f} times as long")
+               f"{c['unchanged']} unchanged fixtures took {c['yardstick']:.2f} times as long"
+               f" (most of them {c['spread'][0]:.2f} to {c['spread'][1]:.2f})")
         if c["new"]:
             yield f"  {len(c['new'])} new tests, {sum(s for s, _ in c['new']):.1f} s"
             yield from (f"    {s:7.1f} s  {t}" for s, t in c["new"][:LISTED])
         if c["grown"]:
-            yield f"  {len(c['grown'])} fixtures grew more than the unchanged ones"
+            yield f"  {len(c['grown'])} fixtures grew more than the unchanged ones; read them against the spread above"
             yield from (f"    {n:7.1f} s  was {b:.1f}  {f}" for n, b, f in c["grown"][:LISTED])
 
 
