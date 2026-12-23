@@ -1161,7 +1161,9 @@ when the table can be held. The old key stays in force until the new one is buil
 
 A column change runs offline when SQL Server cannot make it online: a text, ntext, image, CLR or FILESTREAM column on
 either side of the change, an XML column bound to a schema collection, an Always Encrypted column, and a table that is
-system-versioned, memory-optimized, has change tracking or merge replication, or has a columnstore index.
+system-versioned, memory-optimized, has change tracking or merge replication, or has a columnstore index. So does every
+column change in a deploy that changes a column under a schema-bound security policy, because the policy comes off and
+back in one transaction with them.
 
 Everything else runs as written, under `Require` too. A check constraint or foreign key added to an existing table
 scans it to check the rows, and SQL Server has no online form for either: its log line ends

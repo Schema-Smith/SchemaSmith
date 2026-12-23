@@ -1084,6 +1084,38 @@ BEGIN TRY
     RAISERROR('Index %s declares partition placement %s, but is currently deployed on %s. SchemaSmith does not move an existing index onto or between partition schemes -- that rebuilds the whole index. Migrate it manually, or correct the declaration to match.', 16, 1, @v_IdxPsIndex, @v_IdxPsDeclared, @v_IdxPsLive)
   END
 
+  -- A security policy WITH SCHEMABINDING holds every column its predicates pass (5074 / 4922). Unlike a module it is
+  -- described in full by the catalog, so it is scripted out here, and dropped and created again around the column pass,
+  -- whether or not the package carries it. No error handler runs when the session is killed or the client goes away, so
+  -- the drop, the changes and the create are one transaction: whatever ends the deploy, the policy is in force, and its
+  -- table stays locked while it is off. 2016 catalogs, so dynamic SQL.
+  IF OBJECT_ID('tempdb..#SbPolicies') IS NOT NULL DROP TABLE #SbPolicies
+  CREATE TABLE #SbPolicies ([PolicyName] NVARCHAR(300) COLLATE DATABASE_DEFAULT NOT NULL PRIMARY KEY, [CreateSql] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NOT NULL)
+  IF SchemaSmith.fn_ServerMajorVersion() >= 13 AND EXISTS (SELECT 1 FROM #ColumnChanges WITH (NOLOCK))
+  BEGIN
+    EXEC sp_executesql N'
+      INSERT #SbPolicies ([PolicyName], [CreateSql])
+      SELECT QUOTENAME(SCHEMA_NAME(sp.[schema_id])) + ''.'' + QUOTENAME(sp.[name]),
+             ''CREATE SECURITY POLICY '' + QUOTENAME(SCHEMA_NAME(sp.[schema_id])) + ''.'' + QUOTENAME(sp.[name]) + '' ''
+             -- predicate_definition carries outer parentheses that ADD ... PREDICATE does not accept.
+             + STUFF((SELECT '', ADD '' + p.predicate_type_desc COLLATE DATABASE_DEFAULT + '' PREDICATE ''
+                           + SUBSTRING(p.predicate_definition, 2, LEN(p.predicate_definition) - 2) COLLATE DATABASE_DEFAULT + '' ON ''
+                           + QUOTENAME(OBJECT_SCHEMA_NAME(p.target_object_id)) + ''.'' + QUOTENAME(OBJECT_NAME(p.target_object_id))
+                           + ISNULL('' '' + p.operation_desc COLLATE DATABASE_DEFAULT, '''')
+                        FROM sys.security_predicates p WHERE p.[object_id] = sp.[object_id]
+                       ORDER BY p.security_predicate_id FOR XML PATH(''''), TYPE).value(''.'', ''NVARCHAR(MAX)''), 1, 2, '''')
+             + '' WITH (STATE = '' + CASE WHEN sp.is_enabled = 1 THEN ''ON'' ELSE ''OFF'' END + '', SCHEMABINDING = ON)''
+             + CASE WHEN sp.is_not_for_replication = 1 THEN '' NOT FOR REPLICATION'' ELSE '''' END
+        FROM sys.security_policies sp
+       WHERE sp.is_schema_bound = 1
+         AND EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
+                       JOIN sys.sql_expression_dependencies d
+                         ON d.referencing_id = sp.[object_id]
+                        AND d.referenced_id = OBJECT_ID(cc.[Schema] + ''.'' + cc.[TableName])
+                        AND d.referenced_minor_id = COLUMNPROPERTY(d.referenced_id, SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]), ''ColumnId'')
+                      WHERE cc.[DefinitionChanged] = 1 OR cc.[SpecialColumnScript] LIKE ''%MASKED%'')'
+  END
+
   -- OnlineApply: how each column definition change runs, and a REQUIRE that cannot be met is refused here, before
   -- anything on the table has changed.
   IF OBJECT_ID('tempdb..#ColumnOnline') IS NOT NULL DROP TABLE #ColumnOnline
@@ -1105,6 +1137,10 @@ BEGIN TRY
                        THEN 1 ELSE 0 END) f
     WHERE cc.[DefinitionChanged] = 1 AND cc.[MustDropAndRecreate] = 0 AND cc.[MustSwapColumn] = 0 AND cc.[DropOnly] = 0
   ELSE RAISERROR('Skipping online column forms: OnlineApply is Off for every table', 10, 100) WITH NOWAIT
+  -- Every table changed in the policies' transaction is held until it commits.
+  IF EXISTS (SELECT 1 FROM #SbPolicies)
+    UPDATE #ColumnOnline SET [Form] = 'unavailable', [Reason] = 'a security policy over a changing column comes off and back in the same transaction, which holds the table'
+      WHERE [Form] = 'online'
   IF EXISTS (SELECT 1 FROM #ColumnOnline WITH (NOLOCK) WHERE [Mode] = 'REQUIRE' AND [Form] = 'unavailable')
   BEGIN
     DECLARE @v_OnlineColumns NVARCHAR(MAX) = STUFF((SELECT '; ' + [Schema] + '.' + [TableName] + '.' + [ColumnName] + ' (' + [Reason] + ')'
@@ -1532,48 +1568,18 @@ BEGIN TRY
     END
   END
 
-  -- A security policy WITH SCHEMABINDING holds every column its predicates pass (5074 / 4922). Unlike a module it is
-  -- described in full by the catalog, so it is scripted out here, dropped, and created again after the column pass,
-  -- whether or not the package carries it. 2016 catalogs, so dynamic SQL.
-  IF OBJECT_ID('tempdb..#SbPolicies') IS NOT NULL DROP TABLE #SbPolicies
-  CREATE TABLE #SbPolicies ([PolicyName] NVARCHAR(300) COLLATE DATABASE_DEFAULT NOT NULL PRIMARY KEY, [CreateSql] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NOT NULL)
-  IF SchemaSmith.fn_ServerMajorVersion() >= 13 AND EXISTS (SELECT 1 FROM #ColumnChanges WITH (NOLOCK))
+  IF @WhatIf = 1 AND EXISTS (SELECT 1 FROM #SbPolicies)
   BEGIN
-    EXEC sp_executesql N'
-      INSERT #SbPolicies ([PolicyName], [CreateSql])
-      SELECT QUOTENAME(SCHEMA_NAME(sp.[schema_id])) + ''.'' + QUOTENAME(sp.[name]),
-             ''CREATE SECURITY POLICY '' + QUOTENAME(SCHEMA_NAME(sp.[schema_id])) + ''.'' + QUOTENAME(sp.[name]) + '' ''
-             -- predicate_definition carries outer parentheses that ADD ... PREDICATE does not accept.
-             + STUFF((SELECT '', ADD '' + p.predicate_type_desc COLLATE DATABASE_DEFAULT + '' PREDICATE ''
-                           + SUBSTRING(p.predicate_definition, 2, LEN(p.predicate_definition) - 2) COLLATE DATABASE_DEFAULT + '' ON ''
-                           + QUOTENAME(OBJECT_SCHEMA_NAME(p.target_object_id)) + ''.'' + QUOTENAME(OBJECT_NAME(p.target_object_id))
-                           + ISNULL('' '' + p.operation_desc COLLATE DATABASE_DEFAULT, '''')
-                        FROM sys.security_predicates p WHERE p.[object_id] = sp.[object_id]
-                       ORDER BY p.security_predicate_id FOR XML PATH(''''), TYPE).value(''.'', ''NVARCHAR(MAX)''), 1, 2, '''')
-             + '' WITH (STATE = '' + CASE WHEN sp.is_enabled = 1 THEN ''ON'' ELSE ''OFF'' END + '', SCHEMABINDING = ON)''
-             + CASE WHEN sp.is_not_for_replication = 1 THEN '' NOT FOR REPLICATION'' ELSE '''' END
-        FROM sys.security_policies sp
-       WHERE sp.is_schema_bound = 1
-         AND EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
-                       JOIN sys.sql_expression_dependencies d
-                         ON d.referencing_id = sp.[object_id]
-                        AND d.referenced_id = OBJECT_ID(cc.[Schema] + ''.'' + cc.[TableName])
-                        AND d.referenced_minor_id = COLUMNPROPERTY(d.referenced_id, SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]), ''ColumnId'')
-                      WHERE cc.[DefinitionChanged] = 1 OR cc.[SpecialColumnScript] LIKE ''%MASKED%'')'
-    IF EXISTS (SELECT 1 FROM #SbPolicies)
-    BEGIN
-      RAISERROR('Drop Schema-Bound Security Policies Over Changing Columns', 10, 100) WITH NOWAIT
-      INSERT SchemaSmith.ChangeAudit ([SessionId], [ObjectType], [ObjectName], [ActionType])
-        SELECT @@SPID, 'securityPolicy', PARSENAME([PolicyName], 2) + '.' + PARSENAME([PolicyName], 1),
-               CASE WHEN @WhatIf = 1 THEN 'wouldDrop' ELSE 'dropped' END
-          FROM #SbPolicies
-      SELECT @v_SQL = (SELECT 'RAISERROR(''  Drop security policy ' + REPLACE(REPLACE([PolicyName], '''', ''''''), '%', '%%') + ' - it reads a changing column; created again after the column pass'', 10, 100) WITH NOWAIT' + CHAR(13) + CHAR(10)
+    RAISERROR('Drop Schema-Bound Security Policies Over Changing Columns', 10, 100) WITH NOWAIT
+    INSERT SchemaSmith.ChangeAudit ([SessionId], [ObjectType], [ObjectName], [ActionType])
+      SELECT @@SPID, 'securityPolicy', PARSENAME([PolicyName], 2) + '.' + PARSENAME([PolicyName], 1), 'wouldDrop' FROM #SbPolicies
+    SELECT @v_SQL = (SELECT 'RAISERROR(''  Drop security policy ' + REPLACE(REPLACE([PolicyName], '''', ''''''), '%', '%%') + ' - it reads a changing column; created again after the column pass'', 10, 100) WITH NOWAIT' + CHAR(13) + CHAR(10)
                               + 'DROP SECURITY POLICY ' + [PolicyName] + CHAR(13) + CHAR(10)
                          FROM #SbPolicies ORDER BY [PolicyName]
                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
-      IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
-    END
+    EXEC SchemaSmith.PrintWithNoWait @v_SQL
   END
+  DECLARE @v_PolicyUnit BIT = 0
 
   RAISERROR('Elect tables for rebuild', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#RebuildElection') IS NOT NULL DROP TABLE #RebuildElection
@@ -1635,6 +1641,21 @@ BEGIN TRY
 
   IF EXISTS (SELECT 1 FROM #RebuildElection)
   BEGIN
+    -- RebuildTable's own transaction nests in this one, and its rollback takes both back.
+    IF @WhatIf = 0 AND EXISTS (SELECT 1 FROM #SbPolicies)
+    BEGIN
+      RAISERROR('Drop Schema-Bound Security Policies Over Changing Columns', 10, 100) WITH NOWAIT
+      SET XACT_ABORT ON
+      BEGIN TRANSACTION
+      SET @v_PolicyUnit = 1
+      INSERT SchemaSmith.ChangeAudit ([SessionId], [ObjectType], [ObjectName], [ActionType])
+        SELECT @@SPID, 'securityPolicy', PARSENAME([PolicyName], 2) + '.' + PARSENAME([PolicyName], 1), 'dropped' FROM #SbPolicies
+      SELECT @v_SQL = (SELECT 'RAISERROR(''  Drop security policy ' + REPLACE(REPLACE([PolicyName], '''', ''''''), '%', '%%') + ' - it reads a changing column; created again after the column pass'', 10, 100) WITH NOWAIT' + CHAR(13) + CHAR(10)
+                              + 'DROP SECURITY POLICY ' + [PolicyName] + CHAR(13) + CHAR(10)
+                         FROM #SbPolicies ORDER BY [PolicyName]
+                          FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
+      EXEC(@v_SQL)
+    END
     DECLARE @v_RebuildSchema NVARCHAR(500), @v_RebuildTable NVARCHAR(500)
     DECLARE rebuild_cursor CURSOR LOCAL FAST_FORWARD FOR
       SELECT [Schema], [TableName] FROM #RebuildElection
@@ -1655,6 +1676,19 @@ BEGIN TRY
     END
     CLOSE rebuild_cursor
     DEALLOCATE rebuild_cursor
+    IF @v_PolicyUnit = 1
+    BEGIN
+      RAISERROR('Create Again The Security Policies Dropped For The Column Pass', 10, 100) WITH NOWAIT
+      SELECT @v_SQL = (SELECT [CreateSql] + CHAR(13) + CHAR(10) FROM #SbPolicies ORDER BY [PolicyName]
+                          FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
+      EXEC(@v_SQL)
+      INSERT SchemaSmith.ChangeAudit ([SessionId], [ObjectType], [ObjectName], [ActionType])
+        SELECT @@SPID, 'securityPolicy', PARSENAME([PolicyName], 2) + '.' + PARSENAME([PolicyName], 1), 'created'
+          FROM #SbPolicies
+      COMMIT TRANSACTION
+      SET XACT_ABORT OFF
+      SET @v_PolicyUnit = 0
+    END
 
     -- BYPASS THE IN-PLACE COLUMN PHASES. Every column pass below -- the data-preserving swaps, the
     -- computed-column drop-and-recreate, the by-absence column drops -- and every dependent cleanup that
@@ -1666,6 +1700,11 @@ BEGIN TRY
     DELETE cc
       FROM #ColumnChanges cc
       JOIN #RebuildElection r WITH (NOLOCK) ON r.[Schema] = cc.[Schema] AND r.[TableName] = cc.[TableName]
+    DELETE p
+      FROM #SbPolicies p
+      WHERE NOT EXISTS (SELECT 1 FROM sys.sql_expression_dependencies d
+                          JOIN #ColumnChanges cc WITH (NOLOCK) ON d.referenced_id = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName])
+                         WHERE d.referencing_id = OBJECT_ID(p.[PolicyName]))
 
     -- The rebuild drops the old table whole and its extended properties go with it. The ownership stamp
     -- further down re-adds ProductName only for tables MISSING from #TableProperties -- a snapshot taken
@@ -2939,6 +2978,27 @@ BEGIN TRY
       SELECT DISTINCT @@SPID, 'constraint', fc.[Schema] + '.' + fc.[TableName] + '.' + fc.CheckName, 'wouldDrop'
         FROM #ChecksToDropForChanges fc WITH (NOLOCK)
 
+  IF @WhatIf = 0 AND EXISTS (SELECT 1 FROM #SbPolicies)
+  BEGIN
+    -- SQL Server alters no memory-optimized table inside a transaction (12331), so a template with one goes without.
+    SET @v_PolicyUnit = 1
+    EXEC sp_executesql N'IF EXISTS (SELECT 1 FROM sys.tables st JOIN #Tables t WITH (NOLOCK) ON OBJECT_ID(t.[Schema] + ''.'' + t.[Name]) = st.[object_id]
+                                     WHERE st.is_memory_optimized = 1) SET @p_Unit = 0', N'@p_Unit BIT OUTPUT', @p_Unit = @v_PolicyUnit OUTPUT
+    RAISERROR('Drop Schema-Bound Security Policies Over Changing Columns', 10, 100) WITH NOWAIT
+    IF @v_PolicyUnit = 1
+    BEGIN
+      SET XACT_ABORT ON
+      BEGIN TRANSACTION
+    END
+    INSERT SchemaSmith.ChangeAudit ([SessionId], [ObjectType], [ObjectName], [ActionType])
+      SELECT @@SPID, 'securityPolicy', PARSENAME([PolicyName], 2) + '.' + PARSENAME([PolicyName], 1), 'dropped' FROM #SbPolicies
+    SELECT @v_SQL = (SELECT 'RAISERROR(''  Drop security policy ' + REPLACE(REPLACE([PolicyName], '''', ''''''), '%', '%%') + ' - it reads a changing column; created again after the column pass'', 10, 100) WITH NOWAIT' + CHAR(13) + CHAR(10)
+                              + 'DROP SECURITY POLICY ' + [PolicyName] + CHAR(13) + CHAR(10)
+                         FROM #SbPolicies ORDER BY [PolicyName]
+                          FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
+    EXEC(@v_SQL)
+  END
+
   RAISERROR('Swap Columns Requiring Data-Preserving Replacement', 10, 100) WITH NOWAIT
   DECLARE @v_SwapSchema NVARCHAR(256), @v_SwapTable NVARCHAR(256), @v_SwapColumn NVARCHAR(256), @v_SwapColumnScript NVARCHAR(MAX), @v_SwapPaddingOff BIT
   DECLARE swap_cursor CURSOR LOCAL FAST_FORWARD FOR
@@ -3518,6 +3578,12 @@ BEGIN TRY
       SELECT @@SPID, 'securityPolicy', PARSENAME([PolicyName], 2) + '.' + PARSENAME([PolicyName], 1), 'created'
         FROM #SbPolicies
     DELETE #SbPolicies
+    IF @v_PolicyUnit = 1
+    BEGIN
+      COMMIT TRANSACTION
+      SET XACT_ABORT OFF
+      SET @v_PolicyUnit = 0
+    END
   END
 
   RAISERROR('Identify Existing Clustered Index Conflicts', 10, 100) WITH NOWAIT

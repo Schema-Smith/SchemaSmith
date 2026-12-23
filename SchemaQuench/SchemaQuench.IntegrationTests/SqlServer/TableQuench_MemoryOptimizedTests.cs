@@ -550,6 +550,38 @@ EXEC('ALTER DATABASE [{_db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' 
         conn.Close();
     }
 
+    // A security policy comes off and back in one transaction with the column changes, but SQL Server alters no
+    // memory-optimized table inside one, so a template that has both must still deploy.
+    [Test]
+    public void AColumnUnderASecurityPolicy_ChangesBesideAMemoryOptimizedTable()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        string disk = $"PolDisk_{uid}", mo = $"PolMo_{uid}";
+        string Package(string type) => ("[" + WithDiskTable(disk).Trim('[', ']', '\r', '\n') + "," + OneIndexMemOptTable(mo).Trim('[', ']', '\r', '\n') + "]")
+            .Replace("NVARCHAR(50)", type);
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        void Exec(string sql) { cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
+        try
+        {
+            RunTableQuenchProc(cmd, Package("NVARCHAR(50)"), productName: $"Pol_{uid}");
+            Exec($"CREATE FUNCTION dbo.fn_{uid}(@v NVARCHAR(100)) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS ok WHERE @v IS NOT NULL");
+            Exec($"CREATE SECURITY POLICY dbo.pol_{uid} ADD FILTER PREDICATE dbo.fn_{uid}(Val) ON dbo.[{disk}] WITH (STATE = ON, SCHEMABINDING = ON)");
+
+            RunTableQuenchProc(cmd, Package("NVARCHAR(100)"), productName: $"Pol_{uid}");
+
+            cmd.CommandText = $"SELECT CONCAT(COL_LENGTH('dbo.{disk}', 'Val'), ' ', COL_LENGTH('dbo.{mo}', 'Val'), ' ', (SELECT COUNT(*) FROM sys.security_policies WHERE [name] = 'pol_{uid}' AND is_enabled = 1))";
+            Assert.That(cmd.ExecuteScalar(), Is.EqualTo("200 200 1"), "both columns changed, and the policy is in force");
+        }
+        finally
+        {
+            Exec($"DROP SECURITY POLICY IF EXISTS dbo.pol_{uid}");
+            Exec($"DROP FUNCTION IF EXISTS dbo.fn_{uid}");
+            Exec($"DROP TABLE IF EXISTS dbo.[{disk}], dbo.[{mo}]");
+        }
+    }
+
     // ---- package builders -----------------------------------------------------
 
     private static string TwoTablePackage(string anchor, string mo, bool preventDrop) => $$"""

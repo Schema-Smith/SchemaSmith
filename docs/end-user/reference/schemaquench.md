@@ -1590,7 +1590,11 @@ A chain is handled deepest-first: a view bound to a view bound to the changed fu
 
 **What you see.** The log names each dependent as it is dropped and the manifest records it as `dropped`; under `WhatIf` the run lists what it would drop as `wouldDrop`, or warns that it would stop and why. An unchanged module is never altered, so none of this happens on a deploy that changes nothing.
 
-**A column under a schema-bound security policy.** A row-level security policy created `WITH (SCHEMABINDING = ON)` holds the columns its predicates pass, so changing one of them is refused the same way (SQL Server 2016 and later). The catalog describes a policy in full, so it does not need to be in the package: the deploy scripts it, drops it before the column changes, and creates it again right after with its predicates, state and `NOT FOR REPLICATION` setting. The manifest records it as `dropped` and `created`; under `WhatIf`, as `wouldDrop`.
+**A column under a schema-bound security policy.** A row-level security policy created `WITH (SCHEMABINDING = ON)` holds the columns its predicates pass, so changing one of them is refused the same way (SQL Server 2016 and later). The catalog describes a policy in full, so it does not need to be in the package: the deploy scripts it, drops it before the column changes, and creates it again right after with its predicates, state and `NOT FOR REPLICATION` setting. The drop, the column changes and the create are one transaction, so a deploy that fails or is stopped part-way leaves the policy in force and the columns as they were, and no session reads the table while the policy is off: the tables being changed are locked until the last column change is done. Run such a deploy when they can be held.
+
+SQL Server alters no memory-optimized table inside a transaction. When the template has one, the policy still comes off and back, but without the transaction: rows it hides can be read while the columns change, and a deploy that is killed there leaves the policy off. Check `sys.security_policies` after such a stop.
+
+The manifest records it as `dropped` and `created`; under `WhatIf`, as `wouldDrop`.
 
 ---
 

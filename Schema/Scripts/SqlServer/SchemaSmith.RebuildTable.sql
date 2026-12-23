@@ -597,11 +597,8 @@ BEGIN
   -- DBCC CHECKIDENT's reseed is itself not transactional, which does not matter here: it only ever
   -- targets the shadow, and a rollback drops the shadow entirely.
   --
-  -- This opens its OWN transaction rather than joining one. Nothing in SchemaSmith's SQL Server path
-  -- opens a transaction today -- not the quench procedures, not the C# driver -- so @@TRANCOUNT is 0 on
-  -- entry and the ROLLBACK below unwinds exactly this rebuild. A future caller that wrapped it in an
-  -- outer transaction would find that rollback taking their work with it, which is why that is called
-  -- out here rather than left for someone to discover.
+  -- The ROLLBACK below takes an outer transaction with it. The one caller that has one, ModifiedTableQuench with a
+  -- security policy off for the rebuild, wants that: the policy comes back with the old table.
   ----------------------------------------------------------------------------------------------------
   SET XACT_ABORT ON
 

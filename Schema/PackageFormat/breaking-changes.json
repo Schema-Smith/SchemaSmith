@@ -3,6 +3,11 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "SQL Server: a column change under a schema-bound security policy holds the changed tables until it is done",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "A script that runs before the keys step meets the old form of a changed key or constraint",
       "packageFormat": false
     },
