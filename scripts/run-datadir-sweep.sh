@@ -32,14 +32,15 @@ MARIADB_PORT=13418
 MYSQL_NAME='datadir-mysql-80'
 MYSQL_PORT=13480
 
+. scripts/require-images.sh
 cleanup() {
   [ "$KEEP" = "1" ] && { echo "KEEP_CONTAINERS=1 -- leaving the datadir containers up"; return; }
-  docker rm -fv "$MARIADB_NAME" "$MYSQL_NAME" >/dev/null 2>&1
+  ss_remove_own
 }
 trap cleanup EXIT
 
 echo "===== DataDirectory sweep (MariaDB + MySQL, local-only) ====="
-. scripts/require-images.sh
+ss_names_free "$MARIADB_NAME" "$MYSQL_NAME" || { echo "FAIL: nothing was run."; exit 1; }
 ss_require_images $(ss_dockerfile_bases scripts/test-infra/datadir/mariadb) $(ss_dockerfile_bases scripts/test-infra/datadir/mysql) || exit 1
 echo "Building the DataDirectory images..."
 if ! docker build -q -t schemasmith-datadir-mariadb:11.4 scripts/test-infra/datadir/mariadb >/dev/null 2>&1; then
@@ -58,15 +59,14 @@ run_leg() {
   local engine="$1" name="$2" port="$3" image="$4" tag="$5" category="$6"
   echo ""
   echo "--- $engine ($image:$tag, port $port) ---"
-  docker rm -fv "$name" >/dev/null 2>&1
 
   if [ "$engine" = "mariadb" ]; then
-    docker run --pull never -d --name "$name" --memory 2g --memory-swap 2g \
+    docker run --pull never -d --name "$name" --label "$SS_RUN_LABEL" --memory 2g --memory-swap 2g \
       -e MARIADB_ROOT_PASSWORD="$TEST_PASSWORD" -e MARIADB_USER="$TEST_USER" \
       -e MARIADB_PASSWORD="$TEST_PASSWORD" -e MARIADB_DATABASE=TestMain \
       -p "$port:3306" "$image:$tag" >/dev/null
   else
-    docker run --pull never -d --name "$name" --memory 2g --memory-swap 2g \
+    docker run --pull never -d --name "$name" --label "$SS_RUN_LABEL" --memory 2g --memory-swap 2g \
       -e MYSQL_ROOT_PASSWORD="$TEST_PASSWORD" -e MYSQL_USER="$TEST_USER" \
       -e MYSQL_PASSWORD="$TEST_PASSWORD" -e MYSQL_DATABASE=TestMain \
       -p "$port:3306" "$image:$tag" >/dev/null

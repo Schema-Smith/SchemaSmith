@@ -64,13 +64,12 @@ KEEP=${KEEP_CONTAINERS:-0}
 . scripts/gate-ledger.sh
 # SWEEP_TESTS=<file> runs chosen tests instead of the whole suites: a line per test assembly, its built .dll, a tab and a
 # test filter. scripts/run-changed-tests.sh writes it, and has checked the pre-test marker and built. Such a run records
-# nothing, keeps its results beside the file and, as another sweep can be running, touches only containers it started.
+# nothing and keeps its results beside the file.
 if [ -n "${SWEEP_TESTS:-}" ]; then
   mapfile -t PROJS < "$SWEEP_TESTS"
 else
   gate_require_pretest || exit 1
 fi
-STARTED=""
 # Chosen tests may all skip themselves on one version; changed_tests.py fails a fixture that ran on no band.
 GOOD='^Passed!'
 [ -z "${SWEEP_TESTS:-}" ] || GOOD='^(Passed|Skipped)!'
@@ -141,11 +140,7 @@ FLOORS=(
 
 cleanup() {
   [ "$KEEP" = "1" ] && { echo "KEEP_CONTAINERS=1 -- leaving floor containers up"; return; }
-  if [ -n "${SWEEP_TESTS:-}" ]; then
-    [ -z "$STARTED" ] || docker rm -fv $STARTED >/dev/null 2>&1
-    return
-  fi
-  for f in "${FLOORS[@]}"; do docker rm -fv "${f%%:*}" >/dev/null 2>&1; done
+  ss_remove_own
 }
 trap cleanup EXIT
 TRX_DIR="TestResults/floor/$(date +%Y%m%d-%H%M%S)"
@@ -187,7 +182,17 @@ assert_latest_is_covered() {
   fi
 }
 
+# <name> <image:tag> : whether FLOOR_FILTER leaves this band in.
+band_chosen() { [ -z "${FLOOR_FILTER:-}" ] || printf '%s' ",$FLOOR_FILTER," | grep -qF -e ",$1," -e ",$2,"; }
+
 echo "===== Version-floor sweep ====="
+# Asked of every band before the first one: a name found taken hours in would cost the whole run.
+names=()
+for f in "${FLOORS[@]}"; do
+  IFS=':' read -r name image tag _ <<< "$f"
+  band_chosen "$name" "$image:$tag" && names+=("$name")
+done
+[ -n "${SWEEP_TESTS:-}" ] || ss_names_free ${names[@]+"${names[@]}"} || { echo "FAIL: nothing was run."; exit 1; }
 # What follows, up to the bands, is for a run that certifies the bands. Chosen tests certify nothing.
 if [ -z "${SWEEP_TESTS:-}" ]; then
 echo "--- ceiling check: is each engine's latest covered by a pinned band? ---"
@@ -222,19 +227,12 @@ fi
 # sixteen that already passed on the same commit.
 for f in "${FLOORS[@]}"; do
   IFS=':' read -r name image tag port category <<< "$f"
-  if [ -n "${FLOOR_FILTER:-}" ] && ! printf '%s' ",$FLOOR_FILTER," | grep -qF -e ",$name," -e ",$image:$tag,"; then
-    continue
-  fi
+  band_chosen "$name" "$image:$tag" || continue
   RAN=$((RAN + 1))
   echo ""
   echo "--- $image:$tag  (port $port, category $category) ---"
-  if [ -n "${SWEEP_TESTS:-}" ] && docker container inspect "$name" >/dev/null 2>&1; then
-    echo "  NOT RUN: a container named $name exists, so another sweep may be using it."
-    FAILED=1; continue
-  fi
-  docker rm -fv "$name" >/dev/null 2>&1
+  ss_names_free "$name" || { FAILED=1; echo "  NOT RUN"; continue; }
   ss_require_images "$image:$tag" || { FAILED=1; echo "  NOT RUN"; continue; }
-  STARTED="$STARTED $name"
 
   # MySQL 8.0 and later outgrow 2 GB over the whole SchemaQuench suite: 8.0 latest is OOM-killed partway through the
   # next project, which then fails every test on a lost connection, and 8.0.22 stalls at the cap until kindling times
@@ -254,11 +252,11 @@ for f in "${FLOORS[@]}"; do
   case "$image" in postgres) MEM=6g ;; esac
 
   if [ "$image" = "postgres" ]; then
-    docker run --pull never -d --name "$name" --memory $MEM --memory-swap $MEM \
+    docker run --pull never -d --name "$name" --label "$SS_RUN_LABEL" --memory $MEM --memory-swap $MEM \
       -e POSTGRES_USER="$TEST_USER" -e POSTGRES_PASSWORD="$TEST_PASSWORD" -e POSTGRES_DB=TestMain \
       -p "$port:5432" "$image:$tag" >/dev/null
   else
-    docker run --pull never -d --name "$name" --memory $MEM --memory-swap $MEM \
+    docker run --pull never -d --name "$name" --label "$SS_RUN_LABEL" --memory $MEM --memory-swap $MEM \
       -e MYSQL_ROOT_PASSWORD="$TEST_PASSWORD" -e MYSQL_USER="$TEST_USER" \
       -e MYSQL_PASSWORD="$TEST_PASSWORD" -e MYSQL_DATABASE=TestMain \
       -p "$port:3306" "$image:$tag" >/dev/null
@@ -293,7 +291,7 @@ for f in "${FLOORS[@]}"; do
     echo "  FAIL: CI's setup step failed on $name -- NOT RUN"
     echo "$setup_out" | tail -3 | sed 's/^/    /'
     FAILED=1
-    [ "$KEEP" != "1" ] && docker rm -fv "$name" >/dev/null 2>&1
+    [ "$KEEP" != "1" ] && ss_remove_own "$name"
     continue
   fi
 
@@ -333,8 +331,8 @@ for f in "${FLOORS[@]}"; do
       echo "  $(basename "$proj" .csproj): ${summary:-NO RESULT} (exit $rc)"
       echo "$out" | grep -aE '  Failed [A-Za-z]|Error occurred while kindling|Unknown column|Unknown system variable|error in your SQL syntax|TearDown failed|SetUp failed' | head -8 | sed 's/^/    /'
       # The full output, so a failure that does not reproduce alone still has its message.
-      faillog="${TMPDIR:-/tmp}/floor-sweep/${name}-$(basename "$proj" .csproj).log"
-      [ -n "${SWEEP_TESTS:-}" ] || { mkdir -p "$(dirname "$faillog")" && echo "$out" > "$faillog" && echo "    full output: $faillog"; }
+      faillog="$TRX_DIR/${name}-$(basename "$proj" .csproj).log"
+      [ -n "${SWEEP_TESTS:-}" ] || { mkdir -p "$TRX_DIR" && echo "$out" > "$faillog" && echo "    full output: $faillog"; }
     fi
     if [ "$(docker inspect -f '{{.State.OOMKilled}}' "$name" 2>/dev/null)" = "true" ]; then
       echo "  FAIL: $name was killed for running out of memory ($MEM) -- failures from here on are the lost server."
@@ -346,7 +344,7 @@ for f in "${FLOORS[@]}"; do
   # Release the band before starting the next one. The cleanup trap still catches everything on exit;
   # this is about not holding sixteen engines resident at once.
   if [ "$KEEP" != "1" ]; then
-    docker rm -fv "$name" >/dev/null 2>&1
+    ss_remove_own "$name"
   fi
 done
 

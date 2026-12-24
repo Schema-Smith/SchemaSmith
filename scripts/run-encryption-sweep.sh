@@ -23,9 +23,10 @@ MYSQL_NAME='enc-mysql-80'
 MYSQL_PORT=13418
 FAILED=0
 
+. scripts/require-images.sh
 cleanup() {
   [ "$KEEP" = "1" ] && { echo "KEEP_CONTAINERS=1 -- leaving the encryption containers up"; return; }
-  docker rm -fv "$MARIADB_NAME" "$MYSQL_NAME" >/dev/null 2>&1
+  ss_remove_own
 }
 trap cleanup EXIT
 
@@ -57,7 +58,7 @@ run_tests() {
 }
 
 echo "===== Encryption sweep (MariaDB and MySQL, local-only) ====="
-. scripts/require-images.sh
+ss_names_free "$MARIADB_NAME" "$MYSQL_NAME" || { echo "FAIL: nothing was run."; exit 1; }
 ss_require_images $(ss_dockerfile_bases scripts/test-infra/encryption/mariadb) mysql:8.0 || exit 1
 echo "Building the MariaDB encryption image..."
 if ! docker build -q -t schemasmith-enc-mariadb:11.4 scripts/test-infra/encryption/mariadb >/dev/null 2>&1; then
@@ -70,8 +71,7 @@ if ! dotnet build SchemaSmith.sln -c Release -v q --nologo >/dev/null 2>&1; then
 fi
 
 # ---- MariaDB ----
-docker rm -fv "$MARIADB_NAME" >/dev/null 2>&1
-docker run --pull never -d --name "$MARIADB_NAME" --memory 2g --memory-swap 2g \
+docker run --pull never -d --name "$MARIADB_NAME" --label "$SS_RUN_LABEL" --memory 2g --memory-swap 2g \
   -e MARIADB_ROOT_PASSWORD="$TEST_PASSWORD" -e MARIADB_USER="$TEST_USER" \
   -e MARIADB_PASSWORD="$TEST_PASSWORD" -e MARIADB_DATABASE=TestMain \
   -p "$MARIADB_PORT:3306" schemasmith-enc-mariadb:11.4 >/dev/null
@@ -90,11 +90,10 @@ if wait_ready "$MARIADB_NAME" "mariadb-admin ping -h127.0.0.1 -uroot -p'$TEST_PA
 else
   FAILED=1
 fi
-[ "$KEEP" = "1" ] || docker rm -fv "$MARIADB_NAME" >/dev/null 2>&1
+[ "$KEEP" = "1" ] || ss_remove_own "$MARIADB_NAME"
 
 # ---- MySQL ----
-docker rm -fv "$MYSQL_NAME" >/dev/null 2>&1
-docker run --pull never -d --name "$MYSQL_NAME" --memory 2g --memory-swap 2g \
+docker run --pull never -d --name "$MYSQL_NAME" --label "$SS_RUN_LABEL" --memory 2g --memory-swap 2g \
   -e MYSQL_ROOT_PASSWORD="$TEST_PASSWORD" -e MYSQL_ROOT_HOST=% -e MYSQL_USER="$TEST_USER" \
   -e MYSQL_PASSWORD="$TEST_PASSWORD" -e MYSQL_DATABASE=TestMain \
   -p "$MYSQL_PORT:3306" mysql:8.0 \

@@ -16,6 +16,29 @@ ss_require_images() {
   return $missing
 }
 
+# A sweep's container names are fixed, so a name says which leg a container is and not whose. A run labels every server it
+# starts with this, and removes by the label, so it never ends a server another run is testing on.
+SS_RUN_LABEL=${SS_RUN_LABEL:-"schemasmith.run=$(date +%Y%m%d-%H%M%S)-$$"}
+
+# [name] : removes the containers this run started, with their volumes; with a name, only that one.
+ss_remove_own() {
+  local ids
+  ids=$(docker ps -aq --filter "label=$SS_RUN_LABEL" ${1:+--filter "name=^$1\$"})
+  [ -z "$ids" ] || docker rm -fv $ids >/dev/null 2>&1
+}
+
+# <name>... : returns 1, after naming each, when a container of one of these names exists. This run did not start it.
+ss_names_free() {
+  local name state taken=0
+  for name in "$@"; do
+    state=$(docker ps -a --filter "name=^$name\$" --format '{{.Status}}')
+    [ -n "$state" ] || continue
+    echo "A container named $name exists ($state), and another run may be using it. If none is, remove it: docker rm -fv $name" >&2
+    taken=1
+  done
+  return $taken
+}
+
 # <directory> : the images its Dockerfile builds FROM, which `docker build` would otherwise pull, with each ARG's default
 # put in (the scripts pass no --build-arg).
 ss_dockerfile_bases() {

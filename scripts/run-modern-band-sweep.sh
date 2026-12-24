@@ -34,10 +34,9 @@ set -u
 
 # BAND_FILTER=<image:tag>,... runs a subset of the bands. SWEEP_TESTS=<file> runs chosen tests instead of the whole
 # category: a line per test assembly, its built .dll, a tab and a test filter (scripts/run-changed-tests.sh writes it, and
-# has built). Either is a partial run: it records nothing, so it may run on uncommitted changes, and, as another sweep
-# can be running, it touches only containers it started.
+# has built). Either is a partial run: it records nothing, so it may run on uncommitted changes.
 PARTIAL="${BAND_FILTER:-}${SWEEP_TESTS:-}"
-LOG_DIR=/tmp
+LOG_DIR="TestResults/modern-bands/$(date +%Y%m%d-%H%M%S)"
 [ -z "${SWEEP_TESTS:-}" ] || LOG_DIR=$(dirname "$SWEEP_TESTS")
 
 RECORD="docs/development/genuine-sweep-results.md"
@@ -77,7 +76,9 @@ TEST_USER='TestUser'
 # The test login's password: the deploy below signs in as TestUser with it.
 TEST_PASSWORD="$PASSWORD"
 . scripts/ci-steps-local.sh
-. scripts/find-python.sh
+. scripts/gate-ledger.sh
+# scripts/run-changed-tests.sh has checked the marker before it built.
+[ -n "${SWEEP_TESTS:-}" ] || gate_require_pretest || exit 1
 py=$(find_python) || exit 1
 if ! ci_legs=$("$py" scripts/ci_matrix.py sqlserver); then
   echo "FAIL: could not read CI's SQL Server legs."; exit 1
@@ -108,17 +109,12 @@ fi
 echo "SQL Server ceiling: latest = $ceiling-latest, and a band runs $ceiling."
 fi
 
-STARTED=""
-cleanup() {
-  if [ -n "$PARTIAL" ]; then
-    [ -z "$STARTED" ] || docker rm -fv $STARTED >/dev/null 2>&1
-    return
-  fi
-  for band in $BANDS; do
-    docker rm -fv "ss-band-${band%%|*}" >/dev/null 2>&1
-  done
-}
-trap cleanup EXIT
+# Asked of every band before the first one: a name found taken hours in would cost the whole run.
+if [ -z "${SWEEP_TESTS:-}" ]; then
+  ss_names_free $(for band in $BANDS; do echo "ss-band-${band%%|*}"; done) || { echo "FAIL: nothing was run."; exit 1; }
+fi
+mkdir -p "$LOG_DIR"
+trap ss_remove_own EXIT
 # A sweep stopped part-way has certified nothing, so it writes no record: an interrupted band otherwise reads as
 # whatever its partial log happened to contain.
 trap 'echo; echo "Interrupted: no record written."; exit 130' INT TERM
@@ -131,7 +127,7 @@ REPORTED='^(Passed|Failed)!'
 
 run_tests() {
   if [ -z "${SWEEP_TESTS:-}" ]; then
-    dotnet test SchemaSmith.sln --filter "Category=SqlServer"
+    dotnet test SchemaSmith.sln --filter "Category=SqlServer" --results-directory "$LOG_DIR/$name" --logger "trx;LogFilePrefix=$name"
     return
   fi
   local dll tests rc=0
@@ -150,16 +146,14 @@ for band in $BANDS; do
   name="ss-band-$port"
   echo "===== band $image ($collation) on $port ====="
 
-  if [ -n "$PARTIAL" ] && docker container inspect "$name" >/dev/null 2>&1; then
-    echo "  NOT RUN: a container named $name exists, so another sweep may be using it."
+  if ! ss_names_free "$name"; then
+    echo "  NOT RUN"
     SWEEP_ROWS="${SWEEP_ROWS}| $image @ $port | CONTAINER FAILED TO START | the name is taken |
 "
     continue
   fi
-  docker rm -fv "$name" >/dev/null 2>&1
-  STARTED="$STARTED $name"
   # SQL Server 2019 can size itself from the host, not the cap, and be killed for it: its own limit stays under the cap.
-  if ! ss_require_images "$image" || ! docker run --pull never -d --name "$name" --memory 4g --memory-swap 4g -e MSSQL_MEMORY_LIMIT_MB=3072 -p "$port:1433" \
+  if ! ss_require_images "$image" || ! docker run --pull never -d --name "$name" --label "$SS_RUN_LABEL" --memory 4g --memory-swap 4g -e MSSQL_MEMORY_LIMIT_MB=3072 -p "$port:1433" \
        -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$PASSWORD" -e "MSSQL_COLLATION=$collation" "$image" >/dev/null; then
     echo "  could not start $image -- recording as NOT RUN rather than skipping silently"
     SWEEP_ROWS="${SWEEP_ROWS}| $image @ $port | CONTAINER FAILED TO START | full SqlServer category |
@@ -178,7 +172,7 @@ for band in $BANDS; do
     echo "  full-text install FAILED -- recording as NOT RUN rather than certifying without it"
     SWEEP_ROWS="${SWEEP_ROWS}| $image @ $port | FULL-TEXT INSTALL FAILED | full SqlServer category |
 "
-    docker rm -fv "$name" >/dev/null 2>&1
+    ss_remove_own "$name"
     continue
   fi
   docker restart "$name" >/dev/null
@@ -218,7 +212,7 @@ for band in $BANDS; do
     echo "  never became ready"
     SWEEP_ROWS="${SWEEP_ROWS}| $image @ $port | NEVER READY | full SqlServer category |
 "
-    docker rm -fv "$name" >/dev/null 2>&1
+    ss_remove_own "$name"
     continue
   fi
 
@@ -254,7 +248,7 @@ for band in $BANDS; do
     echo "  CI's login rename failed -- recording as NOT RUN"
     SWEEP_ROWS="${SWEEP_ROWS}| $image @ $port | SETUP FAILED | full SqlServer category |
 "
-    docker rm -fv "$name" >/dev/null 2>&1
+    ss_remove_own "$name"
     continue
   fi
 
@@ -291,7 +285,7 @@ for band in $BANDS; do
   fi
   SWEEP_ROWS="${SWEEP_ROWS}| $image ($version) @ $port | ${summary:-NO RESULT}$SEMANTIC_NOTE | full SqlServer category, 0 failed |
 "
-  docker rm -fv "$name" >/dev/null 2>&1
+  ss_remove_own "$name"
 done
 
 if [ -n "$PARTIAL" ]; then
@@ -313,6 +307,7 @@ echo
 echo "Recorded in $RECORD for commit $SWEEP_SHA -- commit it alongside the release it certifies."
 fi
 
+echo "Logs and TRX files: $LOG_DIR"
 # A band that never became ready, failed to start, or produced no result has NOT been swept, and the
 # sweep must not report success for it. Exiting 0 on an all-NEVER-READY run is how a broken probe
 # looked exactly like a clean pass -- the record said so plainly while the exit code said otherwise,

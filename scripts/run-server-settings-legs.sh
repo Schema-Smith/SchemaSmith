@@ -40,12 +40,8 @@ ss_require_images ${need[@]+"${need[@]}"} || exit 1
 PROJ='SchemaQuench/SchemaQuench.IntegrationTests/SchemaQuench.IntegrationTests.csproj'
 TONGS='SchemaTongs/SchemaTongs.IntegrationTests/SchemaTongs.IntegrationTests.csproj'
 FAILED=0
-STARTED=()
 
-cleanup() {
-  for name in "${STARTED[@]}"; do docker rm -fv "$name" >/dev/null 2>&1; done
-}
-trap cleanup EXIT
+trap ss_remove_own EXIT
 
 if [ "${NO_BUILD:-0}" != "1" ]; then
   # A failed build would leave the last good binaries in place, and the legs would quietly test those.
@@ -69,14 +65,14 @@ wait_ready() {
 
 for engine in $ENGINES; do
   name="settings-leg-$(echo "$engine" | tr '[:upper:]' '[:lower:]')"
-  docker rm -fv "$name" >/dev/null 2>&1
+  ss_names_free "$name" || { echo "$engine: NOT RUN"; FAILED=1; continue; }
   extra_env=()
   case "$engine" in
     SqlServer)
       port=14450; prefix=SqlServer; user=sa; image=$SQLSERVER_IMAGE
       # SA_PASSWORD for 2017; sqlcmd moved to mssql-tools18 (with -C) from 2022.
       # SQL Server 2019 can size itself from the host, not the cap, and be killed for it: its own limit stays under the cap.
-      docker run --pull never -d --rm --name "$name" --memory 4g --memory-swap 4g -e MSSQL_MEMORY_LIMIT_MB=3072 -p "$port:1433" -e ACCEPT_EULA=Y \
+      docker run --pull never -d --rm --name "$name" --label "$SS_RUN_LABEL" --memory 4g --memory-swap 4g -e MSSQL_MEMORY_LIMIT_MB=3072 -p "$port:1433" -e ACCEPT_EULA=Y \
         -e "MSSQL_SA_PASSWORD=$PASSWORD" -e "SA_PASSWORD=$PASSWORD" -e MSSQL_COLLATION=SQL_Latin1_General_CP1_CS_AS -e MSSQL_AGENT_ENABLED=true \
         "$image" >/dev/null
       # Ready means Agent has started too: it turns 'show advanced options' on and back off to enable Agent XPs, which
@@ -87,13 +83,13 @@ for engine in $ENGINES; do
       port=14451; prefix=PostgreSQL; user=postgres; image=$POSTGRES_IMAGE
       # The server reads the locale list at start, so the Turkish libc locale is generated first
       # (TurkishLibcEnumeratedValueConvergenceTests).
-      docker run --pull never -d --rm --name "$name" --memory 1g --memory-swap 1g -p "$port:5432" \
+      docker run --pull never -d --rm --name "$name" --label "$SS_RUN_LABEL" --memory 1g --memory-swap 1g -p "$port:5432" \
         -e POSTGRES_PASSWORD="$PASSWORD" --entrypoint bash "$image" \
         -c 'localedef -i tr_TR -f UTF-8 tr_TR.UTF-8 && exec docker-entrypoint.sh postgres' >/dev/null
       probe="pg_isready -U postgres" ;;
     MySQL)
       port=14452; prefix=MySQL; user=root; image=$MYSQL_IMAGE
-      docker run --pull never -d --rm --name "$name" --memory 1g --memory-swap 1g -p "$port:3306" \
+      docker run --pull never -d --rm --name "$name" --label "$SS_RUN_LABEL" --memory 1g --memory-swap 1g -p "$port:3306" \
         -e MYSQL_ROOT_PASSWORD="$PASSWORD" "$image" >/dev/null
       # The mysql:8.0.11 image ships no mysqladmin; the plain client over TCP answers the same question there.
       probe="mysqladmin ping -h 127.0.0.1 -u root -p'$PASSWORD' || mysql -h 127.0.0.1 -u root -p'$PASSWORD' -e 'SELECT 1'"
@@ -102,12 +98,11 @@ for engine in $ENGINES; do
     MariaDb)
       port=14453; prefix=MariaDB; user=root; image=$MARIADB_IMAGE
       # Older images know only the MYSQL_ names, newer ones only the mariadb- tools.
-      docker run --pull never -d --rm --name "$name" --memory 1g --memory-swap 1g -p "$port:3306" \
+      docker run --pull never -d --rm --name "$name" --label "$SS_RUN_LABEL" --memory 1g --memory-swap 1g -p "$port:3306" \
         -e MARIADB_ROOT_PASSWORD="$PASSWORD" -e MYSQL_ROOT_PASSWORD="$PASSWORD" "$image" >/dev/null
       probe="mariadb-admin ping -h 127.0.0.1 -u root -p'$PASSWORD' || mysqladmin ping -h 127.0.0.1 -u root -p'$PASSWORD'" ;;
     *) echo "unknown engine $engine"; FAILED=1; continue ;;
   esac
-  STARTED+=("$name")
 
   echo "--- $engine on $port ($image) ---"
   if ! wait_ready "$name" "$probe"; then
@@ -137,7 +132,7 @@ for engine in $ENGINES; do
   run_category "$PROJ" "DisposableServer$engine"
   [ "$engine" = SqlServer ] && run_category "$TONGS" DisposableServerObjects
 
-  docker rm -fv "$name" >/dev/null 2>&1
+  ss_remove_own "$name"
 done
 
 [ "$FAILED" = "0" ] && echo "PASS: server settings on every engine." || echo "FAIL: at least one engine is red."

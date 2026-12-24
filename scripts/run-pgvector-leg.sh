@@ -10,11 +10,10 @@ set -u
 export TEST_USER='TestUser' TEST_PASSWORD='aCa2d805-41E5@40c4!98e7#92F93zzxo176'
 image='pgvector/pgvector:1.0.0-pg19'
 port=15519
-cleanup() { docker rm -fv schemasmith-pgvector-leg >/dev/null 2>&1; }
-trap cleanup EXIT
-cleanup
+trap ss_remove_own EXIT
+ss_names_free schemasmith-pgvector-leg || { echo "pgvector leg: NOT RUN"; exit 1; }
 ss_require_images "$image" || exit 1
-docker run --pull never -d --name schemasmith-pgvector-leg --memory 2g --memory-swap 2g \
+docker run --pull never -d --name schemasmith-pgvector-leg --label "$SS_RUN_LABEL" --memory 2g --memory-swap 2g \
   -e POSTGRES_USER="$TEST_USER" -e POSTGRES_PASSWORD="$TEST_PASSWORD" -e POSTGRES_DB=TestMain \
   -p "$port:5432" "$image" >/dev/null || { echo "pgvector leg: could not start $image"; exit 1; }
 if ! setup=$(ci_postgres_setup schemasmith-pgvector-leg "$port" 2>&1); then
