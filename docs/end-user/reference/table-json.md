@@ -405,8 +405,8 @@ always decides. Ask for `NOT NULL` only where every existing row's expression is
 
 A memory-optimized (In-Memory OLTP, "Hekaton") table lives in memory rather than on disk pages, with a
 lock-free concurrency model that removes the latch and lock contention a hot table hits under load. SQL Server
-asks a lot in return: the table is built differently, its indexes are declared differently, and almost nothing
-about it can be altered afterwards. SchemaSmith declares the whole shape in one table file — the engine
+asks a lot in return: the table is built differently, its indexes are declared differently, and less about it
+can be altered afterwards. SchemaSmith declares the whole shape in one table file — the engine
 choice, the durability, and the inline indexes — and **refuses by name** the changes SQL Server cannot make,
 rather than emitting DDL that would fail halfway.
 
@@ -461,17 +461,31 @@ a primary key becomes `PRIMARY KEY NONCLUSTERED`, a unique constraint a `UNIQUE 
 with a `BucketCount` a `HASH` index, and a `ColumnStore` index a `CLUSTERED COLUMNSTORE` index. `CompressionType` and
 `XmlCompression` are ignored here; neither applies to a memory-optimized table.
 
+### Changing a column
+
+A column's type, length or nullability changes in place, and the rows stay. If the column is in an index, a unique
+constraint or a columnstore index, SchemaSmith takes those off, changes the column and puts them back, as it does on
+any other table. Two differences to plan for:
+
+- **The table is without those indexes meanwhile**, because SQL Server alters no memory-optimized table inside a
+  transaction. A deploy that is stopped there leaves them off, and the next deploy adds them.
+- **An index SQL Server will not drop blocks the change.** It keeps the primary key of a `SCHEMA_AND_DATA` table and the
+  last index of any table, so a change to a column in one is refused before anything changes, in a `--WhatIf` too.
+
+Every such change is made offline: [`OnlineApply`](configuration.md#onlineapply) set to `Require` refuses it.
+
 ### What is refused
 
-Because SQL Server has no `ALTER` for any of it, SchemaSmith reports these by name and stops rather than
-attempting them. Each is a table recreate — do it in a migration script.
+SchemaSmith reports these by name and stops rather than attempting them. Each is a table recreate — do it in a
+migration script.
 
-| Change | Why it cannot be applied |
+| Change | Why it is not applied |
 |---|---|
 | `MemoryOptimized` on or off | No `ALTER` converts a table to or from the In-Memory engine. |
 | `Durability` | No `ALTER` for a memory-optimized table's durability. |
-| Adding, removing, or altering an inline index | Memory-optimized indexes are immutable through ordinary `CREATE`/`DROP INDEX` — including a uniqueness change or a change of key columns. |
-| `BucketCount` | Same immutability. Comparison allows for SQL Server rounding the count up to the next power of two, so only a genuine change is reported. |
+| Removing an index, or changing its uniqueness or which columns are its key | SchemaSmith does not change a memory-optimized table's indexes, except to add one the table lacks. On SQL Server 2014, and beside a columnstore index, adding one is refused as well: SQL Server alters neither table. A template with `IndexOnlyTableQuenches` changes a non-unique index, and leaves a changed unique one in force and fails (error 12331). |
+| A column in a `SCHEMA_AND_DATA` table's primary key, or in every index a table has | SQL Server drops neither that key nor a table's last index, and the column cannot change under it. |
+| `BucketCount` | Not changed on an existing index. Comparison allows for SQL Server rounding the count up to the next power of two, so only a genuine change is reported. |
 
 ### Ownership
 

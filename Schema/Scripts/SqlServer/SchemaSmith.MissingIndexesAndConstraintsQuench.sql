@@ -194,7 +194,10 @@ BEGIN TRY
                                                 FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
                                        ELSE '' END +
                                   'RAISERROR(''  Creating ' + REPLACE(REPLACE(CASE WHEN i.PrimaryKey = 1 OR i.UniqueConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' ' + REPLACE(REPLACE(i.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[IndexName], '''', ''''''), '%', '%%') + REPLACE(CASE WHEN RTRIM(ISNULL(i.[VariantName], '')) <> '' THEN ' (variant: ' + REPLACE(RTRIM(i.[VariantName]), '''', '''''') + ')' ELSE '' END, '%', '%%') + REPLACE(REPLACE((CASE WHEN ol.[Form] = 'online' THEN ' (online)' WHEN ol.[Form] = 'resumable' THEN ' (online, resumable)' WHEN ol.[Form] = 'unavailable' THEN ' (offline: ' + ol.[Reason] + ')' ELSE '' END) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  CASE WHEN i.PrimaryKey = 1 OR i.UniqueConstraint = 1
+                                  CASE WHEN ISNULL(OBJECTPROPERTY(OBJECT_ID(i.[Schema] + '.' + i.[TableName]), 'TableIsMemoryOptimized'), 0) = 1
+                                       THEN 'ALTER TABLE ' + i.[Schema] + '.' + i.[TableName] + ' ADD ' +
+                                            SchemaSmith.fn_MemoryOptimizedIndexClause(i.[IndexName], i.[IndexColumns], i.[PrimaryKey], i.[Unique], i.[UniqueConstraint], i.[ColumnStore], i.[BucketCount])
+                                       WHEN i.PrimaryKey = 1 OR i.UniqueConstraint = 1
                                        THEN 'ALTER TABLE ' + i.[Schema] + '.' + i.[TableName] + ' ADD CONSTRAINT ' + i.[IndexName] +
                                             CASE WHEN i.PrimaryKey = 1 THEN ' PRIMARY KEY ' WHEN i.UniqueConstraint = 1 THEN ' UNIQUE ' END +
                                             CASE WHEN i.[Clustered] =  1 THEN '' ELSE 'NON' END + 'CLUSTERED (' + i.IndexColumns + ')' +
@@ -298,7 +301,8 @@ BEGIN TRY
                                         WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldCreate' AND a.ObjectType = 'index' AND a.Mode = 'resumable'
                                           AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(SchemaSmith.fn_StripBracketWrapping(i.[IndexName]))))
     -- A table's replaces run together, first, inside its transaction.
-    ORDER BY i.[Schema], i.[TableName], CASE WHEN sw.[IndexName] IS NOT NULL THEN 0 ELSE 1 END, sw.[Seq], CASE WHEN i.[Clustered] =  1 THEN 0 ELSE 1 END, i.[IndexName]
+    -- A memory-optimized table takes no ALTER TABLE but the columnstore's own drop while it has one, so that goes on last.
+    ORDER BY i.[Schema], i.[TableName], CASE WHEN i.[ColumnStore] = 1 AND ISNULL(OBJECTPROPERTY(OBJECT_ID(i.[Schema] + '.' + i.[TableName]), 'TableIsMemoryOptimized'), 0) = 1 THEN 1 ELSE 0 END, CASE WHEN sw.[IndexName] IS NOT NULL THEN 0 ELSE 1 END, sw.[Seq], CASE WHEN i.[Clustered] =  1 THEN 0 ELSE 1 END, i.[IndexName]
     FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 

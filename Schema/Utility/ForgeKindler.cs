@@ -943,6 +943,7 @@ public static class ForgeKindler
                 new("SchemaSmith.PrintDowngrade.sql"),
                 new("SchemaSmith.fn_OnlineOperationsAvailable.sql"),
                 new("SchemaSmith.fn_OnlineIndexForm.sql"),
+                new("SchemaSmith.fn_MemoryOptimizedIndexClause.sql"),
                 new("SchemaSmith.fn_OnlineAlterColumnForm.sql"),
                 new("SchemaSmith.StageOnlineForms.sql"),
                 new("SchemaSmith.ResolvePausedIndexBuilds.sql"),

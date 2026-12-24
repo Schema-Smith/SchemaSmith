@@ -517,30 +517,66 @@ EXEC('ALTER DATABASE [{_db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' 
         conn.Close();
     }
 
+    // CREATE INDEX is refused on a memory-optimized table; ALTER TABLE ... ADD INDEX is not. A deploy stopped after it took
+    // an index off for a column change leaves the table without it, so the next one has to be able to add it.
     [Test]
-    public void AddingAnInlineIndexToADeployedMemoryOptimizedTable_IsRefused()
+    public void AnIndexMissingFromADeployedMemoryOptimizedTable_IsAdded()
     {
         var uid = Guid.NewGuid().ToString("N")[..8];
-        var product = $"MOAddIxProduct_{uid}";
         var table = $"MOAddIx_{uid}";
-
         using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandTimeout = 300;
-
         try
         {
-            // Deploy with just the hash PK, then redeploy declaring an extra secondary index.
-            RunTableQuenchProc(cmd, OneIndexMemOptTable(table), productName: product);
+            RunTableQuenchProc(cmd, OneIndexMemOptTable(table), productName: $"MOAddIx_{uid}");
+            RunTableQuenchProc(cmd, WithMemoryOptimizedTable(table, "SCHEMA_AND_DATA", bucketCount: 1024), productName: $"MOAddIx_{uid}");
+            Assert.That(Indexes(cmd, table), Is.EqualTo($"IX_{table}_Val NONCLUSTERED (Val), PK_{table} NONCLUSTERED HASH unique primary key (Id)"));
 
-            var ex = Assert.Throws<SqlException>(() =>
-                RunTableQuenchProc(cmd, WithMemoryOptimizedTable(table, "SCHEMA_AND_DATA", bucketCount: 1024), productName: product));
+            var removed = Assert.Throws<SqlException>(() => RunTableQuenchProc(cmd, OneIndexMemOptTable(table), productName: $"MOAddIx_{uid}"));
+            Assert.That(removed!.Message, Does.Contain(table).And.Contain("a removed index"), "an index the package no longer declares is still refused");
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{table}];";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // SQL Server alters an indexed column only once its indexes are gone, and takes neither DROP INDEX nor CREATE INDEX on a
+    // memory-optimized table. The indexes failed the deploy; the unique constraint came off and could not be put back.
+    [Test]
+    public void ChangingTheTypeOfIndexedColumnsOnAMemoryOptimizedTable_KeepsTheIndexesAndTheRows()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var table = $"MOType_{uid}";
+        // OnlineApply is Prefer: nothing here can run online, and the record must not say it did.
+        string Package(string type) => IndexedMemOptTable(table, "INT", type, "SCHEMA_AND_DATA", columnStore: true).Replace("\"MemoryOptimized\"", "\"OnlineApply\": \"Prefer\", \"MemoryOptimized\"");
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        try
+        {
+            RunTableQuenchProc(cmd, Package("INT"), productName: $"MOType_{uid}");
+            var before = Indexes(cmd, table);
+            Assert.That(before.Split("), "), Has.Length.EqualTo(4), "setup: a primary key, a hash index, a unique constraint and a columnstore index: " + before);
+            cmd.CommandText = $"INSERT dbo.[{table}] (Id, R, U) VALUES (1, 1, 1), (2, 2, 2)";
+            cmd.ExecuteNonQuery();
+
+            cmd.CommandText = "DELETE SchemaSmith.ChangeAudit WHERE SessionId = @@SPID";
+            cmd.ExecuteNonQuery();
+            RunTableQuenchProc(cmd, Package("BIGINT"), productName: $"MOType_{uid}", whatIf: true);
+            Assert.That(ColumnTypes(cmd, table), Is.EqualTo("Id int, R int, U int"), "a preview changes nothing");
+            cmd.CommandText = "SELECT CONCAT(SUM(CASE ActionType WHEN 'wouldDrop' THEN 1 ELSE 0 END), ' dropped, ', SUM(CASE ActionType WHEN 'wouldCreate' THEN 1 ELSE 0 END), ' created, ', SUM(CASE Mode WHEN 'online' THEN 1 ELSE 0 END), ' online') FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID AND ObjectType IN ('index', 'constraint')";
+            Assert.That(cmd.ExecuteScalar(), Is.EqualTo("3 dropped, 3 created, 0 online"), "and lists every index over a changing column, the columnstore included");
+
+            RunTableQuenchProc(cmd, Package("BIGINT"), productName: $"MOType_{uid}");
             Assert.Multiple(() =>
             {
-                Assert.That(ex!.Message, Does.Contain(table), "the refusal must name the table");
-                cmd.CommandText = $"SELECT COUNT(*) FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{table}') AND [name] = 'IX_{table}_Val'";
-                Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(0),
-                    "and the secondary index must NOT have been added -- the declared inline-index change is refused, not partially applied");
+                Assert.That(ColumnTypes(cmd, table), Is.EqualTo("Id int, R bigint, U bigint"));
+                Assert.That(Indexes(cmd, table), Is.EqualTo(before));
+                cmd.CommandText = $"SELECT STRING_AGG(CONCAT(Id, ':', R, U), ',') WITHIN GROUP (ORDER BY Id) FROM dbo.[{table}]";
+                Assert.That(cmd.ExecuteScalar(), Is.EqualTo("1:11,2:22"));
             });
         }
         finally
@@ -548,8 +584,166 @@ EXEC('ALTER DATABASE [{_db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' 
             cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{table}];";
             cmd.ExecuteNonQuery();
         }
-        conn.Close();
     }
+
+    // A changed unique key is replaced in one transaction elsewhere, which SQL Server refuses here (12331).
+    [Test]
+    public void ReorderingAUniqueConstraintOnAMemoryOptimizedTable_Deploys()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var table = $"MOOrder_{uid}";
+        string Package(string columns) => $$"""
+[ { "Schema": "[dbo]", "Name": "[{{table}}]", "MemoryOptimized": true,
+    "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[A]", "DataType": "INT", "Nullable": false } ],
+    "Indexes": [ { "Name": "[PK_{{table}}]", "PrimaryKey": true, "Unique": true, "IndexColumns": "[Id]" },
+                 { "Name": "[UQ_{{table}}]", "Unique": true, "UniqueConstraint": true, "IndexColumns": "{{columns}}" } ] } ]
+""";
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        try
+        {
+            RunTableQuenchProc(cmd, Package("[A],[Id]"), productName: $"MOOrder_{uid}");
+            RunTableQuenchProc(cmd, Package("[Id],[A]"), productName: $"MOOrder_{uid}");
+            Assert.That(Indexes(cmd, table), Does.EndWith($"UQ_{table} NONCLUSTERED unique constraint (Id,A)"));
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{table}];";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // SQL Server drops neither the primary key of a durable memory-optimized table (41321) nor any table's last index (41327),
+    // so nothing can change a column under one. The refusal comes before the other indexes are touched, in a preview too.
+    [TestCase("SCHEMA_AND_DATA", true, "its primary key")]
+    [TestCase("SCHEMA_ONLY", false, "its only index")]
+    [TestCase("SCHEMA_ONLY", true, "one of its indexes, which would all have to go")]
+    public void ChangingAColumnUnderAnIndexSqlServerWillNotDrop_IsRefusedBeforeAnyChange(string durability, bool otherIndexes, string named)
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var table = $"MOKey_{uid}";
+        string Package(string type) => otherIndexes ? IndexedMemOptTable(table, type, type, durability, columnStore: false) : OnlyIndexMemOptTable(table, type);
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        try
+        {
+            RunTableQuenchProc(cmd, Package("INT"), productName: $"MOKey_{uid}");
+            var before = Indexes(cmd, table) + " | " + ColumnTypes(cmd, table);
+            foreach (var whatIf in new[] { true, false })
+            {
+                var ex = Assert.Throws<SqlException>(() => RunTableQuenchProc(cmd, Package("BIGINT"), productName: $"MOKey_{uid}", whatIf: whatIf));
+                Assert.That(ex!.Message, Does.Contain($"[{table}]").And.Contain($"whose definition changes, is in {named}"));
+                Assert.That(Indexes(cmd, table) + " | " + ColumnTypes(cmd, table), Is.EqualTo(before));
+            }
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{table}];";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // A SCHEMA_ONLY table may be without its primary key while another index is left.
+    [Test]
+    public void ChangingAPrimaryKeyColumnOfASchemaOnlyTableWithAnotherIndex_Deploys()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var table = $"MOPk_{uid}";
+        string Package(string type) => IndexedMemOptTable(table, type, "INT", "SCHEMA_ONLY", columnStore: false);
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        try
+        {
+            RunTableQuenchProc(cmd, Package("INT"), productName: $"MOPk_{uid}");
+            var before = Indexes(cmd, table);
+            RunTableQuenchProc(cmd, Package("BIGINT"), productName: $"MOPk_{uid}");
+            Assert.That(ColumnTypes(cmd, table), Does.StartWith("Id bigint, "));
+            Assert.That(Indexes(cmd, table), Is.EqualTo(before));
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{table}];";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // The index-only quench has its own copies of the index statements, one for each encoding.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IndexOnlyQuench_AddsAndChangesIndexesOnAMemoryOptimizedTable(bool xml)
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var table = $"MOIdx_{uid}";
+        string Package(string columns) => $$"""
+[ { "Schema": "[dbo]", "Name": "[{{table}}]",
+    "Indexes": [
+      { "Name": "[PK_{{table}}]", "PrimaryKey": true, "Unique": true, "IndexColumns": "[Id]" },
+      { "Name": "[IX_{{table}}]", "IndexColumns": "{{columns}}" },
+      { "Name": "[UQ_{{table}}]", "Unique": true, "UniqueConstraint": true, "IndexColumns": "[B]", "BucketCount": 64 } ] } ]
+""";
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        try
+        {
+            if (xml) ForgeKindler.KindleTheForge(cmd, Platform.SqlServer, encoding: IngestEncoding.Xml);
+            cmd.CommandText = $"CREATE TABLE dbo.[{table}] (Id INT NOT NULL CONSTRAINT [PK_{table}] PRIMARY KEY NONCLUSTERED, A INT NOT NULL, B INT NOT NULL) WITH (MEMORY_OPTIMIZED = ON)";
+            cmd.ExecuteNonQuery();
+            foreach (var columns in new[] { "[A]", "[A],[B]" })
+            {
+                RunTableQuenchProc(cmd, xml ? ModelXmlSerializer.ToIngestXml(Package(columns), "Tables", "Table") : Package(columns), indexOnly: true, productName: $"MOIdx_{uid}");
+                Assert.That(Indexes(cmd, table), Is.EqualTo($"IX_{table} NONCLUSTERED ({columns.Replace("[", "").Replace("]", "")}), PK_{table} NONCLUSTERED unique primary key (Id), UQ_{table} NONCLUSTERED HASH unique constraint (B)"));
+            }
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{table}];";
+            cmd.ExecuteNonQuery();
+            if (xml) ForgeKindler.KindleTheForge(cmd, Platform.SqlServer);
+        }
+    }
+
+    // Every index of the table with its kind and key columns, in name order.
+    private static string Indexes(IDbCommand cmd, string table)
+    {
+        cmd.CommandText = $@"
+SELECT STRING_AGG(CAST(CONCAT(i.[name] COLLATE DATABASE_DEFAULT, ' ', i.[type_desc] COLLATE DATABASE_DEFAULT,
+         CASE WHEN i.is_unique = 1 THEN ' unique' END, CASE WHEN i.is_primary_key = 1 THEN ' primary key' WHEN i.is_unique_constraint = 1 THEN ' constraint' END,
+         ' (', CASE WHEN i.[type] <> 5 THEN k.[Cols] END, ')') AS NVARCHAR(MAX)), ', ') WITHIN GROUP (ORDER BY i.[name] COLLATE DATABASE_DEFAULT)
+  FROM sys.indexes i
+  CROSS APPLY (SELECT [Cols] = STUFF((SELECT ',' + COL_NAME(c.[object_id], c.column_id) FROM sys.index_columns c
+                                       WHERE c.[object_id] = i.[object_id] AND c.index_id = i.index_id ORDER BY c.key_ordinal FOR XML PATH('')), 1, 1, '')) k
+ WHERE i.[object_id] = OBJECT_ID('dbo.[{table}]') AND i.[type] <> 0";
+        return cmd.ExecuteScalar()?.ToString() ?? "";
+    }
+
+    private static string ColumnTypes(IDbCommand cmd, string table)
+    {
+        cmd.CommandText = $"SELECT STRING_AGG(CONCAT([name] COLLATE DATABASE_DEFAULT, ' ', TYPE_NAME(user_type_id) COLLATE DATABASE_DEFAULT), ', ') WITHIN GROUP (ORDER BY column_id) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.[{table}]')";
+        return cmd.ExecuteScalar()?.ToString() ?? "";
+    }
+
+    private static string IndexedMemOptTable(string table, string keyType, string type, string durability, bool columnStore) => $$"""
+[ { "Schema": "[dbo]", "Name": "[{{table}}]", "MemoryOptimized": true, "Durability": "{{durability}}",
+    "Columns": [
+      { "Name": "[Id]", "DataType": "{{keyType}}", "Nullable": false },
+      { "Name": "[R]", "DataType": "{{type}}", "Nullable": false },
+      { "Name": "[U]", "DataType": "{{type}}", "Nullable": false } ],
+    "Indexes": [
+      { "Name": "[PK_{{table}}]", "PrimaryKey": true, "Unique": true, "IndexColumns": "[Id]" },
+      { "Name": "[IR_{{table}}]", "IndexColumns": "[R]", "BucketCount": 64 },
+      {{(columnStore ? $$"""{ "Name": "[CS_{{table}}]", "ColumnStore": true, "Clustered": true },""" : "")}}
+      { "Name": "[UQ_{{table}}]", "Unique": true, "UniqueConstraint": true, "IndexColumns": "[U]" } ] } ]
+""";
+
+    private static string OnlyIndexMemOptTable(string table, string type) => $$"""
+[ { "Schema": "[dbo]", "Name": "[{{table}}]", "MemoryOptimized": true, "Durability": "SCHEMA_ONLY",
+    "Columns": [ { "Name": "[Id]", "DataType": "{{type}}", "Nullable": false } ],
+    "Indexes": [ { "Name": "[IX_{{table}}]", "IndexColumns": "[Id]" } ] } ]
+""";
 
     // A security policy comes off and back in one transaction with the column changes, but SQL Server alters no
     // memory-optimized table inside one, so a template that has both must still deploy.

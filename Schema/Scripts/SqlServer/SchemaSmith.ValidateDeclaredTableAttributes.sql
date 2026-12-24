@@ -303,11 +303,12 @@ BEGIN
       RAISERROR('Table %s declares memory-optimized DURABILITY %s, but is currently %s. There is no ALTER for a memory-optimized table''s durability -- migrate it manually, or correct the declared Durability to match.', 16, 1, @v_DurTable, @v_DurDeclared, @v_DurLive)
     END
 
-    -- Inline-index changes on an existing memory-optimized table. Its indexes are declared inline in the
-    -- CREATE and are immutable through SchemaSmith's ordinary CREATE/DROP INDEX convergence -- the engine
-    -- rejects both -- so an added or removed inline index, a changed key-column set, a uniqueness flip, or
-    -- a changed hash bucket count cannot be applied. Refuse by name (like the MemoryOptimized/Durability
-    -- refusals above) rather than silently ignoring the declared change; recreate via a migration script.
+    -- Index changes on an existing memory-optimized table: a removed index, a changed key-column set, a
+    -- uniqueness flip or a changed hash bucket count is refused by name (like the MemoryOptimized/Durability
+    -- refusals above) rather than silently ignored; recreate via a migration script. A declared index the
+    -- table lacks is added, with ALTER TABLE ... ADD: a deploy stopped after it took an index off for a column
+    -- change leaves the table in exactly that state. 2014 has no ALTER for such a table, and none is taken
+    -- while the table has a columnstore index, so an added index is refused there.
     -- Bucket count uses a power-of-two RANGE test (deployed/2 < declared <= deployed) because the engine
     -- rounds a declared bucket count UP to the next power of two, so an unchanged redeploy of, say, 1000
     -- buckets must compare equal to the deployed 1024. This proc is SHARED with the compatibility-level-100
@@ -362,17 +363,18 @@ BEGIN
       WHERE EXISTS (SELECT 1 FROM #MODeclIx x WHERE x.sch = COALESCE(d.sch, p.sch) AND x.tbl = COALESCE(d.tbl, p.tbl))
         AND EXISTS (SELECT 1 FROM #MODeplIx y WHERE y.sch = COALESCE(d.sch, p.sch) AND y.tbl = COALESCE(d.tbl, p.tbl))
         AND (d.ixname IS NULL
-          OR p.ixname IS NULL
+          OR (p.ixname IS NULL AND (SchemaSmith.fn_ServerMajorVersion() < 13
+                                    OR EXISTS (SELECT 1 FROM sys.indexes cx WHERE cx.[object_id] = OBJECT_ID(QUOTENAME(d.sch) + '.' + QUOTENAME(d.tbl)) AND cx.[type] = 5)))
           OR d.is_unique <> p.is_unique
           OR d.is_hash <> p.is_hash
-          OR ISNULL(d.colset, '') <> ISNULL(p.colset, '')
+          OR (p.ixname IS NOT NULL AND ISNULL(d.colset, '') <> ISNULL(p.colset, ''))
           OR (d.is_hash = 1 AND NOT (p.buckets / 2 < d.decl_buckets AND d.decl_buckets <= p.buckets)))
 
     IF EXISTS (SELECT 1 FROM #MOIndexDrift)
     BEGIN
       DECLARE @v_MoIxTable NVARCHAR(1010)
       SELECT TOP 1 @v_MoIxTable = FullName FROM #MOIndexDrift
-      RAISERROR('Table %s is memory-optimized and its declared inline index set differs from what is deployed (an added or removed index, changed key columns, a uniqueness change, or a changed hash bucket count). SQL Server memory-optimized indexes are immutable through ordinary CREATE/DROP INDEX, so SchemaSmith will not attempt it -- recreate the table via a migration script, or correct the declaration to match.', 16, 1, @v_MoIxTable)
+      RAISERROR('Table %s is memory-optimized and its declared inline index set differs from what is deployed (a removed index, changed key columns, a uniqueness change, a changed hash bucket count, or an index added on SQL Server 2014 or beside a columnstore index). SchemaSmith does not make these changes to a memory-optimized table -- recreate the table via a migration script, or correct the declaration to match.', 16, 1, @v_MoIxTable)
     END
   END
 

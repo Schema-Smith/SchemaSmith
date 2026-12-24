@@ -1003,6 +1003,38 @@ BEGIN TRY
     RAISERROR('Always Encrypted: in-place encryption change on %s.%s.[%s] cannot be performed on a standard (non-enclave) server. Use Before/After migration scripts to rebuild the table with the target encryption settings and copy data client-side over a Column Encryption Setting=Enabled connection.', 16, 1, @v_AeSchema, @v_AeTable, @v_AeColumn)
   END
 
+  -- A changing column's indexes come off first, and SQL Server drops neither the primary key of a durable memory-optimized
+  -- table (41321) nor the last index of any (41327). Refused here, in a preview too, before the others come off. 2014
+  -- catalog columns, so dynamic SQL.
+  IF EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[DefinitionChanged] = 1 AND ISNULL(OBJECTPROPERTY(OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]), 'TableIsMemoryOptimized'), 0) = 1)
+  BEGIN
+    DECLARE @v_MoTable NVARCHAR(1010), @v_MoColumn NVARCHAR(500), @v_MoIndex NVARCHAR(100)
+    EXEC sp_executesql N'
+      SELECT TOP 1 @p_Table = cc.[Schema] + ''.'' + cc.[TableName], @p_Column = cc.[ColumnName],
+             @p_Index = CASE WHEN i.is_primary_key = 1 AND st.durability = 0 THEN ''its primary key''
+                             WHEN (SELECT COUNT(*) FROM sys.indexes n WHERE n.[object_id] = st.[object_id] AND n.[type] <> 0) = 1 THEN ''its only index''
+                             ELSE ''one of its indexes, which would all have to go'' END
+        FROM #ColumnChanges cc WITH (NOLOCK)
+        JOIN sys.tables st ON st.[object_id] = OBJECT_ID(cc.[Schema] + ''.'' + cc.[TableName]) AND st.is_memory_optimized = 1
+        JOIN sys.indexes i ON i.[object_id] = st.[object_id] AND i.[type] <> 0
+        JOIN sys.index_columns ic ON ic.[object_id] = i.[object_id] AND ic.index_id = i.index_id
+                                 AND COL_NAME(ic.[object_id], ic.column_id) = SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName])
+       WHERE cc.[DefinitionChanged] = 1
+         AND NOT EXISTS (SELECT 1 FROM #SuppressedColumnDrops s WITH (NOLOCK)
+                          WHERE s.[Schema] = cc.[Schema] AND s.[TableName] = cc.[TableName] AND s.[ColumnName] = cc.[ColumnName])
+         AND ((i.is_primary_key = 1 AND st.durability = 0)
+              OR NOT EXISTS (SELECT 1 FROM sys.indexes o
+                              WHERE o.[object_id] = st.[object_id] AND o.[type] <> 0
+                                AND NOT EXISTS (SELECT 1 FROM sys.index_columns oc
+                                                  JOIN #ColumnChanges x WITH (NOLOCK) ON x.[Schema] = cc.[Schema] AND x.[TableName] = cc.[TableName] AND x.[DefinitionChanged] = 1
+                                                                                     AND SchemaSmith.fn_StripBracketWrapping(x.[ColumnName]) = COL_NAME(oc.[object_id], oc.column_id)
+                                                 WHERE oc.[object_id] = o.[object_id] AND oc.index_id = o.index_id)))
+       ORDER BY cc.[Schema], cc.[TableName], CASE WHEN i.is_primary_key = 1 AND st.durability = 0 THEN 0 ELSE 1 END, cc.[ColumnName]',
+      N'@p_Table NVARCHAR(1010) OUTPUT, @p_Column NVARCHAR(500) OUTPUT, @p_Index NVARCHAR(100) OUTPUT', @p_Table = @v_MoTable OUTPUT, @p_Column = @v_MoColumn OUTPUT, @p_Index = @v_MoIndex OUTPUT
+    IF @v_MoTable IS NOT NULL
+      RAISERROR('Table %s is memory-optimized and column %s, whose definition changes, is in %s. SQL Server changes an indexed column only once its indexes are gone, and it keeps the primary key of a durable table and the last index of any. Nothing in the table was changed: recreate the table in a migration script, or restore the declaration.', 16, 1, @v_MoTable, @v_MoColumn, @v_MoIndex)
+  END
+
   -- The live placement of every declared index, for the two move checks below. #ExistingIndexes is collected only after
   -- the first drops, so the checks read their own table here.
   IF OBJECT_ID('tempdb..#IndexPlacement') IS NOT NULL DROP TABLE #IndexPlacement
@@ -2594,7 +2626,8 @@ BEGIN TRY
   -- drops it, with the foreign keys on it (and a clustered one's XML and spatial indexes), and creates the declared one
   -- in one transaction per table, so stored rows the new one refuses leave the old one in force. Not a columnstore index,
   -- one whose columns change (ALTER COLUMN needs it gone) or a full-text key index (full-text DDL cannot run in a
-  -- transaction): those are dropped here as before. The list is kept in SchemaSmith.PendingIndexSwaps, so a deploy
+  -- transaction): those are dropped here as before. Nor one of a memory-optimized table, which takes no DDL in a transaction
+  -- (12331): ValidateDeclaredTableAttributes lets only the order of its key columns change, which no row can break. The list is kept in SchemaSmith.PendingIndexSwaps, so a deploy
   -- resumed at the indexes step still replaces them.
   RAISERROR('Defer Changed Unique Indexes', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#DeferredIndexSwaps') IS NOT NULL DROP TABLE #DeferredIndexSwaps
@@ -2606,6 +2639,7 @@ BEGIN TRY
                                        AND SchemaSmith.fn_StripBracketWrapping(ic.[IndexName]) = di.[IndexName]
     JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND si.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT
     WHERE (ic.[IsUnique] = 1 OR si.is_primary_key = 1) AND ic.[ColumnStore] = 0 AND si.[type] IN (1, 2)
+      AND ISNULL(OBJECTPROPERTY(si.[object_id], 'TableIsMemoryOptimized'), 0) = 0
       AND NOT EXISTS (SELECT * FROM #IndexesToDropForColumnChanges cc WITH (NOLOCK)
                        WHERE cc.[Schema] = di.[Schema] AND cc.[TableName] = di.[TableName] AND SchemaSmith.fn_StripBracketWrapping(cc.[IndexName]) = di.[IndexName])
       AND NOT EXISTS (SELECT * FROM sys.fulltext_indexes fi WHERE fi.[object_id] = si.[object_id] AND fi.unique_index_id = si.index_id)
@@ -2742,6 +2776,8 @@ BEGIN TRY
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  Dropping ' + REPLACE(REPLACE(CASE WHEN IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' ' + REPLACE(REPLACE(di.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(di.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(QUOTENAME(di.[IndexName]), '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   CASE WHEN IsConstraint = 1
                                        THEN 'IF OBJECT_ID(N''' + REPLACE((di.[Schema] + '.' + QUOTENAME(di.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL ALTER TABLE ' + di.[Schema] + '.' + di.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(di.[IndexName]) + od.[With] + ';'
+                                       WHEN ISNULL(OBJECTPROPERTY(OBJECT_ID(di.[Schema] + '.' + di.[TableName]), 'TableIsMemoryOptimized'), 0) = 1
+                                       THEN 'IF INDEXPROPERTY(OBJECT_ID(N''' + REPLACE((di.[Schema] + '.' + di.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + '''), N''' + REPLACE(di.[IndexName], '''', '''''') + ''', ''IndexID'') IS NOT NULL ALTER TABLE ' + di.[Schema] + '.' + di.[TableName] + ' DROP INDEX ' + QUOTENAME(di.[IndexName]) + ';'
                                        ELSE 'IF INDEXPROPERTY(OBJECT_ID(N''' + REPLACE((di.[Schema] + '.' + di.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + '''), N''' + REPLACE(di.[IndexName], '''', '''''') + ''', ''IndexID'') IS NOT NULL DROP INDEX ' + QUOTENAME(di.[IndexName]) + ' ON ' + di.[Schema] + '.' + di.[TableName] + od.[With] + ';'
                                        END + CHAR(13) + CHAR(10) +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, N''' + REPLACE(dk.[Kind], '''', '''''') + ''', N''' + REPLACE((di.[Schema] + '.' + di.[TableName] + '.' + QUOTENAME(di.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'', ' + CASE WHEN od.[With] <> '' THEN '''online''' ELSE 'NULL' END + ');'
@@ -2754,7 +2790,8 @@ BEGIN TRY
                                   CROSS APPLY (SELECT [Kind] = CASE WHEN di.IsConstraint = 1 THEN 'constraint'
                                                                     WHEN EXISTS (SELECT 1 FROM sys.xml_indexes x WHERE x.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND x.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT) THEN 'xmlIndex'
                                                                     ELSE 'index' END) dk
-                                  ORDER BY CASE WHEN [IsClustered] = 0 THEN 0 ELSE 1 END
+                                  -- A memory-optimized table takes no ALTER TABLE but the columnstore's own drop while it has one, so that goes first.
+                                  ORDER BY CASE WHEN ISNULL(OBJECTPROPERTY(OBJECT_ID(di.[Schema] + '.' + di.[TableName]), 'TableIsMemoryOptimized'), 0) = 1 AND INDEXPROPERTY(OBJECT_ID(di.[Schema] + '.' + di.[TableName]), di.[IndexName], 'IsColumnstore') = 1 THEN 0 ELSE 1 END, CASE WHEN [IsClustered] = 0 THEN 0 ELSE 1 END
                                   FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 

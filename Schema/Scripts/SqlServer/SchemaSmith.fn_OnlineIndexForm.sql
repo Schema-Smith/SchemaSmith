@@ -26,6 +26,7 @@ RETURN
     FROM (SELECT [Reason] = CASE WHEN SchemaSmith.fn_OnlineOperationsAvailable() = 0
                                  THEN 'online index operations need Enterprise or Developer edition, or Azure SQL, on SQL Server 2012 or later'
                                  WHEN @ColumnStore = 1 THEN 'a columnstore index is built offline'
+                                 WHEN ISNULL(OBJECTPROPERTY(@ObjectId, 'TableIsMemoryOptimized'), 0) = 1 THEN 'the table is memory-optimized'
                                  END) a
     CROSS APPLY (SELECT [Resumable] = CASE WHEN @MaxDuration IS NOT NULL AND @IsConstraint = 0 AND SchemaSmith.fn_ServerMajorVersion() >= 15
                                             AND NOT EXISTS (SELECT 1 FROM sys.columns c

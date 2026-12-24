@@ -1153,7 +1153,7 @@ statements, and `Require` is refused at the start of the deploy, naming the tabl
 | A compression or fill-factor rebuild, including an XML compression change | `ALTER INDEX … REBUILD WITH (…, ONLINE = ON)`; for a table's own compression or XML compression (its heap or its clustered index), `ALTER TABLE … REBUILD WITH (…, ONLINE = ON)` |
 | A changed clustered index that is not unique, dropped to be built again | dropped `WITH (ONLINE = ON)` |
 | A column whose type, length, nullability or collation changes (SQL Server 2016+) | `ALTER COLUMN … WITH (ONLINE = ON)` |
-| A columnstore, XML, spatial or JSON index | built the plain way: none has an online build here |
+| A columnstore, XML, spatial or JSON index, or any index on a memory-optimized table | built the plain way: none has an online build here |
 
 To change a unique key on a table under `Require`, set the table's `OnlineApply` to `Prefer` for that deploy and run it
 when the table can be held. The old key stays in force until the new one is built; see
