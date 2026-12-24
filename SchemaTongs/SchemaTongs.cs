@@ -1051,7 +1051,22 @@ SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
         }
     }
 
+    // The file each object took this run. Where the file system ignores case, an object whose name differs only in case from
+    // an earlier one's gets a file of its own: name~2.sql.
+    private Dictionary<string, string> _takenFiles;
+
     private string ResolveOutputPath(string baseFolderPath, string fileName)
+    {
+        _takenFiles ??= new Dictionary<string, string>(FileSystemCase.IsIgnoredIn(_templatePath) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var path = FindOutputPath(baseFolderPath, fileName);
+        var n = 1;
+        while (_takenFiles.TryGetValue(path, out var owner) && !string.Equals(owner, fileName, StringComparison.Ordinal))
+            path = FindOutputPath(baseFolderPath, $"{Path.GetFileNameWithoutExtension(fileName)}~{++n}{Path.GetExtension(fileName)}");
+        _takenFiles[path] = fileName;
+        return path;
+    }
+
+    private string FindOutputPath(string baseFolderPath, string fileName)
     {
         var folderName = GetRelativeFolderName(baseFolderPath);
         if (_folderIndexes.TryGetValue(folderName, out var index))

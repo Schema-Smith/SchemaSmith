@@ -26,6 +26,7 @@ public class HostileNameCastTests : HostileNameCastSharedTests
     protected override string DatabaseConnectionString => _databaseConnection;
     protected override string Schema => "s" + H;
     protected override string H => "a'b%c\"d.e\\f,g h éΩ";
+    protected override bool KeepsTableNamesApart() => true;
     protected override string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
 
     [OneTimeSetUp]

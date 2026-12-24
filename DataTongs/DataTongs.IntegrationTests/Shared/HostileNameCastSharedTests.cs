@@ -34,6 +34,8 @@ public abstract class HostileNameCastSharedTests
     protected abstract string Quote(string name);
     // How a user names the table in Tables:N:Name.
     protected virtual string SettingsTableName => string.IsNullOrEmpty(Schema) ? Quote(Table) : $"{Quote(Schema)}.{Quote(Table)}";
+    // True where the source holds two tables whose names differ only in case.
+    protected abstract bool KeepsTableNamesApart();
     protected virtual void CreateSchema(IDbCommand command) { }
     protected virtual void DropSchema(IDbCommand command) { }
     protected virtual IEnumerable<string> Batches(string script) => new[] { script };
@@ -81,6 +83,65 @@ public abstract class HostileNameCastSharedTests
         using (var probe = _connection.CreateCommand())
             if (Platform == Platform.MySQL && TargetVersionDetector.Detect(probe, Platform, Database).ServerComparable is > 0 and < 800)
                 Assert.Ignore("DataTongs writes no merge script below MySQL 8.0, by design.");
+        var (errors, progress) = Cast(encoding, SettingsTableName);
+
+        var scripts = Directory.GetFiles(_outputDir, "*.sql");
+        Assert.That(errors, Is.Empty, "the cast reported errors");
+        Assert.That(scripts, Has.Length.EqualTo(1), "one script for the one table; the run wrote: "
+            + string.Join(", ", Directory.GetFiles(_outputDir, "*", SearchOption.AllDirectories).Select(Path.GetFileName))
+            + " / progress: " + string.Join(" / ", progress));
+
+        Exec($"DELETE FROM {Target} WHERE {Quote(Key)} = 2");
+        Exec($"UPDATE {Target} SET {Quote(Value)} = 'changed' WHERE {Quote(Key)} = 1");
+        Exec($"INSERT INTO {Target} ({Quote(Key)}, {Quote(Value)}) VALUES (9, 'stray')");
+        foreach (var batch in Batches(File.ReadAllText(scripts[0])))
+            Exec(batch);
+
+        Assert.That(Rows(), Is.EqualTo("1:one|2:two|3:three"), "the rows as they were extracted");
+    }
+
+    // On Windows and macOS two tables whose names differ only in case share one data file, and one table's rows were lost.
+    [Test]
+    public void TwoTablesWhoseNamesDifferOnlyInCase_AreRefusedWhereTheyWouldShareAFile()
+    {
+        string lower = Qualified("pair"), upper = Qualified("PAIR");
+        var twoTables = KeepsTableNamesApart();
+        var oneFile = Directory.Exists(_outputDir.ToUpperInvariant());
+        try
+        {
+            Exec($"CREATE TABLE {lower} (id INT NOT NULL PRIMARY KEY, v VARCHAR(40))");
+            Exec($"INSERT INTO {lower} (id, v) VALUES (1, 'lower')");
+            if (twoTables)
+            {
+                Exec($"CREATE TABLE {upper} (id INT NOT NULL PRIMARY KEY, v VARCHAR(40))");
+                Exec($"INSERT INTO {upper} (id, v) VALUES (1, 'upper')");
+            }
+            List<string> Written() => Directory.GetFiles(_outputDir, "*.tabledata").Select(File.ReadAllText).ToList();
+
+            if (twoTables && oneFile)
+            {
+                var refusal = Assert.Throws<RunFailedException>(() => Cast("Json", lower, upper));
+                Assert.That(refusal.Message, Does.Contain("pair").And.Contain("PAIR"));
+                Assert.That(Written(), Is.Empty, "nothing was written");
+            }
+            else
+            {
+                Assert.That(Cast("Json", lower, upper).Errors, Is.Empty);
+                Assert.That(Written(), Has.Some.Contains("lower"));
+                if (twoTables) Assert.That(Written(), Has.Some.Contains("upper"));
+            }
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS {lower}");
+            Exec($"DROP TABLE IF EXISTS {upper}");
+        }
+    }
+
+    private string Qualified(string table) => string.IsNullOrEmpty(Schema) ? Quote(table) : $"{Quote(Schema)}.{Quote(table)}";
+
+    private (List<string> Errors, List<string> Progress) Cast(string encoding, params string[] tables)
+    {
         var errors = new List<string>();
         var progress = new List<string>();
         var errorLog = Substitute.For<ILog>();
@@ -103,7 +164,7 @@ public abstract class HostileNameCastSharedTests
             config["Source:Database"] = Database;
             foreach (var prop in global::Schema.DataAccess.ConnectionString.ReadProperties(config, $"{ConfigPrefix}:ConnectionProperties"))
                 config[$"Source:ConnectionProperties:{prop.Key}"] = prop.Value;
-            config["Tables:0:Name"] = SettingsTableName;
+            for (var i = 0; i < tables.Length; i++) config[$"Tables:{i}:Name"] = tables[i];
             config["ShouldCast:OutputContentFiles"] = "true";
             config["ShouldCast:OutputScripts"] = "true";
             config["ShouldCast:TokenizeScripts"] = "false";
@@ -121,20 +182,7 @@ public abstract class HostileNameCastSharedTests
                 LogFactory.Clear();
             }
         }
-
-        var scripts = Directory.GetFiles(_outputDir, "*.sql");
-        Assert.That(errors, Is.Empty, "the cast reported errors");
-        Assert.That(scripts, Has.Length.EqualTo(1), "one script for the one table; the run wrote: "
-            + string.Join(", ", Directory.GetFiles(_outputDir, "*", SearchOption.AllDirectories).Select(Path.GetFileName))
-            + " / progress: " + string.Join(" / ", progress));
-
-        Exec($"DELETE FROM {Target} WHERE {Quote(Key)} = 2");
-        Exec($"UPDATE {Target} SET {Quote(Value)} = 'changed' WHERE {Quote(Key)} = 1");
-        Exec($"INSERT INTO {Target} ({Quote(Key)}, {Quote(Value)}) VALUES (9, 'stray')");
-        foreach (var batch in Batches(File.ReadAllText(scripts[0])))
-            Exec(batch);
-
-        Assert.That(Rows(), Is.EqualTo("1:one|2:two|3:three"), "the rows as they were extracted");
+        return (errors, progress);
     }
 
     private string Rows()
@@ -145,6 +193,13 @@ public abstract class HostileNameCastSharedTests
         var rows = new List<string>();
         while (reader.Read()) rows.Add($"{reader.GetValue(0)}:{reader.GetValue(1)}");
         return string.Join("|", rows);
+    }
+
+    protected object Scalar(string sql)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = sql;
+        return command.ExecuteScalar();
     }
 
     protected void Exec(string sql)

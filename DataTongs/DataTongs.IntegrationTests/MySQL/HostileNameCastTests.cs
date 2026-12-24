@@ -21,6 +21,7 @@ public class HostileNameCastTests : HostileNameCastSharedTests
     protected override string DatabaseConnectionString => FixtureSetup.GetMainDbConnectionString();
     protected override string Schema => "";
     protected override string H => "a'b%c`d.e\\f,g h éΩ";
+    protected override bool KeepsTableNamesApart() => Convert.ToInt32(Scalar("SELECT @@lower_case_table_names"), System.Globalization.CultureInfo.InvariantCulture) == 0;
     protected override string Quote(string name) => "`" + name.Replace("`", "``") + "`";
     protected override IEnumerable<string> Batches(string script) =>
         script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b));

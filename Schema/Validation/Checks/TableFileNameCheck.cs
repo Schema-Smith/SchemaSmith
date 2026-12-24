@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Schema.Delivery;
@@ -114,7 +115,9 @@ public sealed class TableFileNameCheck : ISchemaCheck
             schemaLess: string.IsNullOrEmpty(TableFileName.NormalizeIdentifier(schema)) || (inSchemaTemplate && (MustBeUnqualified(path) || IsSchemaNameToken(schema))),
             inSchemaTemplate);
         var actual = Path.GetFileName(path);
-        if (!string.Equals(actual, canonical, StringComparison.OrdinalIgnoreCase))
+        // SchemaTongs writes name~2.json for an object whose name differs only in case from another's.
+        var unsuffixed = Regex.Replace(actual, @"~[0-9]+\.json$", ".json", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!string.Equals(actual, canonical, StringComparison.OrdinalIgnoreCase) && !string.Equals(unsuffixed, canonical, StringComparison.OrdinalIgnoreCase))
             yield return new Finding(Severity.Warning, Code, Category, path,
                 $"Object file '{actual}' does not match its canonical name '{canonical}' (from Schema/Name/VariantName). Identity is content, so this is a naming lean, not an error — rename to keep the file a reliable pointer to its object.");
     }

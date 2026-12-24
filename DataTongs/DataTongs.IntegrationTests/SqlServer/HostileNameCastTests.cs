@@ -12,8 +12,9 @@ namespace DataTongs.IntegrationTests.SqlServer;
 
 [Category("SqlServer")]
 [Category("Integration")]
-[TestFixture]
-public class HostileNameCastTests : HostileNameCastSharedTests
+[TestFixture("SQL_Latin1_General_CP1_CI_AS")]
+[TestFixture("Latin1_General_100_CS_AS")]
+public class HostileNameCastTests(string collation) : HostileNameCastSharedTests
 {
     private string _database = "";
     private string _serverConnection = "";
@@ -25,6 +26,7 @@ public class HostileNameCastTests : HostileNameCastSharedTests
     protected override string DatabaseConnectionString => _databaseConnection;
     protected override string Schema => "s" + H;
     protected override string H => "a'b%c[d]e.f\\g,h i éΩ";
+    protected override bool KeepsTableNamesApart() => collation.Contains("_CS_");
     protected override string Quote(string name) => "[" + name.Replace("]", "]]") + "]";
 
     [OneTimeSetUp]
@@ -40,7 +42,7 @@ public class HostileNameCastTests : HostileNameCastSharedTests
         using var connection = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_serverConnection);
         connection.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = $"CREATE DATABASE [{_database}]";
+        command.CommandText = $"CREATE DATABASE [{_database}] COLLATE {collation}";
         command.ExecuteNonQuery();
     }
 

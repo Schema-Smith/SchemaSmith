@@ -110,12 +110,12 @@ public sealed class TableFileResolver
     {
         var clashes = tables
             .GroupBy(t => (Schema: isSchemaTemplate ? "" : (t.Schema ?? "").ToLowerInvariant(), Name: t.Name.ToLowerInvariant()))
-            .Where(g => g.Select(t => t.Name).Distinct(StringComparer.Ordinal).Count() > 1)
+            .Where(g => g.Select(t => (isSchemaTemplate ? "" : t.Schema ?? "", t.Name)).Distinct().Count() > 1)
             .Select(g => string.Join(" and ", g.Select(t => string.IsNullOrEmpty(t.Schema) ? t.Name : $"{t.Schema}.{t.Name}").Distinct(StringComparer.Ordinal)))
             .ToList();
         if (clashes.Count > 0)
             throw new RunFailedException("Tables whose names differ only in case cannot each have a file of their own: "
-                                         + string.Join("; ", clashes) + ". Nothing was extracted. Rename one of each pair, or extract them separately with ObjectList.");
+                                         + string.Join("; ", clashes) + ". Nothing was extracted. Rename one of each pair, or leave the pair out by listing the other objects in ObjectList, which ignores case.");
     }
 
     // PostgreSQL extraction omits the default schema from content, while a hand-written or demo package often

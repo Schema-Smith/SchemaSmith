@@ -185,6 +185,7 @@ public class DataTongs
         var cmd = sourceConnection.CreateCommand();
 
         run = DetectSource(cmd, run);
+        RefuseTablesThatShareAFile(cmd, tables, run);
 
         // A MySQL or MariaDB TIMESTAMP is rendered in the session's time zone. Extract at +00:00 and record it, so the
         // delivery reads the values back in the same zone wherever it runs.
@@ -216,6 +217,45 @@ public class DataTongs
 
         sourceConnection.Close();
         LogSummary(tablesProcessed, errors);
+    }
+
+    // Two tables whose names differ only in case are written to one file where the file system ignores case, and the second
+    // replaces the first's rows. A name listed in two spellings that the source reads as one table is left alone.
+    private void RefuseTablesThatShareAFile(IDbCommand cmd, List<TableConfig> tables, CastRun run)
+    {
+        var clashes = tables
+            .Select(t => ParseTableName(t.TableName, run.SourceDb))
+            .Select(t => (Schema: run.SchemaTemplateMode ? run.SourceSchema : t.Schema, t.Name))
+            .Distinct()
+            .GroupBy(t => MergeScriptHelper.EncodeTableDisplayName(t.Schema, t.Name, run.SchemaTemplateMode), StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .ToList();
+        if (clashes.Count == 0 || !FileSystemCase.IsIgnoredIn(run.OutputContents ? run.ContentsPath : run.ScriptPath)) return;
+
+        var stored = StoredTableNames(cmd);
+        var refused = clashes
+            .Select(g => g.Where(stored.Contains).Select(t => FormatTableName(t.Schema, t.Name)).ToList())
+            .Where(g => g.Count > 1)
+            .Select(g => string.Join(" and ", g))
+            .ToList();
+        if (refused.Count > 0)
+            throw new RunFailedException("Tables whose names differ only in case cannot each have a data file of their own here: "
+                                         + string.Join("; ", refused) + ". Nothing was extracted. Extract them in separate runs, each with a ContentPath and ScriptPath of its own.");
+    }
+
+    // Every table as the source spells it.
+    private HashSet<(string Schema, string Name)> StoredTableNames(IDbCommand cmd)
+    {
+        cmd.CommandText = _platform.GetBasePlatform() switch
+        {
+            Platform.PostgreSQL => "SELECT ns.nspname, tbl.relname FROM pg_class tbl JOIN pg_namespace ns ON ns.oid = tbl.relnamespace",
+            Platform.MySQL => "SELECT '', TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE()",
+            _ => "SELECT SCHEMA_NAME([schema_id]), [name] FROM sys.objects"
+        };
+        using var reader = cmd.ExecuteReader();
+        var names = new HashSet<(string, string)>();
+        while (reader.Read()) names.Add(($"{reader[0]}", $"{reader[1]}"));
+        return names;
     }
 
     // On MySQL 5.7 and MariaDB the catalog reads a table another session's DDL holds as absent, or with no columns or keys,

@@ -96,6 +96,16 @@ public class TableFileResolverTests
             TableFileResolver.RefuseCaseOnlyNames([("t1", "Orders"), ("t1", "ORDERS")], isSchemaTemplate: true));
     }
 
+    // PostgreSQL holds two schemas whose names differ only in case, and a table of each lands in the same file.
+    [Test]
+    public void OneTableNameInTwoSchemasThatDifferOnlyInCase_IsRefusedByName()
+    {
+        var e = Assert.Throws<Schema.Utility.RunFailedException>(() =>
+            TableFileResolver.RefuseCaseOnlyNames([("Sales", "Orders"), ("sales", "Orders")], isSchemaTemplate: false));
+
+        Assert.That(e.Message, Does.Contain("Sales.Orders").And.Contain("sales.Orders"));
+    }
+
     [Test]
     public void Resolve_NoExistingFileForTable_ReturnsCanonicalBarePath()
     {

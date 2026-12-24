@@ -214,7 +214,8 @@ public class TableFileNameCheckTests
         StubTableFiles(
             (Path.Join(TemplateFolder("Enum Types"), "public.order_status.json"), TableJson("public", "order_status")),
             (Path.Join(TemplateFolder("Enum Types"), "public.order_status.EU.json"), TableJson("public", "order_status", "EU", "region='EU'")),
-            (Path.Join(TemplateFolder("Sequences"), "order_number.json"), TableJson("", "order_number")));
+            (Path.Join(TemplateFolder("Sequences"), "order_number.json"), TableJson("", "order_number")),
+            (Path.Join(TemplateFolder("Sequences"), "Order_Number~2.json"), TableJson("", "Order_Number")));
 
         var findings = new TableFileNameCheck().Run(Context(Platform.PostgreSQL)).ToList();
 

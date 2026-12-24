@@ -158,6 +158,31 @@ public class TableFileNameReconciliationTests
         }
     }
 
+    // On Windows and macOS the two views share a file name, and the second extracted replaced the first.
+    [Test]
+    public void TwoViewsWhoseNamesDifferOnlyInCase_KeepAFileEach_AndTheSameOnesTheNextTime()
+    {
+        ExecSource("CREATE VIEW public.\"Pair\" AS SELECT 1 AS upper_one; CREATE VIEW public.pair AS SELECT 2 AS lower_one");
+        try
+        {
+            var productPath = Path.Join(Path.GetTempPath(), $"SchemaTongsCasePg_{Guid.NewGuid():N}");
+            List<string> Views() => Directory.GetFiles(Path.Join(productPath, "Templates", TemplateName, "Views")).Order()
+                .Select(f => $"{Path.GetFileName(f)}: {File.ReadAllText(f)}").ToList();
+
+            Extract(productPath);
+            var first = Views();
+            Extract(productPath);
+
+            Assert.That(first, Has.Count.EqualTo(2));
+            Assert.That(first, Has.One.Contains("upper_one").And.One.Contains("lower_one"), string.Join("\n", first));
+            Assert.That(Views(), Is.EqualTo(first));
+        }
+        finally
+        {
+            ExecSource("DROP VIEW IF EXISTS public.\"Pair\", public.pair");
+        }
+    }
+
     // One table whose file differs from its name only in case: the file is renamed to match.
     [Test]
     public void AFileNamedForTheTableInAnotherCase_IsRenamedToMatch()
@@ -267,7 +292,7 @@ CREATE TABLE sales.invoice (
             ["Product:Name"] = ProductName,
             ["Template:Name"] = TemplateName,
             ["ShouldCast:Tables"] = "true",
-            ["ShouldCast:Views"] = "false",
+            ["ShouldCast:Views"] = "true",
             ["ShouldCast:Procedures"] = "false",
             ["ShouldCast:Functions"] = "false",
             ["ShouldCast:DomainTypes"] = "false",
