@@ -109,6 +109,111 @@ public class TableFileNameReconciliationTests
             + string.Join("; ", findings.Select(f => f.Message)) + " (files: " + string.Join(", ", files) + ")");
     }
 
+    // Where the file system ignores case the second of each pair has a ~2 file, which every tool has to read.
+    [Test]
+    public void ObjectsWhoseNamesDifferOnlyInCase_AllDeployFromTheExtractedPackage()
+    {
+        string source = $"{_db}_cs", target = $"{_db}_cst";
+        _tempProductPath = Path.Join(Path.GetTempPath(), $"SchemaTongsCasePairs_{Guid.NewGuid():N}");
+        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_masterConnectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        try
+        {
+            foreach (var db in new[] { source, target }) Run(cmd, $"CREATE DATABASE [{db}] COLLATE Latin1_General_100_CS_AS");
+            conn.ChangeDatabase(source);
+            foreach (var sql in new[]
+                     {
+                         "CREATE VIEW dbo.Vw AS SELECT 1 AS upper_one", "CREATE VIEW dbo.vw AS SELECT 1 AS lower_one",
+                         "CREATE PROCEDURE dbo.Pr AS SELECT 'upper'", "CREATE PROCEDURE dbo.pr AS SELECT 'lower'",
+                         "CREATE SEQUENCE dbo.Sq AS INT INCREMENT BY 3", "CREATE SEQUENCE dbo.sq AS INT INCREMENT BY 4"
+                     }) Run(cmd, sql);
+            string[] expected = ["Pr upper", "pr lower", "Sq 3", "sq 4", "Vw upper", "vw lower"];
+            Assert.That(CasePairs(cmd), Is.EquivalentTo(expected), "the source holds what the test is about");
+
+            RunTool(CasePairConfig(source, source), "", () => new global::SchemaTongs.SchemaTongs(Platform.SqlServer).CastTemplate());
+            var files = PackageFiles();
+            RunTool(CasePairConfig(source, source), "", () => new global::SchemaTongs.SchemaTongs(Platform.SqlServer).CastTemplate());
+            Assert.That(PackageFiles(), Is.EqualTo(files), "extracted again");
+            if (FileSystemCase.IsIgnoredIn(_tempProductPath))
+                Assert.That(files.Keys.Count(k => k.Contains("~2.")), Is.EqualTo(3), "one suffixed file for each pair: " + string.Join(", ", files.Keys));
+
+            var validation = RunTool(CasePairConfig(source, target), "--Validate", () => SchemaQuench.Program.Main([]));
+            Assert.That(validation.Where(l => l.Contains("SS-")), Has.Exactly(1).Items.And.All.Contains("SS-DUP-004").And.All.Contains("dbo.Sq"));
+
+            RunTool(CasePairConfig(source, target), "", () => SchemaQuench.Program.Main([]));
+            conn.ChangeDatabase(target);
+            Assert.That(CasePairs(cmd), Is.EquivalentTo(expected), "deployed to an empty database");
+        }
+        finally
+        {
+            conn.ChangeDatabase("master");
+            foreach (var db in new[] { source, target }) Schema.IntegrationTests.SqlServer.TestDatabaseDrop.Drop(cmd, db);
+            Directory.Delete(_tempProductPath, recursive: true);
+        }
+    }
+
+    private static List<string> CasePairs(IDbCommand cmd)
+    {
+        cmd.CommandText = """
+            SELECT o.name + ' ' + COALESCE(CONVERT(VARCHAR(10), s.increment), CASE WHEN m.definition LIKE '%upper%' THEN 'upper' ELSE 'lower' END)
+              FROM sys.objects o LEFT JOIN sys.sequences s ON s.object_id = o.object_id LEFT JOIN sys.sql_modules m ON m.object_id = o.object_id
+             WHERE o.schema_id = SCHEMA_ID('dbo') AND o.name COLLATE Latin1_General_CI_AS IN ('Vw', 'Pr', 'Sq')
+            """;
+        var found = new List<string>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read()) found.Add(reader.GetString(0));
+        return found;
+    }
+
+    private Dictionary<string, string> PackageFiles() =>
+        Directory.GetFiles(_tempProductPath, "*", SearchOption.AllDirectories).ToDictionary(f => Path.GetRelativePath(_tempProductPath, f), File.ReadAllText);
+
+    private IConfigurationRoot CasePairConfig(string source, string mainDb)
+    {
+        var config = BuildConfig();
+        config["Source:Database"] = source;
+        config["ScriptTokens:MainDb"] = mainDb;
+        config["SchemaPackagePath"] = _tempProductPath;
+        config["ShouldCast:Tables"] = "false";
+        foreach (var kind in new[] { "Views", "Procedures", "Sequences" }) config[$"ShouldCast:{kind}"] = "true";
+        return config;
+    }
+
+    // What the tool logged; a run that logs an error or exits with one fails here.
+    private static List<string> RunTool(IConfigurationRoot config, string commandLine, Action run)
+    {
+        List<string> lines = [], errors = [];
+        var log = Substitute.For<ILog>();
+        log.When(l => l.Error(Arg.Any<object>())).Do(ci => errors.Add($"{ci.ArgAt<object>(0)}"));
+        log.When(l => l.Warn(Arg.Any<object>())).Do(ci => { lock (lines) lines.Add($"{ci.ArgAt<object>(0)}"); });
+        log.When(l => l.Info(Arg.Any<object>())).Do(ci => { lock (lines) lines.Add($"{ci.ArgAt<object>(0)}"); });
+        var environment = Substitute.For<IEnvironment>();
+        environment.CommandLine.Returns(commandLine);
+        lock (FactoryContainer.SharedLockObject)
+        {
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+            FactoryContainer.Register(config);
+            FactoryContainer.Register(environment);
+            LogFactory.Register("ErrorLog", log);
+            LogFactory.Register("ProgressLog", log);
+            try
+            {
+                Schema.Checkpointing.FileCheckpointManager.GetFromFactory().DeleteCheckpoints(ProductName);
+                run();
+            }
+            finally
+            {
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+            }
+        }
+        Assert.That(errors, Is.Empty);
+        environment.DidNotReceive().Exit(Arg.Is<int>(c => c != 0));
+        return lines;
+    }
+
     private static void Run(IDbCommand cmd, string sql)
     {
         cmd.CommandText = sql;
@@ -130,7 +235,7 @@ public class TableFileNameReconciliationTests
             ["Target:Port"] = root["SqlServer:Port"],
             ["Target:User"] = root["SqlServer:User"],
             ["Target:Password"] = root["SqlServer:Password"],
-            ["ScriptTokens:MainDB"] = _db,
+            ["ScriptTokens:MainDb"] = _db,
             ["Product:Path"] = _tempProductPath,
             ["Product:Name"] = ProductName,
             ["Template:Name"] = TemplateName,

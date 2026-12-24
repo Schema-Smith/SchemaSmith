@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System.IO;
+using System.Linq;
 using log4net;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
@@ -53,6 +54,23 @@ public class PatchBuilderTests
             var product = JObject.Parse(File.ReadAllText(Path.Join(_output, "Product.json")));
             Assert.That(product["DropTablesRemovedFromProduct"].Value<bool>(), Is.False);
         });
+    }
+
+    // The second of two objects whose names differ only in case has a ~2 file, which is a name like any other here.
+    [Test]
+    public void Build_CopiesASuffixedFile_AndNotTheOneItIsNamedAfter()
+    {
+        var views = Path.Join(_source, "Templates", "Main", "Views");
+        Directory.CreateDirectory(views);
+        File.WriteAllText(Path.Join(views, "dbo.Vw.sql"), "first");
+        File.WriteAllText(Path.Join(views, "dbo.vw~2.sql"), "second");
+        var manifest = Path.Join(_root, "m.txt");
+        File.WriteAllText(manifest, "Templates/Main/Views/dbo.vw~2.sql\n");
+
+        new PatchBuilder().Build(new PatchBuildRequest { SourcePath = _source, ManifestPath = manifest, OutputPath = _output, Zip = false });
+
+        var copied = Directory.GetFiles(Path.Join(_output, "Templates", "Main", "Views"));
+        Assert.That(copied.Select(f => $"{Path.GetFileName(f)}:{File.ReadAllText(f)}"), Is.EqualTo(new[] { "dbo.vw~2.sql:second" }));
     }
 
     // A patch carries only the templates its manifest touches; an order entry with no folder stopped --Validate and the deploy.

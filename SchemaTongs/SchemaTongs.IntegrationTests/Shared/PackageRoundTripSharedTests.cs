@@ -233,6 +233,92 @@ public abstract class PackageRoundTripSharedTests
         Assert.That(string.Concat(Directory.GetFiles(_productPath, "*t.json", SearchOption.AllDirectories).Select(File.ReadAllText)), Does.Contain(@"_latin1\\'"));
     }
 
+    // Where the file system ignores case the second of each pair has a ~2 file, which every tool has to read.
+    [Test]
+    public void ObjectsWhoseNamesDifferOnlyInCase_AllDeployFromTheExtractedPackage()
+    {
+        bool sequences;
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT @@lower_case_table_names";
+            if (Convert.ToInt32(cmd.ExecuteScalar()) != 0) Assert.Ignore("This server reads the two names as one.");
+            sequences = Platform == Platform.MariaDb && !VersionOf(cmd).StartsWith("10.2.");
+            Run(cmd, "CREATE TABLE t (id INT NOT NULL PRIMARY KEY)");
+            Run(cmd, "CREATE VIEW Vw AS SELECT 1 AS upper_one");
+            Run(cmd, "CREATE VIEW vw AS SELECT 1 AS lower_one");
+            Run(cmd, "CREATE TRIGGER Tr BEFORE INSERT ON t FOR EACH ROW SET NEW.id = NEW.id + 10");
+            // MySQL's trigger names ignore case on every setting.
+            if (Platform == Platform.MariaDb) Run(cmd, "CREATE TRIGGER tr BEFORE UPDATE ON t FOR EACH ROW SET NEW.id = NEW.id + 20");
+            if (sequences) Run(cmd, "CREATE SEQUENCE Sq INCREMENT BY 3");
+            if (sequences) Run(cmd, "CREATE SEQUENCE sq INCREMENT BY 4");
+        }
+        var source = CasePairs(_sourceDb, sequences);
+        var expected = new List<string> { "Vw upper_one", "vw lower_one", "Tr INSERT 10" };
+        if (Platform == Platform.MariaDb) expected.Add("tr UPDATE 20");
+        if (sequences) expected.AddRange(["Sq 3", "sq 4"]);
+        Assert.That(source, Is.EqualTo(expected), "the source holds what the test is about");
+
+        Extract("Tables", "Views", "TableTriggers", "Sequences");
+        var files = PackageFiles();
+        Extract("Tables", "Views", "TableTriggers", "Sequences");
+        Assert.That(PackageFiles(), Is.EqualTo(files), "extracted again");
+        if (FileSystemCase.IsIgnoredIn(_productPath))
+            Assert.That(files.Keys.Count(k => k.Contains("~2.")), Is.EqualTo(expected.Count / 2), "one suffixed file for each pair: " + string.Join(", ", files.Keys));
+
+        Validate();
+        Quench();
+        Assert.That(CasePairs(_targetDb, sequences), Is.EqualTo(source), "deployed to an empty database");
+        Quench();
+        Assert.Multiple(() =>
+        {
+            Assert.That(CasePairs(_targetDb, sequences), Is.EqualTo(source));
+            Assert.That(ChangesApplied(_targetDb), Is.Zero, "a redeploy finds nothing to change");
+        });
+    }
+
+    private Dictionary<string, string> PackageFiles() =>
+        Directory.GetFiles(_productPath, "*", SearchOption.AllDirectories).ToDictionary(f => Path.GetRelativePath(_productPath, f), File.ReadAllText);
+
+    private List<string> CasePairs(string db, bool sequences)
+    {
+        using var conn = Open(db);
+        using var cmd = conn.CreateCommand();
+        var found = new List<string>();
+        void Read(string sql)
+        {
+            cmd.CommandText = sql;
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) found.Add(string.Join(" ", Enumerable.Range(0, reader.FieldCount).Select(i => $"{reader.GetValue(i)}")));
+        }
+        foreach (var view in new[] { "Vw", "vw" })
+        {
+            cmd.CommandText = $"SELECT * FROM {view}";
+            using var reader = cmd.ExecuteReader();
+            found.Add($"{view} {reader.GetName(0)}");
+        }
+        Read($"SELECT TRIGGER_NAME, EVENT_MANIPULATION, RIGHT(TRIM(ACTION_STATEMENT), 2) FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = '{db}' ORDER BY EVENT_MANIPULATION");
+        if (sequences) Read("SELECT 'Sq', increment FROM Sq UNION ALL SELECT 'sq', increment FROM sq");
+        return found;
+    }
+
+    private void Validate()
+    {
+        var errors = new List<string>();
+        var exitCode = RunTool(_targetDb, errors, [], () =>
+        {
+            SchemaQuench.Program.Main([]);
+            return 0;
+        }, "--Validate --ExitNonZeroOnWarning");
+        Assert.Multiple(() =>
+        {
+            Assert.That(errors, Is.Empty);
+            // The warning that names each pair, and nothing about the files' names.
+            Assert.That(exitCode, Is.EqualTo(_log.Any(l => l.Contains("SS-DUP-004")) ? 1 : 0), string.Join("\n", _log));
+            Assert.That(_log.Where(l => l.Contains("SS-") && !l.Contains("SS-DUP-004")), Is.Empty);
+        });
+    }
+
     private static string VersionOf(IDbCommand cmd)
     {
         cmd.CommandText = "SELECT VERSION()";
@@ -307,7 +393,7 @@ public abstract class PackageRoundTripSharedTests
         });
     }
 
-    private int RunTool(string mainDb, List<string> errors, string[] kinds, Func<int> run)
+    private int RunTool(string mainDb, List<string> errors, string[] kinds, Func<int> run, string commandLine = "")
     {
         _log.Clear();
         var errorLog = Substitute.For<ILog>();
@@ -315,7 +401,9 @@ public abstract class PackageRoundTripSharedTests
         var progressLog = Substitute.For<ILog>();
         progressLog.When(l => l.Error(Arg.Any<object>())).Do(ci => errors.Add(ci.ArgAt<object>(0)?.ToString() ?? ""));
         progressLog.When(l => l.Info(Arg.Any<object>())).Do(ci => { lock (_log) _log.Add(ci.ArgAt<object>(0)?.ToString() ?? ""); });
+        progressLog.When(l => l.Warn(Arg.Any<object>())).Do(ci => { lock (_log) _log.Add(ci.ArgAt<object>(0)?.ToString() ?? ""); });
         var environment = Substitute.For<IEnvironment>();
+        environment.CommandLine.Returns(commandLine);
         var exitCode = 0;
         environment.When(e => e.Exit(Arg.Any<int>())).Do(ci => exitCode = ci.ArgAt<int>(0));
         lock (FactoryContainer.SharedLockObject)
