@@ -145,9 +145,10 @@ The editor `.json-schemas` that give you red-squiggle validation in your IDE are
    ```
    ```
    Regenerating .json-schemas for Shop (SqlServer)...
-   Done. 0 created, 1 updated, 3 already current.
+   Done. 0 created, 1 updated, 4 already current.
    All package files already reference their schema.
    ```
+   (That count is SQL Server's and MariaDB's; expect 6 already current on PostgreSQL and 3 on MySQL.)
 4. Re-run `--Validate` → `PASS — no issues found`, exit `0`. The staleness finding is gone.
    ```bash
    # from course6-module-06
@@ -198,7 +199,7 @@ cd <engine>/Package && schematongs --WriteSchemasOnly && cd ../..
 ```
 Regenerating .json-schemas for Shop (SqlServer)...
 WARNING: 'tables.sqlserver.schema' could not be parsed (Unterminated string. Expected delimiter: ". Path '', line 2, position 0.) and was regenerated from the current model. Any hand-authored "Extensions" governance it carried (required properties, enum rules) was NOT preserved and must be re-applied.
-Done. 0 created, 1 updated, 3 already current.
+Done. 0 created, 1 updated, 4 already current.
 All package files already reference their schema.
 ```
 

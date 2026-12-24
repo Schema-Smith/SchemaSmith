@@ -28,25 +28,25 @@ fleet. Each engine folder ships:
 ## Setup: stand up an owned fleet
 
 SchemaSmith only drops tables it **owns** (ones it deployed itself) — so first deploy the `baseline/` product to
-both tenants. Create + seed them — one loop per engine, each with its own seed (PostgreSQL has no
-`IF NOT EXISTS` for databases, so its create reports "already exists" on a second run — harmless):
+both tenants. Create + seed them — one pair of lines per engine, each with its own seed. `lab_confirm_db` marks each
+database as the lab's, and Cleanup drops only what carries that mark on your own server. A second run reuses them:
 
 ```bash
 # from course6-module-05
+bash -c '. ../lab-sql.sh && for d in shop_patch_canary shop_patch_scratch; do lab_confirm_db sqlserver $d; done'
 for db in shop_patch_canary shop_patch_scratch; do
-  ../lab-sql.sh sqlserver master "IF DB_ID('$db') IS NULL CREATE DATABASE [$db]"
   ../lab-sql.sh sqlserver "$db" --file ../course6-setup/seed/sqlserver/shop.sql
 done
+bash -c '. ../lab-sql.sh && for d in shop_patch_canary shop_patch_scratch; do lab_confirm_db postgres $d; done'
 for db in shop_patch_canary shop_patch_scratch; do
-  ../lab-sql.sh postgres postgres "CREATE DATABASE $db"
   ../lab-sql.sh postgres "$db" --file ../course6-setup/seed/postgres/shop.sql
 done
+bash -c '. ../lab-sql.sh && for d in shop_patch_canary shop_patch_scratch; do lab_confirm_db mysql $d; done'
 for db in shop_patch_canary shop_patch_scratch; do
-  ../lab-sql.sh mysql information_schema "CREATE DATABASE IF NOT EXISTS \`$db\`"
   ../lab-sql.sh mysql "$db" --file ../course6-setup/seed/mysql/shop.sql
 done
+bash -c '. ../lab-sql.sh && for d in shop_patch_canary shop_patch_scratch; do lab_confirm_db mariadb $d; done'
 for db in shop_patch_canary shop_patch_scratch; do
-  ../lab-sql.sh mariadb information_schema "CREATE DATABASE IF NOT EXISTS \`$db\`"
   ../lab-sql.sh mariadb "$db" --file ../course6-setup/seed/mariadb/shop.sql
 done
 ```
@@ -184,6 +184,17 @@ with all their data. Confirm — each line counts the four Shop tables in the ca
 # -> 4  (all survive; the stamp held the line)
 ```
 
+And the new column — each line counts it on one engine:
+
+```bash
+# from course6-module-05
+../lab-sql.sh sqlserver shop_patch_canary "SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.OrderItem') AND name = 'PriceReviewBatch'"
+../lab-sql.sh postgres shop_patch_canary "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'orderitem' AND column_name = 'pricereviewbatch'"
+../lab-sql.sh mysql shop_patch_canary "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'shop_patch_canary' AND table_name = 'OrderItem' AND column_name = 'PriceReviewBatch'"
+../lab-sql.sh mariadb shop_patch_canary "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'shop_patch_canary' AND table_name = 'OrderItem' AND column_name = 'PriceReviewBatch'"
+# -> 1
+```
+
 The patch is idempotent — re-run it and nothing changes. That's an emergency schema change delivered to one
 tenant fast, with no collateral.
 
@@ -200,14 +211,13 @@ baseline cannot put foreign keys back over orphaned rows:
 
 ```bash
 # from course6-module-05
-../lab-sql.sh sqlserver master "DROP DATABASE IF EXISTS shop_patch_scratch; CREATE DATABASE shop_patch_scratch"
+bash -c '. ../lab-sql.sh && lab_remove_db sqlserver shop_patch_scratch && lab_confirm_db sqlserver shop_patch_scratch'
 ../lab-sql.sh sqlserver shop_patch_scratch --file ../course6-setup/seed/sqlserver/shop.sql
-../lab-sql.sh postgres postgres "DROP DATABASE IF EXISTS shop_patch_scratch WITH (FORCE)"
-../lab-sql.sh postgres postgres "CREATE DATABASE shop_patch_scratch"
+bash -c '. ../lab-sql.sh && lab_remove_db postgres shop_patch_scratch && lab_confirm_db postgres shop_patch_scratch'
 ../lab-sql.sh postgres shop_patch_scratch --file ../course6-setup/seed/postgres/shop.sql
-../lab-sql.sh mysql information_schema "DROP DATABASE IF EXISTS shop_patch_scratch; CREATE DATABASE shop_patch_scratch"
+bash -c '. ../lab-sql.sh && lab_remove_db mysql shop_patch_scratch && lab_confirm_db mysql shop_patch_scratch'
 ../lab-sql.sh mysql shop_patch_scratch --file ../course6-setup/seed/mysql/shop.sql
-../lab-sql.sh mariadb information_schema "DROP DATABASE IF EXISTS shop_patch_scratch; CREATE DATABASE shop_patch_scratch"
+bash -c '. ../lab-sql.sh && lab_remove_db mariadb shop_patch_scratch && lab_confirm_db mariadb shop_patch_scratch'
 ../lab-sql.sh mariadb shop_patch_scratch --file ../course6-setup/seed/mariadb/shop.sql
 ```
 
@@ -236,11 +246,10 @@ Drop the two dedicated tenants on each engine:
 
 ```bash
 # from course6-module-05
-../lab-sql.sh sqlserver master "DROP DATABASE IF EXISTS shop_patch_canary; DROP DATABASE IF EXISTS shop_patch_scratch"
-../lab-sql.sh postgres postgres "DROP DATABASE IF EXISTS shop_patch_canary WITH (FORCE)"
-../lab-sql.sh postgres postgres "DROP DATABASE IF EXISTS shop_patch_scratch WITH (FORCE)"
-../lab-sql.sh mysql information_schema "DROP DATABASE IF EXISTS shop_patch_canary; DROP DATABASE IF EXISTS shop_patch_scratch"
-../lab-sql.sh mariadb information_schema "DROP DATABASE IF EXISTS shop_patch_canary; DROP DATABASE IF EXISTS shop_patch_scratch"
+bash -c '. ../lab-sql.sh && for d in shop_patch_canary shop_patch_scratch; do lab_remove_db sqlserver $d; done'
+bash -c '. ../lab-sql.sh && for d in shop_patch_canary shop_patch_scratch; do lab_remove_db postgres $d; done'
+bash -c '. ../lab-sql.sh && for d in shop_patch_canary shop_patch_scratch; do lab_remove_db mysql $d; done'
+bash -c '. ../lab-sql.sh && for d in shop_patch_canary shop_patch_scratch; do lab_remove_db mariadb $d; done'
 ```
 
 ## The principle

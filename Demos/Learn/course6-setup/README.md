@@ -134,3 +134,22 @@ Each tenant database is dropped and recreated, then reseeded, reported as `PASS 
 databases these scripts created are ever dropped.** On your own server, a database carrying one of
 these names that the labs didn't create is refused and left untouched — you'll be told to rename or
 move it. Nothing of yours is at risk.
+
+## Clean up
+
+When you've finished with the tenants, drop them and the `datafix_user` account, one pair of lines per engine:
+
+```bash
+# from course6-setup
+bash -c '. ../lab-sql.sh && for d in shop_tenant_a shop_tenant_b shop_tenant_c; do lab_remove_db sqlserver $d; done'
+../lab-sql.sh sqlserver master "IF SUSER_ID('datafix_user') IS NOT NULL DROP LOGIN datafix_user"
+bash -c '. ../lab-sql.sh && for d in shop_tenant_a shop_tenant_b shop_tenant_c; do lab_remove_db postgres $d; done'
+../lab-sql.sh postgres postgres "DROP ROLE IF EXISTS datafix_user"
+bash -c '. ../lab-sql.sh && for d in shop_tenant_a shop_tenant_b shop_tenant_c; do lab_remove_db mysql $d; done'
+../lab-sql.sh mysql information_schema "DROP USER IF EXISTS 'datafix_user'@'%'"
+bash -c '. ../lab-sql.sh && for d in shop_tenant_a shop_tenant_b shop_tenant_c; do lab_remove_db mariadb $d; done'
+../lab-sql.sh mariadb information_schema "DROP USER IF EXISTS 'datafix_user'@'%'"
+```
+
+Keep that order on PostgreSQL: the role owns a schema in each tenant, so it can't be dropped before them. On your
+own server, run only your engine's lines, and skip the second one if `datafix_user` was there before the setup.
