@@ -141,6 +141,20 @@ public abstract class ReadGuardSharedTests : ObjectScriptDeployFixture
         ["Target:DriftHelperDatabase"] = _helper, ["Target:User"] = DriftAccount, ["Target:Password"] = DriftPassword,
     };
 
+    // Limited to some tables, the check covers those and no others: a hidden table is refused by name when it is asked for, and
+    // does not stop a run that asks only for the one the account reads.
+    private Action OnlyAHiddenTableItNames_StopsALimitedRun(string because)
+    {
+        var hidden = RunDrift(settings: new Dictionary<string, string>(AsTheDriftAccount()) { ["Target:Tables:0"] = Hidden });
+        var seen = RunDrift(settings: new Dictionary<string, string>(AsTheDriftAccount()) { ["Target:Tables:0"] = Seen });
+        return () =>
+        {
+            Assert.That(hidden.ExitCode, Is.EqualTo(2), hidden.Describe());
+            Assert.That(hidden.Log, Has.Some.Contains(Hidden).And.Some.Contains(because), hidden.Describe());
+            Assert.That(seen.ExitCode, Is.EqualTo(0), seen.Describe());
+        };
+    }
+
     private void TheTargetHasNoHelpersToCountWith() => Exec($"DROP FUNCTION IF EXISTS `{MainDb}`.SchemaSmith_TableColumnCount");
 
     // The target has no helpers to count with, so the drift account must be shown, from its grants, to read every declared
@@ -153,6 +167,7 @@ public abstract class ReadGuardSharedTests : ObjectScriptDeployFixture
         try
         {
             var refused = RunDrift(settings: AsTheDriftAccount());
+            var limited = OnlyAHiddenTableItNames_StopsALimitedRun("cannot be shown to read");
             Exec($"GRANT SELECT ON `{MainDb}`.* TO '{DriftAccount}'@'%'");
             var clean = RunDrift(settings: AsTheDriftAccount());
 
@@ -161,6 +176,7 @@ public abstract class ReadGuardSharedTests : ObjectScriptDeployFixture
                 Assert.That(refused.ExitCode, Is.EqualTo(2), refused.Describe());
                 Assert.That(refused.Log, Has.Some.Contains($"Drift could not check {MainDb}").And.Contain(Hidden).And.Not.Contain($"{Seen},"), refused.Describe());
                 Assert.That(clean.ExitCode, Is.EqualTo(0), clean.Describe());
+                limited();
             });
         }
         finally
@@ -203,39 +219,15 @@ public abstract class ReadGuardSharedTests : ObjectScriptDeployFixture
         Exec($"GRANT SELECT ON `{MainDb}`.`{Seen}` TO '{DriftAccount}'@'%'; GRANT EXECUTE ON `{MainDb}`.* TO '{DriftAccount}'@'%'");
 
         var run = RunDrift(settings: AsTheDriftAccount());
+        Exec($"GRANT SELECT (id) ON `{MainDb}`.`{Hidden}` TO '{DriftAccount}'@'%'; ALTER TABLE `{MainDb}`.`{Hidden}` ADD COLUMN by_hand INT");
+        var limited = OnlyAHiddenTableItNames_StopsALimitedRun("only some of the columns");
 
         Assert.Multiple(() =>
         {
             Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
             Assert.That(run.Log, Has.Some.Contains(Hidden).And.Some.Contains("holds no privilege"), run.Describe());
+            limited();
         });
-    }
-
-    // Limited to some tables, the check covers those and no others: the hidden table is refused by name when it is asked for,
-    // with the target's helpers to count or without, and does not stop a run that asks only for the one the account reads.
-    [TestCase(true)]
-    [TestCase(false)]
-    public void Tier2_ARunLimitedToSomeTables_IsRefusedOnlyForAHiddenOneItNames(bool targetHasHelpers)
-    {
-        Exec($"GRANT SELECT ON `{MainDb}`.`{Seen}` TO '{DriftAccount}'@'%'; GRANT SELECT (id) ON `{MainDb}`.`{Hidden}` TO '{DriftAccount}'@'%'; GRANT EXECUTE ON `{MainDb}`.* TO '{DriftAccount}'@'%'");
-        Exec($"ALTER TABLE `{MainDb}`.`{Hidden}` ADD COLUMN by_hand INT");
-        if (!targetHasHelpers) TheTargetHasNoHelpersToCountWith();
-        try
-        {
-            var hidden = RunDrift(settings: new Dictionary<string, string>(AsTheDriftAccount()) { ["Target:Tables:0"] = Hidden });
-            var seen = RunDrift(settings: new Dictionary<string, string>(AsTheDriftAccount()) { ["Target:Tables:0"] = Seen });
-
-            Assert.Multiple(() =>
-            {
-                Assert.That(hidden.ExitCode, Is.EqualTo(2), hidden.Describe());
-                Assert.That(hidden.Log, Has.Some.Contains(Hidden).And.Some.Contains(targetHasHelpers ? "only some of the columns" : "cannot be shown to read"), hidden.Describe());
-                Assert.That(seen.ExitCode, Is.EqualTo(0), seen.Describe());
-            });
-        }
-        finally
-        {
-            if (!targetHasHelpers) Deploy();
-        }
     }
 
     // A declared tablespace is read from InnoDB's catalog, which needs PROCESS; without it, SHOW CREATE TABLE shows it with a
