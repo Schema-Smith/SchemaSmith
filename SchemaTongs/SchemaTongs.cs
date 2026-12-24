@@ -600,14 +600,41 @@ SELECT STRING_AGG(c.oid::regclass::text, ', ' ORDER BY c.relname)
             command.Parameters.Clear();
             return false;
         }
-        command.CommandText = tree + @"
-SELECT STRING_AGG(i.indexrelid::regclass::text, ', ' ORDER BY 1)
-  FROM tree JOIN pg_index i ON i.indrelid = tree.oid
- WHERE tree.oid <> to_regclass(@t) AND NOT EXISTS (SELECT 1 FROM pg_inherits ih WHERE ih.inhrelid = i.indexrelid)";
+        // What the engine copied from the parent is left out by its own mark: an index by pg_inherits, a check by its inherited
+        // count, a key and a trigger by their parent (tgparentid is PostgreSQL 13; on 12 a copy is internal). A column's
+        // default and NOT NULL carry none, so they are compared with the parent's.
+        command.CommandText = tree + @", part AS (
+  SELECT c.oid, c.relname, c.reloptions, c.relrowsecurity, ih.inhparent
+    FROM tree JOIN pg_class c ON c.oid = tree.oid JOIN pg_inherits ih ON ih.inhrelid = c.oid WHERE c.oid <> to_regclass(@t)),
+col AS (
+  SELECT p.oid, a.attname, a.attnum, a.attnotnull, pa.attnotnull AS parent_notnull, pg_get_expr(d.adbin, d.adrelid) AS def, pg_get_expr(pd.adbin, pd.adrelid) AS parent_def
+    FROM part p
+    JOIN pg_attribute a ON a.attrelid = p.oid AND a.attnum > 0 AND NOT a.attisdropped
+    JOIN pg_attribute pa ON pa.attrelid = p.inhparent AND pa.attname = a.attname AND NOT pa.attisdropped
+    LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    LEFT JOIN pg_attrdef pd ON pd.adrelid = pa.attrelid AND pd.adnum = pa.attnum),
+own AS (
+  SELECT i.indrelid AS oid, 1 AS k, 'index ' || quote_ident(x.relname) AS what FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid
+   WHERE NOT EXISTS (SELECT 1 FROM pg_inherits ih WHERE ih.inhrelid = i.indexrelid)
+  UNION ALL SELECT conrelid, 2, 'check ' || quote_ident(conname) FROM pg_constraint WHERE contype = 'c' AND coninhcount = 0
+  UNION ALL SELECT conrelid, 3, 'foreign key ' || quote_ident(conname) FROM pg_constraint WHERE contype = 'f' AND conparentid = 0
+  UNION ALL SELECT stxrelid, 4, 'statistics ' || quote_ident(stxname) FROM pg_statistic_ext
+  UNION ALL SELECT tgrelid, 5, 'trigger ' || quote_ident(tgname) FROM pg_trigger t WHERE NOT tgisinternal AND COALESCE(to_jsonb(t) ->> 'tgparentid', '0') = '0'
+  UNION ALL SELECT polrelid, 6, 'policy ' || quote_ident(polname) FROM pg_policy
+  UNION ALL SELECT oid, 7, 'row-level security' FROM part WHERE relrowsecurity
+  UNION ALL SELECT oid, 8, 'default of ' || quote_ident(attname) FROM col WHERE def IS DISTINCT FROM parent_def
+  UNION ALL SELECT oid, 9, 'NOT NULL on ' || quote_ident(attname) FROM col WHERE attnotnull AND NOT parent_notnull
+  UNION ALL SELECT oid, 10, 'its comment' FROM part WHERE obj_description(oid, 'pg_class') IS NOT NULL
+  UNION ALL SELECT oid, 11, 'comment on ' || quote_ident(attname) FROM col WHERE col_description(oid, attnum) IS NOT NULL
+  UNION ALL SELECT oid, 12, 'storage parameters' FROM part WHERE reloptions IS NOT NULL),
+named AS (
+  SELECT p.relname, quote_ident(p.relname) || ' (' || STRING_AGG(o.what, ', ' ORDER BY o.k, o.what) || ')' AS line
+    FROM part p JOIN own o ON o.oid = p.oid GROUP BY p.oid, p.relname)
+SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
         var local = command.ExecuteScalar() as string;
         command.Parameters.Clear();
         if (local != null)
-            _progressLog.Warn($"    {schema}.{table} has partitions with indexes of their own, which a package does not declare: {local}. The table is extracted without them.");
+            _progressLog.Warn($"    {schema}.{table} has partitions with something of their own that a package does not declare: {local}. The table is extracted without them.");
         return true;
     }
 

@@ -57,6 +57,20 @@ public class PartitionedTableExtractionTests
                 CREATE INDEX ix_events_2026_local ON public.events_2026 (id);
                 CREATE FUNCTION public.events_touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
                 CREATE TRIGGER trg_events AFTER INSERT ON public.events FOR EACH ROW EXECUTE FUNCTION public.events_touch();
+                CREATE TABLE public.kinds (id int PRIMARY KEY);
+                CREATE TABLE public.plain (id int NOT NULL DEFAULT 1 CHECK (id > 0), v int, w int, r int REFERENCES public.kinds (id)) PARTITION BY RANGE (id);
+                CREATE STATISTICS public.st_plain (dependencies) ON v, w FROM public.plain;
+                CREATE INDEX ix_plain ON public.plain (v);
+                COMMENT ON TABLE public.plain IS 'the parent';
+                CREATE TABLE public.plain_1 PARTITION OF public.plain FOR VALUES FROM (0) TO (10);
+                CREATE TABLE public.own (id int NOT NULL, v int, w int, z int, k int) PARTITION BY RANGE (id);
+                CREATE TABLE public.own_1 PARTITION OF public.own FOR VALUES FROM (0) TO (10) WITH (fillfactor = 70);
+                ALTER TABLE public.own_1 ADD CONSTRAINT ck_own_1 CHECK (v > 0), ADD CONSTRAINT fk_own_1 FOREIGN KEY (k) REFERENCES public.kinds (id),
+                    ALTER COLUMN w SET DEFAULT 7, ALTER COLUMN z SET NOT NULL, ENABLE ROW LEVEL SECURITY;
+                CREATE STATISTICS public.st_own_1 (dependencies) ON v, w FROM public.own_1;
+                CREATE POLICY pol_own_1 ON public.own_1 USING (id > 0);
+                CREATE TRIGGER trg_own_1 AFTER INSERT ON public.own_1 FOR EACH ROW EXECUTE FUNCTION public.events_touch();
+                COMMENT ON TABLE public.own_1 IS 'the first'; COMMENT ON COLUMN public.own_1.v IS 'its v';
                 """;
             cmd.ExecuteNonQuery();
         }
@@ -125,6 +139,30 @@ public class PartitionedTableExtractionTests
     public void AnIndexAPartitionHasOfItsOwn_IsNamedInAWarning()
     {
         Assert.That(_warnings, Has.Some.Contains("ix_events_2026_local"));
+    }
+
+    // Each of these is lost when the package is deployed to an empty database, so each is named.
+    [TestCase("check ck_own_1")]
+    [TestCase("foreign key fk_own_1")]
+    [TestCase("statistics st_own_1")]
+    [TestCase("trigger trg_own_1")]
+    [TestCase("policy pol_own_1")]
+    [TestCase("row-level security")]
+    [TestCase("default of w")]
+    [TestCase("NOT NULL on z")]
+    [TestCase("its comment")]
+    [TestCase("comment on v")]
+    [TestCase("storage parameters")]
+    public void WhatAPartitionHasOfItsOwn_IsNamedInAWarning(string part)
+    {
+        Assert.That(_warnings.SingleOrDefault(w => w.Contains("public.own ")) ?? "(no warning names public.own)", Does.Contain(part).And.Contain("own_1"));
+    }
+
+    // What the partitioned table gives its partitions is in the package already.
+    [Test]
+    public void APartitionWithNothingOfItsOwn_IsNotWarnedAbout()
+    {
+        Assert.That(_warnings.Where(w => w.Contains("plain")), Is.Empty);
     }
 
     private IConfigurationRoot BuildConfig(IConfigurationRoot root)
