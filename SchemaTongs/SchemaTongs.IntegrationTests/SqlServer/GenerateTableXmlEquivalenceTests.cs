@@ -389,73 +389,6 @@ CREATE NONCLUSTERED INDEX IX_XmlEquivFileGroup_Somedata ON dbo.XmlEquivFileGroup
         conn.Close();
     }
 
-    [Test]
-    public void GenerateTableXml_CdcFilegroup_ExtractsSameModelAs_GenerateTableJson()
-    {
-        // #417: the legacy XML encoding must carry CdcFilegroup exactly as the JSON proc does, or a pre-2016
-        // target's extraction would silently drop the placement.
-        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_testConnectionString);
-        conn.Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"
-IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND is_cdc_enabled = 1) EXEC sys.sp_cdc_enable_db;
-CREATE TABLE dbo.XmlEquivCdcFg (Id INT NOT NULL PRIMARY KEY, Val INT NULL);
-EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'XmlEquivCdcFg', @role_name = NULL, @filegroup_name = N'FG_Test';
-";
-        cmd.ExecuteNonQuery();
-
-        var jsonModel = (SqlServerTable)PlatformDeserializer.DeserializeTable(GenerateTableJson(cmd, "dbo", "XmlEquivCdcFg"), Platform.SqlServer);
-        var xmlModel = (SqlServerTable)PlatformDeserializer.DeserializeTable(
-            ModelXmlSerializer.FromIngestXml(GenerateTableXml(cmd, "dbo", "XmlEquivCdcFg")), Platform.SqlServer);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(jsonModel.CdcFilegroup, Is.EqualTo("[FG_Test]"));
-            Assert.That(xmlModel.CdcFilegroup, Is.EqualTo("[FG_Test]"));
-            Assert.That(NormalizeMinusExtensions(xmlModel), Is.EqualTo(NormalizeMinusExtensions(jsonModel)));
-        });
-
-        conn.Close();
-    }
-
-    [Test]
-    public void GenerateTableXml_CdcSupportsNetChanges_ExtractsSameModelAs_GenerateTableJson()
-    {
-        // #426: the legacy XML encoding must carry net changes and CdcIndexName exactly as the JSON proc does.
-        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_testConnectionString);
-        conn.Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"
-IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND is_cdc_enabled = 1) EXEC sys.sp_cdc_enable_db;
-CREATE TABLE dbo.XmlEquivCdcNet (Id INT NOT NULL PRIMARY KEY, Val INT NULL);
-EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'XmlEquivCdcNet', @role_name = NULL, @supports_net_changes = 1;
-CREATE TABLE dbo.XmlEquivCdcNetUix (Id INT NOT NULL, Val INT NULL);
-CREATE UNIQUE INDEX UX_XmlEquivCdcNetUix ON dbo.XmlEquivCdcNetUix (Id);
-EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'XmlEquivCdcNetUix', @role_name = NULL, @supports_net_changes = 1, @index_name = N'UX_XmlEquivCdcNetUix';
-";
-        cmd.ExecuteNonQuery();
-
-        var jsonModel = (SqlServerTable)PlatformDeserializer.DeserializeTable(GenerateTableJson(cmd, "dbo", "XmlEquivCdcNet"), Platform.SqlServer);
-        var xmlModel = (SqlServerTable)PlatformDeserializer.DeserializeTable(
-            ModelXmlSerializer.FromIngestXml(GenerateTableXml(cmd, "dbo", "XmlEquivCdcNet")), Platform.SqlServer);
-        var jsonUix = (SqlServerTable)PlatformDeserializer.DeserializeTable(GenerateTableJson(cmd, "dbo", "XmlEquivCdcNetUix"), Platform.SqlServer);
-        var xmlUix = (SqlServerTable)PlatformDeserializer.DeserializeTable(
-            ModelXmlSerializer.FromIngestXml(GenerateTableXml(cmd, "dbo", "XmlEquivCdcNetUix")), Platform.SqlServer);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(jsonModel.CdcSupportsNetChanges, Is.True);
-            Assert.That(xmlModel.CdcSupportsNetChanges, Is.True);
-            Assert.That(NormalizeMinusExtensions(xmlModel), Is.EqualTo(NormalizeMinusExtensions(jsonModel)));
-            Assert.That(xmlModel.CdcIndexName, Is.Null);
-            Assert.That(xmlUix.CdcIndexName, Is.EqualTo("[UX_XmlEquivCdcNetUix]"));
-            Assert.That(xmlUix.CdcSupportsNetChanges, Is.True);
-            Assert.That(NormalizeMinusExtensions(xmlUix), Is.EqualTo(NormalizeMinusExtensions(jsonUix)));
-        });
-
-        conn.Close();
-    }
-
     private string GenerateTableJson(IDbCommand cmd, string schema, string table)
     {
         cmd.CommandText = $"EXEC [SchemaSmith].GenerateTableJSON @p_Schema = '{schema}', @p_Table = '{table}'";
@@ -467,7 +400,7 @@ EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'XmlEquivC
 
     // FOR XML output is split across rows once it exceeds ~2033 chars, so concatenate every row into the
     // single <Table> document.
-    private string GenerateTableXml(IDbCommand cmd, string schema, string table)
+    internal static string GenerateTableXml(IDbCommand cmd, string schema, string table)
     {
         cmd.CommandText = $"EXEC [SchemaSmith].GenerateTableXml @p_Schema = '{schema}', @p_Table = '{table}'";
         using var reader = cmd.ExecuteReader();
@@ -481,7 +414,7 @@ EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'XmlEquivC
     // element, which SerializeXNode maps to null (then omitted on serialize); "" and absent are semantically
     // identical for these placeholder fields (OldName, Collation, mask/encryption sentinels), so normalizing
     // both to absent asserts the meaningful model is identical without a spurious ""-vs-null mismatch.
-    private static string NormalizeMinusExtensions(Table table)
+    internal static string NormalizeMinusExtensions(Table table)
     {
         var token = JToken.Parse(JsonHelper.Serialize(table));
         Normalize(token);

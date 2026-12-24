@@ -31,6 +31,7 @@ namespace Schema.IntegrationTests.SqlServer;
 /// the function; this suite does not prove it fires.
 /// </summary>
 [Category("SqlServer")]
+[Category("ServerGlobal")]
 [Category("Integration")]
 [TestFixture]
 [NonParallelizable]
@@ -64,7 +65,8 @@ public class RebuildBlockedReasonTests
 
         // Mirrors SchemaQuench.IntegrationTests.SqlServer.FixtureSetup: enabled from inside the database,
         // after kindling, which is the sequence already proven in CI.
-        ExecWithDeadlockRetry("EXEC sys.sp_cdc_enable_db");
+        using (var cmd = _connection.CreateCommand())
+            CdcTestDatabase.Enable(cmd);
     }
 
     [OneTimeTearDown]

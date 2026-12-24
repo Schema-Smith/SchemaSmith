@@ -6,11 +6,13 @@ using System.Data.Common;
 using System.Threading;
 using Schema.DataAccess;
 using Schema.Domain;
+using Schema.IntegrationTests.SqlServer;
 using Schema.Utility;
 
 namespace SchemaQuench.IntegrationTests.SqlServer;
 
 [Category("SqlServer")]
+[Category("ServerGlobal")]
 [NonParallelizable]
 public class TableQuench_CDCTests : BaseTableQuenchTests
 {
@@ -53,6 +55,28 @@ public class TableQuench_CDCTests : BaseTableQuenchTests
         // Out of retries -- run it once more unguarded so the real error surfaces rather than a
         // synthesized one that hides which command failed.
         cmd.ExecuteNonQuery();
+    }
+
+    // The set-up makes the jobs so that no capture session runs beside the tests; an enable that started one anyway would
+    // bring back the deadlocks this avoids, and nothing else here would notice.
+    [Test]
+    public void AnEnable_DoesNotStartTheCaptureJobTheSetUpMade()
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mainDb);
+        using var cmd = conn.CreateCommand();
+        try
+        {
+            cmd.CommandText = "CREATE TABLE dbo.CdcJobNotStarted (Id INT NOT NULL PRIMARY KEY); "
+                              + "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'CdcJobNotStarted', @role_name = NULL";
+            ExecuteWithDeadlockRetry(cmd);
+            Assert.That(CdcTestDatabase.Jobs(cmd), Is.EqualTo(new[] { "capture", "cleanup" }));
+            // The Agent records a start request a moment after it is made.
+            Thread.Sleep(2000);
+            Assert.That(CdcTestDatabase.StartedJobs(cmd), Is.Empty);
+        }
+        finally { DropCdcTable(cmd, "CdcJobNotStarted"); }
     }
 
     [Test]
@@ -1089,6 +1113,7 @@ EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'CdcComput
         conn.Open();
         conn.ChangeDatabase(_mainDb);
         using var cmd = conn.CreateCommand();
+        CdcTestDatabase.Enable(cmd);
         cmd.CommandText = $@"
 IF NOT EXISTS (SELECT 1 FROM sys.filegroups WHERE [name] = '{CdcFilegroup}')
 BEGIN

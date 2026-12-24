@@ -323,6 +323,18 @@ def pick_projects(wanted, known):
     return [k for k in known if not names or k.rsplit("/", 1)[-1] in names]
 
 
+def solution_root(folder):
+    """The nearest folder at or above this one that holds SchemaSmith.sln, or None. Tests find the packages and documents
+    they read by the same walk from their own binary, so a process copy without one fails dozens of tests one by one."""
+    folder = os.path.abspath(folder)
+    while not os.path.isfile(os.path.join(folder, "SchemaSmith.sln")):
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
+    return folder
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -357,6 +369,8 @@ def main(argv):
     pp.add_argument("known", nargs="+")
     n = sub.add_parser("leftover-names")
     n.add_argument("names", nargs="*")
+    sr = sub.add_parser("solution-root")
+    sr.add_argument("--dir", required=True)
     args = parser.parse_args(argv)
 
     if args.command == "plan":
@@ -394,6 +408,14 @@ def main(argv):
             print(f"no bin named '{args.bin}' in {args.plan}", file=sys.stderr)
             return 1
         print(match[0])
+        return 0
+    if args.command == "solution-root":
+        root = solution_root(args.dir)
+        if root is None:
+            print(f"{args.dir} is not inside a clone: no SchemaSmith.sln in it or above it. Tests run from a copy there cannot find "
+                  "the packages and documents they read; put the results folder inside the clone, under TestResults.", file=sys.stderr)
+            return 1
+        print(root)
         return 0
     if args.command == "globals-sql":
         print("SHOW GLOBAL VARIABLES WHERE Variable_name IN (" + ", ".join(f"'{g}'" for g in SERVER_GLOBALS) + ")")

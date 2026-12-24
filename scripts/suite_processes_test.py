@@ -348,5 +348,17 @@ class ProcessCounts(unittest.TestCase):
                 sp.parse_processes(bad)
 
 
+class SolutionRootTests(unittest.TestCase):
+    def test_a_folder_inside_the_clone_finds_it_whether_or_not_it_exists_yet(self):
+        inside = os.path.join(ROOT, "TestResults", "suite-processes", "not-made-yet", "bin")
+        self.assertEqual(sp.solution_root(inside), ROOT)
+        self.assertEqual(sp.main(["solution-root", "--dir", inside]), 0)
+
+    def test_a_folder_outside_any_clone_is_refused(self):
+        with tempfile.TemporaryDirectory() as outside:
+            self.assertIsNone(sp.solution_root(outside))
+            self.assertEqual(sp.main(["solution-root", "--dir", outside]), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

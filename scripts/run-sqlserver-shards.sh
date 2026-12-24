@@ -23,11 +23,13 @@ extra=("$@")
 mkdir -p "$results"
 results="$(cd "$results" && pwd)"
 native() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
+py=$(find_python) || exit 1
+"$py" -B scripts/suite_processes.py solution-root --dir "$(native "$results")" > /dev/null || exit 1
 
-# The three heaviest fixtures, which run Program.Main, get a process of their own; the TableQuench fixtures run
+# The four heaviest fixtures, which run Program.Main, get a process of their own; the TableQuench fixtures run
 # beside the smaller assemblies; everything else is the complement of both, so a new fixture cannot be left out.
-heavy='FullyQualifiedName~.DeployPathTableFeatureTests|FullyQualifiedName~.SchemaTemplateHappyPathTests|FullyQualifiedName~.TemplateTargetsHappyPathTests'
-not_heavy='FullyQualifiedName!~.DeployPathTableFeatureTests&FullyQualifiedName!~.SchemaTemplateHappyPathTests&FullyQualifiedName!~.TemplateTargetsHappyPathTests'
+heavy='FullyQualifiedName~.DeployPathTableFeatureTests|FullyQualifiedName~.DeployPathCdcTests|FullyQualifiedName~.SchemaTemplateHappyPathTests|FullyQualifiedName~.TemplateTargetsHappyPathTests'
+not_heavy='FullyQualifiedName!~.DeployPathTableFeatureTests&FullyQualifiedName!~.DeployPathCdcTests&FullyQualifiedName!~.SchemaTemplateHappyPathTests&FullyQualifiedName!~.TemplateTargetsHappyPathTests'
 table_quench='FullyQualifiedName~.TableQuench_'
 
 # CI's SQL Server leg has no other engine beside it, which these need.

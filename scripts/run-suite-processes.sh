@@ -24,8 +24,9 @@
 #                                     run counts as no gate: it is not recorded or kept as a green run to compare with
 # After each run its times are printed beside the newest earlier green run's, and any dump file SQL Server wrote while its
 # tests ran is named, its log and dump text copied to the results folder. Both are information: neither fails the run.
-# A MySQL or MariaDb fixture in the ServerGlobal category sets a global that breaks other tests, so with several
-# processes it runs in one more, started when that engine's others have ended. The globals the tests set are read before
+# A fixture in the ServerGlobal category changes something the whole server shares and breaks other tests by it (a MySQL or
+# MariaDb global, SQL Server's CDC jobs in msdb), or needs the server quiet, so with several processes it runs in one
+# more, started when that engine's others have ended. The globals the MySQL family's tests set are read before
 # and after each engine's processes, and a difference fails the run: a killed setter cannot put its value back.
 # The unit projects run first, as run-gate.sh runs them. The run refuses to start while an engine holds a database
 # named like a test database, and names every database it leaves.
@@ -167,6 +168,8 @@ compare_globals() {
     printf '%s\n' "${changed:-the reading failed}" | sed 's/^/    /'
   done
 }
+
+"$py" -B scripts/suite_processes.py solution-root --dir "$(native "$results")" > /dev/null || exit 1
 
 echo "-- build: started $(date +%H:%M:%S)"
 dotnet build SchemaSmith.sln -v q --nologo > "$results/build.log" 2>&1 || { tail -n 30 "$results/build.log"; exit 1; }
