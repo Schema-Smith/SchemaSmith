@@ -245,7 +245,7 @@ Column, index, CHECK and foreign-key names are case-insensitive on every setting
 A server on setting `1` or `2` has two consequences worth knowing:
 
 - **Extraction:** SchemaTongs run against a server on setting `1` writes lowercase table names, because the server holds no other spelling. Setting `2` keeps the declared spelling.
-- **Case-colliding tables:** a template that declares two tables whose names differ only in case is refused (exit code `2`) on a server on setting `1` or `2`, before any database is touched -- the server would hold one table for both. Variants gated by `ShouldApplyExpression` are not a collision. [`--Validate`](validate.md) reports such a pair as `SS-DUP-001` whatever the target.
+- **Case-colliding tables:** a template that declares two tables whose names differ only in case is refused (exit code `2`) on a server on setting `1` or `2`, before any database is touched -- the server would hold one table for both. Variants gated by `ShouldApplyExpression` are not a collision. [`--Validate`](validate.md) warns about such a pair with `SS-DUP-004`, since it has no server to ask.
 
 ## Names outside a SQL Server database's code page
 

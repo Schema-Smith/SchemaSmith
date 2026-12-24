@@ -245,7 +245,7 @@ public class DuplicationCheckTests
     {
         var template = new Template { Name = "Main" };
         Modeled(level).Add(template, "public", "order_status", null);
-        Modeled(level).Add(template, "public", "ORDER_STATUS", null);
+        Modeled(level).Add(template, "public", "order_status", null);
 
         var findings = new DuplicationCheck().Run(Context(Product(), template)).ToList();
 
@@ -304,7 +304,7 @@ public class DuplicationCheckTests
         if (expected) Assert.That(findings[0].Message, Does.Contain("policy"));
     }
     // PostgreSQL deploys every name quoted, so names that differ only in case are two objects there, and a package declaring
-    // both deploys both. The other two engines fold case, so there they are still one name declared twice.
+    // both deploys both. Elsewhere the server or the database decides, which a check without a server can only warn about.
     private static Product PostgresProduct() => new() { Name = "Acme", Platform = Platform.PostgreSQL, TemplateOrder = ["Main"] };
 
     [Test]
@@ -344,7 +344,7 @@ public class DuplicationCheckTests
     }
 
     [Test]
-    public void OnMySql_NamesThatDifferOnlyInCase_AreStillDuplicates()
+    public void OnMySql_ColumnsThatDifferOnlyInCase_AreDuplicates_AndTablesAreTheServersToDecide()
     {
         var table = new MySqlTable
         {
@@ -358,8 +358,52 @@ public class DuplicationCheckTests
 
         var findings = new DuplicationCheck().Run(Context(product, template)).ToList();
 
-        Assert.That(findings.Select(f => f.Message), Has.Exactly(1).Contains("Duplicate column name")
-            .And.Exactly(1).Contains("Duplicate table name"));
+        Assert.That(findings.Select(f => $"{f.Code} {f.Severity} {f.Message}"), Has.Exactly(2).Items
+            .And.Exactly(1).StartsWith("SS-DUP-001 Error Duplicate column name")
+            .And.Exactly(1).Matches("^SS-DUP-004 Warning .*'invoice'.*'INVOICE'.*lower_case_table_names"));
+    }
+
+    [Test]
+    public void OnSqlServer_NamesThatDifferOnlyInCase_AreAWarningAtEveryLevel()
+    {
+        var table = new SqlServerTable
+        {
+            Name = "Orders", Schema = "dbo",
+            Columns = { new SqlServerColumn { Name = "Id", DataType = "int" }, new SqlServerColumn { Name = "id", DataType = "int" } },
+            Indexes = { new SqlServerIndex { Name = "IX", IndexColumns = "Id" }, new SqlServerIndex { Name = "ix", IndexColumns = "id" } }
+        };
+        var template = TemplateWithTable("Main", table);
+        template.Tables.Add(new SqlServerTable { Name = "orders", Schema = "dbo" });
+        template.SqlServerSequences.Add(new SqlServerSequence { Schema = "dbo", Name = "Sq" });
+        template.SqlServerSequences.Add(new SqlServerSequence { Schema = "dbo", Name = "sq" });
+
+        var findings = new DuplicationCheck().Run(Context(Product(), template)).ToList();
+
+        Assert.That(findings.Select(f => $"{f.Code} {f.Severity}"), Is.EqualTo(Enumerable.Repeat("SS-DUP-004 Warning", 4)));
+        Assert.That(findings.Select(f => f.Message), Has.Exactly(1).Contains("'dbo.Orders' and 'dbo.orders'").And.Exactly(1).Contains("'dbo.Sq' and 'dbo.sq'")
+            .And.Exactly(1).Contains("'Id' and 'id'").And.Exactly(1).Contains("'IX' and 'ix'"));
+    }
+
+    [TestCase(null, null, "SS-DUP-001")]
+    [TestCase("1 = 1", "1 = 0", "SS-DUP-004")]
+    public void OnSqlServer_ANameDeclaredTwice_IsAnErrorBesideAnotherSpelling_UnlessGated(string firstGate, string secondGate, string expected)
+    {
+        var template = TemplateWithTable("Main", new SqlServerTable { Name = "orders", Schema = "dbo" });
+        template.Tables.Add(new SqlServerTable { Name = "Orders", Schema = "dbo", ShouldApplyExpression = firstGate, VariantName = "a" });
+        template.Tables.Add(new SqlServerTable { Name = "Orders", Schema = "dbo", ShouldApplyExpression = secondGate, VariantName = "b" });
+
+        Assert.That(new DuplicationCheck().Run(Context(Product(), template)).Select(f => f.Code), Is.EqualTo(new[] { expected }));
+    }
+
+    [Test]
+    public void OnMariaDb_SequencesThatDifferOnlyInCase_AreAWarning_AndEventsAnError()
+    {
+        var template = new Template { Name = "Main" };
+        foreach (var name in new[] { "Sq", "sq" }) template.MariaDbSequences.Add(new MariaDbSequence { Name = name });
+        foreach (var name in new[] { "Ev", "ev" }) template.Events.Add(new MySqlEvent { Name = name });
+        var product = new Product { Name = "Acme", Platform = Platform.MariaDb, TemplateOrder = ["Main"] };
+
+        Assert.That(new DuplicationCheck().Run(Context(product, template)).Select(f => f.Code), Is.EqualTo(new[] { "SS-DUP-004", "SS-DUP-001" }));
     }
 
     // ---- SS-DUP-003: PostgreSQL's shared type and relation names ----

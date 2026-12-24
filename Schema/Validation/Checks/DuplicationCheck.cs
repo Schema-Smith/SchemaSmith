@@ -27,6 +27,7 @@ public sealed class DuplicationCheck : ISchemaCheck
     private const string DuplicateCode = "SS-DUP-001";
     private const string MissingVariantNameCode = "SS-DUP-VAR-002";
     private const string TypeNameCode = "SS-DUP-003";
+    private const string CaseCode = "SS-DUP-004";
     private const string Category = "Duplicate";
 
     public IEnumerable<Finding> Run(ValidationContext ctx)
@@ -50,9 +51,10 @@ public sealed class DuplicationCheck : ISchemaCheck
                 t => t.VariantName,
                 "table",
                 $"Template '{template.Name}'",
-                names));
+                names,
+                CaseRule(ctx.Platform)));
 
-            findings.AddRange(CheckModeledObjects(template, names));
+            findings.AddRange(CheckModeledObjects(template, names, CaseRule(ctx.Platform)));
             if (ctx.Platform == Platform.PostgreSQL) findings.AddRange(CheckPostgreSqlTypeNames(template, names));
         }
 
@@ -76,31 +78,33 @@ public sealed class DuplicationCheck : ISchemaCheck
         var location = $"Template '{template.Name}' / Table '{table.Name}'";
         var names = CoherenceCheck.NameComparer(table);
         var findings = new List<Finding>();
+        // On MySQL and MariaDB these names never tell case apart, whatever the server's setting.
+        var caseRule = table is SqlServerTable ? CaseRule(Platform.SqlServer) : null;
 
-        findings.AddRange(CheckNamedGroup(table.Columns, c => c.Name, c => c.ShouldApplyExpression, c => c.VariantName, "column", location, names));
-        findings.AddRange(CheckNamedGroup(table.Indexes, i => i.Name, i => i.ShouldApplyExpression, i => i.VariantName, "index", location, names));
-        findings.AddRange(CheckNamedGroup(table.ForeignKeys, f => f.Name, f => f.ShouldApplyExpression, f => f.VariantName, "foreign key", location, names));
-        findings.AddRange(CheckNamedGroup(table.CheckConstraints, c => c.Name, c => c.ShouldApplyExpression, c => c.VariantName, "check constraint", location, names));
+        findings.AddRange(CheckNamedGroup(table.Columns, c => c.Name, c => c.ShouldApplyExpression, c => c.VariantName, "column", location, names, caseRule));
+        findings.AddRange(CheckNamedGroup(table.Indexes, i => i.Name, i => i.ShouldApplyExpression, i => i.VariantName, "index", location, names, caseRule));
+        findings.AddRange(CheckNamedGroup(table.ForeignKeys, f => f.Name, f => f.ShouldApplyExpression, f => f.VariantName, "foreign key", location, names, caseRule));
+        findings.AddRange(CheckNamedGroup(table.CheckConstraints, c => c.Name, c => c.ShouldApplyExpression, c => c.VariantName, "check constraint", location, names, caseRule));
 
         switch (table)
         {
             case SqlServerTable ssTable:
-                findings.AddRange(CheckNamedGroup(ssTable.XmlIndexes, x => x.Name, x => x.ShouldApplyExpression, x => x.VariantName, "XML index", location, names));
-                findings.AddRange(CheckNamedGroup(ssTable.SpatialIndexes, x => x.Name, x => x.ShouldApplyExpression, x => x.VariantName, "spatial index", location, names));
-                findings.AddRange(CheckNamedGroup(ssTable.JsonIndexes, x => x.Name, x => x.ShouldApplyExpression, x => x.VariantName, "JSON index", location, names));
-                findings.AddRange(CheckNamedGroup(ssTable.Statistics, s => s.Name, s => s.ShouldApplyExpression, s => s.VariantName, "statistic", location, names));
+                findings.AddRange(CheckNamedGroup(ssTable.XmlIndexes, x => x.Name, x => x.ShouldApplyExpression, x => x.VariantName, "XML index", location, names, caseRule));
+                findings.AddRange(CheckNamedGroup(ssTable.SpatialIndexes, x => x.Name, x => x.ShouldApplyExpression, x => x.VariantName, "spatial index", location, names, caseRule));
+                findings.AddRange(CheckNamedGroup(ssTable.JsonIndexes, x => x.Name, x => x.ShouldApplyExpression, x => x.VariantName, "JSON index", location, names, caseRule));
+                findings.AddRange(CheckNamedGroup(ssTable.Statistics, s => s.Name, s => s.ShouldApplyExpression, s => s.VariantName, "statistic", location, names, caseRule));
                 // SqlServer FullTextIndex has no Name property (hand-authored conditional config —
                 // see ImportTableHelper's own comment on the same limitation) — skipped, nothing to
                 // group same-name entries on.
                 break;
             case PostgreSqlTable pgTable:
-                findings.AddRange(CheckNamedGroup(pgTable.Statistics, s => s.Name, s => s.ShouldApplyExpression, s => s.VariantName, "statistic", location, names));
-                findings.AddRange(CheckNamedGroup(pgTable.ExcludeConstraints, e => e.Name, e => e.ShouldApplyExpression, e => e.VariantName, "exclude constraint", location, names));
+                findings.AddRange(CheckNamedGroup(pgTable.Statistics, s => s.Name, s => s.ShouldApplyExpression, s => s.VariantName, "statistic", location, names, caseRule));
+                findings.AddRange(CheckNamedGroup(pgTable.ExcludeConstraints, e => e.Name, e => e.ShouldApplyExpression, e => e.VariantName, "exclude constraint", location, names, caseRule));
                 // #570: two that both apply fail the deploy with 42710.
-                findings.AddRange(CheckNamedGroup(pgTable.Policies, p => p.Name, p => p.ShouldApplyExpression, p => p.VariantName, "policy", location, names));
+                findings.AddRange(CheckNamedGroup(pgTable.Policies, p => p.Name, p => p.ShouldApplyExpression, p => p.VariantName, "policy", location, names, caseRule));
                 break;
             case MySqlTable myTable:
-                findings.AddRange(CheckNamedGroup(myTable.FullTextIndexes, f => f.Name, f => f.ShouldApplyExpression, f => f.VariantName, "full-text index", location, names));
+                findings.AddRange(CheckNamedGroup(myTable.FullTextIndexes, f => f.Name, f => f.ShouldApplyExpression, f => f.VariantName, "full-text index", location, names, caseRule));
                 break;
         }
 
@@ -109,16 +113,16 @@ public sealed class DuplicationCheck : ISchemaCheck
 
     // Declared objects outside Tables/ get the same rule. Their Schema is already resolved by load
     // (SchemaDefaultResolver), so an explicit "public" and an omitted schema are correctly one identity.
-    private static IEnumerable<Finding> CheckModeledObjects(Template template, StringComparer names)
+    private static IEnumerable<Finding> CheckModeledObjects(Template template, StringComparer names, string caseRule)
     {
         var location = $"Template '{template.Name}'";
-        return CheckNamedGroup(template.EnumTypes, e => Qualified(e.Schema, e.Name), e => e.ShouldApplyExpression, e => e.VariantName, "enum type", location, names)
-            .Concat(CheckNamedGroup(template.DomainTypes, d => Qualified(d.Schema, d.Name), d => d.ShouldApplyExpression, d => d.VariantName, "domain type", location, names))
-            .Concat(CheckNamedGroup(template.Sequences, s => Qualified(s.Schema, s.Name), s => s.ShouldApplyExpression, s => s.VariantName, "sequence", location, names))
-            .Concat(CheckNamedGroup(template.MariaDbSequences, s => s.Name, s => s.ShouldApplyExpression, s => s.VariantName, "sequence", location, names))
-            .Concat(CheckNamedGroup(template.SqlServerSequences, s => Qualified(s.Schema, s.Name), s => s.ShouldApplyExpression, s => s.VariantName, "sequence", location, names))
-            .Concat(CheckNamedGroup(template.MaterializedViews, v => Qualified(v.Schema, v.Name), v => v.ShouldApplyExpression, v => v.VariantName, "materialized view", location, names))
-            .Concat(CheckNamedGroup(template.IndexedViews, v => Qualified(v.Schema, v.Name), v => v.ShouldApplyExpression, v => v.VariantName, "indexed view", location, names))
+        return CheckNamedGroup(template.EnumTypes, e => Qualified(e.Schema, e.Name), e => e.ShouldApplyExpression, e => e.VariantName, "enum type", location, names, caseRule)
+            .Concat(CheckNamedGroup(template.DomainTypes, d => Qualified(d.Schema, d.Name), d => d.ShouldApplyExpression, d => d.VariantName, "domain type", location, names, caseRule))
+            .Concat(CheckNamedGroup(template.Sequences, s => Qualified(s.Schema, s.Name), s => s.ShouldApplyExpression, s => s.VariantName, "sequence", location, names, caseRule))
+            .Concat(CheckNamedGroup(template.MariaDbSequences, s => s.Name, s => s.ShouldApplyExpression, s => s.VariantName, "sequence", location, names, caseRule))
+            .Concat(CheckNamedGroup(template.SqlServerSequences, s => Qualified(s.Schema, s.Name), s => s.ShouldApplyExpression, s => s.VariantName, "sequence", location, names, caseRule))
+            .Concat(CheckNamedGroup(template.MaterializedViews, v => Qualified(v.Schema, v.Name), v => v.ShouldApplyExpression, v => v.VariantName, "materialized view", location, names, caseRule))
+            .Concat(CheckNamedGroup(template.IndexedViews, v => Qualified(v.Schema, v.Name), v => v.ShouldApplyExpression, v => v.VariantName, "indexed view", location, names, caseRule))
             .Concat(CheckNamedGroup(template.Events, e => e.Name, e => e.ShouldApplyExpression, e => e.VariantName, "event", location, names));
     }
 
@@ -176,6 +180,14 @@ public sealed class DuplicationCheck : ISchemaCheck
     private static StringComparer NameComparer(Platform platform) =>
         platform == Platform.PostgreSQL ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
+    // What decides whether two names that differ only in case are one, where that is the database's or the server's to say.
+    private static string CaseRule(Platform platform) => platform switch
+    {
+        Platform.SqlServer => "a database with a case-sensitive collation holds both; one with a case-insensitive collation reads them as one name",
+        Platform.MySQL or Platform.MariaDb => "a server with lower_case_table_names 0 holds both; one with 1 or 2 reads them as one name",
+        _ => null
+    };
+
     // A blank name stays blank so CheckNamedGroup's blank-name filter still drops it.
     private static string Qualified(string schema, string name) =>
         string.IsNullOrWhiteSpace(name) || string.IsNullOrEmpty(schema) ? name : $"{schema}.{name}";
@@ -203,7 +215,8 @@ public sealed class DuplicationCheck : ISchemaCheck
         Func<T, string> variantName,
         string level,
         string location,
-        StringComparer names)
+        StringComparer names,
+        string caseRule = null)
     {
         var groups = items
             .Where(i => !string.IsNullOrWhiteSpace(name(i)))
@@ -215,6 +228,14 @@ public sealed class DuplicationCheck : ISchemaCheck
             if (members.Count <= 1) continue;
 
             var allGated = members.All(m => !string.IsNullOrWhiteSpace(gate(m)));
+            var spellings = members.GroupBy(name, StringComparer.Ordinal).ToList();
+            if (!allGated && caseRule != null && spellings.Count > 1
+                && spellings.All(s => s.Count() == 1 || s.All(m => !string.IsNullOrWhiteSpace(gate(m)))))
+            {
+                yield return new Finding(Severity.Warning, CaseCode, Category, location,
+                    $"The {level} names {string.Join(" and ", spellings.Select(s => $"'{s.Key}'"))} at {location} differ only in case: {caseRule}, and this package cannot be deployed there.");
+                continue;
+            }
             if (!allGated)
             {
                 yield return new Finding(Severity.Error, DuplicateCode, Category, location,

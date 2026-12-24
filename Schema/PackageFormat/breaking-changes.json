@@ -108,6 +108,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "`--Validate` warns about two objects whose names differ only in case, where it reported an error",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MariaDB: more than one declaration that applies to one sequence is refused",
       "packageFormat": false
     },
