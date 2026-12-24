@@ -454,7 +454,6 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     private string HoldSql() => $"DELETE FROM {Table("parent")} WHERE id = 1";
     /// <summary>The session waiting on <paramref name="holder"/>'s connection that has turned the triggers off, or null.</summary>
     protected virtual string WaitingSessionSql() => "";
-    protected virtual string EndSessionSql(object session) => "";
 
     // The connection goes while the triggers are off: the server takes the delivery's transaction back, triggers included.
     [Test]
@@ -488,8 +487,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
                 cmd.CommandText = WaitingSessionSql();
                 var session = cmd.ExecuteScalar();
                 if (session is null or DBNull) continue;
-                end.CommandText = EndSessionSql(session);
-                end.ExecuteNonQuery();
+                ServerSession.End(end, Platform, Convert.ToInt64(session));
                 ended++;
             }
             if (!deploy.IsCompleted) hold.Rollback();

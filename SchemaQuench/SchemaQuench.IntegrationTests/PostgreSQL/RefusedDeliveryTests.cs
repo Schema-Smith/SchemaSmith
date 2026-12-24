@@ -131,7 +131,6 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
         SELECT l.pid FROM pg_locks l
          WHERE l.relation = '{Table("row")}'::regclass AND l.mode = 'ShareRowExclusiveLock' AND l.granted AND pg_backend_pid() = ANY(pg_blocking_pids(l.pid))
         """;
-    protected override string EndSessionSql(object session) => $"SELECT pg_terminate_backend({session})";
     protected override string TriggerStates() =>
         $"{Scalar("SELECT string_agg(tgname || '=' || tgenabled::text, ', ' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.rfd_row'::regclass")}";
 }

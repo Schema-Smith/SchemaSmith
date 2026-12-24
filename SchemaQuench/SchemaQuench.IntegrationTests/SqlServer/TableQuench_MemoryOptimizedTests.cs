@@ -629,7 +629,7 @@ EXEC('ALTER DATABASE [{_db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' 
                 Exec("EXEC SchemaSmith.RestoreSetAsidePolicies");
                 Assert.That(State(), Is.EqualTo("0 in force, 1 recorded"), "a running deploy's policy is left to it");
 
-                Exec($"KILL {deployer.ServerProcessId}");
+                ServerSession.End(cmd, Platform.SqlServer, deployer.ServerProcessId);
                 Assert.That(() => stopped.GetAwaiter().GetResult(), Throws.InstanceOf<Exception>());
                 hold.Rollback();
             }

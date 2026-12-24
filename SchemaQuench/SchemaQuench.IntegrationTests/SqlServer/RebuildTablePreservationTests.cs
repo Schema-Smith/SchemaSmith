@@ -114,6 +114,12 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
             Conn.Dispose();
         }
 
+        public void End(string spid)
+        {
+            using var command = Conn.CreateCommand();
+            ServerSession.End(command, Platform.SqlServer, long.Parse(spid));
+        }
+
         // A session ended under the deploy, as a killed deploy's is: whatever it held goes with it, and the pool forgets it.
         public void Abandon()
         {
@@ -597,7 +603,7 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         var spid = killed.Scalar("SELECT @@SPID");
         killed.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, foreignKeys: false);
         Assert.That(killed.LockMode(), Is.EqualTo("Shared"), "setup: the deploy holds the lock");
-        r.Exec($"KILL {spid}");
+        r.End(spid);
         killed.Abandon();
 
         using (var other = new Run(_connectionString, _mainDb))
@@ -645,7 +651,7 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         var spid = killed.Scalar("SELECT @@SPID");
         killed.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, foreignKeys: false);
         Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] LIKE '{r.Token}%'"), Is.EqualTo("3"), "setup: three keys set aside");
-        r.Exec($"KILL {spid}");
+        r.End(spid);
         killed.Abandon();
 
         using var other = new Run(_connectionString, _mainDb);
@@ -701,7 +707,7 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
         var spid = killed.Scalar("SELECT @@SPID");
         killed.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, foreignKeys: false);
         Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{key}'"), Is.EqualTo("1"), "setup: the key is set aside");
-        r.Exec($"KILL {spid}");
+        r.End(spid);
         killed.Abandon();
 
         var otherSpid = other.Scalar("SELECT @@SPID");

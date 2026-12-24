@@ -31,7 +31,6 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     protected override string DoublePrecisionType => "FLOAT";
     // The MERGE follows the ALTER TABLEs in the script. Reading the table's own state from here would wait on them.
     protected override string WaitingSessionSql() => "SELECT session_id FROM sys.dm_exec_requests WHERE blocking_session_id = @@SPID AND command = 'MERGE'";
-    protected override string EndSessionSql(object session) => $"KILL {session}";
     protected override string TriggerStates() =>
         $"{Scalar($"SELECT MIN([name] + '=' + CAST(is_disabled AS CHAR(1))) + ', ' + MAX([name] + '=' + CAST(is_disabled AS CHAR(1))) FROM [{MainDb}].sys.triggers WHERE [name] LIKE 'rfd[_]%'")}";
 

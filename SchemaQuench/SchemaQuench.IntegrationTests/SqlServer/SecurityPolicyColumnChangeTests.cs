@@ -131,11 +131,7 @@ public class SecurityPolicyColumnChangeTests : ObjectScriptDeployFixture
         for (var sw = Stopwatch.StartNew(); waiting == null && !deploy.IsCompleted && sw.Elapsed < TimeSpan.FromSeconds(90); Thread.Sleep(100))
             waiting = find.ExecuteScalar();
         var seenMeanwhile = waiting == null ? null : RowsTheReaderSees(watcher);
-        if (waiting != null)
-        {
-            find.CommandText = $"KILL {waiting}";
-            find.ExecuteNonQuery();
-        }
+        if (waiting != null) ServerSession.End(find, Platform, Convert.ToInt64(waiting));
         var run = deploy.GetAwaiter().GetResult();
         hold.Rollback();
 
