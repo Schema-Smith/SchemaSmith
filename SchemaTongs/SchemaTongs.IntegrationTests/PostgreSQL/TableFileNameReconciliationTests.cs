@@ -160,7 +160,7 @@ public class TableFileNameReconciliationTests
 
     // On Windows and macOS the two views share a file name, and the second extracted replaced the first.
     [Test]
-    public void TwoViewsWhoseNamesDifferOnlyInCase_KeepAFileEach_AndTheSameOnesTheNextTime()
+    public void TwoViewsWhoseNamesDifferOnlyInCase_KeepAFileEach_AndDeployAsTwo()
     {
         ExecSource("CREATE VIEW public.\"Pair\" AS SELECT 1 AS upper_one; CREATE VIEW public.pair AS SELECT 2 AS lower_one");
         try
@@ -176,11 +176,86 @@ public class TableFileNameReconciliationTests
             Assert.That(first, Has.Count.EqualTo(2));
             Assert.That(first, Has.One.Contains("upper_one").And.One.Contains("lower_one"), string.Join("\n", first));
             Assert.That(Views(), Is.EqualTo(first));
+
+            // As an extraction that met the two in the other order would have left them.
+            var folder = Path.Join(productPath, "Templates", TemplateName, "Views");
+            string upper = Path.Join(folder, "public.Pair~2.sql"), lower = Path.Join(folder, "public.pair.sql");
+            var files = Directory.GetFiles(folder).Select(f => (Path: f, Text: File.ReadAllText(f))).ToList();
+            files.ForEach(f => File.Delete(f.Path));
+            File.WriteAllText(upper, files.Single(f => f.Text.Contains("upper_one")).Text);
+            File.WriteAllText(lower, files.Single(f => f.Text.Contains("lower_one")).Text);
+            var swapped = Views();
+            Extract(productPath);
+            if (FileSystemCase.IsIgnoredIn(folder)) Assert.That(Views(), Is.EqualTo(swapped), "each view stays in the file it has");
+
+            Directory.Delete(Path.Join(productPath, "Templates", TemplateName, "Tables"), true);
+            Quench(productPath);
+            Assert.That(Scalar("SELECT string_agg(table_name || ':' || column_name, ' ' ORDER BY column_name) FROM information_schema.columns WHERE table_name IN ('Pair', 'pair')", TargetDb),
+                Is.EqualTo("pair:lower_one Pair:upper_one"));
         }
         finally
         {
             ExecSource("DROP VIEW IF EXISTS public.\"Pair\", public.pair");
+            ExecServer($"DROP DATABASE IF EXISTS \"{TargetDb}\" WITH (FORCE)");
         }
+    }
+
+    private string TargetDb => _integrationDb + "_target";
+
+    private void ExecServer(string sql)
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = DatabaseDdlTimeout.Seconds;
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    private string Scalar(string sql, string database)
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(database);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        return $"{cmd.ExecuteScalar()}";
+    }
+
+    private void Quench(string productPath)
+    {
+        ExecServer($"CREATE DATABASE \"{TargetDb}\"");
+        var productFile = Path.Join(productPath, "Product.json");
+        File.WriteAllText(productFile, File.ReadAllText(productFile).Replace(_integrationDb, TargetDb));
+        var errors = new List<string>();
+        var log = Substitute.For<ILog>();
+        log.When(l => l.Error(Arg.Any<object>())).Do(ci => errors.Add($"{ci.ArgAt<object>(0)}"));
+        var environment = Substitute.For<IEnvironment>();
+        lock (FactoryContainer.SharedLockObject)
+        {
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+            var config = BuildConfig();
+            foreach (var setting in config.GetSection("Source").AsEnumerable().Where(s => s.Value != null).ToList())
+                config["Target" + setting.Key["Source".Length..]] = setting.Value;
+            config["SchemaPackagePath"] = productPath;
+            FactoryContainer.Register<IConfigurationRoot>(config);
+            FactoryContainer.Register(environment);
+            LogFactory.Register("ErrorLog", log);
+            LogFactory.Register("ProgressLog", log);
+            try
+            {
+                Schema.Checkpointing.FileCheckpointManager.GetFromFactory().DeleteCheckpoints(ProductName);
+                SchemaQuench.Program.Main([]);
+            }
+            finally
+            {
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+            }
+        }
+        Assert.That(errors, Is.Empty);
+        environment.DidNotReceive().Exit(Arg.Is<int>(c => c != 0));
     }
 
     // One table whose file differs from its name only in case: the file is renamed to match.

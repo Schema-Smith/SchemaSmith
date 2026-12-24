@@ -1058,10 +1058,11 @@ SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
     private string ResolveOutputPath(string baseFolderPath, string fileName)
     {
         _takenFiles ??= new Dictionary<string, string>(FileSystemCase.IsIgnoredIn(_templatePath) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        var path = FindOutputPath(baseFolderPath, fileName);
+        var earlier = _folderIndexes.GetValueOrDefault(GetRelativeFolderName(baseFolderPath))?.SuffixedNameFor(fileName);
+        var path = FindOutputPath(baseFolderPath, earlier ?? fileName);
         var n = 1;
         while (_takenFiles.TryGetValue(path, out var owner) && !string.Equals(owner, fileName, StringComparison.Ordinal))
-            path = FindOutputPath(baseFolderPath, $"{Path.GetFileNameWithoutExtension(fileName)}~{++n}{Path.GetExtension(fileName)}");
+            path = FindOutputPath(baseFolderPath, ExtractionFileIndex.Suffixed(fileName, ++n));
         _takenFiles[path] = fileName;
         return path;
     }

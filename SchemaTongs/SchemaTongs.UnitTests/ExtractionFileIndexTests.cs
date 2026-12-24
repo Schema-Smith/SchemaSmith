@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System.IO;
+using System.Linq;
 using log4net;
 using NSubstitute;
 using Schema.Isolators;
@@ -202,6 +203,34 @@ public class ExtractionFileIndexTests
 
         Assert.DoesNotThrow(() => index.BuildIndex(Path.Combine("C:", "nonexistent")));
         Assert.That(index.GetOrphans(), Is.Empty);
+    }
+
+    // As on Linux, where both files can exist: each name finds its own, and neither is taken for a file in two folders.
+    [Test]
+    public void FindExistingPath_TwoFilesThatDifferOnlyInCase_FindsTheOneSpelledTheSame()
+    {
+        _directory.Exists(ViewsPath).Returns(true);
+        _directory.GetFiles(ViewsPath, "*.*", SearchOption.AllDirectories).Returns([Path.Join(ViewsPath, "a", "dbo.Vw.sql"), Path.Join(ViewsPath, "b", "dbo.vw.sql")]);
+        var index = new ExtractionFileIndex();
+        index.BuildIndex(ViewsPath);
+
+        Assert.That(index.FindExistingPath("dbo.vw.sql"), Is.EqualTo(Path.Join(ViewsPath, "b", "dbo.vw.sql")));
+        _progressLog.DidNotReceive().Warn(Arg.Any<object>());
+    }
+
+    [TestCase("dbo.vw.sql", "dbo.vw~3.sql", TestName = "SuffixedNameFor_TheSuffixedFileOfThisSpelling")]
+    [TestCase("dbo.Vw.sql", null, TestName = "SuffixedNameFor_NoneWhereThePlainFileIsThisSpelling")]
+    [TestCase("dbo.VW.sql", null, TestName = "SuffixedNameFor_NoneWhereNoSuffixedFileIsThisSpelling")]
+    [TestCase("dbo.other.sql", null, TestName = "SuffixedNameFor_NoneWhereThePlainFileIsMissing")]
+    public void SuffixedNameFor(string fileName, string expected)
+    {
+        _directory.Exists(ViewsPath).Returns(true);
+        _directory.GetFiles(ViewsPath, "*.*", SearchOption.AllDirectories).Returns(
+            new[] { "dbo.Vw.sql", "dbo.vW~2.sql", "dbo.vw~3.sql", "dbo.other~2.sql" }.Select(f => Path.Join(ViewsPath, f)).ToArray());
+        var index = new ExtractionFileIndex();
+        index.BuildIndex(ViewsPath);
+
+        Assert.That(index.SuffixedNameFor(fileName), Is.EqualTo(expected));
     }
 
     [Test]

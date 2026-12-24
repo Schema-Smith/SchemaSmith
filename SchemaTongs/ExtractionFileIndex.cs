@@ -55,10 +55,31 @@ public class ExtractionFileIndex
 
         if (paths.Count == 1) return paths[0];
 
+        // Where the file system tells case apart, a file of another spelling is another object's.
+        var sameSpelling = paths.Where(p => Path.GetFileName(p) == fileName).ToList();
+        if (sameSpelling.Count == 1) return sameSpelling[0];
+
         var folders = string.Join(", ", paths.Select(Path.GetDirectoryName));
         _log.Warn($"Found {fileName} in multiple subfolders: {folders} — writing to base folder");
         return null;
     }
+
+    /// <summary>The name~2.sql an earlier extraction gave this spelling, where the plain name's file is another spelling's.</summary>
+    public string SuffixedNameFor(string fileName)
+    {
+        if (!Spellings(fileName, out var plain) || plain.Contains(fileName)) return null;
+        for (var n = 2; Spellings(Suffixed(fileName, n), out var suffixed); n++)
+            if (suffixed.Contains(Suffixed(fileName, n))) return Suffixed(fileName, n);
+        return null;
+
+        bool Spellings(string name, out List<string> spellings)
+        {
+            spellings = _fileIndex.GetValueOrDefault(name)?.Select(Path.GetFileName).ToList();
+            return spellings != null;
+        }
+    }
+
+    public static string Suffixed(string fileName, int n) => $"{Path.GetFileNameWithoutExtension(fileName)}~{n}{Path.GetExtension(fileName)}";
 
     public void MarkWritten(string filePath)
     {
