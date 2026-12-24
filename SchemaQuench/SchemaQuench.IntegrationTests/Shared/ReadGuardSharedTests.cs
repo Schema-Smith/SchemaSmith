@@ -211,6 +211,33 @@ public abstract class ReadGuardSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // Limited to some tables, the check covers those and no others: the hidden table is refused by name when it is asked for,
+    // with the target's helpers to count or without, and does not stop a run that asks only for the one the account reads.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Tier2_ARunLimitedToSomeTables_IsRefusedOnlyForAHiddenOneItNames(bool targetHasHelpers)
+    {
+        Exec($"GRANT SELECT ON `{MainDb}`.`{Seen}` TO '{DriftAccount}'@'%'; GRANT SELECT (id) ON `{MainDb}`.`{Hidden}` TO '{DriftAccount}'@'%'; GRANT EXECUTE ON `{MainDb}`.* TO '{DriftAccount}'@'%'");
+        Exec($"ALTER TABLE `{MainDb}`.`{Hidden}` ADD COLUMN by_hand INT");
+        if (!targetHasHelpers) TheTargetHasNoHelpersToCountWith();
+        try
+        {
+            var hidden = RunDrift(settings: new Dictionary<string, string>(AsTheDriftAccount()) { ["Target:Tables:0"] = Hidden });
+            var seen = RunDrift(settings: new Dictionary<string, string>(AsTheDriftAccount()) { ["Target:Tables:0"] = Seen });
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(hidden.ExitCode, Is.EqualTo(2), hidden.Describe());
+                Assert.That(hidden.Log, Has.Some.Contains(Hidden).And.Some.Contains(targetHasHelpers ? "only some of the columns" : "cannot be shown to read"), hidden.Describe());
+                Assert.That(seen.ExitCode, Is.EqualTo(0), seen.Describe());
+            });
+        }
+        finally
+        {
+            if (!targetHasHelpers) Deploy();
+        }
+    }
+
     // A declared tablespace is read from InnoDB's catalog, which needs PROCESS; without it, SHOW CREATE TABLE shows it with a
     // table right. So a drift account that can read the table has its tablespace checked: no stop, and a matching target
     // is clean (it had stopped the target as one that could not be checked).

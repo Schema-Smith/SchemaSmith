@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
@@ -99,6 +100,25 @@ public class DeclaredTableVisibilityTests : ObjectScriptDeployFixture
             Assert.That(result.Log, Has.None.Contains("CREATE TABLE \"public\".\"tv_hidden\""), "nothing planned as a new table");
             Assert.That(Count("SELECT character_maximum_length FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'tv_hidden' AND column_name = 'note'"),
                 Is.EqualTo(50), "the table is left as it is");
+        });
+    }
+
+    // A run limited to some tables answers for them as a whole-template run does: one it cannot fully see is no "no drift".
+    [TestCase("--Drift")]
+    [TestCase("--WhatIf")]
+    public void ARunLimitedToATableTheAccountCannotFullySee_IsRefusedByName(string mode)
+    {
+        Arrange("GRANT SELECT (id) ON public.tv_hidden TO ss_table_visibility;");
+
+        var run = RunDrift(mode, new Dictionary<string, string>
+        {
+            ["KindleTheForge"] = "false", ["Target:Tables:0"] = "tv_hidden", ["Target:User"] = Role, ["Target:Password"] = _password,
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
+            Assert.That(run.Log, Has.Some.Contains("Table public.tv_hidden exists on the target, but this account"), run.Describe());
         });
     }
 

@@ -664,7 +664,8 @@ comma list in `SmithySettings_Target__Tables`; the command line replaces the set
   `orders`.
 - **What is checked.** The named tables: their columns, indexes, constraints, keys and table features (CDC, change
   tracking, temporal). The checks that guard every run still run first -- the product's `ValidationScript` and
-  baseline check, query tokens, and each template's `BaselineValidationScript` -- and nothing else: no Setup, Before,
+  baseline check, query tokens, each template's `BaselineValidationScript`, and that the account can see each named
+  table in full (a target where it cannot stops with exit `2`, naming the table) -- and nothing else: no Setup, Before,
   After or object script, no run-once migration, data delivery, server or database setting, view, sequence or type,
   and no other table. The tables left out are neither reported nor counted, and are never read as dropped from the
   package, whichever template declares them. One exception: a foreign key an interrupted rebuild set aside and never

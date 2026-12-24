@@ -429,7 +429,7 @@ public class QuenchStepOrderTests
             Assert.That(DatabaseQuench.TableScopeSteps.Where(n => !names.Contains(n)), Is.Empty, "names no step");
             Assert.That(DatabaseQuench.TableScopeSteps, Is.SupersetOf(new[]
             {
-                "MissingTablesAndColumns", CheckpointNames.ModifiedTables, CheckpointNames.IndexesAndConstraints,
+                "DeclaredTablesVisible", "MissingTablesAndColumns", CheckpointNames.ModifiedTables, CheckpointNames.IndexesAndConstraints,
                 CheckpointNames.TableFeatures, CheckpointNames.ForeignKeys, "VectorIndexLimits", "RebuildChangedVectorIndexes", "RecordExpressionMap",
             }));
         });

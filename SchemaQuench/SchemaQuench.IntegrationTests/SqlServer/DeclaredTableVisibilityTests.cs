@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
@@ -103,6 +104,25 @@ public class DeclaredTableVisibilityTests : ObjectScriptDeployFixture
             // A refusal logged while the deploy carried on would pass the two checks above.
             Assert.That(result.Failure?.Error ?? "(the target did not stop)", Does.Contain("[dbo].[tv_hidden]"), "the target stops on the refusal");
             Assert.That(Count("SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.tv_hidden')"), Is.EqualTo(1), "the table is left as it is");
+        });
+    }
+
+    // A run limited to some tables answers for them as a whole-template run does: one it cannot fully see is no "no drift".
+    [TestCase("--Drift")]
+    [TestCase("--WhatIf")]
+    public void ARunLimitedToATableTheAccountCannotFullySee_IsRefusedByName(string mode)
+    {
+        Arrange(hidden: true);
+
+        var run = RunDrift(mode, new Dictionary<string, string>
+        {
+            ["KindleTheForge"] = "false", ["Target:Tables:0"] = "tv_hidden", ["Target:User"] = Login, ["Target:Password"] = _password,
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
+            Assert.That(run.Log, Has.Some.Contains("Table [dbo].[tv_hidden] exists on the target, but this account"), run.Describe());
         });
     }
 
