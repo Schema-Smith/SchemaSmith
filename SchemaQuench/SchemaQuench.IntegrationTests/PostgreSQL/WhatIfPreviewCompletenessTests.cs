@@ -28,9 +28,10 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
 
     private sealed record AuditRow(string Type, string Name, string Action, string Detail);
 
-    // The rows naming one object: the preview's counted actions and the real deploy's, each exactly (a missing row, an
-    // extra one, or a drop and create where a rename belongs all fail). A rename carries the old name in Detail.
-    private sealed record Expect(string Type, string NameFragment, string[] Preview, string[] Deployed, string DetailFragment = null);
+    // The rows of one object of the case's first table, or of the table itself when Item is null: the preview's counted
+    // actions and the real deploy's, each exactly (a missing row, an extra one, or a drop and create where a rename belongs
+    // all fail). A rename carries the old name in Detail, and a row under the old name counts too.
+    private sealed record Expect(string Type, string Item, string[] Preview, string[] Deployed, string RenamedFrom = null);
 
     private static readonly string[] DropAndCreatePreview = ["wouldDrop", "wouldCreate"];
     private static readonly string[] DropAndCreateDeployed = ["dropped", "created"];
@@ -93,12 +94,12 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AColumnCheckChange_IsListedByThePreview()
     {
         static string Json(string check) => $$"""
-            [{ "Schema": "public", "Name": "wpc_p1",
+            [{ "Schema": "public", "Name": "wpc_p1c",
                "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true, "CheckExpression": "{{check}}" } ] }]
             """;
-        Verify(["wpc_p1"], Json("a > 0"), Json("a > 10"),
-            "COALESCE((SELECT pg_get_constraintdef(oid) LIKE '%> 10%' FROM pg_constraint WHERE conname = 'CK_wpc_p1_a' AND conrelid = 'public.wpc_p1'::regclass), false)",
-            new Expect("constraint", "CK_wpc_p1_a", DropAndCreatePreview, DropAndCreateDeployed));
+        Verify(["wpc_p1c"], Json("a > 0"), Json("a > 10"),
+            "COALESCE((SELECT pg_get_constraintdef(oid) LIKE '%> 10%' FROM pg_constraint WHERE conname = 'CK_wpc_p1c_a' AND conrelid = 'public.wpc_p1c'::regclass), false)",
+            new Expect("constraint", "CK_wpc_p1c_a", DropAndCreatePreview, DropAndCreateDeployed));
     }
 
     // P2 (modified)
@@ -106,15 +107,15 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AStatisticsColumnChange_IsListedByThePreview()
     {
         static string Json(string columns) => $$"""
-            [{ "Schema": "public", "Name": "wpc_p2",
+            [{ "Schema": "public", "Name": "wpc_p2m",
                "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true },
                             { "Name": "b", "DataType": "integer", "Nullable": true },
                             { "Name": "c", "DataType": "integer", "Nullable": true } ],
-               "Statistics": [ { "Name": "st_wpc_p2", "StatisticsColumns": "{{columns}}" } ] }]
+               "Statistics": [ { "Name": "st_wpc_p2m", "StatisticsColumns": "{{columns}}" } ] }]
             """;
-        Verify(["wpc_p2"], Json("a, b"), Json("a, c"),
-            "EXISTS (SELECT 1 FROM pg_statistic_ext s JOIN pg_attribute a ON a.attrelid = s.stxrelid AND a.attnum = ANY (s.stxkeys::int2[]) WHERE s.stxname = 'st_wpc_p2' AND a.attname = 'c')",
-            new Expect("statistic", "st_wpc_p2", DropAndCreatePreview, DropAndCreateDeployed));
+        Verify(["wpc_p2m"], Json("a, b"), Json("a, c"),
+            "EXISTS (SELECT 1 FROM pg_statistic_ext s JOIN pg_attribute a ON a.attrelid = s.stxrelid AND a.attnum = ANY (s.stxkeys::int2[]) WHERE s.stxname = 'st_wpc_p2m' AND a.attname = 'c')",
+            new Expect("statistic", "st_wpc_p2m", DropAndCreatePreview, DropAndCreateDeployed));
     }
 
     // P2 (removed)
@@ -139,14 +140,14 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AnExcludeConstraintChange_IsListedByThePreview()
     {
         static string Json(bool deferrable) => $$"""
-            [{ "Schema": "public", "Name": "wpc_p3",
+            [{ "Schema": "public", "Name": "wpc_p3m",
                "Columns": [ { "Name": "r", "DataType": "int4range", "Nullable": true } ],
-               "ExcludeConstraints": [ { "Name": "ex_wpc_p3", "AccessMethod": "gist", "ExcludeColumns": [ { "Column": "r", "Operator": "&&" } ],
+               "ExcludeConstraints": [ { "Name": "ex_wpc_p3m", "AccessMethod": "gist", "ExcludeColumns": [ { "Column": "r", "Operator": "&&" } ],
                                          "Deferrable": {{(deferrable ? "true" : "false")}} } ] }]
             """;
-        Verify(["wpc_p3"], Json(false), Json(true),
-            "COALESCE((SELECT condeferrable FROM pg_constraint WHERE conname = 'ex_wpc_p3' AND conrelid = 'public.wpc_p3'::regclass), false)",
-            new Expect("constraint", "ex_wpc_p3", DropAndCreatePreview, DropAndCreateDeployed));
+        Verify(["wpc_p3m"], Json(false), Json(true),
+            "COALESCE((SELECT condeferrable FROM pg_constraint WHERE conname = 'ex_wpc_p3m' AND conrelid = 'public.wpc_p3m'::regclass), false)",
+            new Expect("constraint", "ex_wpc_p3m", DropAndCreatePreview, DropAndCreateDeployed));
     }
 
     // P3 (removed)
@@ -176,7 +177,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             """;
         Verify([table], Json($"{table}_k_old"), Json($"{table}_k_new"),
             $"to_regclass('public.{table}_k_new') IS NOT NULL AND to_regclass('public.{table}_k_old') IS NULL",
-            new Expect(objectType, $"{table}_k_", ["wouldRename"], ["renamed"], DetailFragment: $"{table}_k_old"));
+            new Expect(objectType, $"{table}_k_new", ["wouldRename"], ["renamed"], RenamedFrom: $"{table}_k_old"), alone: true);
     }
 
     // P5
@@ -184,13 +185,13 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AnIndexFillFactorChange_IsListedByThePreview()
     {
         static string Json(int fillFactor) => $$"""
-            [{ "Schema": "public", "Name": "wpc_p5",
+            [{ "Schema": "public", "Name": "wpc_p5f",
                "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true } ],
-               "Indexes": [ { "Name": "ix_wpc_p5_a", "IndexColumns": "a", "FillFactor": {{fillFactor}} } ] }]
+               "Indexes": [ { "Name": "ix_wpc_p5f_a", "IndexColumns": "a", "FillFactor": {{fillFactor}} } ] }]
             """;
-        Verify(["wpc_p5"], Json(90), Json(70),
-            "COALESCE((SELECT 'fillfactor=70' = ANY (reloptions) FROM pg_class WHERE oid = to_regclass('public.ix_wpc_p5_a')), false)",
-            new Expect("index", "ix_wpc_p5_a", ["wouldModify"], ["modified"]));
+        Verify(["wpc_p5f"], Json(90), Json(70),
+            "COALESCE((SELECT 'fillfactor=70' = ANY (reloptions) FROM pg_class WHERE oid = to_regclass('public.ix_wpc_p5f_a')), false)",
+            new Expect("index", "ix_wpc_p5f_a", ["wouldModify"], ["modified"]));
     }
 
     // P5b: an index rebuilt for another change takes its new fill factor in the rebuild; nothing modifies it as well.
@@ -214,13 +215,14 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     [TestCase("wpc_p6ff", "\"FillFactor\": 70", "COALESCE('fillfactor=70' = ANY (reloptions), false)")]
     public void ATableAttributeChange_IsListedByThePreview(string table, string attribute, string changedPredicate)
     {
+        var t = table + "_t";
         string Json(string extra) => $$"""
-            [{ "Schema": "public", "Name": "{{table}}"{{extra}},
+            [{ "Schema": "public", "Name": "{{t}}"{{extra}},
                "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": true } ] }]
             """;
-        Verify([table], Json(""), Json(", " + attribute),
-            $"(SELECT {changedPredicate} FROM pg_class WHERE oid = 'public.{table}'::regclass)",
-            new Expect("table", table, ["wouldModify"], ["modified"]));
+        Verify([t], Json(""), Json(", " + attribute),
+            $"(SELECT {changedPredicate} FROM pg_class WHERE oid = 'public.{t}'::regclass)",
+            new Expect("table", null, ["wouldModify"], ["modified"]));
     }
 
     // P6 (access method): ALTER TABLE ... SET ACCESS METHOD is PostgreSQL 15, and the pass skips it below that.
@@ -235,7 +237,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             """;
         Verify(["wpc_p6am"], Json(""), Json($", \"AccessMethod\": \"{AccessMethod}\""),
             $"(SELECT am.amname = '{AccessMethod}' FROM pg_class c JOIN pg_am am ON am.oid = c.relam WHERE c.oid = 'public.wpc_p6am'::regclass)",
-            new Expect("table", "wpc_p6am", ["wouldModify"], ["modified"]));
+            new Expect("table", null, ["wouldModify"], ["modified"]));
     }
 
     // P7: the parent is partitioned by hand (Partitioning omitted leaves it unmanaged); its tablespace is set, not refused.
@@ -251,7 +253,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             "CREATE TABLE public.wpc_p7_2025 PARTITION OF public.wpc_p7 FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');",
             ["wpc_p7"], Json(""), Json($", \"Tablespace\": \"{Tablespace}\""),
             $"(SELECT t.spcname = '{Tablespace}' FROM pg_class c JOIN pg_tablespace t ON t.oid = c.reltablespace WHERE c.oid = 'public.wpc_p7'::regclass)",
-            [new Expect("table", "wpc_p7", ["wouldModify"], ["modified"])]);
+            new Expect("table", null, ["wouldModify"], ["modified"]));
     }
 
     // P8
@@ -265,7 +267,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             """;
         Verify(["wpc_p8"], Json(false), Json(true),
             "COALESCE((SELECT indisclustered FROM pg_index WHERE indexrelid = to_regclass('public.ix_wpc_p8_a')), false)",
-            new Expect("table", "wpc_p8", ["wouldModify"], ["modified"]));
+            new Expect("table", null, ["wouldModify"], ["modified"]));
     }
 
     // P9
@@ -278,7 +280,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             """;
         Verify(["wpc_p9"], Json(""), Json(", \"ReplicaIdentity\": \"FULL\""),
             "(SELECT relreplident = 'f' FROM pg_class WHERE oid = 'public.wpc_p9'::regclass)",
-            new Expect("table", "wpc_p9", ["wouldModify"], ["modified"]));
+            new Expect("table", null, ["wouldModify"], ["modified"]));
     }
 
     // P10: the generated column g is dropped and re-added around the type change of a; the real run audits g 'created'.
@@ -286,14 +288,14 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     public void AGeneratedColumnRebuiltByATypeChange_IsListedByThePreview()
     {
         static string Json(string type) => $$"""
-            [{ "Schema": "public", "Name": "wpc_p10",
+            [{ "Schema": "public", "Name": "wpc_p10t",
                "Columns": [ { "Name": "a", "DataType": "{{type}}", "Nullable": true },
                             { "Name": "g", "DataType": "bigint", "Nullable": true, "Generated": "ALWAYS", "GenerationExpression": "a * 2" } ] }]
             """;
-        Verify(["wpc_p10"], Json("integer"), Json("bigint"),
-            "EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'wpc_p10' AND column_name = 'a' AND data_type = 'bigint') " +
-            "AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'wpc_p10' AND column_name = 'g' AND is_generated = 'ALWAYS')",
-            new Expect("column", "wpc_p10.g", DropAndCreatePreview, DropAndCreateDeployed));
+        Verify(["wpc_p10t"], Json("integer"), Json("bigint"),
+            "EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'wpc_p10t' AND column_name = 'a' AND data_type = 'bigint') " +
+            "AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'wpc_p10t' AND column_name = 'g' AND is_generated = 'ALWAYS')",
+            new Expect("column", "g", DropAndCreatePreview, DropAndCreateDeployed));
     }
 
     // P10b: the generation expression itself changes; the preview lists what the deploy does to g, once. PostgreSQL 17 sets
@@ -301,7 +303,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     [Test]
     public void AGenerationExpressionChange_IsListedByThePreview()
     {
-        var expected = new Expect("column", "wpc_p10b.g", ["wouldModify"], ["modified"]);
+        var expected = new Expect("column", "g", ["wouldModify"], ["modified"]);
         static string Json(string expression) => $$"""
             [{ "Schema": "public", "Name": "wpc_p10b",
                "Columns": [ { "Name": "a", "DataType": "integer", "Nullable": true },
@@ -358,7 +360,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         VerifyIndexOnly(["wpc_io1"], Json("wpc_io1_k_old"), Json("wpc_io1_k_new"),
             "to_regclass('public.wpc_io1_k_new') IS NOT NULL AND to_regclass('public.wpc_io1_k_old') IS NULL",
             ["index | public.wpc_io1.wpc_io1_k_new | renamed"],
-            new Expect("index", "wpc_io1_k_", ["wouldRename"], ["renamed"], DetailFragment: "public.wpc_io1.wpc_io1_k_old"));
+            new Expect("index", "wpc_io1_k_new", ["wouldRename"], ["renamed"], RenamedFrom: "wpc_io1_k_old"));
     }
 
     [Test]
@@ -416,18 +418,18 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         VerifyIndexOnly(["wpc_io5"], Json(false), Json(true),
             "COALESCE((SELECT indisclustered FROM pg_index WHERE indexrelid = to_regclass('public.ix_wpc_io5_a')), false)",
             ["table | public.wpc_io5 | modified"],
-            new Expect("table", "wpc_io5", ["wouldModify"], ["modified"]));
+            new Expect("table", null, ["wouldModify"], ["modified"]));
     }
 
     // Deploys the baseline, previews the changed JSON, then deploys it for real, and asserts everything at the end so a
     // red test still says whether the change itself was real. changedSql is a boolean query: true once the change is in.
-    private void Verify(string[] tables, string baselineJson, string changedJson, string changedSql, params Expect[] expected) =>
-        Run(null, tables, baselineJson, changedJson, changedSql, expected);
+    private void Verify(string[] tables, string baselineJson, string changedJson, string changedSql, Expect expected, bool alone = false) =>
+        Run(null, tables, baselineJson, changedJson, changedSql, expected, alone: alone);
 
     // The index-only path (a template's IndexOnlyTableQuenches): the baseline is deployed by the full quench, the
     // previews and the change by IndexOnlyQuench, called as the deploy calls it. exactDeploy lists every counted row
     // ("type | name | action") the real deploy records for these tables, and no other.
-    private void VerifyIndexOnly(string[] tables, string baselineJson, string changedJson, string changedSql, string[] exactDeploy, params Expect[] expected) =>
+    private void VerifyIndexOnly(string[] tables, string baselineJson, string changedJson, string changedSql, string[] exactDeploy, Expect expected) =>
         Run(null, tables, baselineJson, changedJson, changedSql, expected, indexOnly: true, exactDeploy: exactDeploy);
 
     private void IndexOnlyQuench(IDbCommand cmd, string json, bool whatIf)
@@ -441,9 +443,46 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         TransientRetry.Run(() => cmd.ExecuteNonQuery());
     }
 
-    private void Run(string setupSql, string[] tables, string baselineJson, string changedJson, string changedSql, Expect[] expected,
-        bool indexOnly = false, string[] exactDeploy = null)
+    // The deploys are what these tests cost, so the cases of one path (the full quench and the index-only one) share a package
+    // and its four deploys.
+    private sealed record Case(string SetupSql, string[] Tables, string Baseline, string Changed, string ChangedSql, bool IndexOnly);
+
+    private sealed class Seen
     {
+        public bool ChangedBefore, ChangedByPreview, ChangedByDeploy;
+        public List<AuditRow> Noise, PackageNoise, Preview, Deployed;
+    }
+
+    private SharedPackages<Case, Seen> _packages;
+
+    private SharedPackages<Case, Seen> Packages => _packages ??= new SharedPackages<Case, Seen>(this, c => c.Tables, c => c.IndexOnly, Deploy,
+        nameof(AChangedObject_IsPrintedAsCreatedByThePreview), nameof(APreviewThatAddsAPartition_PrintsNoChangeRow), nameof(EveryPackage_Deploys),
+        nameof(APreviewOfEveryUnchangedBaseline_ListsNothing));
+
+    [Test]
+    public void EveryPackage_Deploys() =>
+        Assert.That(Packages.All().Select(p => p.Failure), Has.All.Null, "each case of that package deployed alone instead");
+
+    // Each case asserts this of its own tables; here a row that names none of them counts too.
+    [Test]
+    public void APreviewOfEveryUnchangedBaseline_ListsNothing()
+    {
+        var noise = Packages.All().SelectMany(p => p.Seen.Take(1)).SelectMany(s => s.PackageNoise).ToList();
+        Assert.That(noise, Is.Empty, $"re-previewing the unchanged baselines listed changes: {Describe(noise)}");
+    }
+
+    private List<Seen> Deploy(IReadOnlyList<Case> cases)
+    {
+        var indexOnly = cases[0].IndexOnly;
+        var seen = cases.Select(_ => new Seen()).ToList();
+        void Each(Action<Case, Seen> read)
+        {
+            for (var i = 0; i < cases.Count; i++) read(cases[i], seen[i]);
+        }
+        var tables = cases.SelectMany(c => c.Tables).ToArray();
+        var baselineJson = Package(cases.Select(c => c.Baseline));
+        var changedJson = Package(cases.Select(c => c.Changed));
+
         using var conn = Open(_mainDb);
         using var cmd = conn.CreateCommand();
         cmd.CommandTimeout = 300;
@@ -453,56 +492,29 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             if (indexOnly) IndexOnlyQuench(cmd, json, whatIf);
             else RunTableQuenchProc(cmd, json, productName: Product, whatIf: whatIf);
         }
+        // A case alone answers for every row, as nothing else was deployed.
+        List<AuditRow> RowsOf(List<AuditRow> rows, Case c) => cases.Count == 1 ? rows : rows.Where(r => c.Tables.Any(r.Name.Contains)).ToList();
         try
         {
-            if (setupSql != null) Exec(conn, setupSql);
+            foreach (var setup in cases.Where(c => c.SetupSql != null)) Exec(conn, setup.SetupSql);
             RunTableQuenchProc(cmd, baselineJson, productName: Product);
-            var changedBefore = IsTrue(cmd, changedSql);
+            Each((c, s) => s.ChangedBefore = IsTrue(cmd, c.ChangedSql));
 
             ClearAudit(cmd);
             Quench(baselineJson, whatIf: true);
-            var baselineNoise = ReadAudit(cmd).Where(IsCounted).ToList();
+            var noise = ReadAudit(cmd).Where(IsCounted).ToList();
+            Each((c, s) => (s.Noise, s.PackageNoise) = (RowsOf(noise, c), noise));
 
             ClearAudit(cmd);
             Quench(changedJson, whatIf: true);
             var preview = ReadAudit(cmd);
-            var changedByPreview = IsTrue(cmd, changedSql);
+            Each((c, s) => (s.Preview, s.ChangedByPreview) = (RowsOf(preview, c), IsTrue(cmd, c.ChangedSql)));
 
             ClearAudit(cmd);
             Quench(changedJson, whatIf: false);
             var deployed = ReadAudit(cmd);
-            var changedByDeploy = IsTrue(cmd, changedSql);
-
-            var report = $"{Environment.NewLine}  preview rows: {Describe(preview)}{Environment.NewLine}  deploy rows: {Describe(deployed)}";
-            TestContext.Out.WriteLine(report);
-            Assert.Multiple(() =>
-            {
-                Assert.That(changedBefore, Is.False, "the baseline already has the change, so the test exercises nothing");
-                Assert.That(baselineNoise, Is.Empty, $"re-previewing the unchanged baseline listed changes (churn, not the gap under test): {Describe(baselineNoise)}");
-                foreach (var e in expected)
-                {
-                    bool Names(AuditRow r) => r.Type == e.Type && r.Name.Contains(e.NameFragment);
-                    var previewed = preview.Where(r => Names(r) && IsCounted(r)).ToList();
-                    var applied = deployed.Where(r => Names(r) && AppliedActions.Contains(r.Action)).ToList();
-                    Assert.That(previewed.Select(r => r.Action), Is.EquivalentTo(e.Preview),
-                        $"the preview must list {e.Type} {e.NameFragment} as exactly [{string.Join(", ", e.Preview)}]." + report);
-                    Assert.That(applied.Select(r => r.Action), Is.EquivalentTo(e.Deployed),
-                        $"the real deploy must record {e.Type} {e.NameFragment} as exactly [{string.Join(", ", e.Deployed)}]." + report);
-                    if (e.DetailFragment != null)
-                        foreach (var r in previewed.Concat(applied))
-                            Assert.That(r.Detail ?? "", Does.Contain(e.DetailFragment),
-                                $"the {r.Action} row for {r.Name} must name the old name {e.DetailFragment} in Detail." + report);
-                }
-                // Every change the deploy records for these tables is one the preview listed, and nothing more.
-                Assert.That(Twins(preview, tables, IsCounted, PreviewToApplied),
-                    Is.EquivalentTo(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a)),
-                    "the preview and the real deploy must list the same changes for these tables." + report);
-                if (exactDeploy != null)
-                    Assert.That(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a), Is.EquivalentTo(exactDeploy),
-                        "the real deploy must record exactly these rows for these tables." + report);
-                Assert.That(changedByPreview, Is.False, "the WhatIf preview applied the change");
-                Assert.That(changedByDeploy, Is.True, "the real deploy did not apply the change, so the JSON change is a no-op and the test proves nothing");
-            });
+            Each((c, s) => (s.Deployed, s.ChangedByDeploy) = (RowsOf(deployed, c), IsTrue(cmd, c.ChangedSql)));
+            return seen;
         }
         finally
         {
@@ -510,6 +522,51 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             ClearAudit(cmd);
         }
     }
+
+    // alone deploys the case in a package of its own.
+    private void Run(string setupSql, string[] tables, string baselineJson, string changedJson, string changedSql, Expect expected,
+        bool indexOnly = false, string[] exactDeploy = null, bool alone = false)
+    {
+        var declared = new Case(setupSql, tables, baselineJson, changedJson, changedSql, indexOnly);
+        if (Packages.Declares(declared, alone)) return;
+        var seen = alone ? Deploy([declared])[0] : Packages.SeenBy(declared);
+        var (preview, deployed) = (seen.Preview, seen.Deployed);
+
+        string NameOf(string item) => $"public.{tables[0]}" + (item == null ? "" : $".{item}");
+        var name = NameOf(expected.Item);
+        var renamedFrom = expected.RenamedFrom == null ? null : NameOf(expected.RenamedFrom);
+        bool Names(AuditRow r) => r.Type == expected.Type && (r.Name == name || r.Name == renamedFrom);
+        var previewed = preview.Where(r => Names(r) && IsCounted(r)).ToList();
+        var applied = deployed.Where(r => Names(r) && AppliedActions.Contains(r.Action)).ToList();
+
+        var report = $"{Environment.NewLine}  preview rows: {Describe(preview)}{Environment.NewLine}  deploy rows: {Describe(deployed)}";
+        TestContext.Out.WriteLine(report);
+        Assert.Multiple(() =>
+        {
+            Assert.That(seen.ChangedBefore, Is.False, "the baseline already has the change, so the test exercises nothing");
+            Assert.That(seen.Noise, Is.Empty, $"re-previewing the unchanged baseline listed changes (churn, not the gap under test): {Describe(seen.Noise)}");
+            Assert.That(previewed.Select(r => r.Action), Is.EquivalentTo(expected.Preview),
+                $"the preview must list {expected.Type} {name} as exactly [{string.Join(", ", expected.Preview)}]." + report);
+            Assert.That(applied.Select(r => r.Action), Is.EquivalentTo(expected.Deployed),
+                $"the real deploy must record {expected.Type} {name} as exactly [{string.Join(", ", expected.Deployed)}]." + report);
+            if (renamedFrom != null)
+                foreach (var r in previewed.Concat(applied))
+                    Assert.That(r.Detail ?? "", Does.Contain(renamedFrom),
+                        $"the {r.Action} row for {r.Name} must name the old name {renamedFrom} in Detail." + report);
+            // Every change the deploy records for these tables is one the preview listed, and nothing more.
+            Assert.That(Twins(preview, tables, IsCounted, PreviewToApplied),
+                Is.EquivalentTo(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a)),
+                "the preview and the real deploy must list the same changes for these tables." + report);
+            if (exactDeploy != null)
+                Assert.That(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a), Is.EquivalentTo(exactDeploy),
+                    "the real deploy must record exactly these rows for these tables." + report);
+            Assert.That(seen.ChangedByPreview, Is.False, "the WhatIf preview applied the change");
+            Assert.That(seen.ChangedByDeploy, Is.True, "the real deploy did not apply the change, so the JSON change is a no-op and the test proves nothing");
+        });
+    }
+
+    private static string Package(IEnumerable<string> tableArrays) =>
+        $"[{string.Join(",", tableArrays.Select(tables => tables.Trim().TrimStart('[').TrimEnd(']')))}]";
 
     // A changed statistic, exclusion or check was listed by the preview as dropped and created again, but the printed
     // script, which a reviewer reads, carried only the drop: the create's predicate found the object still there, as a

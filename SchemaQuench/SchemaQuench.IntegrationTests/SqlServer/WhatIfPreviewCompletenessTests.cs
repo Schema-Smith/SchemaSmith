@@ -21,6 +21,7 @@ namespace SchemaQuench.IntegrationTests.SqlServer;
 public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
 {
     private const string Product = "WhatIfPreviewCompleteness Tests";
+    private static readonly string LedgerViewSuffix = DateTime.UtcNow.ToString("HHmmssfff");
     private static readonly string[] CountedActions = ["wouldCreate", "wouldModify", "wouldRename", "wouldRebuild", "wouldChange", "wouldDrop"];
 
     // G1a
@@ -29,7 +30,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     {
         const string t = "WPC_G1a";
         Scenario([t], Table(t, Cols("[A]", "[B]")), Table(t, Cols("[A]", "[B]") + Computed("[Calc]", "[A]+[B]", false)),
-            ["column"], "[Calc]", $"SELECT CASE WHEN COL_LENGTH('dbo.{t}', 'Calc') IS NULL THEN 'absent' ELSE 'present' END",
+            ["column"], [Row(t, "Calc")], $"SELECT CASE WHEN COL_LENGTH('dbo.{t}', 'Calc') IS NULL THEN 'absent' ELSE 'present' END",
             requiredActions: ["wouldCreate"], requireTwins: true, deployedActions: ["created"]);
     }
 
@@ -39,10 +40,10 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     [TestCase(null, false, "[A]+[B]", false, TestName = "APhysicalColumnBecomingComputed_IsListedByThePreview")]
     public void AComputedColumnRedefinition_IsListedByThePreview(string beforeExpr, bool beforePersisted, string afterExpr, bool afterPersisted)
     {
-        const string t = "WPC_G1b";
+        var t = "WPC_G1b" + (beforeExpr == null ? "Phys" : afterPersisted ? "Pers" : "Expr");
         var before = beforeExpr == null ? Cols("[A]", "[B]", "[Calc]") : Cols("[A]", "[B]") + Computed("[Calc]", beforeExpr, beforePersisted);
         Scenario([t], Table(t, before), Table(t, Cols("[A]", "[B]") + Computed("[Calc]", afterExpr, afterPersisted)),
-            ["column"], "[Calc]",
+            ["column"], [Row(t, "Calc")],
             $"SELECT ISNULL(cc.[definition], 'physical') + '|' + CAST(ISNULL(cc.is_persisted, 0) AS VARCHAR(1)) FROM sys.columns c LEFT JOIN sys.computed_columns cc ON cc.[object_id] = c.[object_id] AND cc.column_id = c.column_id WHERE c.[object_id] = OBJECT_ID('dbo.{t}') AND c.[name] = 'Calc'",
             requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"]);
     }
@@ -51,10 +52,10 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     [Test]
     public void AnIdentityRemoval_IsListedByThePreview()
     {
-        const string t = "WPC_G2";
+        const string t = "WPC_G2i";
         static string Json(string seqType) => Table(t, Cols("[A]") + $$""", { "Name": "[Seq]", "DataType": "{{seqType}}", "Nullable": false }""");
         Scenario([t], Json("INT IDENTITY(1,1)"), Json("INT"),
-            ["column"], "[Seq]", $"SELECT CAST(COLUMNPROPERTY(OBJECT_ID('dbo.{t}'), 'Seq', 'IsIdentity') AS VARCHAR(5))",
+            ["column"], [Row(t, "Seq")], $"SELECT CAST(COLUMNPROPERTY(OBJECT_ID('dbo.{t}'), 'Seq', 'IsIdentity') AS VARCHAR(5))",
             requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
 
@@ -64,11 +65,11 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     [TestCase("Latin1_General_BIN", TestName = "ANullabilityChangeOnAnAliasTypeColumnDeclaringACollation_IsApplied")]
     public void ANullabilityChangeOnAnAliasTypeColumn_IsApplied(string collation)
     {
-        const string t = "WPC_G2b";
+        var t = collation == null ? "WPC_G2bType" : "WPC_G2bColl";
         var declared = collation == null ? "" : $", \"Collation\": \"{collation}\"";
         string Json(bool nullable) => Table(t, Cols("[A]") + $$""", { "Name": "[Code]", "DataType": "[dbo].[WPC_Code]", "Nullable": {{(nullable ? "true" : "false")}}{{declared}} }""");
         Scenario([t], Json(true), Json(false),
-            ["column"], "[Code]", $"SELECT CAST(COLUMNPROPERTY(OBJECT_ID('dbo.{t}'), 'Code', 'AllowsNull') AS VARCHAR(5))",
+            ["column"], [Row(t, "Code")], $"SELECT CAST(COLUMNPROPERTY(OBJECT_ID('dbo.{t}'), 'Code', 'AllowsNull') AS VARCHAR(5))",
             setup: cmd => Exec(cmd, "IF TYPE_ID('dbo.WPC_Code') IS NULL CREATE TYPE [dbo].[WPC_Code] FROM VARCHAR(10) NULL"),
             cleanup: cmd => Exec(cmd, "IF TYPE_ID('dbo.WPC_Code') IS NOT NULL DROP TYPE [dbo].[WPC_Code]"),
             requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
@@ -82,7 +83,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         const string t = "WPC_G2c";
         static string Json(string type) => Table(t, Cols("[A]") + $$""", { "Name": "[Code]", "DataType": "{{type}}", "Nullable": true }""");
         Scenario([t], Json("[wpc_a].[b.c]"), Json("[wpc_a.b].[c]"),
-            ["column"], "[Code]",
+            ["column"], [Row(t, "Code")],
             $"SELECT SCHEMA_NAME(ty.schema_id) + '|' + ty.[name] FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id WHERE c.[object_id] = OBJECT_ID('dbo.{t}') AND c.[name] = 'Code'",
             setup: cmd => Exec(cmd, "IF SCHEMA_ID('wpc_a') IS NULL EXEC('CREATE SCHEMA [wpc_a]'); IF SCHEMA_ID('wpc_a.b') IS NULL EXEC('CREATE SCHEMA [wpc_a.b]');" +
                                     "IF TYPE_ID('[wpc_a].[b.c]') IS NULL CREATE TYPE [wpc_a].[b.c] FROM INT NULL; IF TYPE_ID('[wpc_a.b].[c]') IS NULL CREATE TYPE [wpc_a.b].[c] FROM INT NULL;"),
@@ -98,7 +99,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         const string t = "WPC_G3";
         static string Json(string dflt) => Table(t, Cols("[A]") + $$""", { "Name": "[Status]", "DataType": "INT", "Nullable": false, "Default": "{{dflt}}" }""");
         Scenario([t], Json("0"), Json("1"),
-            ["constraint", "column"], "[Status]",
+            ["constraint", "column"], [Row(t, "Status") + " (default)"],
             $"SELECT ISNULL((SELECT dc.[definition] FROM sys.default_constraints dc WHERE dc.parent_object_id = OBJECT_ID('dbo.{t}') AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = 'Status'), 'none')",
             requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"]);
     }
@@ -109,7 +110,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     {
         const string t = "WPC_G4";
         static string Json(string columns) => Table(t, Cols("[A]", "[B]"), $$""", "Statistics": [ { "Name": "[ST_WPC_G4]", "Columns": "{{columns}}" } ]""");
-        Scenario([t], Json("[A]"), Json("[A],[B]"), ["statistic"], "ST_WPC_G4", StatColumnsProbe(t, "ST_WPC_G4"),
+        Scenario([t], Json("[A]"), Json("[A],[B]"), ["statistic"], [Row(t, "ST_WPC_G4")], StatColumnsProbe(t, "ST_WPC_G4"),
             requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"]);
     }
 
@@ -119,7 +120,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     {
         const string t = "WPC_G5";
         Scenario([t], Table(t, Cols("[A]"), """, "Statistics": [ { "Name": "[ST_WPC_G5]", "Columns": "[A]" } ]"""), Table(t, Cols("[A]")),
-            ["statistic"], "ST_WPC_G5", StatColumnsProbe(t, "ST_WPC_G5"), requiredActions: ["wouldDrop"], requireTwins: true, deployedActions: ["dropped"]);
+            ["statistic"], [Row(t, "ST_WPC_G5")], StatColumnsProbe(t, "ST_WPC_G5"), requiredActions: ["wouldDrop"], requireTwins: true, deployedActions: ["dropped"]);
     }
 
     // G6
@@ -127,17 +128,17 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     [TestCase(null, TestName = "AFullTextIndexRemovedFromTheProduct_IsListedByThePreview")]
     public void AFullTextIndexChange_IsListedByThePreview(string changedColumns)
     {
-        const string t = "WPC_G6";
+        var t = changedColumns == null ? "WPC_G6Drop" : "WPC_G6Alter";
         const string catalog = "WPC_FTCatalog";
         using (var probe = Open())
         {
             probe.CommandText = "SELECT CAST(FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') AS INT)";
             if (Convert.ToInt32(probe.ExecuteScalar()) != 1) Assert.Ignore("Full-text search is not installed on this SQL Server.");
         }
-        static string Json(string columns) => Table(t, Cols("[A]") + """, { "Name": "[Title]", "DataType": "VARCHAR(200)", "Nullable": true }, { "Name": "[Body]", "DataType": "VARCHAR(200)", "Nullable": true }""",
+        string Json(string columns) => Table(t, Cols("[A]") + """, { "Name": "[Title]", "DataType": "VARCHAR(200)", "Nullable": true }, { "Name": "[Body]", "DataType": "VARCHAR(200)", "Nullable": true }""",
             ", \"Indexes\": [ { \"Name\": \"[UDX_WPC_G6]\", \"IndexColumns\": \"[Id]\", \"Unique\": true } ]" +
             (columns == null ? "" : $$""", "FullTextIndex": { "FullTextCatalog": "[{{catalog}}]", "KeyIndex": "[UDX_WPC_G6]", "Columns": "{{columns}}", "ChangeTracking": "OFF" }"""));
-        Scenario([t], Json("[Title]"), Json(changedColumns), ["fullTextIndex"], t,
+        Scenario([t], Json("[Title]"), Json(changedColumns), ["fullTextIndex"], [Row(t)],
             $"SELECT ISNULL((SELECT STRING_AGG(COL_NAME(ic.[object_id], ic.column_id), ',') WITHIN GROUP (ORDER BY COL_NAME(ic.[object_id], ic.column_id)) FROM sys.fulltext_index_columns ic WHERE ic.[object_id] = OBJECT_ID('dbo.{t}')), 'none')",
             setup: cmd => Exec(cmd, $"IF NOT EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE [name] = '{catalog}') CREATE FULLTEXT CATALOG [{catalog}]"),
             cleanup: cmd => Exec(cmd, $"IF EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE [name] = '{catalog}') DROP FULLTEXT CATALOG [{catalog}]"),
@@ -151,7 +152,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     {
         const string t = "WPC_G7";
         static string Json(string name) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[{{name}}]", "IndexColumns": "[B]" } ]""");
-        Scenario([t], Json("IX_WPC_G7_Old"), Json("IX_WPC_G7_New"), ["index"], "IX_WPC_G7", IndexNamesProbe(t),
+        Scenario([t], Json("IX_WPC_G7_Old"), Json("IX_WPC_G7_New"), ["index"], [Row(t, "IX_WPC_G7_New")], IndexNamesProbe(t),
             requiredActions: ["wouldRename"], requireTwins: true, deployedActions: ["renamed"]);
     }
 
@@ -161,7 +162,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     {
         const string t = "WPC_G8";
         static string Json(int fill) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[IX_WPC_G8]", "IndexColumns": "[B]", "FillFactor": {{fill}}, "UpdateFillFactor": true } ]""");
-        Scenario([t], Json(90), Json(80), ["index"], "IX_WPC_G8",
+        Scenario([t], Json(90), Json(80), ["index"], [Row(t, "IX_WPC_G8")],
             $"SELECT CAST(fill_factor AS VARCHAR(5)) FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = 'IX_WPC_G8'",
             requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
@@ -170,7 +171,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     [Test]
     public void AnIndexXmlCompressionChange_IsListedByThePreview()
     {
-        const string t = "WPC_G9";
+        const string t = "WPC_G9i";
         using (var probe = Open())
         {
             probe.CommandText = "SELECT COUNT(*) FROM sys.all_columns WHERE [object_id] = OBJECT_ID('sys.partitions') AND [name] = 'xml_compression'";
@@ -178,7 +179,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         }
         static string Json(bool on) => Table(t, Cols("[A]", "[B]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
             $$""", "Indexes": [ { "Name": "[IX_WPC_G9]", "IndexColumns": "[B]", "XmlCompression": {{(on ? "true" : "false")}} } ]""");
-        Scenario([t], Json(false), Json(true), ["index"], "IX_WPC_G9",
+        Scenario([t], Json(false), Json(true), ["index"], [Row(t, "IX_WPC_G9")],
             $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions p JOIN sys.indexes i ON i.[object_id] = p.[object_id] AND i.index_id = p.index_id WHERE i.[object_id] = OBJECT_ID(''dbo.{t}'') AND i.[name] = ''IX_WPC_G9''')",
             requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
@@ -196,9 +197,9 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         }
         static string Json(bool on) => Table(t, Cols("[A]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
             $$""", "XmlCompression": {{(on ? "true" : "false")}}, "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]""");
-        Scenario([t], Json(false), Json(true), ["table"], t,
+        Scenario([t], Json(false), Json(true), ["table"], [Row(t)],
             $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions p WHERE p.[object_id] = OBJECT_ID(''dbo.{t}'') AND p.index_id IN (0, 1)')",
-            tableFragment: "", requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
+            requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
 
     // G10
@@ -208,7 +209,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         const string t = "WPC_G10";
         var baseline = Table(t, Cols("[A]", "[B]"));
         var changed = Table(t, Cols("[A]", "[B]"), """, "Indexes": [ { "Name": "[CIX_WPC_G10_Declared]", "IndexColumns": "[A]", "Clustered": true } ]""");
-        Scenario([t], baseline, changed, ["index", "constraint"], "CIX_WPC_G10_Rogue",
+        Scenario([t], baseline, changed, ["index", "constraint"], [Row(t, "CIX_WPC_G10_Rogue")],
             $"SELECT ISNULL((SELECT [name] FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [type] = 1), 'heap')",
             afterBaseline: cmd => Exec(cmd, $"CREATE CLUSTERED INDEX [CIX_WPC_G10_Rogue] ON dbo.{t} ([B])"),
             requiredActions: ["wouldDrop"], requireTwins: true, deployedActions: ["dropped"]);
@@ -222,7 +223,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         static string Json(string extra) => Table(t, Cols("[A]") + extra,
             $$""", "IsTemporal": true, "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]""");
         Scenario([t], Json(""), Json(""", { "Name": "[Extra]", "DataType": "INT", "Nullable": true }"""),
-            ["column"], "[Extra]", $"SELECT CASE WHEN COL_LENGTH('dbo.{t}', 'Extra') IS NULL THEN 'absent' ELSE 'present' END",
+            ["column"], [Row(t, "Extra")], $"SELECT CASE WHEN COL_LENGTH('dbo.{t}', 'Extra') IS NULL THEN 'absent' ELSE 'present' END",
             requiredActions: ["wouldCreate"], requireTwins: true, deployedActions: ["created"]);
     }
 
@@ -236,11 +237,10 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             probe.CommandText = "SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))";
             if (Convert.ToInt32(probe.ExecuteScalar()) < 16) Assert.Ignore("Ledger tables need SQL Server 2022 (major 16).");
         }
-        var suffix = DateTime.UtcNow.ToString("HHmmssfff");
         static string Json(string view) => Table(t, Cols("[A]"),
             $$""", "Ledger": "Updatable", "LedgerView": { "Name": "[{{view}}]" }, "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]""");
-        Scenario([t], Json($"WPC_G12_ViewA_{suffix}"), Json($"WPC_G12_ViewB_{suffix}"), ["view", "table"], "WPC_G12_View",
-            $"EXEC('SELECT OBJECT_NAME(ledger_view_id) FROM sys.tables WHERE [object_id] = OBJECT_ID(''dbo.{t}'')')", tableFragment: "",
+        Scenario([t], Json($"WPC_G12_ViewA_{LedgerViewSuffix}"), Json($"WPC_G12_ViewB_{LedgerViewSuffix}"), ["view", "table"], [$"dbo.WPC_G12_ViewB_{LedgerViewSuffix}"],
+            $"EXEC('SELECT OBJECT_NAME(ledger_view_id) FROM sys.tables WHERE [object_id] = OBJECT_ID(''dbo.{t}'')')",
             requiredActions: ["wouldModify"], requireTwins: true, deployedActions: ["modified"]);
     }
 
@@ -250,7 +250,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     {
         const string t = "WPC_D1";
         static string Json(string expr) => Table(t, Cols("[Qty]"), $$""", "CheckConstraints": [ { "Name": "[CK_WPC_D1]", "Expression": "{{expr}}" } ]""");
-        Scenario([t], Json("[Qty] <= 10"), Json("[Qty] <= 20"), ["constraint"], "CK_WPC_D1",
+        Scenario([t], Json("[Qty] <= 10"), Json("[Qty] <= 20"), ["constraint"], [Row(t, "CK_WPC_D1")],
             $"SELECT [definition] FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID('dbo.{t}') AND [name] = 'CK_WPC_D1'",
             requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"]);
     }
@@ -264,9 +264,9 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         var parentJson = Table(parent, "", $$""", "Indexes": [ { "Name": "[PK_{{parent}}]", "PrimaryKey": true, "IndexColumns": "[Id]" } ]""");
         string Json(string action) => "[" + Strip(parentJson) + "," + Strip(Table(child, Cols("[ParentId]"),
             $$""", "ForeignKeys": [ { "Name": "[FK_WPC_D2]", "Columns": "[ParentId]", "RelatedTable": "[{{parent}}]", "RelatedTableSchema": "[dbo]", "RelatedColumns": "[Id]", "DeleteAction": "{{action}}" } ]""")) + "]";
-        Scenario([child, parent], Json("NO ACTION"), Json("CASCADE"), ["foreignKey"], "FK_WPC_D2",
+        Scenario([child, parent], Json("NO ACTION"), Json("CASCADE"), ["foreignKey"], [Row(child, "FK_WPC_D2")],
             "SELECT delete_referential_action_desc FROM sys.foreign_keys WHERE [name] = 'FK_WPC_D2'",
-            requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"], tableFragment: child);
+            requiredActions: ["wouldDrop", "wouldCreate"], requireTwins: true, deployedActions: ["dropped", "created"]);
     }
 
     // G14: sp_rename carries a primary XML index's secondaries over, so renaming it rebuilds nothing; the other index is
@@ -278,7 +278,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     [TestCase(true, true, true, TestName = "APrimaryXmlIndexRename_IsListedByTheXmlIndexOnlyPreview")]
     public void AnXmlIndexRename_IsListedByThePreview(bool renamePrimary, bool indexOnly, bool xmlTier)
     {
-        var t = indexOnly ? "WPC_IO4" : "WPC_G14";
+        var t = (indexOnly ? "WPC_IO4" : "WPC_G14") + (renamePrimary ? "Prim" : "Sec");
         string Json(string primary, string secondary) => Table(t, Cols("[A]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
             $$"""
             , "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ],
@@ -290,7 +290,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         var untouched = renamePrimary ? secondary : primary;
         Scenario([t], renamePrimary ? Json(oldName, secondary) : Json(primary, oldName),
             renamePrimary ? Json(newName, secondary) : Json(primary, newName),
-            ["xmlIndex"], newName,
+            ["xmlIndex"], [Row(t, newName)],
             $"SELECT ISNULL((SELECT STRING_AGG([name], ',') WITHIN GROUP (ORDER BY [name]) FROM sys.xml_indexes WHERE [object_id] = OBJECT_ID('dbo.{t}')), 'none')",
             requiredActions: ["wouldRename"], deployedActions: ["renamed"], detailFragment: $"[{oldName}]", requireTwins: true,
             indexOnly: indexOnly, xmlTier: xmlTier,
@@ -305,11 +305,11 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     [TestCase(true, TestName = "AnIndexRename_IsListedByTheXmlIndexOnlyPreview")]
     public void AnIndexRename_IsListedByTheIndexOnlyPreview(bool xmlTier)
     {
-        const string t = "WPC_IO1";
+        const string t = "WPC_IO1i";
         static string Json(string name) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[{{name}}]", "IndexColumns": "[B]" } ]""");
-        Scenario([t], Json("IX_WPC_IO1_Old"), Json("IX_WPC_IO1_New"), ["index"], "IX_WPC_IO1", IndexNamesProbe(t),
+        Scenario([t], Json("IX_WPC_IO1_Old"), Json("IX_WPC_IO1_New"), ["index"], [Row(t, "IX_WPC_IO1_New")], IndexNamesProbe(t),
             requiredActions: ["wouldRename"], deployedActions: ["renamed"], detailFragment: "[IX_WPC_IO1_Old]", requireTwins: true,
-            indexOnly: true, xmlTier: xmlTier, exactDeploy: [$"index | [dbo].[{t}].[IX_WPC_IO1_New] | renamed"]);
+            indexOnly: true, xmlTier: xmlTier, alone: !xmlTier, exactDeploy: [$"index | [dbo].[{t}].[IX_WPC_IO1_New] | renamed"]);
     }
 
     [TestCase(false, TestName = "AnIndexFillFactorChange_IsListedByTheIndexOnlyPreview")]
@@ -318,10 +318,10 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     {
         const string t = "WPC_IO2";
         static string Json(int fill) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[IX_WPC_IO2]", "IndexColumns": "[B]", "FillFactor": {{fill}}, "UpdateFillFactor": true } ]""");
-        Scenario([t], Json(90), Json(80), ["index"], "IX_WPC_IO2",
+        Scenario([t], Json(90), Json(80), ["index"], [Row(t, "IX_WPC_IO2")],
             $"SELECT CAST(fill_factor AS VARCHAR(5)) FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = 'IX_WPC_IO2'",
             requiredActions: ["wouldModify"], deployedActions: ["modified"], requireTwins: true,
-            indexOnly: true, xmlTier: xmlTier, exactDeploy: [$"index | [dbo].[{t}].[IX_WPC_IO2] | modified"]);
+            indexOnly: true, xmlTier: xmlTier, alone: !xmlTier, exactDeploy: [$"index | [dbo].[{t}].[IX_WPC_IO2] | modified"]);
     }
 
     [TestCase(false, TestName = "AChangedIndex_IsPreviewedAsADropAndACreateByTheIndexOnlyPreview")]
@@ -330,7 +330,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     {
         const string t = "WPC_IO3";
         static string Json(string columns) => Table(t, Cols("[A]", "[B]"), $$""", "Indexes": [ { "Name": "[IX_WPC_IO3]", "IndexColumns": "{{columns}}" } ]""");
-        Scenario([t], Json("[B]"), Json("[A],[B]"), ["index"], "IX_WPC_IO3",
+        Scenario([t], Json("[B]"), Json("[A],[B]"), ["index"], [Row(t, "IX_WPC_IO3")],
             $"SELECT CAST(COUNT(*) AS VARCHAR(5)) FROM sys.index_columns ic JOIN sys.indexes i ON i.[object_id] = ic.[object_id] AND i.index_id = ic.index_id WHERE i.[object_id] = OBJECT_ID('dbo.{t}') AND i.[name] = 'IX_WPC_IO3'",
             requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], requireTwins: true,
             indexOnly: true, xmlTier: xmlTier, exactDeploy: [$"index | [dbo].[{t}].[IX_WPC_IO3] | dropped", $"index | [dbo].[{t}].[IX_WPC_IO3] | created"]);
@@ -349,7 +349,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
               "XmlIndexes": [ { "Name": "[XI_{{t}}_P]", "Column": "[Doc]", "IsPrimary": true },
                               { "Name": "[XI_{{t}}_S]", "Column": "[Doc]", "IsPrimary": false, "PrimaryIndex": "[XI_{{t}}_P]", "SecondaryIndexType": "{{kind}}" } ]
             """);
-        Scenario([t], Json("PATH"), Json("VALUE"), ["xmlIndex", "index"], $"XI_{t}_S",
+        Scenario([t], Json("PATH"), Json("VALUE"), ["xmlIndex", "index"], [Row(t, $"XI_{t}_S")],
             $"SELECT secondary_type_desc FROM sys.xml_indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = 'XI_{t}_S'",
             requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], requireTwins: true,
             indexOnly: indexOnly, xmlTier: xmlTier,
@@ -373,7 +373,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             , "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ],
               "XmlIndexes": [ { "Name": "[XI_{{t}}]", "Column": "[Doc]", "IsPrimary": true, "XmlCompression": {{(on ? "true" : "false")}} } ]
             """);
-        Scenario([t], Json(false), Json(true), ["xmlIndex", "index"], $"XI_{t}",
+        Scenario([t], Json(false), Json(true), ["xmlIndex", "index"], [Row(t, $"XI_{t}")],
             $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.internal_tables it JOIN sys.indexes xsi ON xsi.[object_id] = it.[object_id] AND xsi.[name] = ''XI_{t}'' JOIN sys.partitions p ON p.[object_id] = xsi.[object_id] AND p.index_id = xsi.index_id WHERE it.parent_object_id = OBJECT_ID(''dbo.{t}'')')",
             requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], requireTwins: true,
             indexOnly: true, xmlTier: xmlTier,
@@ -388,7 +388,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     {
         const string t = "WPC_IO7";
         static string Json(string columns) => Table(t, Cols("[A]", "[B]"), $$""", "Statistics": [ { "Name": "[ST_WPC_IO7]", "Columns": "{{columns}}" } ]""");
-        Scenario([t], Json("[A]"), Json("[A],[B]"), ["statistic"], "ST_WPC_IO7", StatColumnsProbe(t, "ST_WPC_IO7"),
+        Scenario([t], Json("[A]"), Json("[A],[B]"), ["statistic"], [Row(t, "ST_WPC_IO7")], StatColumnsProbe(t, "ST_WPC_IO7"),
             requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], requireTwins: true,
             indexOnly: true, xmlTier: xmlTier,
             exactDeploy: [$"statistic | [dbo].[{t}].[ST_WPC_IO7] | dropped", $"statistic | [dbo].[{t}].[ST_WPC_IO7] | created"]);
@@ -402,7 +402,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         const string t = "WPC_IO8";
         var baseline = Table(t, Cols("[A]", "[B]"));
         var changed = Table(t, Cols("[A]", "[B]"), """, "Indexes": [ { "Name": "[CIX_WPC_IO8_Declared]", "IndexColumns": "[A]", "Clustered": true } ]""");
-        Scenario([t], baseline, changed, ["index", "constraint"], "CIX_WPC_IO8_",
+        Scenario([t], baseline, changed, ["index", "constraint"], [Row(t, "CIX_WPC_IO8_Rogue"), Row(t, "CIX_WPC_IO8_Declared")],
             $"SELECT ISNULL((SELECT [name] FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [type] = 1), 'heap')",
             afterBaseline: cmd => Exec(cmd, $"CREATE CLUSTERED INDEX [CIX_WPC_IO8_Rogue] ON dbo.{t} ([B])"),
             requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], requireTwins: true,
@@ -418,10 +418,10 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         const string t = "WPC_IO10";
         static string Json(string spatial) => Table(t, """, { "Name": "[Geo]", "DataType": "GEOGRAPHY", "Nullable": true }""",
             $$""", "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ]{{spatial}}""");
-        Scenario([t], Json(""), Json($$""", "SpatialIndexes": [ { "Name": "[SX_{{t}}]", "Column": "[Geo]" } ]"""), ["index"], $"SX_{t}",
+        Scenario([t], Json(""), Json($$""", "SpatialIndexes": [ { "Name": "[SX_{{t}}]", "Column": "[Geo]" } ]"""), ["index"], [Row(t, $"SX_{t}")],
             $"SELECT CAST(COUNT(*) AS VARCHAR(5)) FROM sys.spatial_indexes WHERE [object_id] = OBJECT_ID('dbo.{t}')",
             requiredActions: ["wouldCreate"], deployedActions: ["created"], requireTwins: true,
-            indexOnly: true, xmlTier: xmlTier, exactDeploy: [$"index | [dbo].[{t}].[SX_{t}] | created"]);
+            indexOnly: true, xmlTier: xmlTier, alone: !xmlTier, exactDeploy: [$"index | [dbo].[{t}].[SX_{t}] | created"]);
     }
 
     // IO11: a changed spatial index is dropped and re-created, and the preview lists both, as it does for an XML index.
@@ -433,7 +433,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         var t = indexOnly ? "WPC_IO11" : "WPC_G16";
         string Json(int cells) => Table(t, """, { "Name": "[Geo]", "DataType": "GEOGRAPHY", "Nullable": true }""",
             $$""", "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ], "SpatialIndexes": [ { "Name": "[SX_{{t}}]", "Column": "[Geo]", "CellsPerObject": {{cells}} } ]""");
-        Scenario([t], Json(16), Json(32), ["index"], $"SX_{t}",
+        Scenario([t], Json(16), Json(32), ["index"], [Row(t, $"SX_{t}")],
             $"SELECT CAST(tz.cells_per_object AS VARCHAR(5)) FROM sys.spatial_index_tessellations tz JOIN sys.indexes i ON i.[object_id] = tz.[object_id] AND i.index_id = tz.index_id WHERE i.[object_id] = OBJECT_ID('dbo.{t}') AND i.[name] = 'SX_{t}'",
             requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], requireTwins: true,
             indexOnly: indexOnly, xmlTier: xmlTier,
@@ -454,7 +454,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         var t = indexOnly ? "WPC_IOJ" : "WPC_GJ";
         string Json(string paths) => Table(t, """, { "Name": "[Doc]", "DataType": "JSON", "Nullable": true }""",
             $$""", "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" } ], "JsonIndexes": [ { "Name": "[JX_{{t}}]", "Column": "[Doc]", "Paths": [ {{paths}} ] } ]""");
-        Scenario([t], Json("\"$.a\""), Json("\"$.a\", \"$.b\""), ["index"], $"JX_{t}",
+        Scenario([t], Json("\"$.a\""), Json("\"$.a\", \"$.b\""), ["index"], [Row(t, $"JX_{t}")],
             $"SELECT CAST(COUNT(*) AS VARCHAR(5)) FROM sys.json_index_paths WHERE [object_id] = OBJECT_ID('dbo.{t}')",
             requiredActions: ["wouldDrop", "wouldCreate"], deployedActions: ["dropped", "created"], requireTwins: true,
             indexOnly: indexOnly, xmlTier: xmlTier,
@@ -474,7 +474,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         }
         static string Json(bool on) => Table(t, Cols("[A]", "[B]") + """, { "Name": "[Doc]", "DataType": "XML", "Nullable": true }""",
             $$""", "Indexes": [ { "Name": "[IX_WPC_IO12]", "IndexColumns": "[B]", "XmlCompression": {{(on ? "true" : "false")}} } ]""");
-        Scenario([t], Json(false), Json(true), ["index"], "IX_WPC_IO12",
+        Scenario([t], Json(false), Json(true), ["index"], [Row(t, "IX_WPC_IO12")],
             $"EXEC('SELECT CAST(MAX(CAST(p.xml_compression AS INT)) AS VARCHAR(5)) FROM sys.partitions p JOIN sys.indexes i ON i.[object_id] = p.[object_id] AND i.index_id = p.index_id WHERE i.[object_id] = OBJECT_ID(''dbo.{t}'') AND i.[name] = ''IX_WPC_IO12''')",
             requiredActions: ["wouldModify"], deployedActions: ["modified"], requireTwins: true,
             indexOnly: true, xmlTier: xmlTier, exactDeploy: [$"index | [dbo].[{t}].[IX_WPC_IO12] | modified"]);
@@ -543,7 +543,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         static string Json(string columns) => Table(t, Cols("[A]") + """, { "Name": "[Title]", "DataType": "VARCHAR(200)", "Nullable": true }, { "Name": "[Body]", "DataType": "VARCHAR(200)", "Nullable": true }""",
             ", \"Indexes\": [ { \"Name\": \"[UDX_WPC_IO9]\", \"IndexColumns\": \"[Id]\", \"Unique\": true } ]" +
             $$""", "FullTextIndex": { "FullTextCatalog": "[{{catalog}}]", "KeyIndex": "[UDX_WPC_IO9]", "Columns": "{{columns}}", "ChangeTracking": "OFF" }""");
-        Scenario([t], Json("[Title]"), Json("[Title],[Body]"), ["fullTextIndex"], t,
+        Scenario([t], Json("[Title]"), Json("[Title],[Body]"), ["fullTextIndex"], [Row(t)],
             $"SELECT ISNULL((SELECT STRING_AGG(COL_NAME(ic.[object_id], ic.column_id), ',') WITHIN GROUP (ORDER BY COL_NAME(ic.[object_id], ic.column_id)) FROM sys.fulltext_index_columns ic WHERE ic.[object_id] = OBJECT_ID('dbo.{t}')), 'none')",
             setup: cmd => Exec(cmd, $"IF NOT EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE [name] = '{catalog}') CREATE FULLTEXT CATALOG [{catalog}]"),
             cleanup: cmd => Exec(cmd, $"IF EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE [name] = '{catalog}') DROP FULLTEXT CATALOG [{catalog}]"),
@@ -569,7 +569,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         }
         static string Json(string indexes) => Table(t, """, { "Name": "[W]", "DataType": "INT", "Nullable": true }""",
             $$""", "Indexes": [ { "Name": "[PK_{{t}}]", "PrimaryKey": true, "Clustered": true, "IndexColumns": "[Id]" }{{indexes}} ]""");
-        Scenario([t], Json(""), Json($$""", { "Name": "[{{index}}]", "IndexColumns": "[W]" }"""), ["index"], index,
+        Scenario([t], Json(""), Json($$""", { "Name": "[{{index}}]", "IndexColumns": "[W]" }"""), ["index"], [Row(t, index)],
             $"SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = '{index}') THEN 'built' " +
             $"WHEN EXISTS (SELECT 1 FROM sys.index_resumable_operations WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = '{index}' AND [state] = 1) THEN 'paused' ELSE 'none' END",
             afterBaseline: cmd =>
@@ -581,7 +581,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
                     """);
                 PauseABuild(t, index, xmlTier);
             },
-            requiredActions: ["wouldCreate"], deployedActions: ["created"], requireTwins: true, indexOnly: indexOnly, xmlTier: xmlTier,
+            requiredActions: ["wouldCreate"], deployedActions: ["created"], requireTwins: true, indexOnly: indexOnly, xmlTier: xmlTier, alone: true,
             exactDeploy: [$"index | [dbo].[{t}].[{index}] | created"]);
     }
 
@@ -590,9 +590,9 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     [TestCase(false, true, TestName = "AnAnsiPaddingOnChange_IsListedByThePreview")]
     public void AnAnsiPaddingChange_IsListedByThePreview(bool before, bool after)
     {
-        const string t = "WPC_G2P";
-        static string Json(bool padded) => Table(t, $$""", { "Name": "[Code]", "DataType": "VARCHAR(10)", "Nullable": true, "AnsiPadding": {{(padded ? "true" : "false")}} }""");
-        Scenario([t], Json(before), Json(after), ["column"], "[Code]",
+        var t = before ? "WPC_G2PadOff" : "WPC_G2PadOn";
+        string Json(bool padded) => Table(t, $$""", { "Name": "[Code]", "DataType": "VARCHAR(10)", "Nullable": true, "AnsiPadding": {{(padded ? "true" : "false")}} }""");
+        Scenario([t], Json(before), Json(after), ["column"], [Row(t, "Code")],
             $"SELECT CAST(is_ansi_padded AS VARCHAR(5)) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{t}') AND [name] = 'Code'",
             afterBaseline: cmd => Exec(cmd, $"INSERT dbo.{t} (Id, Code) VALUES (1, 'ab')"),
             requiredActions: ["wouldModify"], deployedActions: ["modified"], requireTwins: true);
@@ -627,85 +627,125 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
             $"{index} was not paused before it finished; grow the table if the build now outruns the poll");
     }
 
-    // xmlTier runs every quench in a database kindled with the XML-ingest procedures, which take the package as XML.
-    // exactDeploy lists every counted row ("type | name | action") the real deploy must record for these tables, and no
-    // other; with the twin check that makes the preview exact too. stableSql must read the same before, after the
-    // preview and after the deploy; deployedReads pairs a query with the value it must read once the deploy has run.
-    private void Scenario(string[] tables, string baseline, string changed, string[] types, string nameFragment, string probeSql,
-        string[] requiredActions = null, Action<IDbCommand> setup = null, Action<IDbCommand> afterBaseline = null,
-        Action<IDbCommand> cleanup = null, string tableFragment = null, string[] deployedActions = null,
-        string detailFragment = null, bool requireTwins = false, bool indexOnly = false, bool xmlTier = false,
-        string[] exactDeploy = null, string stableSql = null, (string Sql, string Expected)[] deployedReads = null)
+    // The deploys are what these tests cost, so the cases of one path (the full quench, the index-only one, and the index-only
+    // one of the XML-ingest procedures) share a package and its three deploys. A step of a quench can run only because another
+    // table in the package needs it, so a few cases stay alone: the ones no other change of their path should help along.
+    private sealed record Case(string[] Tables, string Baseline, string Changed, string ProbeSql, Action<IDbCommand> Setup, Action<IDbCommand> AfterBaseline,
+        Action<IDbCommand> Cleanup, bool IndexOnly, bool XmlTier, string StableSql, (string Sql, string Expected)[] DeployedReads);
+
+    private sealed class Seen
     {
-        tableFragment ??= tables[0];
+        public string Before, StableBefore, AfterPreview, StableAfterPreview, AfterDeploy, StableAfterDeploy;
+        public List<AuditRow> Preview, Deployed;
+        public List<(string Sql, string Expected, string Actual)> DeployedChecks;
+    }
+
+    private SharedPackages<Case, Seen> _packages;
+
+    private SharedPackages<Case, Seen> Packages => _packages ??= new SharedPackages<Case, Seen>(this, c => c.Tables, c => (c.IndexOnly, c.XmlTier), Deploy,
+        nameof(AnXmlCompressionChange_IsRebuiltOnline_ByTheXmlIndexOnlyQuench), nameof(EveryPackage_Deploys));
+
+    [Test]
+    public void EveryPackage_Deploys() =>
+        Assert.That(Packages.All().Select(p => p.Failure), Has.All.Null, "each case of that package deployed alone instead");
+
+    private List<Seen> Deploy(IReadOnlyList<Case> cases)
+    {
+        var (indexOnly, xmlTier) = (cases[0].IndexOnly, cases[0].XmlTier);
+        var seen = cases.Select(_ => new Seen()).ToList();
+        void Each(Action<Case, Seen> read)
+        {
+            for (var i = 0; i < cases.Count; i++) read(cases[i], seen[i]);
+        }
+        string StableOf(IDbCommand command, Case c) => c.StableSql == null ? null : Probe(command, c.StableSql);
+        var baseline = Package(cases.Select(c => c.Baseline));
+        var changed = Package(cases.Select(c => c.Changed));
+
         using var cmd = Open(xmlTier);
-        foreach (var t in tables) DropTable(cmd, t);
+        void DropTables() { foreach (var t in cases.SelectMany(c => c.Tables)) DropTable(cmd, t); }
+        DropTables();
         try
         {
-            setup?.Invoke(cmd);
+            Each((c, _) => c.Setup?.Invoke(cmd));
             if (xmlTier) Quench(cmd, baseline, whatIf: false, indexOnly: false, xmlTier: true);
             else RunTableQuenchProc(cmd, baseline, productName: Product);
-            afterBaseline?.Invoke(cmd);
-            var before = Probe(cmd, probeSql);
-            var stableBefore = stableSql == null ? null : Probe(cmd, stableSql);
+            Each((c, _) => c.AfterBaseline?.Invoke(cmd));
+            Each((c, s) => (s.Before, s.StableBefore) = (Probe(cmd, c.ProbeSql), StableOf(cmd, c)));
 
             ClearAudit(cmd);
             Quench(cmd, changed, whatIf: true, indexOnly, xmlTier);
             var preview = ReadAudit(cmd);
-            var afterPreview = Probe(cmd, probeSql);
-            var stableAfterPreview = stableSql == null ? null : Probe(cmd, stableSql);
+            Each((c, s) => (s.Preview, s.AfterPreview, s.StableAfterPreview) = (Naming(preview, c.Tables), Probe(cmd, c.ProbeSql), StableOf(cmd, c)));
 
             ClearAudit(cmd);
             Quench(cmd, changed, whatIf: false, indexOnly, xmlTier);
             var deployed = ReadAudit(cmd);
-            var afterDeploy = Probe(cmd, probeSql);
-            var stableAfterDeploy = stableSql == null ? null : Probe(cmd, stableSql);
-            var deployedChecks = (deployedReads ?? []).Select(c => (c.Sql, c.Expected, Actual: Probe(cmd, c.Sql))).ToList();
-
-            var report = $"{Environment.NewLine}  preview rows: {Describe(preview)}{Environment.NewLine}  deploy rows: {Describe(deployed)}" +
-                         $"{Environment.NewLine}  catalog before / after preview / after deploy: {before} / {afterPreview} / {afterDeploy}" +
-                         (stableSql == null ? "" : $"{Environment.NewLine}  stable before / after preview / after deploy: {stableBefore} / {stableAfterPreview} / {stableAfterDeploy}");
-            TestContext.Out.WriteLine(report);
-            bool Names(AuditRow r) => types.Contains(r.Type) && r.Name.Contains(tableFragment) && r.Name.Contains(nameFragment);
-
-            Assert.Multiple(() =>
-            {
-                Assert.That(afterDeploy, Is.Not.EqualTo(before), "the real deploy must change the database, or this test proves nothing." + report);
-                Assert.That(afterPreview, Is.EqualTo(before), "the preview must not apply the change." + report);
-                if (requiredActions == null)
-                    Assert.That(preview.Any(r => Names(r) && CountedActions.Contains(r.Action)),
-                        $"expected a counted {string.Join("/", types)} row naming {nameFragment}." + report);
-                else
-                    foreach (var action in requiredActions)
-                        Assert.That(preview.Any(r => Names(r) && r.Action == action),
-                            $"expected a {string.Join("/", types)} {action} row naming {nameFragment}." + report);
-                // The real run's summary lists the change too, from the same statement the preview read.
-                foreach (var action in deployedActions ?? [])
-                    Assert.That(deployed.Any(r => Names(r) && r.Action == action),
-                        $"expected the deploy to record a {string.Join("/", types)} {action} row naming {nameFragment}." + report);
-                if (detailFragment != null)
-                    foreach (var r in preview.Concat(deployed).Where(r => Names(r) && r.Action is "wouldRename" or "renamed"))
-                        Assert.That(r.Detail ?? "", Does.Contain(detailFragment), $"the {r.Action} row for {r.Name} must name the old name {detailFragment} in Detail." + report);
-                // Every change the deploy records for these tables is one the preview listed, once, and nothing more.
-                if (requireTwins)
-                    Assert.That(Twins(preview, tables, r => CountedActions.Contains(r.Action), PreviewToApplied),
-                        Is.EquivalentTo(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a)),
-                        "the preview and the real deploy must list the same changes for these tables." + report);
-                if (exactDeploy != null)
-                    Assert.That(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a), Is.EquivalentTo(exactDeploy),
-                        "the real deploy must record exactly these rows for these tables." + report);
-                if (stableSql != null)
-                    Assert.That((stableAfterPreview, stableAfterDeploy), Is.EqualTo((stableBefore, stableBefore)),
-                        "an object neither run should touch was changed." + report);
-                foreach (var (sql, expected, actual) in deployedChecks)
-                    Assert.That(actual, Is.EqualTo(expected), $"after the deploy, {sql}" + report);
-            });
+            Each((c, s) => (s.Deployed, s.AfterDeploy, s.StableAfterDeploy) = (Naming(deployed, c.Tables), Probe(cmd, c.ProbeSql), StableOf(cmd, c)));
+            Each((c, s) => s.DeployedChecks = (c.DeployedReads ?? []).Select(r => (r.Sql, r.Expected, Actual: Probe(cmd, r.Sql))).ToList());
+            return seen;
         }
         finally
         {
-            foreach (var t in tables) DropTable(cmd, t);
-            cleanup?.Invoke(cmd);
+            DropTables();
+            Each((c, _) => c.Cleanup?.Invoke(cmd));
         }
+    }
+
+    // xmlTier runs every quench in a database kindled with the XML-ingest procedures, which take the package as XML.
+    // rowNames are the whole names of the rows that list the change. exactDeploy lists every counted row ("type | name |
+    // action") the real deploy must record for these tables, and no other; with the twin check that makes the preview exact
+    // too. stableSql must read the same before, after the preview and after the deploy; deployedReads pairs a query with the
+    // value it must read once the deploy has run. alone deploys the case in a package of its own.
+    private void Scenario(string[] tables, string baseline, string changed, string[] types, string[] rowNames, string probeSql,
+        string[] requiredActions = null, Action<IDbCommand> setup = null, Action<IDbCommand> afterBaseline = null,
+        Action<IDbCommand> cleanup = null, string[] deployedActions = null,
+        string detailFragment = null, bool requireTwins = false, bool indexOnly = false, bool xmlTier = false,
+        string[] exactDeploy = null, string stableSql = null, (string Sql, string Expected)[] deployedReads = null, bool alone = false)
+    {
+        var declared = new Case(tables, baseline, changed, probeSql, setup, afterBaseline, cleanup, indexOnly, xmlTier, stableSql, deployedReads);
+        if (Packages.Declares(declared, alone)) return;
+        var seen = alone ? Deploy([declared])[0] : Packages.SeenBy(declared);
+        var (preview, deployed) = (seen.Preview, seen.Deployed);
+
+        var expectedNames = string.Join(" or ", rowNames);
+        var report = $"{Environment.NewLine}  preview rows: {Describe(preview)}{Environment.NewLine}  deploy rows: {Describe(deployed)}" +
+                     $"{Environment.NewLine}  catalog before / after preview / after deploy: {seen.Before} / {seen.AfterPreview} / {seen.AfterDeploy}" +
+                     (stableSql == null ? "" : $"{Environment.NewLine}  stable before / after preview / after deploy: {seen.StableBefore} / {seen.StableAfterPreview} / {seen.StableAfterDeploy}");
+        TestContext.Out.WriteLine(report);
+        bool Names(AuditRow r) => types.Contains(r.Type) && rowNames.Contains(r.Name);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(seen.AfterDeploy, Is.Not.EqualTo(seen.Before), "the real deploy must change the database, or this test proves nothing." + report);
+            Assert.That(seen.AfterPreview, Is.EqualTo(seen.Before), "the preview must not apply the change." + report);
+            if (requiredActions == null)
+                Assert.That(preview.Any(r => Names(r) && CountedActions.Contains(r.Action)),
+                    $"expected a counted {string.Join("/", types)} row naming {expectedNames}." + report);
+            else
+                foreach (var action in requiredActions)
+                    Assert.That(preview.Any(r => Names(r) && r.Action == action),
+                        $"expected a {string.Join("/", types)} {action} row naming {expectedNames}." + report);
+            // The real run's summary lists the change too, from the same statement the preview read.
+            foreach (var action in deployedActions ?? [])
+                Assert.That(deployed.Any(r => Names(r) && r.Action == action),
+                    $"expected the deploy to record a {string.Join("/", types)} {action} row naming {expectedNames}." + report);
+            if (detailFragment != null)
+                foreach (var r in preview.Concat(deployed).Where(r => Names(r) && r.Action is "wouldRename" or "renamed"))
+                    Assert.That(r.Detail ?? "", Does.Contain(detailFragment), $"the {r.Action} row for {r.Name} must name the old name {detailFragment} in Detail." + report);
+            // Every change the deploy records for these tables is one the preview listed, once, and nothing more.
+            if (requireTwins)
+                Assert.That(Twins(preview, tables, r => CountedActions.Contains(r.Action), PreviewToApplied),
+                    Is.EquivalentTo(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a)),
+                    "the preview and the real deploy must list the same changes for these tables." + report);
+            if (exactDeploy != null)
+                Assert.That(Twins(deployed, tables, r => AppliedActions.Contains(r.Action), a => a), Is.EquivalentTo(exactDeploy),
+                    "the real deploy must record exactly these rows for these tables." + report);
+            if (stableSql != null)
+                Assert.That((seen.StableAfterPreview, seen.StableAfterDeploy), Is.EqualTo((seen.StableBefore, seen.StableBefore)),
+                    "an object neither run should touch was changed." + report);
+            foreach (var (sql, expected, actual) in seen.DeployedChecks)
+                Assert.That(actual, Is.EqualTo(expected), $"after the deploy, {sql}" + report);
+        });
     }
 
     private void Quench(IDbCommand cmd, string json, bool whatIf, bool indexOnly, bool xmlTier = false)
@@ -769,6 +809,13 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
     private static string Table(string name, string extraColumns, string extraProperties = "") => $$"""
         [{ "Schema": "[dbo]", "Name": "[{{name}}]", "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }{{extraColumns}} ]{{extraProperties}} }]
         """;
+
+    private static string Row(string table, string item = null) => $"[dbo].[{table}]" + (item == null ? "" : $".[{item}]");
+
+    private static string Package(IEnumerable<string> tableArrays) => $"[{string.Join(",", tableArrays.Select(Strip))}]";
+
+    // SharedPackages refuses a table name that is part of another case's, so a row naming a table is that case's.
+    private static List<AuditRow> Naming(List<AuditRow> rows, string[] tables) => rows.Where(r => tables.Any(r.Name.Contains)).ToList();
 
     private static string Strip(string tableArray) => tableArray.Trim().TrimStart('[').TrimEnd(']');
 
