@@ -125,4 +125,36 @@ public class DriftTests : DriftSharedTests
             Exec($"DELETE FROM SchemaSmith.ExpressionMap WHERE ObjectTable = '{t}'");
         }
     }
+
+    // A refusal inside the check's transaction is the only error the run logs, and the changes found before it stay in the
+    // report.
+    [Test]
+    public void Tier1_ATableTheDeployWouldRefuse_IsTheOnlyError_AndTheChangesAlreadyFoundAreReported()
+    {
+        Exec("DROP VIEW IF EXISTS dbo.drift_bound; DROP TABLE IF EXISTS dbo.drift_refused");
+        Exec("CREATE TABLE dbo.drift_refused (id INT IDENTITY(1, 1) NOT NULL CONSTRAINT PK_drift_refused PRIMARY KEY, a BIGINT NULL)");
+        Exec("EXEC('CREATE VIEW dbo.drift_bound WITH SCHEMABINDING AS SELECT a FROM dbo.drift_refused')");
+        try
+        {
+            WriteFile("Tables", TableFileName("drift_refused"), TableJson("drift_refused", "a"));
+            WriteFile("Tables", TableFileName("drift_missing"), TableJson("drift_missing", "a"));
+
+            var run = RunDrift();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(run.DriftTier, Is.EqualTo(1), "setup: the check ran inside its transaction");
+                Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
+                Assert.That(run.Log, Has.Some.Contains("Column change blocked by SCHEMABINDING"), "the refusal is logged");
+                Assert.That(run.Log, Has.None.Contains("Transaction count after EXECUTE").And.None.Contains("Could not find stored procedure")
+                    .And.None.Contains("Invalid object name"), "the check's transaction ended early");
+                Assert.That(run.Report?.Targets.SelectMany(t => t.Changes).Select(c => c.ObjectName), Has.Some.EqualTo("[dbo].[drift_missing]"),
+                    "a change found before the refusal is missing from the report");
+            });
+        }
+        finally
+        {
+            Exec("DROP VIEW IF EXISTS dbo.drift_bound; DROP TABLE IF EXISTS dbo.drift_refused");
+        }
+    }
 }

@@ -14,6 +14,7 @@ CREATE PROCEDURE SchemaSmith.SetAsideForeignKeysForDelivery
     @OnlineApply VARCHAR(7) = 'OFF',
     @Delivered NVARCHAR(MAX) = NULL
 AS
+DECLARE @v_CallerTransactions INT = @@TRANCOUNT
 BEGIN TRY
   SET NOCOUNT ON
   DECLARE @v_SQL NVARCHAR(MAX), @v_Tables XML = CAST(@Delivered AS XML), @v_Lock INT
@@ -98,7 +99,8 @@ BEGIN TRY
   SET NOCOUNT OFF
 END TRY
 BEGIN CATCH
-  IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+  -- A transaction the caller opened, as a drift check does, is the caller's to end while it can still be used.
+  IF XACT_STATE() = -1 OR @@TRANCOUNT > @v_CallerTransactions ROLLBACK TRANSACTION;
   SET XACT_ABORT OFF
   DECLARE @v_RethrowMsg NVARCHAR(4000) = CASE WHEN ERROR_NUMBER() = 50000 THEN ERROR_MESSAGE() ELSE N'Msg ' + CAST(ERROR_NUMBER() AS NVARCHAR(10)) + N', Line ' + CAST(ERROR_LINE() AS NVARCHAR(10)) + ISNULL(N', Procedure ' + ERROR_PROCEDURE(), N'') + N': ' + ERROR_MESSAGE() END + SchemaSmith.fn_CaughtErrorHint(ERROR_NUMBER(), N'taking foreign keys off for the table data')
   RAISERROR('%s', 16, 1, @v_RethrowMsg);

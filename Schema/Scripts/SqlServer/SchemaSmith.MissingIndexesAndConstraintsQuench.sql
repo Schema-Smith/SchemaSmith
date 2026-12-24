@@ -10,6 +10,7 @@ CREATE PROCEDURE SchemaSmith.MissingIndexesAndConstraintsQuench
     @OnlineApply VARCHAR(7) = 'OFF',
     @OnlineApplyMaxDuration INT = NULL
 AS
+DECLARE @v_CallerTransactions INT = @@TRANCOUNT
 BEGIN TRY
   DECLARE @v_SQL NVARCHAR(MAX) = ''
   SET NOCOUNT ON
@@ -776,7 +777,8 @@ BEGIN TRY
 END TRY
 BEGIN CATCH
   -- A unit opened under XACT_ABORT may leave its transaction doomed; nothing below can run until it is rolled back.
-  IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+  -- A transaction the caller opened, as a drift check does, is the caller's to end while it can still be used.
+  IF XACT_STATE() = -1 OR @@TRANCOUNT > @v_CallerTransactions ROLLBACK TRANSACTION;
   -- Versioning suspended for a key's replace goes back on, so a refusal does not leave the table keeping no history. Only on
   -- this run's tables: another schema's run in this database may be between its own suspend and its key's drop.
   IF @WhatIf = 0 AND OBJECT_ID('tempdb..#Tables') IS NOT NULL

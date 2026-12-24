@@ -10,6 +10,7 @@ CREATE PROCEDURE SchemaSmith.ForeignKeyQuench
     -- OnlineApply has no lower-lock form for adding a foreign key, so under Prefer or Require it runs as written and says so.
     @OnlineApply VARCHAR(7) = 'OFF'
 AS
+DECLARE @v_CallerTransactions INT = @@TRANCOUNT
 BEGIN TRY
   DECLARE @v_SQL NVARCHAR(MAX) = ''
   SET NOCOUNT ON
@@ -183,7 +184,8 @@ BEGIN TRY
 END TRY
 BEGIN CATCH
   -- A unit opened under XACT_ABORT may leave its transaction doomed; nothing below can run until it is rolled back.
-  IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+  -- A transaction the caller opened, as a drift check does, is the caller's to end while it can still be used.
+  IF XACT_STATE() = -1 OR @@TRANCOUNT > @v_CallerTransactions ROLLBACK TRANSACTION;
   -- SchemaQuench runs the pass again after a deadlock or a lock timeout, the number or its text (DeadlockClassifier). The
   -- deploy's records are still its own until that retry ends the pass, so the lock stays; SchemaQuench releases it when
   -- the work unit ends if the retries run out. Any other error ends the pass, and the lock goes with it.
