@@ -23,7 +23,7 @@
 #                                     only these integration projects: no unit project, pgvector leg or coverage check, and the
 #                                     run counts as no gate: it is not recorded or kept as a green run to compare with
 # After each run its times are printed beside the newest earlier green run's, and any dump file SQL Server wrote while its
-# tests ran is named. Both are information: neither fails the run.
+# tests ran is named, its log and dump text copied to the results folder. Both are information: neither fails the run.
 # A MySQL or MariaDb fixture in the ServerGlobal category sets a global that breaks other tests, so with several
 # processes it runs in one more, started when that engine's others have ended. The globals the tests set are read before
 # and after each engine's processes, and a difference fails the run: a killed setter cannot put its value back.
@@ -81,7 +81,7 @@ end_own_processes() {
 trap 'echo "Stopped: ending this run'"'"'s processes."; end_own_processes; exit 130' INT TERM
 # The copies go however the run ends: a refusal, a failure or a stop leaves only results and logs.
 scratch=
-trap 'rm -rf "$results/bin" "$results/tmp"; [ -z "$scratch" ] || docker rm -fv "$scratch" > /dev/null' EXIT
+trap 'rm -rf "$results/bin" "$results/tmp"; [ -z "$scratch" ] || { keep_sqlserver_logs; docker rm -fv "$scratch" > /dev/null; }' EXIT
 
 # One query's rows from an engine, asked inside the container that publishes the engine's port, with the test settings' login.
 # The password goes into the client's own variable and is never printed.
@@ -135,9 +135,19 @@ start_scratch_sqlserver() {
   echo "SQL Server: scratch container $name, 6 GB, port $port, ready after $((SECONDS - waited)) s"
 }
 # SQL Server writes a dump file now and then when a test's database is dropped under a CDC capture job.
+sqlserver_container() { printf '%s' "${scratch:-$(docker ps --filter "publish=$(setting SqlServer Port)" --format '{{.Names}}' | head -n1)}"; }
+# keep_sqlserver_logs <dump file>...: the server's error log and the text beside each dump named, read here because a
+# scratch server takes them with it. With no name, as when a run is stopped, every dump's text.
+keep_sqlserver_logs() {
+  local container dest="$results/sqlserver-log" f; container=$(sqlserver_container)
+  mkdir -p "$dest"
+  [ $# -gt 0 ] || set -- $(MSYS_NO_PATHCONV=1 docker exec "$container" find /var/opt/mssql/log -maxdepth 1 -name 'SQLDump*.txt' -printf '%f ' 2> /dev/null)
+  for f in errorlog "$@"; do
+    case "$f" in errorlog|*.txt) MSYS_NO_PATHCONV=1 docker exec "$container" cat "/var/opt/mssql/log/$f" > "$dest/$f" 2> /dev/null || echo "SQL Server's $f could not be copied." ;; esac
+  done
+}
 list_dumps() {
-  local container=${scratch:-$(docker ps --filter "publish=$(setting SqlServer Port)" --format '{{.Names}}' | head -n1)}
-  MSYS_NO_PATHCONV=1 docker exec "$container" find /var/opt/mssql/log -maxdepth 1 -name 'SQLDump*' -printf '%f %TY-%Tm-%Td %TH:%TM UTC\n' 2> /dev/null | tr -d '\r' | sort
+  MSYS_NO_PATHCONV=1 docker exec "$(sqlserver_container)" find /var/opt/mssql/log -maxdepth 1 -name 'SQLDump*' -printf '%f %TY-%Tm-%Td %TH:%TM UTC\n' 2> /dev/null | tr -d '\r' | sort
 }
 globals_sql=$("$py" -B scripts/suite_processes.py globals-sql | tr -d '\r')
 # read_globals <when> <engine>...: only the MySQL family's tests set a global they must put back.
@@ -257,7 +267,13 @@ for p in "${integration[@]}"; do
     read_globals after "${members[@]}"
     compare_globals "$n" "${members[@]}"
     case " $set " in *" SqlServer "*)
-      list_dumps | comm -13 "$results/dumps-before.txt" - | sed "s/^/  SQL Server wrote a dump file (information only): /" ;; esac
+      new_dumps=$(list_dumps | comm -13 "$results/dumps-before.txt" -)
+      if [ -n "$new_dumps" ]; then
+        printf '%s\n' "$new_dumps" | sed "s/^/  SQL Server wrote a dump file (information only): /"
+        # shellcheck disable=SC2046
+        keep_sqlserver_logs $(printf '%s\n' "$new_dumps" | cut -d' ' -f1)
+        echo "  Its text and the error log: $results/sqlserver-log"
+      fi ;; esac
   done
   for d in "$results/nunit/$n".*/; do
     [ -d "$d" ] || continue

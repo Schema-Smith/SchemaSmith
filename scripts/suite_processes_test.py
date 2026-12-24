@@ -209,6 +209,13 @@ class Compare(unittest.TestCase):
         now = {f"A.F{i}": {"T": 10 + i} for i in range(10)}
         self.assertEqual([round(r, 2) for r in sp.compare_group(now, before)["spread"]], [1.09, 1.81])
 
+    def test_a_fixture_within_the_unchanged_ones_spread_is_not_named(self):
+        before = {f"F{i}": {"T": 100.0} for i in range(20)}
+        now = {f"F{i}": {"T": 100.0 if i < 14 else 180.0} for i in range(20)}
+        self.assertEqual(sp.compare_group(now, before)["grown"], [])
+        now["F19"] = {"T": 300.0}
+        self.assertEqual([f for _, _, f in sp.compare_group(now, before)["grown"]], ["F19"])
+
     def test_new_tests_are_named_and_their_fixture_is_no_yardstick(self):
         now = {**self.BEFORE, "A.One": {"T": 10, "New": 40}}
         c = sp.compare_group(now, self.BEFORE)

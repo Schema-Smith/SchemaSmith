@@ -250,7 +250,7 @@ def read_walls(results):
 
 def compare_group(now, before):
     """The two runs of one group: summed seconds, how much longer its unchanged fixtures took, the tests only this run
-    has, and each fixture that grew by more than GROWN beyond what the unchanged ones did."""
+    has, and each fixture that grew by more than GROWN beyond what the unchanged ones did and more than nine in ten of them."""
     total = lambda tests: sum(tests.values())
     both = [f for f in now if f in before]
     same = [total(now[f]) / total(before[f]) for f in both if now[f].keys() == before[f].keys() and total(before[f]) >= 1]
@@ -259,7 +259,7 @@ def compare_group(now, before):
     known = {t for tests in before.values() for t in tests}
     new = sorted(((s, t) for tests in now.values() for t, s in tests.items() if t not in known), reverse=True)
     grown = sorted(((total(now[f]), total(before[f]), f) for f in both
-                    if total(now[f]) - total(before[f]) >= GROWN_SECONDS and total(now[f]) > total(before[f]) * yardstick * GROWN), reverse=True)
+                    if total(now[f]) - total(before[f]) >= GROWN_SECONDS and total(now[f]) > total(before[f]) * max(yardstick * GROWN, tenths[-1])), reverse=True)
     return {"now": sum(map(total, now.values())), "before": sum(map(total, before.values())), "yardstick": yardstick, "spread": (tenths[0], tenths[-1]),
             "unchanged": len(same), "new": new, "grown": grown}
 
@@ -285,7 +285,7 @@ def compare_lines(results, root):
             yield f"  {len(c['new'])} new tests, {sum(s for s, _ in c['new']):.1f} s"
             yield from (f"    {s:7.1f} s  {t}" for s, t in c["new"][:LISTED])
         if c["grown"]:
-            yield f"  {len(c['grown'])} fixtures grew more than the unchanged ones; read them against the spread above"
+            yield f"  {len(c['grown'])} fixtures grew more than nine in ten of the unchanged ones; one run is a hint, not a result"
             yield from (f"    {n:7.1f} s  was {b:.1f}  {f}" for n, b, f in c["grown"][:LISTED])
 
 
