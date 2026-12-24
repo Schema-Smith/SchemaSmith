@@ -2,6 +2,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
+using System.Linq;
+using System.Reflection;
 using Npgsql;
 using NUnit.Framework;
 using Schema.DataAccess;
@@ -27,6 +30,78 @@ namespace SchemaQuench.IntegrationTests.PostgreSQL;
 [Parallelizable(scope: ParallelScope.Self)]
 public class DataTypeSynonymChurnTests : BaseTableQuenchTests
 {
+    // One table holds a column of each type the cases below name, and is deployed twice for all of them: the deploys are
+    // what these tests cost. Each case reads what the second one did to its own column. When that table does not deploy,
+    // each case deploys its type alone, so the failure still names the type.
+    private (IReadOnlyDictionary<string, string> Seen, string Failure)? _together;
+
+    private (IReadOnlyDictionary<string, string> Seen, string Failure) Together => _together ??= DeployTogether();
+
+    private (IReadOnlyDictionary<string, string> Seen, string Failure) DeployTogether()
+    {
+        try
+        {
+            return (DeployTwice([.. DeclaredIn(nameof(ColumnDeclaredWithASynonym_IsNotRealteredOnRedeploy))]), null);
+        }
+        catch (DbException e)
+        {
+            return (new Dictionary<string, string>(), e.Message);
+        }
+    }
+
+    private static IEnumerable<string> DeclaredIn(string test) =>
+        typeof(DataTypeSynonymChurnTests).GetMethod(test)!.GetCustomAttributes<TestCaseAttribute>().Select(c => (string)c.Arguments[0]);
+
+    /// <summary>By type, the notice that its column was modified by the second deploy, or null.</summary>
+    private Dictionary<string, string> DeployTwice(IReadOnlyList<string> types)
+    {
+        var tableName = $"SynChurn_{Guid.NewGuid().ToString("N")[..8]}";
+        var messages = new List<string>();
+        using var conn = (NpgsqlConnection)DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
+        conn.Notice += (_, e) => messages.Add(e.Notice.MessageText);
+        conn.Open();
+        conn.ChangeDatabase(_mainDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+
+        static string ColumnOf(int index) => $"val_{index}_";
+        var json = $$"""
+{
+    "Schema": "public",
+    "Name": "{{tableName}}",
+    "Columns": [
+        { "Name": "id",  "DataType": "integer",     "Nullable": false },
+        {{string.Join(",\n        ", types.Select((type, i) => $$"""{ "Name": "{{ColumnOf(i)}}", "DataType": "{{type}}", "Nullable": true }"""))}}
+    ],
+    "Indexes": [
+        { "Name": "PK_{{tableName}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" }
+    ]
+}
+""";
+        try
+        {
+            // SchemaSmith creates the table on this pass, so nothing is "modified" yet either way. The
+            // churn only shows on a redeploy of an unchanged declaration.
+            RunTableQuenchProc(cmd, json);
+
+            messages.Clear();
+            RunTableQuenchProc(cmd, json);
+
+            var modified = messages.FindAll(m => m.Contains("Modified columns found") && m.Contains(tableName));
+            var seen = types.Select((type, i) => (type, column: ColumnOf(i))).ToDictionary(c => c.type, c => modified.Find(m => m.Contains(c.column)));
+            Assert.That(modified, Has.All.Matches<string>(seen.ContainsValue), "setup: every notice names a column");
+            return seen;
+        }
+        finally
+        {
+            cmd.CommandText = $@"DROP TABLE IF EXISTS ""public"".""{tableName}"";";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    [Test]
+    public void EveryTypeInOneTable_Deploys() => Assert.That(Together.Failure, Is.Null, "each case deployed its type alone instead");
+
     // Left is what a package declares; the comment is the udt_name the catalog reports, which is what the
     // compare actually sees. The first four were the audit's findings; the rest were already mapped and are
     // kept as guards -- a change to the mapping block that loses one of them fails here rather than in a
@@ -69,54 +144,12 @@ public class DataTypeSynonymChurnTests : BaseTableQuenchTests
     [TestCase("float(30)", TestName = "Synonym_FLOAT_P_Double_DoesNotChurn")]                              // -> double precision
     public void ColumnDeclaredWithASynonym_IsNotRealteredOnRedeploy(string synonym)
     {
-        var uniqueId = Guid.NewGuid().ToString("N")[..8];
-        const string schema = "public";
-        var tableName = $"SynChurn_{uniqueId}";
-        var pkName = $"PK_{tableName}";
+        if (!Together.Seen.TryGetValue(synonym, out var modified)) modified = DeployTwice([synonym])[synonym];
 
-        var messages = new List<string>();
-        using var conn = (NpgsqlConnection)DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
-        conn.Notice += (_, e) => messages.Add(e.Notice.MessageText);
-        conn.Open();
-        conn.ChangeDatabase(_mainDb);
-        using var cmd = conn.CreateCommand();
-        cmd.CommandTimeout = 300;
-
-        var json = $$"""
-{
-    "Schema": "{{schema}}",
-    "Name": "{{tableName}}",
-    "Columns": [
-        { "Name": "id",  "DataType": "integer",     "Nullable": false },
-        { "Name": "val", "DataType": "{{synonym}}",  "Nullable": true }
-    ],
-    "Indexes": [
-        { "Name": "{{pkName}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" }
-    ]
-}
-""";
-
-        try
-        {
-            // SchemaSmith creates the table on this pass, so nothing is "modified" yet either way. The
-            // churn only shows on a redeploy of an unchanged declaration.
-            RunTableQuenchProc(cmd, json);
-
-            messages.Clear();
-            RunTableQuenchProc(cmd, json);
-
-            var modified = messages.FindAll(m => m.Contains("Modified columns found") && m.Contains(tableName));
-            Assert.That(modified, Is.Empty,
-                $"a column declared '{synonym}' was re-altered on a redeploy of an unchanged declaration -- the "
-                + "catalog reports the base type name, and without that spelling in the synonym mapping the "
-                + $"compare reads it as a type change every single time. Notices: {string.Join(" | ", messages)}");
-        }
-        finally
-        {
-            cmd.CommandText = $@"DROP TABLE IF EXISTS ""{schema}"".""{tableName}"";";
-            cmd.ExecuteNonQuery();
-        }
-        conn.Close();
+        Assert.That(modified, Is.Null,
+            $"a column declared '{synonym}' was re-altered on a redeploy of an unchanged declaration -- the "
+            + "catalog reports the base type name, and without that spelling in the synonym mapping the "
+            + "compare reads it as a type change every single time");
     }
 
     /// <summary>

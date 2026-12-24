@@ -1,7 +1,11 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
+using System.Linq;
+using System.Reflection;
 using NUnit.Framework;
 using Schema.DataAccess;
 
@@ -24,6 +28,59 @@ namespace SchemaQuench.IntegrationTests.Shared;
 [Category("Integration")]
 public abstract class DataTypeSynonymChurnSharedTests : BaseTableQuenchTests
 {
+    // One table holds a column of each type the cases below name, and is deployed twice for all of them: the deploys are
+    // what these tests cost. Each case reads what the second one did to its own column. When that table does not deploy,
+    // each case deploys its type alone, so the failure still names the type.
+    private (IReadOnlyDictionary<string, (string Reported, int Changes)> Seen, string Failure)? _together;
+
+    private (IReadOnlyDictionary<string, (string Reported, int Changes)> Seen, string Failure) Together => _together ??= DeployTogether();
+
+    private (IReadOnlyDictionary<string, (string Reported, int Changes)> Seen, string Failure) DeployTogether()
+    {
+        try
+        {
+            return (DeployTwice([.. DeclaredIn(nameof(ColumnDeclaredWithASynonym_IsNotRewrittenOnRedeploy))]), null);
+        }
+        catch (DbException e)
+        {
+            return (new Dictionary<string, (string Reported, int Changes)>(), e.Message);
+        }
+    }
+
+    private static IEnumerable<string> DeclaredIn(string test) =>
+        typeof(DataTypeSynonymChurnSharedTests).GetMethod(test)!.GetCustomAttributes<TestCaseAttribute>().Select(c => (string)c.Arguments[0]);
+
+    private Dictionary<string, (string Reported, int Changes)> DeployTwice(IReadOnlyList<string> types)
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var table = $"SynTable_{uid}";
+        var defs = TableWithColumnTypes(table, types);
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        try
+        {
+            RunTableQuenchProc(cmd, defs, productName: $"SynProduct_{uid}");
+
+            // A rewrite is what churn looks like here, and it is invisible in the column's type --
+            // the type is right either way. Watch the audit instead: a second deploy of an unchanged
+            // declaration must record no column change at all.
+            ClearChangeAudit(cmd);
+            RunTableQuenchProc(cmd, defs, productName: $"SynProduct_{uid}");
+            return types.Select((type, i) => (type, column: ColumnOf(i)))
+                .ToDictionary(c => c.type, c => (GetColumnDataType(cmd, _mainDb, table, c.column), ColumnChangesRecorded(cmd, table, c.column)));
+        }
+        finally
+        {
+            DropTable(cmd, table);
+        }
+    }
+
+    [Test]
+    public void EveryTypeInOneTable_Deploys() => Assert.That(Together.Failure, Is.Null, "each case deployed its type alone instead");
+
     // Left column is what a user writes; the comment is what the engine reports back. Verified on
     // MySQL 8.0 and MariaDB 11.4 -- identical on both, modulo the integer display width MariaDB adds
     // and StripIntDisplayWidth already handles.
@@ -87,38 +144,13 @@ public abstract class DataTypeSynonymChurnSharedTests : BaseTableQuenchTests
     [TestCase("GEOMETRYCOLLECTION", TestName = "Synonym_GEOMETRYCOLLECTION_DoesNotChurn")] // -> geomcollection on MySQL 8
     public void ColumnDeclaredWithASynonym_IsNotRewrittenOnRedeploy(string synonym)
     {
-        var uid = Guid.NewGuid().ToString("N")[..8];
-        var product = $"SynProduct_{uid}";
-        var table = $"SynTable_{uid}";
-        var defs = TableWithColumnType(table, synonym);
+        if (!Together.Seen.TryGetValue(synonym, out var seen)) seen = DeployTwice([synonym])[synonym];
 
-        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
-        conn.Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandTimeout = 300;
-
-        try
-        {
-            RunTableQuenchProc(cmd, defs, productName: product);
-            var deployed = GetColumnDataType(cmd, _mainDb, table, "Val");
-            Assert.That(deployed, Is.Not.EqualTo("UNKNOWN"), "Setup: the column must deploy.");
-
-            // A rewrite is what churn looks like here, and it is invisible in the column's type --
-            // the type is right either way. Watch the audit instead: a second deploy of an unchanged
-            // declaration must record no column change at all.
-            ClearChangeAudit(cmd);
-            RunTableQuenchProc(cmd, defs, productName: product);
-
-            Assert.That(ColumnChangesRecorded(cmd, table), Is.EqualTo(0),
-                $"a column declared {synonym} was altered on a redeploy of an unchanged declaration -- "
-                + $"the engine reports it as {deployed}, and without synonym normalization the compare "
-                + "reads that as a type change every single time");
-        }
-        finally
-        {
-            DropTable(cmd, table);
-        }
-        conn.Close();
+        Assert.That(seen.Reported, Is.Not.EqualTo("UNKNOWN"), "Setup: the column must deploy.");
+        Assert.That(seen.Changes, Is.EqualTo(0),
+            $"a column declared {synonym} was altered on a redeploy of an unchanged declaration -- "
+            + $"the engine reports it as {seen.Reported}, and without synonym normalization the compare "
+            + "reads that as a type change every single time");
     }
 
     // MY-V3: MySQL stores a bare VECTOR as vector(2048), so it was altered on every deploy. MariaDB refuses a VECTOR
@@ -458,13 +490,17 @@ public abstract class DataTypeSynonymChurnSharedTests : BaseTableQuenchTests
         }
     }
 
-    private static string TableWithColumnType(string table, string dataType) => $$"""
+    private static string ColumnOf(int index) => index == 0 ? "Val" : $"Val{index}";
+
+    private static string TableWithColumnType(string table, string dataType) => TableWithColumnTypes(table, [dataType]);
+
+    private static string TableWithColumnTypes(string table, IEnumerable<string> dataTypes) => $$"""
 [
   {
     "Name": "{{table}}",
     "Columns": [
       { "Name": "`Id`",  "DataType": "int", "Nullable": false },
-      { "Name": "`Val`", "DataType": "{{dataType}}", "Nullable": true }
+      {{string.Join(",\n      ", dataTypes.Select((type, i) => $$"""{ "Name": "`{{ColumnOf(i)}}`", "DataType": "{{type}}", "Nullable": true }"""))}}
     ],
     "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "`Id`" } ]
   }
@@ -483,13 +519,13 @@ public abstract class DataTypeSynonymChurnSharedTests : BaseTableQuenchTests
         cmd.ExecuteNonQuery();
     }
 
-    private int ColumnChangesRecorded(IDbCommand cmd, string table)
+    private int ColumnChangesRecorded(IDbCommand cmd, string table, string column)
     {
         cmd.CommandText = $@"
 SELECT COUNT(*) FROM SchemaSmith_ChangeAudit
  WHERE SessionId = CONNECTION_ID()
    AND ObjectType = 'column'
-   AND ObjectName LIKE '{table}.%'";
+   AND ObjectName = '{table}.{column}'";
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
 }
