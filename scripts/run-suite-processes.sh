@@ -146,6 +146,12 @@ keep_sqlserver_logs() {
   for f in errorlog "$@"; do
     case "$f" in errorlog|*.txt) MSYS_NO_PATHCONV=1 docker exec "$container" cat "/var/opt/mssql/log/$f" > "$dest/$f" 2> /dev/null || echo "SQL Server's $f could not be copied." ;; esac
   done
+  # The text alone names no cause, so the memory dump goes with it. A standing server's folder holds older runs' files too.
+  if [ $# -gt 0 ] && [ -n "$scratch" ]; then
+    MSYS_NO_PATHCONV=1 docker cp "$container:/var/opt/mssql/log" "$(native "$dest")/whole-log-folder" > /dev/null 2>&1 \
+      && echo "  SQL Server's whole log folder: $dest/whole-log-folder ($(du -sh "$dest/whole-log-folder" | cut -f1))" \
+      || echo "SQL Server's log folder could not be copied."
+  fi
 }
 list_dumps() {
   MSYS_NO_PATHCONV=1 docker exec "$(sqlserver_container)" find /var/opt/mssql/log -maxdepth 1 -name 'SQLDump*' -printf '%f %TY-%Tm-%Td %TH:%TM UTC\n' 2> /dev/null | tr -d '\r' | sort

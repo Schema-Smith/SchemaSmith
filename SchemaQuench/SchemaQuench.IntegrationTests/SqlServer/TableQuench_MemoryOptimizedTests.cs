@@ -746,7 +746,7 @@ SELECT STRING_AGG(CAST(CONCAT(i.[name] COLLATE DATABASE_DEFAULT, ' ', i.[type_de
 """;
 
     // A security policy comes off and back in one transaction with the column changes, but SQL Server alters no
-    // memory-optimized table inside one, so a template that has both must still deploy.
+    // memory-optimized table inside one, so a template that has both must still deploy, and says what can be read meanwhile.
     [Test]
     public void AColumnUnderASecurityPolicy_ChangesBesideAMemoryOptimizedTable()
     {
@@ -764,10 +764,28 @@ SELECT STRING_AGG(CAST(CONCAT(i.[name] COLLATE DATABASE_DEFAULT, ' ', i.[type_de
             Exec($"CREATE FUNCTION dbo.fn_{uid}(@v NVARCHAR(100)) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS ok WHERE @v IS NOT NULL");
             Exec($"CREATE SECURITY POLICY dbo.pol_{uid} ADD FILTER PREDICATE dbo.fn_{uid}(Val) ON dbo.[{disk}] WITH (STATE = ON, SCHEMABINDING = ON)");
 
-            RunTableQuenchProc(cmd, Package("NVARCHAR(100)"), productName: $"Pol_{uid}");
+            var warnings = new List<string>();
+            conn.InfoMessage += (_, e) => warnings.AddRange(e.Message.Split('\n').Where(m => m.TrimStart().StartsWith("WARNING:", StringComparison.Ordinal)));
+            List<string> WarningsOf(string type, bool whatIf)
+            {
+                warnings.Clear();
+                RunTableQuenchProc(cmd, Package(type), productName: $"Pol_{uid}", whatIf: whatIf);
+                return warnings.ToList();
+            }
+
+            var preview = WarningsOf("NVARCHAR(100)", whatIf: true);
+            var deploy = WarningsOf("NVARCHAR(100)", whatIf: false);
 
             cmd.CommandText = $"SELECT CONCAT(COL_LENGTH('dbo.{disk}', 'Val'), ' ', COL_LENGTH('dbo.{mo}', 'Val'), ' ', (SELECT COUNT(*) FROM sys.security_policies WHERE [name] = 'pol_{uid}' AND is_enabled = 1))";
             Assert.That(cmd.ExecuteScalar(), Is.EqualTo("200 200 1"), "both columns changed, and the policy is in force");
+            Assert.That(preview, Has.Count.EqualTo(1).And.Some.Contains($"Security policy [dbo].[pol_{uid}] would be off while the columns change"), "the preview warns");
+            Assert.That(deploy, Has.Count.EqualTo(1).And.Some.Contains($"Security policy [dbo].[pol_{uid}] is off while the columns change"), "the deploy warns");
+
+            var unchanged = WarningsOf("NVARCHAR(100)", whatIf: false);
+            Exec($"ALTER SECURITY POLICY dbo.pol_{uid} WITH (STATE = OFF)");
+            var disabled = WarningsOf("NVARCHAR(200)", whatIf: false);
+            Assert.That(unchanged, Is.Empty, "no column changes, so the policy stays on");
+            Assert.That(disabled, Is.Empty, "a disabled policy hides nothing");
         }
         finally
         {

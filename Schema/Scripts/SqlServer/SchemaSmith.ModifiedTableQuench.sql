@@ -3017,13 +3017,25 @@ BEGIN TRY
       SELECT DISTINCT @@SPID, 'constraint', fc.[Schema] + '.' + fc.[TableName] + '.' + fc.CheckName, 'wouldDrop'
         FROM #ChecksToDropForChanges fc WITH (NOLOCK)
 
-  IF @WhatIf = 0 AND EXISTS (SELECT 1 FROM #SbPolicies)
+  IF EXISTS (SELECT 1 FROM #SbPolicies)
   BEGIN
     -- SQL Server alters no memory-optimized table inside a transaction (12331), so a template with one goes without, and the
-    -- policies are recorded for the next deploy to create again (RestoreSetAsidePolicies).
+    -- policies are recorded for the next deploy to create again (RestoreSetAsidePolicies). Nothing holds the tables then, so
+    -- the run, or its preview, says what can be read meanwhile. A disabled policy hides nothing.
     SET @v_PolicyUnit = 1
     EXEC sp_executesql N'IF EXISTS (SELECT 1 FROM sys.tables st JOIN #Tables t WITH (NOLOCK) ON OBJECT_ID(t.[Schema] + ''.'' + t.[Name]) = st.[object_id]
                                      WHERE st.is_memory_optimized = 1) SET @p_Unit = 0', N'@p_Unit BIT OUTPUT', @p_Unit = @v_PolicyUnit OUTPUT
+    IF @v_PolicyUnit = 0
+    BEGIN
+      SELECT @v_SQL = (SELECT 'RAISERROR(''  WARNING: Security policy ' + REPLACE(REPLACE([PolicyName], '''', ''''''), '%', '%%') + CASE WHEN @WhatIf = 1 THEN ' would be' ELSE ' is' END
+                                + ' off while the columns change, and other sessions can read the rows it hides: the template has a memory-optimized table, which SQL Server does not alter inside a transaction. Make this change when nobody else reads the table.'', 10, 100) WITH NOWAIT' + CHAR(13) + CHAR(10)
+                         FROM #SbPolicies WHERE [CreateSql] LIKE '% WITH (STATE = ON, SCHEMABINDING = ON)%' ORDER BY [PolicyName]
+                          FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
+      IF @v_SQL IS NOT NULL EXEC(@v_SQL)
+    END
+  END
+  IF @WhatIf = 0 AND EXISTS (SELECT 1 FROM #SbPolicies)
+  BEGIN
     RAISERROR('Drop Schema-Bound Security Policies Over Changing Columns', 10, 100) WITH NOWAIT
     IF @v_PolicyUnit = 1
     BEGIN

@@ -8,6 +8,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "SQL Server: a deploy that changes a column under a schema-bound security policy warns when the template has a memory-optimized table",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "A script that runs before the keys step meets the old form of a changed key or constraint",
       "packageFormat": false
     },

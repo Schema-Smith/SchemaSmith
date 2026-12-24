@@ -102,6 +102,7 @@ public class SecurityPolicyColumnChangeTests : ObjectScriptDeployFixture
         Assert.Multiple(() =>
         {
             Assert.That(run.Log, Has.Some.Contains("a security policy over a changing column comes off and back in the same transaction"), string.Join(" | ", run.Log));
+            Assert.That(run.Log, Has.None.Contains("off while the columns change"), "the tables are held, so nothing can be read meanwhile");
             Assert.That(AmountType(), Is.EqualTo(typeAfterwards));
             Assert.That(PoliciesInForce(), Is.EqualTo(1));
         });
