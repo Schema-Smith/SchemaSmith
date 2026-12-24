@@ -1,0 +1,25 @@
+{
+  "Schema": "[SchemaSmith]",
+  "Name": "[SetAsideSecurityPolicies]",
+  "Columns": [
+    {
+      "Name": "[PolicyName]",
+      "DataType": "NVARCHAR(300)",
+      "Nullable": false
+    },
+    {
+      "Name": "[CreateSql]",
+      "DataType": "NVARCHAR(MAX)",
+      "Nullable": false
+    }
+  ],
+  "Indexes": [
+    {
+      "Name": "[PK_SetAsideSecurityPolicies]",
+      "PrimaryKey": true,
+      "Unique": true,
+      "Clustered": true,
+      "IndexColumns": "[PolicyName]"
+    }
+  ]
+}

@@ -375,7 +375,8 @@ public class ForgeKindlerTests
         // +1 on SQL Server = Kindling_PendingIndexSwaps_Table (changed unique indexes the indexes step replaces in one transaction).
         // +3 = SchemaSmith.ChangedForeignKeys, SetAsideForeignKeysForDelivery, RestoreSetAsideForeignKeys (a changed foreign key is off
         //   while the package's rows are written, and back if the deploy fails).
-        Assert.That(sqlServer.Length, Is.EqualTo(92));
+        // +2 on SQL Server = Kindling_SetAsideSecurityPolicies_Table and RestoreSetAsidePolicies (a security policy a stopped deploy left off).
+        Assert.That(sqlServer.Length, Is.EqualTo(94));
         // PostgreSQL: 34 = 28 prior + Kindling_ChangeAudit_Table (#243 E5) + SchemaSmith.UnsupportedFeaturePolicy (version-adaptive
         // codegen policy helper) + SchemaSmith.IndexNullsNotDistinct (PG15-adaptive extraction read)
         // + SchemaSmith.ColumnCompression (PG14-adaptive attcompression read) + SchemaSmith.StatisticsExpressionColumns

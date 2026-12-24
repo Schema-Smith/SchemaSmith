@@ -8,7 +8,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 
 ### Security
 
-- **SQL Server: a deploy stopped while it changed a column under a row-level security policy left the table without the policy — #899.** The policy was dropped before the column changes and created again after them. A deploy killed in between, or whose connection was lost, left the table unfiltered, and the next deploy did not put the policy back or mention it unless the package declares it. Sessions could also read the hidden rows while the columns changed. The drop, the column changes and the create are now one transaction. Not covered: a template with a memory-optimized table, which SQL Server does not alter inside a transaction. **Check `sys.security_policies` on any database where such a deploy was stopped.**
+- **SQL Server: a deploy stopped while it changed a column under a row-level security policy left the table without the policy — #899.** The policy was dropped before the column changes and created again after them. A deploy killed in between, or whose connection was lost, left the table unfiltered, and the next deploy did not put the policy back or mention it unless the package declares it. Sessions could also read the hidden rows while the columns changed. The drop, the column changes and the create are now one transaction. A template with a memory-optimized table goes without the transaction, which SQL Server refuses for such a table: there the rows can still be read while the columns change, and a policy lost to a stopped deploy is created again by the next one. **Check `sys.security_policies` on any database where such a deploy was stopped.**
 
 ### Breaking Changes
 

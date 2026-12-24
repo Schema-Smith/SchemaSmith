@@ -905,6 +905,7 @@ public static class ForgeKindler
                 new("Kindling_ChangeAudit_Table.sql", ReplaceTableDef: true),
                 new("Kindling_RebuildSetAsideForeignKeys_Table.sql", ReplaceTableDef: true),
                 new("Kindling_PendingIndexSwaps_Table.sql", ReplaceTableDef: true),
+                new("Kindling_SetAsideSecurityPolicies_Table.sql", ReplaceTableDef: true),
                 new("Kindling_DeploymentHistory_Table.sql", ReplaceTableDef: true),
                 // #242: authored-vs-canonical expression mapping, so a re-read of an engine-rewritten
                 // expression stops reading as a change. Kindled like the other bootstrap tables.
@@ -1004,6 +1005,7 @@ public static class ForgeKindler
                 new("SchemaSmith.CdcQuench.sql"),
                 new("SchemaSmith.ChangedForeignKeys.sql"),
                 new("SchemaSmith.RestoreSetAsideForeignKeys.sql"),
+                new("SchemaSmith.RestoreSetAsidePolicies.sql"),
                 new("SchemaSmith.SetAsideForeignKeysForDelivery.sql"),
                 new("SchemaSmith.ForeignKeyQuench.sql"),
                 // Edge constraints (2019), after the foreign keys and once every node table exists; floor-safe (dynamic reads).

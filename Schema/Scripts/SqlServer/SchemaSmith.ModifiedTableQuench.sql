@@ -64,6 +64,7 @@ BEGIN TRY
   IF EXISTS (SELECT 1 FROM #OnlineTables WITH (NOLOCK) WHERE [Mode] <> 'OFF') EXEC SchemaSmith.StageOnlineForms @OnlineApplyMaxDuration = @OnlineApplyMaxDuration
 
   EXEC SchemaSmith.ResolvePausedIndexBuilds @OnlineApplyMaxDuration = @OnlineApplyMaxDuration, @WhatIf = @WhatIf
+  EXEC SchemaSmith.RestoreSetAsidePolicies @WhatIf = @WhatIf
   RAISERROR('Override table compression to match clustered index', 10, 100) WITH NOWAIT
   UPDATE t
     SET [CompressionType] = CASE WHEN [ColumnStore] = 1 THEN 'COLUMNSTORE' ELSE i.[CompressionType] END
@@ -2980,7 +2981,8 @@ BEGIN TRY
 
   IF @WhatIf = 0 AND EXISTS (SELECT 1 FROM #SbPolicies)
   BEGIN
-    -- SQL Server alters no memory-optimized table inside a transaction (12331), so a template with one goes without.
+    -- SQL Server alters no memory-optimized table inside a transaction (12331), so a template with one goes without, and the
+    -- policies are recorded for the next deploy to create again (RestoreSetAsidePolicies).
     SET @v_PolicyUnit = 1
     EXEC sp_executesql N'IF EXISTS (SELECT 1 FROM sys.tables st JOIN #Tables t WITH (NOLOCK) ON OBJECT_ID(t.[Schema] + ''.'' + t.[Name]) = st.[object_id]
                                      WHERE st.is_memory_optimized = 1) SET @p_Unit = 0', N'@p_Unit BIT OUTPUT', @p_Unit = @v_PolicyUnit OUTPUT
@@ -2989,6 +2991,15 @@ BEGIN TRY
     BEGIN
       SET XACT_ABORT ON
       BEGIN TRANSACTION
+    END
+    ELSE
+    BEGIN
+      DECLARE @v_PolicyLock INT
+      EXEC @v_PolicyLock = sp_getapplock @Resource = N'SchemaSmith_SecurityPolicyOff', @LockMode = 'Shared', @LockOwner = 'Session'
+      IF @v_PolicyLock < 0
+        RAISERROR('The column changes stopped before a security policy came off: they waited for another deploy in this database that was creating one again, until the lock timeout ran out. Run again once that deploy finishes.', 16, 1)
+      DELETE s FROM SchemaSmith.SetAsideSecurityPolicies s JOIN #SbPolicies p ON p.[PolicyName] = s.[PolicyName] COLLATE DATABASE_DEFAULT
+      INSERT SchemaSmith.SetAsideSecurityPolicies ([PolicyName], [CreateSql]) SELECT [PolicyName], [CreateSql] FROM #SbPolicies
     END
     INSERT SchemaSmith.ChangeAudit ([SessionId], [ObjectType], [ObjectName], [ActionType])
       SELECT @@SPID, 'securityPolicy', PARSENAME([PolicyName], 2) + '.' + PARSENAME([PolicyName], 1), 'dropped' FROM #SbPolicies
@@ -3577,13 +3588,18 @@ BEGIN TRY
     INSERT SchemaSmith.ChangeAudit ([SessionId], [ObjectType], [ObjectName], [ActionType])
       SELECT @@SPID, 'securityPolicy', PARSENAME([PolicyName], 2) + '.' + PARSENAME([PolicyName], 1), 'created'
         FROM #SbPolicies
-    DELETE #SbPolicies
     IF @v_PolicyUnit = 1
     BEGIN
       COMMIT TRANSACTION
       SET XACT_ABORT OFF
       SET @v_PolicyUnit = 0
     END
+    ELSE
+    BEGIN
+      DELETE s FROM SchemaSmith.SetAsideSecurityPolicies s JOIN #SbPolicies p ON p.[PolicyName] = s.[PolicyName] COLLATE DATABASE_DEFAULT
+      EXEC sp_releaseapplock @Resource = N'SchemaSmith_SecurityPolicyOff', @LockOwner = 'Session'
+    END
+    DELETE #SbPolicies
   END
 
   RAISERROR('Identify Existing Clustered Index Conflicts', 10, 100) WITH NOWAIT
@@ -3753,12 +3769,15 @@ BEGIN CATCH
          FROM #SbPolicies ORDER BY [PolicyName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
     BEGIN TRY
       IF @v_PolicyRestore IS NOT NULL EXEC(@v_PolicyRestore)
+      DELETE s FROM SchemaSmith.SetAsideSecurityPolicies s JOIN #SbPolicies p ON p.[PolicyName] = s.[PolicyName] COLLATE DATABASE_DEFAULT
     END TRY
     BEGIN CATCH
       DECLARE @v_PolicyNames NVARCHAR(2000) = LEFT(STUFF((SELECT ', ' + [PolicyName] FROM #SbPolicies ORDER BY [PolicyName]
                                                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, ''), 2000)
       RAISERROR('Could not create again the security policies dropped for the column pass: %s', 10, 100, @v_PolicyNames) WITH NOWAIT
     END CATCH
+    IF APPLOCK_MODE('public', N'SchemaSmith_SecurityPolicyOff', 'Session') <> 'NoLock'
+      EXEC sp_releaseapplock @Resource = N'SchemaSmith_SecurityPolicyOff', @LockOwner = 'Session'
   END
   RAISERROR('%s', 16, 1, @v_RethrowMsg);
 END CATCH

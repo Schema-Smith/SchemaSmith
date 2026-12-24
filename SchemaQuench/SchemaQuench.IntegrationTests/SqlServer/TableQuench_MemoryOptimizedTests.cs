@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 using Schema.DataAccess;
 using Schema.Domain;
@@ -579,6 +580,72 @@ EXEC('ALTER DATABASE [{_db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' 
             Exec($"DROP SECURITY POLICY IF EXISTS dbo.pol_{uid}");
             Exec($"DROP FUNCTION IF EXISTS dbo.fn_{uid}");
             Exec($"DROP TABLE IF EXISTS dbo.[{disk}], dbo.[{mo}]");
+        }
+    }
+
+    // Without the transaction a killed deploy leaves the policy off, so the next one creates it again from the record the
+    // first kept, but not while the deploy that took it off is still running.
+    [Test]
+    public void APolicyLeftOffByAKilledDeployBesideAMemoryOptimizedTable_IsCreatedAgainByTheNext()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        string disk = $"KilDisk_{uid}", held = $"KilHeld_{uid}", mo = $"KilMo_{uid}", product = $"Kil_{uid}";
+        static string One(string json) => json.Trim('[', ']', '\r', '\n');
+        string Package(string type) => $"[{One(WithDiskTable(disk))},{One(WithDiskTable(held))},{One(OneIndexMemOptTable(mo))}]".Replace("NVARCHAR(50)", type);
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        void Exec(string sql) { cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
+        string State()
+        {
+            cmd.CommandText = $"SELECT CONCAT((SELECT COUNT(*) FROM sys.security_policies WHERE [name] = 'pol_{uid}' AND is_enabled = 1), ' in force, ', (SELECT COUNT(*) FROM SchemaSmith.SetAsideSecurityPolicies), ' recorded')";
+            return (string)cmd.ExecuteScalar();
+        }
+        try
+        {
+            RunTableQuenchProc(cmd, Package("NVARCHAR(50)"), productName: product);
+            Exec($"CREATE FUNCTION dbo.fn_{uid}(@v NVARCHAR(100)) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS ok WHERE @v IS NOT NULL");
+            Exec($"CREATE SECURITY POLICY dbo.pol_{uid} ADD FILTER PREDICATE dbo.fn_{uid}(Val) ON dbo.[{disk}] WITH (STATE = ON, SCHEMABINDING = ON)");
+
+            using (var holder = Open())
+            using (var deployer = Open())
+            using (var hold = holder.BeginTransaction())
+            {
+                using (var read = holder.CreateCommand())
+                {
+                    read.Transaction = hold;
+                    read.CommandText = $"SELECT COUNT(*) FROM dbo.[{held}] WITH (HOLDLOCK, TABLOCK)";
+                    read.ExecuteScalar();
+                }
+                var stopped = Task.Run(() =>
+                {
+                    using var deploy = deployer.CreateCommand();
+                    deploy.CommandTimeout = 300;
+                    RunTableQuenchProc(deploy, Package("NVARCHAR(100)"), productName: product);
+                });
+                cmd.CommandText = $"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {deployer.ServerProcessId} AND blocking_session_id = {holder.ServerProcessId}";
+                Assert.That(() => Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(1).After(90).Seconds.PollEvery(100).MilliSeconds, "setup: the deploy waits for the held table");
+
+                Exec("EXEC SchemaSmith.RestoreSetAsidePolicies");
+                Assert.That(State(), Is.EqualTo("0 in force, 1 recorded"), "a running deploy's policy is left to it");
+
+                Exec($"KILL {deployer.ServerProcessId}");
+                Assert.That(() => stopped.GetAwaiter().GetResult(), Throws.InstanceOf<Exception>());
+                hold.Rollback();
+            }
+
+            RunTableQuenchProc(cmd, Package("NVARCHAR(50)"), productName: product, whatIf: true);
+            Assert.That(State(), Is.EqualTo("0 in force, 1 recorded"), "a preview creates nothing");
+
+            RunTableQuenchProc(cmd, Package("NVARCHAR(100)"), productName: product);
+            Assert.That(State(), Is.EqualTo("1 in force, 0 recorded"));
+        }
+        finally
+        {
+            Exec("DELETE FROM SchemaSmith.SetAsideSecurityPolicies");
+            Exec($"DROP SECURITY POLICY IF EXISTS dbo.pol_{uid}");
+            Exec($"DROP FUNCTION IF EXISTS dbo.fn_{uid}");
+            Exec($"DROP TABLE IF EXISTS dbo.[{disk}], dbo.[{held}], dbo.[{mo}]");
         }
     }
 
