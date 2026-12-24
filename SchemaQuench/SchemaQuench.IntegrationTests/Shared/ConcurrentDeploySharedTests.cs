@@ -107,12 +107,9 @@ public abstract class ConcurrentDeploySharedTests : ConcurrentDeployFixture
         var postgres = Platform.GetBasePlatform() == Platform.PostgreSQL;
         WritePackage("""{ "FolderPath": "Before Scripts", "QuenchSlot": "Before" }""", "Before Scripts");
         WriteFile("Before Scripts", "001_wait.sql", postgres ? "SELECT pg_sleep(120);" : "SELECT SLEEP(120);");
-        var deploy = System.Threading.Tasks.Task.Run(() => Deploy(expectSuccess: false));
-
-        using var watcher = DbConnectionFactory.ForPlatform(Platform)
-            .GetDbConnection(ConnectionString.RetargetDatabase(MainConnectionString, MainDb, Platform) + ";Pooling=false");
-        watcher.Open();
+        using var watcher = Watcher();
         using var watch = watcher.CreateCommand();
+        var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false));
         watch.CommandText = postgres
             ? "SELECT COUNT(*) FROM pg_stat_activity WHERE query LIKE 'SELECT pg_sleep(120)%' AND state = 'active'"
             : "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT SLEEP(120)%'";
@@ -190,7 +187,7 @@ public abstract class ConcurrentDeploySharedTests : ConcurrentDeployFixture
         WriteFile("Before Scripts", "001_wait.sql", WaitUnless("c1_main_done"));
 
         using var watcher = Watcher();
-        var deploy = System.Threading.Tasks.Task.Run(() => Deploy(expectSuccess: false));
+        var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false));
         EndTheSessionWaitingOn(watcher, "c1_main_done", deploy);
         var result = deploy.Result;
 

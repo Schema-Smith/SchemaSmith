@@ -60,7 +60,7 @@ public class LockTimeoutDeployTests : LockTimeoutDeploySharedTests
             using var cmd = connection.CreateCommand();
             cmd.CommandText = "SET DEADLOCK_PRIORITY HIGH; BEGIN TRANSACTION; INSERT dbo.lk_other WITH (TABLOCKX) VALUES (1)";
             cmd.ExecuteNonQuery();
-            var deploy = Task.Run(() => Deploy(settings: new Dictionary<string, string> { ["Target:ConnectionProperties:Current Language"] = language }));
+            var deploy = StartHoldingTheDeployLock(() => Deploy(settings: new Dictionary<string, string> { ["Target:ConnectionProperties:Current Language"] = language }));
             cmd.CommandText = """
                 DECLARE @i INT = 0
                 WHILE @i < 600 AND NOT EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE blocking_session_id = @@SPID)

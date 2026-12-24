@@ -40,7 +40,7 @@ public class ConcurrentDeployTests : ConcurrentDeploySharedTests
             WriteFile("Before Scripts", "002_wait.sql", WaitUnless("c1_lr_done"));
 
             using var watcher = Watcher();
-            var deploy = System.Threading.Tasks.Task.Run(() => Deploy(expectSuccess: false, login: (Login, password)));
+            var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false, login: (Login, password)));
             EndTheSessionWaitingOn(watcher, "c1_lr_done", deploy);
             var result = deploy.Result;
 

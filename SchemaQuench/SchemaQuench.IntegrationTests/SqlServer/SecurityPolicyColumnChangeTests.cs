@@ -124,7 +124,7 @@ public class SecurityPolicyColumnChangeTests : ObjectScriptDeployFixture
         }
 
         // The other table's change waits for the holder, with the filter off.
-        var deploy = Task.Run(() => Deploy(expectSuccess: false));
+        var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false));
         using var find = watcher.CreateCommand();
         find.CommandText = $"SELECT TOP 1 session_id FROM sys.dm_exec_requests WHERE blocking_session_id = {holder.ServerProcessId}";
         object waiting = null;

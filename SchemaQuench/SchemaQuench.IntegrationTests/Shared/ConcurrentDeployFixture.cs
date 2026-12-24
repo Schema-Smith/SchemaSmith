@@ -27,7 +27,7 @@ public abstract class ConcurrentDeployFixture : ObjectScriptDeployFixture
         // and the case would not be tested. A spare session opened first holds a lower id; it is closed just before the
         // working session is ended, so the reopen takes the spare's id instead.
         var spare = Watcher();
-        var deploy = System.Threading.Tasks.Task.Run(() => Deploy(expectSuccess: false));
+        var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false));
         var worker = EndTheSessionWaitingOn(watcher, "reopen_worker_done", deploy, beforeEnding: () => CloseAndWait(watcher, spare));
         string holders = null;
         var main = EndTheSessionWaitingOn(watcher, "reopen_after_done", deploy, beforeEnding: () => holders = LockHolders(watcher));

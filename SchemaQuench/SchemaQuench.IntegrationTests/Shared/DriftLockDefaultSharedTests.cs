@@ -39,7 +39,7 @@ public abstract class DriftLockDefaultSharedTests : ObjectScriptDeployFixture
         }
 
         var clock = Stopwatch.StartNew();
-        var check = Task.Run(() => RunDrift(settings: new Dictionary<string, string> { ["Target:ContentionRetryAttempts"] = "1" }));
+        var check = StartHoldingTheDeployLock(() => RunDrift(settings: new Dictionary<string, string> { ["Target:ContentionRetryAttempts"] = "1" }));
         var finishedInTime = check.Wait(TimeSpan.FromSeconds(90));
         clock.Stop();
         transaction.Rollback();

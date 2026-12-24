@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using NSubstitute;
 using NUnit.Framework;
@@ -117,6 +118,26 @@ public abstract class ObjectScriptDeployFixture
     }
 
     protected long Count(string sql) => Convert.ToInt64(Scalar(sql));
+
+    /// <summary>
+    /// Starts a deploy or a drift check on another thread, and returns once it holds the lock that every test deploy in this
+    /// process takes, so that a test's time limit does not run while another fixture's deploy has it. Reading the test
+    /// settings takes that lock too: open every connection the test needs meanwhile before calling this.
+    /// </summary>
+    protected static Task<T> StartHoldingTheDeployLock<T>(Func<T> run)
+    {
+        var holds = new TaskCompletionSource();
+        var running = Task.Run(() =>
+        {
+            lock (FactoryContainer.SharedLockObject)
+            {
+                holds.SetResult();
+                return run();
+            }
+        });
+        Assert.That(holds.Task.Wait(TimeSpan.FromMinutes(15)), Is.True, "setup: another fixture held the deploy lock for 15 minutes");
+        return running;
+    }
 
     /// <summary>
     /// Starts the package over: Product.json, a Main template whose ScriptFolders are the given JSON array body, and

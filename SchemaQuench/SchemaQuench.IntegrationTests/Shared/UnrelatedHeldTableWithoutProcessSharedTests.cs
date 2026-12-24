@@ -115,7 +115,7 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         using (var hold = Hold("ut_busy"))
         {
             held = hold.IsHeld();
-            var deploy = Task.Run(() => Deploy(expectSuccess: false));
+            var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false));
             finishedWhileHeld = deploy.Wait(TimeSpan.FromSeconds(90));
             hold.Dispose();
             Assert.That(deploy.Wait(TimeSpan.FromMinutes(3)), Is.True, "the deploy did not finish once the DDL ended");
@@ -144,7 +144,7 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         using (var hold = Hold("ut_busy"))
         {
             held = hold.IsHeld();
-            var deploy = Task.Run(() => Deploy(expectSuccess: false));
+            var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false));
             finishedWhileHeld = deploy.Wait(TimeSpan.FromSeconds(10));
             hold.Dispose();
             Assert.That(deploy.Wait(TimeSpan.FromMinutes(3)), Is.True, "the deploy did not finish once the DDL ended");
@@ -178,7 +178,7 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         using (var hold = Hold("ut_busy"))
         {
             held = hold.IsHeld();
-            var deploy = Task.Run(() => Deploy(expectSuccess: false, dropRemovedTables: true));
+            var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false, dropRemovedTables: true));
             finishedWhileHeld = deploy.Wait(TimeSpan.FromSeconds(10));
             hold.Dispose();
             Assert.That(deploy.Wait(TimeSpan.FromMinutes(3)), Is.True, "the deploy did not finish once the DDL ended");
@@ -210,7 +210,7 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         {
             // Each lock-wait timeout is retried up to Target:ContentionRetryAttempts times (20 by default, about two minutes
             // at a 3-second wait with backoff); two keep the run short and still show where it stops.
-            var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string>
+            var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string>
                 { ["Target:LockTimeoutSeconds"] = "3", ["Target:ContentionRetryAttempts"] = "2" }));
             Assert.That(deploy.Wait(TimeSpan.FromMinutes(2)), Is.True, "the deploy did not end while the table stayed held");
             result = deploy.Result;
@@ -263,7 +263,7 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         DeployResult result;
         using (var hold = Hold("ut_busy"))
         {
-            var deploy = Task.Run(() => Deploy(expectSuccess: false));
+            var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false));
             deploy.Wait(TimeSpan.FromSeconds(8));
             hold.Dispose();
             Assert.That(deploy.Wait(TimeSpan.FromMinutes(3)), Is.True, "the deploy did not finish once the DDL ended");
@@ -325,7 +325,7 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         using (var hold = Hold("ut_busy"))
         {
             held = hold.IsHeld();
-            var deploy = Task.Run(() => Deploy(expectSuccess: false));
+            var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false));
             finishedWhileHeld = deploy.Wait(TimeSpan.FromSeconds(90));
             hold.Dispose();
             Assert.That(deploy.Wait(TimeSpan.FromMinutes(3)), Is.True, "the deploy did not finish once the DDL ended");
@@ -354,7 +354,7 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         DeployResult result;
         using (var hold = Hold("ut_busy"))
         {
-            var deploy = Task.Run(() => Deploy(expectSuccess: false));
+            var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false));
             finishedWhileHeld = deploy.Wait(TimeSpan.FromSeconds(90));
             hold.Dispose();
             Assert.That(deploy.Wait(TimeSpan.FromMinutes(3)), Is.True, "the deploy did not finish once the DDL ended");
@@ -436,7 +436,7 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         bool finishedWhileHeld;
         using (var hold = Hold("ut_busy"))
         {
-            var preview = Task.Run(() => Deploy(whatIf: true, expectSuccess: false));
+            var preview = StartHoldingTheDeployLock(() => Deploy(whatIf: true, expectSuccess: false));
             finishedWhileHeld = preview.Wait(TimeSpan.FromSeconds(90));
             hold.Dispose();
             preview.Wait(TimeSpan.FromMinutes(3));
@@ -470,7 +470,7 @@ public abstract class UnrelatedHeldTableWithoutProcessSharedTests : UnrelatedHel
         bool finishedWhileHeld;
         using (var hold = Hold("ut_busy"))
         {
-            var preview = Task.Run(() => Deploy(whatIf: true, expectSuccess: false));
+            var preview = StartHoldingTheDeployLock(() => Deploy(whatIf: true, expectSuccess: false));
             finishedWhileHeld = preview.Wait(TimeSpan.FromSeconds(90));
             hold.Dispose();
             preview.Wait(TimeSpan.FromMinutes(3));

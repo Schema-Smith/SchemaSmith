@@ -71,7 +71,7 @@ public abstract class SkippedTableDeploySharedTests : ObjectScriptDeployFixture
             // (MySQL 8.0), it waits on the lock or finishes.
             var announced = SkipsUnderDdl;
             using var saidItWaits = new ManualResetEventSlim();
-            var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new System.Collections.Generic.Dictionary<string, string> { ["Target:ContentionRetryAttempts"] = "2" },
+            var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false, settings: new System.Collections.Generic.Dictionary<string, string> { ["Target:ContentionRetryAttempts"] = "2" },
                 configure: _ => LogFactory.GetLogger("ProgressLog").When(l => l.Info(Arg.Is<object>(m => SaysItWaits(m)))).Do(_ => saidItWaits.Set())));
             var met = SpinWait.SpinUntil(() => saidItWaits.Wait(100) || deploy.IsCompleted || (!announced && hold.AnotherSessionWaitsOnALock()), TimeSpan.FromMinutes(2));
             hold.Dispose();

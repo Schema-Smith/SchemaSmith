@@ -129,7 +129,7 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
         using var hold = Hold("ut_busy");
         var held = hold.IsHeld();
 
-        var deploy = Task.Run(() => Deploy(expectSuccess: false));
+        var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false));
         var finishedWhileHeld = deploy.Wait(TimeSpan.FromSeconds(90));
         hold.Dispose();
         deploy.Wait(TimeSpan.FromMinutes(3));
@@ -371,10 +371,10 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
         WriteFile("Tables", Table + ".json", TableJson("varchar(50)"));
         using var hold = Hold("ut_busy");
 
-        var preview = Task.Run(() => Deploy(whatIf: true, expectSuccess: false));
-        var previewFinished = preview.Wait(TimeSpan.FromSeconds(90));
+        var preview = StartHoldingTheDeployLock(() => Deploy(whatIf: true, expectSuccess: false));
+        Assert.That(preview.Wait(TimeSpan.FromSeconds(90)), Is.True, "the preview waited for a table it does not touch");
         WriteFile("Tables", Table + ".json", TableJson("varchar(20)"));
-        var drift = Task.Run(() => RunDrift(settings: new Dictionary<string, string> { ["KindleTheForge"] = "false" }));
+        var drift = StartHoldingTheDeployLock(() => RunDrift(settings: new Dictionary<string, string> { ["KindleTheForge"] = "false" }));
         var driftFinished = drift.Wait(TimeSpan.FromSeconds(90));
         hold.Dispose();
         preview.Wait(TimeSpan.FromMinutes(3));
@@ -382,7 +382,6 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
 
         Assert.Multiple(() =>
         {
-            Assert.That(previewFinished, Is.True, "the preview waited for a table it does not touch");
             Assert.That(preview.Result.Failure?.Error, Is.Null, "the preview failed");
             if (heldKeyCouldStopTheChange)
             {
@@ -461,7 +460,7 @@ public abstract class UnrelatedHeldTableSharedTests : ObjectScriptDeployFixture
             // The hold lasts until the deploy has met the held table: it says it waits for it, or, where no read skips it
             // (MySQL 8.0) or the deploy defers it, it waits on a lock or finishes.
             using var saidItWaits = new ManualResetEventSlim();
-            var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:ContentionRetryAttempts"] = "2" },
+            var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:ContentionRetryAttempts"] = "2" },
                 configure: _ => LogFactory.GetLogger("ProgressLog").When(l => l.Info(Arg.Is<object>(m => SaysItWaitsFor(m, held)))).Do(_ => saidItWaits.Set())));
             var met = SpinWait.SpinUntil(() => saidItWaits.Wait(100) || deploy.IsCompleted || (!announced && hold.AnotherSessionWaitsOnALock()), TimeSpan.FromMinutes(2));
             hold.Dispose();

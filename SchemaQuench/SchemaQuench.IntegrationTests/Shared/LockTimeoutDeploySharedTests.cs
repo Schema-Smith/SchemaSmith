@@ -98,7 +98,7 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
         var clock = Stopwatch.StartNew();
         // On a task with a deadline: without a lock timeout the deploy waits for the lock forever, which must fail the test
         // rather than hang it. Past the deadline the lock is released so the deploy can finish.
-        var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string>
+        var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string>
         {
             ["Target:LockTimeoutSeconds"] = LockTimeoutSeconds.ToString(),
             ["Target:ContentionRetryAttempts"] = "2",
@@ -130,7 +130,7 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
         WritePackage("""{ "FolderPath": "After", "QuenchSlot": "After" }""", "After");
         WriteFile("After", "01_reprice.sql", $"ALTER TABLE {table} ADD script_col INT;");
         var blocker = Block();
-        var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string>
+        var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string>
         {
             ["Target:LockTimeoutSeconds"] = LockTimeoutSeconds.ToString(),
             ["Target:ContentionRetryAttempts"] = "2",
@@ -161,7 +161,7 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
         WriteFile("Tables", TableFileName, json[..^1] + ", \"DataDelivery\": { \"ContentFile\": \"lk_t.tabledata\", \"MergeType\": \"Insert/Update\" } }");
         WriteFile("", "lk_t.tabledata", "[ { \"id\": 1, \"a\": 2 } ]");
         var blocker = Block($"UPDATE {table} SET a = a WHERE id = 1");
-        var deploy = Task.Run(() => Deploy(expectSuccess: false, deliverData: true, settings: new Dictionary<string, string>
+        var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false, deliverData: true, settings: new Dictionary<string, string>
         {
             ["Target:LockTimeoutSeconds"] = LockTimeoutSeconds.ToString(),
             ["Target:ContentionRetryAttempts"] = "2",
@@ -307,7 +307,7 @@ public abstract class LockTimeoutDeploySharedTests : ObjectScriptDeployFixture
         {
             Schema.Utility.ForgeKindler.WriteStamp(holder, Platform, Schema.Utility.ForgeKindler.KindleInProgressStamp);
             var clock = Stopwatch.StartNew();
-            var deploy = Task.Run(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:LockTimeoutSeconds"] = "2" }));
+            var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false, settings: new Dictionary<string, string> { ["Target:LockTimeoutSeconds"] = "2" }));
             var finishedInTime = deploy.Wait(TimeSpan.FromSeconds(60));
             clock.Stop();
             Schema.Utility.ForgeKindler.ReleaseKindleLock(holder, Platform);

@@ -480,7 +480,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
             using var other = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
             other.Open();
             using var end = other.CreateCommand();
-            var deploy = Task.Run(() => Deploy(expectSuccess: false, deliverData: true));
+            var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false, deliverData: true));
             // The deploy tries the delivery again on a new connection where the driver gives it one, so each try is ended.
             var ended = 0;
             for (var sw = Stopwatch.StartNew(); !deploy.IsCompleted && sw.Elapsed < TimeSpan.FromSeconds(60); Thread.Sleep(100))
