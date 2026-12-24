@@ -87,6 +87,16 @@
       "rewrite": "Extract the table again with DataTongs. By hand, put a string that reads as JSON in quotes: <c n=\"Doc\">\"1\"</c>."
     },
     {
+      "release": "Unreleased",
+      "entry": "`--DriftFailOn:create,modify,drop,modules`, the documented default, counts what the default counts",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "SQL Server and MySQL 8: a server setting waiting for a restart is graded on every deploy until the restart, not only the first",
+      "packageFormat": false
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false
