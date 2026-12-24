@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 
@@ -12,9 +13,15 @@ namespace SchemaQuench.IntegrationTests.Shared;
 [NonParallelizable]
 public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
 {
-    protected const string Table = "kot_orders", Check = "ck_kot_orders_v";
-    protected const string Parent = "kot_parent", Child = "kot_child", Key = "fk_kot_child_parent";
-    protected const string Uniq = "kot_uniq", UniqueKey = "ux_kot_uniq";
+    // The names end in the set of starting tables the test took (TakeStartingTables); a test that deploys its own has none.
+    private string _set = "";
+    protected string Table => "kot_orders" + _set;
+    protected string Check => $"ck_{Table}_v";
+    protected string Parent => "kot_parent" + _set;
+    protected string Child => "kot_child" + _set;
+    protected string Key => $"fk_{Child}_parent";
+    protected string Uniq => "kot_uniq" + _set;
+    protected string UniqueKey => "ux_" + Uniq;
 
     /// <summary>The table's identity in its JSON ("Name", plus "Schema" where the engine has one).</summary>
     protected abstract string TableIdentityJson(string name);
@@ -46,8 +53,83 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
         if (CheckSupportIgnoreReason != null) Assert.Ignore(CheckSupportIgnoreReason);
     }
 
+    // Most tests start from a deployed table and test the deploy after it. One package deploys the starting tables of all of
+    // them, a set for each test, and a test that takes a set makes only its own deploy, from a package of its own tables.
+    // When that package does not deploy, each test deploys its own starting tables, so the tests still tell what is wrong.
+    private Queue<string> _checkSets, _keySets, _uniqueSets;
+    private string _startingTablesFailure;
+
+    /// <summary>How many tests start from a parent and a child: one set of the two is deployed for each.</summary>
+    protected virtual int ForeignKeyTests => ChangedKeyComesOffForRows ? 11 : 3;
+
+    private void DeployStartingTables()
+    {
+        if (_checkSets != null) return;
+        _checkSets = Sets("c", CheckSupportIgnoreReason == null ? 4 : 0);
+        _keySets = Sets("k", ForeignKeyTests);
+        _uniqueSets = Sets("u", 3);
+        DropEverySet();
+        WritePackage("");
+        foreach (var set in _checkSets) InSet(set, () => WriteTable("v >= 0"));
+        foreach (var set in _keySets) InSet(set, WriteKeyTables);
+        foreach (var set in _uniqueSets) InSet(set, () => WriteUniq("a"));
+        var run = Deploy(expectSuccess: false);
+        if (run.Failure == null) return;
+        _startingTablesFailure = run.Failure.Error;
+        DropEverySet();
+        _checkSets.Clear();
+        _keySets.Clear();
+        _uniqueSets.Clear();
+    }
+
+    private static Queue<string> Sets(string kind, int count) => new(Enumerable.Range(1, count).Select(i => $"_{kind}{i:00}"));
+
+    private void InSet(string set, System.Action act)
+    {
+        var mine = _set;
+        _set = set;
+        try { act(); }
+        finally { _set = mine; }
+    }
+
+    private void DropEverySet()
+    {
+        foreach (var set in _checkSets.Concat(_keySets).Concat(_uniqueSets)) InSet(set, DropTables);
+    }
+
+    [OneTimeTearDown]
+    public void DropTheSetsNoTestTook()
+    {
+        if (_checkSets != null) DropEverySet();
+    }
+
+    // Writes the test's own package with its starting tables, and deploys them only when no set of them is left to take.
+    private void StartFrom(System.Func<Queue<string>> sets, System.Action writeTables, string scriptFoldersJson, string[] folders)
+    {
+        DeployStartingTables();
+        var taken = sets().TryDequeue(out var set);
+        if (taken) _set = set;
+        WritePackage(scriptFoldersJson, folders);
+        writeTables();
+        if (!taken) Deploy();
+    }
+
+    [Test]
+    public void TheStartingTablesOfEveryTest_DeployInOnePackage()
+    {
+        DeployStartingTables();
+        Assert.That(_startingTablesFailure, Is.Null, "each test deployed its own starting tables instead");
+    }
+
+    // A run-once script is recorded by its path, so tests that share a file name would find theirs done already.
+    private string OwnScript(string name) => $"{name}{_set}.sql";
+
     [SetUp]
-    public void StartClean() => DropTables();
+    public void StartClean()
+    {
+        _set = "";
+        DropTables();
+    }
 
     [TearDown]
     public void DropTables() => TransientRetry.Run(() =>
@@ -71,9 +153,7 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
     private void ADeployedCheckWithARow(string scriptFoldersJson = "", params string[] folders)
     {
         IgnoreUnlessChecksAreSupported();
-        WritePackage(scriptFoldersJson, folders);
-        WriteTable("v >= 0");
-        Deploy();
+        StartFrom(() => _checkSets, () => WriteTable("v >= 0"), scriptFoldersJson, folders);
         Exec($"INSERT INTO {Qualified(Table)} (id, v) VALUES (1, 5)");
     }
 
@@ -133,7 +213,7 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
         ADeployedCheckWithARow("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
         WriteTable("v > 10");
         // A repair that writes a value the old check forbids: it drops the old check first, as the docs say.
-        WriteFile("Between", "repair.sql",
+        WriteFile("Between", OwnScript("repair"),
             $"ALTER TABLE {Qualified(Table)} {DropCheckClause} {Check};\nUPDATE {Qualified(Table)} SET v = -20 WHERE v <= 10;\nUPDATE {Qualified(Table)} SET v = 20 WHERE v = -20;");
 
         Deploy();
@@ -172,7 +252,7 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
             { {{TableIdentityJson(Parent)}},
               "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "k", "DataType": "INT", "Nullable": false } ],
               "Indexes": [ { "Name": "{{PrimaryKeyName(Parent)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" },
-                           { "Name": "uq_kot_parent_k", "Unique": true, "IndexColumns": "k" } ] }
+                           { "Name": "uq_{{Parent}}_k", "Unique": true, "IndexColumns": "k" } ] }
             """);
 
     private void WriteChild(string relatedColumn) =>
@@ -186,12 +266,15 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
     /// <summary>The referenced table in a foreign key's JSON.</summary>
     protected virtual string RelatedTableJson(string name) => $"\"RelatedTable\": \"{name}\"";
 
-    private void ADeployedKeyWithRows(int parentKey)
+    private void WriteKeyTables()
     {
-        WritePackage("");
         WriteParent();
         WriteChild("id");
-        Deploy();
+    }
+
+    private void ADeployedKeyWithRows(int parentKey)
+    {
+        StartFrom(() => _keySets, WriteKeyTables, "", []);
         Exec($"INSERT INTO {Qualified(Parent)} (id, k) VALUES (1, {parentKey})");
         Exec($"INSERT INTO {Qualified(Child)} (id, pid) VALUES (1, 1)");
     }
@@ -259,10 +342,7 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
     protected void ADeployedKeyAndAParentRow(string scriptFoldersJson = "", params string[] folders)
     {
         if (!ChangedKeyComesOffForRows) Assert.Ignore("MySQL and MariaDB keep the old key while the rows are written; see AChangedForeignKey_StaysWhileRowsAreDelivered.");
-        WritePackage(scriptFoldersJson, folders);
-        WriteParent();
-        WriteChild("id");
-        Deploy();
+        StartFrom(() => _keySets, WriteKeyTables, scriptFoldersJson, folders);
         Exec($"INSERT INTO {Qualified(Parent)} (id, k) VALUES (1, 50)");
     }
 
@@ -321,7 +401,7 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
     {
         ADeployedKeyAndAParentRow($$"""{ "FolderPath": "Rows", "QuenchSlot": "{{slot}}" }""", "Rows");
         WriteChild("k");
-        WriteFile("Rows", "010_rows.sql", $"INSERT INTO {Qualified(Child)} (id, pid) VALUES (1, 50)");
+        WriteFile("Rows", OwnScript("rows"), $"INSERT INTO {Qualified(Child)} (id, pid) VALUES (1, 50)");
 
         Deploy(deliverData: true);
 
@@ -421,10 +501,7 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
     public void AChangedForeignKey_StaysWhileRowsAreDelivered()
     {
         if (ChangedKeyComesOffForRows) Assert.Ignore("SQL Server and PostgreSQL take the key off for the rows.");
-        WritePackage("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
-        WriteParent();
-        WriteChild("id");
-        Deploy();
+        StartFrom(() => _keySets, WriteKeyTables, """{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", ["Between"]);
         Exec($"INSERT INTO {Qualified(Parent)} (id, k) VALUES (1, 50)");
         WriteChildThatDelivers("[ { \"id\": 1, \"pid\": 50 } ]");
         if (Deploy(expectSuccess: false, deliverData: true) is { Log: var log } && log.Any(l => l != null && l.Contains("downgraded")))
@@ -461,9 +538,7 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
     [Test]
     public void AChangedUniqueKeyTheRowsBreak_IsRefused_AndTheOldKeyStays()
     {
-        WritePackage("");
-        WriteUniq("a");
-        Deploy();
+        StartFrom(() => _uniqueSets, () => WriteUniq("a"), "", []);
         Exec($"INSERT INTO {Qualified(Uniq)} (id, a, b) VALUES (1, 1, 7), (2, 2, 7)");
         WriteUniq("b");
 
@@ -481,9 +556,7 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
     [Test]
     public void AChangedUniqueKeyTheRowsFit_ReplacesTheOldOne()
     {
-        WritePackage("");
-        WriteUniq("a");
-        Deploy();
+        StartFrom(() => _uniqueSets, () => WriteUniq("a"), "", []);
         Exec($"INSERT INTO {Qualified(Uniq)} (id, a, b) VALUES (1, 1, 7), (2, 2, 8)");
         WriteUniq("b");
 
@@ -500,13 +573,11 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
     [Test]
     public void AScriptBeforeTheKeysStep_CanDropTheOldUniqueKeyItself_AndTheDeclaredOneIsCreated()
     {
-        WritePackage("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
-        WriteUniq("a");
-        Deploy();
+        StartFrom(() => _uniqueSets, () => WriteUniq("a"), """{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", ["Between"]);
         Exec($"INSERT INTO {Qualified(Uniq)} (id, a, b) VALUES (1, 1, 7), (2, 2, 7)");
         WriteUniq("b");
         // A repair that makes b unique by writing an a the old key forbids: it drops the old key first, as the docs say.
-        WriteFile("Between", "repair.sql", $"{DropIndexSql(Uniq, UniqueKey)};\nUPDATE {Qualified(Uniq)} SET a = 1, b = 8 WHERE id = 2;");
+        WriteFile("Between", OwnScript("repair"), $"{DropIndexSql(Uniq, UniqueKey)};\nUPDATE {Qualified(Uniq)} SET a = 1, b = 8 WHERE id = 2;");
 
         Deploy();
 

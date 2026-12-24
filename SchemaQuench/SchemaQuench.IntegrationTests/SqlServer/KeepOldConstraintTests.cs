@@ -17,6 +17,7 @@ public class KeepOldConstraintTests : KeepOldConstraintSharedTests
     protected override string ConfigPrefix => "SqlServer";
     protected override string ProductName => "KeepOldConstraintProduct";
 
+    protected override int ForeignKeyTests => base.ForeignKeyTests + 1;
     protected override string PreviewedReplace => $"{Check} in one transaction";
     protected override string TableIdentityJson(string name) => $"\"Schema\": \"[dbo]\", \"Name\": \"[{name}]\"";
     protected override string RelatedTableJson(string name) => $"\"RelatedTableSchema\": \"[dbo]\", \"RelatedTable\": \"[{name}]\"";

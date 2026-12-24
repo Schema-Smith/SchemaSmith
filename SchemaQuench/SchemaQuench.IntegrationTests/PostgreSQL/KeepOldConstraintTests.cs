@@ -18,6 +18,7 @@ public class KeepOldConstraintTests : KeepOldConstraintSharedTests
     protected override string ProductName => "KeepOldConstraintProduct";
 
     protected override string PrimaryKeyName(string table) => $"{table}_pkey";
+    protected override int ForeignKeyTests => base.ForeignKeyTests + 2;
     protected override string PreviewedReplace => $"DROP CONSTRAINT \"{Check}\", ADD CONSTRAINT \"{Check}\"";
     protected override string TableIdentityJson(string name) => $"\"Name\": \"{name}\"";
     protected override string Qualified(string name) => $"public.{name}";
