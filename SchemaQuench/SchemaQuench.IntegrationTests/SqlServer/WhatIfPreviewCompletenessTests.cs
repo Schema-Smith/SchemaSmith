@@ -657,7 +657,7 @@ public class WhatIfPreviewCompletenessTests : BaseTableQuenchTests
         {
             for (var i = 0; i < cases.Count; i++) read(cases[i], seen[i]);
         }
-        string StableOf(IDbCommand command, Case c) => c.StableSql == null ? null : Probe(command, c.StableSql);
+        static string StableOf(IDbCommand command, Case c) => c.StableSql == null ? null : Probe(command, c.StableSql);
         var baseline = Package(cases.Select(c => c.Baseline));
         var changed = Package(cases.Select(c => c.Changed));
 

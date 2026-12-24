@@ -43,7 +43,7 @@ internal sealed class SharedPackages<TCase, TSeen>(object fixture, Func<TCase, s
         throw new InvalidOperationException($"No package holds {tablesOf(asked)[0]}.");
     }
 
-    public IReadOnlyList<Package> All() => [.. Cases().Select(pathOf).Distinct().ToList().Select(PackageOf)];
+    public IReadOnlyList<Package> All() => [.. Cases().Select(pathOf).Distinct().Select(PackageOf)];
 
     private Package PackageOf(object path)
     {
