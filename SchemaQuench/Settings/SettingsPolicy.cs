@@ -26,6 +26,8 @@ public static class SettingsPolicy
                 $"{prefix}: {e.Current} -> {s.Value}; the value reverts at the next restart" + (e.Detail == null ? "" : $" ({e.Detail})")),
             (true, SettingOutcome.FixedPendingRestart) => new(residual, "pendingRestart",
                 $"{prefix} set to {s.Value}; takes effect after a restart (running value {e.Running})"),
+            (_, SettingOutcome.AwaitingRestart) => new(residual, "pendingRestart",
+                $"{prefix} is set to {s.Value} and still waits for a restart: the server runs {e.Running}. A restart puts it in effect"),
             (true, SettingOutcome.FixFailed) => new(residual, "fixFailed", $"{prefix} fix failed: {e.Detail}"),
             (true, SettingOutcome.WouldChange) => new(SettingLevel.Info, "wouldChange", $"{prefix} would change: {e.Current} -> {s.Value}"),
             _ => throw new InvalidOperationException($"{s.Display}: outcome {e.Outcome} cannot arise with Fix {fix}.")
@@ -34,5 +36,9 @@ public static class SettingsPolicy
 
     // Report-only Error drift stops the step before anything changes; an enforce-error failure stops the deploy after it.
     public static bool StopsBeforeChanges(SettingEvaluation e) =>
-        e.Setting.Fix == false && e.Setting.OnDrift == DriftLevel.Error && e.Outcome is SettingOutcome.Drift or SettingOutcome.Unfixable;
+        e.Setting.Fix == false && e.Setting.OnDrift == DriftLevel.Error && e.Outcome is SettingOutcome.Drift or SettingOutcome.Unfixable or SettingOutcome.AwaitingRestart;
+
+    // What a preview can already say will stop the deploy: one of those, or an enforced value an earlier deploy left waiting.
+    public static bool WouldStopADeploy(SettingEvaluation e) =>
+        StopsBeforeChanges(e) || (e.Setting.OnDrift == DriftLevel.Error && e.Outcome == SettingOutcome.AwaitingRestart);
 }

@@ -215,6 +215,19 @@ public class ServerDescriptorTests
             Throws.InstanceOf<SettingUnfixableException>().With.Message.EqualTo("read-only variable; set it in the server's option file"));
     }
 
+    // Measured on 8.0, 8.4 and 9.7: a start keeps these at another value than the one persisted, so a restart ends nothing.
+    [TestCase("back_log", "100", "151", "COMPILED", true)]
+    [TestCase("back_log", "100", "80", "PERSISTED", true, Description = "changed again since the server started from the last value")]
+    [TestCase("back_log", "100", "100", "PERSISTED", false)]
+    [TestCase("innodb_buffer_pool_chunk_size", "1500000", "134217728", "COMPILED", true)]
+    [TestCase("innodb_buffer_pool_chunk_size", "1500000", "1048576", "PERSISTED", false)]
+    [TestCase("Thread_Stack", "1048577", "1048576", "PERSISTED", false)]
+    [TestCase("back_log", null, "80", "COMPILED", false)]
+    public void MySqlVariable_WaitsOnlyWhereARestartAppliesTheValue(string name, string persisted, string running, string source, bool waits)
+    {
+        Assert.That(MySqlVariableDescriptor.RestartWouldApply(name, persisted, running, source), Is.EqualTo(waits));
+    }
+
     [Test]
     public void MySqlVariable_ANameThatIsNotAVariableName_IsNotSpliced()
     {

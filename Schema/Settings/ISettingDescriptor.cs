@@ -11,6 +11,10 @@ namespace Schema.Settings;
 // name the server does not have, and UnfixableReason then says why (or why the setting cannot be changed here).
 public sealed record SettingReading(bool Exists, string Configured, string Running, bool? PendingRestart, string UnfixableReason)
 {
+    // The declared value can be configured and not running because a restart has yet to apply it, or because the server runs
+    // that setting at a value of its own. True only for the first.
+    public bool StillWaiting { get; init; }
+
     public static SettingReading Missing(string reason) => new(false, null, null, null, reason);
 }
 

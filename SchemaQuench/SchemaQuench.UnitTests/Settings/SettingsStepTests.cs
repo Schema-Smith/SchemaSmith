@@ -234,6 +234,50 @@ public class SettingsStepTests
         Assert.That(result.StopMessage, Does.Contain("takes effect after a restart (running value 4)"));
     }
 
+    // Configured by an earlier deploy (or by hand) and not running yet: the server does not hold what the package declares.
+    [TestCase(true, DriftLevel.Error, true, SettingLevel.Error)]
+    [TestCase(false, DriftLevel.Error, true, SettingLevel.Error)]
+    [TestCase(true, DriftLevel.Warn, false, SettingLevel.Warning)]
+    [TestCase(true, DriftLevel.Ignore, false, SettingLevel.Info)]
+    public void ADeclaredValueStillWaitingForARestart_IsGraded_AndNotSentAgain(bool fix, DriftLevel onDrift, bool stops, SettingLevel level)
+    {
+        ReadsWaiting(running: "4");
+
+        var result = Run(false, S(fix, onDrift));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Stopped, Is.EqualTo(stops));
+            Assert.That(_log, Is.EqualTo(new[] { (level, "Database setting Option 'maxdop' is set to 8 and still waits for a restart: the server runs 4. A restart puts it in effect") }));
+            Assert.That(AuditActions(), Is.EqualTo(new[] { "DatabaseSetting Option maxdop pendingRestart" }));
+            _descriptor.DidNotReceive().Apply(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>());
+        });
+    }
+
+    [Test]
+    public void APreview_SaysADeployWouldStopOnAValueStillWaitingForARestart()
+    {
+        ReadsWaiting(running: "4");
+
+        var result = Run(true, S(true, DriftLevel.Error));
+
+        Assert.That(result.Stopped, Is.False);
+        Assert.That(_log.Last().Message, Does.StartWith("[WhatIf] would stop here: ").And.Contain("still waits for a restart"));
+    }
+
+    // MySQL merges optimizer_switch flags: another flag may differ while the declared ones are running.
+    [Test]
+    public void AWaitingChangeThatDoesNotTouchTheDeclaredValue_Matches()
+    {
+        ReadsWaiting(running: "8");
+
+        Assert.That(Run(false, S(true, DriftLevel.Error)).Stopped, Is.False);
+        Assert.That(_log, Is.Empty);
+    }
+
+    private void ReadsWaiting(string running) =>
+        _descriptor.Read(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>()).Returns(new SettingReading(true, "8", running, true, null) { StillWaiting = true });
+
     [Test]
     public void MatchingSetting_NoLog_NoAudit_NoApply()
     {

@@ -525,18 +525,18 @@ The SQL Server `Option` names SchemaQuench reads are `COMPATIBILITY_LEVEL`, `REC
 
 ### What the policy does
 
-| `Fix`, `OnDrift` | Differs, not fixed | Fixed and in effect | Fixed, takes effect after a restart | Fix failed, or cannot be fixed here |
+| `Fix`, `OnDrift` | Differs, not fixed | Fixed and in effect | Set, waiting for a restart | Fix failed, or cannot be fixed here |
 |---|---|---|---|---|
-| `false`, `Warn` | warning | -- | -- | -- |
-| `false`, `Error` | **error**, and the step stops before changing anything | -- | -- | -- |
-| `false`, `Ignore` | info | -- | -- | -- |
+| `false`, `Warn` | warning | -- | warning | -- |
+| `false`, `Error` | **error**, and the step stops before changing anything | -- | **error**, and the step stops before changing anything | -- |
+| `false`, `Ignore` | info | -- | info | -- |
 | `true`, `Warn` | -- | info | warning | warning |
 | `true`, `Error` | -- | info | **error**, and the deploy stops after the step | **error**, and the deploy stops after the step |
 | `true`, `Ignore` | -- | info | info | info |
 
 A setting that matches is silent. A fix that takes effect now but is lost at the next restart -- `SET GLOBAL` on MySQL 5.7 and MariaDB, a SQL Server trace flag -- is a fix with a warning under every policy that fixes; the next deploy after a restart finds the drift and fixes it again. A trace flag's warning says to add `-T<n>` to the server's startup parameters to keep it.
 
-**Waiting for a restart.** SQL Server reports a change as waiting when the configured value and the value in use differ after `RECONFIGURE`; PostgreSQL reports it in `pg_settings.pending_restart`; on MySQL 8.0 a read-only variable is persisted with `SET PERSIST_ONLY` and reported as waiting. MySQL 5.7 and MariaDB cannot say, and a read-only variable there cannot be fixed from a deploy.
+**Waiting for a restart.** A value that is set and not yet running is graded by `OnDrift` on every deploy until the restart, so under `Error` each of them stops; it is not sent again. SQL Server reports a change as waiting when the option is not dynamic and its configured value differs from the value in use; PostgreSQL reports it in `pg_settings.pending_restart`; on MySQL 8.0 a read-only variable is persisted with `SET PERSIST_ONLY` and reported as waiting. MySQL 5.7 and MariaDB cannot say, and a read-only variable there cannot be fixed from a deploy. Some settings never run as they are configured: SQL Server runs `min server memory (MB)` = `0` as 16, and MySQL rounds a persisted `innodb_buffer_pool_chunk_size` when it starts. Those are not waiting for anything, and match.
 
 **A value out of range.** A value the target's version does not take -- below a setting's minimum, above its maximum, or not one of its words, by the engine's own catalog -- is not sent. The setting is reported as one that cannot be fixed, giving the reason, and the server keeps its value. Sending it would gain nothing: SQL Server and PostgreSQL refuse such a value, and MySQL and MariaDB hold the nearest number in range instead, which for `max_connections` = `0` can leave the deploy unable to open its next connection. MySQL 5.7 publishes no ranges, so it is held to the range every later MySQL version agrees on, and a setting whose range they do not agree on is sent to 5.7 unchecked. A release line is held to its newest patch when SchemaSmith was built, so an older patch can have a value held back that it would take: `mhnsw_default_m` over 127 on MariaDB 11.8.9, for one. A version newer than SchemaSmith knows is sent the value and judges it itself. [`--Validate`](validate.md#server-and-database-settings) warns of such a value before any deploy (`SS-SET-005`).
 
@@ -547,6 +547,7 @@ A setting that matches is silent. A fix that takes effect now but is lost at the
 ```
 Server setting Configuration 'max degree of parallelism': 4 -> 8
 Server setting Configuration 'user connections' set to 500; takes effect after a restart (running value 0)
+Server setting Configuration 'user connections' is set to 500 and still waits for a restart: the server runs 0. A restart puts it in effect
 Server setting Configuration 'max server memory (MB)' fix failed: <the engine's message>
 Server setting Variable 'max_connections' cannot be fixed on this server: max_connections = 0: below the minimum 1 on this server's version, so it is not sent
 Server setting Variable 'innodb_buffer_pool_size' cannot be fixed on this server: the server set 268435456 instead of 200000000; declare 268435456 to match it

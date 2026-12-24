@@ -26,6 +26,27 @@ public class SqlServerServerSettingsTests : ServerSettingsSharedTests
     protected override string OutOfRangeValue => "40000";
     protected override (string Name, string Value)? PendingRestart => ("user connections", "500");
 
+    // The server runs this one as 16 when it is configured as 0, for good: no restart is waited for.
+    [Test]
+    public void AnOptionTheServerRunsAtItsOwnValue_IsNotWaitingForARestart()
+    {
+        const string name = "min server memory (MB)";
+        try
+        {
+            RunDeclared(name, "1024");
+            var back = RunDeclared(name, "0");
+            Assert.That(Scalar($"SELECT CAST(value_in_use AS INT) FROM sys.configurations WHERE name = '{name}'"), Is.EqualTo(16), "setup: not the value configured");
+            var again = RunDeclared(name, "0");
+
+            Assert.That(back, Is.EqualTo(new[] { $"Configuration {name} changed" }), Lines);
+            Assert.That(again, Is.Empty, Lines);
+        }
+        finally
+        {
+            Exec($"EXEC sp_configure 'show advanced options', 1; RECONFIGURE; EXEC sp_configure '{name}', 0; RECONFIGURE; EXEC sp_configure 'show advanced options', 0; RECONFIGURE");
+        }
+    }
+
     protected override string ReadValue(string name) =>
         Scalar($"SELECT CAST(value AS NVARCHAR(100)) FROM sys.configurations WHERE name = '{name}'")?.ToString();
 

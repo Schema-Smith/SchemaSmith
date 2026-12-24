@@ -71,7 +71,7 @@ public sealed class SettingsStep(Func<string, ISettingDescriptor> descriptorFor,
             evaluations.Add(new SettingEvaluation(setting, file.Scope, outcome, before.Configured, before.Running, detail));
         }
 
-        var stopper = evaluations.FirstOrDefault(SettingsPolicy.StopsBeforeChanges);
+        var stopper = evaluations.FirstOrDefault(whatIf ? SettingsPolicy.WouldStopADeploy : SettingsPolicy.StopsBeforeChanges);
         if (stopper != null || whatIf)
         {
             Report(evaluations, audit, target, log);
@@ -100,7 +100,10 @@ public sealed class SettingsStep(Func<string, ISettingDescriptor> descriptorFor,
     private static SettingOutcome Initial(Setting setting, ISettingDescriptor descriptor, SettingReading reading)
     {
         if (!reading.Exists) return SettingOutcome.Unfixable;
-        if (descriptor.Equivalent(setting.Value, reading)) return SettingOutcome.Matches;
+        if (descriptor.Equivalent(setting.Value, reading))
+            return reading.StillWaiting && !descriptor.Equivalent(setting.Value, reading with { Configured = reading.Running })
+                ? SettingOutcome.AwaitingRestart
+                : SettingOutcome.Matches;
         if (reading.UnfixableReason != null) return SettingOutcome.Unfixable;
         return setting.Fix == true ? SettingOutcome.FixedActive : SettingOutcome.Drift;
     }

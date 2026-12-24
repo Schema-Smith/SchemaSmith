@@ -4,7 +4,7 @@ using Schema.Domain.Settings;
 
 namespace SchemaQuench.Settings;
 
-public enum SettingOutcome { Matches, Drift, FixedActive, FixedPendingRestart, FixedReverts, FixFailed, Unfixable, WouldChange }
+public enum SettingOutcome { Matches, Drift, FixedActive, FixedPendingRestart, AwaitingRestart, FixedReverts, FixFailed, Unfixable, WouldChange }
 
 public enum SettingLevel { Info, Warning, Error }
 

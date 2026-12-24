@@ -326,4 +326,22 @@ public abstract class ServerSettingsSharedTests
             Assert.That(_log, Has.None.Contains(BeforeScript), Lines);
         });
     }
+
+    // The deploy after the stop, with no restart in between: the value is written and still not running.
+    [Test]
+    public void EveryDeployUntilTheRestart_IsGradedAsTheFirstWas()
+    {
+        if (PendingRestart == null) Assert.Ignore("This engine cannot report a change waiting for a restart.");
+        var p = PendingRestart.Value;
+        Run(Declare(p.Name, p.Value, fix: true, "Error"), wholeProduct: true);
+        _log.Clear();
+
+        var second = Run(Declare(p.Name, p.Value, fix: true, "Error"), wholeProduct: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(second, Is.EqualTo(new[] { $"{Kind} {p.Name} pendingRestart" }), Lines);
+            Assert.That(_log, Has.Some.StartsWith("STOPPED").And.Contains($"'{p.Name}'").And.Contains("restart"), Lines);
+        });
+    }
 }

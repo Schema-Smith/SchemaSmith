@@ -13,7 +13,7 @@ using Schema.Domain.Settings;
 namespace Schema.Settings;
 
 /// <summary>SQL Server <c>Configuration</c>: <c>sys.configurations</c>, changed with <c>sp_configure</c> and <c>RECONFIGURE</c>.
-/// A change waits for a restart when the configured value and the value in use differ afterwards.</summary>
+/// A change to an option that is not dynamic waits for a restart: the configured value and the value in use differ until then.</summary>
 public sealed class SqlServerConfigurationDescriptor(int serverMajorVersion = 0) : ISettingDescriptor
 {
     public string Kind => SettingKinds.Configuration;
@@ -22,11 +22,13 @@ public sealed class SqlServerConfigurationDescriptor(int serverMajorVersion = 0)
 
     public SettingReading Read(IDbCommand cmd, string name, string database)
     {
-        var row = SettingSql.FirstRow(cmd, "SELECT CAST(value AS NVARCHAR(100)), CAST(value_in_use AS NVARCHAR(100)) FROM sys.configurations WHERE name = @name",
+        var row = SettingSql.FirstRow(cmd, "SELECT CAST(value AS NVARCHAR(100)), CAST(value_in_use AS NVARCHAR(100)), CAST(is_dynamic AS INT) FROM sys.configurations WHERE name = @name",
             ("@name", name));
-        return row == null
-            ? SettingReading.Missing($"'{name}' is not a server configuration option on this version")
-            : new SettingReading(true, row[0], row[1], row[0] != row[1], null);
+        if (row == null) return SettingReading.Missing($"'{name}' is not a server configuration option on this version");
+        // A dynamic option is in effect after RECONFIGURE; where the value in use still differs, it is one the server runs at
+        // a value of its own ('min server memory' configured as 0 runs as 16), which no restart changes.
+        var waiting = row[0] != row[1] && row[2] == "0";
+        return new SettingReading(true, row[0], row[1], waiting, null) { StillWaiting = waiting };
     }
 
     public bool Equivalent(string declared, SettingReading current) => SettingValueComparer.Boolish(declared, current.Configured);
@@ -309,18 +311,35 @@ public sealed class MySqlVariableDescriptor(Platform platform, int serverMajorVe
         if (!CanPersist) return new SettingReading(true, running, running, null, null);
 
         // A PERSIST_ONLY value differing from the running one is waiting for a restart.
-        string persisted = null;
+        string persisted = null, source = null;
         try
         {
-            persisted = SettingSql.FirstRow(cmd, "SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME = @name", ("@name", name))?[0];
+            var kept = SettingSql.FirstRow(cmd, "SELECT p.VARIABLE_VALUE, i.VARIABLE_SOURCE FROM performance_schema.persisted_variables p " +
+                                                "LEFT JOIN performance_schema.variables_info i ON i.VARIABLE_NAME = p.VARIABLE_NAME WHERE p.VARIABLE_NAME = @name", ("@name", name));
+            persisted = kept?[0];
+            source = kept?[1];
         }
         catch (DbException)
         {
             // performance_schema off: the running value is all there is to compare.
         }
         var pending = persisted != null && !Same(persisted, running);
-        return new SettingReading(true, persisted ?? running, running, pending, null);
+        return new SettingReading(true, persisted ?? running, running, pending, null) { StillWaiting = RestartWouldApply(name, persisted, running, source) };
     }
+
+    // Read-only variables a start sets to a value of its own when the one persisted does not suit it: rounded to a block or
+    // a power of two, or held to the buffer pool or the operating system's limit. Measured on 8.0, 8.4 and 9.7 by persisting
+    // the next number for every read-only number and restarting.
+    private static readonly HashSet<string> AdjustedAtStart = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "binlog_row_event_max_size", "ft_max_word_len", "innodb_autoinc_lock_mode", "innodb_buffer_pool_chunk_size", "innodb_buffer_pool_instances",
+        "innodb_ft_max_token_size", "innodb_ft_sort_pll_degree", "innodb_log_file_size", "innodb_page_cleaners", "open_files_limit", "thread_stack"
+    };
+
+    // Once the server has started from a persisted value, one of those differing from it is the server's own adjustment.
+    internal static bool RestartWouldApply(string name, string persisted, string running, string source) =>
+        persisted != null && !Same(persisted, running)
+        && !(AdjustedAtStart.Contains(name) && string.Equals(source, "PERSISTED", StringComparison.OrdinalIgnoreCase));
 
     public bool Equivalent(string declared, SettingReading current) => Same(declared, current.Configured);
 

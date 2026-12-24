@@ -19,9 +19,8 @@ public class SettingsPolicyTests
     private static IEnumerable<TestCaseData> Cells()
     {
         // Report-only: drift, and a setting the server cannot read or does not have, graded by OnDrift.
-        foreach (var outcome in new[] { SettingOutcome.Drift, SettingOutcome.Unfixable })
+        foreach (var (outcome, action) in new[] { (SettingOutcome.Drift, "drift"), (SettingOutcome.Unfixable, "unfixable"), (SettingOutcome.AwaitingRestart, "pendingRestart") })
         {
-            var action = outcome == SettingOutcome.Drift ? "drift" : "unfixable";
             yield return new TestCaseData(false, DriftLevel.Warn, outcome, SettingLevel.Warning, action);
             yield return new TestCaseData(false, DriftLevel.Error, outcome, SettingLevel.Error, action);
             yield return new TestCaseData(false, DriftLevel.Ignore, outcome, SettingLevel.Info, action);
@@ -34,6 +33,7 @@ public class SettingsPolicyTests
             // Active but not surviving a restart: a successful fix with a revert warning under every enforce policy.
             yield return new TestCaseData(true, onDrift, SettingOutcome.FixedReverts, SettingLevel.Warning, "changed");
             yield return new TestCaseData(true, onDrift, SettingOutcome.FixedPendingRestart, residual, "pendingRestart");
+            yield return new TestCaseData(true, onDrift, SettingOutcome.AwaitingRestart, residual, "pendingRestart");
             yield return new TestCaseData(true, onDrift, SettingOutcome.FixFailed, residual, "fixFailed");
             yield return new TestCaseData(true, onDrift, SettingOutcome.Unfixable, residual, "unfixable");
             yield return new TestCaseData(true, onDrift, SettingOutcome.WouldChange, SettingLevel.Info, "wouldChange");
@@ -88,6 +88,8 @@ public class SettingsPolicyTests
 
     [TestCase(false, DriftLevel.Error, SettingOutcome.Drift, true)]
     [TestCase(false, DriftLevel.Error, SettingOutcome.Unfixable, true)]
+    [TestCase(false, DriftLevel.Error, SettingOutcome.AwaitingRestart, true)]
+    [TestCase(true, DriftLevel.Error, SettingOutcome.AwaitingRestart, false)]
     [TestCase(false, DriftLevel.Warn, SettingOutcome.Drift, false)]
     [TestCase(true, DriftLevel.Error, SettingOutcome.FixFailed, false)]
     [TestCase(true, DriftLevel.Error, SettingOutcome.Matches, false)]
