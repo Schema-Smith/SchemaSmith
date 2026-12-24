@@ -205,6 +205,83 @@ public class SequenceTests
         }
     }
 
+    // The server holds these as two sequences; the first was taken for the second, which then failed the deploy.
+    [TestCase("_Pair", "_pair")]
+    [TestCase("_resume", "_r\u00e9sum\u00e9")]
+    public void TwoSequencesTheServerTellsApart_EachConvergeOnTheirOwn(string firstEnd, string secondEnd)
+    {
+        if (firstEnd == "_Pair" && Long("SELECT @@lower_case_table_names") != 0) Assert.Ignore("This server reads the two names as one.");
+        string first = "seq" + Uid() + firstEnd, second = first[..11] + secondEnd;
+        string Declared(int firstIncrement, int secondIncrement) =>
+            $$"""[{ "Name": "{{first}}", "DataType": "int", "Increment": {{firstIncrement}} }, { "Name": "{{second}}", "DataType": "int", "Increment": {{secondIncrement}} }]""";
+        try
+        {
+            Deploy(Declared(2, 3));
+            Deploy(Declared(2, 5));
+            Assert.Multiple(() =>
+            {
+                Assert.That(Long($"SELECT increment FROM `{first}`"), Is.EqualTo(2));
+                Assert.That(Long($"SELECT increment FROM `{second}`"), Is.EqualTo(5));
+                Assert.That(Long("SELECT COUNT(*) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ActionType = 'modified'"
+                                 + $" AND CAST(ObjectName AS BINARY) IN (CAST('{first}' AS BINARY), CAST('{second}' AS BINARY))"), Is.EqualTo(1), "only the second changed");
+            });
+        }
+        finally
+        {
+            Exec($"DROP SEQUENCE IF EXISTS `{first}`");
+            Exec($"DROP SEQUENCE IF EXISTS `{second}`");
+        }
+    }
+
+    // An earlier read of the database took the sequence for a held table the deploy cannot act on.
+    [Test]
+    public void ADeclaredSequence_IsFound_ThoughItsNameIsAmongTheHeldTablesLeftOut()
+    {
+        if (_versionNum < 1003) Assert.Ignore("MariaDB has no sequences below 10.3.");
+        var name = "seq_left_out_" + Uid();
+        try
+        {
+            Exec($"CREATE SEQUENCE `{name}`");
+            Exec($"SET @ss_skip_scope_db = '{_db}', @ss_exempt_held = 'other_a,{name},other_b'");
+
+            Deploy($$"""[{ "Name": "{{name}}", "Increment": 2 }]""");
+
+            Assert.That(Attributes(name), Does.Contain("|2|"));
+            Assert.That(Scalar("SELECT CONVERT(@ss_exempt_held USING utf8mb4)"), Is.EqualTo("other_a,other_b"));
+        }
+        finally
+        {
+            Exec("SET @ss_skip_scope_db = NULL, @ss_exempt_held = NULL");
+            Exec($"DROP SEQUENCE IF EXISTS `{name}`");
+        }
+    }
+
+    // The last one won, exit code 0, and every later deploy altered the sequence twice.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void OneSequenceDeclaredTwice_IsRefusedByName_BeforeAnythingChanges(bool whatIf)
+    {
+        if (_versionNum < 1003) Assert.Ignore("MariaDB has no sequences below 10.3.");
+        string other = "seq_other_" + Uid(), name = "seq_twice_" + Uid();
+        try
+        {
+            var e = Assert.Throws<MySqlConnector.MySqlException>(() => Deploy($$"""[{ "Name": "{{other}}" }, { "Name": "{{name}}" }, { "Name": "`{{name}}`", "Increment": 2 }]""", whatIf));
+            Assert.Multiple(() =>
+            {
+                Assert.That(e!.Message, Does.Contain($"sequence {name}").And.Contain("ShouldApplyExpression"));
+                Assert.That(Exists(other), Is.False, "nothing was created");
+            });
+
+            Deploy($$"""[{ "Name": "{{name}}", "ShouldApplyExpression": "1 = 0" }, { "Name": "{{name}}", "Increment": 2, "ShouldApplyExpression": "1 = 1" }]""");
+            Assert.That(Attributes(name), Does.Contain("|2|"), "one that applies is no clash");
+        }
+        finally
+        {
+            Exec($"DROP SEQUENCE IF EXISTS `{other}`");
+            Exec($"DROP SEQUENCE IF EXISTS `{name}`");
+        }
+    }
+
     [Test]
     public void WhatIf_ReportsAndChangesNothing()
     {

@@ -107,6 +107,11 @@
       "packageFormat": false
     },
     {
+      "release": "Unreleased",
+      "entry": "MariaDB: more than one declaration that applies to one sequence is refused",
+      "packageFormat": false
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

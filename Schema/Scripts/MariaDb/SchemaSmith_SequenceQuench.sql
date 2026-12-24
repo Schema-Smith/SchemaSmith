@@ -23,9 +23,15 @@ BEGIN
     DECLARE v_count INT DEFAULT 0;
     DECLARE v_idx INT DEFAULT 0;
     DECLARE v_Version INT DEFAULT SchemaSmith_ServerVersionNum();
+    -- Name keys: two names are one sequence only where this server reads them as one (lower_case_table_names).
+    DECLARE v_DbCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_DatabaseName;
+    DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_DatabaseName);
+    DECLARE v_NameKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
     DECLARE v_Name VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_DataType VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_Apply TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_Applying LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT '';
+    DECLARE v_NamesApplying LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT '';
     DECLARE v_Start BIGINT;
     DECLARE v_Increment BIGINT;
     DECLARE v_MinValue BIGINT;
@@ -44,8 +50,35 @@ BEGIN
     DECLARE v_Sql LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
     SET v_count = COALESCE(JSON_LENGTH(p_Sequences), 0);
+    -- Which declarations apply here, settled for all of them before the first is acted on.
     WHILE v_idx < v_count DO
         SET v_Name = TRIM(BOTH '`' FROM SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_Sequences, CONCAT('$[', v_idx, '].Name'))));
+        SET v_NameKey = SchemaSmith_IdentifierKey(v_Name);
+        SET v_Apply = SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_Sequences, CONCAT('$[', v_idx, '].ShouldApplyExpression')));
+        SET v_idx = v_idx + 1;
+
+        SET @ss_seq_apply = 1;
+        IF v_Apply IS NOT NULL AND TRIM(v_Apply) <> '' THEN
+            SET @ss_seq_sql = CONCAT('SELECT CASE WHEN (', v_Apply, ') THEN 1 ELSE 0 END INTO @ss_seq_apply');
+            PREPARE ss_seq FROM @ss_seq_sql;
+            EXECUTE ss_seq;
+            DEALLOCATE PREPARE ss_seq;
+        END IF;
+
+        IF @ss_seq_apply = 1 THEN
+            IF v_Version >= 1003 AND FIND_IN_SET(HEX(v_NameKey), v_NamesApplying) > 0 THEN
+                SET @ss_msg = LEFT(CONCAT('More than one declaration of sequence ', v_Name, ' applies here. Keep one, or make their ShouldApplyExpressions exclusive.'), 128);
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+            END IF;
+            SET v_NamesApplying = CONCAT(v_NamesApplying, ',', HEX(v_NameKey));
+            SET v_Applying = CONCAT(v_Applying, ',', v_idx);
+        END IF;
+    END WHILE;
+
+    SET v_idx = 0;
+    WHILE v_idx < v_count DO
+        SET v_Name = TRIM(BOTH '`' FROM SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_Sequences, CONCAT('$[', v_idx, '].Name'))));
+        SET v_NameKey = SchemaSmith_IdentifierKey(v_Name);
         SET v_DataType = LOWER(COALESCE(NULLIF(TRIM(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_Sequences, CONCAT('$[', v_idx, '].DataType')))), ''), 'bigint'));
         -- The engine stores integer as int, so the declared spelling is compared, and created, as int.
         IF v_DataType LIKE 'integer%' THEN SET v_DataType = CONCAT('int', SUBSTRING(v_DataType, 8)); END IF;
@@ -61,20 +94,11 @@ BEGIN
         SET @ss_seq_raw = NULLIF(JSON_EXTRACT(p_Sequences, CONCAT('$[', v_idx, '].Cache')), 'null');
         SET v_Cache = IF(@ss_seq_raw IS NULL, 1000, CAST(@ss_seq_raw AS SIGNED));
         SET v_Cycle = IF(LOWER(TRIM(COALESCE(JSON_EXTRACT(p_Sequences, CONCAT('$[', v_idx, '].Cycle')), 'false'))) = 'true', 1, 0);
-        SET v_Apply = SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_Sequences, CONCAT('$[', v_idx, '].ShouldApplyExpression')));
         -- NULL when omitted (leave the comment alone); '' removes it.
         SET v_Description = SchemaSmith_JsonScalarStr(NULLIF(JSON_EXTRACT(p_Sequences, CONCAT('$[', v_idx, '].Description')), 'null'));
         SET v_idx = v_idx + 1;
 
-        SET @ss_seq_apply = 1;
-        IF v_Apply IS NOT NULL AND TRIM(v_Apply) <> '' THEN
-            SET @ss_seq_sql = CONCAT('SELECT CASE WHEN (', v_Apply, ') THEN 1 ELSE 0 END INTO @ss_seq_apply');
-            PREPARE ss_seq FROM @ss_seq_sql;
-            EXECUTE ss_seq;
-            DEALLOCATE PREPARE ss_seq;
-        END IF;
-
-        IF @ss_seq_apply = 1 THEN
+        IF FIND_IN_SET(v_idx, v_Applying) > 0 THEN
             IF v_Version < 1003 THEN
                 IF SchemaSmith_UnsupportedFeaturePolicy() = 'fail' THEN
                     SET @ss_msg = LEFT(CONCAT('Sequence ', v_Name, ' requires MariaDB 10.3 (detected ', VERSION(), ').'), 128);
@@ -102,10 +126,13 @@ BEGIN
                     END IF;
                 END IF;
 
+                -- A declared sequence is never one of the held tables the reads leave out.
+                SET @ss_exempt_held = NULLIF(TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @ss_exempt_held, ','), CONCAT(',', v_NameKey, ','), ',')), '');
                 SELECT COUNT(*), MAX(TABLE_COMMENT) INTO v_Exists, v_LiveComment
                   FROM INFORMATION_SCHEMA.TABLES
-                 WHERE CONVERT(TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_general_ci
-                   AND CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(v_Name USING utf8mb4) COLLATE utf8mb4_general_ci
+                 WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
+                   AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+                   AND SchemaSmith_IdentifierKey(TABLE_NAME) = v_NameKey AND (@@lower_case_table_names = 2 OR TABLE_NAME = CONVERT(v_NameKey USING utf8mb3))
                    AND TABLE_TYPE = 'SEQUENCE';
                 -- A sequence another session's DDL holds is skipped by that read, so "absent" is opened to be sure: one that is
                 -- there after all is read again, and raises the skip (the deploy waits and runs the step again) if the read still
@@ -115,16 +142,18 @@ BEGIN
                     IF v_Found <> 0 THEN
                         SELECT COUNT(*), MAX(TABLE_COMMENT) INTO v_Exists, v_LiveComment
                           FROM INFORMATION_SCHEMA.TABLES
-                         WHERE CONVERT(TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_general_ci
-                           AND CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(v_Name USING utf8mb4) COLLATE utf8mb4_general_ci
+                         WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
+                           AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+                           AND SchemaSmith_IdentifierKey(TABLE_NAME) = v_NameKey AND (@@lower_case_table_names = 2 OR TABLE_NAME = CONVERT(v_NameKey USING utf8mb3))
                            AND TABLE_TYPE = 'SEQUENCE';
                         IF v_Exists = 0 THEN
                             -- The name may be a table's or a view's, not a held sequence's: then no wait will make it one.
                             SET v_TakenBy = NULL;
                             SELECT MAX(LOWER(REPLACE(TABLE_TYPE, 'BASE ', ''))) INTO v_TakenBy
                               FROM INFORMATION_SCHEMA.TABLES
-                             WHERE CONVERT(TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_general_ci
-                               AND CONVERT(TABLE_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(v_Name USING utf8mb4) COLLATE utf8mb4_general_ci
+                             WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0)
+                               AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+                               AND SchemaSmith_IdentifierKey(TABLE_NAME) = v_NameKey AND (@@lower_case_table_names = 2 OR TABLE_NAME = CONVERT(v_NameKey USING utf8mb3))
                                AND TABLE_TYPE IS NOT NULL AND TABLE_TYPE <> 'SEQUENCE';
                             IF v_TakenBy IS NOT NULL THEN
                                 SET @ss_msg = LEFT(CONCAT('Sequence ', v_Name, ' cannot be created: ', v_Name, ' is already a ', v_TakenBy, ' in this database.'), 128);
@@ -168,7 +197,9 @@ BEGIN
                     IF v_Version >= 1105 THEN
                         -- INFORMATION_SCHEMA.SEQUENCES is 11.5+, so it is only ever named inside dynamic SQL.
                         SET @ss_seq_sql = CONCAT('SELECT LOWER(DATA_TYPE) INTO @ss_seq_type FROM INFORMATION_SCHEMA.SEQUENCES WHERE SEQUENCE_SCHEMA = ',
-                                                 QUOTE(p_DatabaseName), ' AND SEQUENCE_NAME = ', QUOTE(v_Name));
+                                                 QUOTE(p_DatabaseName), ' AND SEQUENCE_NAME = ', QUOTE(v_Name),
+                                                 ' AND SchemaSmith_IdentifierKey(SEQUENCE_SCHEMA) = SchemaSmith_IdentifierKey(', QUOTE(p_DatabaseName),
+                                                 ') AND SchemaSmith_IdentifierKey(SEQUENCE_NAME) = SchemaSmith_IdentifierKey(', QUOTE(v_Name), ')');
                         PREPARE ss_seq FROM @ss_seq_sql;
                         EXECUTE ss_seq;
                         DEALLOCATE PREPARE ss_seq;
