@@ -123,6 +123,31 @@ public abstract class MergeScriptHelperSharedTests
         }
     }
 
+    // The script reads the delivered rows under the alias jt, so a table of that name made its JSON column ambiguous.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ATableNamedLikeTheScriptsRowSource_IsDelivered(bool mergeDelete)
+    {
+        var target = $"`{_testDb}`.`jt`";
+        using var command = _connection.CreateCommand();
+        try
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS {target}; CREATE TABLE {target} (id INT PRIMARY KEY, doc JSON NULL, note VARCHAR(20) NULL); INSERT INTO {target} VALUES (1, '{{\"a\":1}}', 'one'), (2, '{{\"a\":2}}', 'two')";
+            command.ExecuteNonQuery();
+            command.CommandText = BuildMergeScript(command, _testDb, "jt", """[{"id":1,"doc":{"a":9},"note":"uno"},{"id":3,"doc":{"a":3},"note":"tres"}]""", "`id`",
+                mergeUpdate: true, mergeDelete: mergeDelete, disableTriggers: false, tokenizeScripts: false, mergeFilter: null);
+            command.ExecuteNonQuery();
+
+            command.CommandText = $"SELECT GROUP_CONCAT(CONCAT(id, ':', JSON_EXTRACT(doc, '$.a'), ':', note) ORDER BY id SEPARATOR '|') FROM {target}";
+            Assert.That($"{command.ExecuteScalar()}", Is.EqualTo(mergeDelete ? "1:9:uno|3:3:tres" : "1:9:uno|2:2:two|3:3:tres"));
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS {target}";
+            command.ExecuteNonQuery();
+        }
+    }
+
     // B27: a script written for another database renamed its table by replacing the qualified name everywhere in the
     // script, so a value in the data that spelled the qualified name was rewritten too.
     [Test]
