@@ -153,7 +153,8 @@ public static class DeployLock
             _ => $"KILL {id};"
         };
         return $"The lock is held by session {id}{who}{since}. If no deploy of this product is running, that session is left over from one "
-               + $"that was stopped while it waited, and ending it releases the lock: {kill}";
+               + "that was stopped while it waited. If it has already been ended, the lock clears by itself once the server has finished ending it; "
+               + $"if not, ending it releases the lock: {kill}";
     }
 
     /// <summary>

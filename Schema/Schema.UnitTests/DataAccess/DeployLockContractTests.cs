@@ -115,12 +115,14 @@ public class DeployLockContractTests
     [TestCase(Platform.SqlServer, "KILL 57;")]
     [TestCase(Platform.PostgreSQL, "SELECT pg_terminate_backend(57);")]
     [TestCase(Platform.MySQL, "KILL 57;")]
+    [TestCase(Platform.MariaDb, "KILL 57;")]
     public void TheHolder_IsNamedWithTheStatementThatEndsIt(Platform platform, string endIt)
     {
-        var text = DeployLock.HolderDescription(platform, 57, "deployer", "10.0.0.5", 125);
+        var text = DeployLock.HolderDescription(platform.GetBasePlatform(), 57, "deployer", "10.0.0.5", 125);
 
         Assert.That(text, Is.EqualTo("The lock is held by session 57, deployer from 10.0.0.5, in its current state for 125 s. If no deploy of this product is "
-                                     + "running, that session is left over from one that was stopped while it waited, and ending it releases the lock: " + endIt));
+                                     + "running, that session is left over from one that was stopped while it waited. If it has already been ended, the lock clears by itself once "
+                                     + "the server has finished ending it; if not, ending it releases the lock: " + endIt));
     }
 
     [Test]

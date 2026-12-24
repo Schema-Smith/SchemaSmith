@@ -89,6 +89,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **MariaDB 10.2.13: a number written with an exponent is delivered — #889.** A value such as `1.5e10` failed the delivery with `Syntax error in JSON text`. The server misreads such numbers; 10.2.21 does not.
 - **MySQL and MariaDB: redelivering unchanged rows to tables in a foreign-key cycle fires no triggers.** Such tables are delivered in two passes, which updated every row twice.
 - **MariaDB: delivering a table with a text key takes seconds, not minutes.** Its delete step read the whole content file again for every row of the table, so 5,000 rows took about 20 seconds; 20,000 now take under two.
+- **The refusal of an overlapping deploy says that an ended session's lock clears by itself — #900.** After a deploy killed outright, the next one is refused and the message gives the statement that ends the leftover session. The server can take a moment to finish ending it, several seconds when it is busy, and a deploy started in that time was told to end it again. The message, on every engine, and the reference now say that the lock clears by itself.
 
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 
