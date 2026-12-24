@@ -68,7 +68,7 @@ Each tool adds its own switches on top of the common set. They are listed here s
 | `--WhatIfDetail:<mode>` | WhatIf console verbosity: `concise`, `normal` (default) or `verbose`. Does not affect the WhatIf summary file. |
 
 | `--Drift` | Read-only check: does each target still match its package? Exits `0` for no drift, `5` for drift, `2` when a target failed or could not be checked. Refused together with `--WhatIf`. See [Drift Checks](schemaquench.md#drift-checks). |
-| `--DriftFailOn:<list>` | What `--Drift` counts: a comma list of actions (`create`, `modify`, `drop`) and object types. The default is `create,modify,drop,modules`. An unknown word stops the run, exit `2`. See [What counts as drift](schemaquench.md#what-counts-as-drift). |
+| `--DriftFailOn:<list>` | What `--Drift` counts: a comma list of actions (`create`, `modify`, `drop`) and object types. The default is `create,modify,drop`: every type but `migrations`. An unknown word stops the run, exit `2`. See [What counts as drift](schemaquench.md#what-counts-as-drift). |
 | `--report:<basepath>` | Write the deployment summary to `<basepath>.json` and `<basepath>.md` instead of the log directory. See [Redirecting the report](deployment-summary-report.md#redirecting-the-report). |
 
 | `--WriteSummarySchema:<path>` | Write the JSON Schema of this version's deployment summary (`Summary.json`) to `<path>`, then exit. Needs no settings file and connects to nothing. Exits `0`, or `2` when no path is given or the file cannot be written. See [Deployment Summary Report](deployment-summary-report.md). |

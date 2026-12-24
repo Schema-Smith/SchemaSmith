@@ -635,9 +635,11 @@ A table the package dropped, under `DropTablesRemovedFromProduct: false`, is not
 **Narrowing it -- `--DriftFailOn:<list>`.** A comma list of actions (`create`, `modify`, `drop`) and object types
 (`table`, `column`, `index`, `constraint`, `foreignKey`, `statistic`, `xmlIndex`, `fullTextIndex`, `sequence`,
 `domainType`, `domainConstraint`, `enumType`, `enumValue`, `temporal`, `changeDataCapture`, `changeTracking`,
-`database`, `schema`, `indexedView`, `materializedView`, `event`, `period`, `serverSetting`, `databaseSetting`, `modules`, `migrations`). A change counts
+`database`, `schema`, `indexedView`, `materializedView`, `event`, `period`, `partition`, `policy`, `edgeConstraint`, `serverSetting`, `databaseSetting`, `modules`, `migrations`). A change counts
 when its action and its type are both listed; each side defaults to all, except `migrations`, which counts only when
-named. The default is `create,modify,drop,modules`. `--DriftFailOn:drop` gates on removals only;
+named. The default is `create,modify,drop`: every type but `migrations`. (`create,modify,drop,modules` means the same.) `modules` is every object script,
+and with them the views, functions, procedures, triggers, rules, publications and security policies a table change has
+to take down and put back. `--DriftFailOn:drop` gates on removals only;
 `--DriftFailOn:migrations` fails a target whose release is not deployed yet. An unknown word stops the run, exit `2`.
 
 ### Checking some tables

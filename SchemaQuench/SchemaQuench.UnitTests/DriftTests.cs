@@ -209,8 +209,36 @@ public class DriftTests
     [Test]
     public void TheDefaultFailOn_IsEveryActionAndModules()
     {
-        Assert.That(DriftFailOn.Parse(null).Tokens, Is.EqualTo(new[] { "create", "modify", "drop", "modules" }));
+        Assert.That(DriftFailOn.Parse(null).Tokens, Is.EqualTo(new[] { "create", "modify", "drop" }));
     }
+
+    // The list the docs and the summary gave as the default until 2026.12.0. Read literally it counted modules alone.
+    [TestCase("create,modify,drop,modules")]
+    [TestCase("Modules; drop, create, modify")]
+    [TestCase("create,modify,drop")]
+    public void TheDefaultTypedIn_CountsWhatTheDefaultCounts(string typed)
+    {
+        Assert.Multiple(() =>
+        {
+            foreach (var type in new[] { "column", "policy", "partition", "edgeConstraint", "foreign key" })
+                Assert.That(Decide([Unit()], [Row(type, "x", "wouldDrop")], failOn: typed).Drifted, Is.True, type);
+            Assert.That(DriftFailOn.Parse(typed).Tokens, Is.EqualTo(DriftFailOn.Parse(null).Tokens));
+        });
+    }
+
+    [TestCase("modules", "column", false)]
+    [TestCase("create,modules", "column", false)]
+    [TestCase("create,modify,drop,modules,table", "column", false)]
+    [TestCase("policy", "policy", true)]
+    [TestCase("partition", "partition", true)]
+    [TestCase("edgeConstraint", "edgeConstraint", true)]
+    [TestCase("table", "policy", false)]
+    // A module a table change takes down and puts back.
+    [TestCase("modules", "view", true)]
+    [TestCase("modules", "schemaBoundModule", true)]
+    [TestCase("table", "view", false)]
+    public void ANamedType_CountsItsOwn(string failOn, string type, bool counts) =>
+        Assert.That(Decide([Unit()], [Row(type, "x", "wouldDrop")], failOn: failOn).Drifted, Is.EqualTo(counts));
 
     [TestCase("drop", "column", "wouldModify", false)]
     [TestCase("drop", "column", "wouldDrop", true)]

@@ -53,8 +53,13 @@ public sealed class DriftFailOn
     [
         "table", "column", "index", "constraint", "foreignKey", "statistic", "xmlIndex", "fullTextIndex", "sequence", "domainType",
         "domainConstraint", "enumType", "enumValue", "temporal", "changeDataCapture", "changeTracking", "database", "schema",
-        "indexedView", "materializedView", "event", "period", "serverSetting", "databaseSetting", Modules, Migrations,
+        "indexedView", "materializedView", "event", "period", "partition", "policy", "edgeConstraint", "serverSetting", "databaseSetting", Modules, Migrations,
     ];
+
+    // Modules a table change takes down and puts back. The package holds each as an object script, so they are modules here as
+    // they are when their own script changes; a word of their own would read as counting those scripts and miss them.
+    private static readonly HashSet<string> ModuleKinds =
+        ["view", "function", "procedure", "trigger", "rule", "publication", "schemaboundmodule", "securitypolicy"];
 
     private readonly HashSet<string> _actions;
     private readonly HashSet<string> _types;
@@ -62,8 +67,10 @@ public sealed class DriftFailOn
     private DriftFailOn(IReadOnlyList<string> actions, IReadOnlyList<string> types)
     {
         _actions = new HashSet<string>(actions.Count > 0 ? actions : ActionTokens);
+        // Every action and modules: the list the docs and the summary gave as the default until 2026.12.0, typed back in.
+        if (types.Count > 0 && types.All(t => t == Modules) && ActionTokens.All(actions.Contains)) types = [];
         _types = types.Count > 0 ? new HashSet<string>(types.Select(Normalize)) : null;
-        Tokens = [.. actions.Count > 0 ? actions : ActionTokens, .. types.Count > 0 ? types : [Modules]];
+        Tokens = [.. ActionTokens.Where(_actions.Contains), .. types];
     }
 
     /// <summary>The effective list, as the summary reports it.</summary>
@@ -74,7 +81,11 @@ public sealed class DriftFailOn
     /// <summary>Whether a change of <paramref name="actionClass"/> (create, modify, drop) to an object of this type counts.</summary>
     public bool Counts(string actionClass, string objectType) =>
         actionClass != null && _actions.Contains(actionClass)
-        && (_types == null ? Normalize(objectType) != Migrations : _types.Contains(Normalize(objectType)));
+        && (_types == null ? Normalize(objectType) != Migrations : _types.Contains(Normalize(WordFor(objectType) ?? objectType)));
+
+    /// <summary>The word that names a type the change audit records, or null when there is none.</summary>
+    internal static string WordFor(string auditType) =>
+        ModuleKinds.Contains(Normalize(auditType)) ? Modules : TypeTokens.FirstOrDefault(t => Normalize(t) == Normalize(auditType));
 
     public static DriftFailOn Parse(string value)
     {

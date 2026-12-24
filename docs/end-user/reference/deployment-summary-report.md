@@ -347,8 +347,8 @@ section says that it removed data.
 ### `drift`
 
 `null` except on a `Drift` run, where it holds the verdict. `drifted` is the answer -- the exit code is `5` when it is
-`true` and nothing failed -- and `failOn` is what counted (`--DriftFailOn`, or the default `create`, `modify`, `drop`,
-`modules`). Schema version 1.3 added it.
+`true` and nothing failed -- and `failOn` is what counted (`--DriftFailOn`, or the default `create`, `modify`, `drop`:
+every type but `migrations`; until 2026.12.0 the default was written with `modules` after them). Schema version 1.3 added it.
 
 | Key | Meaning |
 | --- | --- |
