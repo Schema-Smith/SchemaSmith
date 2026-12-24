@@ -995,7 +995,7 @@ public partial class DatabaseQuench
             // WhatIf run is a CI gate that changes nothing. A drift check counts the change instead.
             var wouldRefuse = IsDrift ? null : ChangeAudit?.Snapshot().Where(r => r.Action == DestructiveLog.Action && r.Mode == "wouldRefuse" && r.Target == AuditTarget).ToList();
             if (wouldRefuse is { Count: > 0 })
-                throw new RunFailedException("Destructive change would be refused (DestructiveChangePolicy is fail): "
+                throw new WouldRefuseException("Destructive change would be refused (DestructiveChangePolicy is fail): "
                                              + string.Join("; ", wouldRefuse.Select(DestructiveLog.Describe)) + ".");
 
             SafeProgressLog(IsDrift ? "Successfully Checked for Drift" : IsWhatIf ? "Successfully Previewed" : "Successfully Quenched");
@@ -1114,7 +1114,8 @@ public partial class DatabaseQuench
             else
             {
                 LastFailure = FailureCtx.ToRecord(e.Message,
-                    string.IsNullOrWhiteSpace(_debugFileLocation) ? _dataDeliveryArtifact : _debugFileLocation);
+                    string.IsNullOrWhiteSpace(_debugFileLocation) ? _dataDeliveryArtifact : _debugFileLocation,
+                    e is WouldRefuseException ? "destructive" : "other");
             }
             // Terse greppable scope marker; the error text is on the inline "FAILED to quench" line
             // above and in the end-of-run roll-up, so it is not restated here (avoids duplicating

@@ -165,6 +165,7 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
         Assert.Multiple(() =>
         {
             Assert.That(result.Failure?.Error, Does.Contain("would be refused").And.Contain(Qualified(Kept) + ".b").And.Contain(Qualified(Gone)));
+            Assert.That(result.Failure?.Kind, Is.EqualTo("destructive"), "the kind a deploy it refuses is recorded with");
             Assert.That(ColumnExists(Kept, "b"), Is.True);
             Assert.That(RowCount(Gone), Is.EqualTo(1));
         });
