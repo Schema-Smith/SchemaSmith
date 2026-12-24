@@ -44,6 +44,9 @@ public abstract class ServerSettingsSharedTests
     // A setting whose change waits for a restart; null where the engine cannot say (MariaDB, MySQL 5.7).
     protected abstract (string Name, string Value)? PendingRestart { get; }
 
+    // The value the server starts with next time, read from where it keeps it.
+    protected virtual string ReadValueAfterRestart(string name) => ReadValue(name);
+
     // Read-only settings, to render a script for at their current value: a number and a boolean that is ON, which the
     // server reads back as 1. Empty where the engine's scripts cannot meet one.
     protected virtual string[] ReadOnlyNames => [];
@@ -303,5 +306,24 @@ public abstract class ServerSettingsSharedTests
 
         Assert.That(rows, Is.EqualTo(new[] { $"{Kind} {p.Name} pendingRestart" }), Lines);
         Assert.That(_log, Has.Some.StartsWith("WARN").And.Contains($"set to {p.Value}; takes effect after a restart (running value "), Lines);
+    }
+
+    // The stop keeps the value it wrote: without it the restart would change nothing, and the next deploy would stop again.
+    [Test]
+    public void AWholeDeploy_StoppedByASettingThatWaitsForARestart_LeavesItWritten()
+    {
+        if (PendingRestart == null) Assert.Ignore("This engine cannot report a change waiting for a restart.");
+        var p = PendingRestart.Value;
+        Assert.That(ReadValueAfterRestart(p.Name), Is.Not.EqualTo(p.Value), "the setting starts at another value");
+
+        var audit = Run(Declare(p.Name, p.Value, fix: true, "Error"), wholeProduct: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(audit, Is.EqualTo(new[] { $"{Kind} {p.Name} pendingRestart" }), Lines);
+            Assert.That(ReadValueAfterRestart(p.Name), Is.EqualTo(p.Value), "the server starts with the declared value");
+            Assert.That(_log, Has.Some.StartsWith("STOPPED").And.Contains($"'{p.Name}' set to {p.Value}; takes effect after a restart (running value "), Lines);
+            Assert.That(_log, Has.None.Contains(BeforeScript), Lines);
+        });
     }
 }

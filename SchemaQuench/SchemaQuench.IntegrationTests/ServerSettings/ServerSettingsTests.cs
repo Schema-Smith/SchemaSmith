@@ -50,6 +50,9 @@ public class PostgreSqlServerSettingsTests : ServerSettingsSharedTests
     // What the server will use: the value written by ALTER SYSTEM once reloaded, the setting otherwise.
     protected override string ReadValue(string name) => Scalar($"SELECT setting FROM pg_settings WHERE name = '{name}'")?.ToString();
 
+    protected override string ReadValueAfterRestart(string name) =>
+        Scalar($"SELECT setting FROM pg_file_settings WHERE name = '{name}' ORDER BY seqno DESC LIMIT 1")?.ToString();
+
     protected override void ResetSetting(string name)
     {
         Exec($"ALTER SYSTEM RESET {name}");
@@ -95,6 +98,9 @@ public class MySqlServerSettingsTests : ServerSettingsSharedTests
     protected override string[] ReadOnlyNames => ["lower_case_table_names", "log_bin"];
 
     protected override string ReadValue(string name) => Scalar($"SELECT @@GLOBAL.{name}")?.ToString();
+
+    protected override string ReadValueAfterRestart(string name) =>
+        Scalar($"SELECT VARIABLE_VALUE FROM performance_schema.persisted_variables WHERE VARIABLE_NAME = '{name}'")?.ToString();
 
     protected override void ResetSetting(string name)
     {
