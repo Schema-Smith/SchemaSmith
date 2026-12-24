@@ -1140,9 +1140,9 @@ public partial class DatabaseQuench
         for (var inner = e; inner != null; inner = inner.InnerException)
         {
             if (inner is not PostgresException { Hint: { } detail } || !detail.StartsWith(DestructiveDetailMarker, StringComparison.Ordinal)) continue;
-            foreach (var row in JArray.Parse(detail[DestructiveDetailMarker.Length..]))
-                ChangeAudit.Record((string)row["kind"], (string)row["name"], DestructiveLog.Action, (string)row["mode"], AuditTarget,
-                    (string)row["detail"], (long?)row["rows"]);
+            var rows = JArray.Parse(detail[DestructiveDetailMarker.Length..]).Select(row => new ChangeAuditRow((string)row["kind"], (string)row["name"],
+                DestructiveLog.Action, (string)row["mode"], Detail: (string)row["detail"], EstimatedRows: (long?)row["rows"])).ToList();
+            foreach (var row in DestructiveLog.OfOneStep(rows)) ChangeAudit.Record(row, AuditTarget);
             return;
         }
     }
@@ -3323,8 +3323,8 @@ ORDER BY po.ObjectName"
             return;
         }
         // One spelling of objectName in every section, the package's, whichever procedure wrote the row.
-        var rows = ObjectNameSpelling.WithPreviewRenames(_product.Platform,
-            read.Select(r => ObjectNameSpelling.ForPackage(_product.Platform, r, _databaseName)).ToList());
+        var rows = DestructiveLog.OfOneStep(ObjectNameSpelling.WithPreviewRenames(_product.Platform,
+            read.Select(r => ObjectNameSpelling.ForPackage(_product.Platform, r, _databaseName)).ToList()));
         foreach (var r in rows) ChangeAudit.Record(r, AuditTarget);
         foreach (var line in DowngradeLog.Lines(_product.Platform, rows)) SafeProgressLog(line);
         foreach (var (warn, line) in DestructiveLog.Lines(LogPrefix, rows))

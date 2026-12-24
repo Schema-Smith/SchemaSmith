@@ -723,7 +723,8 @@ A package that stops declaring a table or a column has the deploy drop it -- and
 `Target:AcceptDestructive` names the changes that are intended, as `schema.table` (every change to the table) or
 `schema.table.column`, separated by `;` or `,` or as a JSON array; on MySQL and MariaDB the schema is the database.
 Names compare without case and without delimiters. A named change goes ahead under any policy and is recorded as
-accepted; an unnamed one is still refused, so the list is not a switch that lets everything through. Set it for the run
+accepted; an unnamed one is still refused, so the list is not a switch that lets everything through. A refusal stops the
+whole step, so the changes named beside it are not made in that run either. Set the list for the run
 that makes the change -- on the command line or in the pipeline -- not in the package: a package travels to every
 environment, and an acceptance in it would carry itself into production. An unknown policy value stops the run with
 exit code `2`, because a typo must not quietly disarm the setting.

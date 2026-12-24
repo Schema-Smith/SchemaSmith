@@ -187,11 +187,12 @@ public static class DeploymentSummaryAssembler
                 Database: r.Target?.Database,
                 EstimatedRows: r.EstimatedRows,
                 RowSource: r.EstimatedRows is null ? "unknown" : "catalog",
-                Accepted: r.Mode == "accepted",
+                Accepted: r.Mode is "accepted" or DestructiveLog.NotApplied or DestructiveLog.WouldNotApply,
                 Outcome: r.Mode switch
                 {
                     "refused" => "refused",
                     "wouldRefuse" => "wouldRefuse",
+                    DestructiveLog.NotApplied or DestructiveLog.WouldNotApply => r.Mode,
                     _ => mode is RunMode.WhatIf or RunMode.Drift ? "wouldApply" : "applied",
                 }))
             .ToList();

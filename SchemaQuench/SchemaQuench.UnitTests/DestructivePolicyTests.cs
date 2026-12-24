@@ -17,6 +17,8 @@ public class DestructivePolicyTests
         var audit = new ChangeAuditCapture();
         audit.Record("column drop", "sales.Orders.Region", "destructive", "refused", new ChangeTarget("db01", "Shop"), estimatedRows: 1204551);
         audit.Record("table drop", "sales.Legacy", "destructive", "accepted", new ChangeTarget("db01", "Shop"));
+        audit.Record("table drop", "sales.Named", "destructive", "notApplied", new ChangeTarget("db01", "Shop"));
+        audit.Record("table drop", "sales.Previewed", "destructive", "wouldNotApply", new ChangeTarget("db01", "Shop"));
         audit.Record("column", "sales.Orders.Region", "dropped");
 
         var json = JObject.Parse(DeploymentSummaryJson.Serialize(Assemble(audit)));
@@ -29,6 +31,11 @@ public class DestructivePolicyTests
             Assert.That((string)json.SelectToken("destructive.changes[0].rowSource"), Is.EqualTo("catalog"));
             Assert.That((bool)json.SelectToken("destructive.changes[1].accepted"), Is.True);
             Assert.That((string)json.SelectToken("destructive.changes[1].rowSource"), Is.EqualTo("unknown"));
+            Assert.That((string)json.SelectToken("destructive.changes[1].outcome"), Is.EqualTo("applied"));
+            Assert.That((string)json.SelectToken("destructive.changes[2].outcome"), Is.EqualTo("notApplied"), "named, in a step another change refused");
+            Assert.That((bool)json.SelectToken("destructive.changes[2].accepted"), Is.True, "it was named all the same");
+            Assert.That((string)json.SelectToken("destructive.changes[3].outcome"), Is.EqualTo("wouldNotApply"));
+            Assert.That((bool)json.SelectToken("destructive.changes[3].accepted"), Is.True);
             Assert.That(((JArray)json.SelectToken("objectChanges.details")!).Count, Is.EqualTo(1), "the destructive rows are not object changes");
         });
 

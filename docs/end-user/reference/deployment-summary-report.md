@@ -339,7 +339,7 @@ did about it. `policy` is the run's policy; `changes[]` has one entry per change
 | `estimatedRows` | The table's rows from the catalog; `null` when the catalog does not know. |
 | `rowSource` | `catalog`, or `unknown` when `estimatedRows` is `null`. |
 | `accepted` | `true` when `Target:AcceptDestructive` named it. |
-| `outcome` | `applied`, `refused` (under `fail`, the step stopped before it), `wouldApply` or `wouldRefuse` (a `WhatIf` run). |
+| `outcome` | `applied`, `refused` (under `fail`, the step stopped before it) or `notApplied` (named in `Target:AcceptDestructive`, but another change in the same step was refused, so the step made none of them). A `WhatIf` run says `wouldApply`, `wouldRefuse` or `wouldNotApply` for the same three. |
 
 A destructive change is not counted again in `objectChanges`: the drop itself is there as it always was, and this
 section says that it removed data.

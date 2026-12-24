@@ -115,6 +115,9 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
         {
             Assert.That(result.Failure?.Error, Does.Contain(Qualified(Gone)).And.Not.Contain(Qualified(Kept) + ".b"), "the table was not accepted");
             Assert.That(ColumnExists(Kept, "b"), Is.True, "nothing in the refused step was dropped, the accepted column included");
+            Assert.That(result.Audit.Where(r => r.Action == "destructive").Select(r => $"{r.ObjectName} {r.Mode}"),
+                Is.EquivalentTo(new[] { $"{Qualified(Kept)}.b notApplied", $"{Qualified(Gone)} refused" }), "and the summary does not say the accepted one was made");
+            Assert.That(result.Log, Has.None.Contains("Destructive change (accepted)"), "nor does the log");
         });
 
         var accepted = Deploy(dropRemovedTables: true, settings: Policy("fail", $"{Qualified(Kept)}.b; {Qualified(Gone)}"));
@@ -122,6 +125,20 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
         {
             Assert.That(ColumnExists(Kept, "b"), Is.False, "the accepted column was dropped");
             Assert.That(accepted.Audit.Where(r => r.Action == "destructive").Select(r => r.Mode).Distinct(), Is.EqualTo(new[] { "accepted" }));
+        });
+    }
+
+    [Test]
+    public void APreviewUnderFail_DoesNotSayAnAcceptedChangeWouldBeMadeInAStepAnotherWouldStop()
+    {
+        StopDeclaringColumnBAndTableGone();
+        var result = Deploy(whatIf: true, expectSuccess: false, dropRemovedTables: true, settings: Policy("fail", $"{Qualified(Kept)}.b"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Audit.Where(r => r.Action == "destructive").Select(r => $"{r.ObjectName} {r.Mode}"),
+                Is.EquivalentTo(new[] { $"{Qualified(Kept)}.b wouldNotApply", $"{Qualified(Gone)} wouldRefuse" }));
+            Assert.That(result.Log, Has.None.Contains("Destructive change (accepted)"));
         });
     }
 

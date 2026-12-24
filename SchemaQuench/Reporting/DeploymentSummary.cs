@@ -45,7 +45,7 @@ public sealed record SettingsScopeCounts(int Changed, int PendingRestart, int Dr
 
 public sealed record DestructiveSummary(string Policy, IReadOnlyList<DestructiveChange> Changes);
 
-/// <summary>Outcome: applied, refused, wouldApply or wouldRefuse. RowSource: catalog, or unknown when EstimatedRows is null.</summary>
+/// <summary>Outcome: applied, refused, notApplied, wouldApply, wouldRefuse or wouldNotApply. RowSource: catalog, or unknown when EstimatedRows is null.</summary>
 public sealed record DestructiveChange(string Kind, string ObjectName, string Detail, string Server, string Database,
     long? EstimatedRows, string RowSource, bool Accepted, string Outcome);
 

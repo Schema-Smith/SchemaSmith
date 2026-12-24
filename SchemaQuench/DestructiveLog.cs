@@ -10,6 +10,8 @@ namespace SchemaQuench;
 internal static class DestructiveLog
 {
     public const string Action = "destructive";
+    public const string NotApplied = "notApplied";
+    public const string WouldNotApply = "wouldNotApply";
 
     public static string Describe(ChangeAuditRow row)
     {
@@ -22,6 +24,17 @@ internal static class DestructiveLog
             _ => $"{row.ObjectType} {row.ObjectName}{(string.IsNullOrEmpty(row.Detail) ? "" : " " + row.Detail)}",
         };
         return row.EstimatedRows is { } rows ? $"{what} (about {Rows(rows)})" : what;
+    }
+
+    /// <summary>
+    /// The rows of one step. A step with a refused change makes none of them, so one named in AcceptDestructive was not
+    /// made either; in a preview, would not be.
+    /// </summary>
+    public static IReadOnlyList<ChangeAuditRow> OfOneStep(IReadOnlyList<ChangeAuditRow> rows)
+    {
+        var mode = rows.Any(r => r.Action == Action && r.Mode == "refused") ? NotApplied
+            : rows.Any(r => r.Action == Action && r.Mode == "wouldRefuse") ? WouldNotApply : null;
+        return mode == null ? rows : rows.Select(r => r.Action == Action && r.Mode == "accepted" ? r with { Mode = mode } : r).ToList();
     }
 
     /// <summary>"1 row", "1,200 rows".</summary>
