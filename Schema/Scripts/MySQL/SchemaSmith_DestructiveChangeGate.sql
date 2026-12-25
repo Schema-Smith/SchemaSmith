@@ -44,13 +44,14 @@ gate: BEGIN
 
     IF p_DropTables = 1 THEN
         -- A table the drop hook takes is not dropped by SchemaSmith: Detail names the hook, and the lines say where the table went.
+        -- Read apart from the INSERT: MySQL 5.7 and MariaDB 10.2 fail a writing statement that reads ROUTINES (error 1264).
+        SELECT (SELECT COUNT(*) FROM INFORMATION_SCHEMA.ROUTINES
+                 WHERE ROUTINE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ROUTINE_SCHEMA) = v_DbKey
+                   AND ROUTINE_NAME = 'SchemaSmith_CustomTableDrop' AND ROUTINE_TYPE = 'PROCEDURE') INTO @ss_gate_drop_hook;
         INSERT INTO _SchemaSmith_Destructive (Kind, TableName, ObjectName, TableKey, Detail)
         SELECT 'table drop', CONCAT(p_DatabaseName, '.', po.ObjectName), CONCAT(p_DatabaseName, '.', po.ObjectName),
                CONVERT(IF(@@lower_case_table_names = 0, po.ObjectName, LOWER(po.ObjectName)) USING utf8mb4) COLLATE utf8mb4_bin,
-               IF(EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.ROUTINES
-                           WHERE ROUTINE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(ROUTINE_SCHEMA) = v_DbKey
-                             AND ROUTINE_NAME = 'SchemaSmith_CustomTableDrop' AND ROUTINE_TYPE = 'PROCEDURE'),
-                  'SchemaSmith_CustomTableDrop', NULL)
+               IF(@ss_gate_drop_hook > 0, 'SchemaSmith_CustomTableDrop', NULL)
         FROM SchemaSmith_ProductOwnership po
         WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
           AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)

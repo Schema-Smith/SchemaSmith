@@ -194,6 +194,34 @@ public class MySqlScriptGuardTests
     }
 
     /// <summary>
+    /// MySQL 5.7 and MariaDB 10.2 keep CHARACTER_MAXIMUM_LENGTH of ROUTINES and PARAMETERS in an INT, which the length of
+    /// a LONGTEXT overflows. Strict mode makes that an error inside a statement that writes, and SchemaSmith's own helper
+    /// functions return LONGTEXT, so such a read fails every deploy that reaches it. No newer server can show the miss.
+    /// </summary>
+    [Test]
+    public void NoWritingStatement_ReadsTheRoutineList()
+    {
+        var offenders = new List<string>();
+        var reads = 0;
+        foreach (var (name, sql) in Scripts())
+        {
+            var code = Regex.Replace(sql, @"--[^\r\n]*", string.Empty);
+            foreach (Match m in Regex.Matches(code, @"INFORMATION_SCHEMA\.(ROUTINES|PARAMETERS)\b", RegexOptions.IgnoreCase))
+            {
+                reads++;
+                var statement = code[(code.LastIndexOf(';', m.Index) + 1)..m.Index];
+                if (Regex.IsMatch(statement, @"\b(INSERT|REPLACE)\s+(IGNORE\s+)?INTO\b|\bUPDATE\s|\bDELETE\s|\bCREATE\s+TEMPORARY\s", RegexOptions.IgnoreCase))
+                    offenders.Add($"{name}: {Regex.Replace(statement, @"\s+", " ").Trim()[..60]}...");
+            }
+        }
+
+        Assert.That(reads, Is.GreaterThan(3), "too few reads of the routine list found; the scan is broken");
+        Assert.That(offenders, Is.Empty,
+            "A statement that writes reads INFORMATION_SCHEMA.ROUTINES or PARAMETERS, which fails on MySQL 5.7 and MariaDB 10.2. "
+            + "Read it with SELECT ... INTO first:\n  " + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>
     /// Every working table the scripts create has a primary key. A server running MariaDB's innodb_force_primary_key
     /// or MySQL's sql_require_primary_key refuses a temporary table without one too, so a single keyless table fails
     /// every deploy there.
