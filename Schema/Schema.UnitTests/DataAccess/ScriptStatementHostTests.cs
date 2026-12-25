@@ -45,8 +45,36 @@ public class ScriptStatementHostTests
     [TestCase("SELECT 'CALL p()';", false)]
     [TestCase("CALLBACK_TABLE_REFRESH;", false)]
     [TestCase("", false)]
+    [TestCase("# refresh\nCALL p();", true)]
+    [TestCase("SELECT 1;CALL`p`();", true)]
+    [TestCase("/*!50003 CALL p() */;", true)]
+    [TestCase("/*M!100600 CALL p() */;", true)]
+    [TestCase("SELECT 'it''s'; CALL p();", true)]
+    [TestCase("SELECT 'it\\'s'; CALL p();", true)]
+    [TestCase("SELECT `a\\`; CALL p();", true)]
+    [TestCase("SELECT 5--1; CALL p();", true)]
+    [TestCase("SELECT 'x; CALL p();';", false)]
+    [TestCase("SELECT \"x; CALL p();\";", false)]
+    [TestCase("SELECT `x; CALL p();`;", false)]
+    [TestCase("SELECT 'it''s; CALL p();';", false)]
+    [TestCase("SELECT 'it\\'s; CALL p();';", false)]
+    [TestCase("SELECT 1 -- ; CALL p();\n;", false)]
+    [TestCase("SELECT 1 # ; CALL p();\n;", false)]
+    [TestCase("SELECT 1 /* ; CALL p(); */;", false)]
+    [TestCase("SELECT 1 /* ; CALL p();", false)]
+    [TestCase("CALL_LOG; CALL$x; CALLé;", false)]
     public void ABatchThatCallsARoutine_IsKnownByItsCall(string batch, bool calls) =>
         Assert.That(ScriptStatement.CallsARoutine(batch), Is.EqualTo(calls));
+
+    // The pattern that read this had a time limit, which a few megabytes of ordinary statements reached.
+    [TestCase("CALL p();", true)]
+    [TestCase("SELECT 1;", false)]
+    public void ALongBatch_IsReadToItsEnd(string last, bool calls)
+    {
+        var batch = string.Concat(System.Linq.Enumerable.Repeat("; /* c */ INSERT INTO t VALUES (1)\n", 300_000)) + ";" + last;
+
+        Assert.That(ScriptStatement.CallsARoutine(batch), Is.EqualTo(calls));
+    }
 
     [Test]
     public void AStopAtTheClientOnly_SaysWhyTheServerWasNotStopped()

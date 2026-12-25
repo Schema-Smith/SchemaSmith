@@ -83,11 +83,10 @@ public abstract class ScriptStopIdentitySharedTests
         }
     }
 
-    // Whether a batch calls a routine is read with a time limit; a batch too long to read in it (here 3.9 MB of ordinary
-    // statements) threw from the timer that stops a script, which ends the process. It is now not taken for a call, and the
-    // stop says why the session was not confirmed.
+    // 3.9 MB of ordinary statements were too long to read for a CALL in the time allowed, so a session was not confirmed even
+    // when the batch did call a routine.
     [Test]
-    public void ABatchTooLongToReadForACall_IsNotTakenForOne_AndTheStopSaysWhy()
+    public void ALongBatch_IsReadForACallToItsEnd()
     {
         var (other, running, id) = StartAnotherSession();
         try
@@ -105,7 +104,14 @@ public abstract class ScriptStopIdentitySharedTests
             {
                 Assert.That(SessionsWithId(id), Is.EqualTo(1), "a session not confirmed as the script's was killed");
                 Assert.That(outcome, Is.EqualTo(ScriptStatement.Unstoppable));
-                Assert.That(notStopped, Does.StartWith(ScriptStatement.NotConfirmedOurs).And.Contain("too long to tell in time whether it calls a routine"));
+                Assert.That(notStopped, Is.EqualTo(ScriptStatement.NotConfirmedOurs));
+            });
+
+            outcome = ScriptStatement.KillIfBusy(scriptConnection, id, batch.Append("; CALL a_routine();").ToString(), out notStopped);
+            Assert.Multiple(() =>
+            {
+                Assert.That(outcome, Is.EqualTo(ScriptStatement.Stopping), "the batch calls a routine, so its session is the script's");
+                Assert.That(SessionsWithId(id), Is.Zero);
             });
         }
         finally

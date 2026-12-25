@@ -64,8 +64,8 @@ public static class ScriptStatement
         var limit = command.CommandTimeout;
         // Asked of the session itself: behind a connection proxy the id the driver was given at the handshake is the proxy's.
         var serverThread = SessionId(connection);
-        // Decided here, before the timer, so a batch too long to read in time costs the stop its confirmation, not the process.
-        var routine = DecideRoutineCall(statement);
+        // Read here, before the timer, so the stop does not wait for a long batch to be read.
+        var calls = CallsARoutine(statement);
         var state = Running;
         string notStopped = null;
         Exception failure = null;
@@ -74,7 +74,7 @@ public static class ScriptStatement
         {
             // A call that has returned is left alone.
             if (Interlocked.CompareExchange(ref state, Stopping, Running) != Running) return;
-            var outcome = StopOrRecord(() => (KillIfBusy(connection, serverThread, statement, out var why, routine), why), out notStopped);
+            var outcome = StopOrRecord(() => (KillIfBusy(connection, serverThread, statement, out var why, calls), why), out notStopped);
             if (outcome != Stopping) Volatile.Write(ref state, outcome);
         }, null, TimeSpan.FromSeconds(limit), Timeout.InfiniteTimeSpan);
         try
@@ -139,7 +139,7 @@ public static class ScriptStatement
 
     // Stopping when the session was killed mid-batch, KilledIdle when it was idle at the kill, Spared when it was found idle
     // first and left alone, Unstoppable (with the reason) when no second session could be had or the session is not ours.
-    internal static int KillIfBusy(MySqlConnection connection, long serverThread, string statement, out string notStopped, RoutineCall? routine = null)
+    internal static int KillIfBusy(MySqlConnection connection, long serverThread, string statement, out string notStopped, bool? calls = null)
     {
         notStopped = null;
         try
@@ -166,10 +166,9 @@ public static class ScriptStatement
             // An idle session has finished its batch and its replies are on their way; killing it would cut them off.
             if (busy is null or "Sleep") return Spared;
             var runningOne = RunningOneOf(statement, info);
-            var call = runningOne ? default : routine ?? DecideRoutineCall(statement);
-            if (!sameAccount || !string.Equals(db, connection.Database, StringComparison.OrdinalIgnoreCase) || !(runningOne || call.Calls))
+            if (!sameAccount || !string.Equals(db, connection.Database, StringComparison.OrdinalIgnoreCase) || !(runningOne || (calls ?? CallsARoutine(statement))))
             {
-                notStopped = call.Undecided == null ? NotConfirmedOurs : $"{NotConfirmedOurs}; {call.Undecided}";
+                notStopped = NotConfirmedOurs;
                 return Unstoppable;
             }
             // One packet, so the state read is the state the kill met.
@@ -221,25 +220,65 @@ public static class ScriptStatement
 
     // A session inside a procedure shows the procedure's statement, which is not in the batch, so a batch with a CALL in it
     // is confirmed by its user, host and database alone.
-    private static readonly Regex CallStatement = new(@"(?:^|;)\s*(?:(?:--[^\n]*\n|\#[^\n]*\n|/\*.*?\*/)\s*)*CALL\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
-
-    internal static bool CallsARoutine(string batch) => DecideRoutineCall(batch).Calls;
-
-    /// <summary>Whether a batch calls a routine; Undecided says why it could not be told, and the batch is then taken for one that does not.</summary>
-    internal readonly record struct RoutineCall(bool Calls, string Undecided);
-
-    internal static RoutineCall DecideRoutineCall(string batch)
+    // What stands in a string, a quoted name or a comment is not a statement; /*! and /*M! hold SQL the server runs.
+    internal static bool CallsARoutine(string batch)
     {
-        if (string.IsNullOrEmpty(batch)) return new(false, null);
-        try
+        var text = batch ?? "";
+        var startsAStatement = true;
+        for (var i = 0; i < text.Length; i++)
         {
-            return new(CallStatement.IsMatch(batch), null);
+            var c = text[i];
+            if (char.IsWhiteSpace(c)) continue;
+            var next = i + 1 < text.Length ? text[i + 1] : '\0';
+            if (c == '#' || (c == '-' && next == '-' && (i + 2 == text.Length || char.IsWhiteSpace(text[i + 2]) || char.IsControl(text[i + 2]))))
+                i = EndOf(text, "\n", i);
+            else if (c == '/' && next == '*' && ExecutableComment(text, i) is var sql and > 0)
+                i = sql - 1;
+            else if (c == '/' && next == '*')
+                i = EndOf(text, "*/", i + 2);
+            else if (c == '*' && next == '/')
+                i++;
+            else if (c == ';')
+                startsAStatement = true;
+            else
+            {
+                if (startsAStatement && string.Compare(text, i, "CALL", 0, 4, StringComparison.OrdinalIgnoreCase) == 0 && (i + 4 == text.Length || !IsNamePart(text[i + 4])))
+                    return true;
+                startsAStatement = false;
+                if (c is '\'' or '"' or '`') i = EndOfQuoted(text, i);
+            }
         }
-        catch (RegexMatchTimeoutException)
+        return false;
+    }
+
+    // Where the SQL of /*!50003 ... or /*M!100600 ... starts; 0 for a plain comment.
+    private static int ExecutableComment(string text, int start)
+    {
+        var i = start + 2;
+        if (i < text.Length && text[i] == 'M') i++;
+        if (i >= text.Length || text[i] != '!') return 0;
+        for (i++; i < text.Length && char.IsAsciiDigit(text[i]);) i++;
+        return i;
+    }
+
+    private static bool IsNamePart(char c) => char.IsLetterOrDigit(c) || c is '_' or '$' || c > '\u007f';
+
+    // The last character of what the text searched for ends, or of the batch.
+    private static int EndOf(string text, string end, int from)
+    {
+        var at = from < text.Length ? text.IndexOf(end, from, StringComparison.Ordinal) : -1;
+        return at < 0 ? text.Length : at + end.Length - 1;
+    }
+
+    // A doubled quote reads as the end of one string and the start of the next, which comes to the same.
+    private static int EndOfQuoted(string text, int open)
+    {
+        for (var i = open + 1; i < text.Length; i++)
         {
-            return new(false, $"the batch ({batch.Length.ToString(CultureInfo.InvariantCulture)} characters) is too long to tell in time whether it calls a routine");
+            if (text[i] == '\\' && text[open] != '`') i++;
+            else if (text[i] == text[open]) return i;
         }
+        return text.Length;
     }
 
     /// <summary>
