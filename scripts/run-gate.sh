@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.." || exit 1
 set -u
 . scripts/gate-ledger.sh
 gate_require_pretest || exit 1
+py=$(find_python) || { echo "FAIL: Python 3 is needed to read the results."; exit 1; }
 filter=()
 if [ -n "${GATE_ENGINES:-}" ]; then
   selected='TestCategory=Validate|TestCategory=NoDatabase'
@@ -41,8 +42,8 @@ run_project() {
   dotnet test "$p/$n.csproj" --no-build "${scope[@]}" --settings coverage.runsettings "${coverage[@]}" \
     --results-directory "$results" --logger "trx;LogFileName=$n.trx" \
     -- NUnit.TestOutputXml=nunit NUnit.OutputXmlFolderMode=RelativeToResultDirectory 2>&1 \
-    | tee "$results/$n.console.log" | grep -E "^(Passed!|Failed!)|^  Failed |^(One|)TearDown (failed|:)"
-  # The grep would otherwise decide the script's exit status, and a red run would read as green. A failed one-time
+    | tee "$results/$n.console.log" | "$py" -B scripts/suite_processes.py summary
+  # The filter would otherwise decide the script's exit status, and a red run would read as green. A failed one-time
   # teardown (a test database left behind) exits non-zero under a "Passed!" summary, so its lines are shown too.
   [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
   # A test skipped in a fixture's one-time setup is in NUnit's XML count and missing from the console's.
@@ -62,7 +63,7 @@ for pid in "${pids[@]}"; do wait "$pid" || status=1; done
 echo "TRX results: $results"
 # The PostgreSQL tests that need pgvector, which the demo server lacks: a leg of their own, with the PostgreSQL suite.
 case ",${GATE_ENGINES:-PostgreSQL}," in *,PostgreSQL,*) bash scripts/run-pgvector-leg.sh || status=1 ;; esac
-py=$(find_python) && "$py" scripts/suite-overhead.py "$results/nunit"
+"$py" scripts/suite-overhead.py "$results/nunit"
 # CI merges coverage from every leg, old engines included; the demo engines alone land a few tenths under it, well above
 # every threshold, so a full run enforces CI's thresholds. An engine-subset run lacks the other engines' paths: it reports.
 if [ ${#coverage[@]} -gt 0 ]; then

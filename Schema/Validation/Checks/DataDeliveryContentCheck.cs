@@ -58,7 +58,7 @@ public sealed class DataDeliveryContentCheck : ISchemaCheck
                     if (ctx.Platform.GetBasePlatform() == Platform.MySQL && SignedFraction.Matches(content) is { Count: > 0 } signed)
                         yield return new Finding(Severity.Warning, SignedFractionCode, Category, location,
                             $"'{delivery.ContentFile}' holds {signed.Count} TIME value{(signed.Count == 1 ? "" : "s")} with a sign in the fraction, such as '{signed[0].Value}'. " +
-                            "DataTongs 2.8.0 wrote a negative TIME that way, and a deploy stores it without its fraction or without its sign. Extract the data again.");
+                            "DataTongs 2.8.0 wrote a negative TIME that way. Extract the data again.");
 
                     var holds = Shape(content);
                     // An unknown encoding is SS-JSON-001's to report; what the file holds cannot be judged against it.

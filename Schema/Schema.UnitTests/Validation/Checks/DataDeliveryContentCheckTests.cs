@@ -45,8 +45,7 @@ public class DataDeliveryContentCheckTests
         return new DataDeliveryContentCheck().Run(ctx).ToList();
     }
 
-    // DataTongs 2.8.0 wrote a negative TIME's fraction with a sign of its own; a deploy stores such a value without the
-    // fraction, or without its sign, and says nothing.
+    // DataTongs 2.8.0 wrote a negative TIME's fraction with a sign of its own.
     [TestCase(Platform.MySQL, null, "[{\"t\":\"-00:00:01.-50\"},{\"t\":\"-838:59:58.-999999\"}]", 2)]
     [TestCase(Platform.MariaDb, "Xml", "<rows><row><c n=\"t\">-00:00:01.-50</c></row></rows>", 1)]
     [TestCase(Platform.MySQL, null, "[{\"t\":\"-00:00:01.500000\",\"n\":\"see -00:00:01.-50 below\"}]", 0)]

@@ -335,6 +335,30 @@ def solution_root(folder):
     return folder
 
 
+def summary_lines(lines, totals=True, message_lines=3):
+    """What a dotnet test console log says of its failures: each failed test with the first lines of its message, a failed
+    one-time teardown, and the totals line."""
+    left, reading = 0, False
+    for line in lines:
+        line = line.rstrip("\r\n")
+        if line.startswith("  Failed ") or re.match(r"(One|)TearDown (failed|:)", line):
+            left = message_lines if line.startswith("  Failed ") else 0
+            reading = False
+            yield line
+        elif re.match(r"(Passed|Failed)!", line):
+            left = 0
+            if totals:
+                yield line
+        elif left and line.strip() == "Error Message:":
+            reading = True
+        elif left and reading:
+            if line.strip() == "Stack Trace:":
+                left = 0
+            elif line.strip():
+                yield "      " + line.strip()[:240]
+                left -= 1
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -367,6 +391,8 @@ def main(argv):
     pp = sub.add_parser("projects")
     pp.add_argument("--wanted", default="")
     pp.add_argument("known", nargs="+")
+    su = sub.add_parser("summary")
+    su.add_argument("--failures-only", action="store_true")
     n = sub.add_parser("leftover-names")
     n.add_argument("names", nargs="*")
     sr = sub.add_parser("solution-root")
@@ -426,6 +452,12 @@ def main(argv):
         for line in changed:
             print(line)
         return 1 if changed else 0
+    if args.command == "summary":
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        sys.stdout.reconfigure(encoding="utf-8")
+        for line in summary_lines(sys.stdin, totals=not args.failures_only):
+            print(line, flush=True)
+        return 0
     if args.command == "projects":
         try:
             print("\n".join(pick_projects(args.wanted, args.known)))

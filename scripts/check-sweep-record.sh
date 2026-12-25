@@ -22,10 +22,18 @@ if [ ! -f "$RECORD" ]; then
   exit 1
 fi
 
-# Every recorded block carries "commit <short-sha>".
-SHAS=$(grep -oE 'commit [0-9a-f]{7,40}' "$RECORD" | awk '{print $2}' | sort -u)
+# Every recorded block's heading carries "commit <short-sha>". A block counts when it is the whole old-instance sweep: not
+# one of the modern bands, every row a pass, and the 2008 emit-guard cert among them.
+SHAS=$(awk '
+  function close_block() { if (sha != "" && cert && !bad) print sha }
+  { sub(/\r$/, "") }
+  /^## /  { close_block(); sha = ""; cert = 0; bad = 0
+            if ($0 !~ /modern bands/ && match($0, /commit [0-9a-f]+/)) sha = substr($0, RSTART + 7, RLENGTH - 7); next }
+  /^\| / && !/^\| Target / { if ($0 !~ /\| Passed!/) bad = 1; else if ($0 ~ /^\| 2008 emit-guard cert/) cert = 1 }
+  END     { close_block() }' "$RECORD" | sort -u)
 if [ -z "$SHAS" ]; then
-  echo "FAIL: $RECORD names no commits -- it cannot certify anything."
+  echo "FAIL: $RECORD holds no complete sweep of the old instances with the 2008 emit-guard cert in it."
+  echo "Run scripts/run-genuine-sweep.sh and commit the record it appends."
   exit 1
 fi
 

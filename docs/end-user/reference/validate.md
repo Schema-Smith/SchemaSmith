@@ -216,7 +216,7 @@ Each table's `DataDelivery` content file is found and read, and compared with it
 |---|---|---|
 | `SS-DATA-001` | Error | A data delivery's content file is not in its declared `ContentEncoding`: XML rows (`<rows>`) under `Json`, or a JSON array under `Xml`. Set `ContentEncoding` to what the file holds, or extract the data again in the declared encoding. |
 | `SS-DATA-002` | Error | A data delivery's content file cannot be read: there is no file at the path `ContentFile` gives, relative to the folder that holds `Template.json`, or the path leads outside that folder, or `ContentFile` is empty. The deploy reads every content file before it delivers a row and stops the delivery at this one. A Warning when a `ShouldApplyExpression` gates the delivery, since the deploy reads the file only when the gate is true. |
-| `SS-DATA-003` | Warning | MySQL, MariaDB — a content file holds a `TIME` value with a sign in its fraction, such as `-00:00:01.-50`. DataTongs 2.8.0 wrote a negative `TIME` that way, and a deploy stores it without its fraction, or without its sign between -1 second and 0. Extract the data again. |
+| `SS-DATA-003` | Warning | MySQL, MariaDB — a content file holds a `TIME` value with a sign in its fraction, such as `-00:00:01.-50`. DataTongs 2.8.0 wrote a negative `TIME` that way. Extract the data again. |
 
 ### Token validation
 

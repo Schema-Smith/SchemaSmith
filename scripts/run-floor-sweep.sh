@@ -193,13 +193,13 @@ for f in "${FLOORS[@]}"; do
   band_chosen "$name" "$image:$tag" && names+=("$name")
 done
 [ -n "${SWEEP_TESTS:-}" ] || ss_names_free ${names[@]+"${names[@]}"} || { echo "FAIL: nothing was run."; exit 1; }
+py=$(find_python) || exit 1
 # What follows, up to the bands, is for a run that certifies the bands. Chosen tests certify nothing.
 if [ -z "${SWEEP_TESTS:-}" ]; then
 echo "--- ceiling check: is each engine's latest covered by a pinned band? ---"
 for img in mysql mariadb postgres; do assert_latest_is_covered "$img"; done
 # Every leg CI runs on a merge to main, read from the workflow rather than from a copy kept in sync by hand.
 echo "--- CI check: does a band cover every leg main runs? ---"
-py=$(find_python) || exit 1
 for engine in mysql mariadb postgres; do
   legs=$("$py" scripts/ci_matrix.py "$engine" 2>&1) || { echo "  !! $legs"; FAILED=1; continue; }
   while IFS=$'\t' read -r img tag _; do
@@ -225,12 +225,24 @@ fi
 # For re-running the bands a change actually affects instead of the whole list. The full sweep is
 # still what certifies a release -- this exists so that "I added two bands" does not mean re-running
 # sixteen that already passed on the same commit.
+# Each band's result, with its times, goes to bands.txt as the band ends, so a stopped sweep leaves what it knows.
+RED=0; band=""
+end_band() {
+  [ -n "$band" ] || return 0
+  local result=green
+  [ "$FAILED" = "0" ] || { result=RED; RED=1; }
+  mkdir -p "$TRX_DIR"
+  echo "$band: $result, $band_started to $(date '+%m-%d %H:%M:%S')" | tee -a "$TRX_DIR/bands.txt" | sed 's/^/  /'
+  band=""; FAILED=0
+}
 for f in "${FLOORS[@]}"; do
   IFS=':' read -r name image tag port category <<< "$f"
   band_chosen "$name" "$image:$tag" || continue
+  end_band
+  band="$image:$tag"; band_started=$(date '+%m-%d %H:%M:%S')
   RAN=$((RAN + 1))
   echo ""
-  echo "--- $image:$tag  (port $port, category $category) ---"
+  echo "--- $image:$tag  (port $port, category $category), started $band_started ---"
   ss_names_free "$name" || { FAILED=1; echo "  NOT RUN"; continue; }
   ss_require_images "$image:$tag" || { FAILED=1; echo "  NOT RUN"; continue; }
 
@@ -329,7 +341,8 @@ for f in "${FLOORS[@]}"; do
     else
       FAILED=1
       echo "  $(basename "$proj" .csproj): ${summary:-NO RESULT} (exit $rc)"
-      echo "$out" | grep -aE '  Failed [A-Za-z]|Error occurred while kindling|Unknown column|Unknown system variable|error in your SQL syntax|TearDown failed|SetUp failed' | head -8 | sed 's/^/    /'
+      echo "$out" | "$py" -B scripts/suite_processes.py summary --failures-only | head -24 | sed 's/^/    /'
+      echo "$out" | grep -aE 'Error occurred while kindling|Unknown column|Unknown system variable|error in your SQL syntax|SetUp failed' | head -8 | sed 's/^/    /'
       # The full output, so a failure that does not reproduce alone still has its message.
       faillog="$TRX_DIR/${name}-$(basename "$proj" .csproj).log"
       [ -n "${SWEEP_TESTS:-}" ] || { mkdir -p "$TRX_DIR" && echo "$out" > "$faillog" && echo "    full output: $faillog"; }
@@ -347,6 +360,8 @@ for f in "${FLOORS[@]}"; do
     ss_remove_own "$name"
   fi
 done
+end_band
+FAILED=$RED
 
 echo ""
 [ $RAN -gt 0 ] || { echo "FAIL: FLOOR_FILTER=$FLOOR_FILTER names no band, so nothing ran."; exit 1; }

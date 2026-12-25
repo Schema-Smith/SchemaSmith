@@ -114,6 +114,8 @@ case "$rc:$summary" in
   *) FAILED="${FAILED}  emit-guard cert (exit $rc): ${summary:-NO RESULT}
 " ;;
 esac
+SWEEP_ROWS="${SWEEP_ROWS}| 2008 emit-guard cert @ 14330 | ${summary:-NO RESULT} | every test passed |
+"
 
 # The record is what check-sweep-record.sh takes as proof, and it reads only the commit, so a failed sweep leaves none.
 if [ -n "$FAILED" ]; then

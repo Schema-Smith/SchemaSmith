@@ -216,7 +216,7 @@ for p in "${units[@]}"; do
   dotnet test "$p/$n.csproj" --no-build --settings coverage.runsettings --collect "XPlat Code Coverage" \
     --results-directory "$results" --logger "trx;LogFileName=$n.trx" \
     -- NUnit.TestOutputXml=nunit NUnit.OutputXmlFolderMode=RelativeToResultDirectory > "$results/$n.console.log" 2>&1 || status=1
-  grep -E "^(Passed!|Failed!)|^  Failed " "$results/$n.console.log"
+  "$py" -B scripts/suite_processes.py summary < "$results/$n.console.log"
   echo "-- $n: ended $(date +%H:%M:%S)"
 done
 
@@ -251,7 +251,7 @@ run_group() {
     wait "${pids[$i]}"; rc=$?
     [ $rc -eq 0 ] || status=1
     echo "  $n.${names[$i]}: exit $rc -- $(grep -E '^(Passed|Failed)!' "$results/$n.${names[$i]}.console.log" | sed 's/ - .*//')"
-    grep -E '^\s+Failed [A-Za-z]|^(One|)TearDown (failed|:)' "$results/$n.${names[$i]}.console.log" | sed "s/^/    /"
+    "$py" -B scripts/suite_processes.py summary --failures-only < "$results/$n.${names[$i]}.console.log" | sed "s/^/    /"
   done
   pids=()
   printf '%s\t%s\t%s\n' "$n" "$label" $((SECONDS - started)) >> "$results/walls.tsv"

@@ -360,5 +360,37 @@ class SolutionRootTests(unittest.TestCase):
             self.assertEqual(sp.main(["solution-root", "--dir", outside]), 1)
 
 
+class SummaryLinesTests(unittest.TestCase):
+    LOG = """  Passed Fine [1 ms]
+  Failed AKeyIsKept(\"a\") [7 s]
+  Error Message:
+     Assert.That(IndexColumns(), Is.EqualTo(firstIndex))
+  Expected: "pid"
+  But was:  "pk2"
+  ------------^
+
+  Stack Trace:
+     at X.Y() in Failed.cs:line 3
+TearDown failed for test fixture A.B
+Microsoft.Data.SqlClient.SqlException : deadlocked
+Failed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2
+"""
+
+    def test_each_failure_is_shown_with_its_message_and_the_summary_last(self):
+        self.assertEqual(list(sp.summary_lines(self.LOG.splitlines())), [
+            '  Failed AKeyIsKept("a") [7 s]',
+            "      Assert.That(IndexColumns(), Is.EqualTo(firstIndex))",
+            '      Expected: "pid"',
+            '      But was:  "pk2"',
+            "TearDown failed for test fixture A.B",
+            "Failed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2"])
+
+    def test_a_long_message_is_cut_and_the_totals_can_be_left_out(self):
+        log = ["  Failed T [1 s]", "  Error Message:", "   " + "x" * 500, "Failed!  - Failed: 1"]
+        lines = list(sp.summary_lines(log, totals=False))
+        self.assertEqual(len(lines), 2)
+        self.assertLessEqual(len(lines[1]), 250)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
