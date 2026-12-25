@@ -1005,31 +1005,32 @@ public sealed class CoherenceCheck : ISchemaCheck
     private static IEnumerable<Finding> CheckIndex(Table table, Index index, string tableLocation,
         bool columnsAreOwnedElsewhere)
     {
-        if (columnsAreOwnedElsewhere) yield break;
-
         var location = $"{tableLocation} / Index '{index.Name}'";
         var localColumnNames = ColumnNames(table);
         var keyParts = SplitNames(index.IndexColumns);
 
         // A primary key's columns cannot be NULL, so NULLS NOT DISTINCT decides nothing there and the engine never
         // records it on one. The deploy leaves it off the key rather than re-creating the key on every run.
-        if (index is PostgreSqlIndex { NullsNotDistinct: true } && index.PrimaryKey)
+        if (!columnsAreOwnedElsewhere && index is PostgreSqlIndex { NullsNotDistinct: true } && index.PrimaryKey)
             yield return new Finding(Severity.Warning, NullsNotDistinctOnKeyCode, Category, location,
                 $"Index '{index.Name}' sets NullsNotDistinct on a primary key, whose columns cannot be NULL: the clause has no effect and is not applied.");
 
-        // A MariaDB VECTOR index covers one NOT NULL vector column (1252 otherwise), and a table takes one (1235).
+        // A MariaDB VECTOR index covers one NOT NULL vector column (1252 otherwise), and a table takes one (1235). One behind a
+        // ShouldApplyExpression may be another's alternative, so only unconditional ones are counted.
         if (table is MariaDbTable && index is MySqlIndex { IndexType: var indexType } && string.Equals(indexType?.Trim(), "VECTOR", StringComparison.OrdinalIgnoreCase))
         {
             var vectorColumn = keyParts.Count == 1
                 ? table.Columns.Find(c => string.Equals(NormalizeIdentifier(c.Name), NormalizeIdentifier(StripOrderingSuffix(keyParts[0])), StringComparison.OrdinalIgnoreCase))
                 : null;
-            if (vectorColumn == null || vectorColumn.Nullable
-                || !(vectorColumn.DataType ?? "").TrimStart().StartsWith("VECTOR", StringComparison.OrdinalIgnoreCase))
+            if (!columnsAreOwnedElsewhere
+                && (vectorColumn == null || vectorColumn.Nullable
+                    || !(vectorColumn.DataType ?? "").TrimStart().StartsWith("VECTOR", StringComparison.OrdinalIgnoreCase)))
                 yield return new Finding(Severity.Error, VectorIndexColumnCode, Category, location,
                     $"Index '{index.Name}' is a VECTOR index, which MariaDB builds over exactly one NOT NULL VECTOR column; IndexColumns names " +
                     (keyParts.Count == 1 ? $"'{keyParts[0]}', which is not one." : $"{keyParts.Count} parts."));
-            var vectorIndexes = table.Indexes.Where(i => i is MySqlIndex { IndexType: var t } && string.Equals(t?.Trim(), "VECTOR", StringComparison.OrdinalIgnoreCase)).ToList();
-            if (vectorIndexes.Count > 1 && !ReferenceEquals(vectorIndexes[0], index))
+            var vectorIndexes = table.Indexes.Where(i => i is MySqlIndex { IndexType: var t } && string.Equals(t?.Trim(), "VECTOR", StringComparison.OrdinalIgnoreCase)
+                                                          && string.IsNullOrWhiteSpace(i.ShouldApplyExpression)).ToList();
+            if (vectorIndexes.IndexOf(index) > 0)
                 yield return new Finding(Severity.Error, VectorIndexCountCode, Category, location,
                     $"Index '{index.Name}' is the table's second VECTOR index, after '{vectorIndexes[0].Name}': MariaDB allows one per table.");
             if (index is MariaDbIndex { M: > VectorIndexCurrentMaxM } wide)
@@ -1037,6 +1038,8 @@ public sealed class CoherenceCheck : ISchemaCheck
                     $"Index '{index.Name}' is a VECTOR index with M {wide.M}. MariaDB 11.8.10, 12.3.4 and 13.1 take at most " +
                     $"{VectorIndexCurrentMaxM}, and a deploy that has to build the index there stops before it changes a table. Declare {VectorIndexCurrentMaxM} or less.");
         }
+
+        if (columnsAreOwnedElsewhere) yield break;
 
         // A temporal key (WITHOUT OVERLAPS) is a primary key or unique key; on MariaDB its last part names one of the
         // table's periods rather than a column, so that part is not a missing column.

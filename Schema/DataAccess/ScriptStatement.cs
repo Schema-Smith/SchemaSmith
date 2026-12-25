@@ -68,6 +68,8 @@ public static class ScriptStatement
         var routine = DecideRoutineCall(statement);
         var state = Running;
         string notStopped = null;
+        Exception failure = null;
+        var clock = Stopwatch.StartNew();
         var timer = new Timer(_ =>
         {
             // A call that has returned is left alone.
@@ -75,11 +77,9 @@ public static class ScriptStatement
             var outcome = StopOrRecord(() => (KillIfBusy(connection, serverThread, statement, out var why, routine), why), out notStopped);
             if (outcome != Stopping) Volatile.Write(ref state, outcome);
         }, null, TimeSpan.FromSeconds(limit), Timeout.InfiniteTimeSpan);
-        Exception failure = null;
-        var clock = Stopwatch.StartNew();
-        command.CommandTimeout = limit + BackstopSeconds;
         try
         {
+            command.CommandTimeout = limit + BackstopSeconds;
             command.CommandText = statement;
             command.ExecuteNonQuery();
             Interlocked.CompareExchange(ref state, Returned, Running);

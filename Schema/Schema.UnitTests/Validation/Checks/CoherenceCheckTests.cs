@@ -69,9 +69,9 @@ public class CoherenceCheckTests(string culture)
         return new CoherenceCheck().Run(new ValidationContext(product, new[] { template }, "pkg")).ToArray();
     }
 
-    private static Finding[] RunOnMaria(Schema.Domain.MariaDb.MariaDbTable table)
+    private static Finding[] RunOnMaria(Schema.Domain.MariaDb.MariaDbTable table, bool indexOnly = false)
     {
-        var template = new Template { Name = "T" };
+        var template = new Template { Name = "T", IndexOnlyTableQuenches = indexOnly };
         template.Tables.Add(table);
         var product = new Product { Name = "Acme", Platform = Platform.MariaDb, TemplateOrder = new System.Collections.Generic.List<string>() };
         return new CoherenceCheck().Run(new ValidationContext(product, new[] { template }, "pkg")).ToArray();
@@ -672,6 +672,17 @@ public class CoherenceCheckTests(string culture)
         Assert.That(VectorCodes(Embeddings(Vector("`vx`", "`v`"), Vector("`wx`", "`w`"))), Is.EqualTo(new[] { "SS-IDX-006" }));
     }
 
+    // One of the two applies per server, as when each server version takes another M; the deploy builds one.
+    [Test]
+    public void VectorIndexesThatAreAlternatives_AreNotASecondOne()
+    {
+        var older = Vector("`vx`", "`v`");
+        var newer = Vector("`wx`", "`w`");
+        older.ShouldApplyExpression = "SELECT VERSION() < '11.8.10'";
+        newer.ShouldApplyExpression = "SELECT VERSION() >= '11.8.10'";
+        Assert.That(VectorCodes(Embeddings(older, newer)), Is.Empty);
+    }
+
     [TestCase(127, false)]
     [TestCase(128, true)]
     [TestCase(200, true)]
@@ -685,6 +696,18 @@ public class CoherenceCheckTests(string culture)
         if (!warned) return;
         Assert.That(findings[0].Severity, Is.EqualTo(Severity.Warning));
         Assert.That(findings[0].Message, Does.Contain($"M {m}").And.Contain("11.8.10, 12.3.4 and 13.1").And.Contain("127"));
+    }
+
+    // Such a template's tables need not declare their columns, but the limit on M and one vector index per table need none.
+    [Test]
+    public void AnIndexOnlyTemplate_IsCheckedForWhatNeedsNoColumns()
+    {
+        var wide = Vector("`vx`", "`v`");
+        wide.M = 128;
+        var table = Embeddings(wide, Vector("`wx`", "`w`"));
+        table.Columns.Clear();
+
+        Assert.That(RunOnMaria(table, indexOnly: true).Select(f => f.Code), Is.EqualTo(new[] { "SS-IDX-008", "SS-IDX-006" }));
     }
 
     // ---- JSON indexes (SS-JSX-001 .. SS-JSX-004) ----

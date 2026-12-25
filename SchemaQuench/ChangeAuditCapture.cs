@@ -36,7 +36,13 @@ public sealed class ChangeAuditCapture
     public void Record(string objectType, string objectName, string action, string mode = null, ChangeTarget target = null,
         string detail = null, long? estimatedRows = null, string reason = null)
     {
-        lock (_gate) _rows.Add(new ChangeAuditRow(objectType, objectName, action, mode, target, detail, estimatedRows, reason));
+        var row = new ChangeAuditRow(objectType, objectName, action, mode, target, detail, estimatedRows, reason);
+        lock (_gate)
+        {
+            // A step retried on contention writes these again, and they say the same thing however often it ran. A change does not.
+            if (action is "downgraded" or "notChecked" && _rows.Contains(row)) return;
+            _rows.Add(row);
+        }
     }
 
     /// <summary>A row a procedure wrote, recorded for this run's target with everything it carries.</summary>
