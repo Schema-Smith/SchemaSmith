@@ -3,6 +3,7 @@
 using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
+using Schema.Domain.MariaDb;
 using Schema.Domain.MySQL;
 using Schema.Domain.PostgreSQL;
 using Schema.Domain.SqlServer;
@@ -30,7 +31,7 @@ public class DuplicationCheckTests
     private static ValidationContext Context(Product product, params Template[] templates) =>
         new(product, templates, "pkg");
 
-    private static Template TemplateWithTable(string templateName, SqlServerTable table)
+    private static Template TemplateWithTable(string templateName, Table table)
     {
         var template = new Template { Name = templateName };
         template.Tables.Add(table);
@@ -404,6 +405,142 @@ public class DuplicationCheckTests
         var product = new Product { Name = "Acme", Platform = Platform.MariaDb, TemplateOrder = ["Main"] };
 
         Assert.That(new DuplicationCheck().Run(Context(product, template)).Select(f => f.Code), Is.EqualTo(new[] { "SS-DUP-004", "SS-DUP-001" }));
+    }
+
+    [Test]
+    public void EveryKindAPackageDeclares_IsAnErrorWhenDeclaredTwiceUngated([Values] bool nested)
+    {
+        static Finding[] Run(Platform platform, Template template) =>
+            new DuplicationCheck().Run(Context(new Product { Name = "Acme", Platform = platform, TemplateOrder = ["Main"] }, template)).ToArray();
+        var table = new SqlServerTable { Name = "e", Schema = "dbo", EdgeConstraints = { new EdgeConstraint { Name = "EC" }, new EdgeConstraint { Name = "EC" } } };
+        var sqlServer = TemplateWithTable("Main", table);
+        if (nested)
+        {
+            sqlServer.Tables.Clear();
+            sqlServer.IndexedViews.Add(new SqlServerIndexedView { Schema = "dbo", Name = "v", Indexes = [new SqlServerIndex { Name = "IX" }, new SqlServerIndex { Name = "IX" }] });
+        }
+        var postgres = new Template { Name = "Main" };
+        if (nested)
+            postgres.MaterializedViews.Add(new PostgreSqlMaterializedView { Schema = "public", Name = "mv", Indexes = [new PostgreSqlIndex { Name = "ix" }, new PostgreSqlIndex { Name = "ix" }] });
+        else
+            postgres.DomainTypes.Add(new PostgreSqlDomainType { Schema = "public", Name = "d", CheckConstraints = [new PostgreSqlDomainConstraint { Name = "ck" }, new PostgreSqlDomainConstraint { Name = "ck" }] });
+
+        Assert.That(Run(Platform.SqlServer, sqlServer).Select(f => f.Code), Is.EqualTo(new[] { "SS-DUP-001" }));
+        Assert.That(Run(Platform.PostgreSQL, postgres).Select(f => f.Code), Is.EqualTo(new[] { "SS-DUP-001" }));
+    }
+
+    [TestCase(Platform.MySQL, "SS-DUP-004 The foreign key,SS-DUP-001 event")]
+    [TestCase(Platform.MariaDb, "SS-DUP-001 event")]
+    public void NamesThatDifferOnlyInAnAccent_AreDuplicatesWhereTheServerHoldsOne(Platform platform, string expected)
+    {
+        MySqlTable table = platform == Platform.MariaDb ? new MariaDbTable { Name = "t" } : new MySqlTable { Name = "t" };
+        foreach (var name in new[] { "Nme", "Nmé" })
+        {
+            table.ForeignKeys.Add(new MySqlForeignKey { Name = name });
+            table.Indexes.Add(new MySqlIndex { Name = name });
+        }
+        var template = new Template { Name = "Main" };
+        template.Tables.Add(table);
+        foreach (var name in new[] { "Nme", "Nmé" }) template.Events.Add(new MySqlEvent { Name = name });
+
+        var findings = new DuplicationCheck().Run(Context(new Product { Name = "Acme", Platform = platform, TemplateOrder = ["Main"] }, template)).ToList();
+
+        Assert.That(string.Join(",", findings.Select(f => $"{f.Code} {f.Message.Replace("Duplicate ", "").Split(" name")[0]}")), Is.EqualTo(expected));
+        Assert.That(findings.Select(f => f.Message), Has.All.Contains("'Nme' and 'Nmé'"));
+    }
+
+    [Test]
+    public void OnSqlServer_NamesThatDifferOnlyInAnAccent_AreTheDatabasesToDecide_AndAVoicedKanaIsAnotherLetter()
+    {
+        var template = new Template { Name = "Main" };
+        foreach (var name in new[] { "Nme", "Nmé", "か", "が" }) template.Tables.Add(new SqlServerTable { Name = name, Schema = "dbo" });
+
+        var findings = new DuplicationCheck().Run(Context(Product(), template)).ToList();
+
+        Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-DUP-004" }));
+        Assert.That(findings[0].Message, Does.Contain("'dbo.Nme' and 'dbo.Nmé'").And.Contain("differ only in accents").And.Contain("accent-insensitive"));
+    }
+
+    [TestCase("CK_t_a", null, "SS-DUP-001")]
+    [TestCase("\"CK_t_a\"", null, "SS-DUP-001")]
+    [TestCase("CK_t_b", null, "")]
+    [TestCase("CK_t_a", "1 = 0", "SS-DUP-001")]
+    public void OnPostgreSql_ACheckNamedLikeTheOneAColumnsCheckExpressionMakes_IsADuplicate(string name, string gate, string expected)
+    {
+        var table = new PostgreSqlTable { Name = "t", Schema = "public" };
+        table.Columns.Add(new PostgreSqlColumn { Name = "a", CheckExpression = "a > 0" });
+        table.Columns.Add(new PostgreSqlColumn { Name = "b" });
+        table.CheckConstraints.Add(new CheckConstraint { Name = name, Expression = "a > 5", ShouldApplyExpression = gate });
+
+        var findings = new DuplicationCheck().Run(Context(new Product { Name = "Acme", Platform = Platform.PostgreSQL, TemplateOrder = ["Main"] }, TemplateWithTable("Main", table)));
+
+        Assert.That(string.Join(",", findings.Select(f => f.Code)), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void OnMySql_ForeignKeysThatDifferInCaseAndInAnAccent_AreAnError()
+    {
+        var table = new MySqlTable { Name = "t" };
+        foreach (var name in new[] { "Nme", "nme", "Nmé" }) table.ForeignKeys.Add(new MySqlForeignKey { Name = name });
+        var template = new Template { Name = "Main" };
+        template.Tables.Add(table);
+
+        var findings = new DuplicationCheck().Run(Context(new Product { Name = "Acme", Platform = Platform.MySQL, TemplateOrder = ["Main"] }, template));
+
+        Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-DUP-001" }));
+    }
+
+    // ---- SS-DUP-005: two script files for one object ----
+
+    private static string[] ScriptFindings(Platform platform, params (string Folder, string File, string Sql, string Gate)[] scripts)
+    {
+        var template = new Template { Name = "Main" };
+        foreach (var (folder, file, sql, gate) in scripts)
+        {
+            var held = template.ScriptFolders.FirstOrDefault(f => f.FolderPath == folder);
+            if (held == null)
+            {
+                held = new TemplateFolder { FolderPath = folder, ShouldApplyExpression = gate };
+                template.ScriptFolders.Add(held);
+            }
+            var script = new SqlScript { Name = file };
+            script.Batches.Add(sql);
+            held.Scripts.Add(script);
+        }
+        var product = new Product { Name = "Acme", Platform = platform, TemplateOrder = ["Main"] };
+        return new DuplicationCheck().Run(Context(product, template)).Select(f => $"{f.Code} {f.Severity} {f.Message}").ToArray();
+    }
+
+    [TestCase(Platform.SqlServer, "CREATE OR ALTER VIEW dbo.v AS SELECT 1 AS a", "CREATE OR ALTER VIEW [dbo].[v] AS SELECT 2 AS a")]
+    [TestCase(Platform.PostgreSQL, "CREATE OR REPLACE FUNCTION f(a integer) RETURNS int LANGUAGE sql AS 'SELECT 1'", "CREATE OR REPLACE FUNCTION public.f(a  integer) RETURNS int LANGUAGE sql AS 'SELECT 2'")]
+    [TestCase(Platform.MySQL, "CREATE PROCEDURE p() SELECT 1", "CREATE PROCEDURE `P`() SELECT 2")]
+    [TestCase(Platform.MariaDb, "CREATE OR REPLACE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1", "CREATE OR REPLACE TRIGGER tr BEFORE UPDATE ON t FOR EACH ROW SET NEW.a = 1")]
+    public void TwoScriptsForOneObject_AreAWarningThatNamesBothFiles(Platform platform, string first, string second)
+    {
+        var findings = ScriptFindings(platform, ("A", "one.sql", first, null), ("B", "two.sql", second, null));
+
+        Assert.That(findings, Has.Length.EqualTo(1));
+        Assert.That(findings[0], Does.StartWith("SS-DUP-005 Warning").And.Contain("A/one.sql").And.Contain("B/two.sql"));
+    }
+
+    // The ~2 pair is what SchemaTongs writes for two objects a case-sensitive database holds.
+    [TestCase(Platform.SqlServer, "CREATE OR ALTER VIEW dbo.V AS SELECT 1 AS a", "CREATE OR ALTER VIEW dbo.v AS SELECT 1 AS a", null, TestName = "{m}(the ~2 pair)")]
+    [TestCase(Platform.MySQL, "CREATE VIEW V AS SELECT 1", "CREATE VIEW v AS SELECT 1", null, TestName = "{m}(a view's case is the server's to say)")]
+    [TestCase(Platform.PostgreSQL, "CREATE FUNCTION f(a integer) RETURNS int LANGUAGE sql AS 'SELECT 1'", "CREATE FUNCTION f(a text) RETURNS int LANGUAGE sql AS 'SELECT 1'", null, TestName = "{m}(overloads)")]
+    [TestCase(Platform.PostgreSQL, "CREATE TRIGGER t BEFORE INSERT ON a EXECUTE FUNCTION f()", "CREATE TRIGGER t BEFORE INSERT ON b EXECUTE FUNCTION f()", null, TestName = "{m}(one trigger name on two tables)")]
+    [TestCase(Platform.SqlServer, "CREATE OR ALTER VIEW dbo.v AS SELECT 1 AS a", "CREATE OR ALTER VIEW dbo.v AS SELECT 2 AS a", "1 = 1", TestName = "{m}(a gated folder)")]
+    [TestCase(Platform.SqlServer, "CREATE OR ALTER VIEW dbo.v AS SELECT 1 AS a", "IF 1 = 0 THROW 50000, 'SCHEMASMITH: SHOULD NOT APPLY', 1;\nCREATE OR ALTER VIEW dbo.v AS SELECT 2 AS a", null, TestName = "{m}(a script that can call itself off)")]
+    public void TwoScriptsThatMayBeTwoObjectsOrTwoAlternatives_AreNotReported(Platform platform, string first, string second, string gate) =>
+        Assert.That(ScriptFindings(platform, ("A", "v.sql", first, null), ("B", "v~2.sql", second, gate)), Is.Empty);
+
+    [Test]
+    public void OnMariaDb_TriggersThatDifferOnlyInCase_AreAWarningThatOneIsLost()
+    {
+        var findings = ScriptFindings(Platform.MariaDb, ("T", "a.sql", "CREATE TRIGGER Tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1", null),
+            ("T", "b.sql", "CREATE TRIGGER tr BEFORE UPDATE ON t FOR EACH ROW SET NEW.a = 1", null));
+
+        Assert.That(findings, Has.Length.EqualTo(1));
+        Assert.That(findings[0], Does.StartWith("SS-DUP-004 Warning").And.Contain("'Tr' (T/a.sql)").And.Contain("'tr' (T/b.sql)").And.Contain("loses one"));
     }
 
     // ---- SS-DUP-003: PostgreSQL's shared type and relation names ----

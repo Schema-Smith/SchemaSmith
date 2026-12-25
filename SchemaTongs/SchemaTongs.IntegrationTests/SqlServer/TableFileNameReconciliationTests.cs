@@ -144,6 +144,11 @@ public class TableFileNameReconciliationTests
             RunTool(CasePairConfig(source, target), "", () => SchemaQuench.Program.Main([]));
             conn.ChangeDatabase(target);
             Assert.That(CasePairs(cmd), Is.EquivalentTo(expected), "deployed to an empty database");
+
+            RunTool(CasePairConfig(source, target), "", () => SchemaQuench.Program.Main([]));
+            Assert.That(CasePairs(cmd), Is.EquivalentTo(expected), "deployed again");
+            cmd.CommandText = "SELECT TOP (1) ChangesApplied FROM SchemaSmith.DeploymentHistory ORDER BY StartedUtc DESC";
+            Assert.That(cmd.ExecuteScalar(), Is.Zero, "a redeploy finds nothing to change");
         }
         finally
         {

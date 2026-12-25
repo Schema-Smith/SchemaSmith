@@ -175,6 +175,9 @@ public partial class DatabaseQuench
                 WhatIfLogScripts(_iteration.ObjectScripts.Where(NoTokens).ToList(), DatabaseScriptSlot.Object, objectsCmd);
             }),
 
+            new("DuplicateDeclarations", null, () => DuplicatesMayDependOnTheFirstScripts,
+                () => RefuseDuplicateDeclarations(tableCmd, "The deploy stopped before any declared object was changed."), StepPreview.SameCall),
+
             // PostgreSQL enums, domains and sequences come before tables: a column can be OF a domain or enum, a default or
             // check can name an enum value the package adds, and a default can call nextval() on a sequence. Enums go first,
             // since a domain can be over an enum, and its check can name one of the enum's values.

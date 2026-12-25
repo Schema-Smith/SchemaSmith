@@ -45,7 +45,7 @@ public static class CrossTenantReferences
 
         foreach (var table in template.Tables)
         {
-            var file = template.TableFileRelativeToPackage(table);
+            var file = template.FileRelativeToPackage(table);
             var owner = $"table '{table.Name}'{(file == null ? "" : $" ({file})")}";
             foreach (var fk in table.ForeignKeys)
             {

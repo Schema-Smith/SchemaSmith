@@ -338,6 +338,10 @@ public partial class DatabaseQuench
         public string DomainTypeSchema { get; set; }
         public string EnumTypeSchema { get; set; }
         public string SequenceSchema { get; set; }
+
+        public IEnumerable<SqlScript> AllScripts =>
+            new[] { SetupScripts, BeforeScripts, ObjectScripts, AfterTablesObjectScripts, BetweenTablesAndKeysScripts, AfterTableScripts, TableDataScripts, AfterScripts }
+                .SelectMany(s => s ?? []);
     }
     // Visible for testing — per-iteration slot scripts after folder gating.
     internal List<SqlScript> IterationSetupScripts => _iteration.SetupScripts;
@@ -936,6 +940,8 @@ public partial class DatabaseQuench
                 // this iteration before any slot runs. Evaluated per target; read-only under WhatIf.
                 ApplyFolderGates(command);
                 ApplyVersionScriptTokens();
+                RefuseDuplicateDeclarations(command, "Nothing in this database was changed.");
+                RefuseTriggersThisServerLoses(command);
                 if (_product.Platform.GetBasePlatform() == Platform.SqlServer) WarnOfNamesTheCodePageChanges(command);
 
                 lanes = new QuenchLanes(command, effectiveTableCmd, effectiveObjectsCmd, effectiveSilentCmd);
@@ -1357,6 +1363,46 @@ public partial class DatabaseQuench
         !string.IsNullOrEmpty(text) &&
         _versionScriptTokens.Any(t => text.IndexOf($"{{{{{t.Key}}}}}", StringComparison.OrdinalIgnoreCase) >= 0);
 
+    // Creating the schema is a change too, and comes before the version is read for the tokens a gate may use.
+    private void RefuseDuplicateDeclarationsBeforeTheSchemaIsCreated(IDbCommand command)
+    {
+        if (DuplicateCandidates.Count == 0) return;
+        var version = TargetVersionDetector.Detect(command, _product.Platform, _databaseName);
+        PrepareVersionScriptTokens(version.ServerComparable, version.CompatibilityLevel);
+        RefuseDuplicateDeclarations(command, "Nothing in this database was changed.");
+    }
+
+    private void RefuseTriggersThisServerLoses(IDbCommand command)
+    {
+        if (_product.Platform != Platform.MariaDb) return;
+        var pairs = DuplicateDeclarations.TriggersOneWillLose(command, _iteration.AllScripts, s => GetPackageScriptPath(s.LogPath));
+        if (pairs.Count == 0) return;
+        throw new RunFailedException($"Template '{_template.Name}': {string.Join("; ", pairs)}. This MariaDB server (lower_case_table_names 1 or 2) creates both, "
+                                     + "and loses one of the two the next time the scripts run, without an error. Rename one. Nothing in this database was changed.");
+    }
+
+    private List<List<DeclaredObject>> _duplicateCandidates;
+
+    // Of the kinds this run deploys: a datafix leaves the tables alone, and an index-only template has only their indexes.
+    private List<List<DeclaredObject>> DuplicateCandidates => _duplicateCandidates ??= DuplicateDeclarations.Candidates(
+        (_updateTables ? PackageDeclarations.InTables(_template) : [])
+            .Where(d => !_template.IndexOnlyTableQuenches || PackageDeclarations.TableIndexKinds.Contains(d.Kind))
+            .Concat(PackageDeclarations.OutsideTables(_template)), _product.Platform);
+
+    // A gate may read what the deploy's first scripts create or change, so candidates with one are asked again before the
+    // first step that works on declared objects.
+    private bool DuplicatesMayDependOnTheFirstScripts => DuplicateCandidates.Any(c => c.Any(d => d.Gates.Count > 0));
+
+    private void RefuseDuplicateDeclarations(IDbCommand command, string whatChanged)
+    {
+        if (DuplicateCandidates.Count == 0) return;
+        var version = int.Parse(_versionScriptTokens.First(t => t.Key == "ServerMajorVersion").Value, CultureInfo.InvariantCulture);
+        var messages = DuplicateDeclarations.Messages(command, _product.Platform, version, DuplicateCandidates, ResolveFolderGateExpression);
+        if (messages.Count == 0) return;
+        throw new RunFailedException($"Template '{_template.Name}' declares an object more than once for this target: {string.Join("; ", messages)}. "
+                                     + $"Declare each object once, or make their ShouldApplyExpressions exclusive. {whatChanged}");
+    }
+
     /// <summary>
     /// Outcome of <see cref="EnsureSchemaExists(System.Data.IDbCommand)"/>. <see cref="Execute"/>
     /// short-circuits the iteration as a benign skip on <see cref="MissingSkipped"/>; every other
@@ -1402,6 +1448,7 @@ public partial class DatabaseQuench
         {
             if (ProvisionSchemaIfMissing)
             {
+                RefuseDuplicateDeclarationsBeforeTheSchemaIsCreated(command);
                 ProvisionSchemaViaProvisioner(command);
                 return SchemaPresence.Provisioned;
             }
@@ -1419,6 +1466,7 @@ public partial class DatabaseQuench
                 "(3) Call a Shared-template helper procedure (e.g., dbo.OnboardTenant) " +
                 "that runs CREATE SCHEMA + INSERT atomically — see the TenantCRM demo.");
 
+        RefuseDuplicateDeclarationsBeforeTheSchemaIsCreated(command);
         ProvisionSchemaViaProvisioner(command);
         return SchemaPresence.Provisioned;
     }

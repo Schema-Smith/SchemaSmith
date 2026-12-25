@@ -622,7 +622,7 @@ The accompanying **Shared** regular template (if present) follows the regular-te
 
 For a worked layout showing these conventions side by side, see [Multi-Tenant Deployments](../guide/10-multi-tenant-deployments.md).
 
-SQL script files can be organized into subdirectories within any script folder. All `.sql` files are discovered recursively and sorted alphabetically by full path.
+SQL script files can be organized into subdirectories within any script folder. All `.sql` files are discovered recursively and sorted alphabetically by full path. Two files that define one object both run, and which definition is left depends on the scripts; `--Validate` warns about such a pair ([`SS-DUP-005`](validate.md#duplication)).
 
 ---
 
@@ -653,6 +653,8 @@ On a table, a component or a script folder, vary by environment by comparing aga
 The same property is available on tables, columns, indexes, foreign keys, check constraints, indexed views, materialized views, statistics, exclude constraints, full-text indexes, XML indexes, and data deliveries. Combined with [Custom Properties](custom-properties.md) and the rest of the [Script Tokens](script-tokens.md) feature surface, you can express deployment-time decisions declaratively without ever writing a separate per-environment script file.
 
 A table declared in more than one file of a template is a variant set only when every declaration carries a `ShouldApplyExpression`. Otherwise the deploy refuses the template before touching any database (exit code `2`), naming the table and each file -- typically a leftover `public.customer.json` beside a newer `customer.json` -- and `--Validate` reports the pair as `SS-DUP-001`. Names compare exactly, so `Customer` and `customer` are two tables wherever the engine keeps them apart.
+
+Every object declared in JSON follows the same rule: on one target, one declaration of it applies. SchemaQuench checks this per database, before it changes anything there and with the gates evaluated on that server. When two declarations of one object both apply, it exits `2` and names the object, each file and each expression that was true. It asks the server whether two spellings are one name, so `Orders` and `orders` are refused only where they would be one table. `--WhatIf` and `--Drift` refuse the package the same way.
 
 Data deliveries are the one exception to "one match wins": when a table declares an array of deliveries, every one whose gate passes applies, in declared order -- see [Multiple Deliveries](table-json.md#multiple-deliveries) for the pattern and the delete-overlap warning that comes with it.
 

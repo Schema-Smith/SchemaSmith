@@ -25,6 +25,8 @@ public sealed class ModuleScriptIdentity
     /// <summary>For a trigger: the table it is on, which is also where its schema comes from on PostgreSQL.</summary>
     public string TableSchema { get; init; }
     public string TableName { get; init; }
+    /// <summary>For a function or procedure: its argument list as written, which on PostgreSQL is part of which one it is.</summary>
+    public string Arguments { get; init; }
 
     private const string SqlServerToken = @"(\[[^\]]+\]|""[^""]+""|[\w$#@]+)";
     private const string PostgreSqlToken = @"(""[^""]+""|[\w$]+)";
@@ -79,7 +81,21 @@ public sealed class ModuleScriptIdentity
             if (basePlatform == Platform.PostgreSQL) schema = tableSchema;
         }
 
-        return new ModuleScriptIdentity { Kind = kind, Schema = schema, Name = name, TableSchema = tableSchema, TableName = tableName };
+        return new ModuleScriptIdentity { Kind = kind, Schema = schema, Name = name, TableSchema = tableSchema, TableName = tableName,
+            Arguments = kind is ModuleKind.Function or ModuleKind.Procedure ? ArgumentList(match.Groups["rest"].Value) : null };
+    }
+
+    private static string ArgumentList(string rest)
+    {
+        var text = rest.TrimStart();
+        if (!text.StartsWith('(')) return "";
+        var depth = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '(') depth++;
+            else if (text[i] == ')' && --depth == 0) return Regex.Replace(text[1..i], @"\s+", " ").Trim();
+        }
+        return "";
     }
 
     // String literals and comments are blanked before the CREATE is looked for: a CREATE inside either is not the module.

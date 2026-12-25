@@ -3,11 +3,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using Schema.Delivery;
 using Schema.Domain;
+using Schema.Domain.MariaDb;
 using Schema.Domain.MySQL;
 using Schema.Domain.PostgreSQL;
 using Schema.Domain.SqlServer;
+using Schema.Utility;
 
 namespace Schema.Validation.Checks;
 
@@ -28,6 +31,7 @@ public sealed class DuplicationCheck : ISchemaCheck
     private const string MissingVariantNameCode = "SS-DUP-VAR-002";
     private const string TypeNameCode = "SS-DUP-003";
     private const string CaseCode = "SS-DUP-004";
+    private const string ScriptCode = "SS-DUP-005";
     private const string Category = "Duplicate";
 
     public IEnumerable<Finding> Run(ValidationContext ctx)
@@ -55,6 +59,7 @@ public sealed class DuplicationCheck : ISchemaCheck
                 CaseRule(ctx.Platform)));
 
             findings.AddRange(CheckModeledObjects(template, names, CaseRule(ctx.Platform)));
+            findings.AddRange(CheckScripts(template, ctx.Platform));
             if (ctx.Platform == Platform.PostgreSQL) findings.AddRange(CheckPostgreSqlTypeNames(template, names));
         }
 
@@ -76,15 +81,19 @@ public sealed class DuplicationCheck : ISchemaCheck
     private static IEnumerable<Finding> CheckTableLevels(Template template, Table table)
     {
         var location = $"Template '{template.Name}' / Table '{table.Name}'";
-        var names = CoherenceCheck.NameComparer(table);
+        var names = table is SqlServerTable ? AccentsAndCase : CoherenceCheck.NameComparer(table);
+        var foreignKeyAccents = table is MySqlTable and not MariaDbTable ? "MySQL 5.7 holds both; MySQL 8.0 and later reads them as one name" : null;
         var findings = new List<Finding>();
         // On MySQL and MariaDB these names never tell case apart, whatever the server's setting.
         var caseRule = table is SqlServerTable ? CaseRule(Platform.SqlServer) : null;
 
         findings.AddRange(CheckNamedGroup(table.Columns, c => c.Name, c => c.ShouldApplyExpression, c => c.VariantName, "column", location, names, caseRule));
         findings.AddRange(CheckNamedGroup(table.Indexes, i => i.Name, i => i.ShouldApplyExpression, i => i.VariantName, "index", location, names, caseRule));
-        findings.AddRange(CheckNamedGroup(table.ForeignKeys, f => f.Name, f => f.ShouldApplyExpression, f => f.VariantName, "foreign key", location, names, caseRule));
-        findings.AddRange(CheckNamedGroup(table.CheckConstraints, c => c.Name, c => c.ShouldApplyExpression, c => c.VariantName, "check constraint", location, names, caseRule));
+        findings.AddRange(CheckNamedGroup(table.ForeignKeys, f => f.Name, f => f.ShouldApplyExpression, f => f.VariantName, "foreign key", location, foreignKeyAccents == null ? names : AccentsAndCase, caseRule, foreignKeyAccents));
+        var checks = table.CheckConstraints.Select(c => (c.Name, c.ShouldApplyExpression, c.VariantName));
+        if (table is PostgreSqlTable)
+            checks = checks.Select(c => c with { Name = PackageDeclarations.Plain(c.Name) }).Concat(PackageDeclarations.ColumnChecks(table).Select(c => (c.Name, c.Column.ShouldApplyExpression, c.Column.VariantName)));
+        findings.AddRange(CheckNamedGroup(checks, c => c.Name, c => c.ShouldApplyExpression, c => c.VariantName, "check constraint", location, names, caseRule));
 
         switch (table)
         {
@@ -93,6 +102,7 @@ public sealed class DuplicationCheck : ISchemaCheck
                 findings.AddRange(CheckNamedGroup(ssTable.SpatialIndexes, x => x.Name, x => x.ShouldApplyExpression, x => x.VariantName, "spatial index", location, names, caseRule));
                 findings.AddRange(CheckNamedGroup(ssTable.JsonIndexes, x => x.Name, x => x.ShouldApplyExpression, x => x.VariantName, "JSON index", location, names, caseRule));
                 findings.AddRange(CheckNamedGroup(ssTable.Statistics, s => s.Name, s => s.ShouldApplyExpression, s => s.VariantName, "statistic", location, names, caseRule));
+                findings.AddRange(CheckNamedGroup(ssTable.EdgeConstraints, e => e.Name, e => e.ShouldApplyExpression, e => e.VariantName, "edge constraint", location, names, caseRule));
                 // SqlServer FullTextIndex has no Name property (hand-authored conditional config —
                 // see ImportTableHelper's own comment on the same limitation) — skipped, nothing to
                 // group same-name entries on.
@@ -123,7 +133,45 @@ public sealed class DuplicationCheck : ISchemaCheck
             .Concat(CheckNamedGroup(template.SqlServerSequences, s => Qualified(s.Schema, s.Name), s => s.ShouldApplyExpression, s => s.VariantName, "sequence", location, names, caseRule))
             .Concat(CheckNamedGroup(template.MaterializedViews, v => Qualified(v.Schema, v.Name), v => v.ShouldApplyExpression, v => v.VariantName, "materialized view", location, names, caseRule))
             .Concat(CheckNamedGroup(template.IndexedViews, v => Qualified(v.Schema, v.Name), v => v.ShouldApplyExpression, v => v.VariantName, "indexed view", location, names, caseRule))
-            .Concat(CheckNamedGroup(template.Events, e => e.Name, e => e.ShouldApplyExpression, e => e.VariantName, "event", location, names));
+            .Concat(CheckNamedGroup(template.Events, e => e.Name, e => e.ShouldApplyExpression, e => e.VariantName, "event", location, AccentsAndCase))
+            .Concat(template.IndexedViews.SelectMany(v => CheckNamedGroup(v.Indexes ?? [], i => i.Name, i => i.ShouldApplyExpression, i => i.VariantName, "index", $"{location} / Indexed view '{v.Name}'", names, caseRule)))
+            .Concat(template.MaterializedViews.SelectMany(v => CheckNamedGroup(v.Indexes ?? [], i => i.Name, i => i.ShouldApplyExpression, i => i.VariantName, "index", $"{location} / Materialized view '{v.Name}'", names, caseRule)))
+            .Concat(template.DomainTypes.SelectMany(d => CheckNamedGroup(d.CheckConstraints ?? [], c => c.Name, _ => "", _ => null, "check constraint", $"{location} / Domain type '{d.Name}'", names, caseRule)));
+    }
+
+    // Two script files for one object: both run, so what is left depends on the scripts and their order. A folder with a
+    // gate, or a script that can call itself off, may be one of two alternatives, so such a pair is not reported.
+    private static IEnumerable<Finding> CheckScripts(Template template, Platform platform)
+    {
+        var location = $"Template '{template.Name}'";
+        var modules = template.ScriptFolders.Where(f => string.IsNullOrWhiteSpace(f.ShouldApplyExpression))
+            .SelectMany(f => f.Scripts.Select(s => (File: $"{f.FolderPath}/{s.Name}", Script: s)))
+            .Where(s => !s.Script.CanCallItselfOff)
+            .Select(s => (s.File, Module: ModuleScriptIdentity.Parse(s.Script.Batches, platform)))
+            .Where(s => s.Module != null)
+            .ToList();
+        // These names ignore case on every MySQL and MariaDB server. A MariaDB trigger's does not, and a view's is the server's to say.
+        bool IgnoresCase(ModuleKind kind) => platform.GetBasePlatform() == Platform.MySQL && kind != ModuleKind.View && !(kind == ModuleKind.Trigger && platform == Platform.MariaDb);
+        string Key(ModuleScriptIdentity m)
+        {
+            var of = platform == Platform.PostgreSQL ? m.Kind == ModuleKind.Trigger ? m.TableName : m.Arguments?.ToLowerInvariant() : null;
+            return $"{m.Kind}|{m.Schema}|{(IgnoresCase(m.Kind) ? m.Name.ToLowerInvariant() : m.Name)}|{of}";
+        }
+
+        foreach (var same in modules.GroupBy(m => Key(m.Module), StringComparer.Ordinal).Where(g => g.Count() > 1))
+        {
+            var first = same.First().Module;
+            yield return new Finding(Severity.Warning, ScriptCode, Category, location,
+                $"{same.Count()} scripts at {location} define the {first.Kind.ToString().ToLowerInvariant()} '{Qualified(first.Schema, first.Name)}': {string.Join(", ", same.Select(m => m.File))}. " +
+                "Every one of them runs, and which definition is left depends on the scripts. Keep one.");
+        }
+
+        if (platform != Platform.MariaDb) yield break;
+        foreach (var pair in modules.Where(m => m.Module.Kind == ModuleKind.Trigger).GroupBy(m => m.Module.Name, StringComparer.OrdinalIgnoreCase)
+                     .Where(g => g.Select(m => m.Module.Name).Distinct(StringComparer.Ordinal).Count() > 1))
+            yield return new Finding(Severity.Warning, CaseCode, Category, location,
+                $"The trigger names {string.Join(" and ", pair.Select(m => $"'{m.Module.Name}' ({m.File})"))} at {location} differ only in case: a server with lower_case_table_names 0 holds both; " +
+                "one with 1 or 2 loses one of them when the scripts run again, so a deploy to it is refused.");
     }
 
     // PostgreSQL holds two names per schema that different kinds share. A type name: each enum and domain type, and the row
@@ -177,8 +225,26 @@ public sealed class DuplicationCheck : ISchemaCheck
 
     // PostgreSQL deploys every name quoted, so names that differ only in case are two objects there (as CoherenceCheck
     // compares them); the other engines fold case.
-    private static StringComparer NameComparer(Platform platform) =>
-        platform == Platform.PostgreSQL ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+    private static StringComparer NameComparer(Platform platform) => platform switch
+    {
+        Platform.PostgreSQL => StringComparer.Ordinal,
+        Platform.SqlServer => AccentsAndCase,
+        _ => StringComparer.OrdinalIgnoreCase
+    };
+
+    // For the names a server may read, or always reads, as one when they differ in an accent.
+    private static readonly StringComparer AccentsAndCase = new AccentFoldingComparer();
+
+    // The combining marks of Latin, Greek and Cyrillic letters only: a Japanese voiced kana is a different letter, not an accent.
+    private sealed class AccentFoldingComparer : StringComparer
+    {
+        private static string Fold(string name) =>
+            new(name.Normalize(NormalizationForm.FormD).Where(c => c is < '\u0300' or > '\u036F').ToArray());
+
+        public override int Compare(string x, string y) => OrdinalIgnoreCase.Compare(x == null ? null : Fold(x), y == null ? null : Fold(y));
+        public override bool Equals(string x, string y) => Compare(x, y) == 0;
+        public override int GetHashCode(string obj) => OrdinalIgnoreCase.GetHashCode(Fold(obj));
+    }
 
     // What decides whether two names that differ only in case are one, where that is the database's or the server's to say.
     private static string CaseRule(Platform platform) => platform switch
@@ -187,6 +253,9 @@ public sealed class DuplicationCheck : ISchemaCheck
         Platform.MySQL or Platform.MariaDb => "a server with lower_case_table_names 0 holds both; one with 1 or 2 reads them as one name",
         _ => null
     };
+
+    // The same for an accent, which only SQL Server leaves to the database.
+    private const string AccentRule = "a database with an accent-sensitive collation holds both; one with an accent-insensitive collation reads them as one name";
 
     // A blank name stays blank so CheckNamedGroup's blank-name filter still drops it.
     private static string Qualified(string schema, string name) =>
@@ -216,7 +285,8 @@ public sealed class DuplicationCheck : ISchemaCheck
         string level,
         string location,
         StringComparer names,
-        string caseRule = null)
+        string caseRule = null,
+        string accentRule = null)
     {
         var groups = items
             .Where(i => !string.IsNullOrWhiteSpace(name(i)))
@@ -229,17 +299,22 @@ public sealed class DuplicationCheck : ISchemaCheck
 
             var allGated = members.All(m => !string.IsNullOrWhiteSpace(gate(m)));
             var spellings = members.GroupBy(name, StringComparer.Ordinal).ToList();
-            if (!allGated && caseRule != null && spellings.Count > 1
+            // Told apart by accents alone, the names have the accents' rule; by case as well, the case rule has to leave them apart too.
+            var folded = spellings.Select(s => s.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            var difference = folded == 1
+                ? caseRule == null ? null : $"case: {caseRule}"
+                : caseRule != null || folded == spellings.Count ? (accentRule ?? (caseRule == null ? null : AccentRule)) is { } rule ? $"accents: {rule}" : null : null;
+            if (!allGated && difference != null && spellings.Count > 1
                 && spellings.All(s => s.Count() == 1 || s.All(m => !string.IsNullOrWhiteSpace(gate(m)))))
             {
                 yield return new Finding(Severity.Warning, CaseCode, Category, location,
-                    $"The {level} names {string.Join(" and ", spellings.Select(s => $"'{s.Key}'"))} at {location} differ only in case: {caseRule}, and this package cannot be deployed there.");
+                    $"The {level} names {string.Join(" and ", spellings.Select(s => $"'{s.Key}'"))} at {location} differ only in {difference}, and this package cannot be deployed there.");
                 continue;
             }
             if (!allGated)
             {
                 yield return new Finding(Severity.Error, DuplicateCode, Category, location,
-                    $"Duplicate {level} name '{group.Key}' at {location} — {members.Count} entries share this name and at least one is not gated by ShouldApplyExpression.");
+                    $"Duplicate {level} name {string.Join(" and ", spellings.Select(s => $"'{s.Key}'"))} at {location} — {members.Count} entries share this name and at least one is not gated by ShouldApplyExpression.");
                 continue;
             }
 

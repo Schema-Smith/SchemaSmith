@@ -28,7 +28,7 @@ namespace SchemaQuench;
 /// </summary>
 internal static class SentinelClassifier
 {
-    public const string Constant = "SCHEMASMITH: SHOULD NOT APPLY";
+    public const string Constant = Schema.Domain.SqlScript.ShouldNotApplyMessage;
 
     public static bool IsShouldNotApply(Exception ex)
     {

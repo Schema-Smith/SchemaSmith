@@ -318,6 +318,8 @@ lines, or the kept-table line, exits `1`.
 
 ## Triggers and views on MySQL and MariaDB
 
+**Trigger names that differ only in case (MariaDB).** A server with `lower_case_table_names` at 1 creates both `Audit_In` and `audit_in`, and loses one of them the next time the scripts run. SchemaQuench refuses such a pair there, and at setting 2, before it changes anything; rename one. Plain SQL shows the server's fault: on a table `t (a INT)` run `CREATE TRIGGER Audit_In BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1`, `CREATE TRIGGER audit_in BEFORE UPDATE ON t FOR EACH ROW SET NEW.a = 1`, then `DROP TRIGGER audit_in`. `INFORMATION_SCHEMA.TRIGGERS` now lists `audit_in`: the server dropped `Audit_In` (MariaDB 11.4.14).
+
 Two things a deploy does on this family that the other engines do not, because the engines give no other way:
 
 - **A changed trigger is dropped and created again.** Neither engine can alter a trigger in place, so a trigger script is `DROP TRIGGER IF EXISTS` followed by `CREATE TRIGGER`, and a row written to the table between the two statements is not seen by the trigger. The window is one statement wide and exists only on a deploy that changes the trigger: an unchanged script is not re-run (see [Unchanged Object Scripts](schemaquench.md#unchanged-object-scripts)). Deploy a trigger change when the table is quiet, or inside the maintenance window the change already needs.

@@ -23,6 +23,13 @@ namespace Schema.Domain
         [JsonProperty(Order = 3)]
         public List<string> Batches { get; private set; } = [];
 
+        /// <summary>What a script raises to be skipped on this target.</summary>
+        internal const string ShouldNotApplyMessage = "SCHEMASMITH: SHOULD NOT APPLY";
+
+        /// <summary>Whether the script can decide, as it runs, not to apply.</summary>
+        [JsonIgnore]
+        internal bool CanCallItselfOff => Batches.Any(b => b.Contains(ShouldNotApplyMessage, StringComparison.OrdinalIgnoreCase));
+
         [JsonIgnore]
         public bool HasBeenQuenched { get; set; }
 

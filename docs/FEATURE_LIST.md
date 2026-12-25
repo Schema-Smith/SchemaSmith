@@ -317,7 +317,7 @@ Read-only runs that answer a question before, or instead of, a deploy. Reference
 |---|:---:|:---:|:---:|:---:|---|
 | `--Validate` | ✓ | ✓ | ✓ | ✓ | Checks a package from its files, with no connection |
 | Validate: package load | ✓ | ✓ | ✓ | ✓ | A file or template that cannot load is a finding, not a crash |
-| Validate: duplicates and cross-object coherence | ✓ | ✓ | ✓ | ✓ | Duplicate objects, foreign keys, indexes, partitioning, temporal and ledger columns, sequences, events and more, by engine; on PostgreSQL, two kinds of object that take one name (`SS-DUP-003`); elsewhere, names that differ only in case (`SS-DUP-004`) |
+| Validate: duplicates and cross-object coherence | ✓ | ✓ | ✓ | ✓ | Duplicate objects, foreign keys, indexes, partitioning, temporal and ledger columns, sequences, events and more, by engine; on PostgreSQL, two kinds of object that take one name (`SS-DUP-003`); elsewhere, names that differ only in case or accents (`SS-DUP-004`); two script files for one object (`SS-DUP-005`) |
 | Validate: tokens | ✓ | ✓ | ✓ | ✓ | Undefined, unclosed and unused tokens, and file tokens whose file is missing; a bare `{{SchemaName}}` that names an object in a schema template (`SS-TOK-005`) |
 | Validate: schema-template tenant references | ✓ | ✓ | n/a | n/a | A key or type that names one of the template's own tenants, when the `SchemaIdentificationScript` selects it as a string literal (`SS-TEN-001`) |
 | Validate: JSON schema and staleness | ✓ | ✓ | ✓ | ✓ | Every JSON file against its schema; a misnamed property is an error |

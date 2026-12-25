@@ -231,14 +231,19 @@ namespace Schema.Domain
         [JsonIgnore]
         public List<Table> Tables { get; } = [];
 
-        private readonly List<(Table Table, string File)> _tableFiles = [];
+        // By reference: two declarations of one object are the case the file names are wanted for.
+        private readonly Dictionary<object, string> _files = new(ReferenceEqualityComparer.Instance);
 
-        /// <summary>The file <paramref name="table"/> was loaded from, relative to the package; null for a table not loaded from disk.</summary>
-        internal string TableFileRelativeToPackage(Table table)
+        private void Add<T>(List<T> declarations, T declaration, string file) where T : class
         {
-            var file = _tableFiles.FirstOrDefault(t => ReferenceEquals(t.Table, table)).File;
-            return file == null ? null : CrossTenantReferences.RelativeToPackage(this, file);
+            declarations.Add(declaration);
+            _files[declaration] = file;
         }
+
+        /// <summary>The file <paramref name="declaration"/> (a table, a view, a type, a sequence, an event) was loaded from,
+        /// relative to the package; null for one not loaded from disk.</summary>
+        internal string FileRelativeToPackage(object declaration) =>
+            _files.TryGetValue(declaration, out var file) ? CrossTenantReferences.RelativeToPackage(this, file) : null;
 
         /// <summary>
         /// Component files (tables / materialized views / indexed views) that
@@ -921,14 +926,14 @@ namespace Schema.Domain
                 {
                     var json = ProductFileWrapper.GetFromFactory().ReadAllText(f);
                     if (platform == Platform.MariaDb)
-                        MariaDbSequences.Add(JsonConvert.DeserializeObject<MariaDbSequence>(json, PlatformDeserializer.StrictSettings)
-                                             ?? throw new JsonSerializationException("Failed to deserialize sequence"));
+                        Add(MariaDbSequences, JsonConvert.DeserializeObject<MariaDbSequence>(json, PlatformDeserializer.StrictSettings)
+                                             ?? throw new JsonSerializationException("Failed to deserialize sequence"), f);
                     else if (platform == Platform.SqlServer)
-                        SqlServerSequences.Add(JsonConvert.DeserializeObject<SqlServerSequence>(json, PlatformDeserializer.StrictSettings)
-                                               ?? throw new JsonSerializationException("Failed to deserialize sequence"));
+                        Add(SqlServerSequences, JsonConvert.DeserializeObject<SqlServerSequence>(json, PlatformDeserializer.StrictSettings)
+                                               ?? throw new JsonSerializationException("Failed to deserialize sequence"), f);
                     else
-                        Sequences.Add(JsonConvert.DeserializeObject<PostgreSqlSequence>(json, PlatformDeserializer.StrictSettings)
-                                      ?? throw new JsonSerializationException("Failed to deserialize sequence"));
+                        Add(Sequences, JsonConvert.DeserializeObject<PostgreSqlSequence>(json, PlatformDeserializer.StrictSettings)
+                                      ?? throw new JsonSerializationException("Failed to deserialize sequence"), f);
                 }
                 // prepush-allow: generic-catch -- any load failure must surface wrapped with the file that caused it
                 catch (Exception e) when (!tolerateComponentLoadErrors)
@@ -956,8 +961,8 @@ namespace Schema.Domain
                 try
                 {
                     var json = ProductFileWrapper.GetFromFactory().ReadAllText(f);
-                    DomainTypes.Add(JsonConvert.DeserializeObject<PostgreSqlDomainType>(json, PlatformDeserializer.StrictSettings)
-                                    ?? throw new JsonSerializationException("Failed to deserialize domain type"));
+                    Add(DomainTypes, JsonConvert.DeserializeObject<PostgreSqlDomainType>(json, PlatformDeserializer.StrictSettings)
+                                    ?? throw new JsonSerializationException("Failed to deserialize domain type"), f);
                 }
                 // prepush-allow: generic-catch -- any load failure must surface wrapped with the file that caused it
                 catch (Exception e) when (!tolerateComponentLoadErrors)
@@ -989,8 +994,8 @@ namespace Schema.Domain
                 try
                 {
                     var json = ProductFileWrapper.GetFromFactory().ReadAllText(f);
-                    EnumTypes.Add(JsonConvert.DeserializeObject<PostgreSqlEnumType>(json, PlatformDeserializer.StrictSettings)
-                                  ?? throw new JsonSerializationException("Failed to deserialize enum type"));
+                    Add(EnumTypes, JsonConvert.DeserializeObject<PostgreSqlEnumType>(json, PlatformDeserializer.StrictSettings)
+                                  ?? throw new JsonSerializationException("Failed to deserialize enum type"), f);
                 }
                 // prepush-allow: generic-catch -- any load failure must surface wrapped with the file that caused it
                 catch (Exception e) when (!tolerateComponentLoadErrors)
@@ -1024,8 +1029,8 @@ namespace Schema.Domain
                 try
                 {
                     var json = ProductFileWrapper.GetFromFactory().ReadAllText(f);
-                    Events.Add(JsonConvert.DeserializeObject<MySqlEvent>(json, PlatformDeserializer.StrictSettings)
-                               ?? throw new JsonSerializationException("Failed to deserialize event"));
+                    Add(Events, JsonConvert.DeserializeObject<MySqlEvent>(json, PlatformDeserializer.StrictSettings)
+                               ?? throw new JsonSerializationException("Failed to deserialize event"), f);
                 }
                 // prepush-allow: generic-catch -- any load failure must surface wrapped with the file that caused it
                 catch (Exception e) when (!tolerateComponentLoadErrors)
@@ -1053,7 +1058,7 @@ namespace Schema.Domain
                 try
                 {
                     var json = ProductFileWrapper.GetFromFactory().ReadAllText(f);
-                    MaterializedViews.Add(PlatformDeserializer.DeserializeMaterializedView(json, platform));
+                    Add(MaterializedViews, PlatformDeserializer.DeserializeMaterializedView(json, platform), f);
                 }
                 // prepush-allow: generic-catch -- any load failure must surface wrapped with the file that caused it; narrowing would let one escape unlabelled
                 catch (Exception e) when (!tolerateComponentLoadErrors)
@@ -1085,7 +1090,7 @@ namespace Schema.Domain
                 try
                 {
                     var json = ProductFileWrapper.GetFromFactory().ReadAllText(f);
-                    IndexedViews.Add(PlatformDeserializer.DeserializeIndexedView(json, platform));
+                    Add(IndexedViews, PlatformDeserializer.DeserializeIndexedView(json, platform), f);
                 }
                 // prepush-allow: generic-catch -- any load failure must surface wrapped with the file that caused it; narrowing would let one escape unlabelled
                 catch (Exception e) when (!tolerateComponentLoadErrors)
@@ -1116,8 +1121,7 @@ namespace Schema.Domain
                 try
                 {
                     var table = Table.Load(f, platform);
-                    Tables.Add(table);
-                    _tableFiles.Add((table, f));
+                    Add(Tables, table, f);
                 }
                 // prepush-allow: generic-catch -- --Validate must record ANY component failure, and Table.Load rewraps its own into plain Exception (Table.cs:99)
                 catch (Exception e) when (tolerateComponentLoadErrors)
@@ -1138,10 +1142,10 @@ namespace Schema.Domain
         // servers that fold case refuse the pair later, with the server's setting in hand.
         private void RefuseTablesDeclaredTwice()
         {
-            var duplicates = _tableFiles
-                .GroupBy(t => DuplicationCheck.TableIdentity(t.Table), StringComparer.Ordinal)
-                .Where(g => g.Count() > 1 && g.Any(t => string.IsNullOrWhiteSpace(t.Table.ShouldApplyExpression)))
-                .Select(g => $"{g.Key} ({string.Join(", ", g.Select(t => Path.GetFileName(t.File)))})")
+            var duplicates = Tables
+                .GroupBy(DuplicationCheck.TableIdentity, StringComparer.Ordinal)
+                .Where(g => g.Count() > 1 && g.Any(t => string.IsNullOrWhiteSpace(t.ShouldApplyExpression)))
+                .Select(g => $"{g.Key} ({string.Join(", ", g.Select(t => Path.GetFileName(_files[t])))})")
                 .ToList();
             if (duplicates.Count == 0) return;
             throw new PackageException(
