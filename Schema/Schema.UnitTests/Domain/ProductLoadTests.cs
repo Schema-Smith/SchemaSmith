@@ -3,8 +3,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json;
 using NSubstitute;
+using Schema.Configuration;
 using Schema.Domain;
 using Schema.Domain.SqlServer;
 using Schema.Domain.PostgreSQL;
@@ -122,6 +124,46 @@ namespace Schema.UnitTests.Domain
             var product = Product.LoadForDisplay(productPath);
 
             Assert.That(product.FilePath, Is.EqualTo(Path.Combine("C:", "products", "MyProduct")));
+        }
+
+        // Settings keys ignore case everywhere else, and a CI system may upper-case every variable name.
+        [TestCase("MainDb", null, "FromFile")]
+        [TestCase("MAINDB", null, "FromFile")]
+        [TestCase(null, "MAINDB", "FromVariable")]
+        [TestCase("MainDb", "MAINDB", "FromVariable")]
+        [TestCase("maindb", "MainDb", "FromVariable")]
+        [TestCase("Other", null, "FromPackage")]
+        public void Load_AppliesATokenOverride_HoweverItsNameIsCased(string inFile, string inVariable, string expected)
+        {
+            var product = LoadWithOverrides(inFile, "FromFile", inVariable, "FromVariable");
+
+            Assert.That(product.ScriptTokens, Is.EquivalentTo(new Dictionary<string, string>
+                { ["MainDb"] = expected, ["ProductName"] = "TestProduct" }));
+        }
+
+        [Test]
+        public void Load_LeavesTheTokenAlone_WhenTheOverrideIsEmpty()
+        {
+            var product = LoadWithOverrides("MAINDB", "", null, null);
+
+            Assert.That(product.ScriptTokens["MainDb"], Is.EqualTo("FromPackage"));
+        }
+
+        private Product LoadWithOverrides(string fileKey, string fileValue, string variableKey, string variableValue)
+        {
+            const string root = "packages";
+            var settings = new Dictionary<string, string> { [SettingsKeys.SchemaPackagePath] = root };
+            if (fileKey != null) settings[$"ScriptTokens:{fileKey}"] = fileValue;
+            var variables = new Dictionary<string, string>();
+            if (variableKey != null) variables[$"ScriptTokens:{variableKey}"] = variableValue;
+            FactoryContainer.Register<IConfigurationRoot>(new ConfigurationBuilder()
+                .AddInMemoryCollection(settings).AddInMemoryCollection(variables).Build());
+            var productFile = Path.Join(root, "Product.json");
+            _mockDirectory.Exists(root).Returns(true);
+            _mockFile.Exists(productFile).Returns(true);
+            _mockFile.ReadAllText(productFile).Returns(
+                """{ "Name": "TestProduct", "Platform": "SqlServer", "ScriptTokens": { "MainDb": "FromPackage" } }""");
+            return Product.Load();
         }
 
         [Test]

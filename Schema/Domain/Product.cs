@@ -232,9 +232,10 @@ namespace Schema.Domain
 
         private static void OverrideProductScriptTokens(IConfigurationRoot config, Product product)
         {
-            foreach (var token in GetScriptTokensFromAppConfig(config)
-                         .Where(token => product.ScriptTokens.ContainsKey(token.Key) && !string.IsNullOrEmpty(token.Value)))
-                product.ScriptTokens[token.Key] = token.Value;
+            var overrides = GetScriptTokensFromAppConfig(config).Where(o => !string.IsNullOrEmpty(o.Value))
+                .ToDictionary(o => o.Key, o => o.Value, StringComparer.OrdinalIgnoreCase);
+            foreach (var name in product.ScriptTokens.Keys.Where(overrides.ContainsKey).ToList())
+                product.ScriptTokens[name] = overrides[name];
         }
 
         private static IEnumerable<KeyValuePair<string, string>> GetScriptTokensFromAppConfig(IConfigurationRoot config)
