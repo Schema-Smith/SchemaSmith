@@ -37,7 +37,8 @@ BEGIN
   DROP TABLE IF EXISTS temp_enum_types;
   CREATE TEMPORARY TABLE temp_enum_types AS
   WITH src(arr) AS (VALUES(p_EnumTypes::JSON))
-  SELECT COALESCE(elem ->> 'Schema', 'public') AS "Schema",
+  SELECT ROW_NUMBER() OVER () AS "_RowId",
+         COALESCE(elem ->> 'Schema', 'public') AS "Schema",
          elem ->> 'Name' AS "Name",
          COALESCE(elem ->> 'ShouldApplyExpression', '') AS "ShouldApplyExpression",
          ARRAY(SELECT JSON_ARRAY_ELEMENTS_TEXT(elem -> 'Values')) AS "Values",
@@ -47,7 +48,8 @@ BEGIN
   -- Evaluate ShouldApplyExpression: drop enum types whose condition is false so a conditional variant is
   -- SKIPPED rather than always applied (the value was parsed but never acted on). Always executes, even
   -- under --WhatIf -- this filters the internal working set, it is not user-visible DDL.
-  SELECT STRING_AGG('DELETE FROM temp_enum_types WHERE "Schema" = ''' || REPLACE(("Schema")::TEXT, '''', '''''') || ''' AND "Name" = ''' || REPLACE(("Name")::TEXT, '''', '''''') || ''' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
+  -- Scoped by "_RowId": deleting by name removed every variant of a name as soon as one of them did not apply.
+  SELECT STRING_AGG('DELETE FROM temp_enum_types WHERE "_RowId" = ' || "_RowId"::TEXT || ' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
     INTO sql_script
     FROM temp_enum_types
     WHERE NULLIF("ShouldApplyExpression", '') IS NOT NULL;

@@ -21,12 +21,17 @@ namespace SchemaQuench.IntegrationTests.SqlServer
     {
         // Same view over the given name; a clustered + a nonclustered index with an INCLUDE column
         // exercises the DesiredIdx parse (block 1) and the CREATE INDEX builder (block 2).
-        private static string PayloadJson(string view) => @"[{""Schema"":""[dbo]"",""Name"":""[" + view + @"]"",
+        private static string PayloadJson(string view, string variants = "") => @"[{""Schema"":""[dbo]"",""Name"":""[" + view + @"]"",
             ""Definition"":""SELECT Id, Label, COUNT_BIG(*) AS Cnt, SUM(Amount) AS TotalAmount FROM dbo.IvXmlSource GROUP BY Id, Label"",
             ""Indexes"":[
               {""Name"":""[UDX_" + view + @"_Id]"",""Unique"":true,""Clustered"":true,""IndexColumns"":""[Id]""},
-              {""Name"":""[IX_" + view + @"_Label]"",""Unique"":false,""Clustered"":false,""IndexColumns"":""[Label] DESC"",""IncludeColumns"":""[Cnt]""}
+              {""Name"":""[IX_" + view + @"_Label]"",""Unique"":false,""Clustered"":false,""IndexColumns"":""[Label] DESC"",""IncludeColumns"":""[Cnt]""}" + variants + @"
             ]}]";
+
+        // Two variants of one index, of which the second applies.
+        private static string Variants(string view) => @",
+              {""Name"":""[IX_" + view + @"_Gated]"",""IndexColumns"":""[Cnt]"",""ShouldApplyExpression"":""1 = 0""},
+              {""Name"":""[IX_" + view + @"_Gated]"",""IndexColumns"":""[TotalAmount]"",""ShouldApplyExpression"":""SELECT CASE WHEN DB_ID() > 0 THEN 1 ELSE 0 END = 1""}";
 
         [Test]
         public void XmlIndexedView_ConvergesViewAndIndexesIdenticalTo_JsonIndexedView()
@@ -51,15 +56,15 @@ namespace SchemaQuench.IntegrationTests.SqlServer
                 // Distinct product names: IndexedViewQuench drops product-owned views absent from the
                 // payload, so a shared product would make the second run reap the first run's view.
                 Exec(conn, "EXEC SchemaSmith.IndexedViewQuench @ProductName = 'IvEqJson', @IndexedViewSchema = @p, @TemplateName = N'Main', @SchemaName = N''",
-                    ("@p", PayloadJson(jv)));
+                    ("@p", PayloadJson(jv, Variants(jv))));
                 Exec(conn, "EXEC SchemaSmith.IndexedViewQuenchXmlTest @ProductName = 'IvEqXml', @IndexedViewSchema = @p, @TemplateName = N'Main', @SchemaName = N''",
-                    ("@p", ModelXmlSerializer.ToIngestXml(PayloadJson(xv), "IndexedViews", "IndexedView")));
+                    ("@p", ModelXmlSerializer.ToIngestXml(PayloadJson(xv, Variants(xv)), "IndexedViews", "IndexedView")));
 
                 var jsonState = ViewState(conn, jv);
                 var xmlState = ViewState(conn, xv);
                 Assert.Multiple(() =>
                 {
-                    Assert.That(jsonState, Is.Not.Empty, "JSON IndexedViewQuench converged no indexes");
+                    Assert.That(jsonState, Is.EqualTo(new[] { "1|1|CLUSTERED|K:Id|I:", "1|0|NONCLUSTERED|K:Label DESC|I:Cnt", "1|0|NONCLUSTERED|K:TotalAmount|I:" }));
                     Assert.That(xmlState, Is.EqualTo(jsonState), "XML IndexedViewQuench view/index state differs from JSON path");
                 });
             }
@@ -266,7 +271,7 @@ namespace SchemaQuench.IntegrationTests.SqlServer
                         WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 1
                         ORDER BY col.name FOR XML PATH('')), 1, 1, ''), '')
                 FROM sys.indexes i WHERE i.object_id = OBJECT_ID('dbo.' + @v) AND i.type_desc <> 'HEAP'
-                ORDER BY i.is_unique DESC, i.type_desc";
+                ORDER BY i.is_unique DESC, i.type_desc, i.name DESC";
             AddParam(cmd, "@v", view);
             var rows = new List<string>();
             using var reader = cmd.ExecuteReader();

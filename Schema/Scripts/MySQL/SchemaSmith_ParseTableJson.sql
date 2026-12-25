@@ -68,6 +68,8 @@ BEGIN
     -- time. TableName remains an indexed lookup column but is no longer the uniqueness constraint.
     CREATE TEMPORARY TABLE _SchemaSmith_Tables (
         RowId INT AUTO_INCREMENT NOT NULL PRIMARY KEY,
+        -- Where the declaration is in the JSON array, which is how its columns, indexes and the rest are read for it alone.
+        JsonIndex INT DEFAULT NULL,
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         -- Name keys (SchemaSmith_IdentifierKey of the unwrapped name), filled once after the parse. Every comparison
         -- with the catalog goes through these; DDL keeps the declared spelling in TableName.
@@ -163,8 +165,9 @@ BEGIN
     SET v_TblIdx = 0;
     WHILE v_TblIdx < v_TblCnt DO
         IF SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_TblIdx, '].Name'))) IS NOT NULL THEN
-            INSERT INTO _SchemaSmith_Tables (TableName, Engine, Collation, CharacterSet, OldName, RowFormat, Compression, KeyBlockSize, PageCompressed, PageCompressionLevel, Encryption, Encrypted, EncryptionKeyId, Tablespace, DataDirectory, PartitionMethod, PartitionExpression, PartitionCount, PartitionKeyAlgorithm, SubpartitionMethod, SubpartitionExpression, SubpartitionCount, SystemTimeInterval, SystemTimeStarts, SystemTimeLimit, SystemTimeAuto, AutoIncrementValue, Comment, NewTable, ShouldApply, ShouldApplyExpression, VariantName, DropColumnsRemovedFromProduct, DropForeignKeysRemovedFromProduct, DropCheckConstraintsRemovedFromProduct, DropPeriodsRemovedFromProduct, DropIndexesRemovedFromProduct, RebuildPolicyMode, RebuildPolicyThreshold, RebuildPolicyOnOrderMismatch, RebuildPolicySpecified, PreventDrop, IsSystemVersioned, OnlineApply)
+            INSERT INTO _SchemaSmith_Tables (JsonIndex, TableName, Engine, Collation, CharacterSet, OldName, RowFormat, Compression, KeyBlockSize, PageCompressed, PageCompressionLevel, Encryption, Encrypted, EncryptionKeyId, Tablespace, DataDirectory, PartitionMethod, PartitionExpression, PartitionCount, PartitionKeyAlgorithm, SubpartitionMethod, SubpartitionExpression, SubpartitionCount, SystemTimeInterval, SystemTimeStarts, SystemTimeLimit, SystemTimeAuto, AutoIncrementValue, Comment, NewTable, ShouldApply, ShouldApplyExpression, VariantName, DropColumnsRemovedFromProduct, DropForeignKeysRemovedFromProduct, DropCheckConstraintsRemovedFromProduct, DropPeriodsRemovedFromProduct, DropIndexesRemovedFromProduct, RebuildPolicyMode, RebuildPolicyThreshold, RebuildPolicyOnOrderMismatch, RebuildPolicySpecified, PreventDrop, IsSystemVersioned, OnlineApply)
             SELECT
+                v_TblIdx AS JsonIndex,
                 SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_TblIdx, '].Name')))) AS TableName,
                 NULLIF(TRIM(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_TblIdx, '].Engine')))), '') AS Engine,
                 NULLIF(TRIM(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_TblIdx, '].Collation')))), '') AS Collation,
@@ -224,6 +227,20 @@ BEGIN
         END IF;
         SET v_TblIdx = v_TblIdx + 1;
     END WHILE;
+
+    -- A table's own gate is settled before anything is read for it. Left to the end, the parts of two variants of one
+    -- table were read under one name, and the variant that does not apply took the other's with it.
+    SET @_ssa_row_id = 0;
+    ssa_table_loop: LOOP
+        SELECT RowId, CONCAT('DELETE FROM _SchemaSmith_Tables WHERE RowId = ', RowId, ' AND NOT (', SchemaSmith_StripLeadingSelect(ShouldApplyExpression), ')')
+          INTO @_ssa_row_id, @_ssa_eval_sql
+        FROM _SchemaSmith_Tables WHERE RowId > @_ssa_row_id AND TRIM(ShouldApplyExpression) <> ''
+        ORDER BY RowId LIMIT 1;
+        IF ROW_COUNT() = 0 THEN LEAVE ssa_table_loop; END IF;
+        PREPARE _ssa_stmt FROM @_ssa_eval_sql;
+        EXECUTE _ssa_stmt;
+        DEALLOCATE PREPARE _ssa_stmt;
+    END LOOP;
 
     UPDATE _SchemaSmith_Tables
        SET TableKey = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(TableName)),
@@ -325,7 +342,7 @@ BEGIN
         SET v_ColInnerIdx = 0;
         WHILE v_ColInnerIdx < v_ColInnerCnt DO
             IF SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_ColOuterIdx, '].Columns[', v_ColInnerIdx, '].Name'))) IS NOT NULL
-               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.TableName = SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_ColOuterIdx, '].Name'))))) THEN
+               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.JsonIndex = v_ColOuterIdx) THEN
                 INSERT INTO _SchemaSmith_Columns (
                     TableName, ColumnName, OrdinalPosition, DataType, IsNullable, NullableDeclared, DefaultValue, OnUpdateCurrentTimestamp,
                     IsAutoIncrement, GeneratedExpression, GeneratedType, CheckExpression,
@@ -944,7 +961,7 @@ BEGIN
         SET v_IxInnerIdx = 0;
         WHILE v_IxInnerIdx < v_IxInnerCnt DO
             IF SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Indexes[', v_IxInnerIdx, '].Name'))) IS NOT NULL
-               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.TableName = SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_IxOuterIdx, '].Name'))))) THEN
+               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.JsonIndex = v_IxOuterIdx) THEN
                 INSERT INTO _SchemaSmith_Indexes (
                     TableName, IndexName, IsPrimaryKey, IsUnique, IndexType, IndexColumns, WithoutOverlaps, IsVisible, VectorM, VectorDistance, Comment, ShouldApply, ShouldApplyExpression, VariantName
                 )
@@ -994,7 +1011,7 @@ BEGIN
     CREATE TEMPORARY TABLE _SchemaSmith_ForeignKeys (
         RowId INT AUTO_INCREMENT NOT NULL PRIMARY KEY,
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
-        KeyName VARCHAR(128) NOT NULL,
+        KeyName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         -- Name keys, filled once after the parse (see _SchemaSmith_Columns).
         TableKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
         KeyNameKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
@@ -1018,7 +1035,7 @@ BEGIN
         SET v_FkInnerIdx = 0;
         WHILE v_FkInnerIdx < v_FkInnerCnt DO
             IF SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_FkOuterIdx, '].ForeignKeys[', v_FkInnerIdx, '].Name'))) IS NOT NULL
-               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.TableName = SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_FkOuterIdx, '].Name'))))) THEN
+               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.JsonIndex = v_FkOuterIdx) THEN
                 INSERT INTO _SchemaSmith_ForeignKeys (
                     TableName, KeyName, Columns, RelatedTableSchema, RelatedTable, RelatedColumns, DeleteAction, UpdateAction, ShouldApply, ShouldApplyExpression, VariantName
                 )
@@ -1068,7 +1085,7 @@ BEGIN
         SET v_ChkInnerIdx = 0;
         WHILE v_ChkInnerIdx < v_ChkInnerCnt DO
             IF SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_ChkOuterIdx, '].CheckConstraints[', v_ChkInnerIdx, '].Name'))) IS NOT NULL
-               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.TableName = SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_ChkOuterIdx, '].Name'))))) THEN
+               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.JsonIndex = v_ChkOuterIdx) THEN
                 INSERT INTO _SchemaSmith_CheckConstraints (TableName, ConstraintName, Expression, ShouldApply, ShouldApplyExpression, VariantName, Enforced)
                 SELECT
                     SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_ChkOuterIdx, '].Name')))) AS TableName,
@@ -1104,8 +1121,8 @@ BEGIN
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FullTextIndexes;
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_FullTextIndexes (
         RowId INT AUTO_INCREMENT NOT NULL PRIMARY KEY,
-        TableName VARCHAR(128) NOT NULL,
-        IndexName VARCHAR(128) NOT NULL,
+        TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        IndexName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         -- Name keys, filled once after the parse (see _SchemaSmith_Columns).
         TableKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
         IndexKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
@@ -1131,7 +1148,7 @@ BEGIN
         SET v_FtInnerIdx = 0;
         WHILE v_FtInnerIdx < v_FtInnerCnt DO
             IF SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_FtOuterIdx, '].FullTextIndexes[', v_FtInnerIdx, '].Name'))) IS NOT NULL
-               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.TableName = SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_FtOuterIdx, '].Name'))))) THEN
+               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.JsonIndex = v_FtOuterIdx) THEN
                 INSERT INTO _SchemaSmith_FullTextIndexes (TableName, IndexName, Columns, Parser, Comment, ShouldApply, ShouldApplyExpression, VariantName)
                 SELECT
                     SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_FtOuterIdx, '].Name')))) AS TableName,
@@ -1174,7 +1191,7 @@ BEGIN
             IF SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_PdOuterIdx, '].Periods[', v_PdInnerIdx, '].Name'))) IS NOT NULL
                AND SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_PdOuterIdx, '].Periods[', v_PdInnerIdx, '].StartColumn'))) IS NOT NULL
                AND SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_PdOuterIdx, '].Periods[', v_PdInnerIdx, '].EndColumn'))) IS NOT NULL
-               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.TableName = SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_PdOuterIdx, '].Name'))))) THEN
+               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.JsonIndex = v_PdOuterIdx) THEN
                 INSERT INTO _SchemaSmith_Periods (TableName, PeriodName, StartColumn, EndColumn)
                 SELECT
                     SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_PdOuterIdx, '].Name')))) AS TableName,
@@ -1237,7 +1254,7 @@ BEGIN
         SET v_PdInnerIdx = 0;
         WHILE v_PdInnerIdx < v_PdInnerCnt DO
             IF SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_PdOuterIdx, '].Partitioning.Partitions[', v_PdInnerIdx, '].Name'))) IS NOT NULL
-               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.TableName = SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_PdOuterIdx, '].Name'))))) THEN
+               AND EXISTS (SELECT 1 FROM _SchemaSmith_Tables st WHERE st.JsonIndex = v_PdOuterIdx) THEN
                 INSERT INTO _SchemaSmith_Partitions (TableName, Ordinal, PartitionName, PartitionValues, PartitionComment)
                 SELECT
                     SchemaSmith_SafeBacktickWrap(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_PdOuterIdx, '].Name')))) AS TableName,
@@ -1265,17 +1282,9 @@ BEGIN
         EvalSql TEXT NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-    -- Tables: UPDATE ... SET ShouldApply = 0 WHERE NOT (expression)
+    -- Columns: UPDATE ... SET ShouldApply = 0 WHERE NOT (expression)
     -- Scoped by RowId so each generated UPDATE targets exactly the source row whose expression
     -- evaluated false (no collateral damage to siblings sharing the natural-key name).
-    INSERT INTO _SchemaSmith_ShouldApplyEval (EvalSql)
-    SELECT CONCAT('UPDATE _SchemaSmith_Tables SET ShouldApply = 0 WHERE RowId = ',
-                  RowId,
-                  ' AND NOT (', SchemaSmith_StripLeadingSelect(ShouldApplyExpression), ')')
-    FROM _SchemaSmith_Tables
-    WHERE ShouldApplyExpression IS NOT NULL AND TRIM(ShouldApplyExpression) <> '';
-
-    -- Columns: UPDATE ... SET ShouldApply = 0 WHERE NOT (expression) (scoped by RowId)
     INSERT INTO _SchemaSmith_ShouldApplyEval (EvalSql)
     SELECT CONCAT('UPDATE _SchemaSmith_Columns SET ShouldApply = 0 WHERE RowId = ',
                   RowId,
@@ -1335,8 +1344,7 @@ BEGIN
 
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'ParseTableJson: Apply conditional filters');
 
-    -- Filter out objects where ShouldApply = 0 (conditional deployment)
-    -- Note: Table-level ShouldApply=0 removes the entire table and all its objects
+    -- Filter out objects where ShouldApply = 0 (conditional deployment). A table that does not apply is already gone.
     DELETE FROM _SchemaSmith_CheckConstraints WHERE ShouldApply = 0;
     DELETE FROM _SchemaSmith_ForeignKeys WHERE ShouldApply = 0;
     DELETE FROM _SchemaSmith_Indexes WHERE ShouldApply = 0;
@@ -1389,29 +1397,6 @@ BEGIN
     UPDATE _SchemaSmith_FullTextIndexes
        SET TableKey = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(TableName)),
            IndexKey = SchemaSmith_NameKeyCI(SchemaSmith_StripBacktickWrapping(IndexName));
-
-    -- Delete objects belonging to tables that should not apply
-    DELETE cc FROM _SchemaSmith_CheckConstraints cc
-    INNER JOIN _SchemaSmith_Tables t ON cc.TableName = t.TableName
-    WHERE t.ShouldApply = 0;
-
-    DELETE fk FROM _SchemaSmith_ForeignKeys fk
-    INNER JOIN _SchemaSmith_Tables t ON fk.TableName = t.TableName
-    WHERE t.ShouldApply = 0;
-
-    DELETE i FROM _SchemaSmith_Indexes i
-    INNER JOIN _SchemaSmith_Tables t ON i.TableName = t.TableName
-    WHERE t.ShouldApply = 0;
-
-    DELETE ft FROM _SchemaSmith_FullTextIndexes ft
-    INNER JOIN _SchemaSmith_Tables t ON ft.TableName = t.TableName
-    WHERE t.ShouldApply = 0;
-
-    DELETE c FROM _SchemaSmith_Columns c
-    INNER JOIN _SchemaSmith_Tables t ON c.TableName = t.TableName
-    WHERE t.ShouldApply = 0;
-
-    DELETE FROM _SchemaSmith_Tables WHERE ShouldApply = 0;
 
 END//
 

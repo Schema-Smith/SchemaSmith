@@ -44,8 +44,8 @@ BEGIN
     -- with mutually exclusive ShouldApplyExpression can coexist until the ShouldApply DELETE pass.
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_FullTextIndexes (
         RowId INT AUTO_INCREMENT NOT NULL PRIMARY KEY,
-        TableName VARCHAR(128) NOT NULL,
-        IndexName VARCHAR(128) NOT NULL,
+        TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        IndexName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         TableKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
         IndexKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
         Columns TEXT NOT NULL,

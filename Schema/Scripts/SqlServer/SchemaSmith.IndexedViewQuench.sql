@@ -85,6 +85,29 @@ BEGIN
     END;
     DROP TABLE IF EXISTS #ViewGate;
 
+    -- Each index's own ShouldApplyExpression: the ones that do not apply here leave their view's list.
+    -- Estimated far too high, this read went parallel: 0.8 s for two indexes, 9 ms on one core.
+    DROP TABLE IF EXISTS #ViewIndexGate;
+    SELECT v.[_RowId], CAST(i.[key] AS INT) AS [Ordinal], i.[value] AS [IndexJson], g.[ShouldApplyExpression]
+      INTO #ViewIndexGate
+      FROM @Views v
+     CROSS APPLY OPENJSON(v.IndexJson) i
+     CROSS APPLY OPENJSON(i.[value]) WITH ([ShouldApplyExpression] NVARCHAR(MAX) '$.ShouldApplyExpression') g
+     OPTION (MAXDOP 1);
+    SET @gateSql = NULL;
+    SELECT @gateSql = STRING_AGG(CAST('DELETE FROM #ViewIndexGate WHERE [_RowId] = ' + CAST([_RowId] AS NVARCHAR(20)) + ' AND [Ordinal] = ' + CAST([Ordinal] AS NVARCHAR(20)) + ' AND NOT (' + SchemaSmith.fn_StripLeadingSelect(ShouldApplyExpression) + ');' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
+    FROM #ViewIndexGate
+    WHERE RTRIM(ISNULL(ShouldApplyExpression, '')) <> '';
+    IF @gateSql IS NOT NULL
+    BEGIN
+        EXEC(@gateSql);
+        UPDATE v
+           SET IndexJson = '[' + ISNULL((SELECT STRING_AGG(CAST(g.[IndexJson] AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY g.[Ordinal])
+                                           FROM #ViewIndexGate g WHERE g.[_RowId] = v.[_RowId]), '') + ']'
+          FROM @Views v;
+    END;
+    DROP TABLE IF EXISTS #ViewIndexGate;
+
     -- A view name with 2+ surviving variants cannot be honored: SQL Server allows ONE view
     -- per (schema, name). ShouldApplyExpressions for same-named variants must be mutually
     -- exclusive on any given target. (Mirrors the FullTextIndex mutual-exclusivity guard.)

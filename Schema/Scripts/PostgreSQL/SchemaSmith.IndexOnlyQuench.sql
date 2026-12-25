@@ -66,7 +66,8 @@ BEGIN
     DROP TABLE IF EXISTS temp_indexes;
     CREATE TEMPORARY TABLE temp_indexes AS
     WITH my_tables(arr) AS (VALUES(table_json::JSON))
-    SELECT COALESCE(elem ->> 'Schema', '') AS "TableSchema",
+    SELECT ROW_NUMBER() OVER () AS "_RowId",
+           COALESCE(elem ->> 'Schema', '') AS "TableSchema",
            COALESCE(elem ->> 'Name', '') AS "TableName",
            COALESCE(celem ->> 'Name', '') AS "Name",
            COALESCE((celem ->> 'PrimaryKey')::BOOLEAN, false) AS "PrimaryKey",
@@ -125,7 +126,7 @@ BEGIN
                          AND t."Name" = "TableName"
                          AND t."UpdateFillFactor" = true);
 
-    SELECT STRING_AGG('DELETE FROM temp_indexes WHERE "TableSchema" = ''' || REPLACE(("TableSchema")::TEXT, '''', '''''') || ''' AND "TableName" = ''' || REPLACE(("TableName")::TEXT, '''', '''''') || ''' AND "Name" = ''' || REPLACE(("Name")::TEXT, '''', '''''') || ''' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
+    SELECT STRING_AGG('DELETE FROM temp_indexes WHERE "_RowId" = ' || "_RowId"::TEXT || ' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
       INTO sql_script
       FROM temp_indexes
       WHERE NULLIF("ShouldApplyExpression", '') IS NOT NULL;
@@ -180,7 +181,8 @@ BEGIN
     DROP TABLE IF EXISTS temp_statistics;
     CREATE TEMPORARY TABLE temp_statistics AS
     WITH my_tables(arr) AS (VALUES(table_json::JSON))
-    SELECT celem ->> 'Description' AS "Description",
+    SELECT ROW_NUMBER() OVER () AS "_RowId",
+           celem ->> 'Description' AS "Description",
            elem ->> 'Schema' AS "TableSchema",
            elem ->> 'Name' AS "TableName",
            celem ->> 'Name' AS "Name",
@@ -195,7 +197,7 @@ BEGIN
       CROSS JOIN LATERAL JSON_ARRAY_ELEMENTS((elem ->> 'Statistics')::JSON) AS celem(value)
      WHERE te.ord IN (SELECT "_RowId" FROM temp_tables);
 
-    SELECT STRING_AGG('DELETE FROM temp_statistics WHERE "TableSchema" = ''' || REPLACE(("TableSchema")::TEXT, '''', '''''') || ''' AND "TableName" = ''' || REPLACE(("TableName")::TEXT, '''', '''''') || ''' AND "Name" = ''' || REPLACE(("Name")::TEXT, '''', '''''') || ''' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
+    SELECT STRING_AGG('DELETE FROM temp_statistics WHERE "_RowId" = ' || "_RowId"::TEXT || ' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
       INTO sql_script
       FROM temp_statistics
       WHERE NULLIF("ShouldApplyExpression", '') IS NOT NULL;

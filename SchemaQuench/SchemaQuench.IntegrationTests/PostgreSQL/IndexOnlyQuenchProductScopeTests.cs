@@ -67,6 +67,39 @@ public class IndexOnlyQuenchProductScopeTests : BaseTableQuenchTests
         conn.Close();
     }
 
+    // One false gate used to take every variant of the name with it.
+    [TestCase("1 = 0", "1 = 1", "Val")]
+    [TestCase("1 = 1", "1 = 0", "Id")]
+    public void IndexOnlyQuench_OfTwoGatedVariants_CreatesTheOneThatApplies(string firstGate, string secondGate, string expected)
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var table = $"idxvar_{uid}";
+        using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mainDb);
+        using var cmd = conn.CreateCommand();
+        try
+        {
+            CreateVendorTable(cmd, table);
+            RunIndexOnly(cmd, $$"""
+                [{ "Schema": "public", "Name": "{{table}}",
+                   "Indexes": [ { "Name": "ix_{{uid}}", "IndexColumns": "\"Id\"", "ShouldApplyExpression": "{{firstGate}}" },
+                                { "Name": "ix_{{uid}}", "IndexColumns": "\"Val\"", "ShouldApplyExpression": "{{secondGate}}" } ],
+                   "Statistics": [ { "Name": "st_{{uid}}", "Kind": "ndistinct", "StatisticsColumns": "\"Id\", \"Val\"", "ShouldApplyExpression": "{{firstGate}}" },
+                                   { "Name": "st_{{uid}}", "Kind": "dependencies", "StatisticsColumns": "\"Id\", \"Val\"", "ShouldApplyExpression": "{{secondGate}}" } ] }]
+                """, $"IdxVarProduct_{uid}");
+
+            cmd.CommandText = $"SELECT pg_get_indexdef(oid) FROM pg_class WHERE relname = 'ix_{uid}'";
+            Assert.That(cmd.ExecuteScalar(), Does.EndWith($"(\"{expected}\")"));
+            cmd.CommandText = $"SELECT stxkind::text FROM pg_statistic_ext WHERE stxname = 'st_{uid}'";
+            Assert.That(cmd.ExecuteScalar(), Is.EqualTo(expected == "Id" ? "{d}" : "{f}"));
+        }
+        finally
+        {
+            DropTable(cmd, table);
+        }
+    }
+
     // The ownership join p_ProductName feeds. Never executed on PostgreSQL before this fix.
     [Test]
     public void IndexOnlyQuench_DropsAnOwnedIndexRemovedFromTheProduct()

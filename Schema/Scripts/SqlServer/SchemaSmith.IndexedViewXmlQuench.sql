@@ -86,6 +86,29 @@ BEGIN
     END;
     IF OBJECT_ID('tempdb..#ViewGate') IS NOT NULL DROP TABLE #ViewGate;
 
+    -- Each index's own ShouldApplyExpression: the ones that do not apply here leave their view's list.
+    -- Estimated far too high, this read went parallel: 0.15 s for two indexes, 8 ms on one core.
+    IF OBJECT_ID('tempdb..#ViewIndexGate') IS NOT NULL DROP TABLE #ViewIndexGate;
+    SELECT v.[_RowId], ROW_NUMBER() OVER (PARTITION BY v.[_RowId] ORDER BY Y.idx) AS [Ordinal], Y.idx.query('.') AS [IndexXml],
+           Y.idx.value('(ShouldApplyExpression/text())[1]', 'NVARCHAR(MAX)') AS [ShouldApplyExpression]
+      INTO #ViewIndexGate
+      FROM @Views v
+     CROSS APPLY v.IndexXml.nodes('Indexes') AS Y(idx)
+     OPTION (MAXDOP 1);
+    SET @gateSql = NULL;
+    SELECT @gateSql = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('DELETE FROM #ViewIndexGate WHERE [_RowId] = ' + CAST([_RowId] AS NVARCHAR(20)) + ' AND [Ordinal] = ' + CAST([Ordinal] AS NVARCHAR(20)) + ' AND NOT (' + SchemaSmith.fn_StripLeadingSelect(ShouldApplyExpression) + ');' AS NVARCHAR(MAX))
+                             FROM #ViewIndexGate
+                             WHERE RTRIM(ISNULL(ShouldApplyExpression, '')) <> ''
+                             FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '');
+    IF @gateSql IS NOT NULL
+    BEGIN
+        EXEC(@gateSql);
+        UPDATE v
+           SET IndexXml = (SELECT g.[IndexXml] AS [*] FROM #ViewIndexGate g WHERE g.[_RowId] = v.[_RowId] ORDER BY g.[Ordinal] FOR XML PATH(''), TYPE)
+          FROM @Views v;
+    END;
+    IF OBJECT_ID('tempdb..#ViewIndexGate') IS NOT NULL DROP TABLE #ViewIndexGate;
+
     -- A view name with 2+ surviving variants cannot be honored: SQL Server allows ONE view
     -- per (schema, name). ShouldApplyExpressions for same-named variants must be mutually
     -- exclusive on any given target. (Mirrors the FullTextIndex mutual-exclusivity guard.)

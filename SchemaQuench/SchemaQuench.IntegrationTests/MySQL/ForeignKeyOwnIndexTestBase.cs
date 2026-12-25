@@ -175,6 +175,22 @@ public abstract class ForeignKeyOwnIndexTestBase : ObjectScriptDeployFixture
         });
     }
 
+    // The server makes one index for keys on one column and names it after the last one added, so the order the keys are
+    // added in shows in the database. Dictionary order, as in 2026.12.0: "_" before a digit.
+    [Test]
+    public void TwoKeysOnOneColumn_AreAddedInDictionaryOrder_SoTheServerNamesItsIndexAsBefore()
+    {
+        WriteFile("Tables", Child + ".json", $$"""
+            { "Name": "`{{Child}}`", "Columns": [ {"Name":"`id`","DataType":"INT","Nullable":false}, {"Name":"`pid`","DataType":"INT","Nullable":true} ],
+              "Indexes": [ {"Name":"`PRIMARY`","PrimaryKey":true,"Unique":true,"IndexColumns":"`id`"} ],
+              "ForeignKeys": [ {"Name":"`{{Key}}1`","Columns":"`pid`","RelatedTable":"`{{Parent}}`","RelatedColumns":"`id`"},
+                {"Name":"`{{Key}}_b`","Columns":"`pid`","RelatedTable":"`{{Parent}}`","RelatedColumns":"`id`"} ] }
+            """);
+
+        Deploy();
+        Assert.That((IndexColumns(Key + "_b"), IndexColumns(Key + "1")), Is.EqualTo(("", "pid")));
+    }
+
     private void WriteTwoKeys(string first, string second, bool secondIndexDeclared, string firstIndex = null, string deleteAction = "NO ACTION") =>
         WriteFile("Tables", Child + ".json", $$"""
             { "Name": "`{{Child}}`", "Columns": [ {"Name":"`id`","DataType":"INT","Nullable":false}, {"Name":"`pid`","DataType":"INT","Nullable":true},

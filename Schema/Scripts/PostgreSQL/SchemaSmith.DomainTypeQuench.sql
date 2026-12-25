@@ -44,7 +44,8 @@ BEGIN
   DROP TABLE IF EXISTS temp_domain_types;
   CREATE TEMPORARY TABLE temp_domain_types AS
   WITH src(arr) AS (VALUES(p_DomainTypes::JSON))
-  SELECT COALESCE(elem ->> 'Schema', 'public') AS "Schema",
+  SELECT ROW_NUMBER() OVER () AS "_RowId",
+         COALESCE(elem ->> 'Schema', 'public') AS "Schema",
          elem ->> 'Name' AS "Name",
          elem ->> 'DataType' AS "DataType",
          COALESCE((elem ->> 'NotNull')::BOOLEAN, false) AS "NotNull",
@@ -58,7 +59,8 @@ BEGIN
   -- Evaluate ShouldApplyExpression BEFORE the constraints are flattened below: drop domain types whose
   -- condition is false so a conditional variant is SKIPPED rather than silently always applied. Always
   -- executes, even under --WhatIf -- this filters the internal working set, it is not user-visible DDL.
-  SELECT STRING_AGG('DELETE FROM temp_domain_types WHERE "Schema" = ''' || REPLACE(("Schema")::TEXT, '''', '''''') || ''' AND "Name" = ''' || REPLACE(("Name")::TEXT, '''', '''''') || ''' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
+  -- Scoped by "_RowId": deleting by name removed every variant of a name as soon as one of them did not apply.
+  SELECT STRING_AGG('DELETE FROM temp_domain_types WHERE "_RowId" = ' || "_RowId"::TEXT || ' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
     INTO sql_script
     FROM temp_domain_types
     WHERE NULLIF("ShouldApplyExpression", '') IS NOT NULL;

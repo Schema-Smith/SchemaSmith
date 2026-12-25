@@ -1058,4 +1058,16 @@ public class SqlServerScriptGuardTests
         Assert.That(reraising, Is.GreaterThanOrEqualTo(14), "too few re-raising procedures found; the scan is broken");
         Assert.That(offenders, Is.Empty, string.Join(Environment.NewLine, offenders));
     }
+
+    // A parallel plan for these few rows cost every deploy 0.8 s (JSON) or 0.15 s (XML), and no other test noticed.
+    [TestCase("SchemaSmith.IndexedViewQuench.sql")]
+    [TestCase("SchemaSmith.IndexedViewXmlQuench.sql")]
+    public void TheReadOfAnIndexedViewsIndexGates_StaysOnOneCore(string script)
+    {
+        var sql = WithoutLineComments(ResourceLoader.Load(script, Platform.SqlServer));
+        var start = sql.IndexOf("INTO #ViewIndexGate", StringComparison.Ordinal);
+        Assert.That(start, Is.GreaterThan(0), "the read of the index gates");
+        Assert.That(sql[start..sql.IndexOf(';', start)], Does.EndWith("OPTION (MAXDOP 1)"),
+            $"{script}: without the hint SQL Server runs this read in parallel, up to 0.8 s on every deploy");
+    }
 }

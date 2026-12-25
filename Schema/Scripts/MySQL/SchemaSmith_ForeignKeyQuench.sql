@@ -131,6 +131,7 @@ BEGIN
     -- One pass over KEY_COLUMN_USAGE, aggregated per constraint, each column in the canonical form
     -- SchemaSmith_NormalizeIndexColumns gives the declared list (`name`, backticks doubled, ',' between). Grouped per TABLE as well as name: from MariaDB 12.1 foreign-key names are
     -- unique per table (unnamed ones are all "1"), and grouping by name alone merged their column lists.
+    -- Grouped by the name's bytes too: the catalog's collation folds accents, by which MariaDB keeps two names apart.
     INSERT INTO _SchemaSmith_ExistingFKCols (TableName, ConstraintName, ConstraintKey, FkColumns, RefColumns)
     SELECT kcu.TABLE_NAME,
            kcu.CONSTRAINT_NAME,
@@ -140,7 +141,7 @@ BEGIN
       FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
      WHERE kcu.CONSTRAINT_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.CONSTRAINT_SCHEMA) = v_DbKey
        AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
-     GROUP BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME;
+     GROUP BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, CAST(kcu.CONSTRAINT_NAME AS BINARY);
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ExistingFKs;
     CREATE TEMPORARY TABLE _SchemaSmith_ExistingFKs (
@@ -664,7 +665,7 @@ BEGIN
                               f.RelatedTable, ' (', f.RelatedColumns, ')',
                               ' ON DELETE ', f.DeleteAction,
                               ' ON UPDATE ', f.UpdateAction)
-                          ORDER BY f.KeyName SEPARATOR ', '))
+                          ORDER BY f.KeyName COLLATE utf8mb4_unicode_ci, f.KeyName SEPARATOR ', '))
         FROM _SchemaSmith_ForeignKeys f
         WHERE NOT EXISTS (
             SELECT 1 FROM _SchemaSmith_FkExist fe

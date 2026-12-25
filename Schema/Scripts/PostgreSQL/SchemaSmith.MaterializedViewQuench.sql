@@ -33,7 +33,8 @@ BEGIN
   DROP TABLE IF EXISTS temp_materialized_views;
   CREATE TEMPORARY TABLE temp_materialized_views AS
   WITH my_views(arr) AS (VALUES(view_json::JSON))
-  SELECT elem ->> 'Schema' AS "Schema",
+  SELECT te.ord AS "_RowId",
+         elem ->> 'Schema' AS "Schema",
          elem ->> 'Name' AS "Name",
          COALESCE(elem ->> 'Definition', '') AS "Definition",
          COALESCE((elem ->> 'WithData')::BOOLEAN, true) AS "WithData",
@@ -42,10 +43,11 @@ BEGIN
          COALESCE(elem ->> 'ShouldApplyExpression', '') AS "ShouldApplyExpression",
          COALESCE(elem ->> 'VariantName', '') AS "VariantName",
          elem ->> 'Description' AS "Description"
-  FROM my_views, JSON_ARRAY_ELEMENTS(arr) AS elem;
+  FROM my_views, JSON_ARRAY_ELEMENTS(arr) WITH ORDINALITY AS te(elem, ord);
 
   -- Evaluate ShouldApplyExpression: remove views whose expression evaluates to false
-  SELECT STRING_AGG('DELETE FROM temp_materialized_views WHERE "Schema" = ''' || REPLACE(("Schema")::TEXT, '''', '''''') || ''' AND "Name" = ''' || REPLACE(("Name")::TEXT, '''', '''''') || ''' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
+  -- Scoped by "_RowId": deleting by name removed every variant of a name as soon as one of them did not apply.
+  SELECT STRING_AGG('DELETE FROM temp_materialized_views WHERE "_RowId" = ' || "_RowId"::TEXT || ' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
     INTO sql_script
     FROM temp_materialized_views
     WHERE NULLIF("ShouldApplyExpression", '') IS NOT NULL;
@@ -55,7 +57,8 @@ BEGIN
   DROP TABLE IF EXISTS temp_mv_indexes;
   CREATE TEMPORARY TABLE temp_mv_indexes AS
   WITH my_views(arr) AS (VALUES(view_json::JSON))
-  SELECT elem ->> 'Schema' AS "ViewSchema",
+  SELECT ROW_NUMBER() OVER () AS "_RowId",
+         elem ->> 'Schema' AS "ViewSchema",
          elem ->> 'Name' AS "ViewName",
          celem ->> 'Name' AS "Name",
          COALESCE((celem ->> 'Unique')::BOOLEAN, false) AS "Unique",
@@ -81,11 +84,12 @@ BEGIN
                     WHERE sp.k <> 'fillfactor'), '') AS "StorageParameters",
          COALESCE(celem ->> 'Tablespace', '') AS "Tablespace",
          celem ->> 'Description' AS "Description"
-    FROM my_views, JSON_ARRAY_ELEMENTS(arr) AS elem
-    CROSS JOIN LATERAL JSON_ARRAY_ELEMENTS(COALESCE((elem ->> 'Indexes')::JSON, '[]'::JSON)) AS celem(value);
+    FROM my_views, JSON_ARRAY_ELEMENTS(arr) WITH ORDINALITY AS te(elem, ord)
+    CROSS JOIN LATERAL JSON_ARRAY_ELEMENTS(COALESCE((elem ->> 'Indexes')::JSON, '[]'::JSON)) AS celem(value)
+   WHERE te.ord IN (SELECT "_RowId" FROM temp_materialized_views);
 
   -- Evaluate index ShouldApplyExpression
-  SELECT STRING_AGG('DELETE FROM temp_mv_indexes WHERE "ViewSchema" = ''' || REPLACE(("ViewSchema")::TEXT, '''', '''''') || ''' AND "ViewName" = ''' || REPLACE(("ViewName")::TEXT, '''', '''''') || ''' AND "Name" = ''' || REPLACE(("Name")::TEXT, '''', '''''') || ''' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
+  SELECT STRING_AGG('DELETE FROM temp_mv_indexes WHERE "_RowId" = ' || "_RowId"::TEXT || ' AND NOT (' || "SchemaSmith"."StripLeadingSelect"("ShouldApplyExpression") || ');', CHR(10))
     INTO sql_script
     FROM temp_mv_indexes
     WHERE NULLIF("ShouldApplyExpression", '') IS NOT NULL;
