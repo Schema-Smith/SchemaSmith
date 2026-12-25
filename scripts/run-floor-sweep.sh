@@ -60,6 +60,16 @@ PROJS=(
   'SchemaTongs/SchemaTongs.IntegrationTests/SchemaTongs.IntegrationTests.csproj'
   'DataTongs/DataTongs.IntegrationTests/DataTongs.IntegrationTests.csproj'
 )
+# FLOOR_PROJECTS=SchemaTongs.IntegrationTests,... runs only those projects, for a question about one of them.
+if [ -n "${FLOOR_PROJECTS:-}" ]; then
+  chosen=()
+  for want in ${FLOOR_PROJECTS//,/ }; do
+    found=0
+    for proj in "${PROJS[@]}"; do [ "$(basename "$proj" .csproj)" != "$want" ] || { chosen+=("$proj"); found=1; }; done
+    [ "$found" = "1" ] || { echo "FAIL: FLOOR_PROJECTS names $want, which is none of: $(for p in "${PROJS[@]}"; do basename "$p" .csproj; done | xargs)"; exit 1; }
+  done
+  PROJS=("${chosen[@]}")
+fi
 KEEP=${KEEP_CONTAINERS:-0}
 . scripts/gate-ledger.sh
 # SWEEP_TESTS=<file> runs chosen tests instead of the whole suites: a line per test assembly, its built .dll, a tab and a
@@ -182,8 +192,20 @@ assert_latest_is_covered() {
   fi
 }
 
-# <name> <image:tag> : whether FLOOR_FILTER leaves this band in.
-band_chosen() { [ -z "${FLOOR_FILTER:-}" ] || printf '%s' ",$FLOOR_FILTER," | grep -qF -e ",$1," -e ",$2,"; }
+# <name> <image:tag> : whether FLOOR_FILTER, and FLOOR_RESUME's bands passed before, leave this band in.
+band_chosen() { case "$done_before" in *" $1 "*) return 1 ;; esac; [ -z "${FLOOR_FILTER:-}" ] || printf '%s' ",$FLOOR_FILTER," | grep -qF -e ",$1," -e ",$2,"; }
+
+# A band counts toward the gate when all of its projects passed on the inputs the run started with.
+all_bands() { for f in "${FLOORS[@]}"; do printf '%s\n' "${f%%:*}"; done; }
+inputs=""
+if [ -z "${SWEEP_TESTS:-}${FLOOR_PROJECTS:-}" ]; then inputs=$(gate_py inputs floor) || exit 1; fi
+done_before=" "
+if [ "${FLOOR_RESUME:-0}" = "1" ]; then
+  [ -n "$inputs" ] || { echo "FAIL: FLOOR_RESUME is for whole bands, not chosen projects or tests."; exit 1; }
+  open=" $(gate_py bands-open floor $(all_bands) | tr '\n' ' ')" || exit 1
+  for name in $(all_bands); do case "$open" in *" $name "*) ;; *) done_before="$done_before$name " ;; esac; done
+  echo "Passed before on these inputs, not run again:${done_before% }"
+fi
 
 echo "===== Version-floor sweep ====="
 # Asked of every band before the first one: a name found taken hours in would cost the whole run.
@@ -225,6 +247,8 @@ fi
 # For re-running the bands a change actually affects instead of the whole list. The full sweep is
 # still what certifies a release -- this exists so that "I added two bands" does not mean re-running
 # sixteen that already passed on the same commit.
+# FLOOR_RESUME=1 leaves out the bands that have passed on the same inputs, in an earlier or a stopped run, so a sweep can
+# also be made of filtered runs: the gate is recorded by the run after which every band has passed.
 # Each band's result, with its times, goes to bands.txt as the band ends, so a stopped sweep leaves what it knows.
 RED=0; band=""
 end_band() {
@@ -233,13 +257,14 @@ end_band() {
   [ "$FAILED" = "0" ] || { result=RED; RED=1; }
   mkdir -p "$TRX_DIR"
   echo "$band: $result, $band_started to $(date '+%m-%d %H:%M:%S')" | tee -a "$TRX_DIR/bands.txt" | sed 's/^/  /'
+  [ "$result" != "green" ] || [ -z "$inputs" ] || gate_py band-pass floor "$band_name" "$inputs"
   band=""; FAILED=0
 }
 for f in "${FLOORS[@]}"; do
   IFS=':' read -r name image tag port category <<< "$f"
   band_chosen "$name" "$image:$tag" || continue
   end_band
-  band="$image:$tag"; band_started=$(date '+%m-%d %H:%M:%S')
+  band="$image:$tag"; band_name=$name; band_started=$(date '+%m-%d %H:%M:%S')
   RAN=$((RAN + 1))
   echo ""
   echo "--- $image:$tag  (port $port, category $category), started $band_started ---"
@@ -364,18 +389,21 @@ end_band
 FAILED=$RED
 
 echo ""
-[ $RAN -gt 0 ] || { echo "FAIL: FLOOR_FILTER=$FLOOR_FILTER names no band, so nothing ran."; exit 1; }
+[ $RAN -gt 0 ] || [ "$done_before" != " " ] || { echo "FAIL: FLOOR_FILTER=${FLOOR_FILTER:-} names no band, so nothing ran."; exit 1; }
 echo "TRX results: $TRX_DIR"
 if [ -n "${SWEEP_TESTS:-}" ]; then
   echo "Chosen tests only: no gate pass is recorded."
   exit $FAILED
 fi
-if [ "$FAILED" = "0" ]; then
+left=$(all_bands | xargs)
+[ -z "$inputs" ] || left=$(gate_py bands-open floor $left | xargs)
+if [ "$FAILED" = "0" ] && [ -n "$left" ]; then
+  echo "PASS for the bands run. The gate is not recorded: no pass on these inputs for $left."
+elif [ "$FAILED" = "0" ]; then
   echo "PASS: every version floor is green."
   echo "Run scripts/check-sweep-record.sh and the pre-push lint too -- this covers only the engine floors."
 else
   echo "FAIL: at least one floor is red. Fix before pushing; a CI round-trip costs a full three-engine matrix."
 fi
-# A FLOOR_FILTER subset is not the gate.
-[ "$FAILED" = "0" ] && [ -z "${FLOOR_FILTER:-}" ] && gate_record floor
+[ "$FAILED" = "0" ] && [ -z "$left" ] && gate_record floor
 exit $FAILED

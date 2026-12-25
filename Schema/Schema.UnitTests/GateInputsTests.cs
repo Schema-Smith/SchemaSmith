@@ -53,6 +53,15 @@ public class GateInputsTests
         Assert.That(exit, Is.EqualTo(0), output);
     }
 
+    // The floor sweep takes most of a day: a band that passed on these inputs counts when the sweep is run again, and one
+    // that passed on others, or belongs to another gate, does not.
+    [Test]
+    public void ABandsPass_CountsOnlyForItsGateAndTheInputsItRanOn()
+    {
+        var (exit, output) = CiTestedPathsTests.Python(Ledger, "selftest-bands");
+        Assert.That(exit, Is.EqualTo(0), output);
+    }
+
     // status reads which gates have passed on a tree without recording anything, so a pass measured on another machine
     // can be checked before and after it is recorded here.
     [Test]

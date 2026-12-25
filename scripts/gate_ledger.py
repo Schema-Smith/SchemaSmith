@@ -8,6 +8,10 @@
   check-push BASE [C] [--target REF]   exit 1 unless every gate the changes from BASE to C (HEAD) reach passed on C's
                        inputs; for a REF other than main with no open pull request (a backup push), the pre-test checks only
   why GATE [--commit C]          the files that make GATE stale: what changed among its inputs since the tree it last passed on
+  inputs GATE          the hash of GATE's inputs in the working tree
+  band-pass GATE BAND HASH   record that one BAND of GATE passed on inputs HASH; exit 1, recording nothing, when the
+                       working tree's inputs are no longer those
+  bands-open GATE BAND...    the BANDs with no recorded pass on the working tree's inputs, one per line
   reaching GATE        of the paths on standard input, those that feed GATE ('genuine' is the old-server sweep)
   map                  every tracked or new file and the gates it feeds, tab-separated
   selects              every filter the gates select tests with, one per line
@@ -32,6 +36,7 @@ ROOT = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=Tr
 GIT_DIR = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], capture_output=True, text=True, check=True, cwd=ROOT).stdout.strip()
 MAP = json.load(open(os.path.join(ROOT, "scripts", "gate-inputs.json"), encoding="utf-8"))
 LEDGER = os.path.join(GIT_DIR, "schemasmith-gates")
+BANDS = os.path.join(GIT_DIR, "schemasmith-gate-bands")
 MARKER = os.path.join(GIT_DIR, "schemasmith-pretest-ok")
 
 
@@ -185,6 +190,12 @@ def gate_status(tree, ledger, marker):
     return rows
 
 
+def bands_open(lines, gate, bands, inputs):
+    """Which of a gate's bands have no pass on these inputs. A run adds a line per band, so two runs can record at once."""
+    passed = {fields[1] for fields in map(str.split, lines) if len(fields) > 2 and fields[0] == gate and fields[2] == inputs}
+    return [band for band in bands if band not in passed]
+
+
 def recorded(tree, commit, now):
     """What a ledger line says after the input hash: the tree, the commit ('+' when the tree is not that commit's), the time."""
     head = git("rev-parse", commit).strip()
@@ -314,6 +325,27 @@ def main(argv):
             wrong.append("floor: the changed inputs are not the ones that feed it")
         print("\n".join(wrong) or "selftest-why passed", file=sys.stderr if wrong else sys.stdout)
         return 1 if wrong else 0
+    if command == "inputs":
+        print(input_hash(argv[2], working_tree()))
+        return 0
+    if command == "band-pass":
+        gate, band, inputs = argv[2:5]
+        tree = working_tree()
+        if input_hash(gate, tree) != inputs:
+            print(f"{band} passed, but what feeds {gate} has changed since it started, so its pass is not recorded.", file=sys.stderr)
+            return 1
+        with open(BANDS, "a", encoding="ascii") as f:
+            f.write(" ".join([gate, band, inputs, *recorded(tree, "HEAD", datetime.datetime.now())]) + "\n")
+        return 0
+    if command == "bands-open":
+        lines = open(BANDS, encoding="ascii").read().splitlines() if os.path.exists(BANDS) else []
+        print("\n".join(bands_open(lines, argv[2], argv[3:], input_hash(argv[2], working_tree()))))
+        return 0
+    if command == "selftest-bands":
+        lines = ["floor a now tree", "floor b then tree", "linux c now tree", "floor d", "floor b now tree"]
+        got = bands_open(lines, "floor", ["a", "b", "c", "d", "e"], "now")
+        print("selftest-bands passed" if got == ["c", "d", "e"] else f"open: {got}, expected c, d and e", file=sys.stdout if got == ["c", "d", "e"] else sys.stderr)
+        return 0 if got == ["c", "d", "e"] else 1
     if command == "selftest-status":
         tree = git("rev-parse", "HEAD^{tree}").strip()
         gates = list(MAP["gates"])
