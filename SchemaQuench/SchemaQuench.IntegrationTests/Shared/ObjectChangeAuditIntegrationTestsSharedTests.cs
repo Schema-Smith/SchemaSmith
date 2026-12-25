@@ -440,8 +440,8 @@ public abstract class ObjectChangeAuditIntegrationTestsSharedTests : BaseTableQu
             conn.Open();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT @@lower_case_table_names";
-            Assume.That(System.Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture), Is.Zero,
-                "the server folds table names, so two tables differing only in case cannot both exist");
+            if (System.Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) != 0)
+                Assert.Ignore("the server folds table names, so two tables differing only in case cannot both exist");
         }
         var preview = RebuildWithAKeyInto(whatIf: true, "NO ACTION", DeployedKey, "fkcasechild");
         var run = RebuildWithAKeyInto(whatIf: false, "NO ACTION", DeployedKey, "fkcasechild");

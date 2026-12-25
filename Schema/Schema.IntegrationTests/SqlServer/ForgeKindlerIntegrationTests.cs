@@ -142,7 +142,7 @@ public class ForgeKindlerIntegrationTests
         // footgun at the source: no caller can silently downgrade the version-gated helpers.
         using var command = _connection.CreateCommand();
         var detected = TargetVersionDetector.Detect(command, Platform.SqlServer).ServerComparable;
-        Assume.That(detected, Is.GreaterThan(0), "the server version must be detectable for this test to bite");
+        Assert.That(detected, Is.GreaterThan(0), "the server version must be detectable for this test to bite");
 
         ForgeKindler.KindleTheForge(command, Platform.SqlServer, forceReKindle: true, serverMajorVersion: 0);
 

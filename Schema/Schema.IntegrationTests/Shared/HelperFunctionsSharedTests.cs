@@ -186,7 +186,7 @@ public abstract class HelperFunctionsSharedTests
         using (var gate = _connection.CreateCommand())
         {
             gate.CommandText = "SELECT SchemaSmith_SupportsCheckConstraints()";
-            Assume.That(System.Convert.ToInt32(gate.ExecuteScalar()), Is.EqualTo(1), "no CHECK_CONSTRAINTS before MySQL 8.0.16");
+            if (System.Convert.ToInt32(gate.ExecuteScalar()) != 1) Assert.Ignore("no CHECK_CONSTRAINTS before MySQL 8.0.16");
         }
         using var create = _connection.CreateCommand();
         create.CommandText = "CREATE TABLE ck_probe (`d\\f é` INT, CONSTRAINT ck_probe_a CHECK (`d\\f é` > 0 AND 'a\\'b' like '%x%'))";

@@ -361,7 +361,7 @@ public class JsonSchemaCheckMessageTests
         try
         {
             Thread.CurrentThread.CurrentCulture = new CultureInfo("tr-TR");
-            Assume.That((1.5m).ToString(), Is.EqualTo("1,5"), "tr-TR is not in force");
+            Assert.That((1.5m).ToString(), Is.EqualTo("1,5"), "tr-TR is not in force");
 
             Assert.That(ColumnExtensionMessages(@"{ ""Ratio"": 0.25 }"),
                 Is.EqualTo(new[] { "'Ratio' at #/Columns[0].Extensions.Ratio is the number 0.25; it must be greater than 0.5" }));

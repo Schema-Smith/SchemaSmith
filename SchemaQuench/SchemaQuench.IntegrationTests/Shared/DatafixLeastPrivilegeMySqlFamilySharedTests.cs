@@ -176,7 +176,7 @@ public abstract class DatafixLeastPrivilegeMySqlFamilySharedTests : ObjectScript
     [Test]
     public void ADatafixObjectScript_AsTheDocumentedAccount_PutsTheGrantsBack()
     {
-        Assume.That(CreatorGetsNoRightsOnItsRoutine(), Is.False, "this server gives a routine's creator no right on it; the next test is for it");
+        if (CreatorGetsNoRightsOnItsRoutine()) Assert.Ignore("this server gives a routine's creator no right on it; the next test is for it");
         ArrangeTheDatafix(withRecordDelete: true, withObjectScript: true);
 
         var run = RunTheDatafix();
@@ -197,7 +197,7 @@ public abstract class DatafixLeastPrivilegeMySqlFamilySharedTests : ObjectScript
     [Test]
     public void ADatafixObjectScript_OnAServerThatGivesTheCreatorNoRightsOnIt_FailsListingTheGrants_WhichPutThemBack()
     {
-        Assume.That(CreatorGetsNoRightsOnItsRoutine(), Is.True, "this server gives a routine's creator its rights on it");
+        if (!CreatorGetsNoRightsOnItsRoutine()) Assert.Ignore("this server gives a routine's creator its rights on it");
         ArrangeTheDatafix(withRecordDelete: true, withObjectScript: true);
         var rightsBefore = RoutineRights();
         var accountBefore = GrantsOf(_account);

@@ -206,8 +206,8 @@ public class TableQuench_ExpressionMapAdoptTests : BaseTableQuenchTests
             RunTableQuenchProc(cmd, json);
             var stored = Scalar(cmd, $"SELECT pg_get_expr(conbin, conrelid) FROM pg_constraint WHERE conname = 'ck_{t}'");
             Exec(cmd, $"""ALTER TABLE public."{t}" DROP CONSTRAINT "ck_{t}"; ALTER TABLE public."{t}" ADD CONSTRAINT "ck_{t}" CHECK ({stored});""");
-            Assume.That(Scalar(cmd, $"SELECT pg_get_expr(conbin, conrelid) FROM pg_constraint WHERE conname = 'ck_{t}'"), Is.Not.EqualTo(stored),
-                "this server re-parses the rendering into the same text, so there is nothing to show");
+            if (Scalar(cmd, $"SELECT pg_get_expr(conbin, conrelid) FROM pg_constraint WHERE conname = 'ck_{t}'") == stored)
+                Assert.Ignore("this server re-parses the rendering into the same text, so there is nothing to show");
             Exec(cmd, $"""UPDATE "SchemaSmith"."ExpressionMap" SET "EngineVersion" = '9.6.24' WHERE "ObjectTable" = '{t}'""");
             var before = Scalar(cmd, $"SELECT oid FROM pg_constraint WHERE conname = 'ck_{t}'");
             Exec(cmd, """DELETE FROM "SchemaSmith"."ChangeAudit" WHERE "SessionId" = pg_backend_pid()""");

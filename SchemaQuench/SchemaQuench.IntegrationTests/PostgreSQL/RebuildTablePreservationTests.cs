@@ -613,7 +613,7 @@ END $t$;");
         NpgsqlConnection.ClearAllPools();
         using var r = Seeded();
         var v18 = Convert.ToInt32(r.Scalar("SELECT current_setting('server_version_num')::int")) >= 180000;
-        if (notEnforced) Assume.That(v18, "NOT ENFORCED arrived in PostgreSQL 18");
+        if (notEnforced && !v18) Assert.Ignore("NOT ENFORCED arrived in PostgreSQL 18");
         var weak = notEnforced ? "NOT ENFORCED" : "NOT VALID";
         r.Exec($@"CREATE TABLE ""{r.Other}"".""W"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL); INSERT INTO ""{r.Other}"".""W"" VALUES (1, 1);
                   ALTER TABLE ""{r.Other}"".""W"" ADD CONSTRAINT fk_w FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"") {weak};

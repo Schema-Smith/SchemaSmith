@@ -94,7 +94,7 @@ public abstract class DatabaseCollationMismatchSharedTests
     [Test]
     public void ADeployIntoADifferentlyCollatedDatabase_Succeeds()
     {
-        Assume.That(_dbCollation, Is.Not.EqualTo(ScalarStr("SELECT @@collation_connection")),
+        Assert.That(_dbCollation, Is.Not.EqualTo(ScalarStr("SELECT @@collation_connection")),
             "the test database's collation must differ from the session's, or this proves nothing");
 
         Assert.DoesNotThrow(() => RunTableQuench(TableJson()),
