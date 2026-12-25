@@ -954,7 +954,7 @@ BEGIN
       LEFT JOIN _SchemaSmith_FkColNew cn
              ON cn.TableKey = SchemaSmith_IdentifierKey(kcu.TABLE_NAME) AND cn.ColumnKey = SchemaSmith_NameKeyCI(kcu.COLUMN_NAME)
       LEFT JOIN _SchemaSmith_FkColNewRef pn
-             ON CAST(kcu.REFERENCED_TABLE_SCHEMA AS BINARY) = CAST(kcu.TABLE_SCHEMA AS BINARY)
+             ON kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
             AND pn.TableKey = SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) AND pn.ColumnKey = SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME)
      WHERE kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
        AND kcu.REFERENCED_TABLE_NAME IS NOT NULL;
@@ -975,7 +975,7 @@ BEGIN
     SELECT p.TableName FROM _SchemaSmith_FkChangePairs p JOIN _SchemaSmith_FkChangeKeys k ON k.TableName = p.TableName AND k.ConstraintName = p.ConstraintName;
     INSERT IGNORE INTO _SchemaSmith_FkChangeTables (TableName)
     SELECT p.RefTable FROM _SchemaSmith_FkChangePairs p JOIN _SchemaSmith_FkChangeKeys k ON k.TableName = p.TableName AND k.ConstraintName = p.ConstraintName
-     WHERE CAST(p.RefSchema AS BINARY) = CAST(CONVERT(v_DbCi USING utf8mb4) AS BINARY);
+     WHERE SchemaSmith_IdentifierKey(p.RefSchema) = v_DbKey;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkChangeChecks;
     CREATE TEMPORARY TABLE _SchemaSmith_FkChangeChecks (RowId INT AUTO_INCREMENT PRIMARY KEY, Kind VARCHAR(12), Label TEXT, Detail TEXT, Stmt TEXT, CountStmt TEXT)
@@ -4567,7 +4567,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         ON snap.TableKey = i.TableKey
     JOIN SchemaSmith_ProductOwnership po
         ON CAST(po.ProductName AS BINARY) = CAST(p_ProductName AS BINARY)
-        AND CAST(po.ObjectSchema AS BINARY) = CAST(p_DatabaseName AS BINARY)
+        AND SchemaSmith_IdentifierKey(po.ObjectSchema) = v_DbKey
         AND po.ObjectType = 'INDEX'
         AND SchemaSmith_OwnedKeyMatches(po.ObjectName, snap.TableKey, snap.IndexKey) = 1
     WHERE i.IsPrimaryKey = 0
@@ -4633,7 +4633,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             ON SchemaSmith_OwnedKeyMatches(po.ObjectName, r.TableKey, r.OldIndexKey) = 1
         SET po.ObjectName = CONCAT(r.TableName, '.', r.NewIndexName)
         WHERE CAST(po.ProductName AS BINARY) = CAST(p_ProductName AS BINARY)
-          AND CAST(po.ObjectSchema AS BINARY) = CAST(p_DatabaseName AS BINARY)
+          AND SchemaSmith_IdentifierKey(po.ObjectSchema) = v_DbKey
           AND po.ObjectType = 'INDEX';
     END IF;
 

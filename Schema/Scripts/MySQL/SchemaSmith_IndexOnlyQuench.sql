@@ -281,7 +281,7 @@ BEGIN
         ON snap.TableKey = i.TableKey
     JOIN SchemaSmith_ProductOwnership po
         ON CAST(po.ProductName AS BINARY) = CAST(p_ProductName AS BINARY)
-        AND CAST(po.ObjectSchema AS BINARY) = CAST(p_DatabaseName AS BINARY)
+        AND SchemaSmith_IdentifierKey(po.ObjectSchema) = v_DbKey
         AND po.ObjectType = 'INDEX'
         AND SchemaSmith_OwnedKeyMatches(po.ObjectName, snap.TableKey, snap.IndexKey) = 1
     WHERE i.IsPrimaryKey = 0
@@ -348,7 +348,7 @@ BEGIN
             ON SchemaSmith_OwnedKeyMatches(po.ObjectName, r.TableKey, r.OldIndexKey) = 1
         SET po.ObjectName = CONCAT(r.TableName, '.', r.NewIndexName)
         WHERE CAST(po.ProductName AS BINARY) = CAST(p_ProductName AS BINARY)
-          AND CAST(po.ObjectSchema AS BINARY) = CAST(p_DatabaseName AS BINARY)
+          AND SchemaSmith_IdentifierKey(po.ObjectSchema) = v_DbKey
           AND po.ObjectType = 'INDEX';
     END IF;
 
@@ -1127,7 +1127,7 @@ BEGIN
           AND EXISTS (
               SELECT 1 FROM SchemaSmith_ProductOwnership po
               WHERE CAST(po.ProductName AS BINARY) = CAST(p_ProductName AS BINARY)
-                AND CAST(po.ObjectSchema AS BINARY) = CAST(p_DatabaseName AS BINARY)
+                AND SchemaSmith_IdentifierKey(po.ObjectSchema) = v_DbKey
                 AND po.ObjectType = 'INDEX'
                 AND SchemaSmith_OwnedKeyMatches(po.ObjectName, s.TableKey, s.IndexKey) = 1
           )

@@ -50,7 +50,7 @@ proc: BEGIN
     -- default, and mixing them is an error rather than a wrong answer.
     SELECT (
         SELECT COUNT(*) FROM SchemaSmith_ExpressionMap em
-         WHERE CAST(em.ObjectSchema AS BINARY) = CAST(p_DatabaseName AS BINARY)
+         WHERE SchemaSmith_IdentifierKey(em.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
            AND CAST(em.EngineVersion AS BINARY) != CAST(VERSION() AS BINARY)
            -- A row left by a table dropped outside the deploy and created again in this one recorded nothing the run kept.
            AND NOT EXISTS (SELECT 1 FROM SchemaSmith_ChangeAudit a

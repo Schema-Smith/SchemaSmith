@@ -168,6 +168,32 @@ public class MySqlScriptGuardTests
     }
 
     /// <summary>
+    /// With lower_case_table_names=1 the catalog spells the deploy's database in lower case, whatever spelling the target
+    /// was given, so a byte-for-byte comparison of the two finds nothing and the step it belongs to is skipped in silence.
+    /// Database names are compared through SchemaSmith_IdentifierKey. No default-setting server can show the miss.
+    /// </summary>
+    [Test]
+    public void NoDatabaseName_IsComparedByteForByte()
+    {
+        var offenders = new List<string>();
+        var keyComparisons = 0;
+        foreach (var (name, sql) in Scripts())
+        {
+            var code = Regex.Replace(sql, @"--[^\r\n]*", string.Empty);
+            keyComparisons += Regex.Matches(code, @"SchemaSmith_IdentifierKey\((?:\w+\.)?\w*Schema\w*\)\s*=", RegexOptions.IgnoreCase).Count;
+            foreach (Match m in Regex.Matches(code,
+                         @"CAST\(\s*(?:CONVERT\(\s*)?(?:v_DbCi|p_DatabaseName|p_Schema|DATABASE\(\)|(?:\w+\.)?(?:TABLE_SCHEMA|CONSTRAINT_SCHEMA|REFERENCED_TABLE_SCHEMA))\s*(?:USING\s+\w+\s*\))?\s*AS\s+BINARY\s*\)",
+                         RegexOptions.IgnoreCase))
+                offenders.Add($"{name}: {Regex.Replace(code[code.LastIndexOf('\n', m.Index)..(m.Index + m.Length)], @"\s+", " ").Trim()}");
+        }
+
+        Assert.That(keyComparisons, Is.GreaterThan(80), "too few schema-key comparisons found; the scan is broken");
+        Assert.That(offenders, Is.Empty,
+            "A database name is compared byte for byte, which misses the deploy's own database where the server stores "
+            + "names in lower case. Compare SchemaSmith_IdentifierKey of both sides:\n  " + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>
     /// Every working table the scripts create has a primary key. A server running MariaDB's innodb_force_primary_key
     /// or MySQL's sql_require_primary_key refuses a temporary table without one too, so a single keyless table fails
     /// every deploy there.

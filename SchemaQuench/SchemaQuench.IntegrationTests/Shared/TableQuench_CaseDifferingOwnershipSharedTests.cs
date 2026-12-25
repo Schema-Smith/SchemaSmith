@@ -99,6 +99,42 @@ public abstract class TableQuench_CaseDifferingOwnershipSharedTests : BaseTableQ
         }
     }
 
+    // The ownership row carries the database as the earlier deploy's target spelled it. A server that folds names reads
+    // both spellings as one database, so the index is renamed; elsewhere the row belongs to another database.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AnIndexOwnedUnderAnotherSpellingOfTheDatabase_IsRenamedWhereTheServerFoldsNames(bool indexOnly)
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mainDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        CleanUp(cmd);
+        try
+        {
+            Exec(cmd, $"CREATE TABLE `{Upper}` (`id` INT NOT NULL PRIMARY KEY, `a` INT NULL, INDEX `ix_old` (`a`))");
+            Exec(cmd, "INSERT INTO SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName) "
+                      + $"VALUES ('{ProductUpper}', '', '{_mainDb.ToUpperInvariant()}', 'INDEX', '{Upper}.ix_old')");
+            var json = $$"""
+                { "Name": "{{Upper}}",
+                  "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "a", "DataType": "INT", "Nullable": true } ],
+                  "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" }, { "Name": "ix_new", "IndexColumns": "a" } ] }
+                """;
+
+            RunTableQuenchProc(cmd, indexOnly ? $"[{json}]" : json, indexOnly, productName: ProductUpper);
+
+            var renamed = Scalar(cmd, $"SELECT COUNT(*) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ActionType = 'renamed' AND ObjectName = '{Upper}.ix_new'");
+            Assert.That(renamed, Is.EqualTo(Scalar(cmd, "SELECT IF(@@lower_case_table_names = 0, 0, 1)")),
+                "an index is renamed exactly where the server reads the two spellings as one database");
+        }
+        finally
+        {
+            CleanUp(cmd);
+            conn.Close();
+        }
+    }
+
     // BINARY on ObjectName: without it this lookup is itself case-insensitive and would report the
     // first product for both tables -- reading the bug back as a pass.
     private string OwnerOf(IDbCommand cmd, string table) =>
