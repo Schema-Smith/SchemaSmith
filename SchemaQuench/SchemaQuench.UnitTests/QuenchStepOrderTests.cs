@@ -69,7 +69,8 @@ public class QuenchStepOrderTests
 
     internal static Recording RunWith(Platform platform, Template template, bool whatIf, bool updateTables = true, bool deliverData = false, ICheckpointing checkpointing = null,
         Action<IConfigurationRoot> configure = null, Action<IDbCommand> onExecute = null, bool expectSuccess = true, Action<DatabaseQuench> capture = null,
-        Action<IDbConnectionFactory, IDbConnection> configureFactory = null, ChangeAuditCapture changeAudit = null, Func<string, IDataReader> readerFor = null, string serverVersion = null)
+        Action<IDbConnectionFactory, IDbConnection> configureFactory = null, ChangeAuditCapture changeAudit = null, Func<string, IDataReader> readerFor = null, string serverVersion = null,
+        Func<string, object> scalarFor = null)
     {
         var recording = new Recording();
         FactoryContainer.Register<IFile>(Substitute.For<IFile>());
@@ -108,7 +109,7 @@ public class QuenchStepOrderTests
             if (text.Contains("sp_getapplock")) return 0;
             if (text.Contains("pg_try_advisory_lock")) return true;
             if (text.Contains("GET_LOCK(")) return 1L;
-            return null;
+            return scalarFor?.Invoke(text);
         });
         command.ExecuteReader().Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return readerFor?.Invoke(command.CommandText ?? "") ?? new DataTable().CreateDataReader(); });
         command.ExecuteReader(Arg.Any<CommandBehavior>()).Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return readerFor?.Invoke(command.CommandText ?? "") ?? new DataTable().CreateDataReader(); });
@@ -134,6 +135,33 @@ public class QuenchStepOrderTests
         if (expectSuccess)
             Assert.That(quench.QuenchSuccessful, Is.True, $"the recorded run completed: {quench.LastFailure}");
         return recording;
+    }
+
+    // #928: a changed computed column is off the table from the modify step until the step that adds it. A deploy that stops in
+    // between puts it back, and its checkpoint must then not say the change is made, or the resumed deploy keeps the old one.
+    [TestCase("MissingIndexesAndConstraintsQuench", 1, true, TestName = "AStopBeforeTheAdd_PutsTheComputedColumnsBack_AndForgetsTheModifyStep")]
+    [TestCase("MissingIndexesAndConstraintsQuench", 0, false, TestName = "AStopWithNoComputedColumnMissing_PutsNothingBack_AndKeepsTheModifyStep")]
+    [TestCase("ForeignKeyQuench", 1, false, TestName = "AStopAfterTheAdd_PutsNothingBack_AndKeepsTheModifyStep")]
+    public void AStoppedDeploy_AndTheComputedColumnsItDropped(string failingProcedure, int missing, bool putsBack)
+    {
+        var checkpoints = Substitute.For<ICheckpointing>();
+        checkpoints.GetDatabaseCheckpointSummary(Arg.Any<TrackingScope>()).Returns(DatabaseCheckpointSummary.Empty);
+        checkpoints.When(c => c.Track(Arg.Any<TrackingScope>(), Arg.Any<string>(), Arg.Any<Action>())).Do(ci => ci.ArgAt<Action>(2)());
+
+        var run = RunWith(Platform.SqlServer, TemplateWithATable(), whatIf: false, expectSuccess: false, checkpointing: checkpoints,
+            onExecute: c =>
+            {
+                if (Procedures([c.CommandText]).Contains(failingProcedure)) throw new InvalidOperationException("the server refused it");
+            },
+            configureFactory: (_, connection) => connection.State.Returns(ConnectionState.Open),
+            scalarFor: text => text.Contains("#DroppedComputedColumns") ? missing : null);
+
+        Assert.That(Procedures(run.Statements), Does.Contain(failingProcedure), "setup: the deploy reached the step that fails");
+        Assert.Multiple(() =>
+        {
+            Assert.That(Procedures(run.Statements).Contains("PutBackComputedColumns"), Is.EqualTo(putsBack));
+            checkpoints.Received(putsBack ? 1 : 0).ForgetStep(Arg.Any<TrackingScope>(), CheckpointNames.ModifiedTables);
+        });
     }
 
     // The work unit's extra connections open inside the try whose finally releases them: when one fails to open, those

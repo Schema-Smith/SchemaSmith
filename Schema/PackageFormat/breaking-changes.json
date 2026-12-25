@@ -157,6 +157,16 @@
       "packageFormat": false
     },
     {
+      "release": "Unreleased",
+      "entry": "A content file with two keys for one column is refused",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "`AcceptDestructive` names a change in the case the target keeps apart",
+      "packageFormat": false
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

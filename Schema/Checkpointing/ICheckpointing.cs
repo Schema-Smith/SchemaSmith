@@ -44,6 +44,12 @@ public interface ICheckpointing
     void MarkStepCompleted(TrackingScope scope, string stepName);
 
     /// <summary>
+    /// Removes a finished step from the record, for a failed run that has undone what the step did: the resumed run then
+    /// runs it again. Nothing is written when the step was not recorded.
+    /// </summary>
+    void ForgetStep(TrackingScope scope, string stepName);
+
+    /// <summary>
     /// Record a script as complete without running any work. Use this when the caller
     /// owns the orchestration and only wants to mark success-after-the-fact.
     /// </summary>

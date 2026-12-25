@@ -795,6 +795,53 @@ SELECT STRING_AGG(CAST(CONCAT(i.[name] COLLATE DATABASE_DEFAULT, ' ', i.[type_de
         }
     }
 
+    // #927. With a memory-optimized table in the template the replacement has no transaction to put the column back, so the
+    // refusal before the drop is all there is.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AComputedColumnMadeNotNullWithoutADefault_IsRefusedBeforeTheDrop_WithAMemoryOptimizedTableInTheTemplate(bool onTheMemoryOptimizedTable)
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        string disk = $"RepDisk_{uid}", mo = $"RepMo_{uid}", changed = onTheMemoryOptimizedTable ? mo : disk;
+        const string plain = "\"Name\": \"[Val]\", \"DataType\": \"NVARCHAR(50)\",  \"Nullable\": true";
+        string Package(string val)
+        {
+            string With(string json) => System.Text.RegularExpressions.Regex.Replace(json, "\"Name\": \"\\[Val\\]\"[^}]*", val + " ");
+            string diskJson = WithDiskTable(disk), moJson = OneIndexMemOptTable(mo);
+            if (onTheMemoryOptimizedTable) moJson = With(moJson); else diskJson = With(diskJson);
+            return "[" + diskJson.Trim('[', ']', '\r', '\n') + "," + moJson.Trim('[', ']', '\r', '\n') + "]";
+        }
+
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        if (onTheMemoryOptimizedTable)
+        {
+            cmd.CommandText = "SELECT SchemaSmith.fn_ServerMajorVersion()";
+            if (Convert.ToInt32(cmd.ExecuteScalar()) < 14) Assert.Ignore("A memory-optimized table takes a computed column from SQL Server 2017.");
+        }
+
+        try
+        {
+            RunTableQuenchProc(cmd, Package("\"Name\": \"[Val]\", \"ComputedExpression\": \"[Id]*(2)\""), productName: $"Rep_{uid}");
+            cmd.CommandText = $"INSERT dbo.[{changed}] (Id) VALUES (1)";
+            cmd.ExecuteNonQuery();
+
+            foreach (var whatIf in new[] { true, false })
+            {
+                var refused = Assert.Catch<SqlException>(() => RunTableQuenchProc(cmd, Package(plain.Replace("true", "false")), productName: $"Rep_{uid}", whatIf: whatIf));
+                Assert.That(refused!.Message, Does.Contain($"[dbo].[{changed}].[Val]").And.Contain("without a Default"), $"whatIf {whatIf}");
+                cmd.CommandText = $"SELECT [Val] FROM dbo.[{changed}]";
+                Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(2), "the computed column is still there");
+            }
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS dbo.[{disk}], dbo.[{mo}]";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     // Without the transaction a killed deploy leaves the policy off, so the next one creates it again from the record the
     // first kept, but not while the deploy that took it off is still running.
     [Test]

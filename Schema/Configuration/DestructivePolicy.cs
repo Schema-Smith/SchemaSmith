@@ -50,15 +50,15 @@ public sealed record DestructivePolicy(string Policy, IReadOnlyList<string> Acce
         var names = (accepted ?? []).SelectMany(v => (v ?? "").Split([';', ','], StringSplitOptions.RemoveEmptyEntries))
             .Select(Normalize)
             .Where(n => n.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(StringComparer.Ordinal)
             .ToList();
         return new DestructivePolicy(policy, names);
     }
 
-    /// <summary>schema.table or schema.table.column as the gate compares it: without delimiters and without case.</summary>
+    /// <summary>schema.table or schema.table.column without delimiters, in the case it was written: the gate compares it as the target compares names (#925).</summary>
     public static string Normalize(string name) =>
-        string.Join(".", name.Trim().Split('.').Select(part => part.Trim().Trim('[', ']', '"', '`').Trim())).ToLowerInvariant();
+        string.Join(".", name.Trim().Split('.').Select(part => part.Trim().Trim('[', ']', '"', '`').Trim()));
 
-    /// <summary>The accepted names as the procedures match them: <c>;name;name;</c>, lower case, no delimiters.</summary>
+    /// <summary>The accepted names as the procedures match them: <c>;name;name;</c>, no delimiters.</summary>
     public string AcceptedForSql => Accepted.Count == 0 ? "" : ";" + string.Join(";", Accepted) + ";";
 }

@@ -429,12 +429,16 @@ public partial class DatabaseQuench
         }
         finally
         {
+            if (!completed && _computedColumnsMayBeOff) PutBackComputedColumnsAfterAFailure(lanes.Table);
             if (!completed && _foreignKeysMayBeOff) PutBackForeignKeysAfterAFailure(lanes.Table);
         }
     }
 
     // From the step that takes changed foreign keys off until the step that adds them has finished.
     private bool _foreignKeysMayBeOff;
+
+    // From the step that drops a changed computed column until the step that adds it has finished (SQL Server).
+    private bool _computedColumnsMayBeOff;
 
     private void RunEachQuenchStep(QuenchLanes lanes)
     {
@@ -444,6 +448,7 @@ public partial class DatabaseQuench
             ConfirmDeployLock();
             _currentStep = step.Name;
             if (step.Name is SetAsideForeignKeysStep or CheckpointNames.ForeignKeys) _foreignKeysMayBeOff = true;
+            if (step.Name == CheckpointNames.ModifiedTables) _computedColumnsMayBeOff = _product.Platform.GetBasePlatform() == Platform.SqlServer;
             var sw = Stopwatch.StartNew();
             if (IsWhatIf)
             {
@@ -459,6 +464,7 @@ public partial class DatabaseQuench
             else
                 step.Run();
             if (step.Name == CheckpointNames.ForeignKeys) _foreignKeysMayBeOff = false;
+            if (step.Name == CheckpointNames.IndexesAndConstraints) _computedColumnsMayBeOff = false;
             // A checkpointed step's time is recorded whenever it ran -- in a preview, only when the preview made the same call.
             if (step.CheckpointName != null && (!IsWhatIf || step.Preview == StepPreview.SameCall))
                 RunTiming?.Record(LogPrefix, _databaseName, step.Name, sw.ElapsedMilliseconds, 0);
@@ -515,6 +521,32 @@ public partial class DatabaseQuench
         catch (InvalidOperationException e) { ReportKeysNotPutBack(e); }
         catch (RunFailedException e) { ReportKeysNotPutBack(e); }
     }
+
+    // The new expression may call a function the package creates between the drop and the add, so it cannot be tried before
+    // the drop. What the columns were is known to this session only: one that is gone leaves them for the next deploy to add.
+    private void PutBackComputedColumnsAfterAFailure(IDbCommand tableCommand)
+    {
+        if (_whatIfOnly || tableCommand is not { Connection.State: ConnectionState.Open }) return;
+        try
+        {
+            // Through the target's own sp_executesql, so the names are looked up there whatever database the session is in.
+            tableCommand.CommandText = $@"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].sys.sp_executesql N'
+IF OBJECT_ID(''tempdb..#DroppedComputedColumns'') IS NULL SELECT 0
+ELSE SELECT COUNT(*) FROM #DroppedComputedColumns
+      WHERE COLUMNPROPERTY(OBJECT_ID([Schema] + ''.'' + [TableName]), SchemaSmith.fn_StripBracketWrapping([ColumnName]), ''ColumnId'') IS NULL'";
+            if (tableCommand.ExecuteScalar() is not int missing || missing == 0) return;
+            tableCommand.CommandText = $"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].SchemaSmith.PutBackComputedColumns";
+            ExecuteNonQueryHandlingMessages(tableCommand, retryOnDeadlock: true);
+            // A resumed run would skip the finished step, find the old column and keep it.
+            _checkpointing.ForgetStep(DbScope, CheckpointNames.ModifiedTables);
+        }
+        catch (DbException e) { ReportColumnsNotPutBack(e); }
+        catch (InvalidOperationException e) { ReportColumnsNotPutBack(e); }
+        catch (RunFailedException e) { ReportColumnsNotPutBack(e); }
+    }
+
+    private void ReportColumnsNotPutBack(Exception e) =>
+        SafeProgressLogError($"    A computed column dropped to change its expression could not be put back; the next deploy that succeeds adds it as declared: {e.Message}");
 
     private void ReportKeysNotPutBack(Exception e) =>
         SafeProgressLogError($"    A foreign key taken off for the table data could not be put back, and stays recorded in SchemaSmith's RebuildSetAsideForeignKeys table for the next deploy: {e.Message}");

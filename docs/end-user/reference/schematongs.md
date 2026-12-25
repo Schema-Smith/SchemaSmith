@@ -928,6 +928,7 @@ In schema-template mode, SchemaTongs rewrites extracted content so it is schema-
 | **Column and domain `DataType`** | `tenant_acme.customer_tier`, `tenant_acme.Phone`, `tenant_acme.[My Code]` | `"{{SchemaName}}".customer_tier`, `[{{SchemaName}}].Phone`, `[{{SchemaName}}].[My Code]`, `XML([{{SchemaName}}].[NoteSchema])`: a type in the source schema is each tenant's own; a type in another schema is kept. A SQL Server alias type's name is bracketed only where SQL needs it (a space, dot, parenthesis or reserved word) |
 | **SQL Server history table, ledger view, edge nodes** | Named with the source schema | `HistoryTableSchema` and the ledger view's `Schema` omitted when they are the source schema (they default to the table's); an edge constraint's node tables written without it |
 | **Guards and descriptions in written scripts** | `N'tenant_acme'` in the existence check and the description commands | `N'{{SchemaName}}'`, so each tenant's script checks for and describes its own object |
+| **SQL Server security policies and synonyms** | The source schema's name throughout | `{{SchemaName}}` throughout, inside the script's literals too, so each tenant gets its own policy on its own tables. A synonym's target in the source schema becomes the tenant's own; one in another schema or database is kept |
 
 The rewriter handles three identifier forms for the source schema:
 
@@ -936,7 +937,7 @@ The rewriter handles three identifier forms for the source schema:
 
 All collapse to the token quoted as the engine quotes a name, `[{{SchemaName}}].<name>` on SQL Server and `"{{SchemaName}}".<name>` on PostgreSQL, preserving the original quoting style on the object name, so a tenant whose name needs quoting deploys: one with a capital letter on PostgreSQL, a space or a hyphen on SQL Server. References to any other schema are left untouched. A template extracted before 2026.12.0 wrote a bare `{{SchemaName}}.`; extracting it again gives the quoted form, a one-time difference in every rewritten line. `--Validate` reports a bare token that names an object (`SS-TOK-005`).
 
-> **Note:** The rewriter masks single-quoted string literals before substitution, so a source-schema name embedded inside a `'...'` literal you wrote, such as dynamic SQL, is preserved verbatim; only the literals SchemaTongs itself writes into a guard or a description command are given `{{SchemaName}}`. PostgreSQL dollar-quoted blocks (`$tag$...$tag$`) are not recognized as literals -- content inside them is treated as ordinary SQL and is subject to rewriting. This is a known limitation; the unqualified-identifier audit (below) surfaces affected files for review.
+> **Note:** The rewriter masks single-quoted string literals before substitution, so a source-schema name embedded inside a `'...'` literal you wrote, such as dynamic SQL, is preserved verbatim; only the literals SchemaTongs itself writes, in a guard, a description command, a security policy script or a synonym script, are given `{{SchemaName}}`. PostgreSQL dollar-quoted blocks (`$tag$...$tag$`) are not recognized as literals -- content inside them is treated as ordinary SQL and is subject to rewriting. This is a known limitation; the unqualified-identifier audit (below) surfaces affected files for review.
 
 ### Unqualified ids
 

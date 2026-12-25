@@ -61,6 +61,37 @@ public class TurkishCollationDeployTests(IngestEncoding encoding) : ObjectScript
         command.ExecuteNonQuery();
     }
 
+    // This database keeps names apart by case, so accepting one table no longer accepts its twin, #925.
+    [Test]
+    public void UnderFail_AcceptingATable_DoesNotAcceptTheOneApartOnlyInCase()
+    {
+        static string Table(string name) => $$"""{ "Schema": "[dbo]", "Name": "[{{name}}]", "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false } ] }""";
+        static Dictionary<string, string> Accept(string names) => new() { ["Target:DestructiveChangePolicy"] = "fail", ["Target:AcceptDestructive"] = names };
+        WritePackage("");
+        WriteFile("Tables", "upper.json", Table("tk_Twin"));
+        WriteFile("Tables", "lower.json", Table("tk_twin"));
+        Deploy();
+        Exec("INSERT dbo.tk_twin (id) VALUES (1)");
+        WritePackage("");
+        try
+        {
+            var refused = Deploy(expectSuccess: false, dropRemovedTables: true, settings: Accept("dbo.tk_Twin"));
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused.Audit.Where(r => r.Action == "destructive").Select(r => $"{r.ObjectName} {r.Mode}"),
+                    Is.EquivalentTo(new[] { "dbo.tk_Twin notApplied", "dbo.tk_twin refused" }));
+                Assert.That(Count("SELECT COUNT(*) FROM dbo.tk_twin"), Is.EqualTo(1), "the table that was not named keeps its row");
+            });
+
+            Deploy(dropRemovedTables: true, settings: Accept("dbo.tk_Twin; dbo.tk_twin"));
+            Assert.That(Count("SELECT COUNT(*) FROM sys.tables WHERE [name] IN (N'tk_Twin', N'tk_twin')"), Is.Zero, "both named, both dropped");
+        }
+        finally
+        {
+            Exec("DROP TABLE IF EXISTS dbo.tk_Twin; DROP TABLE IF EXISTS dbo.tk_twin");
+        }
+    }
+
     [Test]
     public void ALowerCaseEncryptionType_DeploysAndIsStoredAsThatType()
     {

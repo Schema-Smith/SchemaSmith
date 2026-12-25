@@ -842,6 +842,27 @@ public class DataDeliveryProcessorTests
     }
 
     [Test]
+    public void DeliverTables_WhatIf_ReportsAFileTheDeployWouldRefuse_InsteadOfWouldDeliver()
+    {
+        var context = MakeContext([new TestTable
+        {
+            Name = "Users", Schema = "dbo",
+            DeliverableColumns = [new TestColumn { Name = "[Id]" }, new TestColumn { Name = "[Name]" }],
+            DataDeliveries = [new DataDelivery { MergeType = "Insert", ContentFile = "users.json" }]
+        }]);
+        context.WhatIf = true;
+        context.ReadFileContent = _ => "[{\"Id\":1,\"Name\":\"a\",\"name\":\"b\"}]";
+
+        var refusal = Assert.Catch(() => new DataDeliveryProcessor().DeliverTables(context));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refusal!.ToString(), Does.Contain("more than one key for column 'Name'"));
+            Assert.That(_logs, Has.None.Contains("Would DELIVER"));
+        });
+    }
+
+    [Test]
     public void DeliverTables_WhatIf_LogsWouldDeliverPerAppliedVariant()
     {
         var processor = new DataDeliveryProcessor();

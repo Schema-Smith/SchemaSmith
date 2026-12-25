@@ -732,6 +732,32 @@ public class DatabaseQuenchTests
         });
     }
 
+    // The record is found again when the folder's gate is true once more, so it has to outlast the deploys in between, #921.
+    [Test]
+    public void ApplyFolderGates_GatedOffMigrationsRecord_IsProtectedUnderAnEarlierSpelling()
+    {
+        var product = new Product { Name = "P", Platform = Platform.SqlServer };
+        var template = new Template { Name = "T", FilePath = "Templates/T/Template.json" };
+        var gated = new TemplateFolder { FolderPath = "Migs", QuenchSlot = TemplateQuenchSlot.Before, ShouldApplyExpression = "SKIP" };
+        foreach (var name in new[] { "fix.sql", "Two.sql", "two.sql" })
+            gated.Scripts.Add(new SqlScript { Name = name, FilePath = $"Templates/T/Migs/{name}" });
+        template.ScriptFolders.Add(gated);
+        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false }, null);
+        quench.PrepareIterationContent();
+        quench.ApplyFolderGates(GateCommand(_ => 0));
+
+        bool Obsolete(string record) => quench.IsObsoleteTrackingEntry(record, quench.IterationBeforeScripts);
+        Assert.Multiple(() =>
+        {
+            Assert.That(Obsolete("Migs/Fix.sql"), Is.False, "the script's record from before it was respelled");
+            Assert.That(Obsolete("Migs/Two.sql"), Is.False, "a script's own record");
+            Assert.That(Obsolete("Migs/TWO.sql"), Is.False, "either of two scripts may have left it");
+            Assert.That(Obsolete("Migs/Other.sql"), Is.True, "no script of the package left this one");
+            if (System.IO.Path.DirectorySeparatorChar == '\\')
+                Assert.That(Obsolete("Templates/T/Migs/fix.sql"), Is.False, "the key a zipped package recorded on Windows before 2026.12.0");
+        });
+    }
+
     [Test]
     public void ApplyFolderGates_RegularTemplate_SurvivingScriptIsThisIterationsOwnCopy()
     {

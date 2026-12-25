@@ -1,0 +1,188 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Xml;
+using System.Xml.Linq;
+using Newtonsoft.Json;
+using Schema.Domain;
+
+namespace Schema.Utility;
+
+/// <summary>
+/// The keys of a content file against the columns of its table. Every engine reads a JSON key and an XML attribute value
+/// exactly, so a key spelled in another case than its column was read as no value and the column was set to NULL.
+/// </summary>
+public static class ContentKeys
+{
+    private const string SridSuffix = ".STSrid";
+
+    /// <summary>
+    /// The content with each key written as its column is spelled: the exact column where there is one, else the only one
+    /// that differs in case alone. A key that fits no column is left as it is, and nothing but keys is changed.
+    /// </summary>
+    /// <exception cref="DataException">A key fits several columns, or two keys of one row fit one.</exception>
+    public static string Align(string content, bool isXml, IReadOnlyCollection<string> columns, string table)
+    {
+        if (string.IsNullOrWhiteSpace(content) || columns == null || columns.Count == 0) return content;
+        var resolver = new Resolver(columns, table);
+        return isXml ? AlignXml(content, resolver) : AlignJson(content, resolver);
+    }
+
+    /// <summary>The names spelled as their columns are, where one column fits.</summary>
+    public static IEnumerable<string> Align(IEnumerable<string> names, IReadOnlyCollection<string> columns, string table)
+    {
+        var resolver = new Resolver(columns ?? [], table);
+        return names.Select(resolver.ColumnOf);
+    }
+
+    /// <summary>The names of a table's columns as the catalog spells them; none where the table does not exist.</summary>
+    public static IReadOnlyCollection<string> ColumnNames(Platform platform, IDbCommand cmd, string schemaOrDb, string tableName)
+    {
+        if (platform.GetBasePlatform() == Platform.MySQL)
+            return MergeScriptHelper.GetColumnInfoMySql(cmd, schemaOrDb, tableName, excludeAutoIncrement: false).Select(c => c.Name).ToList();
+        MergeScriptHelper.BindIdentifierParameters(cmd, ("@schema", Identifier.Unwrap(schemaOrDb.Trim(), platform)), ("@table", Identifier.Unwrap(tableName.Trim(), platform)));
+        cmd.CommandText = platform.GetBasePlatform() == Platform.SqlServer
+            ? "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = @table"
+            : "SELECT column_name FROM information_schema.columns WHERE table_schema = @schema AND table_name = @table";
+        var names = new List<string>();
+        using (var reader = cmd.ExecuteReader())
+            while (reader.Read()) names.Add(reader.GetString(0));
+        cmd.Parameters.Clear();
+        return names;
+    }
+
+    private sealed class Resolver
+    {
+        private readonly HashSet<string> _exact;
+        private readonly ILookup<string, string> _byName;
+        private readonly string _table;
+
+        public Resolver(IReadOnlyCollection<string> columns, string table)
+        {
+            _table = table;
+            // A spatial column's SRID is written beside it under "<column>.STSrid".
+            _exact = columns.Concat(columns.Select(c => c + SridSuffix)).ToHashSet(StringComparer.Ordinal);
+            _byName = _exact.ToLookup(c => c, StringComparer.InvariantCultureIgnoreCase);
+        }
+
+        public string ColumnOf(string key)
+        {
+            if (_exact.Contains(key)) return key;
+            var fits = _byName[key].ToList();
+            if (fits.Count > 1)
+                throw new DataException($"the content file for {_table} has the key '{key}', which fits more than one column: " +
+                                        $"{string.Join(", ", fits.Select(f => $"'{f}'"))}. Spell the key exactly as its column is.");
+            return fits.Count == 1 ? fits[0] : key;
+        }
+
+        /// <summary>The columns of one row's keys, in order.</summary>
+        public List<string> Row(IReadOnlyList<string> keys, int row)
+        {
+            var columns = keys.Select(ColumnOf).ToList();
+            foreach (var same in columns.Select((column, i) => (Column: column, Key: keys[i])).GroupBy(p => p.Column, StringComparer.Ordinal))
+            {
+                var spellings = same.Select(p => p.Key).Distinct(StringComparer.Ordinal).ToList();
+                if (spellings.Count > 1)
+                    throw new DataException($"row {row} of the content file for {_table} has more than one key for column '{same.Key}': " +
+                                            $"{string.Join(", ", spellings.Select(s => $"'{s}'"))}. Keep one of them.");
+            }
+            return columns;
+        }
+    }
+
+    private static string AlignXml(string content, Resolver resolver)
+    {
+        XDocument document;
+        try
+        {
+            document = XDocument.Parse(content.TrimStart('\uFEFF'), LoadOptions.PreserveWhitespace);
+        }
+        catch (XmlException)
+        {
+            return content;   // the delivery names what is wrong with it
+        }
+
+        var changed = false;
+        var number = 0;
+        foreach (var row in document.Descendants("row"))
+        {
+            number++;
+            var cells = row.Elements("c").Select(c => c.Attribute("n")).Where(n => !string.IsNullOrEmpty(n?.Value)).ToList();
+            var columns = resolver.Row(cells.Select(n => n.Value).ToList(), number);
+            for (var i = 0; i < cells.Count; i++)
+            {
+                if (cells[i].Value == columns[i]) continue;
+                cells[i].Value = columns[i];
+                changed = true;
+            }
+        }
+        if (!changed) return content;
+        // A carriage return in a value is written as a character reference; written raw, it would be read back as a line feed.
+        using var text = new StringWriter(CultureInfo.InvariantCulture);
+        using (var writer = XmlWriter.Create(text, new XmlWriterSettings { OmitXmlDeclaration = true, NewLineHandling = NewLineHandling.Entitize }))
+            document.Save(writer);
+        return text.ToString();
+    }
+
+    // On the text, not by parsing and writing it back, so every value keeps its digits and escapes as written.
+    private static string AlignJson(string content, Resolver resolver)
+    {
+        var rows = RowKeys(content);
+        if (rows == null) return content;
+        StringBuilder aligned = null;
+        var copied = 0;
+        for (var r = 0; r < rows.Count; r++)
+        {
+            var columns = resolver.Row(rows[r].Select(k => k.Name).ToList(), r + 1);
+            for (var i = 0; i < columns.Count; i++)
+            {
+                var (start, end, name) = rows[r][i];
+                if (name == columns[i]) continue;
+                aligned ??= new StringBuilder(content.Length + 16);
+                aligned.Append(content, copied, start - copied).Append(JsonConvert.ToString(columns[i]));
+                copied = end;
+            }
+        }
+        return aligned == null ? content : aligned.Append(content, copied, content.Length - copied).ToString();
+    }
+
+    // The keys of each object the outer array holds, with where each stands in the text; null for text that is not JSON.
+    private static List<List<(int Start, int End, string Name)>> RowKeys(string content)
+    {
+        if (!JsonText.IsJson(content.TrimStart('\uFEFF'))) return null;
+        var rows = new List<List<(int, int, string)>>();
+        var open = new Stack<char>();
+        for (var i = 0; i < content.Length; i++)
+        {
+            switch (content[i])
+            {
+                case '[' or '{':
+                    open.Push(content[i]);
+                    if (content[i] == '{' && open.Count == 2) rows.Add([]);
+                    break;
+                case ']' or '}':
+                    open.Pop();
+                    break;
+                case '"':
+                    var start = i++;
+                    while (content[i] != '"') i += content[i] == '\\' ? 2 : 1;
+                    if (open.Count == 2 && open.Peek() == '{' && NextToken(content, i + 1) == ':')
+                        rows[^1].Add((start, i + 1, JsonConvert.DeserializeObject<string>(content.Substring(start, i + 1 - start), JsonText.Settings())));
+                    break;
+            }
+        }
+        return rows;
+    }
+
+    private static char NextToken(string content, int from)
+    {
+        while (from < content.Length && char.IsWhiteSpace(content[from])) from++;
+        return from < content.Length ? content[from] : '\0';
+    }
+}

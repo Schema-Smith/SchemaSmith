@@ -136,6 +136,7 @@ internal static class DeferredMergeBuilder
         var identityInsert = !fill && helper.NeedsIdentityInsert(cmd, schemaOrDb, tableName);
 
         var columns = helper.GetColumnMetadata(cmd, schemaOrDb, tableName);
+        tableData = ContentKeys.Align(tableData, isXml, columns?.Select(c => c.Name).ToList(), tableName);
         MergeScriptHelper.RefuseSridClash(Platform.SqlServer, columns, isXml ? MergeScriptHelper.GetXmlDataKeys(tableData) : MergeScriptHelper.GetJsonDataKeys(tableData));
         if (!isXml) MergeScriptHelper.RefuseStructuresSqlServer(tableData, columns);
         // An insert-only pass, written as INSERT ... WHERE NOT EXISTS rather than MERGE: SQL Server refuses MERGE on a
@@ -263,6 +264,7 @@ internal static class DeferredMergeBuilder
         var asNull = fill ? new HashSet<string>() : deferredSet;
 
         var columns = helper.GetColumnMetadata(cmd, schemaOrDb, tableName);
+        tableData = ContentKeys.Align(tableData, isXml, columns?.Select(c => c.Name).ToList(), tableName);
         MergeScriptHelper.RefuseSridClash(Platform.PostgreSQL, columns, isXml ? MergeScriptHelper.GetXmlDataKeys(tableData) : MergeScriptHelper.GetJsonDataKeys(tableData));
         // B1: the row source is the only thing that differs by encoding — see BuildDeferredXmlColumnsPostgreSql.
         var jsonSelectColumns = isXml ? null : BuildDeferredJsonColumnsPostgreSql(columns, asNull);
@@ -479,6 +481,7 @@ internal static class DeferredMergeBuilder
         var columns = MergeScriptHelper.GetColumnInfoMySql(cmd, db, table, excludeAutoIncrement: false);
         if (columns.Count == 0)
             throw new InvalidOperationException($"No columns found for table `{db}`.`{table}`.");
+        tableData = ContentKeys.Align(tableData, false, columns.Select(c => c.Name).ToList(), tableName);
         MergeScriptHelper.RefuseSridClash(Platform.MySQL, columns.Select(c => (c.Name, MergeScriptHelper.IsGeometryTypeMySql(c.DataType))).ToList(), MergeScriptHelper.GetJsonDataKeys(tableData));
 
         var jsonSource = MergeScriptHelper.BuildJsonRowSourceMySql(columns, versionNum, MergeScriptHelper.JsonTableMisreadsScalarsMySql(cmd, versionNum));

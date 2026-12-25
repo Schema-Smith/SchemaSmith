@@ -287,6 +287,15 @@ CREATE TABLE [{from}].[Contacts] (
         Exec($@"
 CREATE XML SCHEMA COLLECTION [{from}].[NoteSchema] AS N'<xs:schema xmlns:xs=""http://www.w3.org/2001/XMLSchema""><xs:element name=""note"" type=""xs:string""/></xs:schema>';
 EXEC('CREATE TABLE [{from}].[Notes] ([NoteID] INT NOT NULL CONSTRAINT [PK_Notes] PRIMARY KEY, [Body] XML([{from}].[NoteSchema]) NULL)');");
+        // The policy also covers a shared schema's table, whose name sorts after the first tenant's and before the second's.
+        // Its script puts the schema in string literals, which kept naming the tenant it was extracted from, #926.
+        Exec($@"
+EXEC('CREATE SCHEMA [xt796_z]');
+CREATE TABLE [xt796_z].[SharedOrders] ([OrderID] INT NOT NULL, [Region] SYSNAME NOT NULL);
+CREATE TABLE [{from}].[Orders] ([OrderID] INT NOT NULL CONSTRAINT [PK_Orders926] PRIMARY KEY, [Region] SYSNAME NOT NULL);
+EXEC('CREATE FUNCTION [{from}].[fnRegion](@Region SYSNAME) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS ok WHERE @Region = CONVERT(SYSNAME, SESSION_CONTEXT(N''region''))');
+EXEC('CREATE SECURITY POLICY [{from}].[OrdersPolicy] ADD FILTER PREDICATE [{from}].[fnRegion]([Region]) ON [{from}].[Orders], ADD BLOCK PREDICATE [{from}].[fnRegion]([Region]) ON [{from}].[Orders] AFTER INSERT, ADD FILTER PREDICATE [{from}].[fnRegion]([Region]) ON [xt796_z].[SharedOrders] WITH (STATE = ON)');
+CREATE SYNONYM [{from}].[AllOrders] FOR [{from}].[Orders];");
         // Edge constraints arrived in SQL Server 2019.
         if (edges)
             Exec($@"
@@ -297,7 +306,7 @@ EXEC('CREATE TABLE [{from}].[Knows] ([Since] INT NULL, CONSTRAINT [EC_Knows] CON
         var environment = Substitute.For<IEnvironment>();
         var castSettings = new Dictionary<string, string>
         {
-            ["ShouldCast:Procedures"] = "false", ["ShouldCast:UserDefinedTypes"] = "true", ["ShouldCast:XMLSchemaCollections"] = "true",
+            ["ShouldCast:Procedures"] = "false", ["ShouldCast:Functions"] = "true", ["ShouldCast:UserDefinedTypes"] = "true", ["ShouldCast:XMLSchemaCollections"] = "true",
             // The guarded-stub form, whose guard and stub are string literals.
             ["ShouldCast:ModuleSyntax"] = "Legacy"
         };
@@ -375,6 +384,13 @@ SELECT CONVERT(NVARCHAR(100), value) FROM sys.fn_listextendedproperty(N'MS_Descr
                     Assert.That(ScalarString($@"
 SELECT SCHEMA_NAME(x.schema_id) FROM sys.columns c JOIN sys.xml_schema_collections x ON x.xml_collection_id = c.xml_collection_id
  WHERE c.[object_id] = OBJECT_ID('[{to}].[Notes]') AND c.name = 'Body'"), Is.EqualTo(to), "the typed XML column uses the tenant's own schema collection");
+                    Assert.That(ScalarString($@"
+SELECT CONVERT(NVARCHAR(1), p.is_enabled) + '|' + SCHEMA_NAME(p.schema_id) + '|' + MAX(CASE WHEN OBJECT_NAME(sp.target_object_id) = 'Orders' THEN OBJECT_SCHEMA_NAME(sp.target_object_id) END) + '|' + CONVERT(NVARCHAR(9), COUNT(*))
+  FROM sys.security_policies p JOIN sys.security_predicates sp ON sp.[object_id] = p.[object_id]
+ WHERE p.[object_id] = OBJECT_ID('[{to}].[OrdersPolicy]') GROUP BY p.is_enabled, p.schema_id"), Is.EqualTo($"1|{to}|{to}|3"),
+                        "the tenant has its own row-level security policy, on its own table");
+                    Assert.That(ScalarString($"SELECT base_object_name FROM sys.synonyms WHERE [object_id] = OBJECT_ID('[{to}].[AllOrders]')"),
+                        Is.EqualTo($"[{to}].[Orders]"), "the synonym is the tenant's own and names its own table");
                     if (edges)
                         Assert.That(ScalarString($@"
 SELECT OBJECT_SCHEMA_NAME(cl.from_object_id) + '|' + OBJECT_SCHEMA_NAME(cl.to_object_id)
@@ -383,6 +399,7 @@ SELECT OBJECT_SCHEMA_NAME(cl.from_object_id) + '|' + OBJECT_SCHEMA_NAME(cl.to_ob
                 });
 
                 // Deployed again, the tenant matches its template: the deploy succeeds and nothing reads as changed.
+                var policy = ScalarString($"SELECT CONVERT(NVARCHAR(20), OBJECT_ID('[{to}].[OrdersPolicy]'))");
                 progressLog.ClearReceivedCalls();
                 SchemaQuench.Program.Main(["SkipKindlingForge"]);
                 progressLog.DidNotReceive().Error(Arg.Any<string>());
@@ -393,6 +410,8 @@ SELECT OBJECT_SCHEMA_NAME(cl.from_object_id) + '|' + OBJECT_SCHEMA_NAME(cl.to_ob
                     Assert.That(redeploy.RunId, Is.Not.Null.And.Not.EqualTo(firstDeploy.RunId), "the summary is the second deploy's");
                     Assert.That(redeploy.Instrumented, Is.True, "the second deploy read its change audit");
                     Assert.That(redeploy.Changes, Is.Empty, "a second deploy of the same template changes nothing");
+                    Assert.That(ScalarString($"SELECT CONVERT(NVARCHAR(20), OBJECT_ID('[{to}].[OrdersPolicy]'))"), Is.EqualTo(policy).And.Not.Null,
+                        "an unchanged policy is not dropped and created again");
                 });
 
                 // Extracted again from the tenant it deployed to, whose name needs brackets, the template reads the same.
@@ -424,6 +443,10 @@ SELECT OBJECT_SCHEMA_NAME(cl.from_object_id) + '|' + OBJECT_SCHEMA_NAME(cl.to_ob
                 try { Directory.Delete(fromTenantPath, recursive: true); } catch (IOException) { /* temp cleanup */ }
                 Exec($@"
 DECLARE @sql NVARCHAR(MAX) = N'';
+SELECT @sql = @sql + 'DROP ' + CASE [type] WHEN 'SP' THEN 'SECURITY POLICY ' WHEN 'SN' THEN 'SYNONYM ' ELSE 'FUNCTION ' END + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) + ';'
+  FROM sys.objects WHERE [type] IN ('SP', 'SN', 'IF') AND SCHEMA_NAME(schema_id) IN ('{from}', '{to}') ORDER BY CASE [type] WHEN 'SP' THEN 0 ELSE 1 END;
+EXEC sp_executesql @sql;
+SET @sql = N'';
 SELECT @sql = @sql + 'ALTER TABLE ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) + ' SET (SYSTEM_VERSIONING = OFF);'
   FROM sys.tables WHERE temporal_type = 2 AND SCHEMA_NAME(schema_id) IN ('{from}', '{to}');
 EXEC sp_executesql @sql;
@@ -444,6 +467,8 @@ SELECT @sql = @sql + 'DROP TYPE ' + QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QU
   FROM sys.types WHERE is_user_defined = 1 AND SCHEMA_NAME(schema_id) IN ('{from}', '{to}');
 EXEC sp_executesql @sql;
 IF TYPE_ID('dbo.[xt808 Plain]') IS NOT NULL EXEC('DROP TYPE dbo.[xt808 Plain]');
+IF OBJECT_ID('[xt796_z].[SharedOrders]') IS NOT NULL DROP TABLE [xt796_z].[SharedOrders];
+IF SCHEMA_ID('xt796_z') IS NOT NULL EXEC('DROP SCHEMA [xt796_z]');
 IF SCHEMA_ID('{from}') IS NOT NULL EXEC('DROP SCHEMA [{from}]');
 IF SCHEMA_ID('{to}') IS NOT NULL EXEC('DROP SCHEMA [{to}]');
 IF OBJECT_ID('SchemaSmith.ProductOwnership', 'U') IS NOT NULL DELETE FROM SchemaSmith.ProductOwnership WHERE ProductName = 'TenantRefProduct';");

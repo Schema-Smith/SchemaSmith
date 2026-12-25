@@ -472,6 +472,7 @@ public static class ForgeKindler
         // before this was split into two tokens. Deriving both from the same value makes that
         // disagreement impossible by construction.
         script = script.Replace("{{CdcRotateTable}}", SqlServerCdcRotateTable)
+                       .Replace("{{DroppedComputedColumnsTable}}", SqlServerDroppedComputedColumnsTable)
                        .Replace("{{RenderableIndexTypes}}", SqlServerRenderableIndexTypes)
                        .Replace("{{CollectSelectiveXmlIndexes}}", SqlServerCollectSelectiveXmlIndexes)
                        .Replace("{{ParseSelectiveXmlIndexesJson}}", SqlServerParseSelectiveXmlIndexesJson)
@@ -651,6 +652,12 @@ public static class ForgeKindler
         "CREATE TABLE #CdcRotate ([Schema] NVARCHAR(256) COLLATE DATABASE_DEFAULT, [TableName] NVARCHAR(256) COLLATE DATABASE_DEFAULT, " +
         "OldCaptureInstance NVARCHAR(256) COLLATE DATABASE_DEFAULT, NewFilegroup NVARCHAR(256) COLLATE DATABASE_DEFAULT, NewNetChanges BIT, " +
         "NewIndexName NVARCHAR(256) COLLATE DATABASE_DEFAULT, Reason NVARCHAR(20) COLLATE DATABASE_DEFAULT)";
+
+    // The computed columns ModifiedTableQuench drops to change, as they were, for PutBackComputedColumns when the run fails
+    // before they are added again. Created first by whoever runs both, as #CdcRotate is.
+    internal const string SqlServerDroppedComputedColumnsTable =
+        "CREATE TABLE #DroppedComputedColumns ([Schema] NVARCHAR(500) COLLATE DATABASE_DEFAULT, [TableName] NVARCHAR(500) COLLATE DATABASE_DEFAULT, " +
+        "[ColumnName] NVARCHAR(500) COLLATE DATABASE_DEFAULT, [Definition] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT)";
 
     // The sys.indexes kinds a package can declare: clustered, nonclustered, both columnstores and memory-optimized hash.
     // Anything else (spatial, JSON, vector) is left out of extraction and of the live scans, which would otherwise
@@ -990,6 +997,7 @@ public static class ForgeKindler
                 // Must precede ModifiedTableQuench, which CALLs it after the last refusal of its step.
                 new("SchemaSmith.DropTablesRemovedFromProduct.sql"),
                 new("SchemaSmith.fn_ColumnChangeLoss.sql"),
+                new("SchemaSmith.fn_DeclaredColumnOptions.sql"),
                 new("SchemaSmith.DestructiveChangeGate.sql"),
                 new("SchemaSmith.ModifiedTableQuench.sql"),
                 // A temporal table's period columns; MissingIndexesAndConstraintsQuench CALLs it before its index pass.
@@ -1007,6 +1015,7 @@ public static class ForgeKindler
                 new("SchemaSmith.ChangedForeignKeys.sql"),
                 new("SchemaSmith.RestoreSetAsideForeignKeys.sql"),
                 new("SchemaSmith.RestoreSetAsidePolicies.sql"),
+                new("SchemaSmith.PutBackComputedColumns.sql"),
                 new("SchemaSmith.SetAsideForeignKeysForDelivery.sql"),
                 new("SchemaSmith.ForeignKeyQuench.sql"),
                 // Edge constraints (2019), after the foreign keys and once every node table exists; floor-safe (dynamic reads).

@@ -33,6 +33,49 @@ public abstract class DestructiveChangeMySqlFamilyTests : DestructiveChangeShare
           "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ] }
         """;
 
+    // Accepting one table, or its column, used to accept its twin's, #925. A column is found in any case, a table only as spelled.
+    [Test]
+    public void UnderFail_AcceptingATableOrItsColumn_DoesNotAcceptTheTableApartOnlyInCase()
+    {
+        if (Count("SELECT @@lower_case_table_names") != 0) Assert.Ignore("Two tables apart only in case need lower_case_table_names 0.");
+        const string twin = "Dc_Kept";
+        Exec($"DROP TABLE IF EXISTS `{MainDb}`.{twin}");
+        try
+        {
+            WritePackage("");
+            foreach (var table in new[] { Kept, Gone, twin }) WriteFile("Tables", $"{(table == twin ? "twin" : table)}.json", TableJson(table, "a", "b"));
+            Deploy();
+
+            WritePackage("");
+            foreach (var table in new[] { Kept, twin }) WriteFile("Tables", $"{(table == twin ? "twin" : table)}.json", TableJson(table, "a"));
+            WriteFile("Tables", TableFileName(Gone), TableJson(Gone, "a", "b"));
+            var column = Deploy(expectSuccess: false, settings: Policy("fail", $"{Qualified(Gone)}; {Qualified(twin)}.B"));
+            Assert.Multiple(() =>
+            {
+                Assert.That(column.Audit.Where(r => r.Action == "destructive").Select(r => $"{r.ObjectName} {r.Mode}"),
+                    Is.EquivalentTo(new[] { $"{Qualified(twin)}.b notApplied", $"{Qualified(Kept)}.b refused" }));
+                Assert.That(SumOf(Kept, "b"), Is.EqualTo(7), "the column that was not named keeps its values");
+            });
+
+            WritePackage("");
+            WriteFile("Tables", TableFileName(Gone), TableJson(Gone, "a", "b"));
+            var table1 = Deploy(expectSuccess: false, dropRemovedTables: true, settings: Policy("fail", Qualified(twin)));
+            Assert.Multiple(() =>
+            {
+                Assert.That(table1.Audit.Where(r => r.Action == "destructive").Select(r => $"{r.ObjectName} {r.Mode}"),
+                    Is.EquivalentTo(new[] { $"{Qualified(twin)} notApplied", $"{Qualified(Kept)} refused" }));
+                Assert.That(RowCount(Kept), Is.EqualTo(1), "the table that was not named keeps its row");
+            });
+
+            Deploy(dropRemovedTables: true, settings: Policy("fail", $"{Qualified(twin)}; {Qualified(Kept)}"));
+            Assert.That(Count($"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME IN ('{Kept}', '{twin}')"), Is.Zero, "both named, both dropped");
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS `{MainDb}`.{twin}");
+        }
+    }
+
     // A partitioned table removed from the package is refused by name further on; the gate must still judge every other
     // change in the step, or a column drop on another table goes ahead before that refusal.
     [Test]

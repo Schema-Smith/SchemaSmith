@@ -124,6 +124,20 @@ public static class MergeScriptHelper
         return tableData.Replace("'", "''");
     }
 
+    // The content with its keys spelled as the table's columns are, and the columns it delivers: those a row carries, and
+    // those a declared column list names, which every row holds as NULL. No list for a tokenized script, whose data comes
+    // when it runs, or for content without rows: every column is delivered.
+    private static (string Data, HashSet<string> Keys) AlignContent(string tableData, bool isXml, bool tokenizeScripts, string declaredColumns,
+        Platform platform, string tableName, IReadOnlyCollection<string> columnNames)
+    {
+        if (tokenizeScripts) return (tableData, null);
+        tableData = ContentKeys.Align(tableData, isXml, columnNames, tableName);
+        var keys = isXml ? GetXmlDataKeys(tableData) : GetJsonDataKeys(tableData);
+        if (keys != null && !string.IsNullOrWhiteSpace(declaredColumns))
+            keys.UnionWith(ContentKeys.Align(DeclaredColumnNames(declaredColumns, platform), columnNames, tableName));
+        return (tableData, keys);
+    }
+
     private static readonly System.Text.RegularExpressions.Regex LeadingXmlDeclaration =
         new(@"^\uFEFF?\s*<\?xml\s[^?]*\?>", System.Text.RegularExpressions.RegexOptions.Compiled);
 
@@ -136,7 +150,7 @@ public static class MergeScriptHelper
             if (arr.Count == 0) return null;
             return arr
                 .SelectMany(t => ((JObject)t).Properties().Select(p => p.Name))
-                .ToHashSet(StringComparer.InvariantCultureIgnoreCase);
+                .ToHashSet(StringComparer.Ordinal);
         }
         catch
         {
@@ -156,7 +170,7 @@ public static class MergeScriptHelper
             var names = doc.Descendants("c")
                 .Select(c => (string)c.Attribute("n"))
                 .Where(n => !string.IsNullOrEmpty(n))
-                .ToHashSet(StringComparer.InvariantCultureIgnoreCase);
+                .ToHashSet(StringComparer.Ordinal);
             return names.Count == 0 ? null : names;
         }
         catch
@@ -407,10 +421,14 @@ public static class MergeScriptHelper
     internal static string BuildJsonKeyFilter(HashSet<string> jsonKeys, string columnExpression, Platform platform)
     {
         if (jsonKeys == null || jsonKeys.Count == 0) return "";
-        // PostgreSQL names carry the C collation, under which LOWER leaves a non-ASCII letter as it is, while the literal
-        // is lowered under the database's: both are lowered under the database's, or a column named with one is not delivered.
-        if (platform.GetBasePlatform() == Platform.PostgreSQL) columnExpression = $"CAST({columnExpression} AS text) COLLATE \"default\"";
-        return $" AND LOWER({columnExpression}) IN ({string.Join(",", jsonKeys.Select(k => $"LOWER({NameLiteral(k, platform)})"))})";
+        // Exact, as the value is read: ContentKeys has written each key as its column is spelled.
+        var exactly = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => $"{columnExpression} COLLATE Latin1_General_BIN2",
+            Platform.PostgreSQL => $"CAST({columnExpression} AS text) COLLATE \"C\"",
+            _ => $"CONVERT({columnExpression} USING utf8mb4) COLLATE utf8mb4_bin"
+        };
+        return $" AND {exactly} IN ({string.Join(",", jsonKeys.Select(k => NameLiteral(k, platform)))})";
     }
 
     // A name written as a string literal the platform reads back unchanged: N'' on SQL Server, so a character outside
@@ -430,7 +448,7 @@ public static class MergeScriptHelper
     /// so single quotes and other characters in schema/table names can't break or inject into the
     /// introspection query. The <c>@name</c> style is supported by SqlClient, Npgsql, and MySqlConnector.
     /// </summary>
-    private static void BindIdentifierParameters(IDbCommand cmd, params (string Name, string Value)[] parameters)
+    internal static void BindIdentifierParameters(IDbCommand cmd, params (string Name, string Value)[] parameters)
     {
         cmd.Parameters.Clear();
         foreach (var (name, value) in parameters)
@@ -1005,26 +1023,14 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
         var mySqlIsXml = isXml && platform.GetBasePlatform() == Platform.MySQL && !tokenizeScripts;
         var mySqlTableData = mySqlIsXml ? XmlPayloadToJson(tableData, JsonColumnNames(platform, cmd, schemaOrDb, tableName)) : tableData;
 
-        // Extract the data keys to filter columns — only include columns present in the data. The MySQL
-        // XML route filters from the converted JSON so the keys match what is actually being shredded,
-        // not the original XML shape. For tokenized scripts, data is replaced at runtime so we include
-        // all columns.
-        var dataKeys = tokenizeScripts ? null
-            : mySqlIsXml ? GetJsonDataKeys(mySqlTableData)
-            : isXml ? GetXmlDataKeys(tableData) : GetJsonDataKeys(tableData);
-        // A declared column list adds the columns no row carries (all NULL), so they are delivered too.
-        if (dataKeys != null && !string.IsNullOrWhiteSpace(declaredColumns))
-            foreach (var column in DeclaredColumnNames(declaredColumns, platform))
-                dataKeys.Add(column);
-
         return platform.GetBasePlatform() switch
         {
             Platform.SqlServer => BuildMergeScriptSqlServer(cmd, schemaOrDb, tableName, tableData, keyColumns,
-                mergeUpdate, mergeDelete, disableTriggers, tokenizeScripts, mergeFilter, dataKeys, destSchemaOverride, isXml, contentFileToken),
+                mergeUpdate, mergeDelete, disableTriggers, tokenizeScripts, mergeFilter, declaredColumns, destSchemaOverride, isXml, contentFileToken),
             Platform.PostgreSQL => BuildMergeScriptPostgreSql(cmd, schemaOrDb, tableName, updateDescendents, tableData, keyColumns,
-                mergeUpdate, mergeDelete, disableTriggers, disableRules, tokenizeScripts, mergeFilter, dataKeys, destSchemaOverride, pgServerVersionNum, isXml, contentFileToken),
+                mergeUpdate, mergeDelete, disableTriggers, disableRules, tokenizeScripts, mergeFilter, declaredColumns, destSchemaOverride, pgServerVersionNum, isXml, contentFileToken),
             Platform.MySQL => RequalifyMySql(BuildMergeScriptMySql(cmd, schemaOrDb, tableName, mySqlTableData, keyColumns,
-                mergeUpdate, mergeDelete, tokenizeScripts, mergeFilter, dataKeys, mySqlServerVersionNum, contentFileToken),
+                mergeUpdate, mergeDelete, tokenizeScripts, mergeFilter, declaredColumns, mySqlServerVersionNum, contentFileToken),
                 schemaOrDb, tableName, destSchemaOverride),
             _ => throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform))
         };
@@ -1092,7 +1098,7 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
 
     private static string BuildMergeScriptSqlServer(IDbCommand cmd, string tableSchema, string tableName,
         string tableData, string keyColumns, bool mergeUpdate, bool mergeDelete,
-        bool disableTriggers, bool tokenizeScripts, string mergeFilter, HashSet<string> jsonKeys,
+        bool disableTriggers, bool tokenizeScripts, string mergeFilter, string declaredColumns,
         string destSchemaOverride = null, bool isXml = false, string contentFileToken = null)
     {
         tableSchema = Identifier.Unwrap(tableSchema.Trim(), Platform.SqlServer);
@@ -1105,15 +1111,17 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
             ? tableSchema
             : Identifier.Unwrap(destSchemaOverride.Trim(), Platform.SqlServer);
 
-        var shape = ReadTableShapeSqlServer(cmd, tableSchema, tableName, jsonKeys);
+        var shape = ReadTableShapeSqlServer(cmd, tableSchema, tableName, null);
         var columns = shape.Columns;
+        (tableData, var dataKeys) = AlignContent(tableData, isXml, tokenizeScripts, declaredColumns, Platform.SqlServer, tableName, columns.Select(c => c.Name).ToList());
+        if (dataKeys != null) columns.RemoveAll(c => !dataKeys.Contains(c.Name));
         RefuseSridClash(Platform.SqlServer, columns);
         var unsupportedComments = UnsupportedColumnCommentsSqlServer(shape);
         var matchColumns = BuildSqlServerMatchColumns(keyColumns);
         // XML shreds with .nodes()/.value(); JSON reads OPENJSON WITH columns (the WITH clause is jsonColumns, below).
         var selectColumns = isXml ? XmlShredSelectColumnsSqlServer(columns) : JsonSelectColumnsSqlServer(columns);
         // IDENTITY_INSERT is ON only when the data carries a value for the identity column.
-        var identityInsert = (shape.Flags & 1) != 0 && jsonKeys is { Count: > 0 } && columns.Any(c => c.IsIdentity);
+        var identityInsert = (shape.Flags & 1) != 0 && dataKeys != null && columns.Any(c => c.IsIdentity);
         var memoryOptimized = (shape.Flags & 2) != 0;
         var appendOnlyLedger = (shape.Flags & 4) != 0;
         var jsonColumns = isXml ? null : JsonColumnDefinitionsSqlServer(columns);
@@ -1604,7 +1612,7 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
 
     private static string BuildMergeScriptPostgreSql(IDbCommand cmd, string tableSchema, string tableName,
         bool updateDescendents, string tableData, string keyColumns, bool mergeUpdate, bool mergeDelete,
-        bool disableTriggers, bool disableRules, bool tokenizeScripts, string mergeFilter, HashSet<string> jsonKeys,
+        bool disableTriggers, bool disableRules, bool tokenizeScripts, string mergeFilter, string declaredColumns,
         string destSchemaOverride = null, int pgServerVersionNum = 0, bool isXml = false, string contentFileToken = null)
     {
         tableSchema = Identifier.Unwrap(tableSchema.Trim(), Platform.PostgreSQL);
@@ -1617,7 +1625,9 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
             ? tableSchema
             : Identifier.Unwrap(destSchemaOverride.Trim(), Platform.PostgreSQL);
 
-        var shape = ReadTableShapePostgreSql(cmd, tableSchema, tableName, jsonKeys);
+        var shape = ReadTableShapePostgreSql(cmd, tableSchema, tableName, null);
+        (tableData, var dataKeys) = AlignContent(tableData, isXml, tokenizeScripts, declaredColumns, Platform.PostgreSQL, tableName, shape.Columns.Select(c => c.Name).ToList());
+        if (dataKeys != null) shape.Columns.RemoveAll(c => !dataKeys.Contains(c.Name));
         RefuseSridClash(Platform.PostgreSQL, shape.Columns);
         var unsupportedComments = UnsupportedColumnCommentsPostgreSql(shape);
         var matchColumns = BuildPostgreSqlMatchColumns(keyColumns);
@@ -2199,7 +2209,7 @@ ORDER BY rulename;";
 
     private static string BuildMergeScriptMySql(IDbCommand cmd, string databaseName, string tableName,
         string tableData, string keyColumns, bool mergeUpdate, bool mergeDelete, bool tokenizeScripts, string mergeFilter,
-        HashSet<string> jsonKeys, int mySqlServerVersionNum = 0, string contentFileToken = null)
+        string declaredColumns, int mySqlServerVersionNum = 0, string contentFileToken = null)
     {
         databaseName = Identifier.Unwrap(databaseName.Trim(), Platform.MySQL);
         tableName = Identifier.Unwrap(tableName.Trim(), Platform.MySQL);
@@ -2210,7 +2220,9 @@ ORDER BY rulename;";
         // MariaDB 10.6+), else a recursive-CTE shred for MariaDB 10.2-10.5. MySQL below 8.0 has neither and is
         // gated out of automatic data delivery upstream (DataDeliveryProcessor) -- BuildJsonRowSourceMySql
         // throws NotSupportedException there so the gate has a single source of truth.
-        var columns = GetColumnInfoMySql(cmd, databaseName, tableName, excludeAutoIncrement: false, jsonKeys);
+        var allColumns = GetColumnInfoMySql(cmd, databaseName, tableName, excludeAutoIncrement: false);
+        (tableData, var dataKeys) = AlignContent(tableData, false, tokenizeScripts, declaredColumns, Platform.MySQL, tableName, allColumns.Select(c => c.Name).ToList());
+        var columns = allColumns.Where(c => dataKeys == null || dataKeys.Contains(c.Name)).ToList();
         RefuseSridClash(Platform.MySQL, columns.Select(c => (c.Name, IsGeometryTypeMySql(c.DataType))).ToList());
         var rowSourceVersionNum = RowSourceVersionNumMySql(cmd, mySqlServerVersionNum);
         var misreadsScalars = JsonTableMisreadsScalarsMySql(cmd, rowSourceVersionNum);

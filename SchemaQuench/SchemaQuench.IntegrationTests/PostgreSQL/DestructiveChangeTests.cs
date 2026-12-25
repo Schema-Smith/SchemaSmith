@@ -34,6 +34,36 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
     protected override long SumOf(string table, string column) => Convert.ToInt64(Scalar($"SELECT SUM({column}) FROM public.{table}"));
     protected override long RowCount(string table) => Count($"SELECT COUNT(*) FROM public.{table}");
 
+    // Accepting one table used to accept its twin, whose rows went with it, #925.
+    [Test]
+    public void UnderFail_AcceptingATable_DoesNotAcceptTheOneApartOnlyInCase()
+    {
+        const string twin = "Dc_Kept";
+        Exec($"DROP TABLE IF EXISTS public.\"{twin}\"");
+        try
+        {
+            WritePackage("");
+            foreach (var table in new[] { Kept, Gone, twin }) WriteFile("Tables", $"{(table == twin ? "twin" : table)}.json", TableJson(table, "a", "b"));
+            Deploy();
+            WritePackage("");
+            WriteFile("Tables", TableFileName(Gone), TableJson(Gone, "a", "b"));
+
+            var refused = Deploy(expectSuccess: false, dropRemovedTables: true, settings: Policy("fail", $"public.{twin}"));
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused.Failure?.Error, Does.Contain($"public.{Kept}").And.Not.Contain($"public.{twin}"), refused.Failure?.Error);
+                Assert.That(RowCount(Kept), Is.EqualTo(1), "the table that was not named keeps its row");
+            });
+
+            Deploy(dropRemovedTables: true, settings: Policy("fail", $"public.{twin}; public.{Kept}"));
+            Assert.That(Count($"SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('{Kept}', '{twin}')"), Is.Zero, "both named, both dropped");
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS public.\"{twin}\"");
+        }
+    }
+
     // The rows a column drop on a partitioned table takes are every leaf's, at any depth.
     [Test]
     public void AColumnDropOnASubPartitionedTable_CountsTheRowsInEveryLeaf()

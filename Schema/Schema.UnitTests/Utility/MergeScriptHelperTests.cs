@@ -1907,7 +1907,7 @@ public class MergeScriptHelperTests
         var cmd = CreateSqlServerShapeCommand([new("Id", "int"), new("Shape", "geometry")]);
 
         var result = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd,
-            "dbo", "TestTable", "[{\"Id\":1}]", "[Id]",
+            "dbo", "TestTable", "[{\"Id\":1,\"Shape\":\"POINT (1 2)\"}]", "[Id]",
             mergeUpdate: true, mergeDelete: false, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null);
 
@@ -1974,7 +1974,7 @@ public class MergeScriptHelperTests
             new("Big", "varchar", -1),
             new("it's \"x\\", "nvarchar", 20)]);
 
-        var result = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd, "dbo", "T", "[{\"Id\":1}]", "[Id]",
+        var result = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd, "dbo", "T", "[]", "[Id]",
             mergeUpdate: false, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null);
 
         Assert.Multiple(() =>
@@ -2046,15 +2046,81 @@ public class MergeScriptHelperTests
     [TestCase(false, false)]
     public void BuildMergeScript_SqlServer_IdentityInsert_OnlyWhenTheDataCarriesTheIdentityColumn(bool delivered, bool expected)
     {
-        SsCol[] columns = delivered ? [new("Id", "int", Identity: true), new("Name", "nvarchar", 10)] : [new("Name", "nvarchar", 10)];
-        var cmd = CreateSqlServerShapeCommand(columns, flags: 1);
+        var cmd = CreateSqlServerShapeCommand([new("Id", "int", Identity: true), new("Name", "nvarchar", 10)], flags: 1);
 
-        var result = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd, "dbo", "T", "[{\"Name\":\"a\"}]", "[Name]",
+        var result = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd, "dbo", "T", delivered ? "[{\"Id\":1,\"Name\":\"a\"}]" : "[{\"Name\":\"a\"}]", "[Name]",
             mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null);
 
         Assert.That(result.Contains("SET IDENTITY_INSERT [dbo].[T] ON", StringComparison.Ordinal), Is.EqualTo(expected));
         if (delivered) Assert.That(result, Does.Not.Contain("[Id] = Source.[Id]"), "an identity column is never updated");
     }
+
+    private static IDbCommand KeyCaseCommand(Platform platform, params string[] names) => platform switch
+    {
+        Platform.SqlServer => CreateSqlServerShapeCommand(names.Select(n => new SsCol(n, "nvarchar", 10)).ToArray()),
+        Platform.PostgreSQL => CreatePostgreSqlShapeCommand(names.Select(n => new PgCol(n, "text", "text")).ToArray()),
+        _ => CreateMySqlMockCommand(names.Select(n => new MySqlColumnDef(n, "varchar", 100L, null, null, null, "varchar(100)", "", null)).ToArray())
+    };
+
+    private static string KeyCaseScript(Platform platform, IDbCommand cmd, string data, string encoding, string declared = null) =>
+        MergeScriptHelper.BuildMergeScript(platform, cmd, "s", "t", data, "Id", mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+            tokenizeScripts: false, mergeFilter: null, contentEncoding: encoding, declaredColumns: declared, mySqlServerVersionNum: 80036);
+
+    [Test]
+    public void BuildMergeScript_AKeyInAnotherCaseThanItsColumn_DeliversTheSameAsTheColumnsOwnSpelling(
+        [Values(Platform.SqlServer, Platform.PostgreSQL, Platform.MySQL)] Platform platform, [Values("Json", "Xml")] string encoding)
+    {
+        string Data(string id, string name) => encoding == "Json"
+            ? $"[{{\"{id}\":\"1\",\"{name}\":\"new\"}}]"
+            : $"<rows><row><c n=\"{id}\">1</c><c n=\"{name}\">new</c></row></rows>";
+
+        var exact = KeyCaseScript(platform, KeyCaseCommand(platform, "Id", "Name", "Other"), Data("Id", "Name"), encoding);
+        var respelled = KeyCaseScript(platform, KeyCaseCommand(platform, "Id", "Name", "Other"), Data("ID", "name"), encoding);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exact, Does.Contain("Name").And.Not.Contain("Other"));
+            Assert.That(respelled, Is.EqualTo(exact));
+        });
+    }
+
+    // Rows that reference each other are delivered in two passes, each with a script of its own.
+    [Test]
+    public void TheDeferredPasses_AKeyInAnotherCaseThanItsColumn_DeliverTheSameAsTheColumnsOwnSpelling(
+        [Values(Platform.SqlServer, Platform.PostgreSQL, Platform.MySQL)] Platform platform, [Values] bool fill)
+    {
+        string Script(string data)
+        {
+            var cmd = KeyCaseCommand(platform, "Id", "Name", "ParentId");
+            cmd.ExecuteScalar().Returns(platform == Platform.MySQL ? 80036 : 0);
+            return DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(platform), cmd, platform.ToString(), "s", "t", data, "Id",
+                disableTriggers: false, deferredColumns: ["ParentId"], fill: fill);
+        }
+
+        var exact = Script("[{\"Id\":\"1\",\"Name\":\"new\",\"ParentId\":\"1\"}]");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exact, Does.Contain("Name").And.Contain("ParentId"));
+            Assert.That(Script("[{\"id\":\"1\",\"NAME\":\"new\",\"parentid\":\"1\"}]"), Is.EqualTo(exact));
+        });
+    }
+
+    [TestCase(Platform.SqlServer)]
+    [TestCase(Platform.PostgreSQL)]
+    public void BuildMergeScript_ColumnsDifferingInCaseAlone_DeliversOnlyTheOneTheDataNames(Platform platform)
+    {
+        var result = KeyCaseScript(platform, KeyCaseCommand(platform, "Id", "Name", "NAME"), "[{\"Id\":\"1\",\"Name\":\"new\"}]", "Json");
+
+        Assert.That(result, Does.Contain("Name").And.Not.Contain("NAME"));
+    }
+
+    [TestCase(Platform.SqlServer)]
+    [TestCase(Platform.PostgreSQL)]
+    [TestCase(Platform.MySQL)]
+    public void BuildMergeScript_ADeclaredColumnInAnotherCase_IsDelivered(Platform platform) =>
+        Assert.That(KeyCaseScript(platform, KeyCaseCommand(platform, "Id", "Name", "Other"), "[{\"Id\":\"1\"}]", "Json", "id,name"),
+            Does.Contain("Name").And.Not.Contain("Other"));
 
     // Every clause of the MERGE comes from one read of the table: the columns, the unsupported ones and the table's flags.
     // It took four to twelve round trips, one per clause and each with its own version probe.
@@ -2112,7 +2178,7 @@ public class MergeScriptHelperTests
         var cmd = CreateSqlServerShapeCommand([new("Id", "int"), new("EventTime", "datetimeoffset")]);
 
         var result = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd,
-            "dbo", "TestTable", "[{\"Id\":1}]", "[Id]",
+            "dbo", "TestTable", "[{\"Id\":1,\"EventTime\":\"2026-01-01T00:00:00+01:00\"}]", "[Id]",
             mergeUpdate: true, mergeDelete: false, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null);
 

@@ -1820,6 +1820,98 @@ public class SchemaTemplateExtractionTests
         return captured;
     }
 
+    // A tenant's own schema has to be in every literal of the script: one that names the source schema finds that tenant's
+    // policy, and leaves this tenant's table without one, #926.
+    [Test]
+    public void SchemaTemplate_SqlServer_ASecurityPolicyScript_NamesTheTenantInEveryLiteral()
+    {
+        var script = CastOneSqlServerScript("ShouldCast:SecurityPolicies", "OrdersPolicy.sql", SecurityPolicyReader(SourceSchema));
+
+        const string tenant = "' + QUOTENAME(N'{{SchemaName}}') + N'";
+        Assert.Multiple(() =>
+        {
+            Assert.That(script, Does.Not.Contain(SourceSchema).IgnoreCase, "no reference to the source schema is left");
+            Assert.That(script, Does.Contain($"CREATE SECURITY POLICY {tenant}.[OrdersPolicy]").And.Contain($"DROP SECURITY POLICY {tenant}.[OrdersPolicy]"));
+            Assert.That(script, Does.Contain($"ADD FILTER PREDICATE {tenant}.[fnRegion]([Region]) ON {tenant}.[Orders]").And.Contain("ON [dbo].[Shared]"),
+                "the tenant's own table and function, and a shared schema's table as it is");
+            Assert.That(script, Does.Contain($":{tenant}.[Orders]:({tenant}.[fnRegion]([Region]))"), "the definition it compares the live policy with");
+            Assert.That(script.Split("CONVERT(NVARCHAR(MAX), N'') + ").Length - 1, Is.EqualTo(3),
+                "a definition put together from short literals would be cut at 4,000 characters");
+        });
+    }
+
+    [Test]
+    public void ARegularTemplate_SqlServer_ASecurityPolicyScript_NamesItsOwnSchema()
+    {
+        var script = CastOneSqlServerScript("ShouldCast:SecurityPolicies", $"{SourceSchema}.OrdersPolicy.sql", SecurityPolicyReader(SourceSchema), sourceSchema: "");
+
+        Assert.That(script, Does.Contain($"DECLARE @policy NVARCHAR(600) = N'[{SourceSchema}].[OrdersPolicy]'")
+            .And.Contain($"    EXEC(N'CREATE SECURITY POLICY [{SourceSchema}].[OrdersPolicy]\r\n").And.Not.Contain("SchemaName}}").And.Not.Contain("QUOTENAME(N'"));
+    }
+
+    [Test]
+    public void SchemaTemplate_SqlServer_ASynonymScript_CreatesTheTenantsOwnSynonym()
+    {
+        var reader = Substitute.For<IDataReader>();
+        reader.Read().Returns(true, false);
+        reader.GetString(0).Returns(SourceSchema);
+        reader.GetString(1).Returns("Rates");
+        reader.GetString(2).Returns($"[{SourceSchema}].[RateTable]");
+        var script = CastOneSqlServerScript("ShouldCast:Synonyms", "Rates.sql", reader);
+
+        const string tenant = "' + QUOTENAME(N'{{SchemaName}}') + N'";
+        Assert.That(script, Does.Contain($"CREATE SYNONYM {tenant}.[Rates] FOR {tenant}.[RateTable]").And.Not.Contain(SourceSchema));
+    }
+
+    private static IDataReader SecurityPolicyReader(string schema)
+    {
+        var reader = Substitute.For<IDataReader>();
+        var row = -1;
+        reader.Read().Returns(_ => ++row < 2);
+        reader.GetString(0).Returns(schema);
+        reader.GetString(1).Returns("OrdersPolicy");
+        reader.GetBoolean(2).Returns(true);
+        reader.GetBoolean(3).Returns(true);
+        reader.GetString(5).Returns("FILTER");
+        reader.IsDBNull(6).Returns(true);
+        reader.GetString(7).Returns(_ => row == 0 ? schema : "dbo");
+        reader.GetString(8).Returns(_ => row == 0 ? "Orders" : "Shared");
+        reader.GetString(9).Returns($"([{schema}].[fnRegion]([Region]))");
+        return reader;
+    }
+
+    private string CastOneSqlServerScript(string setting, string fileName, IDataReader reader, string sourceSchema = SourceSchema)
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            var overrides = ShouldCastAllFalse(Platform.SqlServer);
+            foreach (var other in new[] { "Sequences", "Synonyms", "SecurityPolicies", "Assemblies" }) overrides[$"ShouldCast:{other}"] = "false";
+            overrides[setting] = "true";
+            overrides["Source:Schema"] = sourceSchema;
+            RegisterConfig(Platform.SqlServer, overrides);
+            _command.StubReaders(reader);
+            _command.CreateParameter().Returns(Substitute.For<IDbDataParameter>());
+            _command.ExecuteScalar().Returns(_ => _command.CommandText?.Contains("security_policies p WHERE", StringComparison.Ordinal) == true
+                ? $"110|FILTER::[{SourceSchema}].[Orders]:([{SourceSchema}].[fnRegion]([Region]))|FILTER::[dbo].[Shared]:([{SourceSchema}].[fnRegion]([Region]))"
+                : null);
+            string captured = null;
+            _fileWrapper.When(f => f.WriteAllText(Arg.Is<string>(s => s.EndsWith(fileName)), Arg.Any<string>())).Do(ci => captured = ci.ArgAt<string>(1));
+            try
+            {
+                Assert.DoesNotThrow(() => new SchemaTongs(Platform.SqlServer).CastTemplate());
+            }
+            finally
+            {
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+            }
+
+            Assert.That(captured, Is.Not.Null, $"{fileName} should have been written");
+            return captured;
+        }
+    }
+
     [Test]
     public void SchemaTemplate_SqlServer_EveryReferenceToTheSourceSchema_IsTheTenantsOwn()
     {

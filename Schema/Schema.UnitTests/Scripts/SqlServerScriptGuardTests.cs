@@ -42,6 +42,21 @@ public class SqlServerScriptGuardTests
         }
     }
 
+    // The word inside a type's name (dbo.IdentityCode) read as the option dropped the column and its values, #924.
+    [Test]
+    public void AColumnOption_IsReadFromADeclaredTypeInOnePlace()
+    {
+        var elsewhere = SqlServerScripts()
+            .Where(s => !s.Name.EndsWith("fn_DeclaredColumnOptions.sql", StringComparison.Ordinal))
+            .SelectMany(s => Regex.Matches(WithoutLineComments(s.Sql), @"(?:LIKE\s+N?'%[^']*|(?:CHARINDEX|PATINDEX)\(N?'[^']*)(?:IDENTITY|ROWGUIDCOL|NOT FOR REPLICATION)[^']*'[^\r\n]*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+                // Where a type's name ends, looked for with the space before the option.
+                .Where(m => !m.Value.StartsWith("CHARINDEX(' ", StringComparison.Ordinal))
+                .Select(m => $"{s.Name}: {m.Value[..Math.Min(80, m.Length)]}"))
+            .ToList();
+
+        Assert.That(elsewhere, Is.Empty, "read a declared column option through SchemaSmith.fn_DeclaredColumnOptions");
+    }
+
     /// <summary>
     /// Strip line comments before scanning. These scripts explain themselves in prose, and several of
     /// them discuss the NOLOCK removal by name — a comment saying "no longer read WITH (NOLOCK)" must not

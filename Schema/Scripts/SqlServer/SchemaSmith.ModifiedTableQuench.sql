@@ -440,7 +440,7 @@ BEGIN TRY
               THEN 'AS (' + ComputedExpression + ')' + CASE WHEN c.[Persisted] = 1 THEN ' PERSISTED' ELSE '' END
                                                     + CASE WHEN c.[Persisted] = 1 AND c.[NullableDeclared] = 0 THEN ' NOT NULL' ELSE '' END
               -- Otherwise we need to build the column definition
-              ELSE REPLACE(REPLACE(LEFT([DataType], COALESCE(NULLIF(CHARINDEX('IDENTITY', [DataType]), 0), LEN([DataType]) + 1) - 1), 'ROWGUIDCOL', ''), 'NOT FOR REPLICATION', '') +
+              ELSE op.[TypeOnly] +
                    -- ALTER COLUMN without COLLATE resets a character column to the database default, and fails (5074) when
                    -- the column is indexed, so a character column always names its collation: the declared one, the
                    -- database default for an empty declaration, or the live one under IGNORE.
@@ -459,7 +459,7 @@ BEGIN TRY
               END AS [ColumnScript],
          [SpecialColumnScript] = x.[OptionsBefore] + x.[OptionsAfter],
          CAST(CASE WHEN cc.[definition] IS NOT NULL OR RTRIM(ISNULL([ComputedExpression], '')) <> ''
-                     OR (ident.column_id IS NULL AND [DataType] LIKE '%IDENTITY%') -- switching to identity... requires drop and recreate column
+                     OR (ident.column_id IS NULL AND op.[IsIdentity] = 1) -- switching to identity... requires drop and recreate column
                      -- A column set cannot be altered in place (Microsoft docs: "The column set column cannot
                      -- be changed or renamed" -- ALTER COLUMN does not even accept the COLUMN_SET clause), so
                      -- toggling a column into/out of being one goes through drop+recreate like the identity
@@ -477,7 +477,7 @@ BEGIN TRY
                      -- special-cased here -- see TableQuench_ColumnSetTests.cs for the covered/uncovered shapes.
                      OR sc.is_column_set <> [IsColumnSet]
                    THEN 1 ELSE 0 END AS BIT) AS MustDropAndRecreate,
-         CAST(CASE WHEN (ident.column_id IS NOT NULL AND [DataType] NOT LIKE '%IDENTITY%'
+         CAST(CASE WHEN (ident.column_id IS NOT NULL AND op.[IsIdentity] = 0
                         AND RTRIM(ISNULL([ComputedExpression], '')) = '') -- identity removal (data-preserving swap)
                     OR (ISNULL(cm.ExistingEncType, 'NONE') COLLATE DATABASE_DEFAULT <> [EncryptionType]) -- encryption change (data-preserving swap)
                     -- Another key or algorithm is an encryption change too, which the server cannot make; the guard below refuses it.
@@ -525,6 +525,7 @@ BEGIN TRY
     -- column's type reads as the catalog's spelling ([sales-eu].[Code] and dbo.Code alike), and the options after it are
     -- compared as written. Comparing the text with its brackets stripped made [a].[b.c] and [a.b].[c] the same type.
     -- Every option is looked for after the name's last ], so a bracketed name holding one ([Row Identity]) is not cut short.
+    CROSS APPLY SchemaSmith.fn_DeclaredColumnOptions(c.DataType) op
     CROSS APPLY (SELECT [AfterName] = CASE WHEN CHARINDEX(']', c.DataType) = 0 THEN 1 ELSE LEN(c.DataType) - CHARINDEX(']', REVERSE(c.DataType)) + 1 END) an
     CROSS APPLY (SELECT MIN(v.p) AS [NameEnd]
                    FROM (VALUES (NULLIF(CHARINDEX(' IDENTITY', UPPER(c.DataType COLLATE Latin1_General_BIN2), an.[AfterName]), 0)),
@@ -597,14 +598,14 @@ BEGIN TRY
     CROSS APPLY (SELECT
                    [OptionsBefore] =
                      CASE WHEN RTRIM(ISNULL([ComputedExpression], '')) = ''
-                          THEN CASE WHEN sc.is_rowguidcol = 1 AND ([DataType] NOT LIKE '%ROWGUIDCOL%' OR d.[DefinitionChanged] = 1) THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' DROP ROWGUIDCOL;' + CHAR(13) + CHAR(10) ELSE '' END +
-                               CASE WHEN [DataType] NOT LIKE '%NOT FOR REPLICATION%' AND ident.is_not_for_replication = 1 THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' DROP NOT FOR REPLICATION;' + CHAR(13) + CHAR(10) ELSE '' END +
+                          THEN CASE WHEN sc.is_rowguidcol = 1 AND (op.[IsRowGuidCol] = 0 OR d.[DefinitionChanged] = 1) THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' DROP ROWGUIDCOL;' + CHAR(13) + CHAR(10) ELSE '' END +
+                               CASE WHEN op.[IsNotForReplication] = 0 AND ident.is_not_for_replication = 1 THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' DROP NOT FOR REPLICATION;' + CHAR(13) + CHAR(10) ELSE '' END +
                                CASE WHEN d.[DefinitionChanged] = 0 AND cm.ExistingMaskFn IS NOT NULL AND ([DataMaskFunction] = '' OR cm.ExistingMaskFn COLLATE DATABASE_DEFAULT <> [DataMaskFunction]) THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' DROP MASKED;' + CHAR(13) + CHAR(10) ELSE '' END
                           ELSE '' END,
                    [OptionsAfter] =
                      CASE WHEN RTRIM(ISNULL([ComputedExpression], '')) = ''
-                          THEN CASE WHEN [DataType] LIKE '%ROWGUIDCOL%' AND (sc.is_rowguidcol = 0 OR d.[DefinitionChanged] = 1) THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' ADD ROWGUIDCOL;' + CHAR(13) + CHAR(10) ELSE '' END +
-                               CASE WHEN [DataType] LIKE '%NOT FOR REPLICATION%' AND ident.is_not_for_replication = 0 THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' ADD NOT FOR REPLICATION;' + CHAR(13) + CHAR(10) ELSE '' END +
+                          THEN CASE WHEN op.[IsRowGuidCol] = 1 AND (sc.is_rowguidcol = 0 OR d.[DefinitionChanged] = 1) THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' ADD ROWGUIDCOL;' + CHAR(13) + CHAR(10) ELSE '' END +
+                               CASE WHEN op.[IsNotForReplication] = 1 AND ident.is_not_for_replication = 0 THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' ADD NOT FOR REPLICATION;' + CHAR(13) + CHAR(10) ELSE '' END +
                                CASE WHEN [DataMaskFunction] <> '' AND (cm.ExistingMaskFn IS NULL OR cm.ExistingMaskFn COLLATE DATABASE_DEFAULT <> [DataMaskFunction] OR d.[DefinitionChanged] = 1)
                                     THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' ADD MASKED WITH (FUNCTION = N''' + REPLACE([DataMaskFunction], '''', '''''') + ''');' + CHAR(13) + CHAR(10)
                                     ELSE '' END
@@ -848,6 +849,9 @@ BEGIN TRY
   -- TableQuench owns #CdcRotate: the rotation itself runs in SchemaSmith.CdcQuench, after every column exists.
   IF OBJECT_ID('tempdb..#CdcRotate') IS NULL
     {{CdcRotateTable}}
+  -- Likewise the computed columns dropped below: PutBackComputedColumns reads them when the run fails before the add.
+  IF OBJECT_ID('tempdb..#DroppedComputedColumns') IS NULL
+    {{DroppedComputedColumnsTable}}
   IF EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND is_cdc_enabled = 1)
   BEGIN
     DECLARE @v_DefaultFilegroup SYSNAME = (SELECT [name] FROM sys.filegroups WHERE is_default = 1)
@@ -1002,6 +1006,26 @@ BEGIN TRY
                                               AND ISNULL(cm.ExistingEncType, 'NONE') <> 'NONE'))
       ORDER BY cc.[Schema], cc.[TableName], cc.[ColumnName]
     RAISERROR('Always Encrypted: in-place encryption change on %s.%s.[%s] cannot be performed on a standard (non-enclave) server. Use Before/After migration scripts to rebuild the table with the target encryption settings and copy data client-side over a Column Encryption Setting=Enabled connection.', 16, 1, @v_AeSchema, @v_AeTable, @v_AeColumn)
+  END
+
+  -- A replaced column is dropped and added again, and SQL Server adds a NOT NULL column without a default only to an empty
+  -- table (4901), an identity or rowversion column apart. Refused here, in a preview too, while the column is still there.
+  DECLARE @v_CannotAddBack NVARCHAR(MAX) = STUFF((
+    SELECT ', ' + cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ColumnName]
+      FROM #ColumnChanges cc WITH (NOLOCK)
+      JOIN #Columns c WITH (NOLOCK) ON c.[Schema] = cc.[Schema] AND c.[TableName] = cc.[TableName] AND c.[ColumnName] = cc.[ColumnName]
+      CROSS APPLY SchemaSmith.fn_DeclaredColumnOptions(c.[DataType]) op
+     WHERE cc.[MustDropAndRecreate] = 1 AND cc.[MustSwapColumn] = 0 AND cc.[DropOnly] = 0
+       AND RTRIM(ISNULL(c.[ComputedExpression], '')) = '' AND c.[Nullable] = 0 AND op.[IsIdentity] = 0
+       AND RTRIM(ISNULL(c.[Default], '')) = ''
+       AND UPPER(LTRIM(op.[TypeOnly]) COLLATE Latin1_General_BIN2) NOT LIKE 'TIMESTAMP%'
+       AND UPPER(LTRIM(op.[TypeOnly]) COLLATE Latin1_General_BIN2) NOT LIKE 'ROWVERSION%'
+       AND EXISTS (SELECT 1 FROM sys.partitions p WHERE p.[object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]) AND p.index_id < 2 AND p.[rows] > 0)
+     ORDER BY cc.[Schema], cc.[TableName], cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_CannotAddBack IS NOT NULL
+  BEGIN
+    IF LEN(@v_CannotAddBack) > 1400 SET @v_CannotAddBack = LEFT(@v_CannotAddBack, 1400) + '...'
+    RAISERROR('A column that has to be replaced, as a computed one made ordinary, is dropped and added again, and SQL Server cannot add a NOT NULL column without a Default to a table that has rows: %s. Nothing was dropped. Give the column a Default, or deploy it with "Nullable": true, fill it, and then set "Nullable": false.', 16, 1, @v_CannotAddBack)
   END
 
   -- A changing column's indexes come off first, and SQL Server drops neither the primary key of a durable memory-optimized
@@ -3115,15 +3139,46 @@ BEGIN TRY
     IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
     -- Step 6: the replacement was built from the type alone, so the declared ROWGUIDCOL and mask go back on.
     SET @v_SQL = ''
-    SELECT @v_SQL = CASE WHEN c.[DataType] LIKE '%ROWGUIDCOL%' THEN 'ALTER TABLE ' + @v_SwapSchema + '.' + @v_SwapTable + ' ALTER COLUMN ' + QUOTENAME(@v_SwapColumn) + ' ADD ROWGUIDCOL;' + CHAR(13) + CHAR(10) ELSE '' END +
+    SELECT @v_SQL = CASE WHEN op.[IsRowGuidCol] = 1 THEN 'ALTER TABLE ' + @v_SwapSchema + '.' + @v_SwapTable + ' ALTER COLUMN ' + QUOTENAME(@v_SwapColumn) + ' ADD ROWGUIDCOL;' + CHAR(13) + CHAR(10) ELSE '' END +
                     CASE WHEN ISNULL(c.[DataMaskFunction], '') <> '' THEN 'ALTER TABLE ' + @v_SwapSchema + '.' + @v_SwapTable + ' ALTER COLUMN ' + QUOTENAME(@v_SwapColumn) + ' ADD MASKED WITH (FUNCTION = N''' + REPLACE(c.[DataMaskFunction], '''', '''''') + ''');' ELSE '' END
       FROM #Columns c WITH (NOLOCK)
+      CROSS APPLY SchemaSmith.fn_DeclaredColumnOptions(c.[DataType]) op
       WHERE c.[Schema] = @v_SwapSchema AND c.[TableName] = @v_SwapTable AND SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]) = @v_SwapColumn
     IF @v_SQL <> '' BEGIN IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL) END
     FETCH NEXT FROM swap_cursor INTO @v_SwapSchema, @v_SwapTable, @v_SwapColumn, @v_SwapColumnScript
   END
   CLOSE swap_cursor
   DEALLOCATE swap_cursor
+
+  -- An ordinary column that is replaced is added again further down, after the columns it may depend on have changed. An add
+  -- that fails there (a Default that does not convert, #927) puts the old column back, so the drop and the add are one
+  -- transaction. A template with a memory-optimized table goes without, as SQL Server alters none inside one (12331).
+  DECLARE @v_ReplaceUnit BIT = 0
+  IF @WhatIf = 0 AND EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
+                               JOIN #Columns c WITH (NOLOCK) ON c.[Schema] = cc.[Schema] AND c.[TableName] = cc.[TableName] AND c.[ColumnName] = cc.[ColumnName]
+                              WHERE cc.[MustDropAndRecreate] = 1 AND cc.[MustSwapColumn] = 0 AND RTRIM(ISNULL(c.[ComputedExpression], '')) = '')
+  BEGIN
+    SET @v_ReplaceUnit = 1
+    EXEC sp_executesql N'IF EXISTS (SELECT 1 FROM sys.tables st JOIN #Tables t WITH (NOLOCK) ON OBJECT_ID(t.[Schema] + ''.'' + t.[Name]) = st.[object_id]
+                                     WHERE st.is_memory_optimized = 1) SET @p_Unit = 0', N'@p_Unit BIT OUTPUT', @p_Unit = @v_ReplaceUnit OUTPUT
+  END
+  IF @v_ReplaceUnit = 1
+  BEGIN
+    SET XACT_ABORT ON
+    BEGIN TRANSACTION
+  END
+
+  -- MissingIndexesAndConstraintsQuench adds these back, after scripts the new expression may depend on, so the drop and the
+  -- add cannot be one transaction. What each one was is kept until then.
+  IF @WhatIf = 0
+    INSERT #DroppedComputedColumns ([Schema], [TableName], [ColumnName], [Definition])
+      SELECT cc.[Schema], cc.[TableName], cc.[ColumnName],
+             'AS ' + sc.[definition] + CASE WHEN sc.is_persisted = 1 THEN ' PERSISTED' + CASE WHEN sc.is_nullable = 0 THEN ' NOT NULL' ELSE '' END ELSE '' END
+        FROM #ColumnChanges cc WITH (NOLOCK)
+        JOIN sys.computed_columns sc ON sc.[object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName])
+                                    AND QUOTENAME(sc.[name]) = cc.[ColumnName] COLLATE DATABASE_DEFAULT
+        WHERE cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0 AND sc.[definition] IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM #DroppedComputedColumns d WHERE d.[Schema] = cc.[Schema] AND d.[TableName] = cc.[TableName] AND d.[ColumnName] = cc.[ColumnName])
 
   RAISERROR('Drop Modified Computed Columns', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping columns from ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ' (' + REPLACE(REPLACE(MessageColumns, '''', ''''''), '%', '%%') + ')'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
@@ -3237,6 +3292,12 @@ BEGIN TRY
                                      AND EXISTS (SELECT * FROM #Columns c WHERE c.[Schema] = t.[Schema] AND c.[TableName] = t.[Name] AND c.NewColumn = 1 AND RTRIM(ISNULL([ComputedExpression], '')) = '')) t
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
+
+  IF @v_ReplaceUnit = 1
+  BEGIN
+    COMMIT TRANSACTION
+    IF @v_PolicyUnit = 0 SET XACT_ABORT OFF
+  END
 
   RAISERROR('Drop Modified Defaults', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping default ' + REPLACE(REPLACE(dc.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(dc.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(dc.[DefaultName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +

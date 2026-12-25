@@ -157,6 +157,181 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
         }
     }
 
+    // #924: the word IDENTITY inside a type's name read as the option, so any change to the column dropped it and its values.
+    [TestCase("dc_IdentityCode")]
+    [TestCase("dc Row Identity")]
+    [TestCase("dc ROWGUIDCOL")]
+    [TestCase("dc NOT FOR REPLICATION x")]
+    public void AColumnWhoseTypeNameHoldsAnOptionsWord_KeepsItsValuesWhenItChanges(string typeName)
+    {
+        Exec($"DROP TABLE IF EXISTS dbo.{Typed}; DROP TYPE IF EXISTS dbo.[{typeName}]; EXEC('CREATE TYPE dbo.[{typeName}] FROM NVARCHAR(30)')");
+        try
+        {
+            DeployTyped($"[dbo].[{typeName}]", "N'kept'");
+            foreach (var nullable in new[] { "false", "true" })
+            {
+                WriteFile("Tables", $"dbo.{Typed}.json", TypedJson($"[dbo].[{typeName}]").Replace("\"Nullable\": true", $"\"Nullable\": {nullable}"));
+                var result = Deploy();
+                Assert.Multiple(() =>
+                {
+                    Assert.That(ValueOfV(), Is.EqualTo("kept"), $"changed to Nullable {nullable}");
+                    Assert.That(Count($"SELECT COUNT(*) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{Typed}') AND [name] = 'v' AND is_nullable = {(nullable == "true" ? 1 : 0)}"), Is.EqualTo(1),
+                        $"the change to Nullable {nullable} was made");
+                    Assert.That(result.Audit.Where(r => r.Action == "destructive"), Is.Empty);
+                });
+            }
+
+            var again = Deploy();
+            Assert.That(again.Audit.Where(r => r.ObjectName?.Contains(Typed) == true).Select(r => r.Action), Is.Empty, "a second deploy changes nothing");
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS dbo.{Typed}; DROP TYPE IF EXISTS dbo.[{typeName}]");
+        }
+    }
+
+    [TestCase("INT IDENTITY(1, 1)", "INT", "100")]
+    [TestCase("int identity", "int", "100")]
+    [TestCase("DECIMAL(9,0)IDENTITY(1,1) NOT FOR REPLICATION", "DECIMAL(9,0)", "101")]
+    [TestCase("INT\tIDENTITY (1,1)", "INT", "100")]
+    [TestCase("[dbo].[Row Identity] IDENTITY(1,1)", "[dbo].[Row Identity]", "100")]
+    [TestCase("UNIQUEIDENTIFIER ROWGUIDCOL", "UNIQUEIDENTIFIER", "010")]
+    [TestCase("dbo.IdentityCode", "dbo.IdentityCode", "000")]
+    [TestCase("dbo.Identity", "dbo.Identity", "000")]
+    [TestCase("[dbo].[Row Identity]", "[dbo].[Row Identity]", "000")]
+    [TestCase("[dbo].[Row ROWGUIDCOL ]  ", "[dbo].[Row ROWGUIDCOL ]", "000")]
+    [TestCase("XML(CONTENT IdentityDocs)", "XML(CONTENT IdentityDocs)", "000")]
+    [TestCase("XML(DOCUMENT [dbo].[Identity])", "XML(DOCUMENT [dbo].[Identity])", "000")]
+    [TestCase("NVARCHAR(30)", "NVARCHAR(30)", "000")]
+    public void ADeclaredColumnOption_IsAWordAfterTheTypesName(string declared, string type, string options)
+    {
+        Assert.That(Scalar("SELECT RTRIM([TypeOnly]) + '|' + CONVERT(CHAR(1), [IsIdentity]) + CONVERT(CHAR(1), [IsRowGuidCol]) + CONVERT(CHAR(1), [IsNotForReplication]) " +
+                           $"FROM SchemaSmith.fn_DeclaredColumnOptions(N'{declared}')")?.ToString(), Is.EqualTo($"{type}|{options}"));
+    }
+
+    // A rebuild copies into the new table with IDENTITY_INSERT on when a column is an identity, which this one is not.
+    [Test]
+    public void ARebuiltTable_WhoseColumnTypeNameHoldsTheWordIdentity_KeepsItsRows()
+    {
+        const string rebuilt = "dc_rebuilt_ident";
+        static string Json(string vType) => $$"""
+            { "Schema": "[dbo]", "Name": "[{{rebuilt}}]", "RebuildPolicy": { "Mode": "ALWAYS" },
+              "Columns": [ { "Name": "[c]", "DataType": "[dbo].[dc Row Identity]", "Nullable": true }, { "Name": "[v]", "DataType": "{{vType}}", "Nullable": true } ] }
+            """;
+        Exec($"DROP TABLE IF EXISTS dbo.{rebuilt}; DROP TYPE IF EXISTS dbo.[dc Row Identity]; EXEC('CREATE TYPE dbo.[dc Row Identity] FROM INT')");
+        try
+        {
+            WritePackage("");
+            WriteFile("Tables", $"dbo.{rebuilt}.json", Json("INT"));
+            Deploy();
+            Exec($"INSERT dbo.{rebuilt} (c, v) VALUES (5, 7)");
+            WriteFile("Tables", $"dbo.{rebuilt}.json", Json("BIGINT"));
+            Deploy();
+            Assert.That(Scalar($"SELECT CONVERT(VARCHAR(9), c) + '|' + CONVERT(VARCHAR(9), v) FROM dbo.{rebuilt}")?.ToString(), Is.EqualTo("5|7"));
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS dbo.{rebuilt}; DROP TYPE IF EXISTS dbo.[dc Row Identity]");
+        }
+    }
+
+    private void DeployComputedV(bool withRow = true)
+    {
+        Exec($"DROP TABLE IF EXISTS dbo.{Typed}");
+        WritePackage("");
+        WriteFile("Tables", $"dbo.{Typed}.json", TypedJson("INT", ", \"ComputedExpression\": \"[id]*(2)\""));
+        Deploy();
+        if (withRow) Exec($"INSERT dbo.{Typed} DEFAULT VALUES");
+    }
+
+    private static string PlainNotNullV(string extra = "") => TypedJson("INT", extra).Replace("\"Nullable\": true", "\"Nullable\": false");
+
+    // #927: the column was dropped, the add failed (4901), and the table was left without it.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AComputedColumnMadeNotNullWithoutADefault_IsRefusedWhileTheColumnIsStillThere(bool whatIf)
+    {
+        DeployComputedV();
+        try
+        {
+            WriteFile("Tables", $"dbo.{Typed}.json", PlainNotNullV());
+            var result = Deploy(whatIf: whatIf, expectSuccess: false);
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Failure?.Error, Does.Contain($"[dbo].[{Typed}].[v]").And.Contain("without a Default"), result.Failure?.Error);
+                Assert.That(ValueOfV(), Is.EqualTo("2"), "the computed column is still there");
+            });
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS dbo.{Typed}");
+        }
+    }
+
+    // The add fails on the row the server converts the default for, which nothing above it can foresee.
+    [Test]
+    public void AReplacedColumnWhoseAddFails_IsPutBack()
+    {
+        DeployComputedV();
+        try
+        {
+            WriteFile("Tables", $"dbo.{Typed}.json", PlainNotNullV(", \"Default\": \"'x'\""));
+            var result = Deploy(expectSuccess: false);
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Failure?.Error, Does.Contain("onversion failed"), result.Failure?.Error);
+                Assert.That(ColumnExists(Typed, "v"), Is.True, "the old column is back");
+                Assert.That(result.Audit.Where(r => r.Action == "dropped"), Is.Empty, "and the summary does not say it was dropped");
+            });
+
+            WriteFile("Tables", $"dbo.{Typed}.json", PlainNotNullV(", \"Default\": \"5\""));
+            Deploy();
+            Assert.That(ValueOfV(), Is.EqualTo("5"), "the corrected declaration deploys");
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS dbo.{Typed}");
+        }
+    }
+
+    [Test]
+    public void AComputedColumnMadeNotNullOnAnEmptyTable_IsReplaced()
+    {
+        DeployComputedV(withRow: false);
+        try
+        {
+            WriteFile("Tables", $"dbo.{Typed}.json", PlainNotNullV());
+            Deploy();
+            Assert.That(Count($"SELECT COUNT(*) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{Typed}') AND [name] = 'v' AND is_computed = 0 AND is_nullable = 0"), Is.EqualTo(1));
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS dbo.{Typed}");
+        }
+    }
+
+    // A table takes one identity, so the new one can be added only after the old one is dropped, in the same transaction.
+    [Test]
+    public void AColumnMadeTheIdentityWhileTheOldOneIsRemoved_IsReplaced()
+    {
+        static string Json(string columns) => $$"""{ "Schema": "[dbo]", "Name": "[{{Typed}}]", "Columns": [ {{columns}} ] }""";
+        Exec($"DROP TABLE IF EXISTS dbo.{Typed}");
+        try
+        {
+            WritePackage("");
+            WriteFile("Tables", $"dbo.{Typed}.json", Json("""{ "Name": "[id]", "DataType": "INT IDENTITY(1, 1)", "Nullable": false }, { "Name": "[v]", "DataType": "INT", "Nullable": false }"""));
+            Deploy();
+            Exec($"INSERT dbo.{Typed} (v) VALUES (9)");
+            WriteFile("Tables", $"dbo.{Typed}.json", Json("""{ "Name": "[v]", "DataType": "INT IDENTITY(1, 1)", "Nullable": false }"""));
+            Deploy();
+            Assert.That(Scalar($"SELECT name + '|' + CONVERT(CHAR(1), is_identity) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{Typed}')")?.ToString(), Is.EqualTo("v|1"));
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS dbo.{Typed}");
+        }
+    }
+
     // The classifier itself, against what SQL Server was seen to do with data that does not fit (H3 P2, 2022).
     [TestCase("DECIMAL(18,4)", "DECIMAL(18,2)", "loses")]
     [TestCase("DECIMAL(18,2)", "DECIMAL(10,2)", "fails")]

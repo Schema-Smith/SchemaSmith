@@ -393,6 +393,14 @@ On SQL Server a computed column's type is derived from its expression -- the DDL
 its `DataType` is descriptive: it is never applied and never compared. A change to the expression is what
 changes the column.
 
+**Changing the expression (SQL Server).** The column is dropped and added again, with the `BetweenTablesAndKeys` scripts in
+between, so the new expression may call a function one of them creates. If the deploy stops before the column is added, the old
+column is put back. An index or constraint on it returns with the next deploy that succeeds.
+
+**Making a computed column ordinary (SQL Server).** The column is dropped and added again, empty. On a table with rows, a
+`NOT NULL` column needs a `Default`; without one the deploy and its preview refuse the change. Either declare the `Default`, or deploy
+the column with `"Nullable": true`, fill it, and then set `"Nullable": false`.
+
 **Nullability is optional.** Leave `Nullable` out of a computed or generated column and the
 engine decides -- in practice nullable, whatever the source columns are -- and SchemaSmith never narrows it.
 Declare `"Nullable": false` to ask for `NOT NULL`: SQL Server honours it on a `PERSISTED` column, PostgreSQL and
@@ -770,6 +778,8 @@ Tables without a `DataDelivery` block are left alone. Tables that declare one ar
 | `VariantName` | string | `""` | Optional label naming the intent behind a delivery's `ShouldApplyExpression`. Appears in the deployment log when that delivery is skipped or when its gate errors. Max 128 characters. |
 
 A row value that is a JSON object or array, delivered into a text column, arrives as its compact JSON text (`{"a":1,"b":[1,2.50]}`, numbers exactly as written), on every engine and every SQL Server compatibility level; a JSON column receives it as a document. A string value arrives as the string.
+
+**Keys and columns.** Each key in the content file is matched to the column spelled exactly the same, and otherwise to the one column that differs only in upper and lower case. This holds on every engine and for both encodings. A file is refused, in a preview too, when a key fits two columns and neither exactly, or when one row has two keys for the same column. A merge script DataTongs generates reads its `.tabledata` file itself and needs the exact spelling.
 
 ### MergeType
 

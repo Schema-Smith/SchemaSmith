@@ -129,6 +129,13 @@ public class FileCheckpointManager : ICheckpointing
             throw new ArgumentException("Checkpoints are kept per database: the scope names no database.", nameof(scope));
     }
 
+    public void ForgetStep(TrackingScope scope, string stepName)
+    {
+        if (!IsDatabaseScope(scope)) throw new ArgumentException("Checkpoints are kept per database: the scope names no database.", nameof(scope));
+        var checkpoint = GetOrLoadDatabaseCheckpoint(scope);
+        if (checkpoint.RemoveStep(stepName)) SaveDatabaseCheckpoint(checkpoint);
+    }
+
     public void MarkScriptCompleted(TrackingScope scope, string slot, string scriptPath)
     {
         if (IsDatabaseScope(scope))

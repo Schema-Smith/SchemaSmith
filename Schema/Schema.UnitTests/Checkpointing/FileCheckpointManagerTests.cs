@@ -68,8 +68,35 @@ public class FileCheckpointManagerTests
         {
             Assert.Throws<ArgumentException>(() => mgr.Track(ProductScope(), "Main", () => { }));
             Assert.Throws<ArgumentException>(() => mgr.HasCompleted(ProductScope(), "Main"));
+            Assert.Throws<ArgumentException>(() => mgr.ForgetStep(ProductScope(), "Main"));
             Assert.Throws<ArgumentException>(() => mgr.MarkScriptCompleted(ProductScope(), "Before", "a.sql"));
         });
+    }
+
+    // A failed deploy that undoes a finished step's work has to have the step run again when it is resumed.
+    [Test]
+    public void AForgottenStep_RunsAgainInTheResumedRun_AndTheOthersDoNot()
+    {
+        var stopped = new FileCheckpointManager(_tempDir);
+        stopped.Track(DbScope(), "ModifiedTables", () => { });
+        stopped.Track(DbScope(), "ValidateBaseline", () => { });
+
+        stopped.ForgetStep(DbScope(), "ModifiedTables");
+
+        var resumed = new FileCheckpointManager(_tempDir, adoptExisting: true);
+        Assert.Multiple(() =>
+        {
+            Assert.That(resumed.HasCompleted(DbScope(), "ModifiedTables"), Is.False);
+            Assert.That(resumed.HasCompleted(DbScope(), "ValidateBaseline"), Is.True);
+        });
+    }
+
+    [Test]
+    public void ForgettingAStepThatNeverFinished_WritesNoCheckpoint()
+    {
+        new FileCheckpointManager(_tempDir).ForgetStep(DbScope(), "ModifiedTables");
+
+        Assert.That(Directory.GetFiles(_tempDir), Is.Empty);
     }
 
     [Test]

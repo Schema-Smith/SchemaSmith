@@ -38,17 +38,24 @@ public class DestructivePolicyTests
     }
 
     [Test]
-    public void TheAcceptedNamesAreRenderedForTheProceduresWithoutDelimitersOrCase()
+    public void TheAcceptedNamesAreRenderedForTheProceduresWithoutDelimiters_InTheirOwnCase()
     {
         var policy = DestructivePolicy.Read(Config(new() { ["Target:AcceptDestructive"] = "[Sales].[Orders].[Region]; sales.LegacyOrders , `db`.`T`" }));
-        Assert.That(policy.AcceptedForSql, Is.EqualTo(";sales.orders.region;sales.legacyorders;db.t;"));
+        Assert.That(policy.AcceptedForSql, Is.EqualTo(";Sales.Orders.Region;sales.LegacyOrders;db.T;"),
+            "the target compares them as it compares names, #925");
     }
 
     [Test]
     public void TheAcceptedNamesCanBeAnArray()
     {
         var policy = DestructivePolicy.Read(Config(new() { ["Target:AcceptDestructive:0"] = "dbo.A", ["Target:AcceptDestructive:1"] = "dbo.B.c" }));
-        Assert.That(policy.Accepted, Is.EqualTo(new[] { "dbo.a", "dbo.b.c" }));
+        Assert.That(policy.Accepted, Is.EqualTo(new[] { "dbo.A", "dbo.B.c" }));
+    }
+
+    [Test]
+    public void TwoAcceptedNamesApartOnlyInCase_AreBothKept()
+    {
+        Assert.That(DestructivePolicy.From("fail", ["dbo.Orders; dbo.orders; dbo.Orders"]).Accepted, Is.EqualTo(new[] { "dbo.Orders", "dbo.orders" }));
     }
 
     // The form the destructive-change gate matches. A caller that rendered it differently would accept nothing, silently.
@@ -59,7 +66,7 @@ public class DestructivePolicyTests
         Assert.Multiple(() =>
         {
             Assert.That(policy.Policy, Is.EqualTo("fail"));
-            Assert.That(policy.AcceptedForSql, Is.EqualTo(";sales.orders.region;sales.legacyorders;db.t;dbo.x;"));
+            Assert.That(policy.AcceptedForSql, Is.EqualTo(";Sales.Orders.Region;sales.LegacyOrders;db.T;dbo.x;"));
             Assert.That(DestructivePolicy.From(null, null).Policy, Is.EqualTo("warn"), "no word is the default, warn");
             Assert.That(DestructivePolicy.From("allow", []).AcceptedForSql, Is.Empty, "no accepted names is an empty string, not ';;'");
             Assert.That(() => DestructivePolicy.From("fial", null), Throws.InstanceOf<RunFailedException>());

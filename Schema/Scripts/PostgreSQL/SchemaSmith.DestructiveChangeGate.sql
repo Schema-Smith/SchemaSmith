@@ -5,7 +5,7 @@
 -- H3. What this step removes -- tables and columns dropped because the package no longer declares them -- with each table's
 -- rows from the catalog (reltuples: never COUNT(*), which would scan exactly the big tables this is for), recorded in the
 -- change audit. Under 'fail' the step is refused, unless the change is named in p_Accept: ';schema.table;' accepts every
--- change to the table, ';schema.table.column;' one column, lower case and without quotes, as SchemaQuench renders the list.
+-- change to the table, ';schema.table.column;' one column, without quotes and in the case of the name, as SchemaQuench renders the list.
 -- ModifiedTableQuench is one transaction, so the refusal rolls back the table drops that ran before it -- and the audit rows
 -- with them, which is why the refused changes travel in the exception's HINT as JSON (Npgsql redacts DETAIL unless the connection asks for it) for SchemaQuench to report.
 -- Reads the caller's temp_product_ownership, temp_tables, temp_existing_columns and temp_columns, and temp_table_drop_rows:
@@ -37,7 +37,7 @@ LANGUAGE plpgsql
   SET jit = 'off'
 AS $$
 DECLARE
-  v_accept TEXT := LOWER(COALESCE(p_Accept, '') COLLATE "C");
+  v_accept TEXT := COALESCE(p_Accept, '') COLLATE "C";
   v_list TEXT;
   v_detail TEXT;
 BEGIN
@@ -96,7 +96,7 @@ BEGIN
                                 ELSE "SchemaSmith"."EstimatedTableRows"(split_part(d."TableName", '.', 1), split_part(d."TableName", '.', 2)) END;
 
   UPDATE temp_destructive
-     SET "Accepted" = POSITION(';' || LOWER("ObjectName" COLLATE "C") || ';' IN v_accept) > 0 OR POSITION(';' || LOWER("TableName" COLLATE "C") || ';' IN v_accept) > 0;
+     SET "Accepted" = POSITION(';' || "ObjectName" || ';' IN v_accept) > 0 OR POSITION(';' || "TableName" || ';' IN v_accept) > 0;
   UPDATE temp_destructive
      SET "Disposition" = CASE WHEN "Accepted" THEN 'accepted'
                               WHEN p_Policy = 'fail' THEN CASE WHEN p_WhatIf THEN 'wouldRefuse' ELSE 'refused' END

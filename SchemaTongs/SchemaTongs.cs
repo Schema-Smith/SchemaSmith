@@ -1910,6 +1910,11 @@ SELECT s.name AS SchemaName, sq.name AS SequenceName,
         "ORDER BY OBJECT_SCHEMA_NAME(sp.target_object_id), OBJECT_NAME(sp.target_object_id), sp.predicate_type_desc, sp.operation_desc, sp.predicate_definition " +
         "FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), N'') FROM sys.security_policies p WHERE p.[object_id] = OBJECT_ID(@policy)";
 
+    // Tenant names sort differently against a shared schema's, so a template lists the tenant's own tables first; in name
+    // order the same policy would read as changed in some tenants and be re-created on every deploy.
+    private static readonly string TenantSecurityPolicySignatureSql = SecurityPolicySignatureSql.Replace("ORDER BY ",
+        "ORDER BY CASE WHEN OBJECT_SCHEMA_NAME(sp.target_object_id) = SCHEMA_NAME(p.[schema_id]) THEN 0 ELSE 1 END, ", StringComparison.Ordinal);
+
     // Row-level security policies, one script each. Creating one where it is missing is not enough, since a changed
     // predicate would never apply, and re-creating it on every deploy would switch the security off for a moment.
     // So the script compares the live policy with the extracted one and re-creates it only when they differ, inside a
@@ -1917,6 +1922,7 @@ SELECT s.name AS SchemaName, sq.name AS SequenceName,
     private void ScriptSqlServerSecurityPolicies(IDbCommand command)
     {
         _progressLog.Info("Casting Security Policies");
+        var signatureSql = _isSchemaTemplate ? TenantSecurityPolicySignatureSql : SecurityPolicySignatureSql;
         var castPath = GetCastPath(ScriptObjectType.SecurityPolicies, "SecurityPolicies");
 
         command.CommandText = @"
@@ -1937,7 +1943,7 @@ SELECT SCHEMA_NAME(p.[schema_id]), p.[name], p.is_enabled, p.is_schema_bound, p.
                      .Where(g => !NotListedToCast(g.Key.Name, g.Key.Schema)))
         {
             var qualified = $"[{Identifier.EscapeDelimited(policy.Key.Schema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(policy.Key.Name, Platform.SqlServer)}]";
-            command.CommandText = "DECLARE @policy NVARCHAR(600) = @p; " + SecurityPolicySignatureSql;
+            command.CommandText = "DECLARE @policy NVARCHAR(600) = @p; " + signatureSql;
             command.Parameters.Clear();
             var parameter = command.CreateParameter();
             parameter.ParameterName = "@p";
@@ -1953,21 +1959,23 @@ SELECT SCHEMA_NAME(p.[schema_id]), p.[name], p.is_enabled, p.is_schema_bound, p.
             var create = $"CREATE SECURITY POLICY {qualified}\r\n  {predicates}\r\n  WITH (STATE = {(first.Enabled ? "ON" : "OFF")}, SCHEMABINDING = {(first.SchemaBound ? "ON" : "OFF")})" +
                          (first.NotForReplication ? " NOT FOR REPLICATION" : "");
 
+            var shownName = _isSchemaTemplate ? $"[{Identifier.EscapeDelimited(policy.Key.Name, Platform.SqlServer)}]" : qualified;
+
             // The signature query's FOR XML .value() fails under QUOTED_IDENTIFIER OFF, which a deploy's session keeps from
             // a module scripted that way, so the script sets it, as a module script does.
             var script =
                 "SET QUOTED_IDENTIFIER ON\r\n" +
                 "IF OBJECT_ID('sys.security_policies') IS NULL\r\n" +
-                $"  RAISERROR('  Security policy {EscapeSql(qualified).Replace("%", "%%")} skipped: row-level security needs SQL Server 2016', 10, 1) WITH NOWAIT\r\n" +
+                $"  RAISERROR('  Security policy {EscapeSql(shownName).Replace("%", "%%")} skipped: row-level security needs SQL Server 2016', 10, 1) WITH NOWAIT\r\n" +
                 "ELSE\r\nBEGIN\r\n" +
-                $"  DECLARE @policy NVARCHAR(600) = N'{EscapeSql(qualified)}', @v_Live NVARCHAR(MAX)\r\n" +
-                $"  SET @v_Live = ({SecurityPolicySignatureSql})\r\n" +
-                $"  IF @v_Live IS NULL OR @v_Live <> N'{EscapeSql(signature)}'\r\n" +
+                $"  DECLARE @policy NVARCHAR(600) = {TenantLiteral(ForTheTenant(qualified))}, @v_Live NVARCHAR(MAX)\r\n" +
+                $"  SET @v_Live = ({signatureSql})\r\n" +
+                $"  IF @v_Live IS NULL OR @v_Live <> {LongTenantLiteral(ForTheTenant(signature))}\r\n" +
                 "  BEGIN\r\n" +
                 "  BEGIN TRY\r\n" +
                 "    BEGIN TRANSACTION\r\n" +
-                $"    IF @v_Live IS NOT NULL EXEC(N'DROP SECURITY POLICY {EscapeSql(qualified)}')\r\n" +
-                $"    EXEC(N'{EscapeSql(create)}')\r\n" +
+                $"    IF @v_Live IS NOT NULL {ExecForTheTenant($"DROP SECURITY POLICY {qualified}", "@v_Drop")}\r\n" +
+                $"    {ExecForTheTenant(create, "@v_Create")}\r\n" +
                 "    COMMIT\r\n" +
                 "  END TRY\r\n" +
                 "  BEGIN CATCH\r\n" +
@@ -2045,8 +2053,9 @@ SELECT s.name AS SchemaName, sy.name AS SynonymName, sy.base_object_name
             // CREATE SYNONYM has no IF NOT EXISTS form and must be the first statement in its batch, so
             // (like Schemas above) the guarded create goes through EXEC sys.sp_executesql dynamic SQL
             // rather than a plain IF block.
+            var create = $"CREATE SYNONYM [{Identifier.EscapeDelimited(schema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(name, Platform.SqlServer)}] FOR {baseObjectName}";
             var script = $"IF NOT EXISTS (SELECT * FROM sys.synonyms sy JOIN sys.schemas ss ON sy.schema_id = ss.schema_id WHERE sy.name = N'{EscapeSql(name)}' AND ss.name = N'{SchemaLiteral(schema)}')\r\n" +
-                         $"EXEC sys.sp_executesql N'CREATE SYNONYM [{EscapeSql(Identifier.EscapeDelimited(schema, Platform.SqlServer))}].[{EscapeSql(Identifier.EscapeDelimited(name, Platform.SqlServer))}] FOR {EscapeSql(baseObjectName)}'\r\n" +
+                         (_isSchemaTemplate ? ExecForTheTenant(create, "@v_Create") : $"EXEC sys.sp_executesql N'{EscapeSql(create)}'") + "\r\n" +
                          SqlServerExtendedPropertyTail(command, schema, "SYNONYM", name);
 
             var fileName = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".sql"));
@@ -2830,6 +2839,20 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
         var parts = text.Split(bracketed).Select(p => $"N'{EscapeSql(p)}'");
         return string.Join($" + QUOTENAME(N'{SchemaDefaultResolver.SchemaNameToken}') + ", parts);
     }
+
+    // Short literals joined with + are cut at 4,000 characters unless the first one is NVARCHAR(MAX).
+    private static string LongTenantLiteral(string text)
+    {
+        var literal = TenantLiteral(text);
+        return text.Contains($"[{SchemaDefaultResolver.SchemaNameToken}]") ? $"CONVERT(NVARCHAR(MAX), N'') + {literal}" : literal;
+    }
+
+    // The body rewriter leaves string literals alone, so SQL a script holds in one is rewritten before it goes in.
+    private string ForTheTenant(string sql) => _isSchemaTemplate ? _templateReferences.RewriteBody(sql).Body : sql;
+
+    private string ExecForTheTenant(string sql, string variable) => _isSchemaTemplate
+        ? $"BEGIN DECLARE {variable} NVARCHAR(MAX) = {LongTenantLiteral(ForTheTenant(sql))}; EXEC({variable}) END"
+        : $"EXEC(N'{EscapeSql(sql)}')";
 
     internal string ScriptSqlServerProgrammableObject(IDbCommand command, string schemaName, string objectName,
         string level1Type, string level2Type = null, string level2ParentName = null)

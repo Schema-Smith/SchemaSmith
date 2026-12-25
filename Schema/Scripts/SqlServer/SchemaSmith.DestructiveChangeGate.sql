@@ -13,10 +13,10 @@ BEGIN
   -- H3. What this step removes -- tables and columns dropped because the package no longer declares them -- with each
   -- table's row count from the catalog (never COUNT(*), which would scan exactly the big tables this is for), recorded in
   -- the change audit. Under 'fail' the step is refused before anything in it is dropped, unless the change is named in
-  -- @Accept: ';schema.table;' accepts every change to the table, ';schema.table.column;' one column, both lower case and
-  -- without delimiters, as SchemaQuench renders the list. Reads the caller's #TablesRemovedFromProduct and, with
+  -- @Accept: ';schema.table;' accepts every change to the table, ';schema.table.column;' one column, both without
+  -- delimiters, as SchemaQuench renders the list, and compared under the database's collation, as its names are. Reads the caller's #TablesRemovedFromProduct and, with
   -- @IncludeColumns, #ColumnChanges, #Tables and #SuppressedColumnDrops.
-  DECLARE @v_Accept NVARCHAR(MAX) = LOWER(ISNULL(@Accept, '')),
+  DECLARE @v_Accept NVARCHAR(MAX) = ISNULL(@Accept, ''),
           @v_List NVARCHAR(MAX)
   DECLARE @v_Changes TABLE (Kind VARCHAR(16), TableName NVARCHAR(300), ObjectName NVARCHAR(512), Detail NVARCHAR(400) NULL,
                             EstimatedRows BIGINT NULL, Accepted BIT NOT NULL DEFAULT 0, Disposition VARCHAR(16) NULL)
@@ -62,6 +62,7 @@ BEGIN
         JOIN #Tables t ON t.[Schema] = cc.[Schema] AND t.[Name] = cc.[TableName]
         JOIN #Columns c ON c.[Schema] = cc.[Schema] AND c.[TableName] = cc.[TableName] AND c.[ColumnName] = cc.[ColumnName]
         JOIN sys.columns sc ON sc.[object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]) AND QUOTENAME(sc.[name]) = cc.[ColumnName] COLLATE DATABASE_DEFAULT
+        CROSS APPLY SchemaSmith.fn_DeclaredColumnOptions(c.[DataType]) op
         -- TYPE_NAME is catalog metadata: in a contained database it carries the catalog collation, not the database's, so the
         -- whole value keeps the binary one. No COLLATE DATABASE_DEFAULT around it: SQL Server before 2016 refuses that (Msg 445).
         CROSS APPLY (SELECT LiveType = (UPPER(TYPE_NAME(sc.system_type_id) COLLATE Latin1_General_BIN2)
@@ -78,15 +79,15 @@ BEGIN
                                               ELSE '' END)) lt
         WHERE cc.DropOnly = 0 AND t.NewTable = 0 AND sc.is_computed = 0
           AND ((cc.MustDropAndRecreate = 1
-                AND (RTRIM(ISNULL(c.[ComputedExpression], '')) <> '' OR (c.[DataType] LIKE '%IDENTITY%' AND sc.is_identity = 0)))
+                AND (RTRIM(ISNULL(c.[ComputedExpression], '')) <> '' OR (op.[IsIdentity] = 1 AND sc.is_identity = 0)))
                OR (cc.MustDropAndRecreate = 0 AND cc.[TypeChanged] = 1
                    AND SchemaSmith.fn_ColumnChangeLoss(lt.LiveType, c.[DataType]) = 'loses'))
 
   IF NOT EXISTS (SELECT 1 FROM @v_Changes) RETURN
 
   UPDATE @v_Changes
-     SET Accepted = CASE WHEN CHARINDEX(';' + LOWER(ObjectName) + ';', @v_Accept) > 0
-                           OR CHARINDEX(';' + LOWER(TableName) + ';', @v_Accept) > 0 THEN 1 ELSE 0 END
+     SET Accepted = CASE WHEN CHARINDEX(';' + ObjectName + ';', @v_Accept) > 0
+                           OR CHARINDEX(';' + TableName + ';', @v_Accept) > 0 THEN 1 ELSE 0 END
   UPDATE @v_Changes
      SET Disposition = CASE WHEN Accepted = 1 THEN 'accepted'
                             WHEN @Policy = 'fail' THEN CASE WHEN @WhatIf = 1 THEN 'wouldRefuse' ELSE 'refused' END

@@ -345,9 +345,8 @@ BEGIN
   -- 4. IDENTITY -- capture the counter BEFORE anything is created or copied.
   --
   -- Identity is expressed INSIDE the DataType string in this codebase ("INT IDENTITY(1,1)"), never as a
-  -- separate JSON property, so the declared side is detected by looking for a SPACE-PREFIXED "IDENTITY"
-  -- token in #Columns.[DataType]. The leading space matters: a plain '%IDENTITY%' would also match a
-  -- user-defined type whose NAME merely starts with those letters.
+  -- separate JSON property, so the declared side is read by fn_DeclaredColumnOptions, which does not take the
+  -- word inside a user-defined type's name for the option.
   --
   -- The captured value is IDENT_CURRENT on the ORIGINAL table -- the last value the table ever HANDED
   -- OUT, which is not the same as the largest value it still holds. With ids 1-3 and id 3 deleted,
@@ -364,8 +363,9 @@ BEGIN
   DECLARE @v_DeclaredIdentityColumn NVARCHAR(300)
   SELECT TOP 1 @v_DeclaredIdentityColumn = c.[ColumnName]
     FROM #Columns c WITH (NOLOCK)
+    CROSS APPLY SchemaSmith.fn_DeclaredColumnOptions(c.[DataType]) op
     WHERE c.[Schema] = @v_SchemaBr AND c.[TableName] = @v_TableBr
-      AND UPPER(LTRIM(RTRIM(c.[DataType])) COLLATE Latin1_General_BIN2) LIKE '% IDENTITY%'
+      AND op.[IsIdentity] = 1
     ORDER BY c.[_RowId]
 
   DECLARE @v_CapturedIdentity DECIMAL(38, 0) = NULL

@@ -128,6 +128,23 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // PostgreSQL keeps every name apart by case; the other engines find a column in any case.
+    [Test]
+    public void UnderFail_AColumnAcceptedInAnotherCase_IsAcceptedWhereTheTargetIgnoresCase()
+    {
+        WritePackage("");
+        WriteFile("Tables", TableFileName(Kept), TableJson(Kept, "a"));
+        WriteFile("Tables", TableFileName(Gone), TableJson(Gone, "a"));
+        var exact = Platform == Schema.Domain.Platform.PostgreSQL;
+        var result = Deploy(expectSuccess: !exact, settings: Policy("fail", $"{Qualified(Kept)}.B"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ColumnExists(Kept, "b"), Is.EqualTo(exact));
+            Assert.That(result.Audit.Where(r => r.Action == "destructive").Select(r => r.Mode), Is.EqualTo(new[] { exact ? "refused" : "accepted" }));
+        });
+    }
+
     [Test]
     public void APreviewUnderFail_DoesNotSayAnAcceptedChangeWouldBeMadeInAStepAnotherWouldStop()
     {

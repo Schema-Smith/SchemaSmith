@@ -313,11 +313,11 @@ public partial class DatabaseQuench
     // methods directly (bypassing Execute → PrepareIterationContent) keep working.
     private readonly IterationContent _iteration = new();
 
-    // Relative paths of scripts in folders skipped by a ShouldApplyExpression this iteration. A
+    // The scripts of folders skipped by a ShouldApplyExpression this iteration. A
     // gated-off folder's script is still declared in the package (just not applicable to this
     // target), so its run-once migration tracking row must NOT be pruned as obsolete — mirrors how
     // an active Target filter narrows pruning scope and how a gated-out object isn't dropped.
-    private readonly HashSet<string> _gatedOffMigrationPaths = new();
+    private readonly List<SqlScript> _gatedOffScripts = [];
 
     private sealed class IterationContent
     {
@@ -378,8 +378,7 @@ public partial class DatabaseQuench
             }
 
             skip.Add(folder);
-            foreach (var script in folder.Scripts)
-                _gatedOffMigrationPaths.Add(GetRelativeScriptPath(script.LogPath));
+            _gatedOffScripts.AddRange(folder.Scripts);
             SafeProgressLog($"  Skipping folder '{folder.FolderPath}' on {DbScope} — ShouldApplyExpression evaluated false");
         }
 
@@ -389,11 +388,11 @@ public partial class DatabaseQuench
     /// <summary>
     /// A tracking row is obsolete when its script is no longer among the current slot's scripts AND
     /// it was not skipped by a folder gate this iteration. Gated-off scripts are still declared in
-    /// the package, so their run-once tracking rows are protected from pruning.
+    /// the package, so their run-once tracking rows are protected from pruning, under any spelling a later run would find.
     /// </summary>
     internal bool IsObsoleteTrackingEntry(string trackedRelativePath, List<SqlScript> currentScripts) =>
         currentScripts.All(s => GetRelativeScriptPath(s.LogPath) != trackedRelativePath && GetPreZipFixScriptPath(s.LogPath) != trackedRelativePath)
-        && !_gatedOffMigrationPaths.Contains(trackedRelativePath);
+        && _gatedOffScripts.All(s => RecordOf(s, [trackedRelativePath]) == null);
 
     private string ResolveFolderGateExpression(string expression)
     {
@@ -1901,7 +1900,9 @@ CALL ""SchemaSmith"".""ModifiedTableQuench""(p_DropUnknownIndexes := {SqlFlag(_d
     // Owned by the session, not by ModifiedTableQuench: that procedure decides the CDC rotations, and CdcQuench applies
     // them later, once every column exists (#420). A temp table created inside a procedure dies when it returns.
     private const string SqlServerCdcRotateTable = "IF OBJECT_ID('tempdb..#CdcRotate') IS NOT NULL DROP TABLE #CdcRotate\n"
-                                                   + ForgeKindler.SqlServerCdcRotateTable;
+                                                   + ForgeKindler.SqlServerCdcRotateTable
+                                                   + "\nIF OBJECT_ID('tempdb..#DroppedComputedColumns') IS NOT NULL DROP TABLE #DroppedComputedColumns\n"
+                                                   + ForgeKindler.SqlServerDroppedComputedColumnsTable;
 
     // #508: what ExpressionMapAdopt writes under WhatIf, so ExpressionMapRecord can put the map back at the end of the run.
     // Session-scoped like #CdcRotate, for the same reason: a temp table created inside a procedure dies when it returns.
@@ -4408,9 +4409,10 @@ ORDER BY po.ObjectName"
     }
 
     // The record that says a run-once script has run: its path, the path respelled in case, or the key a zip once recorded.
-    private string RunOnceRecordOf(SqlScript script, List<string> alreadyRan)
+    private string RunOnceRecordOf(SqlScript script, List<string> alreadyRan) => ShouldAlwaysRun(script.Name) ? null : RecordOf(script, alreadyRan);
+
+    private string RecordOf(SqlScript script, List<string> alreadyRan)
     {
-        if (ShouldAlwaysRun(script.Name)) return null;
         var record = RunOnceRecords.For(GetRelativeScriptPath(script.LogPath), alreadyRan, PackageScriptPaths);
         if (record != null) return record;
         var preZipFixKey = GetPreZipFixScriptPath(script.LogPath);

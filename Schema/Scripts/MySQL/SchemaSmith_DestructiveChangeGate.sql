@@ -19,13 +19,14 @@ gate: BEGIN
     -- table's rows from the catalog (TABLE_ROWS, never COUNT(*), which would scan exactly the big tables this is for),
     -- recorded in the change audit. Under 'fail' the step is refused before anything in it is dropped, unless the change is
     -- named in @schemasmith_accept_destructive: ';db.table;' accepts every change to the table, ';db.table.column;' one
-    -- column, lower case and without backticks. The policy and the list arrive in session variables, as the rebuild policy
+    -- column, without backticks: the table found as the server finds tables, the column in any case. The policy and the list arrive in session variables, as the rebuild policy
     -- does: a new parameter would break every direct caller, and an unset variable reads as allow. The same predicates as
     -- STEP 4 (columns) and STEP 8 (tables) of ModifiedTableQuench, which run after this.
     DECLARE v_DbCi VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_DatabaseName;
     DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_DatabaseName);
     DECLARE v_Policy VARCHAR(5) DEFAULT COALESCE(@schemasmith_destructive_policy, 'allow');
-    DECLARE v_Accept TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT LOWER(COALESCE(@schemasmith_accept_destructive, ''));
+    DECLARE v_Accept TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT TRIM(BOTH ';' FROM COALESCE(@schemasmith_accept_destructive, ''));
+    DECLARE v_Entry TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Destructive;
     CREATE TEMPORARY TABLE _SchemaSmith_Destructive (
@@ -36,6 +37,7 @@ gate: BEGIN
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         Detail VARCHAR(400) COLLATE utf8mb4_unicode_ci NULL,
         EstimatedRows BIGINT NULL,
+        Accepted TINYINT NOT NULL DEFAULT 0,
         Disposition VARCHAR(16) NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     -- As ModifiedTableQuench creates it (#753), for a caller that calls this directly.
@@ -186,9 +188,18 @@ gate: BEGIN
     UPDATE _SchemaSmith_Destructive d JOIN _SchemaSmith_GateRows r ON r.TableKey = d.TableKey SET d.EstimatedRows = r.EstimatedRows;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateRows;
 
+    -- An entry longer than any name is cut, for strict mode's sake, and matches nothing.
+    WHILE CHAR_LENGTH(v_Accept) > 0 DO
+        SET v_Entry = SUBSTRING_INDEX(v_Accept, ';', 1);
+        SET v_Accept = SUBSTRING(v_Accept, CHAR_LENGTH(v_Entry) + 2);
+        UPDATE _SchemaSmith_Destructive
+           SET Accepted = 1
+         WHERE SchemaSmith_IdentifierKey(TableName) = SchemaSmith_IdentifierKey(LEFT(v_Entry, 260))
+            OR SchemaSmith_OwnedNameMatches(LEFT(v_Entry, 520), TableName, SUBSTRING(ObjectName, CHAR_LENGTH(TableName) + 2)) = 1;
+    END WHILE;
+
     UPDATE _SchemaSmith_Destructive
-       SET Disposition = CASE WHEN LOCATE(CONCAT(';', LOWER(ObjectName), ';'), v_Accept) > 0
-                                OR LOCATE(CONCAT(';', LOWER(TableName), ';'), v_Accept) > 0 THEN 'accepted'
+       SET Disposition = CASE WHEN Accepted = 1 THEN 'accepted'
                               WHEN v_Policy = 'fail' THEN IF(p_WhatIf = 1, 'wouldRefuse', 'refused')
                               WHEN v_Policy = 'warn' THEN 'warned'
                               ELSE 'allowed' END;

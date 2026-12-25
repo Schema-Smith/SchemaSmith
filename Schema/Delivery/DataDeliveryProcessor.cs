@@ -411,8 +411,10 @@ public class DataDeliveryProcessor : IDataDelivery
 
         if (context.WhatIf)
         {
-            foreach (var (_, delivery) in appliedDeliveries)
+            foreach (var (index, delivery) in appliedDeliveries)
             {
+                var content = ContentOf(tableDataMap, table, index, delivery);
+                ContentKeys.Align(content.Data, string.Equals(content.Encoding, "Xml", StringComparison.OrdinalIgnoreCase), PreviewColumns(context, table, schemaOrDb), tableKey);
                 log($"    Would DELIVER: {tableKey}{VariantSuffix(delivery)}");
                 context.RecordDelivery?.Invoke($"{tableKey}{VariantSuffix(delivery)}");
             }
@@ -485,6 +487,17 @@ public class DataDeliveryProcessor : IDataDelivery
         }
 
         delivered.Add(tableKey);
+    }
+
+    // The columns the deploy would deliver to: as the package declares them, which is how the table step leaves them, with
+    // any the table has beside those.
+    private static List<string> PreviewColumns(DataDeliveryContext context, IDeliverableTable table, string schemaOrDb)
+    {
+        var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
+        var columns = (table.DeliverableColumns ?? []).Select(c => Identifier.Unwrap(c.Name.Trim(), platform)).ToList();
+        if (context.Command != null)
+            columns.AddRange(ContentKeys.ColumnNames(platform, context.Command, schemaOrDb, table.Name).Where(c => !columns.Contains(c, StringComparer.InvariantCultureIgnoreCase)).ToList());
+        return columns;
     }
 
     // A delivery that records the zone its data was extracted in runs in that zone, so its TIMESTAMP values arrive as

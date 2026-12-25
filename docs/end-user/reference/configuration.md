@@ -722,7 +722,9 @@ A package that stops declaring a table or a column has the deploy drop it -- and
 
 `Target:AcceptDestructive` names the changes that are intended, as `schema.table` (every change to the table) or
 `schema.table.column`, separated by `;` or `,` or as a JSON array; on MySQL and MariaDB the schema is the database.
-Names compare without case and without delimiters. A named change goes ahead under any policy and is recorded as
+Names compare without delimiters, and as the target compares them: PostgreSQL keeps case apart, SQL Server follows the
+database's collation, and MySQL and MariaDB follow `lower_case_table_names` for a table and ignore case for a column.
+Spell a name as the refusal prints it and it always matches. A named change goes ahead under any policy and is recorded as
 accepted; an unnamed one is still refused, so the list is not a switch that lets everything through. A refusal stops the
 whole step, so the changes named beside it are not made in that run either. Set the list for the run
 that makes the change -- on the command line or in the pipeline -- not in the package: a package travels to every

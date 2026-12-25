@@ -114,7 +114,7 @@ Destructive change refused (DestructiveChangePolicy is fail): column dbo.Orders.
 
 The steps before the refused one have already run -- new tables and columns, `Before` scripts -- and a re-run converges from there.
 
-**Saying yes to one.** `Target:AcceptDestructive` names the changes you intend, as `schema.table` (every change to that table) or `schema.table.column`, separated by `;` or `,`. On MySQL and MariaDB the schema is the database. A named change goes ahead under any policy and is recorded as accepted; anything you did not name is still refused.
+**Saying yes to one.** `Target:AcceptDestructive` names the changes you intend, as `schema.table` (every change to that table) or `schema.table.column`, separated by `;` or `,`. On MySQL and MariaDB the schema is the database. Copy each name as the refusal prints it: where the database keeps `Orders` and `orders` apart, so does this list. A named change goes ahead under any policy and is recorded as accepted; anything you did not name is still refused.
 
 ```bash
 SchemaQuench --Target__DestructiveChangePolicy=fail --Target__AcceptDestructive=dbo.Orders.LegacyNote

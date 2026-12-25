@@ -30,6 +30,8 @@ internal class DatabaseCheckpoint
             CompletedSteps.Add(stepName);
     }
 
+    public bool RemoveStep(string stepName) => CompletedSteps.RemoveAll(s => s.Equals(stepName, StringComparison.OrdinalIgnoreCase)) > 0;
+
     public bool HasCompletedStep(string stepName)
     {
         return CompletedSteps.Any(s => s.Equals(stepName, StringComparison.OrdinalIgnoreCase));

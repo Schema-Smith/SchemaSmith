@@ -35,6 +35,7 @@ CREATE PROCEDURE SchemaSmith.TableQuench
     @DestructiveChangePolicy VARCHAR(5) = 'allow',
     @AcceptDestructive NVARCHAR(MAX) = NULL
 AS
+DECLARE @v_ColumnsMayBeOff BIT = 0
 BEGIN TRY
     SET NOCOUNT ON
 {{ParseJson}}
@@ -59,6 +60,8 @@ BEGIN TRY
   EXEC SchemaSmith.MissingTableAndColumnQuench @WhatIf
   -- Filled by ModifiedTableQuench's CDC headroom check, consumed by CdcQuench once every column exists.
   {{CdcRotateTable}}
+  {{DroppedComputedColumnsTable}}
+  SET @v_ColumnsMayBeOff = 1
   EXEC SchemaSmith.ModifiedTableQuench @ProductName = @ProductName, @WhatIf = @WhatIf, @DropUnknownIndexes = @DropUnknownIndexes, @DropTablesRemovedFromProduct = @DropTablesRemovedFromProduct, @DropSchemaBoundDependents = @DropSchemaBoundDependents,
                                        @RebuildPolicyMode = @RebuildPolicyMode, @RebuildPolicyThreshold = @RebuildPolicyThreshold, @RebuildPolicyOnOrderMismatch = @RebuildPolicyOnOrderMismatch,
                                        @OnlineApply = @OnlineApply, @OnlineApplyMaxDuration = @OnlineApplyMaxDuration,
@@ -108,5 +111,6 @@ BEGIN TRY
 END TRY
 BEGIN CATCH
     DECLARE @v_RethrowMsg NVARCHAR(4000) = CASE WHEN ERROR_NUMBER() = 50000 THEN ERROR_MESSAGE() ELSE N'Msg ' + CAST(ERROR_NUMBER() AS NVARCHAR(10)) + N', Line ' + CAST(ERROR_LINE() AS NVARCHAR(10)) + ISNULL(N', Procedure ' + ERROR_PROCEDURE(), N'') + N': ' + ERROR_MESSAGE() END + SchemaSmith.fn_CaughtErrorHint(ERROR_NUMBER(), N'tables');
+    IF @v_ColumnsMayBeOff = 1 AND XACT_STATE() <> -1 EXEC SchemaSmith.PutBackComputedColumns
     RAISERROR('%s', 16, 1, @v_RethrowMsg);
 END CATCH

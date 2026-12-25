@@ -99,10 +99,30 @@ public abstract class RunOnceScriptCaseSharedTests : ObjectScriptDeployFixture
         });
     }
 
-    private void WriteScript(string path)
+    // The clean-up of obsolete records looked for the gated-off script under its present spelling only.
+    [Test]
+    public void ARunOnceScriptRespelledWhileItsFolderIsGatedOff_DoesNotRunAgain()
+    {
+        WriteScript("Migs/Fix.sql", gate: 1);
+        Deploy();
+        WriteScript("Migs/fix.sql", gate: 0);
+        Deploy();
+        Assert.That(Recorded(), Is.EqualTo(new[] { "Migs/Fix.sql" }), "the record outlasts the deploy its folder is off for");
+
+        WriteScript("Migs/fix.sql", gate: 1);
+        Deploy();
+        Assert.Multiple(() =>
+        {
+            Assert.That(Ran(), Is.EqualTo(new[] { "once" }), "the script ran again");
+            Assert.That(Recorded(), Is.EqualTo(new[] { "Migs/fix.sql" }), "the record takes the new spelling");
+        });
+    }
+
+    private void WriteScript(string path, int? gate = null)
     {
         var parts = path.Split('/');
-        WritePackage($$"""{ "FolderPath": "{{parts[0]}}", "QuenchSlot": "Before" }""", parts[0]);
+        var expression = gate == null ? "" : $", \"ShouldApplyExpression\": \"SELECT {gate}\"";
+        WritePackage($$"""{ "FolderPath": "{{parts[0]}}", "QuenchSlot": "Before"{{expression}} }""", parts[0]);
         WriteFile(parts[0], parts[1], Says("once"));
     }
 
