@@ -12,7 +12,8 @@ namespace SchemaQuench.IntegrationTests.SqlServer;
 
 /// <summary>
 /// A changed computed column is dropped in one step and added back in a later one, with the package's own scripts in
-/// between (#928). A deploy that stops there puts the column back as it was.
+/// between (#928). A deploy that stops there puts the column back as it was. An ordinary column made computed keeps its
+/// values until the add succeeds (#929): they cannot be put back.
 /// </summary>
 [Category("SqlServer")]
 [Category("Integration")]
@@ -25,7 +26,7 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
     protected override string ConfigPrefix => "SqlServer";
     protected override string ProductName => "ComputedPutBackProduct";
 
-    private const string Table = "cpb_t", Function = "cpb_twice";
+    private const string Table = "cpb_t", Function = "cpb_twice", View = "cpb_v";
     private string _checkpointDir = "";
 
     [SetUp]
@@ -44,6 +45,7 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
 
     private void DropObjects()
     {
+        Exec($"IF OBJECT_ID('dbo.{View}') IS NOT NULL DROP VIEW dbo.{View}");
         Exec($"IF OBJECT_ID('dbo.{Table}') IS NOT NULL DROP TABLE dbo.{Table}");
         Exec($"IF OBJECT_ID('dbo.{Function}') IS NOT NULL DROP FUNCTION dbo.{Function}");
     }
@@ -154,6 +156,119 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
         {
             Assert.That(V(), Is.EqualTo("21"));
             Assert.That(Count($"SELECT COUNT(*) FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{Table}') AND [name] = 'IX_cpb_v'"), Is.EqualTo(1), "the index is built again");
+        });
+    }
+
+    private void DeclareOrdinary() => WriteFile("Tables", $"dbo.{Table}.json", $$"""
+        { "Schema": "[dbo]", "Name": "[{{Table}}]",
+          "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false },
+                       { "Name": "[v]", "DataType": "INT", "Nullable": false, "Default": "42" } ],
+          "Indexes": [ { "Name": "[PK_{{Table}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" },
+                       { "Name": "[IX_cpb_v]", "IndexColumns": "[v]" } ] }
+        """);
+
+    private void DeployedOrdinaryWithARow()
+    {
+        DropObjects();
+        WritePackage("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
+        WriteFile("Between", "step.sql", "SELECT 1;");
+        DeclareOrdinary();
+        Deploy();
+        Exec($"INSERT dbo.{Table} (id, v) VALUES (7, 501)");
+    }
+
+    private string Values() => Scalar($"SELECT STUFF((SELECT ',' + CONVERT(VARCHAR(20), v) FROM dbo.{Table} ORDER BY id FOR XML PATH('')), 1, 1, '')")?.ToString();
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AnOrdinaryColumnMadeComputedWithARefusedExpression_KeepsItsValuesAndDefault_AndTheCorrectedOneDeploys(bool legacyEncoding)
+    {
+        if (legacyEncoding) UseTheLegacyEncodingDatabase();
+        DeployedOrdinaryWithARow();
+
+        Declare("[no_such]*(3)");
+        var refused = Deploy(expectSuccess: false);
+
+        Assert.That(refused.Failure?.Error, Does.Contain("no_such"), "the server's own error is the failure: " + string.Join("\n", refused.Log));
+        Assert.That(V(), Is.EqualTo("501"), "the column still holds its value");
+        Exec($"INSERT dbo.{Table} (id) VALUES (8)");
+        Assert.Multiple(() =>
+        {
+            Assert.That(Values(), Is.EqualTo("501,42"), "an insert that leaves the column out still gets the default");
+            Assert.That(refused.Audit.Where(r => r.Action == "dropped" && r.ObjectName.Contains("[v]")), Is.Empty, "the summary does not say it was dropped");
+        });
+
+        Declare("[id]*(3)");
+        var corrected = Deploy();
+        Assert.Multiple(() =>
+        {
+            Assert.That(Values(), Is.EqualTo("21,24"), "the corrected expression deploys");
+            Assert.That(corrected.Audit.Count(r => r.Action == "dropped" && r.ObjectType == "column" && r.ObjectName.Contains("[v]")), Is.EqualTo(1), "and the summary lists the column that went");
+        });
+        Assert.That(Deploy().Audit.Where(r => r.ObjectName.Contains("[v]")), Is.Empty, "a further deploy changes nothing");
+    }
+
+    [Test]
+    public void AnOrdinaryColumnMadeComputed_WithTheScriptItsFunctionComesFromFailing_KeepsItsValues_AndTheResumedDeployChangesIt()
+    {
+        DeployedOrdinaryWithARow();
+
+        Declare($"[dbo].[{Function}]([id])");
+        WriteFile("Between", "step.sql", "SELECT * FROM cpb_no_such_table;");
+        var stopped = Deploy(expectSuccess: false, checkpointDir: _checkpointDir);
+        Assert.Multiple(() =>
+        {
+            Assert.That(stopped.Failure, Is.Not.Null, "setup: the script stops the deploy: " + string.Join("\n", stopped.Log));
+            Assert.That(V(), Is.EqualTo("501"), "the column still holds its value");
+        });
+
+        WriteFile("Between", "step.sql", $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS INT AS BEGIN RETURN @n * 5 END");
+        Deploy(checkpointDir: _checkpointDir, resume: true);
+        Assert.That(V(), Is.EqualTo("35"), "the resumed deploy, which skips the step that found the change, still makes it");
+    }
+
+    [Test]
+    public void AnOrdinaryColumnMadeComputedByAFunctionThePackageCreatesInBetween_Deploys()
+    {
+        DeployedOrdinaryWithARow();
+
+        WriteFile("Between", "step.sql", $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS INT AS BEGIN RETURN @n * 5 END");
+        Declare($"[dbo].[{Function}]([id])");
+        Deploy();
+
+        Assert.That(V(), Is.EqualTo("35"));
+    }
+
+    // Views are created before the step that adds computed columns; a schema-bound one over the old column would stop its drop.
+    [Test]
+    public void ASchemaBoundViewOverTheColumn_DeploysInTheSameRun()
+    {
+        DropObjects();
+        WritePackage("""{ "FolderPath": "Views", "QuenchSlot": "AfterTablesObjects" }""", "Views");
+        DeclareOrdinary();
+        Deploy();
+        Exec($"INSERT dbo.{Table} (id, v) VALUES (7, 501)");
+
+        Declare("[id]*(3)");
+        WriteFile("Views", $"dbo.{View}.sql", $"CREATE VIEW dbo.{View} WITH SCHEMABINDING AS SELECT id, v FROM dbo.{Table}");
+        Deploy();
+
+        Assert.That(Scalar($"SELECT v FROM dbo.{View}")?.ToString(), Is.EqualTo("21"));
+    }
+
+    // The old column is gone when the new one is added, so an expression that reads it is refused, not computed from it.
+    [Test]
+    public void AnOrdinaryColumnMadeComputedFromItself_IsRefusedWithItsValuesKept()
+    {
+        DeployedOrdinaryWithARow();
+
+        Declare("[v]*(2)");
+        var refused = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Failure, Is.Not.Null);
+            Assert.That(V(), Is.EqualTo("501"));
         });
     }
 

@@ -377,7 +377,8 @@ public class ForgeKindlerTests
         //   while the package's rows are written, and back if the deploy fails).
         // +2 on SQL Server = Kindling_SetAsideSecurityPolicies_Table and RestoreSetAsidePolicies (a security policy a stopped deploy left off).
         // +1 on SQL Server = PutBackComputedColumns (a changed computed column comes back when the deploy fails before adding it).
-        Assert.That(sqlServer.Length, Is.EqualTo(97));
+        // +1 on SQL Server = ReplaceColumnsMadeComputed (an ordinary column made computed goes only when its expression is accepted).
+        Assert.That(sqlServer.Length, Is.EqualTo(98));
         // PostgreSQL: 34 = 28 prior + Kindling_ChangeAudit_Table (#243 E5) + SchemaSmith.UnsupportedFeaturePolicy (version-adaptive
         // codegen policy helper) + SchemaSmith.IndexNullsNotDistinct (PG15-adaptive extraction read)
         // + SchemaSmith.ColumnCompression (PG14-adaptive attcompression read) + SchemaSmith.StatisticsExpressionColumns

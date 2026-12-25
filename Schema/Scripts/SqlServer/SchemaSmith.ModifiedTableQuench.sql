@@ -486,7 +486,11 @@ BEGIN TRY
                              OR ISNULL(cm.ExistingEncKey, '') COLLATE DATABASE_DEFAULT <> SchemaSmith.fn_StripBracketWrapping([EncryptionKey])))
                    THEN 1 ELSE 0 END AS BIT) AS MustSwapColumn,
          CAST(0 AS BIT) AS DropOnly,
-         d.[DefinitionChanged], d0.[TypeChanged], x.[OptionsBefore], x.[OptionsAfter]
+         d.[DefinitionChanged], d0.[TypeChanged], x.[OptionsBefore], x.[OptionsAfter],
+         -- An ordinary column made computed keeps its values, and its default, until SQL Server accepts the expression (#929):
+         -- ReplaceColumnsMadeComputed drops the one and adds the other together. A preview lists the drop here. No ELSE, so
+         -- the column takes the NULL the inserts below leave.
+         [DroppedWithTheAdd] = CAST(CASE WHEN @WhatIf = 0 AND RTRIM(ISNULL([ComputedExpression], '')) <> '' AND sc.is_computed = 0 THEN 1 END AS BIT)
     INTO #ColumnChanges
     FROM #Tables t WITH (NOLOCK)
     JOIN #Columns c WITH (NOLOCK) ON c.[Schema] = t.[Schema] 
@@ -2981,6 +2985,7 @@ BEGIN TRY
     JOIN #ColumnChanges cc WITH (NOLOCK) ON dc.[parent_object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName])
                                         AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = SchemaSmith.fn_StripBracketWrapping(cc.ColumnName)
                                         AND cc.[DefinitionChanged] = 1  -- #509
+                                        AND cc.[DroppedWithTheAdd] IS NULL
                                         AND NOT EXISTS (SELECT 1 FROM #SuppressedColumnDrops s WITH (NOLOCK)
                                                           WHERE s.[Schema] = cc.[Schema] AND s.[TableName] = cc.[TableName] AND s.[ColumnName] = cc.[ColumnName])  -- #358
 
@@ -3184,14 +3189,14 @@ BEGIN TRY
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping columns from ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ' (' + REPLACE(REPLACE(MessageColumns, '''', ''''''), '%', '%%') + ')'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' DROP ' + ScriptColumns + ';' + AuditLines AS NVARCHAR(MAX))
                            FROM (SELECT t.[Schema], t.[Name],
-                                        ScriptColumns = STUFF((SELECT ', ' + 'COLUMN ' + [ColumnName] FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0 ORDER BY cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, ''),
+                                        ScriptColumns = STUFF((SELECT ', ' + 'COLUMN ' + [ColumnName] FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0 AND cc.[DroppedWithTheAdd] IS NULL ORDER BY cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, ''),
                                         -- One row per column; the column is put back under the same name, so the two read as one change.
                                         AuditLines = (SELECT CHAR(13) + CHAR(10) + 'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''column'', N''' + REPLACE((cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ColumnName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');'
-                                                        FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0 ORDER BY cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'),
-                                        MessageColumns = STUFF((SELECT ', ' + [ColumnName] FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0 ORDER BY cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+                                                        FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0 AND cc.[DroppedWithTheAdd] IS NULL ORDER BY cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'),
+                                        MessageColumns = STUFF((SELECT ', ' + [ColumnName] FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0 AND cc.[DroppedWithTheAdd] IS NULL ORDER BY cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
                                    FROM #Tables t WITH (NOLOCK)
                                    WHERE NewTable = 0
-                                     AND EXISTS (SELECT * FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0)) t
+                                     AND EXISTS (SELECT * FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0 AND cc.[DroppedWithTheAdd] IS NULL)) t
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   
@@ -3305,6 +3310,8 @@ BEGIN TRY
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE((dc.[Schema] + '.' + dc.[TableName] + '.' + dc.[ColumnName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ' (default)'', ''dropped''); END' AS NVARCHAR(MAX))
                            FROM #DefaultChanges dc WITH (NOLOCK)
                            WHERE dc.[DefaultName] IS NOT NULL
+                             AND NOT EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
+                                              WHERE cc.[Schema] = dc.[Schema] AND cc.[TableName] = dc.[TableName] AND cc.[ColumnName] = dc.[ColumnName] AND cc.[DroppedWithTheAdd] = 1)
                              -- A preview drops nothing, so a default the column-change pass would drop is still here; count it once.
                              AND (@WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM #DefaultsToDropForChanges dd WITH (NOLOCK)
                                                               WHERE dd.[Schema] = dc.[Schema] AND dd.[TableName] = dc.[TableName] AND dd.[DefaultName] = dc.[DefaultName]))
@@ -3635,6 +3642,9 @@ BEGIN TRY
           AND [MustSwapColumn] = 0
           AND [DropOnly] = 0
 
+  -- Now that the columns a new expression may read are as declared, and before the scripts and objects that read the new one.
+  IF @WhatIf = 0 AND @v_PolicyUnit = 0 EXEC SchemaSmith.ReplaceColumnsMadeComputed @Final = 0
+
   -- With versioning suspended, a column change reaches the current table only, and versioning cannot come back on until
   -- the history table matches it by name, type, collation and nullability (probed: nullability is checked too). Make it
   -- match: drop what the current table no longer has, add what it gained, and restate what differs.
@@ -3704,6 +3714,7 @@ BEGIN TRY
       COMMIT TRANSACTION
       SET XACT_ABORT OFF
       SET @v_PolicyUnit = 0
+      EXEC SchemaSmith.ReplaceColumnsMadeComputed @Final = 0
     END
     ELSE
     BEGIN

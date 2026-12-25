@@ -35,6 +35,9 @@ BEGIN TRY
            CROSS APPLY fn_listextendedproperty(default, 'Schema', SchemaSmith.fn_StripBracketWrapping(t.[Schema]), 'Table', SchemaSmith.fn_StripBracketWrapping(t.[Name]), 'Index', default) x
   WHERE x.[Name] COLLATE DATABASE_DEFAULT = 'ProductName'
 
+  -- What ModifiedTableQuench could not replace yet, read from the catalog, so a resumed deploy that skips that step does too.
+  IF @WhatIf = 0 EXEC SchemaSmith.ReplaceColumnsMadeComputed @Final = 1
+
   UPDATE #Columns
     SET NewColumn = 0
     WHERE NewColumn = 1

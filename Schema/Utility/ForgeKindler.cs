@@ -1016,6 +1016,7 @@ public static class ForgeKindler
                 new("SchemaSmith.RestoreSetAsideForeignKeys.sql"),
                 new("SchemaSmith.RestoreSetAsidePolicies.sql"),
                 new("SchemaSmith.PutBackComputedColumns.sql"),
+                new("SchemaSmith.ReplaceColumnsMadeComputed.sql"),
                 new("SchemaSmith.SetAsideForeignKeysForDelivery.sql"),
                 new("SchemaSmith.ForeignKeyQuench.sql"),
                 // Edge constraints (2019), after the foreign keys and once every node table exists; floor-safe (dynamic reads).

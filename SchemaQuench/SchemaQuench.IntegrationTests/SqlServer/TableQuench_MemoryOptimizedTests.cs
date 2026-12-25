@@ -842,6 +842,55 @@ SELECT STRING_AGG(CAST(CONCAT(i.[name] COLLATE DATABASE_DEFAULT, ' ', i.[type_de
         }
     }
 
+    // #929. SQL Server alters no memory-optimized table inside a transaction, so the expression is tried under another name
+    // while the column and its values are still there. One that reads the column itself passes that trial and stops the drop.
+    [TestCase("[no_such]*(2)", "no_such")]
+    [TestCase("[Val]+N'x'", "Val")]
+    public void AnOrdinaryColumnMadeComputedWithARefusedExpression_KeepsItsValues_OnAMemoryOptimizedTable(string expression, string named)
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var mo = $"RepMo_{uid}";
+        string With(string val) => System.Text.RegularExpressions.Regex.Replace(OneIndexMemOptTable(mo), "\"Name\": \"\\[Val\\]\"[^}]*", $"\"Name\": \"[Val]\", {val} ");
+        string Computed(string expression) => With($"\"ComputedExpression\": \"{expression}\"");
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        cmd.CommandText = "SELECT SchemaSmith.fn_ServerMajorVersion()";
+        if (Convert.ToInt32(cmd.ExecuteScalar()) < 14) Assert.Ignore("A memory-optimized table takes a computed column from SQL Server 2017.");
+
+        object Read(string sql)
+        {
+            cmd.CommandText = sql;
+            return cmd.ExecuteScalar();
+        }
+
+        var columns = $"SELECT COUNT(*) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{mo}')";
+        try
+        {
+            RunTableQuenchProc(cmd, With("\"DataType\": \"NVARCHAR(50)\", \"Nullable\": true, \"Default\": \"N'none'\""), productName: $"Rep_{uid}");
+            cmd.CommandText = $"INSERT dbo.[{mo}] (Id, Val) VALUES (1, N'kept')";
+            cmd.ExecuteNonQuery();
+            var before = Convert.ToInt32(Read(columns));
+
+            var refused = Assert.Catch<SqlException>(() => RunTableQuenchProc(cmd, Computed(expression), productName: $"Rep_{uid}"));
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused!.Message, Does.Contain(named));
+                Assert.That(Convert.ToInt32(Read(columns)), Is.EqualTo(before), "the trial column is gone again, and no other");
+            });
+            Assert.That(Read($"SELECT [Val] FROM dbo.[{mo}]"), Is.EqualTo("kept"));
+
+            RunTableQuenchProc(cmd, Computed("[Id]*(2)"), productName: $"Rep_{uid}");
+            Assert.That(Convert.ToInt32(Read($"SELECT [Val] FROM dbo.[{mo}]")), Is.EqualTo(2), "the corrected expression deploys");
+            Assert.That(Convert.ToInt32(Read(columns)), Is.EqualTo(before));
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS dbo.[{mo}]";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     // Without the transaction a killed deploy leaves the policy off, so the next one creates it again from the record the
     // first kept, but not while the deploy that took it off is still running.
     [Test]
