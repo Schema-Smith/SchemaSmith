@@ -396,7 +396,7 @@ public class JsonSchemaCheckTests
         Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-STALE-003" }), string.Join("\n", findings.Select(f => f.Message)));
         Assert.That(findings[0].Severity, Is.EqualTo(Severity.Warning));
         Assert.That(findings[0].Message, Does.Contain("FutureOption"));
-        Assert.That(findings[0].Message, Does.Not.Contain("regenerate via --WriteSchemasOnly"));
+        Assert.That(findings[0].Message, Does.Not.Contain("--WriteSchemasOnly"));
     }
 
     [Test]
@@ -466,7 +466,9 @@ public class JsonSchemaCheckTests
 
         var findings = new JsonSchemaCheck().Run(Context()).ToList();
 
-        Assert.That(findings.Any(f => f.Code == "SS-STALE-001" && f.Severity == Severity.Error), Is.True);
+        var stale = findings.Single(f => f.Code == "SS-STALE-001");
+        Assert.That(stale.Severity, Is.EqualTo(Severity.Error));
+        Assert.That(stale.Message, Does.Contain("SchemaTongs --WriteSchemasOnly"), "only SchemaTongs has the switch, and this is SchemaQuench's output");
         Assert.That(findings.Any(f => f.Code == "SS-STALE-003"), Is.False);
     }
 

@@ -117,7 +117,7 @@ public sealed class JsonSchemaCheck : ISchemaCheck
                         "reported, as this version's deploy would refuse it."));
                 else
                     findings.Add(new Finding(Severity.Error, StaleCode, StaleCategory, schemaPath,
-                        $"Committed .json-schemas are stale — regenerate via --WriteSchemasOnly. " +
+                        $"Committed .json-schemas are stale — regenerate them with SchemaTongs --WriteSchemasOnly. " +
                         $"Structural validation used the current model merged with this file's authored " +
                         $"custom-property governance."));
 
@@ -186,7 +186,7 @@ public sealed class JsonSchemaCheck : ISchemaCheck
             findings.Add(new Finding(Severity.Error, MalformedCommittedCode, StaleCategory, schemaPath,
                 $"Committed .json-schemas file is malformed — validated against a freshly generated schema instead, " +
                 $"so any custom-property governance authored in this file (Extensions required/enum rules) was NOT applied this run. " +
-                $"Regenerate via --WriteSchemasOnly."));
+                $"Regenerate it with SchemaTongs --WriteSchemasOnly."));
             return null;
         }
     }
