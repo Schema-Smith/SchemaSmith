@@ -11,6 +11,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using log4net;
 using Microsoft.Extensions.Configuration;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Schema.DataAccess;
 using Schema.Delivery;
@@ -521,6 +522,8 @@ public class DataTongs
         LogUnsupportedColumns(cmd, _platform, querySchema, tableName);
 
         var (tableData, selectColumns) = ExtractTableData(cmd, table, run, tableSchema, querySchema, tableName, orderColumns);
+        var noRows = string.IsNullOrEmpty(tableData) || tableData == "null" || tableData == "[]" || tableData == "<rows></rows>" || tableData == "<rows/>";
+        var rowCount = noRows ? 0 : run.ExtractAsXml ? CountXmlRows(tableData) : CountRows(tableData, displayName);
         // SQL Server names a result column as the query spells it, so a configured SelectColumns can give the file another
         // spelling than the column's, which a merge script reads exactly. Its Xml extraction does not use SelectColumns.
         if (_platform.GetBasePlatform() == Platform.SqlServer && !run.ExtractAsXml && !string.IsNullOrWhiteSpace(table.SelectColumns))
@@ -533,7 +536,7 @@ public class DataTongs
             ? SelectListNames(selectColumns ?? GetSelectColumns(cmd, querySchema, tableName), _platform)
             : null;
 
-        if (string.IsNullOrEmpty(tableData) || tableData == "null" || tableData == "[]" || tableData == "<rows></rows>" || tableData == "<rows/>")
+        if (noRows)
         {
             _progressLog.Info($"    No rows found for {displayName}. Skipping merge script.");
 
@@ -548,7 +551,6 @@ public class DataTongs
             return true;
         }
 
-        var rowCount = run.ExtractAsXml ? CountXmlRows(tableData) : CountRows(tableData);
         _progressLog.Info($"    Extracted {rowCount} row(s) from {table.TableName}.");
 
         string contentFilePath = null;
@@ -639,6 +641,10 @@ public class DataTongs
             throw new DataException($"column {quote}{Identifier.EscapeDelimited(e.Column, _platform)}{quote} of {FormatTableName(tableSchema, tableName)} holds "
                                     + $"a character (0x{e.Character:X4}) that XML cannot hold ({kind}), so nothing was written for this table. "
                                     + "Json content encoding (ShouldCast:DeliveryEncoding Json) carries it exactly.", e);
+        }
+        catch (JsonReaderException e)
+        {
+            throw NotJson(FormatTableName(tableSchema, tableName), e);
         }
     }
 
@@ -1428,6 +1434,21 @@ ORDER BY c.ORDINAL_POSITION;";
     }
 
     internal static int CountRows(string tableDataJson) => JsonText.ParseArray(tableDataJson).Count;
+
+    private static int CountRows(string tableDataJson, string table)
+    {
+        try
+        {
+            return CountRows(tableDataJson);
+        }
+        catch (JsonReaderException e)
+        {
+            throw NotJson(table, e);
+        }
+    }
+
+    private static DataException NotJson(string table, JsonReaderException e) =>
+        new($"the rows the server returned for {table} do not read as JSON, so nothing was written for this table: {e.Message}", e);
 
     // Counts <row> elements in the delivery XML shape (<rows><row>...</row></rows>). The element is
     // always emitted as a bare "<row>" (no attributes), so a literal substring count is exact and

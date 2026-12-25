@@ -953,10 +953,32 @@ public class DataTongsTests
         }
     }
 
+    [Test]
+    public void ExtractedRowsThatAreNotJson_FailTheTableByName_AndNothingIsWritten()
+    {
+        var (files, log) = ExtractContents("[{\"Id\":1,\"Name\":\"cut sho");
+
+        Assert.Multiple(() =>
+        {
+            files.DidNotReceive().WriteAllText(Arg.Is<string>(p => p.EndsWith(".tabledata")), Arg.Any<string>());
+            log.Received().Error(Arg.Is<string>(m => m.Contains("dbo.Users") && m.Contains("do not read as JSON") && m.Contains("nothing was written")));
+        });
+    }
+
     // SQL Server names a result column as the query spells it, and delivery compares names exactly on a case-sensitive database.
     [Test]
     public void ASelectColumnsSpelledInAnotherCase_WritesTheColumnsOwnSpelling()
     {
+        var (files, _) = ExtractContents("[{\"ID\":1,\"NAME\":\"Test\"}]");
+
+        files.Received().WriteAllText(Arg.Is<string>(p => p.EndsWith("dbo.Users.tabledata")),
+            Arg.Is<string>(text => text.Contains("\"Id\"") && text.Contains("\"Name\"") && !text.Contains("NAME")));
+    }
+
+    // Extracts dbo.Users (Id, Name) with SelectColumns "[ID], [NAME]" from a SQL Server that answers with the given rows.
+    private static (IFile Files, ILog Log) ExtractContents(string rows)
+    {
+        var log = Substitute.For<ILog>();
         var connectionFactory = Substitute.For<IDbConnectionFactory>();
         var connection = Substitute.For<IDbConnection>();
         var command = Substitute.For<IDbCommand>();
@@ -988,7 +1010,7 @@ public class DataTongsTests
         {
             { } text when text.Contains("CONVERT(varchar(50), SERVERPROPERTY") => "16.0.1000.6",
             { } text when text.Contains("FROM sys.databases WHERE name = N'") => 160,
-            { } text when text.Contains("FOR JSON") => "[{\"ID\":1,\"NAME\":\"Test\"}]",
+            { } text when text.Contains("FOR JSON") => rows,
             _ => (object)true
         });
 
@@ -998,13 +1020,12 @@ public class DataTongsTests
             FactoryContainer.Register(connectionFactory);
             FactoryContainer.Register(Substitute.For<IDirectory>());
             FactoryContainer.Register(fileWrapper);
-            LogFactory.Register("ProgressLog", Substitute.For<ILog>());
+            LogFactory.Register("ProgressLog", log);
+            LogFactory.Register("ErrorLog", Substitute.For<ILog>());
             try
             {
                 new global::DataTongs.DataTongs(Platform.SqlServer).CastData();
-
-                fileWrapper.Received().WriteAllText(Arg.Is<string>(p => p.EndsWith("dbo.Users.tabledata")),
-                    Arg.Is<string>(text => text.Contains("\"Id\"") && text.Contains("\"Name\"") && !text.Contains("NAME")));
+                return (fileWrapper, log);
             }
             finally
             {

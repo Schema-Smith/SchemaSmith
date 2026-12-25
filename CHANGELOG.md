@@ -58,6 +58,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **SchemaQuench names each script token override that matches no token — #913.** Such an override, a misspelled one included, is not used, yet the settings at the top of the log listed it as if it were. A log line right after the settings now says that it is not used. The exit code is unchanged.
 - **DataTongs: scripts written outside a template hold their rows and deploy as they are.** With the shipped settings each script read its rows through a token that only a template can declare, so a first run outside a template wrote scripts that could not deploy and exited `1`. It now writes the rows in the script, whatever `ShouldCast:TokenizeScripts` says, logs that once, and exits `0`. Inside a template nothing changes.
 - **The "Deployment summary written" line no longer prints the tool's own folder.** For a per-user install that folder is under the user's profile, and the line lands in every CI log. A summary in the tool's folder is now named by file (`SchemaQuench - Summary.json, in the tool's folder`), one under the current directory by its relative path, and one anywhere else (`--LogPath`, `--report`) in full. The summary's `run.host` field is unchanged.
+- **DataTongs says so when a server returns rows that do not read as JSON.** The error named the table and the parser's position only. It now says that the server's answer could not be read and that nothing was written for the table.
 
 ### Fixed
 
