@@ -24,7 +24,7 @@ namespace Schema.Domain.MariaDb
         [DefaultValue(false)]
         public bool WithoutOverlaps { get; set; }
 
-        [SchemaProperty(Minimum = 3, Maximum = 200, Description = "MariaDB 11.7+. A VECTOR index's M: how many neighbours each node keeps in the graph (3 to 200). Omitted, the server's mhnsw_default_m. Applied when the index is created.")]
+        [SchemaProperty(Minimum = 3, Maximum = 200, Description = "MariaDB 11.7+. A VECTOR index's M: how many neighbours each node keeps in the graph (3 to 200; at most 127 from MariaDB 11.8.10, 12.3.4 and 13.1). Omitted, the server's mhnsw_default_m. Applied when the index is created.")]
         [JsonProperty(Order = 111, NullValueHandling = NullValueHandling.Ignore)]
         public int? M { get; set; }
 

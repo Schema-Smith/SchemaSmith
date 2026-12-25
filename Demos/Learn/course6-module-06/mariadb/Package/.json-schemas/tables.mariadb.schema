@@ -146,7 +146,7 @@
             "type": "integer",
             "minimum": 3.0,
             "maximum": 200.0,
-            "description": "MariaDB 11.7+. A VECTOR index's M: how many neighbours each node keeps in the graph (3 to 200). Omitted, the server's mhnsw_default_m. Applied when the index is created."
+            "description": "MariaDB 11.7+. A VECTOR index's M: how many neighbours each node keeps in the graph (3 to 200; at most 127 from MariaDB 11.8.10, 12.3.4 and 13.1). Omitted, the server's mhnsw_default_m. Applied when the index is created."
           },
           "Distance": {
             "type": "string",
