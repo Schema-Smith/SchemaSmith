@@ -138,7 +138,7 @@ public abstract class GenerateTableJsonSharedTests
         if (Convert.ToInt32(command.ExecuteScalar()) == 0) Assert.Ignore("This server keeps no check constraints.");
         var table = $"ck_{Guid.NewGuid():N}"[..16];
         command.CommandText = $"CREATE TABLE `{_testDb}`.`{table}` (Id INT PRIMARY KEY, raw_binary INT, note_latin1 VARCHAR(20), " +
-                              $"CONSTRAINT `{table}_ck` CHECK (raw_binary > 0 AND note_latin1 <> _utf8mb4'x_binary'))";
+                              $"CONSTRAINT `{table}_ck` CHECK (raw_binary > 0 AND note_latin1 <> _utf8mb4'x_binary' AND note_latin1 <> '_latin1' AND note_latin1 <> 'x _utf8mb4'))";
         command.ExecuteNonQuery();
         try
         {
@@ -154,7 +154,8 @@ public abstract class GenerateTableJsonSharedTests
                 Assert.That(expression, Does.Contain("`raw_binary`"));
                 Assert.That(expression, Does.Contain("`note_latin1`"));
                 Assert.That(expression, Does.Contain("'x_binary'"));
-                Assert.That(expression, Does.Not.Contain("_utf8mb4"), "the introducer is the catalog's, not the declaration's");
+                Assert.That(expression, Does.Contain("'_latin1'").And.Contain("'x _utf8mb4'"), "a literal keeps its own text");
+                Assert.That(expression, Does.Not.Contain("_utf8mb4'x_binary'"), "the introducer is the catalog's, not the declaration's");
             });
         }
         finally

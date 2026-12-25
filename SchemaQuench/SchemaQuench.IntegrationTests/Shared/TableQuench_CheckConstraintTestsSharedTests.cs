@@ -125,7 +125,7 @@ VALUES ('{_productName}', '', '{_mainDb}', 'CHECK CONSTRAINT', '{table}.{ck}');"
    "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false }, { "Name": "raw_binary", "DataType": "INT", "Nullable": true },
                 { "Name": "raw", "DataType": "INT", "Nullable": true }, { "Name": "note", "DataType": "VARCHAR(20)", "Nullable": true } ],
    "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "Id" } ],
-   "CheckConstraints": [ { "Name": "CK_{{table}}", "Expression": "`raw_binary` > 0 AND `note` <> 'x_latin1'" } ] }]
+   "CheckConstraints": [ { "Name": "CK_{{table}}", "Expression": "`raw_binary` > 0 AND `note` <> 'x_latin1' AND `note` <> '_latin1' AND `note` <> 'x _utf8mb4'" } ] }]
 """;
 
         using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
@@ -142,6 +142,13 @@ VALUES ('{_productName}', '', '{_mainDb}', 'CHECK CONSTRAINT', '{table}.{ck}');"
                 Assert.That(clause, Does.Contain("`raw_binary`"), "the check reads the column it was declared on");
                 Assert.That(clause, Does.Contain("x_latin1"), "and keeps the literal's text");
             });
+            foreach (var refused in new[] { "_latin1", "x _utf8mb4" })
+            {
+                cmd.CommandText = $"INSERT INTO `{table}` (Id, raw_binary, note) VALUES (1, 1, '{refused}')";
+                Assert.That(() => cmd.ExecuteNonQuery(), Throws.Exception, $"the check refuses '{refused}' as declared");
+            }
+            cmd.CommandText = $"INSERT INTO `{table}` (Id, raw_binary, note) VALUES (1, 1, '')";
+            Assert.That(() => cmd.ExecuteNonQuery(), Throws.Nothing, "and an empty note is allowed");
 
             cmd.CommandText = "DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()";
             cmd.ExecuteNonQuery();

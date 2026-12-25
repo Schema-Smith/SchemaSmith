@@ -180,6 +180,25 @@ public abstract class HelperFunctionsSharedTests
         Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo(@"('a\'b' like '%x%' and `d\f` > 0)"));
     }
 
+    // The closing quote of '_latin1' follows what reads as an introducer: the literal's text was cut away.
+    [TestCase("`c` <> '_latin1'", null)]
+    [TestCase("`c` <> 'x _utf8mb4'", null)]
+    [TestCase("`c` in ('_binary','_a','')", null)]
+    [TestCase("`c` <> 'it''s _latin1'", null)]
+    [TestCase("`it's` <> '_latin1'", null)]
+    [TestCase("`c` <> \"it's\" and `c` <> '_latin1'", null)]
+    [TestCase("`c` <> 'a\\\\' and `c` <> '_latin1'", null)]
+    [TestCase("`c` <> 'a\uFF07b' and `c` <> '_latin1'", null)]
+    [TestCase("`c` <> _utf8mb4'_latin1'", "`c` <> '_latin1'")]
+    [TestCase("`c` <> _utf8mb4\\'_latin1\\' and `c` <> _utf8mb4\\'b\\'", "`c` <> '_latin1' and `c` <> 'b'")]
+    public void CleanCheckClause_LeavesALiteralsOwnTextAlone(string clause, string cleaned)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = $"SELECT SchemaSmith_CleanCheckClause('{clause.Replace("\\", "\\\\").Replace("'", "''")}')";
+
+        Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo(cleaned ?? clause));
+    }
+
     [Test]
     public void CheckClauseText_ReadsTheLiveClauseAsTheSqlThatWasDeclared()
     {
