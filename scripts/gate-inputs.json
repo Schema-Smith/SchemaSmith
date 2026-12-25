@@ -5,7 +5,7 @@
     "product": {
       "include": [
         "Schema/**", "SchemaQuench/**", "SchemaTongs/**", "DataTongs/**", "SchemaShears/**",
-        "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "SchemaSmith.sln", "nuget.config",
+        "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "SchemaSmith.sln", "nuget.config", "global.json",
         ".editorconfig", ".gitattributes", "coverage.runsettings"
       ],
       "exclude": [ "**/*.md", "*/*.UnitTests/**", "*/*.IntegrationTests/**", "Schema/Scripts/SqlServer/**", "Schema/Scripts/PostgreSQL/**", "Schema/Scripts/MySQL/**", "Schema/Scripts/MariaDb/**" ]

@@ -33,6 +33,20 @@ public class CiLocalParityTests
             "a carriage return ends up in the last field, the SQL Server band's collation, and the server refuses it as invalid");
     }
 
+    // A runner image preinstalls a newer SDK, and with no global.json dotnet runs the newest one it finds.
+    [Test]
+    public void TheSdk_IsTheOneTheWorkflowInstalls()
+    {
+        var installs = Regex.Match(Read(".github", "workflows", "continuous-integration.yml"), @"DOTNET_VERSION: '(\d+\.\d+)\.x'").Groups[1].Value;
+        var pinned = Regex.Match(Read("global.json"), "\"version\": \"(\\d+\\.\\d+)\\.\\d+\"").Groups[1].Value;
+        Assert.Multiple(() =>
+        {
+            Assert.That(installs, Is.Not.Empty, "read the workflow's DOTNET_VERSION");
+            Assert.That(pinned, Is.EqualTo(installs), "global.json's SDK");
+            Assert.That(Read("global.json"), Does.Contain("\"rollForward\": \"latestFeature\""), "any later SDK of that .NET version, and none of the next");
+        });
+    }
+
     [TestCase("sqlserver", 4)]
     [TestCase("postgres", 8)]
     [TestCase("mysql", 7)]
