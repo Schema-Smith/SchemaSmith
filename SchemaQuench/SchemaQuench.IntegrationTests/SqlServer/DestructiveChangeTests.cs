@@ -157,6 +157,58 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
         }
     }
 
+    private static System.Collections.Generic.Dictionary<string, string> Fail() => new() { ["Target:DestructiveChangePolicy"] = "fail" };
+
+    // #930: the alias type's own name matched no type the check knows, so every change to one read as a loss.
+    [TestCase("VARCHAR(10)", "'abc'", "VARCHAR(10)", "[dbo].[dc_Alias]")]
+    [TestCase("VARCHAR(10)", "'abc'", "NVARCHAR(20)", "dbo.dc_Alias")]
+    [TestCase("INT", "5", "BIGINT", "[dc_Alias]")]
+    [TestCase("DECIMAL(10,2)", "1.25", "DECIMAL(12,2)", "[dbo].[dc_Alias]")]
+    public void UnderFail_AChangeToAnAliasTypeThatHoldsEveryValueGoesAhead(string from, string value, string aliasOf, string declared)
+    {
+        Exec($"DROP TABLE IF EXISTS dbo.{Typed}; DROP TYPE IF EXISTS dbo.dc_Alias; EXEC('CREATE TYPE dbo.dc_Alias FROM {aliasOf}')");
+        try
+        {
+            DeployTyped(from, value);
+            var before = ValueOfV();
+            WriteFile("Tables", $"dbo.{Typed}.json", TypedJson(declared));
+            var result = Deploy(settings: Fail());
+            Assert.Multiple(() =>
+            {
+                Assert.That(ValueOfV(), Is.EqualTo(before));
+                Assert.That(Scalar($"SELECT TYPE_NAME(user_type_id) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{Typed}') AND [name] = 'v'")?.ToString(), Is.EqualTo("dc_Alias"), "the change was made");
+                Assert.That(result.Audit.Where(r => r.Action == "destructive"), Is.Empty);
+            });
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS dbo.{Typed}; DROP TYPE IF EXISTS dbo.dc_Alias");
+        }
+    }
+
+    [TestCase("DECIMAL(18,4)", "1.2345", "DECIMAL(18,2)")]
+    [TestCase("NVARCHAR(20)", "N'\u03A9mega'", "VARCHAR(20)")]
+    public void UnderFail_AChangeToAnAliasTypeThatLosesValuesIsRefused_AndNamesTheAlias(string from, string value, string aliasOf)
+    {
+        Exec($"DROP TABLE IF EXISTS dbo.{Typed}; DROP TYPE IF EXISTS dbo.dc_Alias; EXEC('CREATE TYPE dbo.dc_Alias FROM {aliasOf}')");
+        try
+        {
+            DeployTyped(from, value);
+            var before = ValueOfV();
+            WriteFile("Tables", $"dbo.{Typed}.json", TypedJson("[dbo].[dc_Alias]"));
+            var result = Deploy(expectSuccess: false, settings: Fail());
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Failure?.Error, Does.Contain($"dbo.{Typed}.v").And.Contain("dc_Alias"));
+                Assert.That(ValueOfV(), Is.EqualTo(before));
+            });
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS dbo.{Typed}; DROP TYPE IF EXISTS dbo.dc_Alias");
+        }
+    }
+
     // #924: the word IDENTITY inside a type's name read as the option, so any change to the column dropped it and its values.
     [TestCase("dc_IdentityCode")]
     [TestCase("dc Row Identity")]

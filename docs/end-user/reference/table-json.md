@@ -400,8 +400,7 @@ column is put back. An index or constraint on it returns with the next deploy th
 **Making an ordinary column computed (SQL Server).** The stored values go, so the change counts as
 [destructive](configuration.md#destructivechangepolicy). They go only once SQL Server accepts the expression: if it refuses, the
 column, its values and its `Default` stay. The expression is tried with the table changes and, if refused there, again after the
-`BetweenTablesAndKeys` scripts, so it may call a function one of them creates. A schema-bound view over the column blocks that
-second try; create the function in an `Objects` folder instead.
+`BetweenTablesAndKeys` scripts, so it may call a function one of them creates.
 
 **Making a computed column ordinary (SQL Server).** The column is dropped and added again, empty. On a table with rows, a
 `NOT NULL` column needs a `Default`; without one the deploy and its preview refuse the change. Either declare the `Default`, or deploy

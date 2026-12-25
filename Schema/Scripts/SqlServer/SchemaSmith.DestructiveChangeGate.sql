@@ -56,32 +56,39 @@ BEGIN
              SchemaSmith.fn_StripBracketWrapping(cc.[Schema]) + '.' + SchemaSmith.fn_StripBracketWrapping(cc.[TableName]) + '.' + SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]),
              LEFT(CASE WHEN cc.MustDropAndRecreate = 1
                        THEN lt.LiveType + ' -> ' + CASE WHEN RTRIM(ISNULL(c.[ComputedExpression], '')) <> '' THEN 'computed' ELSE 'IDENTITY' END
-                       ELSE lt.LiveType + ' -> ' + LTRIM(RTRIM(c.[DataType])) END, 400),
+                       ELSE lt.LiveType + ' -> ' + LTRIM(RTRIM(c.[DataType] COLLATE Latin1_General_BIN2)) END, 400),
              (SELECT SUM(p.[rows]) FROM sys.partitions p WHERE p.[object_id] = sc.[object_id] AND p.index_id < 2)
         FROM #ColumnChanges cc
         JOIN #Tables t ON t.[Schema] = cc.[Schema] AND t.[Name] = cc.[TableName]
         JOIN #Columns c ON c.[Schema] = cc.[Schema] AND c.[TableName] = cc.[TableName] AND c.[ColumnName] = cc.[ColumnName]
         JOIN sys.columns sc ON sc.[object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]) AND QUOTENAME(sc.[name]) = cc.[ColumnName] COLLATE DATABASE_DEFAULT
         CROSS APPLY SchemaSmith.fn_DeclaredColumnOptions(c.[DataType]) op
+        -- An alias type is judged by the type it stands for, on both sides; its own name is no type the function knows (#930).
+        OUTER APPLY (SELECT ty.system_type_id, ty.max_length, ty.[precision], ty.scale FROM sys.types ty
+                      WHERE ty.user_type_id = TYPE_ID(op.[TypeOnly]) AND ty.is_user_defined = 1 AND ty.is_table_type = 0 AND ty.is_assembly_type = 0) alias
         -- TYPE_NAME is catalog metadata: in a contained database it carries the catalog collation, not the database's, so the
         -- whole value keeps the binary one. No COLLATE DATABASE_DEFAULT around it: SQL Server before 2016 refuses that (Msg 445).
-        CROSS APPLY (SELECT LiveType = (UPPER(TYPE_NAME(sc.system_type_id) COLLATE Latin1_General_BIN2)
-                                       + CASE WHEN TYPE_NAME(sc.system_type_id) IN ('varchar', 'char', 'varbinary', 'binary')
-                                                   THEN '(' + CASE WHEN sc.max_length = -1 THEN 'MAX' ELSE CAST(sc.max_length AS VARCHAR(10)) END + ')'
-                                              WHEN TYPE_NAME(sc.system_type_id) IN ('nvarchar', 'nchar')
-                                                   THEN '(' + CASE WHEN sc.max_length = -1 THEN 'MAX' ELSE CAST(sc.max_length / 2 AS VARCHAR(10)) END + ')'
-                                              WHEN TYPE_NAME(sc.system_type_id) IN ('decimal', 'numeric')
-                                                   THEN '(' + CAST(sc.[precision] AS VARCHAR(10)) + ',' + CAST(sc.scale AS VARCHAR(10)) + ')'
-                                              WHEN TYPE_NAME(sc.system_type_id) IN ('datetime2', 'time', 'datetimeoffset')
-                                                   THEN '(' + CAST(sc.scale AS VARCHAR(10)) + ')'
-                                              WHEN TYPE_NAME(sc.system_type_id) = 'float'
-                                                   THEN '(' + CAST(sc.[precision] AS VARCHAR(10)) + ')'
-                                              ELSE '' END)) lt
+        CROSS APPLY (SELECT LiveType = MAX(CASE WHEN ty.[Side] = 'live' THEN ty.[Spelled] END), AliasOf = MAX(CASE WHEN ty.[Side] = 'alias' THEN ty.[Spelled] END)
+                       FROM (SELECT v.[Side],
+                                    [Spelled] = UPPER(TYPE_NAME(v.TypeId) COLLATE Latin1_General_BIN2)
+                                                + CASE WHEN TYPE_NAME(v.TypeId) IN ('varchar', 'char', 'varbinary', 'binary')
+                                                            THEN '(' + CASE WHEN v.MaxLength = -1 THEN 'MAX' ELSE CAST(v.MaxLength AS VARCHAR(10)) END + ')'
+                                                       WHEN TYPE_NAME(v.TypeId) IN ('nvarchar', 'nchar')
+                                                            THEN '(' + CASE WHEN v.MaxLength = -1 THEN 'MAX' ELSE CAST(v.MaxLength / 2 AS VARCHAR(10)) END + ')'
+                                                       WHEN TYPE_NAME(v.TypeId) IN ('decimal', 'numeric')
+                                                            THEN '(' + CAST(v.NumPrecision AS VARCHAR(10)) + ',' + CAST(v.NumScale AS VARCHAR(10)) + ')'
+                                                       WHEN TYPE_NAME(v.TypeId) IN ('datetime2', 'time', 'datetimeoffset')
+                                                            THEN '(' + CAST(v.NumScale AS VARCHAR(10)) + ')'
+                                                       WHEN TYPE_NAME(v.TypeId) = 'float'
+                                                            THEN '(' + CAST(v.NumPrecision AS VARCHAR(10)) + ')'
+                                                       ELSE '' END
+                               FROM (VALUES ('live', sc.system_type_id, sc.max_length, sc.[precision], sc.scale),
+                                            ('alias', alias.system_type_id, alias.max_length, alias.[precision], alias.scale)) v([Side], TypeId, MaxLength, NumPrecision, NumScale)) ty) lt
         WHERE cc.DropOnly = 0 AND t.NewTable = 0 AND sc.is_computed = 0
           AND ((cc.MustDropAndRecreate = 1
                 AND (RTRIM(ISNULL(c.[ComputedExpression], '')) <> '' OR (op.[IsIdentity] = 1 AND sc.is_identity = 0)))
                OR (cc.MustDropAndRecreate = 0 AND cc.[TypeChanged] = 1
-                   AND SchemaSmith.fn_ColumnChangeLoss(lt.LiveType, c.[DataType]) = 'loses'))
+                   AND SchemaSmith.fn_ColumnChangeLoss(lt.LiveType, COALESCE(lt.AliasOf, c.[DataType] COLLATE Latin1_General_BIN2)) = 'loses'))
 
   IF NOT EXISTS (SELECT 1 FROM @v_Changes) RETURN
 

@@ -256,6 +256,24 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
         Assert.That(Scalar($"SELECT v FROM dbo.{View}")?.ToString(), Is.EqualTo("21"));
     }
 
+    // The function is not there for the first try, and the view is created over the old column before the second.
+    [Test]
+    public void ASchemaBoundViewOverTheColumn_AndAFunctionThePackageCreatesInBetween_DeployInTheSameRun()
+    {
+        DropObjects();
+        WritePackage("""{ "FolderPath": "Views", "QuenchSlot": "AfterTablesObjects" }, { "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Views", "Between");
+        DeclareOrdinary();
+        Deploy();
+        Exec($"INSERT dbo.{Table} (id, v) VALUES (7, 501)");
+
+        Declare($"[dbo].[{Function}]([id])");
+        WriteFile("Between", "step.sql", $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS INT WITH SCHEMABINDING AS BEGIN RETURN @n * 5 END");
+        WriteFile("Views", $"dbo.{View}.sql", $"CREATE VIEW dbo.{View} WITH SCHEMABINDING AS SELECT id, v FROM dbo.{Table}");
+        Deploy();
+
+        Assert.That(Scalar($"SELECT v FROM dbo.{View}")?.ToString(), Is.EqualTo("35"));
+    }
+
     // The old column is gone when the new one is added, so an expression that reads it is refused, not computed from it.
     [Test]
     public void AnOrdinaryColumnMadeComputedFromItself_IsRefusedWithItsValuesKept()
