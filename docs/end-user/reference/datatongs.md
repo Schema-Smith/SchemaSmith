@@ -721,6 +721,8 @@ The unqualified filenames match the naming convention for table JSON files in a 
 - **Tokenized (default).** The script embeds a `{{<table>.tabledata}}` content-file token instead of the literal row data, matching SchemaTongs' external-file tokenization convention. DataTongs writes the matching `ScriptTokens` entry into `Template.json` automatically, alongside writing the `.tabledata` file -- a `<*File*>`-tagged, template-relative path pointing at the file it just wrote. Re-running extraction is idempotent: an already-correct entry is left untouched, and a key that already exists with a different, non-DataTongs value (a deliberate hand-authored override) is left alone with a warning rather than silently overwritten. This is the key/filename identity DataTongs relies on: the token key is always identical to the `.tabledata` filename stem, by construction, so the two can never drift apart.
 - **Inline (`false`).** The script embeds the literal extracted JSON/XML text directly, with no external token or `ScriptTokens` entry needed.
 
+Outside a template nothing can declare the token, so there the scripts are written inline whatever the setting says, and the log says so. When DataTongs finds no `Template.json` above `ContentPath` and `TemplatePath` is not set, it is outside a template.
+
 In schema-template mode, tokenization and the `{{SchemaName}}` destination-schema substitution are orthogonal and both apply: the content token is written unqualified (matching the unqualified `.tabledata` filename schema-template mode produces), and destination refs in the script body use `{{SchemaName}}`.
 
 ### Round-trip

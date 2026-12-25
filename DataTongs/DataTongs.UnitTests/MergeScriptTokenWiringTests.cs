@@ -179,6 +179,33 @@ public class MergeScriptTokenWiringTests
         }
     }
 
+    // Only a template can declare the token, so a script written outside one holds its rows and deploys as it is.
+    [Test]
+    public void TokenizeScripts_OutsideATemplate_WritesTheRowsInTheScript_AndExitsZero()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetUpMocks();
+            var config = BuildConfig(_templateRoot, "TestTable");
+            StubCatalogQueriesForSingleTable();
+            MockedTable.HasAnIdColumn(_command);
+            Register(config);
+
+            var dt = new global::DataTongs.DataTongs(Platform.SqlServer);
+            dt.CastData();
+
+            _fileWrapper.Received(1).WriteAllText(
+                Arg.Is<string>(s => s.EndsWith("Populate dbo.TestTable.sql")),
+                Arg.Is<string>(s => s.Contains("Row1") && !s.Contains("{{")));
+            _progressLog.Received(1).Info(Arg.Is<string>(s => s.Contains("is not within a template") && s.Contains("each script holds its rows")));
+            _progressLog.DidNotReceive().Warn(Arg.Is<string>(s => s.Contains("Cannot wire the")));
+            Assert.That(dt.ExitCode, Is.Zero, "the script deploys as written");
+
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+        }
+    }
+
     // A script whose data token cannot be wired will not deploy as written, so the run is incomplete.
     [Test]
     public void TokenizeScripts_TokenCannotBeWired_ExitsOne()

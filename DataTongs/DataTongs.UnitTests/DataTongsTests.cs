@@ -915,6 +915,7 @@ public class DataTongsTests
 
         connectionFactory.GetDbConnection(Arg.Any<string>()).Returns(connection);
         connection.CreateCommand().Returns(command);
+        MockedTable.HasAnIdColumn(command);
 
         var callCount = 0;
         command.ExecuteScalar().Returns(_ =>

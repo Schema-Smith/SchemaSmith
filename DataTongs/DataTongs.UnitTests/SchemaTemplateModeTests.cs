@@ -315,6 +315,7 @@ public class SchemaTemplateModeTests
             // Template.json absent — DataTongs walks up and finds nothing.
             var config = BuildConfig(_templateRoot, "", "dbo.Users");
             StubCatalogQueriesForSingleTable();
+            MockedTable.HasAnIdColumn(_command);
 
             FactoryContainer.Register<IConfigurationRoot>(config);
             FactoryContainer.Register<IDbConnectionFactory>(_connectionFactory);

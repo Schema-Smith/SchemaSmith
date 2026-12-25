@@ -358,6 +358,13 @@ public class DataTongs
                               $"(no SchemaIdentificationScript). Source.Schema is ignored in regular extraction mode.");
         }
 
+        var tokenizeScripts = config[SettingsKeys.ShouldCast.TokenizeScripts]?.ToLowerInvariant() != "false";
+        if (tokenizeScripts && outputScripts && string.IsNullOrWhiteSpace(templatePath))
+        {
+            _progressLog.Info($"  ContentPath '{contentsPath}' is not within a template, and only a template can declare a script's content token, so each script holds its rows.");
+            tokenizeScripts = false;
+        }
+
         if (outputContents) DirectoryWrapper.GetFromFactory().CreateDirectory(contentsPath);
         if (outputScripts) DirectoryWrapper.GetFromFactory().CreateDirectory(scriptPath);
 
@@ -367,7 +374,7 @@ public class DataTongs
         return new CastRun
         {
             DisableTriggers = config[SettingsKeys.ShouldCast.DisableTriggers]?.ToLowerInvariant() == "true",
-            TokenizeScripts = config[SettingsKeys.ShouldCast.TokenizeScripts]?.ToLowerInvariant() != "false",
+            TokenizeScripts = tokenizeScripts,
             MergeUpdate = config[SettingsKeys.ShouldCast.MergeUpdate]?.ToLowerInvariant() != "false",
             MergeDelete = mergeDelete,
             DisableRules = config[SettingsKeys.ShouldCast.DisableRules]?.ToLowerInvariant() == "true",
@@ -650,10 +657,10 @@ public class DataTongs
         RefuseUndeliverableScripts(run.ExtractAsXml, _platform, run.TokenizeScripts);
 
         // #390: wire the ScriptTokens entry the script's {{key}} placeholder needs, with the key already in the file
-        // name. It takes a written content file and a known template root; without either the script cannot deploy.
+        // name. It takes a written content file; without one the script cannot deploy. Only a template tokenizes.
         if (run.TokenizeScripts)
         {
-            if (!string.IsNullOrEmpty(contentFilePath) && !string.IsNullOrWhiteSpace(run.TemplatePath))
+            if (!string.IsNullOrEmpty(contentFilePath))
             {
                 MergeScriptTokenConfiguratorImpl.GetFromFactory().Configure(new MergeScriptTokenConfiguratorContext
                 {
@@ -667,7 +674,7 @@ public class DataTongs
             else
             {
                 _progressLog.Warn($"    Cannot wire the '{{{{{contentFileToken}}}}}' token for {tableName}: " +
-                                  $"{(string.IsNullOrWhiteSpace(run.TemplatePath) ? $"ContentPath '{run.ContentsPath}' is not within a template" : "OutputContentFiles is disabled, so no .tabledata file was written")}. " +
+                                  "OutputContentFiles is disabled, so no .tabledata file was written. " +
                                   "The generated script will not deploy without manual ScriptTokens configuration.");
                 MarkIncomplete(ScriptsNeedingTokens);
             }

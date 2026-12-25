@@ -49,14 +49,16 @@ public abstract class ShippedSettingsRunSharedTests
             var writesScripts = WritesScripts(connection);
             Assert.Multiple(() =>
             {
-                // Exit 1, an incomplete run: this folder is in no template, so nothing can declare the script's content token,
-                // and below MySQL 8.0 no script is written at all.
-                Assert.That(exitCode, Is.EqualTo(1), output);
+                // This folder is in no template, so nothing can declare a content token and the script holds its rows. Below
+                // MySQL 8.0 no script is written at all: exit 1, an incomplete run.
+                Assert.That(exitCode, Is.EqualTo(writesScripts ? 0 : 1), output);
                 Assert.That(output, writesScripts
-                    ? Does.Contain("ContentPath '.' is not within a template").And.Contains("Incomplete: 1 script(s) that need a ScriptTokens entry to deploy")
+                    ? Does.Contain("ContentPath '.' is not within a template").And.Not.Contains("Incomplete:")
                     : Does.Contain("automatic data delivery requires MySQL 8.0").And.Contains("Incomplete: 1 delivery script(s) not written"));
                 Assert.That(File.ReadAllText(Path.Join(workDir, content)), Does.Contain("first run"));
-                Assert.That(files.Any(f => f!.StartsWith("Populate ", StringComparison.Ordinal)), Is.EqualTo(writesScripts), string.Join(", ", files));
+                var script = files.SingleOrDefault(f => f!.StartsWith("Populate ", StringComparison.Ordinal));
+                Assert.That(script != null, Is.EqualTo(writesScripts), string.Join(", ", files));
+                if (script != null) Assert.That(File.ReadAllText(Path.Join(workDir, script)), Does.Contain("first run").And.Not.Contain("{{"));
             });
         }
         finally
