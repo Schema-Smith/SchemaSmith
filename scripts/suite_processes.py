@@ -5,6 +5,8 @@
   check  --plan PLAN.json --results DIR
   leftover-names NAME...   (reads names on stdin when none are given) prints the names shaped like a test database
   start-times --results DIR --out FILE   every test case's start and end, seconds, result, file and name, by start
+  outcomes --results DIR --root DIR      beside the last green run: each test that was inconclusive or warned, that is gone, or
+                       whose result changed; every new test goes to new-tests.txt in the results folder
 
 The test list comes from NUnit's discovery dump (NUnit.DumpXmlTestDiscovery), so the plan knows every test case and
 its categories without an engine. Each engine's fixtures are dealt to its processes longest first, by the summed test
@@ -299,6 +301,34 @@ def start_times(xml_paths):
     return sorted(rows)
 
 
+def read_outcomes(tsv):
+    """{test name: results}, from the start-times file; a test that ran in more than one process has each of its results."""
+    outcomes = {}
+    with open(tsv, encoding="utf-8") as f:
+        next(f, None)
+        for line in f:
+            _, _, _, result, _, test = line.rstrip("\n").split("\t", 5)
+            outcomes.setdefault(test, set()).add(result)
+    return {test: ", ".join(sorted(results)) for test, results in outcomes.items()}
+
+
+def outcome_lines(now, before):
+    """What a count hides. before is None when there is no earlier green run."""
+    odd = sorted((r, t) for t, r in now.items() if "Inconclusive" in r or "Warning" in r)
+    yield f"{len(odd)} tests inconclusive or with a warning"
+    yield from (f"  {r}  {t}" for r, t in odd)
+    if before is None:
+        return
+    for title, lines in ((" tests with another result", sorted(f"{before[t]} -> {r}  {t}" for t, r in now.items() if t in before and before[t] != r)),
+                         (" tests gone", sorted(f"was {r}  {t}" for t, r in before.items() if t not in now)),
+                         (" tests new", None)):
+        if lines is None:
+            yield f"{sum(t not in before for t in now)}{title}"
+        else:
+            yield f"{len(lines)}{title}"
+            yield from (f"  {line}" for line in lines)
+
+
 def is_test_database(name):
     return any(re.search(shape, name) for shape in TEST_DATABASE_SHAPES)
 
@@ -385,6 +415,9 @@ def main(argv):
     co = sub.add_parser("compare")
     co.add_argument("--results", required=True)
     co.add_argument("--root", required=True)
+    oc = sub.add_parser("outcomes")
+    oc.add_argument("--results", required=True)
+    oc.add_argument("--root", required=True)
     fl = sub.add_parser("filter")
     fl.add_argument("--plan", required=True)
     fl.add_argument("--bin", required=True)
@@ -468,6 +501,18 @@ def main(argv):
     if args.command == "compare":
         for line in compare_lines(args.results, args.root):
             print(line)
+        return 0
+    if args.command == "outcomes":
+        file = "per-test-start-times.tsv"
+        mine = os.path.basename(os.path.normpath(args.results))
+        green = sorted(d for d in (os.path.dirname(p) for p in glob.glob(os.path.join(args.root, "*", GREEN)))
+                       if os.path.basename(d) < mine and os.path.exists(os.path.join(d, file)))
+        now, before = read_outcomes(os.path.join(args.results, file)), read_outcomes(os.path.join(green[-1], file)) if green else None
+        print(f"beside {os.path.basename(green[-1])}" if green else "no earlier green run to compare with")
+        for line in outcome_lines(now, before):
+            print(line)
+        with open(os.path.join(args.results, "new-tests.txt"), "w", encoding="utf-8") as f:
+            f.writelines(f"{t}\n" for t in sorted(now) if before is not None and t not in before)
         return 0
     if args.command == "start-times":
         rows = start_times(sorted(glob.glob(os.path.join(args.results, "*.xml"))))

@@ -315,6 +315,7 @@ echo "Results: $results ($(du -sh "$results" | cut -f1) on disk after the copies
 
 echo "-- times beside the last green run"
 "$py" -B scripts/suite_processes.py compare --results "$results" --root "$(dirname "$results")"
+[ -n "$subset" ] || { echo "-- test by test"; "$py" -B scripts/suite_processes.py outcomes --results "$results" --root "$(dirname "$results")"; }
 if [ -n "$subset" ]; then
   echo "Only $subset ran, $([ $status -eq 0 ] && echo green || echo red): not a gate, and not recorded."
 elif [ $status -eq 0 ]; then

@@ -392,5 +392,28 @@ Failed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2
         self.assertLessEqual(len(lines[1]), 250)
 
 
+class OutcomeTests(unittest.TestCase):
+    # "28 more tests, all passed" was read from two totals, which cannot say that one test went and another came.
+    def test_what_the_totals_hide_is_named(self):
+        with tempfile.TemporaryDirectory() as root:
+            for run, rows in (("1", ["Passed\tf\tstays", "Passed\tf\tgoes", "Inconclusive\tf\tturns"]),
+                              ("2", ["Passed\tf\tstays", "Skipped\tf\tturns", "Warning\tf\tcomes", "Passed\tf\ttwice", "Skipped\tg\ttwice"])):
+                os.mkdir(os.path.join(root, run))
+                open(os.path.join(root, run, sp.GREEN), "w").close()
+                with open(os.path.join(root, run, "per-test-start-times.tsv"), "w", encoding="utf-8") as f:
+                    f.write("start_utc\tend_utc\tseconds\tresult\tfile\ttest\n" + "".join(f"s\te\t1\t{r}\n" for r in rows))
+            now, before = (sp.read_outcomes(os.path.join(root, r, "per-test-start-times.tsv")) for r in ("2", "1"))
+            self.assertEqual(list(sp.outcome_lines(now, before)), [
+                "1 tests inconclusive or with a warning", "  Warning  comes",
+                "1 tests with another result", "  Inconclusive -> Skipped  turns",
+                "1 tests gone", "  was Passed  goes",
+                "2 tests new"])
+            self.assertEqual(now["twice"], "Passed, Skipped")
+            self.assertEqual(list(sp.outcome_lines(now, None)), ["1 tests inconclusive or with a warning", "  Warning  comes"])
+            self.assertEqual(sp.main(["outcomes", "--results", os.path.join(root, "2"), "--root", root]), 0)
+            with open(os.path.join(root, "2", "new-tests.txt"), encoding="utf-8") as f:
+                self.assertEqual(f.read().split(), ["comes", "twice"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
